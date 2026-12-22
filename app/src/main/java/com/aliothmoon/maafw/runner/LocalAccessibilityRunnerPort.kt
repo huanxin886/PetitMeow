@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.remote.ExecAgentHost
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -500,6 +501,10 @@ class LocalAccessibilityRunnerPort(
                     accountSaltFile = if (saltSynced) PetitAgentEnv.accountSaltFile(piRoot).absolutePath else null,
                     multiAccountStatsEnabled = AccountScopedStatsBus.registryState.value.multiAccountEnabled,
                     fishDetLut = fishDetLutProvider(),
+                    debugMode = debug,
+                    traceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId(),
+                    spanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId(),
+                    runId = executionId,
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)

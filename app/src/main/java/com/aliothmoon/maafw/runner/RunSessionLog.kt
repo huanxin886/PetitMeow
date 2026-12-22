@@ -51,6 +51,10 @@ sealed interface RunSessionRecord {
         val executionId: String? = null,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val taskInstanceIds: List<String>? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val traceId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val spanId: String? = null,
     ) : RunSessionRecord
 
     /**
@@ -78,6 +82,14 @@ sealed interface RunSessionRecord {
         val causeEventId: String? = null,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val outcome: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val traceId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val spanId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val roundIndex: Int? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val opStage: String? = null,
     ) : RunSessionRecord, RunLogLine
 
     @Serializable
@@ -156,6 +168,8 @@ class RunSessionLogStore {
         appSessionId: String?,
         executionId: String?,
         taskInstanceIds: List<String>?,
+        traceId: String? = null,
+        spanId: String? = null,
     ): RunSessionWriter? =
         withContext(MaaDispatchers.IO) {
             runCatching {
@@ -193,6 +207,8 @@ class RunSessionLogStore {
                             appSessionId = appSessionId,
                             executionId = executionId,
                             taskInstanceIds = taskInstanceIds,
+                            traceId = traceId,
+                            spanId = spanId,
                         ),
                     ),
                 )
@@ -275,6 +291,9 @@ class RunSessionLogStore {
             seq++
             when (record) {
                 is RunSessionRecord.Header -> {
+                    val headerEvidence = linkedMapOf("plannedTaskCount" to record.tasks.size.toString())
+                    record.traceId?.takeIf(String::isNotBlank)?.let { headerEvidence["traceId"] = it }
+                    record.spanId?.takeIf(String::isNotBlank)?.let { headerEvidence["spanId"] = it }
                     out += StructuredLogEvent(
                         schemaVersion = schemaVer,
                         appSessionId = appSession,
@@ -288,7 +307,7 @@ class RunSessionLogStore {
                         stage = "session",
                         event = "session_header",
                         outcome = EventOutcome.STARTED,
-                        evidence = mapOf("plannedTaskCount" to record.tasks.size.toString()),
+                        evidence = headerEvidence,
                         critical = true,
                     )
                 }
@@ -304,6 +323,10 @@ class RunSessionLogStore {
                         evidence["taskMarkEdge"] = mark.edge.name
                         evidence["taskMarkLabel"] = ObservabilityRedactor.redactText(mark.name)
                     }
+                    record.traceId?.takeIf(String::isNotBlank)?.let { evidence["traceId"] = it }
+                    record.spanId?.takeIf(String::isNotBlank)?.let { evidence["spanId"] = it }
+                    record.roundIndex?.takeIf { it >= 0 }?.let { evidence["roundIndex"] = it.toString() }
+                    record.opStage?.takeIf(String::isNotBlank)?.let { evidence["opStage"] = it }
                     out += StructuredLogEvent(
                         schemaVersion = schemaVer,
                         appSessionId = appSession,

@@ -337,7 +337,7 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
             )
         }
         SettingSearchTarget(SettingAnchors.NOTIFY_SCREENSHOT) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
                 MaaSwitchRow(
                     label = stringResource(R.string.notification_attach_screenshot),
                     checked = state.settings.attachScreenshot.toPrefBoolean(),
@@ -348,6 +348,7 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                NotificationScreenshotUidMaskToggle(state = state, onIntent = onIntent)
             }
         }
     }

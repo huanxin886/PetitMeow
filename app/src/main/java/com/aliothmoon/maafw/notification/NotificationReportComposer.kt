@@ -11,9 +11,50 @@ import io.github.huanxin886.petitmeow.core.notification.NotificationEventType
 import io.github.huanxin886.petitmeow.core.notification.TaskDomainResolver
 import io.github.huanxin886.petitmeow.core.notification.TaskDomains
 import io.github.huanxin886.petitmeow.core.notification.TaskNotificationEvent
+import io.github.huanxin886.petitmeow.core.notification.TaskRef
 import io.github.huanxin886.petitmeow.core.notification.TimingBottleneckItem
 import java.time.Instant
 import java.time.ZoneId
+
+/** 单轮运行在启动时刻冻结的通知元信息（项目/配置名、开跑时间、人类可读任务名与任务域映射）。 */
+data class RunNotificationMeta(
+    val executionId: String,
+    val startedAtMs: Long,
+    val profileName: String? = null,
+    val plannedTaskCount: Int = 0,
+    val taskLabels: Map<String, String> = emptyMap(),
+    val taskInstanceLabels: Map<String, String> = emptyMap(),
+    val plannedTasks: List<TaskRef> = emptyList(),
+) {
+    fun labelFor(task: TaskResult): String {
+        val byInstance = task.taskInstanceId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
+        if (!byInstance.isNullOrBlank()) return byInstance
+        return taskLabels[task.taskName]?.takeIf(String::isNotBlank) ?: task.taskName
+    }
+
+    fun taskRefFor(taskName: String?, taskInstanceId: String = ""): TaskRef? {
+        val id = taskName?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val display = taskInstanceId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
+            ?: taskLabels[id]?.takeIf(String::isNotBlank)
+            ?: id
+        return TaskDomainResolver.taskRefOf(
+            taskId = id,
+            taskInstanceId = taskInstanceId,
+            displayName = display,
+        )
+    }
+
+    fun taskRefsFromResults(results: List<TaskResult>): List<TaskRef> {
+        if (results.isEmpty()) return plannedTasks
+        return results.map { res ->
+            TaskDomainResolver.taskRefOf(
+                taskId = res.taskName,
+                taskInstanceId = res.taskInstanceId,
+                displayName = labelFor(res),
+            )
+        }
+    }
+}
 
 /**
  * 结构化通知报告组装器：从 [NotificationCenter] 拆出纯数据构造逻辑，

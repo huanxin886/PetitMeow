@@ -990,6 +990,8 @@
     <string name="notification_include_log_details">推送内容附带运行日志</string>
     <string name="notification_attach_screenshot">完成推送附带截图</string>
     <string name="notification_attach_screenshot_desc">任务全部完成时截取目标应用画面一并推送，画面里的账号等信息会发到推送渠道。仅 Telegram、Discord、Discord Webhook、SMTP、KOOK 支持</string>
+    <string name="notification_mask_screenshot_uid">附图自动涂黑右下角 UID</string>
+    <string name="notification_mask_screenshot_uid_desc">默认开启。推送前自动遮盖右下角游戏 UID，避免群聊泄露账号信息；若脱敏失败将放弃附图仅发文字</string>
     <string name="notification_section_test">测试推送</string>
     <string name="notification_test_title">测试通知</string>
     <string name="notification_test_message">这是一条来自 MaaFwApp 的测试通知</string>
@@ -3363,6 +3365,9 @@
     <string name="diag_op_timing_err_badge_fmt">错 %1$d</string>
     <string name="diag_op_timing_slow_rounds_title_fmt">慢轮明细（%1$d）</string>
     <string name="diag_op_timing_slow_round_item_fmt">第 #%1$d 轮 · %2$s</string>
+    <string name="diag_trace_id_badge_fmt">Trace %1$s</string>
+    <string name="diag_trace_round_assoc_fmt">Trace %1$s · 第 #%2$d 轮</string>
+    <string name="diag_trace_total_rounds_fmt">Trace %1$s · 共 %2$d 轮</string>
     <string name="diag_op_timing_funnel_title">钓鱼漏斗</string>
     <string name="diag_op_timing_funnel_line_fmt">抛竿 %1$d · 上钩 %2$d · 咬前逃脱 %3$d · 脱钩 %4$d · 空竿 %5$d · 校验拒收 %6$d · 瞄准取消 %7$d</string>
     <string name="diag_op_cat_round">单轮</string>

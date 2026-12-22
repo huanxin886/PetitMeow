@@ -24,6 +24,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.notification.NotificationIntent
 import com.aliothmoon.maafw.notification.NotificationUiState
 import com.aliothmoon.maafw.notification.ProgressNotifyInterval
+import com.aliothmoon.maafw.notification.shouldMaskNotificationScreenshotUid
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.ITextField
@@ -38,6 +39,34 @@ import io.github.huanxin886.petitmeow.core.notification.QuietPeriod
 import io.github.huanxin886.petitmeow.core.notification.TaskDomainResolver
 import io.github.huanxin886.petitmeow.core.notification.TaskDomains
 import io.github.huanxin886.petitmeow.core.notification.TaskFilterMode
+
+/**
+ * 完成推送附图右下角 UID 自动涂黑隐私开关（默认开启，仅在启用完成附图时展开）。
+ */
+@Composable
+internal fun NotificationScreenshotUidMaskToggle(
+    state: NotificationUiState,
+    onIntent: (NotificationIntent) -> Unit,
+) {
+    val attachEnabled = state.settings.attachScreenshot.toPrefBoolean()
+    val maskUid = state.settings.shouldMaskNotificationScreenshotUid()
+    AnimatedVisibility(visible = attachEnabled) {
+        Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+            MaaSwitchRow(
+                label = stringResource(R.string.notification_mask_screenshot_uid),
+                checked = maskUid,
+                onCheckedChange = { value ->
+                    onIntent(
+                        NotificationIntent.UpdateSettings {
+                            copy(maskNotificationScreenshotUid = value.toString())
+                        },
+                    )
+                },
+            )
+            SectionHint(stringResource(R.string.notification_mask_screenshot_uid_desc))
+        }
+    }
+}
 
 /**
  * 星订单整点提醒配置卡。

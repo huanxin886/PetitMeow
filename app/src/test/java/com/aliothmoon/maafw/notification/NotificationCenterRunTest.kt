@@ -36,7 +36,9 @@ class NotificationCenterRunTest {
     private val center = NotificationCenter(
         eventNotifier = notifier,
         external = external,
-        settings = mockk(relaxed = true),
+        settings = mockk(relaxed = true) {
+            coEvery { current() } returns NotificationSettings(maskNotificationScreenshotUid = "false")
+        },
         recorder = mockk(relaxed = true),
         renderText = UiText::toString,
         servicePort = FakePrivilegedServicePort(),

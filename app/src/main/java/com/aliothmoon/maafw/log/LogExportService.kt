@@ -6,9 +6,9 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.domain.SECRET_MASK
+import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.privileged.BootDiagnosticEvent
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
-import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
 import com.aliothmoon.maafw.util.displayName
 import io.github.huanxin886.petitmeow.core.logging.AuthSnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
@@ -106,15 +106,9 @@ class LogExportService(
     private val rawConfigProvider: suspend () -> Map<String, String> = { emptyMap() },
     /** 可选配置哈希 */
     private val configHashProvider: () -> String? = { null },
-    /** 截图强制脱敏器：返回 null 表示脱敏失败，此时绝不导出原始截图并在 manifest 记缺失原因 */
+    /** 截图强制脱敏器（委托统一 [ScreenshotPipeline]）：返回 null 表示脱敏失败，fail-closed 拒绝导出原图 */
     private val screenshotRedactor: (File) -> ByteArray? = { file ->
-        RunDiagnosticsStore.decodeMaskedBitmap(file)?.let { bmp ->
-            try {
-                RunDiagnosticsStore.maskAndCompressToJpegBytes(bmp)
-            } finally {
-                bmp.recycle()
-            }
-        }
+        ScreenshotPipeline.processForDiagnosticFailure(file)
     },
     private val nowProvider: () -> Long = System::currentTimeMillis,
     /** 可注入的 `getprop` 输出读取器，默认执行系统 `getprop` 并经 [UnifiedRedactor] 脱敏后写入。 */

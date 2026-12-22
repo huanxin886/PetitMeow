@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -178,6 +179,8 @@ object RunPlanBuilder {
         albumSyncCheckpoint: AlbumSyncCheckpoint? = null,
         continueOnFailure: Boolean = false,
         maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+        traceId: String? = null,
+        spanId: String? = null,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -394,6 +397,8 @@ object RunPlanBuilder {
                     QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
                     QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
                 ),
+                traceId = TraceContext.sanitizeTraceId(traceId) ?: TraceContext.generateTraceId(),
+                spanId = TraceContext.sanitizeSpanId(spanId) ?: TraceContext.generateSpanId(),
             ),
         )
     }

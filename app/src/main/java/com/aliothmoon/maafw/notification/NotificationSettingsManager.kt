@@ -272,6 +272,10 @@ object ProgressNotifyInterval {
 fun String.toPrefBoolean(default: Boolean = false): Boolean =
     toBooleanStrictOrNull() ?: default
 
+/** 完成推送附图是否自动涂黑右下角 UID（默认开启，老配置无此键时自动回落 true 保护隐私）。 */
+fun NotificationSettings.shouldMaskNotificationScreenshotUid(): Boolean =
+    maskNotificationScreenshotUid.toPrefBoolean(default = true)
+
 /**
  * 解析 [NotificationSettings] 为权威统一通知策略配置：
  * - 当 `unifiedPolicyJson` 非空时直接作为单一权威源，消除顶层默认值回退覆盖歧义；

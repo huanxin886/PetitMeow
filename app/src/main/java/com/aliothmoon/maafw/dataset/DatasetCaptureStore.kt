@@ -1,14 +1,12 @@
 package com.aliothmoon.maafw.dataset
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.media.ScreenshotPipeline
+import com.aliothmoon.maafw.media.ScreenshotProfile
 import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -16,8 +14,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -420,7 +416,7 @@ class DatasetCaptureStore(
                 indexFile.readLines(Charsets.UTF_8).filter { line ->
                     if (line.isBlank()) return@filter false
                     val obj = runCatching { META_JSON.parseToJsonElement(line).jsonObject }.getOrNull() ?: return@filter false
-                    obj["run"]?.asStringOrEmpty() in existingRuns
+                    (obj["run"]?.asStringOrEmpty() ?: "") in existingRuns
                 }
             }.getOrDefault(emptyList())
             runCatching {
@@ -528,11 +524,7 @@ class DatasetCaptureStore(
         const val BACKEND_MAX_FRAME_BYTES = 512 * 1024
 
         /** 轻量化阶梯 JPEG 压缩画质档位 */
-        val LIGHT_JPEG_QUALITY_STEPS = intArrayOf(78, 66, 54, 42)
-        private val EMERGENCY_JPEG_QUALITY_STEPS = intArrayOf(36, 30)
-        private const val MIN_DOWNSCALE_SIDE_PX = 320
-        private const val DOWNSCALE_FACTOR = 0.75
-        private const val MAX_DOWNSCALE_ROUNDS = 5
+        val LIGHT_JPEG_QUALITY_STEPS = ScreenshotProfile.TELEMETRY_OPTIMIZE.qualitySteps
 
         const val REDACTED_IP = "[REDACTED_IP]"
 
@@ -554,25 +546,15 @@ class DatasetCaptureStore(
                 .take(48)
                 .ifEmpty { "shot" }
 
-        /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，保持原始宽高比 */
+        /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，委托 [ScreenshotPipeline]。 */
         internal fun scaleDimensionsToMaxLongSide(
             width: Int,
             height: Int,
             maxLongSidePx: Int = MAX_LONG_SIDE_PX,
-        ): Pair<Int, Int> {
-            if (width <= 0 || height <= 0) return 0 to 0
-            val safeMax = maxLongSidePx.coerceAtLeast(1)
-            val longSide = max(width, height)
-            if (longSide <= safeMax) return width to height
-            val scale = safeMax.toDouble() / longSide.toDouble()
-            return max(1, (width * scale).roundToInt()) to max(1, (height * scale).roundToInt())
-        }
+        ): Pair<Int, Int> = ScreenshotPipeline.scaleDimensionsToMaxLongSide(width, height, maxLongSidePx)
 
         /**
-         * 纯 JVM 可单测的轻量化阶梯压缩选择器：
-         * 先将最长边等比缩放到 `<= maxLongSidePx`（960px），再沿 `78 -> 66 -> 54 -> 42` 压到
-         * `<= targetMaxBytes`（默认 112 KiB，且恒 `<= 512 KiB`）；仍超限时按 `0.75x` 逐轮降分辨率并尝试兜底档，
-         * 仍无法达标时返回 null 安全丢弃。
+         * 纯 JVM 可单测的轻量化阶梯压缩选择器（委托 [ScreenshotPipeline]，保持 `78->66->54->42` 与 `<= 112 KiB` 契约）。
          */
         internal fun selectLightCompressedPayload(
             width: Int,
@@ -580,29 +562,15 @@ class DatasetCaptureStore(
             targetMaxBytes: Int = MAX_FRAME_BYTES,
             maxLongSidePx: Int = MAX_LONG_SIDE_PX,
             encode: (targetW: Int, targetH: Int, quality: Int) -> ByteArray?,
-        ): ByteArray? {
-            val cap = targetMaxBytes.coerceAtMost(BACKEND_MAX_FRAME_BYTES)
-            if (width <= 0 || height <= 0 || cap <= 0) return null
-            var (curW, curH) = scaleDimensionsToMaxLongSide(width, height, maxLongSidePx)
-            if (curW <= 0 || curH <= 0) return null
-            for (round in 0..MAX_DOWNSCALE_ROUNDS) {
-                for (q in LIGHT_JPEG_QUALITY_STEPS) {
-                    val bytes = encode(curW, curH, q) ?: continue
-                    if (bytes.isNotEmpty() && bytes.size <= cap) return bytes
-                }
-                if (minOf(curW, curH) <= MIN_DOWNSCALE_SIDE_PX) break
-                val nextW = max(1, (curW * DOWNSCALE_FACTOR).roundToInt())
-                val nextH = max(1, (curH * DOWNSCALE_FACTOR).roundToInt())
-                if (nextW == curW && nextH == curH) break
-                curW = nextW
-                curH = nextH
-            }
-            for (q in EMERGENCY_JPEG_QUALITY_STEPS) {
-                val bytes = encode(curW, curH, q) ?: continue
-                if (bytes.isNotEmpty() && bytes.size <= cap) return bytes
-            }
-            return null
-        }
+        ): ByteArray? = ScreenshotPipeline.selectCompressedPayload(
+            width = width,
+            height = height,
+            profile = ScreenshotProfile.TELEMETRY_OPTIMIZE,
+            maxBytesOverride = targetMaxBytes.coerceAtMost(BACKEND_MAX_FRAME_BYTES),
+            maxLongSideOverride = maxLongSidePx,
+            capInitialLongSide = true,
+            encode = encode,
+        )
 
         /** 对采集元信息文本执行脱敏：叠加 TelemetryScrubber + IPv4/IPv6 剥离，保证 0 UID/Token/IP */
         fun scrubCaptureText(input: String, dynamicSecrets: Collection<String> = emptyList()): String {
@@ -679,74 +647,15 @@ private fun JsonElement.asStringOrEmpty(): String =
     (this as? JsonPrimitive)?.content.orEmpty()
 
 /**
- * 生产默认纯内存管线：直接解码原始字节 → 100% 经 [UidMasker.maskBottomRightUid] 涂黑右下角 UID →
- * 等比缩放至最长边 `<= maxLongSidePx`（缩放后再次补涂黑防止双线性插值边缘渗漏）→
- * 按阶梯画质 `78 -> 66 -> 54 -> 42` 压缩至 `<= targetMaxBytes`（目标 112 KiB，严守 `< 512 KiB`）。
+ * 生产默认纯内存管线：统一委托 [ScreenshotPipeline.processForTelemetryOptimize]，
+ * 保证 100% 右下角 UID 涂黑、等比缩放（`<= maxLongSidePx`）与 `78->66->54->42` 阶梯压缩（`<= targetMaxBytes`）。
  */
 private fun defaultMaskAndCompressBytesToJpeg(
     rawBytes: ByteArray,
     targetMaxBytes: Int,
     maxLongSidePx: Int,
-): ByteArray? = runCatching {
-    if (rawBytes.isEmpty()) return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-    val rawW = bounds.outWidth
-    val rawH = bounds.outHeight
-    if (rawW <= 0 || rawH <= 0) return null
-
-    // 先按 2 倍目标长边做 OOM 安全采样解码，避免超高分屏整帧直接爆内存
-    val decodeCap = maxLongSidePx.coerceAtLeast(320) * 2
-    var sampleSize = 1
-    while (max(rawW / sampleSize, rawH / sampleSize) > decodeCap) {
-        sampleSize *= 2
-    }
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inMutable = true
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
-    val masked = UidMasker.maskBottomRightUid(decoded)
-    var cachedScaleW = masked.width
-    var cachedScaleH = masked.height
-    var cachedScaled: Bitmap? = null
-    try {
-        DatasetCaptureStore.selectLightCompressedPayload(
-            width = masked.width,
-            height = masked.height,
-            targetMaxBytes = targetMaxBytes,
-            maxLongSidePx = maxLongSidePx,
-        ) { targetW, targetH, quality ->
-            val target = if (targetW == masked.width && targetH == masked.height) {
-                masked
-            } else {
-                if (cachedScaled == null || cachedScaleW != targetW || cachedScaleH != targetH) {
-                    cachedScaled?.recycle()
-                    val scaled = Bitmap.createScaledBitmap(masked, targetW, targetH, true)
-                    // 缩放后复涂黑，消除双线性滤波沿 UID 边界引入的非黑像素
-                    val reMasked = UidMasker.maskBottomRightUid(scaled)
-                    if (reMasked !== scaled) scaled.recycle()
-                    cachedScaled = reMasked
-                    cachedScaleW = targetW
-                    cachedScaleH = targetH
-                }
-                cachedScaled ?: return@selectLightCompressedPayload null
-            }
-            ByteArrayOutputStream(minOf(targetMaxBytes, 64 * 1024)).use { out ->
-                if (!target.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                    null
-                } else {
-                    out.toByteArray()
-                }
-            }
-        }
-    } finally {
-        cachedScaled?.recycle()
-        if (masked !== decoded) masked.recycle()
-        decoded.recycle()
-    }
-}.getOrElse {
-    Timber.w(it, "DatasetCapture: in-memory mask/compress failed")
-    null
-}
+): ByteArray? = ScreenshotPipeline.processForTelemetryOptimize(
+    rawBytes = rawBytes,
+    maxBytes = targetMaxBytes.coerceAtMost(DatasetCaptureStore.BACKEND_MAX_FRAME_BYTES),
+    maxLongSidePx = maxLongSidePx,
+)

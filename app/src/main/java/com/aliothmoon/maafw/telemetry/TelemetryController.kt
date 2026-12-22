@@ -48,6 +48,7 @@ import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SafeTelemetryTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import kotlinx.coroutines.CoroutineDispatcher
@@ -287,6 +288,8 @@ class TelemetryController internal constructor(
         val resolution: String,
         val safeInsets: String,
         val inferenceEp: String,
+        var traceId: String? = null,
+        var spanId: String? = null,
     ) {
         var activeTask: LocalTaskState? = null
         var lastIndex = -1
@@ -456,6 +459,10 @@ class TelemetryController internal constructor(
 
     /** 由 [TelemetryHook] 在任务投递前调用；若已有其他在跑会话尚未结束，仅暂存待激活，绝不覆写在跑会话状态（[H-06]）。 */
     fun begin(executionId: String, plan: RunPlan) {
+        val runTraceId = TraceContext.sanitizeTraceId(plan.traceId)
+            ?: TraceContext.sanitizeTraceId(plan.piEnv[PetitAgentEnv.KEY_TRACE_ID])
+        val runSpanId = TraceContext.sanitizeSpanId(plan.spanId)
+            ?: TraceContext.sanitizeSpanId(plan.piEnv[PetitAgentEnv.KEY_SPAN_ID])
         val (enabled, activated) = synchronized(lock) {
             pendingPlans[executionId] = plan
             tracer.begin(executionId, plan)
@@ -463,7 +470,7 @@ class TelemetryController internal constructor(
             val shouldActivate = existing == null || existing.runId == executionId
             if (shouldActivate) {
                 localRun = createLocalRunState(executionId, plan)
-                metricsAccumulator.beginRun(executionId, clock())
+                metricsAccumulator.beginRun(executionId, clock(), traceId = runTraceId, spanId = runSpanId)
             }
             (active != null) to shouldActivate
         }
@@ -471,6 +478,8 @@ class TelemetryController internal constructor(
             scope.launch(ioDispatcher) {
                 loadAndCacheSecrets()
                 if (synchronized(lock) { active == null }) return@launch
+                if (runTraceId != null) runtime.setTag("trace.id", runTraceId)
+                if (runSpanId != null) runtime.setTag("span.id", runSpanId)
                 val tags = runCatching { collectRunTags() }.getOrNull().orEmpty()
                 if (tags.isNotEmpty()) {
                     synchronized(lock) {
@@ -542,6 +551,10 @@ class TelemetryController internal constructor(
             safeInsets = env[PetitAgentEnv.KEY_SAFE_INSETS] ?: "0,0,0,0",
             inferenceEp = env[PetitAgentEnv.KEY_INFERENCE_EP]?.takeIf(String::isNotBlank)
                 ?: settings.aiInferenceEp.value.wire,
+            traceId = TraceContext.sanitizeTraceId(plan?.traceId)
+                ?: TraceContext.sanitizeTraceId(env[PetitAgentEnv.KEY_TRACE_ID]),
+            spanId = TraceContext.sanitizeSpanId(plan?.spanId)
+                ?: TraceContext.sanitizeSpanId(env[PetitAgentEnv.KEY_SPAN_ID]),
         )
     }
 
@@ -549,10 +562,11 @@ class TelemetryController internal constructor(
         val existing = localRun
         if (existing != null && existing.runId == executionId) return existing
         val plan = pendingPlans.remove(executionId)
+        val created = createLocalRunState(executionId, plan)
         if (metricsAccumulator.snapshot().runId != executionId) {
-            metricsAccumulator.beginRun(executionId, clock())
+            metricsAccumulator.beginRun(executionId, clock(), traceId = created.traceId, spanId = created.spanId)
         }
-        return createLocalRunState(executionId, plan).also { localRun = it }
+        return created.also { localRun = it }
     }
 
     private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): DiagnosticsOutcome {
@@ -603,6 +617,12 @@ class TelemetryController internal constructor(
                             val payload = parsePetitMetricLine(line) ?: return@forEach
                             val eventName = payload.extras["event"]
                             if (eventName != null && eventName in OP_TIMING_EVENT_NAMES) {
+                                if (run.traceId == null) {
+                                    run.traceId = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
+                                }
+                                if (run.spanId == null) {
+                                    run.spanId = TraceContext.sanitizeSpanId(payload.extras["span_id"])
+                                }
                                 val owner = run.activeTask ?: return@forEach
                                 if (!owner.acceptsOpTiming(run.runId, payload)) return@forEach
                                 if (consumeOpTimingPayload(owner.opTimingAggregator, eventName, payload)) {
@@ -995,6 +1015,8 @@ class TelemetryController internal constructor(
             stderrTail = run.stderrTail.toList(),
             inferenceEp = run.inferenceEp,
             modelEpNotes = snap.modelEpNotes,
+            traceId = run.traceId,
+            spanId = run.spanId,
         )
         cacheFinishedLocalReportLocked(rawReport)
         val auth = authoritativeSnapshotFlow?.value
@@ -1154,7 +1176,7 @@ class TelemetryController internal constructor(
             val (mainSameGen, secondarySameGen) = synchronized(lock) {
                 val act = active
                 val mainOk = act != null && consentGeneration == ctx.consentGen
-                val secOk = mainOk && act!!.attachMaskedScreenshot && secondaryConsentGeneration == ctx.secondaryGen
+                val secOk = mainOk && act.attachMaskedScreenshot && secondaryConsentGeneration == ctx.secondaryGen
                 mainOk to secOk
             }
             if (!mainSameGen) return@launch

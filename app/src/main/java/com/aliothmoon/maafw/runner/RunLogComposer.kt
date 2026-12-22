@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.i18n.UiText
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.contentOrNull
  */
 class RunLogComposer(
     private val onMetric: ((ParsedMetricPayload) -> Unit)? = LiveRunMetricsBus::recordMetric,
+    private val onTraceContext: ((roundIndex: Int?, opStage: String?) -> Unit)? = null,
 ) {
 
     private var lastKind: RunLogKind? = null
@@ -151,6 +153,9 @@ class RunLogComposer(
             if (isPetitMetricLine(event.line)) {
                 val payload = parsePetitMetricLine(event.line) ?: return null
                 onMetric?.invoke(payload)
+                if (payload.extras["event"] == OP_TIMING_EVENT_ROUND_METRICS) {
+                    payload.roundIndexOrNull()?.let { r -> onTraceContext?.invoke(r, null) }
+                }
                 when (payload.extras["event"]) {
                     "route_stall_begin" -> return Composed(
                         RunLogKind.Warning,
@@ -172,6 +177,9 @@ class RunLogComposer(
                 return null
             }
             parseStructuredAgentLine(event.line)?.let { parsed ->
+                if (parsed.roundIndex != null || parsed.opStage != null) {
+                    onTraceContext?.invoke(parsed.roundIndex, parsed.opStage)
+                }
                 return Composed(parsed.kind, uiTextFromProject(parsed.text))
             }
         }

@@ -1,7 +1,8 @@
 package com.aliothmoon.maafw.runner
 
+import com.aliothmoon.maafw.media.ScreenshotCleanupPolicy
+import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.notification.NotificationCenter
-import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
 import com.aliothmoon.maafw.notification.NotificationRuntimeEventBus
 import com.aliothmoon.maafw.notification.NotificationScheduler
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 
@@ -32,6 +34,8 @@ class NotificationHook(
     private val scope: CoroutineScope? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val scheduler: NotificationScheduler? = null,
+    private val screenshotCacheDir: () -> File = ScreenshotPipeline::defaultNotificationCacheDir,
+    private val screenshotCleanupPolicy: ScreenshotCleanupPolicy = ScreenshotCleanupPolicy(),
 ) : RunEnvHook {
 
     override val id: String = "notification"
@@ -190,13 +194,43 @@ class NotificationHook(
             } catch (err: Throwable) {
                 Timber.w(err, "flush coalesced notifications on release failed")
             }
-            center.onRunFinished(
-                reason = reason,
-                stoppedAtLimit = ctx.stoppedAtLimit.get(),
-                screenshot = ctx.endScreenshot.get()?.let(::NotificationImage),
-                permit = permit,
-                runMeta = runMeta,
-            )
+            val rawEndShot = ctx.endScreenshot.getAndSet(null)
+            val cacheDir = runCatching { screenshotCacheDir() }.getOrNull()
+            val stagedFile = if (rawEndShot != null && rawEndShot.isNotEmpty() && cacheDir != null) {
+                ScreenshotPipeline.stageNotificationScreenshotBytes(
+                    rawBytes = rawEndShot,
+                    executionId = ctx.executionId,
+                    cacheDir = cacheDir,
+                    nowMs = clock(),
+                )
+            } else {
+                null
+            }
+            if (rawEndShot != null && rawEndShot.isNotEmpty() && stagedFile == null) {
+                Timber.w("NotificationHook: failed to stage completion screenshot for run=%s; dropping attachment", ctx.executionId)
+            }
+            try {
+                center.onRunFinished(
+                    reason = reason,
+                    stoppedAtLimit = ctx.stoppedAtLimit.get(),
+                    screenshot = null,
+                    permit = permit,
+                    runMeta = runMeta,
+                    screenshotFile = stagedFile,
+                )
+            } finally {
+                runCatching { stagedFile?.delete() }
+                if (cacheDir != null) {
+                    runCatching {
+                        ScreenshotPipeline.cleanupExpiredScreenshots(
+                            cacheDir = cacheDir,
+                            policy = screenshotCleanupPolicy,
+                            nowMs = clock(),
+                            allowedParentRoot = cacheDir.parentFile,
+                        )
+                    }.onFailure { Timber.w(it, "cleanup expired notification screenshots failed") }
+                }
+            }
         }
     }
 }

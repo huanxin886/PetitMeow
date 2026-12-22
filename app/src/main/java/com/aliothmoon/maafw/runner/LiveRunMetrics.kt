@@ -16,6 +16,7 @@ import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_TASK_TIMING
 import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -199,7 +200,7 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
             if (num != null && num.isFinite()) {
                 // 操作耗时与漏斗事件的顶层数值字段走强类型 JSON 解码，绝不落入通用 counters 污染业务计数
                 if (isOpTimingEvent) {
-                    if (k.startsWith("metric_") || k == "task_attempt" || k == "taskAttempt") {
+                    if (k.startsWith("metric_") || k == "task_attempt" || k == "taskAttempt" || k == "round_index") {
                         prim.contentOrNull?.takeIf(String::isNotBlank)?.let { extras[k] = it }
                     }
                 } else {
@@ -279,6 +280,8 @@ data class LiveRunMetricsSnapshot(
     val taskOpTimings: List<OpTimingEntry> = emptyList(),
     val fishingFunnel: FishingFunnelSummary? = null,
     val totalRounds: Int = 0,
+    val traceId: String? = null,
+    val spanId: String? = null,
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -327,7 +330,12 @@ class LiveRunMetricsAccumulator(
     private val _state = MutableStateFlow(LiveRunMetricsSnapshot.EMPTY)
     val state: StateFlow<LiveRunMetricsSnapshot> = _state.asStateFlow()
 
-    fun beginRun(runId: String, startedAtMs: Long = clock()) {
+    fun beginRun(
+        runId: String,
+        startedAtMs: Long = clock(),
+        traceId: String? = null,
+        spanId: String? = null,
+    ) {
         synchronized(lock) {
             fpsTracker.reset()
             counters.clear()
@@ -339,6 +347,8 @@ class LiveRunMetricsAccumulator(
                 runId = runId,
                 startedAtMs = startedAtMs,
                 updatedAtMs = startedAtMs,
+                traceId = TraceContext.sanitizeTraceId(traceId),
+                spanId = TraceContext.sanitizeSpanId(spanId),
             )
             _state.value = current
         }
@@ -410,6 +420,8 @@ class LiveRunMetricsAccumulator(
                 -> {
                     if (!consumeOpTimingPayload(opTimingAggregator, eventName, payload)) return
                     val timingSnap = opTimingAggregator.snapshot()
+                    val payloadTraceId = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
+                    val payloadSpanId = TraceContext.sanitizeSpanId(payload.extras["span_id"])
                     current = current.copy(
                         lastRoundTiming = timingSnap.lastRound,
                         slowRounds = timingSnap.slowRounds,
@@ -417,6 +429,8 @@ class LiveRunMetricsAccumulator(
                         modelTimings = timingSnap.modelTimings.map { it.toModelTimingEntry() },
                         fishingFunnel = timingSnap.fishingFunnel,
                         totalRounds = timingSnap.totalRounds,
+                        traceId = current.traceId ?: payloadTraceId,
+                        spanId = current.spanId ?: payloadSpanId,
                         startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                         updatedAtMs = now,
                     )
@@ -694,6 +708,15 @@ private fun JsonObject.intValue(key: String): Int? =
 
 private fun JsonObject.longValue(key: String): Long? =
     (this[key] as? JsonPrimitive)?.longOrNull
+
+/** 从 `round_metrics` 等指标载荷中提取合法非负轮次号 `round_index`。 */
+internal fun ParsedMetricPayload.roundIndexOrNull(): Int? {
+    extras["round_index"]?.toIntOrNull()?.takeIf { it >= 0 }?.let { return it }
+    counters["round_index"]?.toInt()?.takeIf { it >= 0 }?.let { return it }
+    val raw = rawJson?.takeIf(String::isNotBlank) ?: return null
+    val obj = runCatching { METRIC_JSON.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
+    return obj.intValue("round_index")?.takeIf { it >= 0 }
+}
 
 /**
  * 将 `round_metrics` / `task_timing` / `fishing_funnel_summary` 载荷交给 [OpTimingAggregator] 消费；

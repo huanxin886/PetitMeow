@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressBus
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -314,6 +315,8 @@ class RunLauncher(
             }.getOrDefault(emptyMap())
 
             val resilienceCfg = queueResilience()
+            val runTraceId = TraceContext.generateTraceId()
+            val runSpanId = TraceContext.generateSpanId()
             val built = RunPlanBuilder.build(
                 project.definition,
                 config,
@@ -327,6 +330,8 @@ class RunLauncher(
                 albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
                 continueOnFailure = resilienceCfg.continueOnFailure,
                 maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,
+                traceId = runTraceId,
+                spanId = runSpanId,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks

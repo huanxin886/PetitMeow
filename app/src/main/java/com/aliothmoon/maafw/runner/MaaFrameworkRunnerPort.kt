@@ -31,6 +31,7 @@ import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.MaaDispatchers
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -990,6 +991,10 @@ class MaaFrameworkRunnerPort(
                 accountSaltFile = if (saltSynced) PetitAgentEnv.accountSaltFile(effectivePiRoot).absolutePath else null,
                 multiAccountStatsEnabled = AccountScopedStatsBus.registryState.value.multiAccountEnabled,
                 fishDetLut = fishDetLutProvider(),
+                debugMode = debugMode(),
+                traceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId(),
+                spanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId(),
+                runId = executionId,
             ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,

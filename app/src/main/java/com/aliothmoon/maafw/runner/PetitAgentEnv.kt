@@ -7,6 +7,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -44,6 +45,15 @@ object PetitAgentEnv {
     const val KEY_FISH_DET_LUT_WB = "PETIT_FISH_DET_LUT_WB"
     const val KEY_FISH_DET_LUT_GAIN_MAX = "PETIT_FISH_DET_LUT_GAIN_MAX"
     const val KEY_FISH_DET_LUT_UPDATE_INTERVAL = "PETIT_FISH_DET_LUT_UPDATE_INTERVAL"
+    const val KEY_LOG_LEVEL = "PETIT_LOG_LEVEL"
+    const val KEY_TRACE_ID = "PETIT_TRACE_ID"
+    const val KEY_SPAN_ID = "PETIT_SPAN_ID"
+    const val KEY_RUN_ID = "PETIT_RUN_ID"
+
+    const val LOG_LEVEL_DEBUG = "debug"
+    const val LOG_LEVEL_INFO = "info"
+
+    private const val MAX_ENV_RUN_ID_LENGTH = 128
 
     private const val MIN_VALID_DISPLAY_DPI = 80
     private const val MAX_VALID_DISPLAY_DPI = 1200
@@ -102,6 +112,21 @@ object PetitAgentEnv {
             "virtual"
         }
 
+    /** 与 App「调试模式」联动的跨端 C++ 运行期日志级别：开启调试传 `"debug"`，关闭传 `"info"`。 */
+    fun logLevelValue(debugMode: Boolean): String =
+        if (debugMode) LOG_LEVEL_DEBUG else LOG_LEVEL_INFO
+
+    internal fun sanitizeRunIdForEnv(runId: String?): String? {
+        val raw = runId?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val cleaned = buildString(minOf(raw.length, MAX_ENV_RUN_ID_LENGTH)) {
+            for (c in raw) {
+                if (length >= MAX_ENV_RUN_ID_LENGTH) break
+                if (c >= ' ' && c != '\u007F') append(c)
+            }
+        }.trim()
+        return cleaned.ifEmpty { null }
+    }
+
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
     fun accountSaltFile(piRoot: File): File = File(piRoot, ACCOUNT_SALT_FILE_NAME)
@@ -148,6 +173,10 @@ object PetitAgentEnv {
         accountSaltFile: String? = null,
         multiAccountStatsEnabled: Boolean? = null,
         fishDetLut: FishDetLutConfig? = null,
+        debugMode: Boolean? = null,
+        traceId: String? = null,
+        spanId: String? = null,
+        runId: String? = null,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -212,6 +241,12 @@ object PetitAgentEnv {
                     FishDetLutConfig.sanitizeUpdateInterval(fishDetLut.updateInterval).toString(),
                 )
             }
+            if (debugMode != null) {
+                put(KEY_LOG_LEVEL, logLevelValue(debugMode))
+            }
+            TraceContext.sanitizeTraceId(traceId)?.let { put(KEY_TRACE_ID, it) }
+            TraceContext.sanitizeSpanId(spanId)?.let { put(KEY_SPAN_ID, it) }
+            sanitizeRunIdForEnv(runId)?.let { put(KEY_RUN_ID, it) }
         }
     }
 

@@ -445,6 +445,8 @@ private fun rememberLiveFallbackReport(
         tasks = taskRows,
         recentLogs = renderedProgress,
         stderrTail = renderedStderr,
+        traceId = liveMetrics.traceId,
+        spanId = liveMetrics.spanId,
     )
 }
 
@@ -504,6 +506,11 @@ private fun SummaryMetricsTab(
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                        RunTraceCorrelationBadges(
+                            traceId = report.traceId,
+                            totalRounds = report.tasks.sumOf { it.totalRounds }.takeIf { it > 0 }
+                                ?: (liveMetrics?.totalRounds ?: 0),
                         )
                     }
                     Text(
@@ -566,6 +573,7 @@ private fun SummaryMetricsTab(
                     liveSlowRounds = liveMetrics?.slowRounds.orEmpty(),
                     liveFishingFunnel = liveMetrics?.fishingFunnel,
                     liveTotalRounds = liveMetrics?.totalRounds ?: 0,
+                    traceId = report.traceId,
                 )
             }
         }

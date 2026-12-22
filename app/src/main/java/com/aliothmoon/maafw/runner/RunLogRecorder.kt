@@ -8,6 +8,7 @@ import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
@@ -105,6 +106,8 @@ class RunLogRecorder(
         val errorCode: String? = null,
         val causeEventId: String? = null,
         val outcome: String? = null,
+        val roundIndex: Int? = null,
+        val opStage: String? = null,
     )
 
     private class Session(
@@ -224,6 +227,8 @@ class RunLogRecorder(
         )
         val instanceIds = snapshot.tasks.take(plan.tasks.size).map { it.taskInstanceId }
 
+        val runTraceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId()
+        val runSpanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId()
         val writer = store.open(
             startedAt = nowMs,
             tasks = plan.tasks.map { it.taskName },
@@ -231,6 +236,8 @@ class RunLogRecorder(
             appSessionId = progressAggregator.appSessionId,
             executionId = executionId,
             taskInstanceIds = instanceIds,
+            traceId = runTraceId,
+            spanId = runSpanId,
         )
         if (writer == null) {
             markLocalStorageDegraded("session_log_open_failed")
@@ -243,6 +250,8 @@ class RunLogRecorder(
             initialTraceContext = TraceContext(
                 appSessionId = progressAggregator.appSessionId,
                 executionId = executionId,
+                traceId = runTraceId,
+                spanId = runSpanId,
             ),
         )
         sessions[executionId] = session
@@ -375,8 +384,12 @@ class RunLogRecorder(
                 taskInstanceId = taskInstanceId,
                 taskAttempt = taskAttempt,
             )
-            // 进入新任务实例或新重试轮次时清空上一任务的 stage/errorCode，避免跨任务错误码残留
-            session.activeTraceContext = if (switched) updated.withStage(null).withError(null) else updated
+            // 进入新任务实例或新重试轮次时清空上一任务的 stage/roundIndex/errorCode，避免跨任务上下文残留
+            session.activeTraceContext = if (switched) {
+                updated.withStage(opStage = null, roundIndex = TraceContext.UNSET_ROUND_INDEX).withError(null)
+            } else {
+                updated
+            }
         }
         val snap = progressAggregator.onTaskStarted(
             executionId = executionId,
@@ -685,7 +698,11 @@ class RunLogRecorder(
                         taskInstanceId = instanceId,
                         taskAttempt = event.taskAttempt,
                     )
-                    session.activeTraceContext = if (switched) updated.withStage(null).withError(null) else updated
+                    session.activeTraceContext = if (switched) {
+                        updated.withStage(opStage = null, roundIndex = TraceContext.UNSET_ROUND_INDEX).withError(null)
+                    } else {
+                        updated
+                    }
                 }
                 val snap = progressAggregator.onTaskStarted(
                     executionId = envelope.executionId,
@@ -788,6 +805,50 @@ class RunLogRecorder(
             is RunnerEvent.ExecutionFinished -> {
                 reconcileExecutionResult(envelope.executionId, event.result, session, nowMs)
                 LineMetadata()
+            }
+
+            is RunnerEvent.AgentOutput -> {
+                if (!event.fromStderr && session != null) {
+                    if (isPetitMetricLine(event.line)) {
+                        parsePetitMetricLine(event.line)?.let { payload ->
+                            if (payload.extras["event"] == OP_TIMING_EVENT_ROUND_METRICS) {
+                                val roundIdx = payload.roundIndexOrNull()
+                                val mTrace = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
+                                val mSpan = TraceContext.sanitizeSpanId(payload.extras["span_id"])
+                                val prev = session.activeTraceContext
+                                session.activeTraceContext = prev.copy(
+                                    roundIndex = roundIdx ?: prev.roundIndex,
+                                    traceId = prev.traceId ?: mTrace,
+                                    spanId = prev.spanId ?: mSpan,
+                                )
+                            }
+                        }
+                    } else {
+                        parseStructuredAgentLine(event.line)?.let { parsed ->
+                            val prev = session.activeTraceContext
+                            if (parsed.roundIndex != null || parsed.opStage != null) {
+                                session.activeTraceContext = prev.copy(
+                                    roundIndex = parsed.roundIndex ?: prev.roundIndex,
+                                    opStage = parsed.opStage ?: prev.opStage,
+                                )
+                            }
+                            val updatedCtx = session.activeTraceContext
+                            return LineMetadata(
+                                taskInstanceId = updatedCtx.taskInstanceId,
+                                taskAttempt = updatedCtx.taskAttempt,
+                                roundIndex = parsed.roundIndex ?: updatedCtx.roundIndex.takeIf { it >= 0 },
+                                opStage = parsed.opStage ?: updatedCtx.opStage,
+                            )
+                        }
+                    }
+                }
+                val ctx = session?.activeTraceContext
+                LineMetadata(
+                    taskInstanceId = ctx?.taskInstanceId,
+                    taskAttempt = ctx?.taskAttempt,
+                    roundIndex = ctx?.roundIndex?.takeIf { it >= 0 },
+                    opStage = ctx?.opStage,
+                )
             }
 
             is RunnerEvent.AgentExited -> {
@@ -958,6 +1019,10 @@ class RunLogRecorder(
                 errorCode = metadata.errorCode,
                 causeEventId = metadata.causeEventId,
                 outcome = metadata.outcome,
+                traceId = ctx.traceId,
+                spanId = ctx.spanId,
+                roundIndex = metadata.roundIndex ?: ctx.roundIndex.takeIf { it >= 0 },
+                opStage = metadata.opStage ?: ctx.opStage,
             ),
         )
     }

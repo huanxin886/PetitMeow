@@ -994,6 +994,8 @@
     <string name="notification_include_log_details">Attach the run log to the message</string>
     <string name="notification_attach_screenshot">Attach screenshot to completion push</string>
     <string name="notification_attach_screenshot_desc">When all tasks finish, the target app screen is captured and pushed too, including any account details on it. Only Telegram, Discord, Discord Webhook, SMTP and KOOK support images</string>
+    <string name="notification_mask_screenshot_uid">Mask bottom-right UID in screenshot</string>
+    <string name="notification_mask_screenshot_uid_desc">Enabled by default. Automatically blacks out the bottom-right game UID before sending so group chats do not expose your account; if masking fails, only text is sent</string>
     <string name="notification_section_test">Test push</string>
     <string name="notification_test_title">Test notification</string>
     <string name="notification_test_message">This is a test notification from MaaFwApp</string>
@@ -3377,6 +3379,9 @@
     <string name="diag_op_timing_err_badge_fmt">err %1$d</string>
     <string name="diag_op_timing_slow_rounds_title_fmt">Slow Rounds (%1$d)</string>
     <string name="diag_op_timing_slow_round_item_fmt">Round #%1$d · %2$s</string>
+    <string name="diag_trace_id_badge_fmt">Trace %1$s</string>
+    <string name="diag_trace_round_assoc_fmt">Trace %1$s · Round #%2$d</string>
+    <string name="diag_trace_total_rounds_fmt">Trace %1$s · %2$d rounds</string>
     <string name="diag_op_timing_funnel_title">Fishing Funnel</string>
     <string name="diag_op_timing_funnel_line_fmt">casts %1$d · catches %2$d · pre-bite %3$d · lost %4$d · empty %5$d · reject %6$d · cancel %7$d</string>
     <string name="diag_op_cat_round">Round</string>

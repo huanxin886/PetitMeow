@@ -40,10 +40,41 @@ import io.github.huanxin886.petitmeow.core.logging.ModelTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_ORDER
 import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.logging.mergePositiveMin
 import io.github.huanxin886.petitmeow.core.logging.weightedMergeP50
 import java.util.Locale
 import kotlin.math.max
+
+/**
+ * 在诊断报告头卡简洁展示本轮 `Trace ID`（前 8–12 位短码）与总轮次关联徽章，零弹窗、亮暗主题自适应。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RunTraceCorrelationBadges(
+    traceId: String?,
+    totalRounds: Int = 0,
+    modifier: Modifier = Modifier,
+) {
+    val shortId = TraceContext.shortTraceId(traceId, length = TraceContext.DEFAULT_SHORT_TRACE_LENGTH) ?: return
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val label = if (totalRounds > 0) {
+            stringResource(R.string.diag_trace_total_rounds_fmt, shortId, totalRounds)
+        } else {
+            stringResource(R.string.diag_trace_id_badge_fmt, shortId)
+        }
+        TaskInlineBadge(
+            label = label,
+            contentColor = MaaTheme.palette.info.content,
+            containerColor = MaaTheme.palette.info.container,
+            monospace = true,
+        )
+    }
+}
 
 /**
  * 诊断面板「操作耗时剖析」可展开卡片（独立拆分以保持 `RunDiagnosticsSheet.kt` 精简）。
@@ -59,6 +90,7 @@ internal fun OperationTimingProfileCard(
     liveSlowRounds: List<RoundTimingSnapshot> = emptyList(),
     liveFishingFunnel: FishingFunnelSummary? = null,
     liveTotalRounds: Int = 0,
+    traceId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val aggregated = remember(tasks, liveLastRound, liveTaskOpTimings, liveSlowRounds, liveFishingFunnel, liveTotalRounds) {
@@ -103,29 +135,40 @@ internal fun OperationTimingProfileCard(
         summary = summaryText,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-            if (aggregated.totalRounds > 0 || aggregated.slowRounds.isNotEmpty()) {
+            val shortTrace8 = TraceContext.shortTraceId(traceId, length = 8)
+            if (aggregated.totalRounds > 0 || aggregated.slowRounds.isNotEmpty() || shortTrace8 != null) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    TaskInlineBadge(
-                        label = stringResource(
-                            R.string.diag_op_timing_rounds_badge_fmt,
-                            aggregated.totalRounds,
-                            aggregated.slowRounds.size,
-                        ),
-                        contentColor = if (aggregated.slowRounds.isNotEmpty()) {
-                            MaaTheme.palette.warning.content
-                        } else {
-                            scheme.onSurfaceVariant
-                        },
-                        containerColor = if (aggregated.slowRounds.isNotEmpty()) {
-                            MaaTheme.palette.warning.container
-                        } else {
-                            scheme.surfaceContainerHigh
-                        },
-                        monospace = true,
-                    )
+                    if (shortTrace8 != null) {
+                        TaskInlineBadge(
+                            label = stringResource(R.string.diag_trace_id_badge_fmt, shortTrace8),
+                            contentColor = MaaTheme.palette.info.content,
+                            containerColor = MaaTheme.palette.info.container,
+                            monospace = true,
+                        )
+                    }
+                    if (aggregated.totalRounds > 0 || aggregated.slowRounds.isNotEmpty()) {
+                        TaskInlineBadge(
+                            label = stringResource(
+                                R.string.diag_op_timing_rounds_badge_fmt,
+                                aggregated.totalRounds,
+                                aggregated.slowRounds.size,
+                            ),
+                            contentColor = if (aggregated.slowRounds.isNotEmpty()) {
+                                MaaTheme.palette.warning.content
+                            } else {
+                                scheme.onSurfaceVariant
+                            },
+                            containerColor = if (aggregated.slowRounds.isNotEmpty()) {
+                                MaaTheme.palette.warning.container
+                            } else {
+                                scheme.surfaceContainerHigh
+                            },
+                            monospace = true,
+                        )
+                    }
                 }
             }
 
@@ -152,7 +195,7 @@ internal fun OperationTimingProfileCard(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     aggregated.slowRounds.takeLast(MAX_VISIBLE_SLOW_ROUNDS).asReversed().forEach { round ->
-                        SlowRoundRow(round = round)
+                        SlowRoundRow(round = round, shortTraceId = shortTrace8)
                     }
                 }
             }
@@ -358,10 +401,19 @@ private fun OperationTimingBarRow(
 }
 
 @Composable
-private fun SlowRoundRow(round: RoundTimingSnapshot) {
+private fun SlowRoundRow(round: RoundTimingSnapshot, shortTraceId: String? = null) {
     val scheme = MaterialTheme.colorScheme
     val topSummary = round.topOps(3).joinToString(" · ") { op ->
         "${op.tag.ifBlank { op.cat }} ${formatCompactMillis(op.exclMs)}"
+    }
+    val roundHeader = if (shortTraceId != null) {
+        "${stringResource(R.string.diag_trace_round_assoc_fmt, shortTraceId, round.roundIndex)} · ${formatCompactMillis(round.roundMs)}"
+    } else {
+        stringResource(
+            R.string.diag_op_timing_slow_round_item_fmt,
+            round.roundIndex,
+            formatCompactMillis(round.roundMs),
+        )
     }
     Surface(
         shape = RoundedCornerShape(MaaTheme.style.radii.inner),
@@ -373,11 +425,7 @@ private fun SlowRoundRow(round: RoundTimingSnapshot) {
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = stringResource(
-                    R.string.diag_op_timing_slow_round_item_fmt,
-                    round.roundIndex,
-                    formatCompactMillis(round.roundMs),
-                ),
+                text = roundHeader,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,

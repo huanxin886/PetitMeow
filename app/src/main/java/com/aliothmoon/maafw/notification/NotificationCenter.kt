@@ -4,6 +4,8 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.i18n.uiTextPlural
+import com.aliothmoon.maafw.media.ScreenshotPipeline
+import com.aliothmoon.maafw.media.ScreenshotProfile
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.withoutConnectCause
@@ -25,50 +27,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.io.File
 import java.text.SimpleDateFormat
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
-
-/** 单轮运行在启动时刻冻结的通知元信息（项目/配置名、开跑时间、人类可读任务名与任务域映射）。 */
-data class RunNotificationMeta(
-    val executionId: String,
-    val startedAtMs: Long,
-    val profileName: String? = null,
-    val plannedTaskCount: Int = 0,
-    val taskLabels: Map<String, String> = emptyMap(),
-    val taskInstanceLabels: Map<String, String> = emptyMap(),
-    val plannedTasks: List<TaskRef> = emptyList(),
-) {
-    fun labelFor(task: TaskResult): String {
-        val byInstance = task.taskInstanceId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
-        if (!byInstance.isNullOrBlank()) return byInstance
-        return taskLabels[task.taskName]?.takeIf(String::isNotBlank) ?: task.taskName
-    }
-
-    fun taskRefFor(taskName: String?, taskInstanceId: String = ""): TaskRef? {
-        val id = taskName?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        val display = taskInstanceId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
-            ?: taskLabels[id]?.takeIf(String::isNotBlank)
-            ?: id
-        return TaskDomainResolver.taskRefOf(
-            taskId = id,
-            taskInstanceId = taskInstanceId,
-            displayName = display,
-        )
-    }
-
-    fun taskRefsFromResults(results: List<TaskResult>): List<TaskRef> {
-        if (results.isEmpty()) return plannedTasks
-        return results.map { res ->
-            TaskDomainResolver.taskRefOf(
-                taskId = res.taskName,
-                taskInstanceId = res.taskInstanceId,
-                displayName = labelFor(res),
-            )
-        }
-    }
-}
 
 /**
  * 「什么时候该发什么通知」的唯一落点：系统通知、统一策略内核（过滤/免打扰/节流/合并/模板）与外部推送在这里汇合。
@@ -87,6 +50,16 @@ class NotificationCenter(
     private val observerScope: CoroutineScope? = null,
     val rateLimiter: NotificationRateLimiter = NotificationRateLimiter(clock = clock, zoneId = { zoneId }),
     private val timingBottlenecksProvider: () -> List<TimingBottleneckItem> = { emptyList() },
+    private val notificationScreenshotProcessor: (file: File, maskUid: Boolean) -> ByteArray? =
+        ScreenshotPipeline::processForNotification,
+    private val notificationScreenshotBytesProcessor: (bytes: ByteArray, maskUid: Boolean) -> ByteArray? =
+        { raw, maskUid ->
+            ScreenshotPipeline.processBytesToJpegBytes(
+                rawBytes = raw,
+                profile = ScreenshotProfile.NOTIFICATION_ATTACHMENT,
+                maskUid = maskUid,
+            )
+        },
 ) {
     /** 供 [NotificationScheduler] 订阅配置变更以秒级动态重排。 */
     val settingsFlow: Flow<NotificationSettings>
@@ -168,6 +141,7 @@ class NotificationCenter(
         screenshot: NotificationImage? = null,
         permit: NotificationRunPermit? = null,
         runMeta: RunNotificationMeta? = null,
+        screenshotFile: File? = null,
     ) {
         val result = (reason as? RunEndReason.Ran)?.result ?: return
         val nowMs = clock()
@@ -239,10 +213,33 @@ class NotificationCenter(
             nowMs = nowMs,
             bottlenecks = bottlenecks,
         )
-        val effectiveShot = screenshot.takeIf {
-            outcome.trigger == Trigger.COMPLETE && (permit == null || permit.canAttachScreenshot(current))
+        val maskUid = (permit?.initialSettings?.shouldMaskNotificationScreenshotUid() == true) ||
+            current.shouldMaskNotificationScreenshotUid()
+        val allowShot = outcome.trigger == Trigger.COMPLETE && (permit == null || permit.canAttachScreenshot(current))
+        val effectiveShot = when {
+            !allowShot -> null
+            screenshotFile != null -> processNotificationScreenshotFile(screenshotFile, maskUid)
+            screenshot != null -> processNotificationScreenshotImage(screenshot, maskUid)
+            else -> null
         }
         dispatchUnifiedExternal(report, policy, nowMs, image = effectiveShot, permit = permit, timingBottlenecks = bottlenecks)
+    }
+
+    /** 经统一 [ScreenshotPipeline.processForNotification] 处理通知结束附图；开启打码时 fail-closed 返回 null。 */
+    internal fun processNotificationScreenshotFile(file: File, maskUid: Boolean): NotificationImage? {
+        val bytes = runCatching { notificationScreenshotProcessor(file, maskUid) }
+            .onFailure { Timber.w(it, "NotificationCenter: notification screenshot processing failed (maskUid=%s)", maskUid) }
+            .getOrNull()
+        return bytes?.takeIf { it.isNotEmpty() }?.let(::NotificationImage)
+    }
+
+    /** 直传 [NotificationImage] 分支在开启打码时同样强制经 [ScreenshotPipeline] 脱敏（fail-closed 绝不外发原图）。 */
+    internal fun processNotificationScreenshotImage(image: NotificationImage, maskUid: Boolean): NotificationImage? {
+        if (!maskUid) return image
+        val bytes = runCatching { notificationScreenshotBytesProcessor(image.bytes, true) }
+            .onFailure { Timber.w(it, "NotificationCenter: direct notification screenshot masking failed (fail-closed)") }
+            .getOrNull()
+        return bytes?.takeIf { it.isNotEmpty() }?.let(::NotificationImage)
     }
 
     suspend fun onProgressTick(
@@ -785,11 +782,8 @@ class NotificationCenter(
 
     private enum class Trigger { COMPLETE, ERROR, SERVICE_DIED }
     private data class Outcome(
-        val title: UiText,
-        val body: UiText,
-        val isError: Boolean,
-        val trigger: Trigger,
-        val status: NotificationReportStatus,
+        val title: UiText, val body: UiText, val isError: Boolean,
+        val trigger: Trigger, val status: NotificationReportStatus,
     )
     private companion object {
         const val LOG_TAIL_LINES = 80
