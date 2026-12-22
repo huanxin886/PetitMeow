@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from test_eval_ocr_quant import EvalOcrQuantTests  # noqa: E402, F401
+from test_sanitizer_gate import HostSanitizerGateTests  # noqa: E402, F401
 from test_sign_manifest import SignManifestAndWorkflowGuardTests  # noqa: E402, F401
 REPO_ROOT = SCRIPTS_DIR.parent
 PWSH_BIN = shutil.which("pwsh")

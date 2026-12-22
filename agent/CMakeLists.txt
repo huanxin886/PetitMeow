@@ -62,8 +62,26 @@ endfunction()
 option(PETIT_BUILD_AGENT_BIN "Build libpetit_agent.so executable linked against MaaAgentServer" ON)
 option(PETIT_BUILD_TESTS "Build offline host unit tests" ON)
 option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemetry (enabled only for debug APK packaging)" OFF)
+option(PETIT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer for Linux/macOS host builds" OFF)
 set(MAA_SDK_INCLUDE_DIR "" CACHE PATH "Path to MaaFramework SDK include directory")
 set(MAA_SDK_LIB_DIR "" CACHE PATH "Path to directory containing libMaaAgentServer.so")
+
+if (PETIT_ENABLE_SANITIZERS)
+    if (ANDROID OR MSVC OR MINGW)
+        message(FATAL_ERROR "PETIT_ENABLE_SANITIZERS is only supported on Linux/macOS host GCC/Clang builds (unsupported on Android/MSVC/MinGW)")
+    endif()
+    if (PETIT_BUILD_AGENT_BIN)
+        message(FATAL_ERROR "PETIT_ENABLE_SANITIZERS is for offline host tests only; pass -DPETIT_BUILD_AGENT_BIN=OFF")
+    endif()
+    message(STATUS "petit_agent: enabling AddressSanitizer + UndefinedBehaviorSanitizer for host targets")
+    add_compile_options(
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -fno-sanitize-recover=undefined
+        -g
+    )
+    add_link_options(-fsanitize=address,undefined)
+endif()
 
 # 轻量 JSON 公共基础库：由 L0 petit_common 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
 add_library(petit_json_lite STATIC

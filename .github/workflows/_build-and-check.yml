@@ -11,6 +11,10 @@ on:
         description: 是否执行宿主机 Python/C++20 单测、build-logic 与 :core/:app Android JVM 单元测试（默认开启）
         type: boolean
         default: true
+      run_sanitizers:
+        description: 是否并行执行 Linux Host C++20 ASan + UBSan 内存与未定义行为门禁（PR 默认开启，发版按需开启）
+        type: boolean
+        default: false
       build_apk:
         description: 是否构建 Release APK 并校验 R8 保留类
         type: boolean
@@ -197,49 +201,54 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --disable-pip-version-check "onnxruntime>=1.17,<2"
-          python3 - <<'PY'
-          import os
-          import sys
-          from pathlib import Path
-          import onnxruntime
-
-          capi_dir = Path(onnxruntime.__file__).resolve().parent / 'capi'
-          if not capi_dir.is_dir():
-              print(f'::error::未找到 onnxruntime capi 目录：{capi_dir}')
-              sys.exit(1)
-
-          # Linux wheel 通常仅提供带版本号的主动态库 libonnxruntime.so.*，需排除 providers 共享库
-          candidates = sorted(
-              p for p in capi_dir.glob('libonnxruntime.so.*')
-              if p.is_file() and 'providers' not in p.name
-          )
-          if not candidates:
-              fallback = capi_dir / 'libonnxruntime.so'
-              if fallback.is_file():
-                  candidates = [fallback]
-
-          if not candidates:
-              found = sorted(p.name for p in capi_dir.iterdir())
-              print(f'::error::未在 {capi_dir} 找到 libonnxruntime.so（现有文件：{found}）')
-              sys.exit(1)
-
-          ort_lib = candidates[0].resolve()
-          ort_dir = str(ort_lib.parent)
-          old_ld = os.environ.get('LD_LIBRARY_PATH', '')
-          new_ld = f'{ort_dir}:{old_ld}' if old_ld else ort_dir
-
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
-              f.write(f'PETIT_ORT_LIB={ort_lib}\n')
-              f.write(f'LD_LIBRARY_PATH={new_ld}\n')
-
-          print(f'[OK] PETIT_ORT_LIB={ort_lib}')
-          PY
+          python3 scripts/setup_host_ort_env.py
 
       - name: 编译 C++20 宿主机核心库并运行 ctest
         if: inputs.run_unit_tests
         shell: pwsh
         run: |
           & ./scripts/build-agent.ps1 -HostOnly
+
+  host-sanitizers:
+    name: Host C++20 ASan + UBSan 门禁
+    if: inputs.run_sanitizers
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref }}
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 安装 C++20 宿主机编译依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev
+
+      - name: 缓存 Python ONNX Runtime pip 包
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: pip-ort-${{ runner.os }}-py312-v1
+          restore-keys: |
+            pip-ort-${{ runner.os }}-py312-
+
+      - name: 安装 ONNX Runtime 并配置宿主机动态库
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check "onnxruntime>=1.17,<2"
+          python3 scripts/setup_host_ort_env.py
+
+      - name: 运行 Host C++20 ASan + UBSan 全量 ctest
+        shell: pwsh
+        run: |
+          & ./scripts/build-agent.ps1 -HostOnly -Sanitizers -BuildType RelWithDebInfo
 
   android-build-and-test:
     name: Android Agent 交叉编译与打包

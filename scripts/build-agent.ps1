@@ -28,6 +28,8 @@ param(
     [switch]$NoCcache,
     # 仅在打 Debug 包时开启详细调试诊断日志宏 PETIT_DEBUG_LOG（Release 打包默认关闭，零体积/零开销）
     [switch]$DebugPackage,
+    # 仅在 Linux/macOS 宿主机单测启用 ASan + UBSan（自动隔离 build-host-asan 与 RelWithDebInfo，需配合 -HostOnly）
+    [switch]$Sanitizers,
     [ValidateSet("Release", "RelWithDebInfo", "Debug")]
     [string]$BuildType = "Release",
     [string]$NdkDir = "",
@@ -48,6 +50,17 @@ $ErrorActionPreference = "Stop"
 
 if ($HostOnly -and $AndroidOnly) {
     throw "参数冲突：不能同时指定 -HostOnly 与 -AndroidOnly。"
+}
+if ($Sanitizers) {
+    if ($AndroidOnly) {
+        throw "参数冲突：-Sanitizers 仅用于宿主机单测构建，不能与 -AndroidOnly 同时指定。"
+    }
+    if (-not $HostOnly) {
+        throw "参数要求：-Sanitizers 仅用于宿主机单测构建，请同时指定 -HostOnly。"
+    }
+    if ($IsWindows) {
+        throw "平台不支持：Windows MinGW-W64 未携带 libasan/libubsan 运行时，请在 Linux/WSL 或 GitHub Actions ubuntu-latest 运行 -HostOnly -Sanitizers。"
+    }
 }
 
 $RepoRoot = if ([string]::IsNullOrWhiteSpace($RepoRootOverride)) {
@@ -73,8 +86,17 @@ $ResolvedExpectedVariant = if (-not [string]::IsNullOrWhiteSpace($ExpectedVarian
     $AgentVariant
 }
 
-# 按构建变体隔离 CMake 构建目录：Release 沿用既有目录名保留增量缓存，Debug 使用独立后缀避免串用目标文件
-$HostBuildDir = if ($AgentVariant -eq "debug") {
+$HostBuildType = if ($Sanitizers -and -not $PSBoundParameters.ContainsKey("BuildType")) {
+    "RelWithDebInfo"
+} else {
+    $BuildType
+}
+$sanitizersFlag = if ($Sanitizers) { "ON" } else { "OFF" }
+
+# 按构建变体隔离 CMake 构建目录：Sanitizers 使用独立目录防串用，Release 沿用既有目录保留增量缓存
+$HostBuildDir = if ($Sanitizers) {
+    Join-Path $AgentSrc "build-host-asan"
+} elseif ($AgentVariant -eq "debug") {
     Join-Path $AgentSrc "build-host-debug"
 } else {
     Join-Path $AgentSrc "build-host"
@@ -361,11 +383,12 @@ if (-not $AndroidOnly) {
     if ($Clean -and (Test-Path $HostBuildDir)) {
         Remove-Item -Recurse -Force $HostBuildDir
     }
-    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir, variant=$AgentVariant, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
+    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir, variant=$AgentVariant, buildType=$HostBuildType, PETIT_DEBUG_PACKAGE=$debugPkgFlag, PETIT_ENABLE_SANITIZERS=$sanitizersFlag) ..."
     & $cmake -S $AgentSrc -B $HostBuildDir -G Ninja `
         "-DCMAKE_MAKE_PROGRAM=$ninja" `
-        "-DCMAKE_BUILD_TYPE=$BuildType" `
+        "-DCMAKE_BUILD_TYPE=$HostBuildType" `
         "-DPETIT_DEBUG_PACKAGE=$debugPkgFlag" `
+        "-DPETIT_ENABLE_SANITIZERS=$sanitizersFlag" `
         "-DPETIT_BUILD_AGENT_BIN=OFF" `
         "-DPETIT_BUILD_TESTS=ON" `
         @ccacheCmakeArgs
@@ -378,10 +401,39 @@ if (-not $AndroidOnly) {
     if ($SkipTests) {
         Write-Host "[petit-agent] 已指定 -SkipTests，跳过 ctest（推送前必须补跑一次）"
     } else {
-        $ctestJobs = [Math]::Min(16, [Math]::Max(1, [Environment]::ProcessorCount))
-        Write-Host "[petit-agent] 运行 ctest 离线单元测试 (jobs=$ctestJobs) ..."
-        & ctest --test-dir $HostBuildDir -j $ctestJobs --output-on-failure
-        if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
+        $maxJobs = if ($Sanitizers) { 4 } else { 16 }
+        $ctestJobs = [Math]::Min($maxJobs, [Math]::Max(1, [Environment]::ProcessorCount))
+        $prevAsanOptions = $env:ASAN_OPTIONS
+        $prevUbsanOptions = $env:UBSAN_OPTIONS
+        try {
+            if ($Sanitizers) {
+                # ORT Python wheel 为未插桩预编译 .so 且 ort_session.cpp 会 dlclose，关闭 LSan 避免第三方误报，聚焦越界/UAF/UB 强阻断
+                if ([string]::IsNullOrWhiteSpace($env:ASAN_OPTIONS)) {
+                    $env:ASAN_OPTIONS = "detect_leaks=0:halt_on_error=1:abort_on_error=1:symbolize=1"
+                }
+                if ([string]::IsNullOrWhiteSpace($env:UBSAN_OPTIONS)) {
+                    $env:UBSAN_OPTIONS = "print_stacktrace=1:halt_on_error=1"
+                }
+                Write-Host "[petit-agent] 启用 Sanitizer 门禁运行 ctest (jobs=$ctestJobs, ASAN_OPTIONS=$($env:ASAN_OPTIONS), UBSAN_OPTIONS=$($env:UBSAN_OPTIONS)) ..."
+            } else {
+                Write-Host "[petit-agent] 运行 ctest 离线单元测试 (jobs=$ctestJobs) ..."
+            }
+            & ctest --test-dir $HostBuildDir -j $ctestJobs --output-on-failure
+            if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
+        } finally {
+            if ($Sanitizers) {
+                if ($null -eq $prevAsanOptions) {
+                    Remove-Item Env:ASAN_OPTIONS -ErrorAction SilentlyContinue
+                } else {
+                    $env:ASAN_OPTIONS = $prevAsanOptions
+                }
+                if ($null -eq $prevUbsanOptions) {
+                    Remove-Item Env:UBSAN_OPTIONS -ErrorAction SilentlyContinue
+                } else {
+                    $env:UBSAN_OPTIONS = $prevUbsanOptions
+                }
+            }
+        }
     }
 }
 
