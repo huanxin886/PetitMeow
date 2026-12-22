@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.pi
 
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -155,15 +156,6 @@ object PiPipelineDeepMerger {
         "config_hash",
         "hash",
         "sha256",
-    )
-
-    /** 与 C++ `is_sensitive_generic_semantic_key` 对齐：非空敏感字符串统一掩码为 `[REDACTED_SECRET]`。 */
-    private val SENSITIVE_GENERIC_SEMANTIC_KEYS = setOf(
-        "star_code",
-        "visit_star_code",
-        "custom_codes",
-        "online_codes",
-        "skip_codes",
     )
 
     private val COASTAL_BOOL_FIELDS = setOf(
@@ -834,22 +826,9 @@ object PiPipelineDeepMerger {
                 .associate { (k, v) -> k to v },
         )
 
-    private fun sanitizeSensitiveSemanticFields(obj: JsonObject): JsonObject =
-        JsonObject(
-            obj.entries.associate { (k, v) ->
-                val cleanVal = if (k in SENSITIVE_GENERIC_SEMANTIC_KEYS &&
-                    v is JsonPrimitive &&
-                    v !is JsonNull &&
-                    v.isString &&
-                    v.content.isNotEmpty()
-                ) {
-                    JsonPrimitive("[REDACTED_SECRET]")
-                } else {
-                    v
-                }
-                k to cleanVal
-            },
-        )
+    /** 与 C++ `telemetry_redact.cpp` 逐规则 1:1 一致的递归语义字段脱敏（统一委托 [UnifiedRedactor]）。 */
+    internal fun sanitizeSensitiveSemanticFields(obj: JsonObject): JsonObject =
+        UnifiedRedactor.sanitizeSemanticJsonObject(obj)
 
     private fun buildGenericSemanticSubset(action: String, requestedClean: JsonObject): JsonObject {
         val fields = linkedMapOf<String, JsonElement>()

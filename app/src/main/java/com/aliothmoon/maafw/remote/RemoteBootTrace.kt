@@ -26,39 +26,44 @@ import java.io.File
 object RemoteBootTrace {
 
     private const val FILE_NAME = "service_boot_debug.log"
-    private const val MAX_BYTES = 256 * 1024L
+    internal const val MAX_BYTES = 256 * 1024L
 
     private val lock = Any()
 
     @Volatile
     private var headerWritten = false
 
-    private val traceFile: File by lazy {
+    @Volatile
+    private var traceFileOverride: File? = null
+
+    @Volatile
+    private var maxBytesLimit: Long = MAX_BYTES
+
+    private val defaultTraceFile: File by lazy {
         File(
             Environment.getExternalStorageDirectory(),
             "Android/data/${BuildConfig.APPLICATION_ID}/files/${AppFiles.DEBUG_DIR}/$FILE_NAME"
         )
     }
 
+    private fun activeTraceFile(): File = traceFileOverride ?: defaultTraceFile
+
+    internal fun configureForTest(traceFile: File?, maxBytes: Long = MAX_BYTES) {
+        synchronized(lock) {
+            traceFileOverride = traceFile
+            maxBytesLimit = maxBytes.coerceAtLeast(1L)
+            headerWritten = false
+        }
+    }
+
     fun mark(stage: String, msg: String = "") {
         synchronized(lock) {
             runCatching {
-                val file = traceFile
-                if (file.exists() && file.length() > MAX_BYTES) {
-                    file.delete()
-                    headerWritten = false
-                }
+                val file = activeTraceFile()
+                rotateIfNeededLocked(file)
                 if (!headerWritten) {
                     file.parentFile?.mkdirs()
-                    file.appendText(
-                        "==== service boot pid=${Process.myPid()} ${Build.MANUFACTURER} ${Build.MODEL} " +
-                                "api=${Build.VERSION.SDK_INT} abi=${
-                                    Build.SUPPORTED_ABIS.joinToString(
-                                        ","
-                                    )
-                                } " +
-                                "t=${System.currentTimeMillis()} ====\n"
-                    )
+                    file.appendText(buildBootHeader())
                     headerWritten = true
                 }
                 val line = if (msg.isEmpty()) {
@@ -70,6 +75,29 @@ object RemoteBootTrace {
             }
         }
         // 同时进 logcat / root 的 stderr 日志（Ln 写 FileDescriptor.out/err）。
-        Ln.i("[BOOT] $stage${if (msg.isEmpty()) "" else " $msg"}")
+        runCatching { Ln.i("[BOOT] $stage${if (msg.isEmpty()) "" else " $msg"}") }
+    }
+
+    /** 超限轮转到 `.1` 备份，保留上一轮现场而不整文件抹空；仅在轮转成功时重置文件头标记 */
+    private fun rotateIfNeededLocked(file: File) {
+        if (!file.exists() || file.length() <= maxBytesLimit) return
+        val backup = File(file.parentFile, "${file.name}.1")
+        if (backup.exists()) backup.delete()
+        val rotated = file.renameTo(backup) || runCatching {
+            file.copyTo(backup, overwrite = true)
+            file.delete()
+        }.getOrDefault(false)
+        if (rotated) {
+            headerWritten = false
+        }
+    }
+
+    private fun buildBootHeader(): String {
+        val pid = runCatching { Process.myPid() }.getOrDefault(-1)
+        val manufacturer = runCatching { Build.MANUFACTURER }.getOrNull().orEmpty().ifBlank { "unknown" }
+        val model = runCatching { Build.MODEL }.getOrNull().orEmpty().ifBlank { "unknown" }
+        val api = runCatching { Build.VERSION.SDK_INT }.getOrDefault(-1)
+        val abis = runCatching { Build.SUPPORTED_ABIS?.joinToString(",") }.getOrNull().orEmpty()
+        return "==== service boot pid=$pid $manufacturer $model api=$api abi=$abis t=${System.currentTimeMillis()} ====\n"
     }
 }

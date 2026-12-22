@@ -142,22 +142,24 @@ class SingleWriterLogStore(
 
     suspend fun appendBatch(events: List<LogEvent>) {
         if (events.isEmpty()) return
+        // 入库及进内存环前强制经 UnifiedRedactor 脱敏，确保本地 SQLite 与实时流不残留敏感明文
+        val sanitizedEvents = events.map { UnifiedRedactor.redactLogEvent(it, RedactionProfile.LOCAL_DIAG) }
         synchronized(ringLock) {
-            for (event in events) {
+            for (event in sanitizedEvents) {
                 if (recentRing.size >= inMemoryRingCapacity) {
                     recentRing.removeFirst()
                 }
                 recentRing.addLast(event)
             }
         }
-        for (event in events) {
+        for (event in sanitizedEvents) {
             _liveEvents.tryEmit(event)
         }
         withContext(writerLane) {
             synchronized(backendLock) {
                 if (!ensureInitializedLocked()) return@withContext
                 try {
-                    backend.insertBatch(events)
+                    backend.insertBatch(sanitizedEvents)
                     if (backend.countAll() > maxPersistedRows) {
                         backend.pruneOldestBeyond(maxPersistedRows)
                     }

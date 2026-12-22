@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.schedule
 import com.aliothmoon.maafw.MaaDispatchers
 
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -62,7 +63,10 @@ enum class TriggerStepOutcome { ENGAGED, SKIPPED, FAILED }
  * 不做按次分文件（MaaMeow 那样一次触发一个文件）：这里一次触发只有一条记录，
  * 分文件只会在 `/log` 下堆出上千个几十字节的小文件
  */
-class ScheduleTriggerLog {
+class ScheduleTriggerLog(
+    private val maxBytes: Long = MAX_BYTES,
+    private val keepLines: Int = KEEP_LINES,
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -79,7 +83,7 @@ class ScheduleTriggerLog {
             runCatching {
                 val file = logFile()
                 file.appendText(json.encodeToString(entry) + "\n")
-                if (file.length() > MAX_BYTES) trim(file)
+                if (file.length() > maxBytes) trim(file)
             }.onFailure { Timber.w(it, "Failed to write trigger log") }
         }
         Unit
@@ -108,8 +112,23 @@ class ScheduleTriggerLog {
                     .filter { it.isNotBlank() }
                     .mapNotNull { runCatching { json.decodeFromString<TriggerLogEntry>(it) }.getOrNull() }
                     .filter { it.stableId != stableId }
-                if (kept.isEmpty()) file.delete()
-                else file.writeText(kept.joinToString("\n", postfix = "\n") { json.encodeToString(it) })
+                if (kept.isEmpty()) {
+                    file.delete()
+                } else {
+                    val payload = kept.joinToString("\n", postfix = "\n") { json.encodeToString(it) }
+                    val writeResult = AtomicFileStore.writeTextAtomic(
+                        target = file,
+                        content = payload,
+                        maintainBackup = false,
+                    )
+                    if (!writeResult.ok) {
+                        Timber.w(
+                            writeResult.cause,
+                            "Failed to rewrite trigger log atomically: %s",
+                            writeResult.errorMessage,
+                        )
+                    }
+                }
             }.onFailure { Timber.w(it, "Failed to delete trigger log entry") }
         }
         Unit
@@ -123,11 +142,22 @@ class ScheduleTriggerLog {
 
     private fun logFile(): File = File(AppPaths.LOG_DIR.apply { mkdirs() }, FILE_NAME)
 
-    /** 保留最近 [KEEP_LINES] 行；整体重写而非原地删，追加写没法从头裁 */
+    /** 保留最近 [keepLines] 行；使用 [AtomicFileStore] 原子替换，消除整文件重写截断损坏风险 */
     private fun trim(file: File) {
         runCatching {
-            val kept = file.readLines().takeLast(KEEP_LINES)
-            file.writeText(kept.joinToString("\n", postfix = "\n"))
+            val kept = file.readLines().takeLast(keepLines.coerceAtLeast(1))
+            val writeResult = AtomicFileStore.writeTextAtomic(
+                target = file,
+                content = kept.joinToString("\n", postfix = "\n"),
+                maintainBackup = false,
+            )
+            if (!writeResult.ok) {
+                Timber.w(
+                    writeResult.cause,
+                    "Failed to trim trigger log atomically: %s",
+                    writeResult.errorMessage,
+                )
+            }
         }.onFailure { Timber.w(it, "Failed to trim trigger log") }
     }
 

@@ -57,15 +57,13 @@ data class LogQueryFilter(
 )
 
 /**
- * 统一文本与事件脱敏入口（向后兼容 v1 调用方，底层委托 [ObservabilityRedactor] 覆盖 UID、密钥、锁屏凭据、
- * Shizuku token、原始 OCR 字段与设备连接地址）。
+ * 统一文本与事件脱敏入口（向后兼容 v1 调用方，底层委托 [UnifiedRedactor] 覆盖 UID、密钥、锁屏凭据、
+ * Shizuku token、原始 OCR 字段、设备连接地址、兑换码、邮箱、昵称与本地路径）。
  */
 object LogRedactor {
     fun redactText(input: String, dynamicSecrets: Collection<String> = emptyList()): String =
-        ObservabilityRedactor.redactText(input, dynamicSecrets)
+        UnifiedRedactor.redactText(input, RedactionProfile.LOCAL_DIAG, dynamicSecrets)
 
-    fun redactEvent(event: LogEvent, dynamicSecrets: Collection<String> = emptyList()): LogEvent = event.copy(
-        message = redactText(event.message, dynamicSecrets),
-        extraJson = redactText(event.extraJson, dynamicSecrets),
-    )
+    fun redactEvent(event: LogEvent, dynamicSecrets: Collection<String> = emptyList()): LogEvent =
+        UnifiedRedactor.redactLogEvent(event, RedactionProfile.LOCAL_DIAG, dynamicSecrets)
 }

@@ -1,7 +1,10 @@
 #pragma once
 
 #include <cmath>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -20,6 +23,17 @@ enum class LogLevel : std::uint8_t {
     Error,
     Ok,
 };
+
+constexpr const char* log_level_to_string(LogLevel level) noexcept {
+    switch (level) {
+    case LogLevel::Debug: return "DEBUG";
+    case LogLevel::Info: return "INFO";
+    case LogLevel::Warn: return "WARN";
+    case LogLevel::Error: return "ERR";
+    case LogLevel::Ok: return "OK";
+    }
+    return "INFO";
+}
 
 // 线程安全日志限流器：按 (module, error_code) 维度在固定窗口（默认 5 秒）内聚合重复错误。
 // 首次命中立即放行；窗口内重复命中被折叠计数；窗口到期或 flush 时携带 repeat_count 汇总放行，防止日志洪泛。
@@ -135,6 +149,50 @@ private:
     double window_s_ = 5.0;
     mutable std::mutex mutex_;
     std::map<Key, Bucket> buckets_;
+};
+
+// 全局 L0 统一诊断日志器：收口离线探针与底层模块散落的裸 stderr/stdout 输出，
+// 并内置 5s LogRateLimiter 聚合节流能力；运行期可由 AgentRuntime 注入统一日志汇。
+class Logger {
+public:
+    using SinkFn = std::function<void(LogLevel level, std::string_view tag, std::string_view msg, bool to_stderr)>;
+
+    static Logger& instance();
+
+    void set_sink(SinkFn sink);
+    void clear_sink();
+    [[nodiscard]] bool has_sink() const;
+
+    void log(LogLevel level, std::string_view tag, std::string_view msg, bool to_stderr = false) const;
+    void diag(std::string_view tag, std::string_view msg, bool to_stderr = true) const;
+
+    bool log_rate_limited(LogLevel level,
+                          std::string_view tag,
+                          std::string_view module,
+                          std::string_view error_code,
+                          std::string_view msg,
+                          double now_s = -1.0,
+                          bool to_stderr = true);
+
+    bool log_rate_limited(LogLevel level,
+                          std::string_view tag,
+                          std::string_view module,
+                          ErrorCode code,
+                          std::string_view msg,
+                          double now_s = -1.0,
+                          bool to_stderr = true);
+
+    void reset_rate_limiter_for_tests();
+
+private:
+    Logger() = default;
+
+    mutable std::mutex sink_mu_;
+    mutable std::condition_variable sink_cv_;
+    mutable std::size_t in_flight_callbacks_ = 0;
+    mutable std::mutex stdio_mu_;
+    SinkFn sink_{};
+    LogRateLimiter rate_limiter_{5.0};
 };
 
 } // namespace petit::common

@@ -25,6 +25,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 一次运行落盘成一个文件，一行一条 JSON
@@ -171,7 +173,17 @@ class RunSessionLogStore {
                         "$PREFIX$stamp${SEPARATOR}${tasks.size}${SEPARATOR}$collision$SUFFIX",
                     )
                 }
-                val writer = RunSessionWriter(BufferedWriter(FileWriter(file, true)))
+                val activeKey = activeSessionKey(file)
+                activeSessionFiles.add(activeKey)
+                val writer = try {
+                    RunSessionWriter(
+                        writer = BufferedWriter(FileWriter(file, true)),
+                        onClose = { activeSessionFiles.remove(activeKey) },
+                    )
+                } catch (t: Throwable) {
+                    activeSessionFiles.remove(activeKey)
+                    throw t
+                }
                 writer.write(
                     listOf(
                         RunSessionRecord.Header(
@@ -385,10 +397,48 @@ class RunSessionLogStore {
         }.getOrDefault(false)
     }
 
-    /** 返回删掉的份数（仅删除过期常规 `.jsonl` 文件，绝不删除或重建 `log/` 下任何子目录） */
-    suspend fun cleanup(keepDays: Int = KEEP_DAYS): Int = withContext(MaaDispatchers.IO) {
+    /**
+     * 清理过期、超份数或超总字节上限的常规 `.jsonl` 会话文件（绝不删除或重建 `log/` 下任何子目录，
+     * 且强制跳过当前仍处于打开状态的活跃会话文件）。
+     * 先按 [keepDays] 删除过期会话，再按时间倒序保留最新 [maxFiles] 份且累计体积不超过 [maxTotalBytes]。
+     */
+    suspend fun cleanup(
+        keepDays: Int = KEEP_DAYS,
+        maxFiles: Int = MAX_SESSION_FILES,
+        maxTotalBytes: Long = MAX_TOTAL_BYTES,
+    ): Int = withContext(MaaDispatchers.IO) {
         val cutoff = computeCleanupCutoffMillis(keepDays)
-        list().count { it.startedAt < cutoff && delete(it.fileName) }
+        val dir = sessionDir(create = false)
+        val all = list()
+        var deleted = 0
+        val withinTtl = ArrayList<RunSessionLogFile>(all.size)
+        for (item in all) {
+            if (isActiveSessionFile(dir, item.fileName)) continue
+            if (item.startedAt < cutoff) {
+                if (delete(item.fileName)) deleted++
+            } else {
+                withinTtl += item
+            }
+        }
+        val fileCap = maxFiles.coerceAtLeast(0)
+        val byteCap = maxTotalBytes.coerceAtLeast(0L)
+        var retainedCount = 0
+        var retainedBytes = 0L
+        for (item in withinTtl) {
+            val overCount = retainedCount >= fileCap
+            val overBytes = if (byteCap == 0L) {
+                true
+            } else {
+                retainedCount > 0 && retainedBytes + item.sizeBytes > byteCap
+            }
+            if (overCount || overBytes) {
+                if (delete(item.fileName)) deleted++
+            } else {
+                retainedCount++
+                retainedBytes += item.sizeBytes
+            }
+        }
+        deleted
     }
 
     /**
@@ -435,6 +485,17 @@ class RunSessionLogStore {
         const val SUFFIX = ".jsonl"
         const val SEPARATOR = "_"
         const val KEEP_DAYS = 30
+        const val MAX_SESSION_FILES = 100
+        const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+
+        /** 进程内正在打开写入的活跃会话规范路径集合，防止 [cleanup] 误删当前轮次日志 */
+        private val activeSessionFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        private fun activeSessionKey(file: File): String =
+            runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+        private fun isActiveSessionFile(dir: File, fileName: String): Boolean =
+            activeSessionKey(File(dir, fileName)) in activeSessionFiles
 
         val FILE_STAMP: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd${SEPARATOR}HHmmss")
@@ -476,9 +537,13 @@ class RunSessionLogStore {
  * 不自带节流：攒批与冲洗周期归 [RunLogRecorder] 管，这里只管把给的东西写下去。
  * 写盘失败绝不抛出阻塞停机，通过 [writeChecked] 向调用方反馈降级状态。
  */
-class RunSessionWriter internal constructor(private val writer: BufferedWriter) {
+class RunSessionWriter internal constructor(
+    private val writer: BufferedWriter,
+    private val onClose: () -> Unit = {},
+) {
 
     private val json = Json { encodeDefaults = true }
+    private val closed = AtomicBoolean(false)
 
     fun write(records: List<RunSessionRecord>) {
         writeChecked(records)
@@ -498,6 +563,12 @@ class RunSessionWriter internal constructor(private val writer: BufferedWriter) 
     }
 
     fun close() {
-        runCatching { writer.close() }.onFailure { Timber.w(it, "close session log failed") }
+        try {
+            runCatching { writer.close() }.onFailure { Timber.w(it, "close session log failed") }
+        } finally {
+            if (closed.compareAndSet(false, true)) {
+                onClose()
+            }
+        }
     }
 }

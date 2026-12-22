@@ -13,6 +13,8 @@
 #include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/runtime/log.hpp"
+#include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
@@ -351,19 +353,30 @@ void AgentRuntime::log_diag(std::string_view msg) const {
 }
 
 void AgentRuntime::log_user(const char* level, std::string_view msg) const {
-    const std::string clean = petit::common::sanitize_single_line(msg);
-    if (clean.empty()) return;
-    std::string line = "@@PETIT:";
-    line += (level != nullptr ? level : "INFO");
-    line += "@@ ";
-    line += clean;
-    log_sink.emit_line(line, false);
+    const petit::common::ProtocolEmitter emitter(
+        [this](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_level_log(level != nullptr ? std::string_view(level) : std::string_view("INFO"), msg);
 }
 
 void AgentRuntime::log_from_ctx(std::string_view msg) const {
     if (petit::common::is_protocol_line(msg)) {
         log_sink.emit_line(msg, false);
         return;
+    }
+    if (petit::common::is_level_log_line(msg)) {
+        // 保留既有 @@PETIT:<LEVEL>@@ 前缀，仅对正文执行单行净化与敏感词脱敏。
+        const std::size_t sep = msg.find("@@ ");
+        if (sep != std::string_view::npos) {
+            const std::string_view prefix = msg.substr(0, sep + 3u);
+            const std::string_view body = msg.substr(sep + 3u);
+            const std::string clean_body =
+                petit::common::sanitize_sensitive_text(petit::common::sanitize_single_line(body));
+            if (clean_body.empty()) {
+                return;
+            }
+            log_sink.emit_line(petit::common::ProtocolEmitter::format_prefixed(prefix, clean_body), false);
+            return;
+        }
     }
     const auto line = petit::classify_user_log(msg);
     log_user(line.level, line.text);
@@ -494,6 +507,21 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
                 sink.emit_line(line, false);
             }
         }));
+    // 绑定 L0 全局诊断日志器，将底层与离线探针辅助诊断统一汇入运行时日志汇。
+    petit::common::Logger::instance().set_sink(
+        [sink = log_sink](petit::common::LogLevel /*level*/,
+                          std::string_view tag,
+                          std::string_view msg,
+                          bool to_stderr) {
+            const std::string_view eff_tag = tag.empty() ? std::string_view("petit-agent") : tag;
+            std::string line;
+            line.reserve(eff_tag.size() + msg.size() + 4u);
+            line.push_back('[');
+            line.append(eff_tag);
+            line.append("] ");
+            line.append(msg);
+            sink.emit_line(line, to_stderr);
+        });
 
     auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
     ai_load_opts.inference_ep = inference_ep;
@@ -542,6 +570,13 @@ MaaBool run_guarded_action(MaaContext* context,
     const std::string action_name = (name != nullptr && name[0] != '\0') ? std::string(name) : std::string("unknown");
     // 动作入口一次性冻结 active_task.json 快照，防止退出重读时串写后继任务结果文件。
     const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
+    const std::string ctx_execution_id = entry_active.has_value() ? entry_active->execution_id : std::string{};
+    const std::string ctx_task_name =
+        (entry_active.has_value() && !entry_active->task_name.empty()) ? entry_active->task_name : action_name;
+    const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
+    const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const petit::common::ScopedLogContext log_ctx_guard(
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt);
     const auto started_at = std::chrono::steady_clock::now();
     auto elapsed_ms_now = [&]() -> std::int64_t {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -605,7 +640,8 @@ MaaBool run_guarded_action(MaaContext* context,
                     const std::string_view body = msg.substr(petit::common::kPrefixTaskResult.size());
                     const std::string enriched_body =
                         petit::common::enrich_task_result_json_with_descriptor(body, action_name, entry_task_name);
-                    base_log(std::string(petit::common::kPrefixTaskResult) + enriched_body);
+                    base_log(petit::common::ProtocolEmitter::format_prefixed(
+                        petit::common::kPrefixTaskResult, enriched_body));
                 }
                 return;
             }
@@ -682,6 +718,15 @@ MaaBool run_start_game_action(MaaContext* context,
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
     const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
+    const std::string ctx_execution_id = entry_active.has_value() ? entry_active->execution_id : std::string{};
+    const std::string ctx_task_name =
+        (entry_active.has_value() && !entry_active->task_name.empty())
+            ? entry_active->task_name
+            : std::string("PetitStartGame");
+    const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
+    const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const petit::common::ScopedLogContext log_ctx_guard(
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt);
     try {
         ActionSession session(context, *rt, true);
         if (!session.ctrl) {
@@ -784,6 +829,7 @@ void* register_inproc_with_api(MaaResource* maa_resource,
                 (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
             }
             petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
+            petit::common::Logger::instance().clear_sink();
             return nullptr;
         }
         session->registered_names.push_back(actions[i].name);
@@ -827,6 +873,7 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
                               " 个进程内自定义 Action");
     petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
+    petit::common::Logger::instance().clear_sink();
 }
 
 PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle) {

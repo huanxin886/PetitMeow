@@ -124,6 +124,18 @@ private val ANSI_ESCAPE = Regex("\u001B\\[[0-9;?]*[a-zA-Z]")
 internal fun String.stripAnsiEscapes(): String =
     if (contains('\u001B')) replace(ANSI_ESCAPE, "") else this
 
+/** 根据流来源（stderr）或 `@@PETIT:ERR@@` / `@@PETIT:WARN@@` / `@@PETIT:DEBUG@@` 前缀保留原始日志级别 */
+internal fun resolveAgentLogLevel(cleanLine: String, fromStderr: Boolean): Ln.Level {
+    if (fromStderr) return Ln.Level.ERROR
+    val trimmed = cleanLine.trimStart()
+    return when {
+        trimmed.startsWith("@@PETIT:ERR@@") -> Ln.Level.ERROR
+        trimmed.startsWith("@@PETIT:WARN@@") -> Ln.Level.WARN
+        trimmed.startsWith("@@PETIT:DEBUG@@") -> Ln.Level.DEBUG
+        else -> Ln.Level.INFO
+    }
+}
+
 /**
  * child 的两条流各起一个泵，同时转进 logcat 与 [onOutput]
  *
@@ -168,8 +180,15 @@ internal class ProcessAgentSession(
             runCatching {
                 stream.bufferedReader().forEachLine { line ->
                     // 只有 logcat 这一份剥色，下游那份保留转义交给 UI 渲染
-                    // logcat 那份逐行不批：它本来就是流水账，攒起来反而不好对时间
-                    Ln.i("$tag ${line.stripAnsiEscapes()}")
+                    // logcat 那份逐行不批：它本来就是流水账，攒起来反而不好对时间；按来源/前缀保留原始日志级别
+                    val clean = line.stripAnsiEscapes()
+                    val formatted = "$tag $clean"
+                    when (resolveAgentLogLevel(clean, fromStderr)) {
+                        Ln.Level.ERROR -> Ln.e(formatted)
+                        Ln.Level.WARN -> Ln.w(formatted)
+                        Ln.Level.DEBUG -> Ln.d(formatted)
+                        else -> Ln.i(formatted)
+                    }
                     batcher.add(line)
                 }
             }

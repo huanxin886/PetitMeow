@@ -714,16 +714,6 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     return status;
 }
 
-void log_coastal_ai_status_stderr(const CoastalAiBundle& bundle) {
-    const auto& ort_rt = OrtRuntime::instance();
-    std::cerr << "[petit-probe] CoastalAiBundle: ort="
-              << (ort_rt.available()
-                      ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
-                      : ("degraded:" + ort_rt.last_error()))
-              << " " << bundle.load_report().format_diag_summary()
-              << '\n';
-}
-
 const char* bobber_state_name(BobberState st) {
     switch (st) {
     case BobberState::Hit: return "hit";
@@ -740,10 +730,7 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
     CoastalAiBundle bundle;
     std::vector<std::string> ai_warnings;
     (void)bundle.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env(), &ai_warnings);
-    for (const auto& warn : ai_warnings) {
-        std::cerr << "[petit-probe] AI模型回退提示: " << warn << '\n';
-    }
-    log_coastal_ai_status_stderr(bundle);
+    log_probe_coastal_ai_diag(bundle, ai_warnings, /*log_bundle_status=*/true);
 
     VisionBundle vision;
     (void)vision.bobber.load_from_resolver(resolver);

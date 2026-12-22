@@ -322,23 +322,95 @@ class LogExportServiceTest {
     }
 
     @Test
-    fun `gzipped backups are unpacked to mask passwords`() = runTest {
+    fun `gzipped backups are always unpacked and redacted with or without dynamic secrets`() = runTest {
         val name = "log/maafw.bak.2026.12.01-08.00.00.000.log.gz"
-        val backup = File(base, name).apply {
+        File(base, name).apply {
             parentFile!!.mkdirs()
-            GZIPOutputStream(outputStream()).use { it.write("pin=secret12\r\nok\n".toByteArray()) }
+            GZIPOutputStream(outputStream()).use {
+                it.write("pin=secret12\r\nUID: 10023456\nok\n".toByteArray())
+            }
         }
 
         ZipFile(service(secrets = listOf("secret12")).exportZip()!!).use { archive ->
             assertEquals(listOf("device_info.txt", name.removeSuffix(".gz")), archive.entries().toList().map { it.name })
             assertEquals(
-                "pin=***\nok\n",
+                "pin=***\nUID: [REDACTED_UID]\nok\n",
                 archive.getInputStream(archive.getEntry(name.removeSuffix(".gz"))).readBytes().decodeToString(),
             )
         }
-        ZipFile(service().exportZip()!!).use { archive ->
-            assertTrue(backup.readBytes().contentEquals(archive.getInputStream(archive.getEntry(name)).readBytes()))
+        ZipFile(service(secrets = emptyList()).exportZip()!!).use { archive ->
+            assertEquals(listOf("device_info.txt", name.removeSuffix(".gz")), archive.entries().toList().map { it.name })
+            val body = archive.getInputStream(archive.getEntry(name.removeSuffix(".gz"))).readBytes().decodeToString()
+            assertFalse("PIN must be redacted even when secrets is empty: $body", "secret12" in body)
+            assertFalse("UID must be redacted even when secrets is empty: $body", "10023456" in body)
+            assertTrue("Expected REDACTED_PIN placeholder: $body", "pin=[REDACTED_PIN]" in body)
+            assertTrue("Expected REDACTED_UID placeholder: $body", "UID: [REDACTED_UID]" in body)
+            assertTrue("Expected intact ok line: $body", "\nok\n" in body)
         }
+    }
+
+    @Test
+    fun `legacy exportZip redacts getprop and deviceInfo and exportDiagnosticBundle caps retained zips to 5`() = runTest {
+        val legacySvc = LogExportService(
+            context = mockk<Context>(),
+            baseDir = { base },
+            roots = { listOf(File(base, "log")) },
+            debugMode = { true },
+            deviceInfo = { "model=TestPhone device_address=192.168.1.77:5555 UID: 99887766" },
+            secrets = { listOf("DynPass999") },
+            devicePropertiesProvider = {
+                "[ro.serialno]: [REAL_SERIAL_9988]\n" +
+                    "[dhcp.wlan0.ipaddress]: [10.0.0.42]\n" +
+                    "[custom.token]: [DynPass999]\n" +
+                    "[ro.build.version.release]: [14]\n"
+            },
+        )
+        val legacyZip = legacySvc.exportZip()!!
+        ZipFile(legacyZip).use { archive ->
+            val infoText = archive.getInputStream(archive.getEntry("device_info.txt")).readBytes().decodeToString()
+            assertFalse("device_info must redact IP", "192.168.1.77" in infoText)
+            assertFalse("device_info must redact UID", "99887766" in infoText)
+            assertTrue("device_info must preserve model", "model=TestPhone" in infoText)
+
+            val propText = archive.getInputStream(archive.getEntry("properties.txt")).readBytes().decodeToString()
+            assertFalse("properties must redact serialno", "REAL_SERIAL_9988" in propText)
+            assertFalse("properties must redact IP", "10.0.0.42" in propText)
+            assertFalse("properties must redact dynamic secret", "DynPass999" in propText)
+            assertTrue("properties must preserve non-sensitive version", "[ro.build.version.release]: [14]" in propText)
+        }
+
+        // 连续导出 7 份诊断包，只保留最新 5 份 petit_diag_*.zip
+        var now = 1_766_000_000_000L
+        val diagSvc = LogExportService(
+            context = mockk<Context>(relaxed = true),
+            baseDir = { base },
+            roots = { listOf(File(base, "log")) },
+            debugMode = { false },
+            deviceInfo = { "model=TestPhone" },
+            bootEventsProvider = { emptyList() },
+            bootFilesProvider = { emptyList() },
+            nowProvider = {
+                now += 2_000L
+                now
+            },
+        )
+        val createdNames = (1..7).map {
+            val f = diagSvc.exportDiagnosticBundle(
+                scope = DiagnosticExportScope.AuthAndBoot,
+                includeEvidence = false,
+                includeFrameworkLogs = false,
+            )!!
+            f.setLastModified(now)
+            f.name
+        }
+        val exportDir = File(base, LogExportCollector.EXPORT_DIR_NAME)
+        val retained = exportDir.listFiles()
+            ?.filter { it.name.startsWith("petit_diag_") && it.name.endsWith(".zip") }
+            ?.map { it.name }
+            ?.toSet()
+            .orEmpty()
+        assertEquals(5, retained.size)
+        assertEquals(createdNames.takeLast(5).toSet(), retained)
     }
 
     private fun service(

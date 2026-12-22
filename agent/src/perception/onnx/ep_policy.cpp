@@ -498,12 +498,26 @@ void ModelDiagnostics::report_model_error(std::string_view model_id,
                                           std::string_view detail,
                                           double now_s) {
     const double ts = (now_s >= 0.0 && std::isfinite(now_s)) ? now_s : steady_now_seconds();
-    const auto decision = rate_limiter_.check(model_id, code, ts);
-    if (!decision.emit) {
-        return;
-    }
     const auto emitter = emitter_copy();
     if (!emitter.valid()) {
+        // 离线 --probe 或未绑定 runtime 发射器时，经由 L0 Logger 限流写 stderr，
+        // 既避免推理错误静默丢失，又严禁污染 --probe stdout JSON 协议流。
+        std::string msg;
+        msg.reserve(model_id.size() + detail.size() + 48u);
+        msg.append("model=");
+        msg.append(model_id);
+        msg.append(" error_code=");
+        msg.append(error_code_to_string(code));
+        if (!detail.empty()) {
+            msg.append(" detail=");
+            msg.append(detail);
+        }
+        (void)common::Logger::instance().log_rate_limited(
+            common::LogLevel::Warn, "petit-onnx", model_id, code, msg, ts, /*to_stderr=*/true);
+        return;
+    }
+    const auto decision = rate_limiter_.check(model_id, code, ts);
+    if (!decision.emit) {
         return;
     }
     JsonValue obj = JsonValue::object();

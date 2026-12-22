@@ -1,4 +1,5 @@
 #include "petit/common/runtime/telemetry.hpp"
+#include "telemetry_internal.hpp"
 
 #include <array>
 #include <string>
@@ -24,19 +25,6 @@ std::string read_stamp_str(const JsonValue& stamp,
     return {};
 }
 
-// 敏感字段在 CONFIG_ACK 中统一脱敏，杜绝明文星码/兑换码进入 stdout 或 SQLite。
-bool is_sensitive_generic_semantic_key(std::string_view key) noexcept {
-    return key == "star_code" || key == "visit_star_code" ||
-           key == "custom_codes" || key == "online_codes" || key == "skip_codes";
-}
-
-JsonValue sanitize_generic_semantic_value(std::string_view key, JsonValue value) {
-    if (is_sensitive_generic_semantic_key(key) && value.is_string() && !value.as_string().empty()) {
-        return JsonValue(std::string("[REDACTED_SECRET]"));
-    }
-    return value;
-}
-
 std::string summarize_applied_params(std::string_view action_name, const JsonValue& root_obj) {
     std::string out(action_name);
     if (!root_obj.is_object()) {
@@ -47,7 +35,7 @@ std::string summarize_applied_params(std::string_view action_name, const JsonVal
         if (k == kPetitStampJsonKey) {
             continue;
         }
-        const JsonValue safe_v = sanitize_generic_semantic_value(k, v);
+        const JsonValue safe_v = detail::sanitize_config_ack_field(k, v);
         out += first ? ":" : ",";
         first = false;
         out += k;
@@ -120,6 +108,102 @@ bool is_protocol_line(std::string_view line) noexcept {
            starts_with(line, kPrefixRisk);
 }
 
+bool is_level_log_line(std::string_view line) noexcept {
+    return starts_with(line, kPrefixDebug) ||
+           starts_with(line, kPrefixInfo) ||
+           starts_with(line, kPrefixOk) ||
+           starts_with(line, kPrefixWarn) ||
+           starts_with(line, kPrefixErr);
+}
+
+std::string_view level_log_prefix(std::string_view level) noexcept {
+    const std::string_view trimmed = trim_ascii_view(level);
+    if (ieq_ascii(trimmed, "DEBUG") || ieq_ascii(trimmed, "DBG")) {
+        return kPrefixDebug;
+    }
+    if (ieq_ascii(trimmed, "OK")) {
+        return kPrefixOk;
+    }
+    if (ieq_ascii(trimmed, "WARN") || ieq_ascii(trimmed, "WARNING")) {
+        return kPrefixWarn;
+    }
+    if (ieq_ascii(trimmed, "ERR") || ieq_ascii(trimmed, "ERROR")) {
+        return kPrefixErr;
+    }
+    return kPrefixInfo;
+}
+
+bool ProtocolEmitter::is_sensitive_key(std::string_view key) noexcept {
+    return is_sensitive_telemetry_key(key);
+}
+
+JsonValue ProtocolEmitter::sanitize_json(const JsonValue& payload) {
+    return sanitize_telemetry_json(payload);
+}
+
+std::string ProtocolEmitter::sanitize_text(std::string_view text) {
+    return sanitize_sensitive_text(text);
+}
+
+std::string ProtocolEmitter::format_prefixed(std::string_view prefix, std::string_view payload) {
+    const std::string clean = sanitize_single_line(payload);
+    std::string line;
+    line.reserve(prefix.size() + clean.size());
+    line.append(prefix);
+    line.append(clean);
+    return line;
+}
+
+std::string ProtocolEmitter::format_task_result(std::string_view json_payload) {
+    return format_prefixed(kPrefixTaskResult, detail::sanitize_json_payload_text(json_payload));
+}
+
+std::string ProtocolEmitter::format_task_result_json(const JsonValue& payload) {
+    return format_prefixed(kPrefixTaskResult, sanitize_telemetry_json(payload).dump());
+}
+
+std::string ProtocolEmitter::format_metric(std::string_view json_payload) {
+    return format_prefixed(kPrefixMetric, detail::sanitize_json_payload_text(json_payload));
+}
+
+std::string ProtocolEmitter::format_metric_json(const JsonValue& payload) {
+    return format_prefixed(kPrefixMetric, sanitize_telemetry_json(payload).dump());
+}
+
+std::string ProtocolEmitter::format_shot(std::string_view payload) {
+    return format_prefixed(kPrefixShot, payload);
+}
+
+std::string ProtocolEmitter::format_gallery(std::string_view payload) {
+    return format_prefixed(kPrefixGallery, payload);
+}
+
+std::string ProtocolEmitter::format_config_ack(std::string_view json_payload) {
+    return format_prefixed(kPrefixConfigAck, detail::sanitize_json_payload_text(json_payload));
+}
+
+std::string ProtocolEmitter::format_config_ack_json(const JsonValue& payload) {
+    return format_prefixed(kPrefixConfigAck, sanitize_telemetry_json(payload).dump());
+}
+
+std::string ProtocolEmitter::format_risk(std::string_view category, std::string_view detail_text) {
+    const std::string_view eff_cat = category.empty() ? std::string_view("explicit_risk") : category;
+    std::string body(eff_cat);
+    if (!detail_text.empty()) {
+        body.append(": ");
+        body.append(sanitize_sensitive_text(sanitize_single_line(detail_text)));
+    }
+    return format_prefixed(kPrefixRisk, body);
+}
+
+std::string ProtocolEmitter::format_level_log(std::string_view level, std::string_view msg) {
+    const std::string clean = sanitize_sensitive_text(sanitize_single_line(msg));
+    if (clean.empty()) {
+        return {};
+    }
+    return format_prefixed(level_log_prefix(level), clean);
+}
+
 void ProtocolEmitter::emit_raw_line(std::string_view line) const {
     if (!sink_ || line.empty()) {
         return;
@@ -134,54 +218,85 @@ void ProtocolEmitter::emit_prefixed(std::string_view prefix, std::string_view pa
     if (!sink_) {
         return;
     }
-    const std::string clean = sanitize_single_line(payload);
-    std::string line;
-    line.reserve(prefix.size() + clean.size());
-    line.append(prefix);
-    line.append(clean);
+    const std::string line = format_prefixed(prefix, payload);
     sink_(line);
 }
 
 void ProtocolEmitter::emit_task_result(std::string_view json_payload) const {
-    emit_prefixed(kPrefixTaskResult, json_payload);
+    if (!sink_) {
+        return;
+    }
+    sink_(format_task_result(json_payload));
 }
 
 void ProtocolEmitter::emit_task_result_json(const JsonValue& payload) const {
-    emit_prefixed(kPrefixTaskResult, payload.dump());
+    if (!sink_) {
+        return;
+    }
+    sink_(format_task_result_json(payload));
 }
 
 void ProtocolEmitter::emit_metric(std::string_view json_payload) const {
-    emit_prefixed(kPrefixMetric, json_payload);
+    if (!sink_) {
+        return;
+    }
+    sink_(format_metric(json_payload));
 }
 
 void ProtocolEmitter::emit_metric_json(const JsonValue& payload) const {
-    emit_prefixed(kPrefixMetric, payload.dump());
+    if (!sink_) {
+        return;
+    }
+    sink_(format_metric_json(payload));
 }
 
 void ProtocolEmitter::emit_shot(std::string_view payload) const {
-    emit_prefixed(kPrefixShot, payload);
+    if (!sink_) {
+        return;
+    }
+    sink_(format_shot(payload));
 }
 
 void ProtocolEmitter::emit_gallery(std::string_view payload) const {
-    emit_prefixed(kPrefixGallery, payload);
+    if (!sink_) {
+        return;
+    }
+    sink_(format_gallery(payload));
 }
 
 void ProtocolEmitter::emit_config_ack(std::string_view json_payload) const {
-    emit_prefixed(kPrefixConfigAck, json_payload);
+    if (!sink_) {
+        return;
+    }
+    sink_(format_config_ack(json_payload));
 }
 
 void ProtocolEmitter::emit_config_ack_json(const JsonValue& payload) const {
-    emit_prefixed(kPrefixConfigAck, payload.dump());
+    if (!sink_) {
+        return;
+    }
+    sink_(format_config_ack_json(payload));
 }
 
-void ProtocolEmitter::emit_risk(std::string_view category, std::string_view detail) const {
-    const std::string_view eff_cat = category.empty() ? std::string_view("explicit_risk") : category;
-    std::string body(eff_cat);
-    if (!detail.empty()) {
-        body.append(": ");
-        body.append(sanitize_single_line(detail));
+void ProtocolEmitter::emit_risk(std::string_view category, std::string_view detail_text) const {
+    if (!sink_) {
+        return;
     }
-    emit_prefixed(kPrefixRisk, body);
+    sink_(format_risk(category, detail_text));
+}
+
+void ProtocolEmitter::emit_level_log(std::string_view level, std::string_view msg) const {
+    if (!sink_) {
+        return;
+    }
+    const std::string line = format_level_log(level, msg);
+    if (!line.empty()) {
+        sink_(line);
+    }
+}
+
+void ProtocolEmitter::emit_level_log(LogLevel level, std::string_view msg) const {
+    emit_level_log(log_level_to_string(level), msg);
 }
 
 TaskMaturity action_maturity(std::string_view action_name) noexcept {
@@ -233,7 +348,7 @@ std::string format_task_result_json(const TaskResultPayload& p) {
         obj.set("domain", p.domain);
     }
     obj.set("maturity", std::string(task_maturity_to_string(p.maturity)));
-    const std::string clean_detail = sanitize_single_line(p.detail);
+    const std::string clean_detail = sanitize_sensitive_text(sanitize_single_line(p.detail));
     obj.set("detail", clean_detail);
     obj.set("message", clean_detail);
     obj.set("elapsedMs", p.elapsed_ms < 0 ? std::int64_t{0} : p.elapsed_ms);
@@ -275,7 +390,7 @@ std::optional<std::string> format_pi_config_ack_line(std::string_view action_nam
     ack.set("appliedConfigHash", config_hash);
     ack.set("ortAllowSpinningDisabled", ort_allow_spinning_disabled);
     ack.set("appliedSummary", summarize_applied_params(action_name, parsed.value));
-    return std::string(kPrefixConfigAck) + ack.dump();
+    return ProtocolEmitter::format_prefixed(kPrefixConfigAck, ack.dump());
 }
 
 bool emit_pi_config_ack_if_present(const ProtocolEmitter& emitter,
@@ -331,7 +446,7 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
             continue;
         }
         JsonValue canon_v =
-            sanitize_generic_semantic_value(k, canonicalize_generic_json_value(v));
+            detail::sanitize_config_ack_field(k, canonicalize_generic_json_value(v));
         summary += first ? ":" : ",";
         first = false;
         summary += k + "=" + (canon_v.is_string() ? canon_v.as_string() : canon_v.dump());
@@ -364,7 +479,7 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
     ack.set("rejectReason", result.reject_reason);
     ack.set("actualValues", std::move(actual));
     ack.set("appliedSummary", std::move(summary));
-    result.ack_line = std::string(kPrefixConfigAck) + ack.dump();
+    result.ack_line = ProtocolEmitter::format_prefixed(kPrefixConfigAck, ack.dump());
     return result;
 }
 

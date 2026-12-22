@@ -9,6 +9,8 @@ import com.aliothmoon.maafw.RemoteService;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.Ln;
 
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor;
+
 public final class RootServiceStarter {
 
     private static final String TAG = "RootServiceStarter";
@@ -29,14 +31,14 @@ public final class RootServiceStarter {
 
         RootUserService.CreatedService createdService = RootUserService.create(args);
         if (createdService == null) {
-            System.err.println("[RootServiceStarter] RootUserService.create() returned null");
+            Ln.e("[RootServiceStarter] RootUserService.create() returned null");
             System.exit(1);
             return;
         }
         System.err.println(formatServiceCreatedLog(createdService.token()));
 
         if (!sendBinder(createdService)) {
-            System.err.println("[RootServiceStarter] sendBinder() failed");
+            Ln.e("[RootServiceStarter] sendBinder() failed");
             System.exit(1);
             return;
         }
@@ -47,21 +49,12 @@ public final class RootServiceStarter {
     }
 
     /**
-     * 脱敏 bootstrap 一次性令牌：标准 UUID（>=16 字符）仅保留前 8 位用于与拉起事件关联，
+     * 脱敏 bootstrap 一次性令牌（统一委托 {@link UnifiedRedactor#redactBootstrapToken}）：
+     * 标准 UUID（>=16 字符）仅保留前 8 位用于与拉起事件关联，
      * 严禁在 `shizuku_launch_debug.log` / `root_launch_debug.log` 或 logcat 落盘完整 UUID。
      */
     public static String redactBootstrapToken(String token) {
-        if (token == null) {
-            return "<empty>";
-        }
-        String trimmed = token.trim();
-        if (trimmed.isEmpty()) {
-            return "<empty>";
-        }
-        if (trimmed.length() < 16) {
-            return "***";
-        }
-        return trimmed.substring(0, 8) + "***";
+        return UnifiedRedactor.redactBootstrapToken(token);
     }
 
     static String formatServiceCreatedLog(String token) {

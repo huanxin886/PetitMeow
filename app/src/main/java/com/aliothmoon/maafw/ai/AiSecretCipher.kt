@@ -1,8 +1,9 @@
 package com.aliothmoon.maafw.ai
 
-import com.aliothmoon.maafw.log.SecretRedaction
+import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.security.KeystoreAesGcm
-import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -73,13 +74,10 @@ class AndroidKeystoreSecretCipher(
 /**
  * AI 模块统一脱敏出口。
  *
- * 组合复用 [TelemetryScrubber.scrubText] 与 [SecretRedaction.redact]，
- * 确保 API Key、Bearer Token、UID、昵称、路径、兑换码等绝不出现在日志、异常或 UI 错误条中。
+ * 底层直接委托 [UnifiedRedactor]（[RedactionProfile.EXTERNAL_TELEMETRY]），
+ * 确保 API Key、Bearer Token、UID、昵称、路径、兑换码、设备地址等绝不出现在日志、异常或 UI 错误条中。
  */
 object AiSecretScrubber {
-
-    // 兜底匹配裸露的 OpenAI/Anthropic 风格 sk-* 密钥（即使未紧跟 Authorization/api_key=）
-    private val BARE_SK_KEY_RE = Regex("""(?<![A-Za-z0-9_-])sk-[A-Za-z0-9._-]{12,}""")
 
     /** 全量脱敏（用于日志诊断、错误消息、工具输出与审批摘要）。 */
     fun scrub(input: String, vararg dynamicSecrets: String?): String {
@@ -91,10 +89,12 @@ object AiSecretScrubber {
             .filter { it.isNotEmpty() }
             .distinct()
             .toList()
-        val scrubbed = TelemetryScrubber.scrubText(input, secrets)
-        val redactable = if (secrets.isEmpty()) emptyList() else SecretRedaction.redactable(secrets)
-        val afterDynamic = if (redactable.isEmpty()) scrubbed else SecretRedaction.redact(scrubbed, redactable)
-        return BARE_SK_KEY_RE.replace(afterDynamic, TelemetryScrubber.REDACTED_SECRET)
+        return UnifiedRedactor.redactText(
+            input = input,
+            profile = RedactionProfile.EXTERNAL_TELEMETRY,
+            dynamicSecrets = secrets,
+            dynamicSecretMask = SECRET_MASK,
+        )
     }
 
     /** 截断并脱敏异常文本，防止第三方服务端返回大段 HTML 或回显密钥。 */

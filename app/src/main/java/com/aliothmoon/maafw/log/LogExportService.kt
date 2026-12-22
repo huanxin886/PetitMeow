@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.privileged.BootDiagnosticEvent
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
 import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
@@ -24,11 +25,13 @@ import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_UNKNOWN
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
 import io.github.huanxin886.petitmeow.core.logging.PrimaryFailureCause
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -47,7 +50,6 @@ import java.text.SimpleDateFormat
 import java.time.Instant
 import java.util.Date
 import java.util.Locale
-import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -115,6 +117,8 @@ class LogExportService(
         }
     },
     private val nowProvider: () -> Long = System::currentTimeMillis,
+    /** 可注入的 `getprop` 输出读取器，默认执行系统 `getprop` 并经 [UnifiedRedactor] 脱敏后写入。 */
+    private val devicePropertiesProvider: () -> String? = ::collectSystemProperties,
 ) {
 
     /**
@@ -216,6 +220,7 @@ class LogExportService(
                 includeFrameworkLogs = includeFrameworkLogs,
                 initialMissing = missingFiles,
             )
+            pruneOldDiagnosticBundles(dir, keepNewestFile = zip, maxKeep = MAX_DIAGNOSTIC_BUNDLES)
             zip
         }.onFailure { Timber.w(it, "export diagnostic bundle failed: scope=%s", scope.label) }.getOrNull()
     }
@@ -562,10 +567,7 @@ class LogExportService(
 
             // 设备信息（经统一脱敏）
             runCatching {
-                val info = ObservabilityRedactor.redactText(
-                    SecretRedaction.redact(deviceInfo(), dynamicSecrets),
-                    dynamicSecrets,
-                )
+                val info = redactLocalText(deviceInfo(), dynamicSecrets)
                 putTextEntry(DEVICE_INFO_ENTRY, info, "device")
             }.onFailure {
                 missingEntries += ExportManifestMissingEntry(DEVICE_INFO_ENTRY, "device_info_collection_failed")
@@ -582,10 +584,7 @@ class LogExportService(
                 }
                 runCatching {
                     val raw = file.readText(Charsets.UTF_8)
-                    val clean = ObservabilityRedactor.redactText(
-                        SecretRedaction.redact(raw, dynamicSecrets),
-                        dynamicSecrets,
-                    )
+                    val clean = redactLocalText(raw, dynamicSecrets)
                     putTextEntry(entryName, clean, "auth_boot")
                 }.onFailure {
                     skippedUnreadableCount++
@@ -611,10 +610,7 @@ class LogExportService(
                     } else {
                         runCatching {
                             val raw = runReport.readText(Charsets.UTF_8)
-                            val clean = ObservabilityRedactor.redactText(
-                                SecretRedaction.redact(raw, dynamicSecrets),
-                                dynamicSecrets,
-                            )
+                            val clean = redactLocalText(raw, dynamicSecrets)
                             putTextEntry(entryName, clean, "run_summary")
                         }.onFailure {
                             skippedUnreadableCount++
@@ -633,10 +629,7 @@ class LogExportService(
                     } else {
                         runCatching {
                             val rawTail = LogExportCollector.readBoundedTail(appLog)
-                            val cleanTail = ObservabilityRedactor.redactText(
-                                SecretRedaction.redact(rawTail, dynamicSecrets),
-                                dynamicSecrets,
-                            )
+                            val cleanTail = redactLocalText(rawTail, dynamicSecrets)
                             if (cleanTail.isNotEmpty()) {
                                 putTextEntry(entryName, cleanTail, "app_log_tail")
                             }
@@ -671,10 +664,7 @@ class LogExportService(
                     }
                     runCatching {
                         val raw = LogExportCollector.readBoundedHeadAndTail(file)
-                        val clean = ObservabilityRedactor.redactText(
-                            SecretRedaction.redact(raw, dynamicSecrets),
-                            dynamicSecrets,
-                        )
+                        val clean = redactLocalText(raw, dynamicSecrets)
                         if (clean.isNotEmpty()) {
                             val before = counter.count
                             putTextEntry(entryName, clean, "debug_logcat")
@@ -724,10 +714,7 @@ class LogExportService(
                         } else {
                             file.readText(Charsets.UTF_8)
                         }
-                        val clean = ObservabilityRedactor.redactText(
-                            SecretRedaction.redact(raw, dynamicSecrets),
-                            dynamicSecrets,
-                        )
+                        val clean = redactLocalText(raw, dynamicSecrets)
                         putTextEntry(entryName, clean, "framework_logs")
                     }.onFailure {
                         skippedUnreadableCount++
@@ -801,8 +788,8 @@ class LogExportService(
         // 量的是压缩后的字节
         val counter = CountingOutputStream(BufferedOutputStream(FileOutputStream(zip)))
         ZipOutputStream(counter).use { out ->
-            if (includeDebugArtifacts) appendDeviceProperties(out)
-            appendDeviceInfo(out)
+            if (includeDebugArtifacts) appendDeviceProperties(out, secrets)
+            appendDeviceInfo(out, secrets)
             val skipped = mutableListOf<String>()
             val categoryCounts = linkedMapOf<String, Int>()
             var packedCount = 0
@@ -877,17 +864,14 @@ class LogExportService(
         val name = file.relativeTo(base).invariantSeparatorsPath
         return try {
             when {
-                GzipLogSupport.isGzippedLog(file) && secrets.isNotEmpty() -> {
-                    GzipLogSupport.writeRedactedGzipEntry(file, name.removeSuffix(".gz"), out, secrets)
-                }
+                // 无论 secrets 是否为空，.log.gz 均强制解压走 UnifiedRedactor + SecretRedaction 脱敏，严禁原样直拷绕过脱敏
                 GzipLogSupport.isGzippedLog(file) -> {
-                    GzipLogSupport.copyStoredGzipEntry(file, name, out)
+                    GzipLogSupport.writeRedactedGzipEntry(file, name.removeSuffix(".gz"), out, secrets)
                 }
                 else -> {
                     file.inputStream().use { input ->
                         val entry = ZipEntry(name).apply { time = file.lastModified() }
                         out.putNextEntry(entry)
-                        // #823：文本日志即使 secrets 为空也必须执行 ObservabilityRedactor + SecretRedaction 脱敏
                         if (isText(file)) {
                             copyRedacted(input, out, secrets)
                         } else {
@@ -908,28 +892,12 @@ class LogExportService(
 
     private fun isText(file: File): Boolean = file.extension.lowercase() in TEXT_EXTENSIONS
 
-    private fun isGzippedText(file: File): Boolean =
-        file.extension.equals("gz", ignoreCase = true) &&
-            file.nameWithoutExtension.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
-
-    private fun openLogInput(file: File, gunzip: Boolean): InputStream {
-        val raw = file.inputStream()
-        if (!gunzip) return raw
-        return try {
-            GZIPInputStream(raw, BUFFER_SIZE)
-        } catch (e: IOException) {
-            raw.close()
-            throw e
-        }
-    }
-
-    /** 逐行脱敏（#823：同时执行 SecretRedaction 与 ObservabilityRedactor），writer 只 flush 不 close，close 会把整个 zip 流关掉 */
+    /** 逐行经 [UnifiedRedactor] + 动态密钥脱敏，writer 只 flush 不 close（close 会关闭整个 zip 流） */
     private fun copyRedacted(input: InputStream, out: ZipOutputStream, secrets: List<String>) {
         val writer = out.bufferedWriter(Charsets.UTF_8)
         if (secrets.isNotEmpty()) {
             input.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-                val secretMasked = SecretRedaction.redact(line, secrets)
-                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+                writer.write(redactLocalText(line, secrets))
                 writer.write("\n")
             }
             writer.flush()
@@ -948,8 +916,7 @@ class LogExportService(
                     lineBuf.toString()
                 }
                 lineBuf.setLength(0)
-                val secretMasked = SecretRedaction.redact(rawLine, secrets)
-                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+                writer.write(redactLocalText(rawLine, secrets))
                 writer.write("\n")
             } else {
                 lineBuf.append(c)
@@ -957,28 +924,27 @@ class LogExportService(
             ch = reader.read()
         }
         if (lineBuf.isNotEmpty()) {
-            val rawLine = lineBuf.toString()
-            val secretMasked = SecretRedaction.redact(rawLine, secrets)
-            writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+            writer.write(redactLocalText(lineBuf.toString(), secrets))
         }
         writer.flush()
     }
 
-    /** 取不到就跳过：少一份设备属性不该让整个导出失败 */
-    private fun appendDeviceProperties(out: ZipOutputStream) {
+    /** 取不到就跳过：少一份设备属性不该让整个导出失败；内容强制经 [UnifiedRedactor] 脱敏 */
+    private fun appendDeviceProperties(out: ZipOutputStream, secrets: List<String>) {
         runCatching {
-            val process = Runtime.getRuntime().exec("getprop")
+            val raw = devicePropertiesProvider() ?: return@runCatching
+            val clean = redactLocalText(raw, secrets)
             out.putNextEntry(ZipEntry(PROPERTIES_ENTRY))
-            process.inputStream.use { it.copyTo(out, BUFFER_SIZE) }
+            out.write(clean.toByteArray(Charsets.UTF_8))
             out.closeEntry()
-            process.waitFor()
         }.onFailure { Timber.w(it, "collect device properties failed") }
     }
 
-    private fun appendDeviceInfo(out: ZipOutputStream) {
+    private fun appendDeviceInfo(out: ZipOutputStream, secrets: List<String>) {
         runCatching {
+            val clean = redactLocalText(deviceInfo(), secrets)
             out.putNextEntry(ZipEntry(DEVICE_INFO_ENTRY))
-            out.write(deviceInfo().toByteArray(Charsets.UTF_8))
+            out.write(clean.toByteArray(Charsets.UTF_8))
             out.closeEntry()
         }.onFailure { Timber.w(it, "collect device info failed") }
     }
@@ -1055,6 +1021,9 @@ class LogExportService(
     private companion object {
         /** GitHub issue 附件上限 25MB，按十进制 25,000,000 算才不会超；再留一点给 zip 的中央目录 */
         const val MAX_ZIP_BYTES = 24_000_000L
+        const val MAX_DIAGNOSTIC_BUNDLES = 5
+        private const val DIAGNOSTIC_BUNDLE_PREFIX = "petit_diag_"
+        private const val DIAGNOSTIC_BUNDLE_SUFFIX = ".zip"
         private const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
         const val OVER_BUDGET = "over export size budget"
         const val MIN_RATIO_SAMPLE_BYTES = 64L * 1024
@@ -1086,6 +1055,44 @@ class LogExportService(
         private val INDEX_JSON = Json {
             prettyPrint = true
             prettyPrintIndent = "  "
+        }
+
+        private fun redactLocalText(raw: String, dynamicSecrets: List<String>): String =
+            UnifiedRedactor.redactText(
+                input = raw,
+                profile = RedactionProfile.LOCAL_DIAG,
+                dynamicSecrets = dynamicSecrets,
+                dynamicSecretMask = SECRET_MASK,
+            )
+
+        private fun collectSystemProperties(): String? {
+            val process = Runtime.getRuntime().exec("getprop")
+            return try {
+                process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.also {
+                    process.waitFor()
+                }
+            } finally {
+                runCatching { process.destroy() }
+            }
+        }
+
+        /** 保留最新 [maxKeep] 份 `petit_diag_*.zip`，自动清理超量旧包防导出目录膨胀 */
+        internal fun pruneOldDiagnosticBundles(dir: File, keepNewestFile: File?, maxKeep: Int = MAX_DIAGNOSTIC_BUNDLES) {
+            val cap = maxKeep.coerceAtLeast(1)
+            val bundles = dir.listFiles { file ->
+                file.isFile &&
+                    file.name.startsWith(DIAGNOSTIC_BUNDLE_PREFIX) &&
+                    file.name.endsWith(DIAGNOSTIC_BUNDLE_SUFFIX)
+            } ?: return
+            if (bundles.size <= cap) return
+            val keepPath = keepNewestFile?.absolutePath
+            val orderedOld = bundles
+                .filterNot { keepPath != null && it.absolutePath == keepPath }
+                .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            val allowedOld = if (keepPath != null && bundles.any { it.absolutePath == keepPath }) cap - 1 else cap
+            orderedOld.drop(allowedOld.coerceAtLeast(0)).forEach { old ->
+                runCatching { old.delete() }
+            }
         }
 
         internal fun allocateUniqueZipEntryPath(basePath: String, used: MutableSet<String>): String {

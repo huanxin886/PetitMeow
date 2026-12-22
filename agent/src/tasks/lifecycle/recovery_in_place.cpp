@@ -77,16 +77,15 @@ void emit_recovery_summary(TaskContext& ctx, AutoRecoveryResult& res) {
     } else {
         ctx.emit_log("[warn] " + res.summary);
     }
-    std::ostringstream payload;
-    payload << "{\"type\":\"auto_recovery\",\"mode\":\""
-            << (res.flow == AutoRecoveryFlow::InPlaceMove ? "in_place_move" : "visit_return_move")
-            << "\",\"steps_executed\":" << res.steps_executed
-            << ",\"total_steps\":" << res.total_steps
-            << ",\"escaped\":" << (res.escaped ? "true" : "false")
-            << ",\"stalled_early_stop\":" << (res.stalled_early_stop ? "true" : "false")
-            << ",\"precheck_failed\":" << (res.precheck_failed ? "true" : "false")
-            << "}";
-    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric(payload.str());
+    JsonValue payload = JsonValue::object();
+    payload.set("type", "auto_recovery");
+    payload.set("mode", res.flow == AutoRecoveryFlow::InPlaceMove ? "in_place_move" : "visit_return_move");
+    payload.set("steps_executed", res.steps_executed);
+    payload.set("total_steps", res.total_steps);
+    payload.set("escaped", res.escaped);
+    payload.set("stalled_early_stop", res.stalled_early_stop);
+    payload.set("precheck_failed", res.precheck_failed);
+    ctx.emit_metric_json(payload);
 }
 
 Result<std::vector<std::size_t>> collect_raw_movement_indices_and_check_cap(const AutoRecoveryConfig& cfg) {

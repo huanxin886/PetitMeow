@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -99,7 +99,9 @@ add_library(petit_common STATIC
     src/common/vision/image_match.cpp
     src/common/vision/png_loader.cpp
     src/common/vision/illuminant.cpp
+    src/common/runtime/log.cpp
     src/common/runtime/telemetry.cpp
+    src/common/runtime/telemetry_redact.cpp
     src/common/runtime/coord_mapper.cpp
     src/common/runtime/resource_resolver.cpp
     src/common/runtime/frame_stamp.cpp
@@ -110,7 +112,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -188,7 +190,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -216,7 +218,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -237,7 +239,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -456,7 +458,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122203)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -832,4 +834,16 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_open_meteors INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # Unit C4 #992 星空街市循环节奏挑战（参数校验 / 展牌视觉搜索与回扫 / OCR 状态机 / 结算闭环）
     petit_add_host_test(test_rhythm_challenge INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Phase U1 统一日志上下文、协议发射器收口与敏感参数递归脱敏回归单测
+    petit_add_host_test(test_u1_logging_redaction
+        SOURCES
+            tests/test_u1_logging_redaction.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 40
+    )
 endif()

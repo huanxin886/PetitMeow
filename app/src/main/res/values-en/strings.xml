@@ -693,6 +693,7 @@
     <string name="run_log_app_process_gone">The target app process is not running or was closed unexpectedly (%1$s).</string>
     <string name="run_log_app_unknown">unknown app</string>
     <string name="run_log_agent_flood_recovered">Agent output is back to normal</string>
+    <string name="run_log_agent_flood_recovered_with_count">Agent output is back to normal (%1$d high-frequency lines suppressed)</string>
     <string name="run_log_game_fps_low">The target app is running at only %1$d FPS, below 30; recognition and input may fail. Turn on high frame rate in that app if it has one, and turn off power saving</string>
     <string name="run_log_game_fps_degraded">The target app is running at %1$d FPS, below 50; timing-sensitive steps may drift. Turn on high frame rate in that app if it has one, and turn off power saving</string>
     <string name="run_log_task_skipped">Skipped task "%1$s": %2$s</string>

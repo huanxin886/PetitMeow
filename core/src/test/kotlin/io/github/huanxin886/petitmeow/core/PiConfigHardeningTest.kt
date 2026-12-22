@@ -758,4 +758,32 @@ class PiConfigHardeningTest {
             )
         }
     }
+
+    @Test
+    fun `cross-end semantic redaction handles arrays, nested secrets, case-insensitive keys, token counts, and depth cap`() {
+        val raw = Json.parseToJsonElement(
+            """{"custom_codes":["XBGD1234","",null,42,true],"STAR_CODE":"MYSTAR99","nested":{"api_key":"sk-secret-123","secret_box":{"label":"inner-val","empty":"","flag":true,"items":["A",""]}},"total_tokens":128,"prompt_tokens":64,"use_star_code":true}""",
+        ) as JsonObject
+        val valid = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = "PetitRedeemCode",
+            customActionParam = raw,
+        ) as PiNormalizedConfigResult.Valid
+
+        val expectedJson =
+            """{"STAR_CODE":"[REDACTED_SECRET]","action":"PetitRedeemCode","custom_codes":["[REDACTED_SECRET]","",null,"[REDACTED_SECRET]","[REDACTED_SECRET]"],"nested":{"api_key":"[REDACTED_SECRET]","secret_box":{"empty":"","flag":"[REDACTED_SECRET]","items":["[REDACTED_SECRET]",""],"label":"[REDACTED_SECRET]"}},"prompt_tokens":64,"schema_version":2,"total_tokens":128,"use_star_code":true}"""
+        val expectedObj = Json.parseToJsonElement(expectedJson) as JsonObject
+
+        assertEquals(expectedJson, valid.canonicalSemanticJson)
+        assertEquals(PiPipelineDeepMerger.computeSemanticHash(expectedObj), valid.semanticHash)
+        listOf("XBGD1234", "MYSTAR99", "sk-secret-123", "inner-val").forEach { secret ->
+            assertFalse("Sensitive plaintext leaked: $secret", secret in valid.canonicalSemanticJson)
+        }
+
+        // 深度达到 64 时无论是否敏感均保守返回 [REDACTED_DEPTH_LIMIT]
+        var deep: kotlinx.serialization.json.JsonElement = kotlinx.serialization.json.JsonPrimitive("leaf")
+        repeat(65) { deep = JsonObject(mapOf("k" to deep)) }
+        val sanitizedDeep = PiPipelineDeepMerger.sanitizeSensitiveSemanticFields(deep as JsonObject)
+        assertTrue(sanitizedDeep.toString().contains("[REDACTED_DEPTH_LIMIT]"))
+        assertFalse(sanitizedDeep.toString().contains("leaf"))
+    }
 }

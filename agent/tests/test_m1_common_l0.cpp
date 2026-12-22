@@ -13,6 +13,7 @@
 #include "petit/common/math/geometry.hpp"
 #include "petit/common/runtime/error.hpp"
 #include "petit/common/runtime/log.hpp"
+#include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -198,8 +199,24 @@ void test_runtime_and_input_l0() {
     expect_true(emitted.size() == 6u, "ProtocolEmitter emitted 6 lines");
     for (const auto& line : emitted) {
         expect_true(is_protocol_line(line), "is_protocol_line recognizes all 6 prefixes");
+        expect_true(!is_level_log_line(line), "machine protocol lines are not level log lines");
         expect_true(line.find('\n') == std::string::npos, "ProtocolEmitter strips newlines");
     }
+
+    // 验证 L0 ScopedLogContext 零堆分配嵌套压栈与纯 petit_common 链接零向上依赖。
+    expect_true(current_log_context_depth() == 0u && current_log_context().round_index == -1,
+                "default LogContext is empty");
+    {
+        const ScopedLogContext ctx("exec-l0", "TaskL0", "inst-l0", 2);
+        expect_true(ctx.active() && current_log_context_depth() == 1u, "ScopedLogContext push");
+        const ScopedLogStage st("stage_a");
+        const ScopedLogRound rd(4);
+        const auto& snap = current_log_context();
+        expect_true(snap.execution_id == "exec-l0" && snap.task_name == "TaskL0" &&
+                        snap.op_stage == "stage_a" && snap.round_index == 4,
+                    "ScopedLogStage/Round inherit outer fields");
+    }
+    expect_true(current_log_context_depth() == 0u, "ScopedLogContext restored on exit");
 }
 
 } // namespace

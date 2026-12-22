@@ -4,10 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
 
 namespace petit {
 
@@ -130,7 +130,10 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
         &infer_ok);
     if (!infer_ok) {
         // 仅记录真实 ORT 推理异常；严禁在正常 0 鱼帧回退 CV，避免浅滩/岸边噪声误报。
-        std::fprintf(stderr, "[WARN] FishDetectorOnnx::detect_with_ocean_mask ORT 推理失败，返回空结果不回退 CV\n");
+        perception::onnx::ModelDiagnostics::instance().report_model_error(
+            "fish_det",
+            ErrorCode::ModelInferFailed,
+            "FishDetectorOnnx::detect_with_ocean_mask ORT inference failed (no CV fallback)");
         return {};
     }
     if (boxes.empty()) {

@@ -665,6 +665,7 @@
     <string name="run_log_app_process_gone">目标應用進程未啟動或被異常關閉(%1$s)</string>
     <string name="run_log_app_unknown">未知應用</string>
     <string name="run_log_agent_flood_recovered">Agent 輸出已恢復正常</string>
+    <string name="run_log_agent_flood_recovered_with_count">Agent 輸出已恢復正常（已抑制 %1$d 行高頻輸出）</string>
     <string name="run_log_game_fps_low">目标應用畫面幀率僅 %1$d FPS，低于 30，辨識與操作可能出錯；可在該應用設定里開啟高幀率，并關閉系統省電模式</string>
     <string name="run_log_game_fps_degraded">目标應用畫面幀率 %1$d FPS，低于 50，對時機敏感的操作可能不准；可在該應用設定里開啟高幀率，并關閉系統省電模式</string>
     <string name="run_log_task_skipped">已略過任務「%1$s」：%2$s</string>

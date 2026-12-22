@@ -1,7 +1,9 @@
 package com.aliothmoon.maafw.runner
 
+import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.i18n.UiText
-import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,11 +69,6 @@ private val CLOCK_MS_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
 
 private val ANSI_ESCAPE_RE = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
-
-/** 裸 API Key 兜底脱敏（无 `api_key=` 键名前缀时由本引擎补齐，避免修改 TelemetryScrubber 边界） */
-private val BARE_API_KEY_RE = Regex(
-    """(?<![A-Za-z0-9_-])(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])""",
-)
 
 private val NAV_CHANNEL_RE = Regex(
     """(?i)(?<![A-Za-z0-9])(?:nav(?:ig\w*)?|island|map(?:ping)?|pose|astar|reprobe|waypoint|route|pathfind\w*|minimap|compass|unstuck)(?![A-Za-z0-9])""",
@@ -696,17 +693,19 @@ private fun truncateSafely(text: String, maxChars: Int): String {
 }
 
 /**
- * 复制与导出统一脱敏入口：复用 [TelemetryScrubber.scrubText] 清除 UID、昵称、兑换码、Bearer Token、
- * 邮箱、PIN、本地路径与键值密钥，再兜底掩码无键名前缀的裸 API Key（如 `sk-...`）。
+ * 复制与导出统一脱敏入口：剥离 ANSI 转义序列后直接委托 [UnifiedRedactor]（[RedactionProfile.LOCAL_DIAG]）。
  */
 fun redactLogText(
     input: String,
     dynamicSecrets: Collection<String> = emptyList(),
 ): String {
     if (input.isEmpty()) return input
-    val clean = stripAnsiEscapes(input)
-    val scrubbed = TelemetryScrubber.scrubText(clean, dynamicSecrets)
-    return BARE_API_KEY_RE.replace(scrubbed, TelemetryScrubber.REDACTED_SECRET)
+    return UnifiedRedactor.redactText(
+        input = stripAnsiEscapes(input),
+        profile = RedactionProfile.LOCAL_DIAG,
+        dynamicSecrets = dynamicSecrets,
+        dynamicSecretMask = SECRET_MASK,
+    )
 }
 
 fun formatSingleLogRedactedText(

@@ -94,18 +94,26 @@ class MaafwV6GzipLogTest {
     }
 
     @Test
-    fun `export stores log gz without double compression when secrets empty and redacts when secrets present`() = runTest {
-        writeGzip("log/maafw.bak.2026.10.08-10.34.10.978.log.gz", "token=secret1234\nok line\n")
+    fun `export always redacts log gz even when dynamic secrets list is empty`() = runTest {
+        writeGzip(
+            "log/maafw.bak.2026.10.08-10.34.10.978.log.gz",
+            "token=secret1234\nUID: 102863335 ip=192.168.1.42:5555\nok line\n",
+        )
         File(base, "log/maafw.bak.2026.10.08-10.35.00.000.log.gz.tmp").apply {
             parentFile?.mkdirs()
             writeText("half written")
         }
 
-        val zipStored = service(secrets = emptyList()).exportZip()!!
-        ZipFile(zipStored).use { archive ->
-            val gzEntry = archive.getEntry("log/maafw.bak.2026.10.08-10.34.10.978.log.gz")
-            assertNotNull("Expected .log.gz entry in zip", gzEntry)
-            assertEquals(ZipEntry.STORED, gzEntry.method)
+        val zipEmptySecrets = service(secrets = emptyList()).exportZip()!!
+        ZipFile(zipEmptySecrets).use { archive ->
+            assertEquals("Raw unredacted .log.gz must not bypass redaction", null, archive.getEntry("log/maafw.bak.2026.10.08-10.34.10.978.log.gz"))
+            val plainEntry = archive.getEntry("log/maafw.bak.2026.10.08-10.34.10.978.log")
+            assertNotNull("Redacted .log.gz should always be unpacked and written as plain .log", plainEntry)
+            val body = archive.getInputStream(plainEntry).readBytes().decodeToString()
+            assertFalse("Token must be redacted even when secrets is empty", "secret1234" in body)
+            assertFalse("UID must be redacted even when secrets is empty", "102863335" in body)
+            assertFalse("IP must be redacted even when secrets is empty", "192.168.1.42" in body)
+            assertTrue("Expected intact non-secret text", "ok line" in body)
             assertEquals(null, archive.getEntry("log/maafw.bak.2026.10.08-10.35.00.000.log.gz.tmp"))
         }
 

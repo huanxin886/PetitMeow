@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
@@ -11,6 +12,10 @@
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
+
+namespace petit {
+struct CoastalAiBundle;
+} // namespace petit
 
 namespace petit::probe_detail {
 
@@ -23,6 +28,11 @@ double round_digits(double v, int digits);
 ProbeResponse make_error(int exit_code, const char* error_code, std::string message);
 JsonValue make_point_arr(int x, int y);
 JsonValue make_rect_arr(const Rect& r);
+
+// 统一通过 common::Logger 输出探针诊断信息（默认写 stderr，严禁污染 --probe stdout JSON 协议）。
+void log_probe_coastal_ai_diag(const CoastalAiBundle& bundle,
+                               const std::vector<std::string>& ai_warnings,
+                               bool log_bundle_status = true);
 
 CoordMapper build_mapper(int width, int height, const ResourceResolver& resolver, const ProbeOptions& opts);
 std::optional<ProbeResponse> require_string_field(const JsonValue& req,

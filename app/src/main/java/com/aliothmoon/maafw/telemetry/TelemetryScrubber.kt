@@ -1,6 +1,9 @@
 package com.aliothmoon.maafw.telemetry
 
+import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.log.SecretRedaction
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import io.sentry.Breadcrumb
 import io.sentry.Hint
 import io.sentry.SentryEvent
@@ -13,169 +16,41 @@ import io.sentry.protocol.SentryTransaction
  * 遥测客户端本地脱敏器（纯 Kotlin，可在 JVM 直接单测）。
  *
  * 覆盖 `beforeSend`、`beforeBreadcrumb`、`beforeSendLog`、`beforeSendTransaction` 四条出口，
- * 在任何事件离开设备前清除动态密码明文与常见敏感字段：
- * UID、角色昵称、兑换码、CDK / Token / 密码 / Authorization / SMTP 凭证与邮箱、解锁 PIN、本地绝对路径与 URL 凭证。
- *
- * 注意：正则中所有中文与全角符号均采用 `\uXXXX` 转义，避免触发 `check_i18n_strings.py` 源码中文字面量门禁。
+ * 文本与键名脱敏底层统一委托 [UnifiedRedactor]（[RedactionProfile.EXTERNAL_TELEMETRY]），
+ * 在任何事件离开设备前清除动态密码明文与全部敏感字段：
+ * UID、角色昵称、兑换码、CDK / Token / 密码 / Authorization / SMTP 凭证与邮箱、解锁 PIN、
+ * 原始 OCR、设备地址/IP/adb、本地绝对路径与 URL 凭证。
  */
 object TelemetryScrubber {
 
-    const val REDACTED_UID = "[REDACTED_UID]"
-    const val REDACTED_NAME = "[REDACTED_NAME]"
-    const val REDACTED_CODE = "[REDACTED_CODE]"
-    const val REDACTED_SECRET = "[REDACTED_SECRET]"
-    const val REDACTED_EMAIL = "[REDACTED_EMAIL]"
-    const val REDACTED_PIN = "[REDACTED_PIN]"
-    const val REDACTED_PATH = "[REDACTED_PATH]"
-    const val REDACTED_CRED = "[REDACTED_CRED]"
+    const val REDACTED_UID = UnifiedRedactor.REDACTED_UID
+    const val REDACTED_NAME = UnifiedRedactor.REDACTED_NAME
+    const val REDACTED_CODE = UnifiedRedactor.REDACTED_CODE
+    const val REDACTED_SECRET = UnifiedRedactor.REDACTED_SECRET
+    const val REDACTED_EMAIL = UnifiedRedactor.REDACTED_EMAIL
+    const val REDACTED_PIN = UnifiedRedactor.REDACTED_PIN
+    const val REDACTED_PATH = UnifiedRedactor.REDACTED_PATH
+    const val REDACTED_CRED = UnifiedRedactor.REDACTED_CRED
 
     private const val MAX_RECURSION_DEPTH = 6
 
-    /** 跳过已经脱敏的 `[REDACTED_*]`（含带引号形式），避免 `[^\s...\]...]` 截断右方括号导致幂等失败 */
-    private const val NOT_REDACTED = """(?!"?\[REDACTED_[A-Z]+]"?)(?!'?\[REDACTED_[A-Z]+]'?)"""
+    fun isSensitiveKey(key: String): Boolean =
+        UnifiedRedactor.isSensitiveKey(key, profile = RedactionProfile.EXTERNAL_TELEMETRY, emptyIsForbidden = false)
 
-    // 1. Authorization 请求头与裸 Bearer Token
-    private val AUTH_HEADER_RE = Regex(
-        """(?i)("?\bauthorization\b"?\s*[:\uFF1A=]\s*"?(?:bearer|basic|token|digest)\s+)$NOT_REDACTED[^\s,;'"`\r\n]+""",
-    )
-    private val BEARER_TOKEN_RE = Regex(
-        """(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}""",
-    )
-
-    // 2. URL 内嵌凭证（https://user:pass@host 或 https://key@host）与自建遥测采集密钥（pmk_<hex>）
-    private val URL_CREDENTIAL_RE = Regex(
-        """(?i)\b([a-z][a-z0-9+.-]*://)(?!\[REDACTED_CRED]@)([^/\s:@]+(?::[^/\s@]+)?@)""",
-    )
-    private val PMK_KEY_RE = Regex(
-        """(?i)(?<![A-Za-z0-9])pmk_[0-9a-f]{16,}""",
-    )
-
-    // 3. 邮箱地址（含 SMTP 发件/收件地址）
-    private val EMAIL_RE = Regex(
-        """(?i)(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z]{2,}(?![A-Za-z0-9.-])""",
-    )
-
-    // 4. 兑换码 / 礼包码：固定前缀 XBGD* / MWDX* 与带标签写法
-    private val REDEEM_PREFIX_RE = Regex(
-        """(?i)(?<![A-Za-z0-9_-])(?:XBGD|MWDX)[A-Za-z0-9_-]*""",
-    )
-    private val REDEEM_LABELED_RE = Regex(
-        """(?i)("?(?:\u5151\u6362\u7801|\u793C\u5305\u7801|\b(?:redeem|gift)[_\s-]?codes?\b)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?:"[^"\r\n]*"|'[^'\r\n]*'|[A-Za-z0-9_-]+)""",
-    )
-
-    // 5. CDK / Token / 密码 / 星空码 / SMTP 密码 / Authorization / Cookie / Secret
-    private val SECRET_KV_RE = Regex(
-        """(?i)("?(?:\b(?:mirrorchyan[_\s-]?cdk|cdk|visit[_\s-]?star[_\s-]?code|star[_\s-]?code|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|token|secret|authorization|set-cookie|cookie)\b|\u661F\u7A7A\u7801|\u5BC6\u7801|\u6388\u6743\u7801|\u4EE4\u724C)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?!(?:bearer|basic|token|digest)\s+\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-
-    // 6. 解锁 PIN：带冒号/等号任意位数，或空格后 4-12 位数字
-    private val PIN_KV_RE = Regex(
-        """(?i)("?(?:\b(?:unlock[_\s-]?)?pin(?:[_\s-]?code)?\b|\u89E3\u9501\u7801|\u9501\u5C4F\u5BC6\u7801)"?\s*[:\uFF1A=]\s*)(?:"\d+"|'\d+'|\d+)""",
-    )
-    private val PIN_SPACE_RE = Regex(
-        """(?i)(\b(?:unlock[_\s-]?)?pin(?:[_\s-]?code)?\b\s+)(?:"\d{4,12}"|'\d{4,12}'|\d{4,12}\b)""",
-    )
-
-    // 7. UID（含 UID: 123、UID：123、UID 123、UID123、uid=123、"uid": "123"；\b 避免误伤 uuid / guid）
-    private val UID_RE = Regex(
-        """(?i)("?(?:\buid\b|\u7528\u6237\s*id|\u8D26\u53F7\s*id)"?\s*[:\uFF1A=]\s*|(?:\buid\b|\u7528\u6237\s*id|\u8D26\u53F7\s*id)\s*|\buid)(?:"\d+"|'\d+'|\d+)""",
-    )
-
-    // 8. 角色昵称 / 用户名标签
-    private val NICKNAME_KV_RE = Regex(
-        """(?i)("?(?:\b(?:nick(?:[_\s-]?name)?|role[_\s-]?name|char(?:acter)?[_\s-]?name|player[_\s-]?name|user[_\s-]?name|account[_\s-]?name|display[_\s-]?name)\b|\u89D2\u8272\u6635\u79F0|\u89D2\u8272\u540D|\u73A9\u5BB6\u6635\u79F0|\u6635\u79F0)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-
-    // 9. 本地绝对路径（Android /data, /sdcard, /storage, /mnt, /cache 与 Windows 盘符路径）
-    private val ANDROID_PATH_RE = Regex(
-        """(?<![A-Za-z0-9_])/(?:data|sdcard|storage|mnt|cache)(?:/[^\s,;'"`)\]}>]+)+""",
-    )
-    private val WINDOWS_PATH_RE = Regex(
-        """(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\s,;'"`)\]}>\\]+\\?)+""",
-    )
-
-    // 结构化键名敏感词（命中后整值替换，防止值本身不带前缀时漏网）
-    private val SENSITIVE_KEY_TOKEN_RE = Regex(
-        """(?i)(?:^|[._\-\s])(?:uid|user_?id|account_?id|nick(?:name)?|role_?name|char(?:acter)?_?name|player_?name|user_?name|account_?name|redeem|gift_?code|cdk|visit_?star_?code|star_?code|token|password|passwd|pwd|secret|api_?key|authorization|cookie|smtp_?pass|smtp_?pwd|smtp_?auth|smtp_?user|mail_?pass|email|e_?mail|unlock_?pin|pin_?code|pin)(?:$|[._\-\s])|\u6635\u79F0|\u89D2\u8272\u540D|\u5151\u6362\u7801|\u793C\u5305\u7801|\u661F\u7A7A\u7801|\u5BC6\u7801|\u90AE\u7BB1|\u6388\u6743\u7801|\u4EE4\u724C|\u89E3\u9501\u7801""",
-    )
-
-    private val SAFE_KEY_ALLOWLIST = setOf(
-        "run.id",
-        "run_id",
-        "task.id",
-        "task_id",
-        "node_id",
-        "source_task_id",
-        "sentry.event_id",
-        "trace.id",
-        "span.id",
-        "failure.node_id",
-        "terminal_failure.node_id",
-        "island_id",
-        "error_code",
-        "error.code",
-        "task_group",
-        "task.group",
-        "display_mode",
-        "display.mode",
-        "fps_avg",
-        "fps_p50",
-        "fps_p95",
-        "step_count",
-    )
-
-    /** 已知脱敏占位符，避免重复或嵌套替换破坏前缀结构 */
-    private val ALREADY_REDACTED_RE = Regex("""^"?\[REDACTED_[A-Z]+]"?$""")
-
-    fun isSensitiveKey(key: String): Boolean {
-        val normalized = key.trim().lowercase()
-        if (normalized.isEmpty() || normalized in SAFE_KEY_ALLOWLIST) return false
-        return SENSITIVE_KEY_TOKEN_RE.containsMatchIn(normalized)
-    }
-
-    fun redactionForKey(key: String): String {
-        val normalized = key.trim().lowercase()
-        return when {
-            normalized.contains("uid") || normalized.contains("account_id") -> REDACTED_UID
-            normalized.contains("nick") || normalized.contains("role_name") ||
-                normalized.contains("player_name") || normalized.contains("character_name") ||
-                normalized.contains("char_name") || normalized.contains("user_name") ||
-                normalized.contains("username") || normalized.contains("\u6635\u79F0") ||
-                normalized.contains("\u89D2\u8272\u540D") -> REDACTED_NAME
-            normalized.contains("redeem") || normalized.contains("gift") ||
-                normalized.contains("\u5151\u6362\u7801") || normalized.contains("\u793C\u5305\u7801") -> REDACTED_CODE
-            normalized.contains("email") || normalized.contains("e_mail") ||
-                normalized.contains("\u90AE\u7BB1") -> REDACTED_EMAIL
-            normalized.contains("pin") || normalized.contains("\u89E3\u9501\u7801") -> REDACTED_PIN
-            else -> REDACTED_SECRET
-        }
-    }
+    fun redactionForKey(key: String): String =
+        UnifiedRedactor.redactionForKey(key)
 
     /**
-     * 对纯文本执行动态密钥掩码与固定正则脱敏。
+     * 对纯文本执行动态密钥掩码与统一外发脱敏（[RedactionProfile.EXTERNAL_TELEMETRY]）。
      * 幂等：对已脱敏字符串再次调用不会破坏占位符。
      */
-    fun scrubText(input: String, dynamicSecrets: Collection<String> = emptyList()): String {
-        if (input.isEmpty()) return input
-        val redactable = if (dynamicSecrets.isEmpty()) emptyList() else SecretRedaction.redactable(dynamicSecrets)
-        var text = if (redactable.isEmpty()) input else SecretRedaction.redact(input, redactable)
-
-        text = replacePreservingPrefix(AUTH_HEADER_RE, text, REDACTED_SECRET)
-        text = replacePreservingPrefix(BEARER_TOKEN_RE, text, REDACTED_SECRET)
-        text = URL_CREDENTIAL_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_CRED@" }
-        text = PMK_KEY_RE.replace(text, REDACTED_CRED)
-        text = EMAIL_RE.replace(text, REDACTED_EMAIL)
-        text = REDEEM_PREFIX_RE.replace(text, REDACTED_CODE)
-        text = replacePreservingPrefix(REDEEM_LABELED_RE, text, REDACTED_CODE)
-        text = replacePreservingPrefix(SECRET_KV_RE, text, REDACTED_SECRET)
-        text = replacePreservingPrefix(PIN_KV_RE, text, REDACTED_PIN)
-        text = replacePreservingPrefix(PIN_SPACE_RE, text, REDACTED_PIN)
-        text = replacePreservingPrefix(UID_RE, text, REDACTED_UID)
-        text = replacePreservingPrefix(NICKNAME_KV_RE, text, REDACTED_NAME)
-        text = ANDROID_PATH_RE.replace(text, REDACTED_PATH)
-        text = WINDOWS_PATH_RE.replace(text, REDACTED_PATH)
-        return text
-    }
+    fun scrubText(input: String, dynamicSecrets: Collection<String> = emptyList()): String =
+        UnifiedRedactor.redactText(
+            input = input,
+            profile = RedactionProfile.EXTERNAL_TELEMETRY,
+            dynamicSecrets = dynamicSecrets,
+            dynamicSecretMask = SECRET_MASK,
+        )
 
     /** 兜底清空 Hint 中的截图、视图树、ANR 线程转储、Raw Tombstone 与所有附件，从传输边界保证零附件（NET-01） */
     fun stripAttachments(hint: Hint) {
@@ -379,19 +254,4 @@ object TelemetryScrubber {
             else -> scrubText(value.toString(), secrets)
         }
     }
-
-    private fun replacePreservingPrefix(regex: Regex, text: String, placeholder: String): String =
-        regex.replace(text) { match ->
-            val prefix = match.groupValues[1]
-            val valuePart = match.value.substring(prefix.length)
-            if (ALREADY_REDACTED_RE.matches(valuePart)) {
-                match.value
-            } else if (valuePart.length >= 2 && valuePart.first() == '"' && valuePart.last() == '"') {
-                """$prefix"$placeholder""""
-            } else if (valuePart.length >= 2 && valuePart.first() == '\'' && valuePart.last() == '\'') {
-                "$prefix'$placeholder'"
-            } else {
-                "$prefix$placeholder"
-            }
-        }
 }

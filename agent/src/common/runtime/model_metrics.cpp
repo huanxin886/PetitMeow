@@ -210,7 +210,7 @@ std::string ModelMetricsRegistry::format_metric_line(const ModelTimingSummary& s
     obj.set("min_ms", round2(s.min_ms));
     obj.set("max_ms", round2(s.max_ms));
     obj.set("total_ms", round2(s.total_ms));
-    return std::string(common::kPrefixMetric) + obj.dump();
+    return common::ProtocolEmitter::format_metric_json(obj);
 }
 
 ModelMetricsScope::ModelMetricsScope(std::string task, std::string action, EmitFn emitter)

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +10,7 @@
 #include "petit/bite_detector.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coastal_contour.hpp"
+#include "petit/common/runtime/log.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
@@ -195,6 +195,28 @@ JsonValue build_anonymous_nn_models_json(const ResourceResolver& resolver) {
 
 } // namespace
 
+void log_probe_coastal_ai_diag(const CoastalAiBundle& bundle,
+                               const std::vector<std::string>& ai_warnings,
+                               bool log_bundle_status) {
+    auto& logger = common::Logger::instance();
+    if (log_bundle_status) {
+        const auto& ort_rt = OrtRuntime::instance();
+        const std::string ort_str =
+            ort_rt.available()
+                ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
+                : ("degraded:" + ort_rt.last_error());
+        logger.diag("petit-probe",
+                    "CoastalAiBundle: ort=" + ort_str + " " + bundle.load_report().format_diag_summary(),
+                    /*to_stderr=*/true);
+    }
+    for (const auto& warn : ai_warnings) {
+        logger.log(common::LogLevel::Warn,
+                   "petit-probe",
+                   "AI模型回退提示: " + warn,
+                   /*to_stderr=*/true);
+    }
+}
+
 ProbeResponse handle_inspect_water_vision(const JsonValue& req,
                                           const ResourceResolver& resolver,
                                           const ProbeOptions& opts) {
@@ -236,18 +258,9 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
     CoastalAiBundle coastal_ai;
     if (use_onnx) {
         std::vector<std::string> ai_warnings;
-        if (coastal_ai.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env(), &ai_warnings)) {
-            const auto& ort_rt = OrtRuntime::instance();
-            std::cerr << "[petit-probe] CoastalAiBundle: ort="
-                      << (ort_rt.available()
-                              ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
-                              : ("degraded:" + ort_rt.last_error()))
-                      << " " << coastal_ai.load_report().format_diag_summary()
-                      << '\n';
-        }
-        for (const auto& warn : ai_warnings) {
-            std::cerr << "[petit-probe] AI模型回退提示: " << warn << '\n';
-        }
+        const bool loaded_ai =
+            coastal_ai.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env(), &ai_warnings);
+        log_probe_coastal_ai_diag(coastal_ai, ai_warnings, loaded_ai);
     }
     const CoastalSegmenterAI* seg_ai =
         (use_onnx && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;

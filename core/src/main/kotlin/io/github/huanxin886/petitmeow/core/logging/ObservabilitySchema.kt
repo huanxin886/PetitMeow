@@ -601,18 +601,17 @@ data class RedactedConfigSummary(
 /**
  * 统一隐私白名单与脱敏策略（纯逻辑，供 SQLite、时间线与 ZIP 导出共用）。
  *
- * 严格阻断：锁屏凭据/PIN/手势、Shizuku token、API 密钥、原始 OCR 文本、原始 UID、设备连接地址（IP:port/adb://）。
+ * 底层全部委托 [UnifiedRedactor]（[RedactionProfile.LOCAL_DIAG]），
+ * 严格阻断：锁屏凭据/PIN/手势、Shizuku token、API 密钥、原始 OCR 文本、原始 UID、设备连接地址（IP:port/adb://）、
+ * 兑换码、邮箱、昵称与本地路径。
  */
 object ObservabilityRedactor {
-    const val REDACTED_UID = "[REDACTED_UID]"
-    const val REDACTED_SECRET = "[REDACTED_SECRET]"
-    const val REDACTED_PIN = "[REDACTED_PIN]"
-    const val REDACTED_ADDRESS = "[REDACTED_ADDRESS]"
-    const val REDACTED_OCR = "[REDACTED_OCR]"
-    const val REDACTED_CRED = "[REDACTED_CRED]"
-
-    private const val MAX_EVIDENCE_VALUE_LEN = 256
-    private const val MIN_DYNAMIC_SECRET_LEN = 4
+    const val REDACTED_UID = UnifiedRedactor.REDACTED_UID
+    const val REDACTED_SECRET = UnifiedRedactor.REDACTED_SECRET
+    const val REDACTED_PIN = UnifiedRedactor.REDACTED_PIN
+    const val REDACTED_ADDRESS = UnifiedRedactor.REDACTED_ADDRESS
+    const val REDACTED_OCR = UnifiedRedactor.REDACTED_OCR
+    const val REDACTED_CRED = UnifiedRedactor.REDACTED_CRED
 
     /** `config.redacted.json` 严格白名单键集合；未列入的键一律不导出。 */
     val ALLOWED_CONFIG_KEYS: Set<String> = setOf(
@@ -640,124 +639,26 @@ object ObservabilityRedactor {
         "inferenceEp",
     )
 
-    /** 严禁进入导出/证据包的敏感键名（命中任意词根即整项剔除，防止明文或无前缀值漏出）。 */
-    private val FORBIDDEN_KEY_RE = Regex(
-        """(?i)(?:^|[._\-\s])(?:""" +
-            """uid|player_?uid|user_?id|account_?id|""" +
-            """shizuku_?token|binder_?token|auth_?token|access_?token|refresh_?token|session_?token|token|""" +
-            """api_?key|secret_?key|private_?key|client_?secret|secret|password|passwd|pwd|authorization|cookie|cdk|""" +
-            """visit_?star_?code|star_?code|""" +
-            """lock_?pin|unlock_?pin|pin_?code|pin|lockscreen|unlock_?gesture|gesture_?points|lock_?pattern|""" +
-            """raw_?ocr|ocr_?text|full_?ocr|screen_?text|full_?text|recognized_?text|ocr_?lines|""" +
-            """device_?address|adb_?address|connect_?address|endpoint|serial|device_?serial|ip_?address|ipv4|ipv6|mac_?address|bssid|ssid""" +
-            """)(?:$|[._\-\s])""",
-    )
+    fun isForbiddenKey(key: String): Boolean =
+        UnifiedRedactor.isSensitiveKey(key, profile = RedactionProfile.LOCAL_DIAG, emptyIsForbidden = true)
 
-    private val SAFE_KEY_EXCEPTIONS = setOf(
-        "execution_id",
-        "executionid",
-        "task_id",
-        "taskid",
-        "task_instance_id",
-        "taskinstanceid",
-        "event_id",
-        "eventid",
-        "cause_event_id",
-        "causeeventid",
-        "app_session_id",
-        "appsessionid",
-        "attempt_id",
-        "attemptid",
-        "display_id",
-        "displayid",
-        "frame_id",
-        "frameid",
-        "step_id",
-        "stepid",
-        "node_id",
-        "nodeid",
-        "run_id",
-        "runid",
-        "manualresolutionpinned",
-        "manual_resolution_pinned",
-    )
-
-    // #823：覆盖 UID：123、"uid": "123"、UID 123、UID123、用户ID、账号ID 等变体，同时保留 task_id / error_code
-    private val UID_TEXT_RE = Regex(
-        """(?i)((?:(?<![A-Za-z0-9_])(?:"?(?:player_?uid|uid)"?)|"?(?:用户ID|账号ID)"?)(?:\s*[:=：]\s*|\s+|(?=\d))["']?)(\d{3,14})(["']?)(?![A-Za-z0-9_])""",
-    )
-    private val BEARER_OR_KEY_RE = Regex(
-        """(?i)\b(?:sk-[a-z0-9_-]{12,}|ghp_[a-z0-9]{16,}|akia[0-9a-z]{16}|bearer\s+[a-z0-9._~+/=-]{10,})\b""",
-    )
-    private val SECRET_KV_RE = Regex(
-        """(?i)("?(?:\b(?:shizuku_?token|binder_?token|api_?key|access_?token|auth_?token|secret_?key|visit_?star_?code|star_?code|password|passwd|pwd|token|secret|authorization|cookie)\b)"?\s*[:=]\s*)(?!["']?\[REDACTED_|["']?\*{3}["']?(?:[\s,;&)\]}>]|$))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-    private val PIN_KV_RE = Regex(
-        """(?i)("?(?:\b(?:unlock_?pin|lock_?pin|lockscreen_?(?:pin|password|code)|pin_?code|pin|unlock_?gesture)\b)"?\s*[:=]\s*)(?!["']?\[REDACTED_|["']?\*{3}["']?(?:[\s,;&)\]}>]|$))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-    private val URL_CRED_RE = Regex("""(?i)\b([a-z][a-z0-9+.-]*://)(?!\[REDACTED_CRED]@)([^/\s:@]+(?::[^/\s@]+)?@)""")
-    private val IPV4_PORT_RE = Regex(
-        """(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?(?![\d.])""",
-    )
-    private val IPV6_PORT_RE = Regex("""\[[0-9a-fA-F:]{2,}]:\d{1,5}""")
-    private val ADB_OR_TCP_ADDR_RE = Regex("""(?i)\b(?:adb://[^\s,;'"`]+|tcp:\d{2,5}\b)""")
-    private val ADDR_KV_RE = Regex(
-        """(?i)("?(?:\b(?:device_?address|adb_?address|connect_?address|device_?serial)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-    private val OCR_KV_RE = Regex(
-        """(?i)("?(?:\b(?:raw_?ocr|ocr_?text|full_?ocr|screen_?text|recognized_?text)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
-    )
-
-    fun isForbiddenKey(key: String): Boolean {
-        val normalized = key.trim().lowercase()
-        if (normalized.isEmpty()) return true
-        if (normalized in SAFE_KEY_EXCEPTIONS) return false
-        return FORBIDDEN_KEY_RE.containsMatchIn(normalized)
-    }
-
-    fun redactText(input: String, dynamicSecrets: Collection<String> = emptyList()): String {
-        if (input.isEmpty()) return input
-        var text = input
-        val orderedSecrets = dynamicSecrets
-            .asSequence()
-            .filter { it.length >= MIN_DYNAMIC_SECRET_LEN }
-            .distinct()
-            .sortedByDescending { it.length }
-            .toList()
-        for (secret in orderedSecrets) {
-            text = text.replace(secret, REDACTED_SECRET)
-        }
-        text = URL_CRED_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_CRED@" }
-        text = BEARER_OR_KEY_RE.replace(text, REDACTED_SECRET)
-        text = SECRET_KV_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_SECRET" }
-        text = PIN_KV_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_PIN" }
-        text = OCR_KV_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_OCR" }
-        text = ADDR_KV_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_ADDRESS" }
-        text = ADB_OR_TCP_ADDR_RE.replace(text, REDACTED_ADDRESS)
-        text = IPV6_PORT_RE.replace(text, REDACTED_ADDRESS)
-        text = IPV4_PORT_RE.replace(text, REDACTED_ADDRESS)
-        text = UID_TEXT_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_UID${m.groupValues[3]}" }
-        return text
-    }
+    fun redactText(input: String, dynamicSecrets: Collection<String> = emptyList()): String =
+        UnifiedRedactor.redactText(
+            input = input,
+            profile = RedactionProfile.LOCAL_DIAG,
+            dynamicSecrets = dynamicSecrets,
+            dynamicSecretMask = REDACTED_SECRET,
+        )
 
     /** 过滤证据表：禁止键直接剔除，其余键的值执行文本脱敏并限长，防止整段 OCR/堆栈/原始 JSON 混入。 */
     fun sanitizeEvidence(
         raw: Map<String, String>,
         dynamicSecrets: Collection<String> = emptyList(),
-    ): Map<String, String> {
-        if (raw.isEmpty()) return emptyMap()
-        val out = linkedMapOf<String, String>()
-        for ((k, v) in raw) {
-            if (isForbiddenKey(k)) continue
-            val clean = redactText(v, dynamicSecrets)
-            out[k] = if (clean.length > MAX_EVIDENCE_VALUE_LEN) {
-                clean.take(MAX_EVIDENCE_VALUE_LEN) + "..."
-            } else {
-                clean
-            }
-        }
-        return out
-    }
+    ): Map<String, String> = UnifiedRedactor.sanitizeEvidence(
+        raw = raw,
+        profile = RedactionProfile.LOCAL_DIAG,
+        dynamicSecrets = dynamicSecrets,
+    )
 
     /** 严格按白名单导出配置摘要，绝不转储整份原始覆盖值或凭据。 */
     fun filterConfigWhitelist(
@@ -785,7 +686,9 @@ object ObservabilityRedactor {
     fun redactStructuredEvent(
         event: StructuredLogEvent,
         dynamicSecrets: Collection<String> = emptyList(),
-    ): StructuredLogEvent = event.copy(
-        evidence = sanitizeEvidence(event.evidence, dynamicSecrets),
+    ): StructuredLogEvent = UnifiedRedactor.redactStructuredEvent(
+        event = event,
+        profile = RedactionProfile.LOCAL_DIAG,
+        dynamicSecrets = dynamicSecrets,
     )
 }

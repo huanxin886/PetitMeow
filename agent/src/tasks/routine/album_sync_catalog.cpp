@@ -409,7 +409,7 @@ void emit_album_skipped(TaskContext& ctx, std::string_view category, int owned) 
     obj.set("phase", std::string("album_sync_skipped"));
     obj.set("category", std::string(category));
     obj.set("owned", static_cast<double>(owned));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    ctx.emit_metric_json(obj);
 }
 
 void emit_album_progress(TaskContext& ctx,
@@ -422,7 +422,7 @@ void emit_album_progress(TaskContext& ctx,
     obj.set("category", std::string(category));
     obj.set("page", std::to_string(page_index));
     obj.set("names", join_delim(page_names, '|'));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    ctx.emit_metric_json(obj);
 }
 
 void emit_album_category_done(TaskContext& ctx,
@@ -441,7 +441,7 @@ void emit_album_category_done(TaskContext& ctx,
     obj.set("total", static_cast<double>(total));
     obj.set("names", join_delim(unlocked_names, '|'));
     obj.set("overwrite", overwrite);
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    ctx.emit_metric_json(obj);
 }
 
 void emit_album_done(TaskContext& ctx,
@@ -459,7 +459,7 @@ void emit_album_done(TaskContext& ctx,
     obj.set("unmatched", join_delim(unmatched_names, '|'));
     obj.set("overwrite", overwrite);
     obj.set("total_matched", static_cast<double>(all_names.size()));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    ctx.emit_metric_json(obj);
 }
 
 }  // namespace album_sync_detail

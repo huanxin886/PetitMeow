@@ -13,6 +13,7 @@
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/clock.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/fishing_audio.hpp"
@@ -175,6 +176,36 @@ struct TaskContext {
 
     bool should_stop() const;
     void emit_log(std::string_view msg) const;
+    common::ProtocolEmitter protocol_emitter() const {
+        return common::ProtocolEmitter(log);
+    }
+    void emit_metric(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_metric(json_payload));
+    }
+    void emit_metric_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_metric_json(payload));
+    }
+    void emit_shot(std::string_view payload) const {
+        if (log) log(common::ProtocolEmitter::format_shot(payload));
+    }
+    void emit_gallery(std::string_view payload) const {
+        if (log) log(common::ProtocolEmitter::format_gallery(payload));
+    }
+    void emit_config_ack(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_config_ack(json_payload));
+    }
+    void emit_config_ack_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_config_ack_json(payload));
+    }
+    void emit_task_result(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_task_result(json_payload));
+    }
+    void emit_task_result_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_task_result_json(payload));
+    }
+    void emit_risk(std::string_view category, std::string_view detail = {}) const {
+        if (log) log(common::ProtocolEmitter::format_risk(category, detail));
+    }
     void post_stop() const {
         if (request_task_stop) {
             request_task_stop();
