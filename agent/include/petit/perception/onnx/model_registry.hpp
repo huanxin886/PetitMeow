@@ -105,20 +105,24 @@ private:
 // 自动共享 FramePerception::get_resized_area，严格按源图指针与尺寸校验零串帧风险。
 class ScopedFramePerception {
 public:
-    explicit ScopedFramePerception(FramePerception& fp) noexcept;
+    explicit ScopedFramePerception(FramePerception& fp, bool detach_on_exit = false) noexcept;
     ~ScopedFramePerception() noexcept;
 
     ScopedFramePerception(const ScopedFramePerception&) = delete;
     ScopedFramePerception& operator=(const ScopedFramePerception&) = delete;
 
     [[nodiscard]] static FramePerception* current() noexcept;
+    // 判断当前线程是否已绑定与 src 完全匹配（指针/尺寸/通道/步长一致）的 FramePerception。
+    [[nodiscard]] static bool matches_frame(const ImageView& src) noexcept;
     // 若当前线程绑定了与 src 完全匹配的 FramePerception，返回其缓存降采样视图；否则返回 nullopt。
     [[nodiscard]] static std::optional<ImageView> try_get_resized_area(const ImageView& src,
                                                                        int dst_w,
                                                                        int dst_h);
 
 private:
+    FramePerception* fp_ = nullptr;
     FramePerception* prev_ = nullptr;
+    bool detach_on_exit_ = false;
 };
 
 // 统一模型注册表配置：集中管理 9 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。

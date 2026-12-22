@@ -173,6 +173,13 @@ void FramePerception::invalidate() noexcept {
     clear_frame_slots();
 }
 
+void FramePerception::detach_frame() noexcept {
+    clear_frame_slots();
+    frame_ = ImageView{};
+    identity_ = FrameIdentity{};
+    bound_ = false;
+}
+
 void FramePerception::release_buffers() noexcept {
     clear_frame_slots();
     resize_slots_.clear();

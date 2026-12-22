@@ -17,6 +17,7 @@
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/services/tool_service.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -122,6 +123,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     const services::ServiceContext sctx = detail::make_service_context(ctx);
     services::ToolService tool_svc{};
+    perception::FramePerception tick_fp{};
     std::uint64_t frame_seq = 0;
 
     nav::NavSession nav;
@@ -235,6 +237,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 break;
             }
             const ImageView fv = cap.value.view();
+            // 绑定单帧共享感知缓存：同帧 coastal_seg 与 beach_seg 复用唯一一次 320x192 降采样，离拍自动 detach_frame。
+            tick_fp.reset_for_frame(fv, ++frame_seq);
+            perception::onnx::ScopedFramePerception tick_fp_scope(tick_fp, /*detach_on_exit=*/true);
             const double now = ctx.clock->now_s();
             bool did_nav_recovery = false;
             bool nav_did_discrete_step = false;
@@ -462,8 +467,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             // 2. 钳子赶海黄标检测（委托 L2 ToolService；冷却 0.75s，长按主动作钮 0.42s 后松手挥夹）。
             if (!out_of_zone && cfg.enable_tongs && ctx.vision && ctx.vision->yellow_catch.has_tongs_template() &&
                 (now - last_tongs_t) >= 0.75) {
-                perception::FramePerception tick_fp;
-                tick_fp.reset_for_frame(fv, ++frame_seq);
                 if (auto th = tool_svc.detect_yellow_catch(sctx, tick_fp, services::ToolKind::Tongs);
                     th.has_value()) {
                     stick.release_move();

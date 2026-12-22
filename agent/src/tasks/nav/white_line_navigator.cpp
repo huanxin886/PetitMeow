@@ -7,6 +7,8 @@
 #include "../task_internal.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/task_recovery.hpp"
 
@@ -129,6 +131,8 @@ WhiteLineRunStats WhiteLineNavigator::run() {
     int corner_confirm_sign = 0;
     double last_auto_jump_s = -1e9;
     const int max_unchanged = std::max(1, cfg_.max_unchanged_frames);
+    perception::FramePerception wl_fp;
+    std::uint64_t wl_frame_seq = 0u;
 
     while (!stopped()) {
         PETIT_OP_ROUND(ctx_);
@@ -210,6 +214,10 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             prev_frame = {};
         }
 
+        // 在本帧只读感知与起步四向对齐期间绑定单帧缓存，进入可能修改 Image& frame 的业务钩子前显式解绑防串帧。
+        wl_fp.reset_for_frame(frame.view(), ++wl_frame_seq);
+        std::optional<perception::onnx::ScopedFramePerception> wl_fp_scope;
+        wl_fp_scope.emplace(wl_fp);
         auto snap = observe_snapshot(frame.view());
         const auto& route = snap.route;
 
@@ -247,6 +255,7 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         }
 
         // 起步首次跟线成功回调（例如采花起点先采一次）
+        wl_fp_scope.reset();
         if (!start_hook_done && route.status == RouteStatus::Follow && hooks_ != nullptr) {
             start_hook_done = true;
             joy_.release_all();

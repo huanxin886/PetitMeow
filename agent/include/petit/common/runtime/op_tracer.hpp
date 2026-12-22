@@ -9,68 +9,19 @@
 #include <vector>
 
 #include "petit/common/runtime/log_context.hpp"
+#include "petit/common/runtime/op_span.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::common {
 
-// Phase U2/U7 L0 操作类别枚举（18 类 + Count，与 Kotlin OpTimingModels 逐字小写对齐）。
-enum class OpCategory : std::uint8_t {
-    Round = 0,
-    Capture,
-    Inference,
-    ModelLoad,
-    Ocr,
-    Navigation,
-    CameraTurn,
-    JoystickMove,
-    Touch,
-    GuardOverlay,
-    GuardNetwork,
-    Dialogue,
-    AutoEat,
-    ToolSwitch,
-    PhoneMenu,
-    SleepWait,
-    Action,
-    Other,
-    Count,
-};
-
-inline constexpr std::size_t kOpCategoryCount = static_cast<std::size_t>(OpCategory::Count);
 inline constexpr std::size_t kOpTracerMaxBuckets = 64;
-inline constexpr std::size_t kOpTracerMaxStackDepth = 32;
 inline constexpr std::size_t kOpTracerReservoirSize = 128;
 inline constexpr std::size_t kOpTracerMaxTagLen = 47;
 inline constexpr std::size_t kOpTracerMaxEpLen = 15;
 inline constexpr std::size_t kOpTracerRoundHistorySize = 64;
 inline constexpr double kOpTracerSlowRoundMs = 2500.0;
 inline constexpr double kOpTracerSlowRoundMedianRatio = 2.0;
-
-[[nodiscard]] constexpr std::string_view op_category_name(OpCategory cat) noexcept {
-    switch (cat) {
-    case OpCategory::Round: return "round";
-    case OpCategory::Capture: return "capture";
-    case OpCategory::Inference: return "inference";
-    case OpCategory::ModelLoad: return "model_load";
-    case OpCategory::Ocr: return "ocr";
-    case OpCategory::Navigation: return "navigation";
-    case OpCategory::CameraTurn: return "camera_turn";
-    case OpCategory::JoystickMove: return "joystick_move";
-    case OpCategory::Touch: return "touch";
-    case OpCategory::GuardOverlay: return "guard_overlay";
-    case OpCategory::GuardNetwork: return "guard_network";
-    case OpCategory::Dialogue: return "dialogue";
-    case OpCategory::AutoEat: return "auto_eat";
-    case OpCategory::ToolSwitch: return "tool_switch";
-    case OpCategory::PhoneMenu: return "phone_menu";
-    case OpCategory::SleepWait: return "sleep_wait";
-    case OpCategory::Action: return "action";
-    case OpCategory::Other:
-    case OpCategory::Count:
-    default: return "other";
-    }
-}
 
 [[nodiscard]] constexpr std::uint64_t fnv1a64(std::string_view sv) noexcept {
     std::uint64_t h = 14695981039346656037ULL;
@@ -140,11 +91,7 @@ class OperationTracer {
 public:
     using ClockNsFn = std::int64_t (*)(void*) noexcept;
 
-    struct SpanHandle {
-        std::size_t index = kOpTracerMaxStackDepth;
-        std::uint64_t token = 0;
-        bool active = false;
-    };
+    using SpanHandle = OpSpanHandle;
 
     OperationTracer(std::string task,
                     std::string action,
@@ -317,9 +264,6 @@ private:
     std::uint64_t next_span_token_ = 1;
 };
 
-// 线程局部当前活跃 Tracer 查询（供无 TaskContext 的底层函数如 sleep_interruptible / OrtSession 自动归属）。
-[[nodiscard]] OperationTracer* current_op_tracer() noexcept;
-
 // RAII 线程局部绑定守卫：退出作用域自动恢复前一个 Tracer，支持嵌套/异常安全。
 class ScopedOpTracerBinding {
 public:
@@ -356,23 +300,6 @@ template <typename Ctx>
     return (ctx != nullptr && ctx->tracer != nullptr) ? ctx->tracer : current_op_tracer();
 }
 
-// 判断操作类别是否应联动同步当前线程 LogContextSnapshot::op_stage（跳过逐帧高频叶操作，防止覆盖业务阶段名）。
-[[nodiscard]] constexpr bool is_stage_sync_op_category(OpCategory cat) noexcept {
-    switch (cat) {
-    case OpCategory::Action:
-    case OpCategory::Navigation:
-    case OpCategory::GuardOverlay:
-    case OpCategory::GuardNetwork:
-    case OpCategory::Dialogue:
-    case OpCategory::AutoEat:
-    case OpCategory::ToolSwitch:
-    case OpCategory::PhoneMenu:
-        return true;
-    default:
-        return false;
-    }
-}
-
 // 辅助将当前线程已校验的纯 hex trace_id / span_id 附加到 round_metrics / task_timing JSON。
 inline void attach_trace_context_fields(JsonValue& obj) {
     const LogContextSnapshot& log_ctx = current_log_context();
@@ -389,65 +316,6 @@ inline void attach_trace_context_fields(JsonValue& obj) {
         }
     }
 }
-
-// 操作耗时 RAII Span：离开作用域自动结算 inclusive / exclusive 耗时并回扣父帧；
-// 关键业务阶段 Span 自动联动同步线程日志上下文 op_stage（引用稳定 bucket 缓冲，零悬空视图与零堆分配）。
-class ScopedOpSpan {
-public:
-    ScopedOpSpan(OpCategory cat, std::string_view tag) noexcept
-        : ScopedOpSpan(current_op_tracer(), cat, tag) {}
-
-    ScopedOpSpan(OperationTracer* tracer, OpCategory cat, std::string_view tag) noexcept
-        : tracer_(tracer) {
-        if (tracer_ != nullptr && tracer_->enabled()) {
-            handle_ = tracer_->begin_span(cat, tag);
-            if (handle_.active && is_stage_sync_op_category(cat)) {
-                const std::string_view stage = tracer_->span_tag_view(handle_);
-                if (!stage.empty()) {
-                    LogContextSnapshot next = current_log_context();
-                    next.op_stage = stage;
-                    log_stage_pushed_ = detail::push_log_context(next);
-                }
-            }
-        }
-    }
-
-    ~ScopedOpSpan() noexcept {
-        if (log_stage_pushed_) {
-            detail::pop_log_context();
-        }
-        if (handle_.active && tracer_ != nullptr) {
-            tracer_->end_span(handle_);
-        }
-    }
-
-    ScopedOpSpan(const ScopedOpSpan&) = delete;
-    ScopedOpSpan& operator=(const ScopedOpSpan&) = delete;
-    ScopedOpSpan(ScopedOpSpan&&) = delete;
-    ScopedOpSpan& operator=(ScopedOpSpan&&) = delete;
-
-    void mark_error() noexcept {
-        if (handle_.active && tracer_ != nullptr) {
-            tracer_->mark_span_error(handle_);
-        }
-    }
-
-    void set_inference_meta(std::string_view ep, bool is_cold) noexcept {
-        if (handle_.active && tracer_ != nullptr) {
-            tracer_->set_span_inference_meta(handle_, ep, is_cold);
-        }
-    }
-
-    [[nodiscard]] bool active() const noexcept { return handle_.active; }
-    [[nodiscard]] std::string_view stage() const noexcept {
-        return (handle_.active && tracer_ != nullptr) ? tracer_->span_tag_view(handle_) : std::string_view{};
-    }
-
-private:
-    OperationTracer* tracer_ = nullptr;
-    OperationTracer::SpanHandle handle_{};
-    bool log_stage_pushed_ = false;
-};
 
 // 活跃时钟冻结 RAII 守卫：重连等外源等待期间暂停所有在途 Span、当前轮与任务总耗时累计。
 class PauseScope {
@@ -528,12 +396,6 @@ private:
 };
 
 } // namespace petit::common
-
-#define PETIT_OP_DETAIL_CONCAT_IMPL(a, b) a##b
-#define PETIT_OP_DETAIL_CONCAT(a, b) PETIT_OP_DETAIL_CONCAT_IMPL(a, b)
-
-#define PETIT_OP_SPAN(cat, tag) \
-    ::petit::common::ScopedOpSpan PETIT_OP_DETAIL_CONCAT(_petit_op_span_, __LINE__)(cat, tag)
 
 #define PETIT_OP_ROUND(tracer_or_ctx) \
     ::petit::common::RoundScope PETIT_OP_DETAIL_CONCAT(_petit_op_round_, __LINE__)( \

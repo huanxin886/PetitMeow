@@ -56,7 +56,13 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
     if (!capture_settled(frame, 0.08, /*require_change=*/false)) {
         return fatal("停步后无法获取最新画面");
     }
-    const auto check = observe_internal(frame.view(), cur_heading, /*returning=*/false);
+    // capture_settled 原地覆写 frame：仅在停步复核 observe_internal 作用域内挂载 ScopedFramePerception，
+    // 退出后立即解绑并 detach_frame()，防止后续 capture_settled 覆写 frame 时残留悬空视图。
+    const auto check = [&] {
+        frame_perception_.reset_for_frame(frame.view(), ops_.next_frame_seq());
+        perception::onnx::ScopedFramePerception harvest_fp_scope(frame_perception_, /*detach_on_exit=*/true);
+        return observe_internal(frame.view(), cur_heading, /*returning=*/false);
+    }();
     // 修复 [H-08]：停步惯性微滑导致 Follow -> End 时，只要复核到有效沙土站点（含双侧对称站点）即视为复核通过。
     const bool check_status_ok =
         (check.status == RouteStatus::Follow || check.status == RouteStatus::End);

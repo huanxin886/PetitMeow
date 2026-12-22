@@ -131,6 +131,10 @@ public:
     // 清空当前帧全部缓存有效位（保留底层降采样缓冲容量以便下帧复用）。
     void invalidate() noexcept;
 
+    // 解除当前帧非拥有视图绑定并失效槽位（保留底层降采样与 OCR 堆缓冲供下帧零分配复用），
+    // 适合循环单拍结束或原地覆写 Image 前调用，杜绝长生命周期 FramePerception 残留悬空 ImageView。
+    void detach_frame() noexcept;
+
     // 彻底释放底层降采样与 OCR 缓冲内存并解除帧绑定（适合任务退出/空闲释放）。
     void release_buffers() noexcept;
 

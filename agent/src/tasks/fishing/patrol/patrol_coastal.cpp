@@ -489,6 +489,9 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
     if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; return TickFlow::BreakLoop; }
     ts.frame = std::move(cap.value);
     ts.fv = ts.frame.view();
+    // 绑定单帧共享缓存：同帧 coastal_seg 与 beach_seg 复用降采样结果，离拍自动 detach_frame 严防跨拍悬空。
+    tick_fp.reset_for_frame(ts.fv, ++tick_fp_seq);
+    ts.fp_scope.emplace(tick_fp, /*detach_on_exit=*/true);
     const ImageView fv = ts.fv;
     ts.now = ctx.clock->now_s();
     const double now = ts.now;
@@ -718,6 +721,7 @@ void CoastalPatrolSession::run() {
             // For a held stick, account for inference and camera gesture time
             // between captures. Never count that time before the first push.
             const double since = ts.walked_prev_tick && ts.commanded_walk ? ts.now : ctx.clock->now_s();
+            ts.fp_scope.reset();
             nav_trk.end_tick(stick, ts.nav_did_discrete_step, ts.commanded_walk, ts.walk_angle, ts.walk_mag,
                              std::move(ts.frame), since, sprinting);
         }

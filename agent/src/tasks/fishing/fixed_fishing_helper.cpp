@@ -5,6 +5,8 @@
 #include <utility>
 
 #include "petit/common/input/input_guards.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
 #include "../task_internal.hpp"
 
@@ -30,6 +32,23 @@ constexpr double kFixedBodyAlignMag = 0.35;
 constexpr double kFixedBodyAlignDurS = 0.06;
 constexpr double kFixedBodyAlignSettleS = 0.08;
 constexpr double kFixedBodyAlignCooldownS = 1.2;
+
+// 若当前线程尚未对同一帧挂载 ScopedFramePerception，则就地建立单帧缓存，使同帧 coastal_seg + beach_seg
+// 共享一次降采样；若外层循环已绑定匹配缓存（如 wait_for_fixed_spot_fish），直接复用避免重复 reset。
+class ScopedFixedFrameCache {
+public:
+    explicit ScopedFixedFrameCache(const ImageView& frame) {
+        if (frame.empty() || perception::onnx::ScopedFramePerception::matches_frame(frame)) {
+            return;
+        }
+        local_fp_.reset_for_frame(frame, 0u);
+        scope_.emplace(local_fp_);
+    }
+
+private:
+    perception::FramePerception local_fp_{};
+    std::optional<perception::onnx::ScopedFramePerception> scope_;
+};
 
 double compute_min_good_water(const FixedWaterAnchor& anchor) noexcept {
     return anchor.initialized
@@ -315,6 +334,7 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return empty_out;
     }
+    ScopedFixedFrameCache frame_cache_guard(frame_bgr);
     // 锚点水域一旦确立，严格锁定同源水域分割器：丢水时绝不跨水域跌落，避免草地/阴影/蓝天被误认作水面反向拽向岸边。
     if (preferred_kind == FixedWaterKind::Ocean) {
         const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
@@ -391,6 +411,7 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     if (ctx.mapper == nullptr || frame_bgr.empty() || frame_bgr.channels() < 3) {
         return out;
     }
+    ScopedFixedFrameCache frame_cache_guard(frame_bgr);
 
     const FishDetectorOnnx* fish_ai = resolve_fixed_fish_ai(ctx, use_onnx);
     out.missing_fish_model_fallback = use_onnx && (fish_ai == nullptr);
@@ -724,6 +745,9 @@ void center_camera_yaw_only(TaskContext& ctx,
         if (!detect_fn || !ctx.frames || ctx.should_stop()) break;
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) break;
+        perception::FramePerception aim_fp;
+        aim_fp.reset_for_frame(cap.value.view(), 0u);
+        perception::onnx::ScopedFramePerception aim_fp_scope(aim_fp);
         const auto fresh = detect_fn(cap.value.view());
         if (fresh.empty()) break;
 
@@ -783,17 +807,23 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         min_good_water = compute_min_good_water(anchor);
     };
 
+    perception::FramePerception recenter_fp;
+    std::uint64_t recenter_frame_seq = 0u;
     auto measure_scene = [&](const Image* reused_frame) -> std::optional<FixedWaterScene> {
         if (ctx.should_stop()) return std::nullopt;
         const FixedWaterKind locked_kind =
             anchor.initialized ? anchor.anchor_kind : FixedWaterKind::Unknown;
         if (reused_frame != nullptr && !reused_frame->empty()) {
+            recenter_fp.reset_for_frame(reused_frame->view(), ++recenter_frame_seq);
+            perception::onnx::ScopedFramePerception scope(recenter_fp);
             return detect_fixed_spot_scene_only(ctx, reused_frame->view(), use_onnx, locked_kind);
         }
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) {
             return std::nullopt;
         }
+        recenter_fp.reset_for_frame(cap.value.view(), ++recenter_frame_seq);
+        perception::onnx::ScopedFramePerception scope(recenter_fp);
         return detect_fixed_spot_scene_only(ctx, cap.value.view(), use_onnx, locked_kind);
     };
 
@@ -1076,6 +1106,8 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
     bool warned_no_water_no_model = false;
     const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
     const double s = std::max(0.25, ctx.mapper->scale());
+    perception::FramePerception wait_fp;
+    std::uint64_t wait_frame_seq = 0u;
 
     while (true) {
         const double iter_start_t = ctx.clock->now_s();
@@ -1097,6 +1129,9 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
         const double cap_t = ctx.clock->now_s();
         ++out.poll_iterations;
         const ImageView fv = cap.value.view();
+        // 主线程绑定单帧共享缓存：双模并行时 worker 线程看不到主线程 TLS 保持无竞争，主线程 coastal_seg+beach_seg 复用降采样。
+        wait_fp.reset_for_frame(fv, ++wait_frame_seq);
+        perception::onnx::ScopedFramePerception wait_fp_scope(wait_fp);
 
         // 1. 挂断来电（1.5s 节流）
         if (detail::dismiss_incoming_call_if_present(ctx, fv, state.last_call_check_t, 1.5)) {
@@ -1314,6 +1349,9 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
             const double cap2_t = ctx.clock->now_s();
             const double dt = cap2_t - cap_t;
+            perception::FramePerception confirm_fp;
+            confirm_fp.reset_for_frame(cap2.value.view(), ++wait_frame_seq);
+            perception::onnx::ScopedFramePerception confirm_fp_scope(confirm_fp);
             const auto live_fn = make_fixed_spot_live_fish_fn(ctx, det.scene, cfg.use_onnx, cfg.target_quality);
             const auto f2s = live_fn(cap2.value.view());
             (void)tracker.update(cap2_t, f2s, s, det.scene.water_mask_small.view(),

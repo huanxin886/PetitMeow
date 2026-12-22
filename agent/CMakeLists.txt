@@ -107,6 +107,7 @@ add_library(petit_common STATIC
     src/common/runtime/frame_stamp.cpp
     src/common/runtime/model_metrics.cpp
     src/common/runtime/op_tracer.cpp
+    src/common/runtime/op_span.cpp
     src/common/input/touch_guard.cpp
 )
 target_include_directories(petit_common PUBLIC
@@ -152,6 +153,8 @@ add_library(petit_perception STATIC
     src/perception/onnx/ort_session.cpp
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
+    src/perception/onnx/coastal_seg_ai.cpp
+    src/perception/onnx/fish_beach_ai.cpp
     src/perception/onnx/chop_tile_ai.cpp
     src/perception/onnx/chop_viewgen_ai.cpp
     src/perception/onnx/chop_viewgen_geometry.cpp
@@ -448,6 +451,9 @@ add_library(petit_tasks STATIC
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
     src/tasks/nav/map_sweep_calib.cpp
+    src/tasks/nav/nav_bpp_align.cpp
+    src/tasks/nav/nav_map_init_action.cpp
+    src/tasks/nav/nav_map_update_action.cpp
     src/tasks/nav/task_nav_actions.cpp
     src/tasks/nav/camera_control.cpp
     src/tasks/nav/white_line_vision.cpp
@@ -898,6 +904,13 @@ if (PETIT_BUILD_TESTS)
     # Phase U7 统一模型加载层生命周期耗时日志、ModelLoad 遥测、推理保活与真按需懒加载回归单测
     petit_add_host_test(test_u7_model_lifecycle_telemetry
         SOURCES tests/test_u7_model_lifecycle_telemetry.cpp
+        COST 35
+    )
+    # Phase U8 单帧共享感知缓存全铺开、单体模块拆分与轻量 op_span 头文件解耦回归单测
+    petit_add_host_test(test_u8_frame_perception_and_split
+        SOURCES
+            tests/test_u8_frame_perception_and_split.cpp
+            tests/test_u8_op_span_standalone.cpp
         COST 35
     )
 endif()

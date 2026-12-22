@@ -165,31 +165,39 @@ void SingleWorkerExecutor::shutdown() noexcept {
 // ScopedFramePerception
 // ============================================================================
 
-ScopedFramePerception::ScopedFramePerception(FramePerception& fp) noexcept
-    : prev_(tls_active_frame_perception) {
+ScopedFramePerception::ScopedFramePerception(FramePerception& fp, bool detach_on_exit) noexcept
+    : fp_(&fp), prev_(tls_active_frame_perception), detach_on_exit_(detach_on_exit) {
     tls_active_frame_perception = &fp;
 }
 
 ScopedFramePerception::~ScopedFramePerception() noexcept {
     tls_active_frame_perception = prev_;
+    if (detach_on_exit_ && fp_ != nullptr) {
+        fp_->detach_frame();
+    }
 }
 
 FramePerception* ScopedFramePerception::current() noexcept {
     return tls_active_frame_perception;
 }
 
+bool ScopedFramePerception::matches_frame(const ImageView& src) noexcept {
+    const FramePerception* fp = tls_active_frame_perception;
+    if (fp == nullptr || !fp->has_frame() || src.empty()) {
+        return false;
+    }
+    const ImageView& bound = fp->frame();
+    return bound.data() == src.data() && bound.width() == src.width() && bound.height() == src.height() &&
+           bound.stride() == src.stride() && bound.channels() == src.channels();
+}
+
 std::optional<ImageView> ScopedFramePerception::try_get_resized_area(const ImageView& src,
                                                                      int dst_w,
                                                                      int dst_h) {
+    if (!matches_frame(src)) {
+        return std::nullopt;
+    }
     FramePerception* fp = tls_active_frame_perception;
-    if (fp == nullptr || !fp->has_frame() || src.empty()) {
-        return std::nullopt;
-    }
-    const ImageView& bound = fp->frame();
-    if (bound.data() != src.data() || bound.width() != src.width() || bound.height() != src.height() ||
-        bound.stride() != src.stride() || bound.channels() != src.channels()) {
-        return std::nullopt;
-    }
     auto res = fp->get_resized_area(dst_w, dst_h);
     if (!res.ok() || res.value.empty()) {
         return std::nullopt;

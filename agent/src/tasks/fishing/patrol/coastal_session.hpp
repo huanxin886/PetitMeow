@@ -14,6 +14,8 @@
 #include "petit/coastal_contour.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
@@ -46,6 +48,8 @@ struct BeachGuardEvent {
 struct CoastalTickState {
     Image frame;
     ImageView fv;
+    // 声明在 frame 之后确保析构先解绑线程局部 ScopedFramePerception 再释放帧内存，杜绝悬空视图。
+    std::optional<perception::onnx::ScopedFramePerception> fp_scope;
     double now = 0.0, frame_age_s = 0.0;
     bool walked_prev_tick = false, did_nav_recovery = false, nav_did_discrete_step = false;
     bool commanded_walk = false, frame_vis_sprinting_known = false, frame_vis_sprinting = false;
@@ -200,6 +204,8 @@ struct CoastalPatrolSession {
     int resupplies_done = 0;
     bool map_nav_disabled = false, map_nav_fatal = false, cruise_active = false;
     RouteMetrics::Span cruise_time;
+    perception::FramePerception tick_fp{};
+    std::uint64_t tick_fp_seq = 0u;
 
     CoastalPatrolSession(TaskContext& ctx_in, const PatrolFishingConfig& cfg_in,
                          PatrolFishingResult& res_in, NetworkReconnectGuard& net_guard_in);

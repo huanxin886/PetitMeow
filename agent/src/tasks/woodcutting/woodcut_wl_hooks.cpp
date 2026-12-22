@@ -144,9 +144,13 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
     if (out_tile_ahead != nullptr) *out_tile_ahead = false;
     if (out_has_opposite_pair != nullptr) *out_has_opposite_pair = false;
     if (out_has_unmasked_row_cand != nullptr) *out_has_unmasked_row_cand = false;
-    // 绑定单帧 FramePerception 缓存：同帧 chop_tile_seg 与 inland_seg_v7 共享唯一一次 1280x720->480x288 缩放。
-    frame_perception_.reset_for_frame(frame, ops_.next_frame_seq());
-    perception::onnx::ScopedFramePerception frame_scope(frame_perception_);
+    // 优先复用外层单帧入口（如 WhiteLineNavigator / on_startup_align / harvest）已绑定的同帧缓存，
+    // 消除同帧多角度探测时的重复 reset_for_frame；未绑定时就地兜底绑定以共享 chop_tile_seg + inland_seg 缩放。
+    std::optional<perception::onnx::ScopedFramePerception> local_fp_scope;
+    if (!perception::onnx::ScopedFramePerception::matches_frame(frame)) {
+        frame_perception_.reset_for_frame(frame, ops_.next_frame_seq());
+        local_fp_scope.emplace(frame_perception_, /*detach_on_exit=*/true);
+    }
 
     const int minute = server_minute();
     std::optional<ChopTileSegResult> tile_seg;
@@ -369,6 +373,12 @@ std::optional<bool> WoodcutHooks::on_startup_align(const ImageView& frame,
     bool found_alt = false;
     double best_h = heading;
     int best_score = -1;
+    // 四向起步探测对同一帧循环调 observe_internal：若外层尚未绑定同帧缓存，在循环外统一绑定避免重复降采样。
+    std::optional<perception::onnx::ScopedFramePerception> align_fp_scope;
+    if (!perception::onnx::ScopedFramePerception::matches_frame(frame)) {
+        frame_perception_.reset_for_frame(frame, ops_.next_frame_seq());
+        align_fp_scope.emplace(frame_perception_, /*detach_on_exit=*/true);
+    }
     for (double cand_h : kStartHeadings) {
         const auto cand_route = observe_internal(frame, cand_h, /*returning=*/false, nullptr, /*include_tiles=*/false);
         if (cand_route.status == RouteStatus::Follow) {

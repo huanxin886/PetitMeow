@@ -14,6 +14,8 @@
 #include "petit/fishing_funnel.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/runtime_shot.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -120,6 +122,13 @@ const BeachSegmenterAI* resolve_patrol_beach_seg(const TaskContext& ctx, const C
 inline CoastalSceneSegment segment_patrol_frame(const TaskContext& ctx, const ImageView& fv,
                                                 const CoastalSegmenterAI* seg_ai,
                                                 bool allow_onnx = true, bool force_beach_seg = false) {
+    // 独立抓帧子流程（扫海/绕桥/绕障等）若外层未绑定同帧缓存，就地挂接 ScopedFramePerception 共享 coastal_seg+beach_seg 降采样。
+    perception::FramePerception local_fp;
+    std::optional<perception::onnx::ScopedFramePerception> local_scope;
+    if (!fv.empty() && !perception::onnx::ScopedFramePerception::matches_frame(fv)) {
+        local_fp.reset_for_frame(fv, 0u);
+        local_scope.emplace(local_fp);
+    }
     return segment_coastal_scene(fv, seg_ai, ctx.mapper, allow_onnx,
                                  resolve_patrol_beach_seg(ctx, seg_ai, allow_onnx), force_beach_seg);
 }
