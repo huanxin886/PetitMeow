@@ -34,6 +34,7 @@ import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
 import com.aliothmoon.maafw.runner.RecentCastResult
 import com.aliothmoon.maafw.theme.MaaTheme
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_ORDER
 import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +61,7 @@ data class LiveDebugUiState(
     val roundIndex: Int? = null,
     val roundMs: Double? = null,
     val slowRound: Boolean = false,
+    val isNativeNodeTimingFallback: Boolean = false,
     val roundTopOps: List<OpTimingEntry> = emptyList(),
     val hasMetrics: Boolean = false,
 )
@@ -104,6 +106,23 @@ fun buildLiveDebugUiState(
     }
     val elapsedMs = if (anchor > 0L && nowMs >= anchor) nowMs - anchor else 0L
     val lastRound = snapshot.lastRoundTiming
+    val fallbackTopOps = if (lastRound == null && snapshot.taskOpTimings.isNotEmpty()) {
+        snapshot.taskOpTimings.sortedWith(OP_TIMING_ORDER).take(LIVE_DEBUG_VISIBLE_ROUND_OPS)
+    } else {
+        emptyList()
+    }
+    val nativeRoundIndex = if (lastRound == null && fallbackTopOps.isNotEmpty()) {
+        snapshot.totalRounds.takeIf { it > 0 } ?: snapshot.stepCount.takeIf { it > 0 }
+    } else {
+        null
+    }
+    val nativeRoundMs = if (lastRound == null && fallbackTopOps.isNotEmpty()) {
+        snapshot.taskOpTimings
+            .sumOf { if (it.exclMs.isFinite() && it.exclMs > 0.0) it.exclMs else 0.0 }
+            .takeIf { it > 0.0 }
+    } else {
+        null
+    }
     return LiveDebugUiState(
         phase = snapshot.phase,
         phaseElapsedMs = elapsedMs,
@@ -113,10 +132,11 @@ fun buildLiveDebugUiState(
         biteCc = snapshot.biteCc,
         goldRatio = snapshot.goldRatio,
         recentCasts = snapshot.recentCastResults.takeLast(maxRecentCasts.coerceAtLeast(1)).asReversed(),
-        roundIndex = lastRound?.roundIndex?.takeIf { it > 0 },
-        roundMs = lastRound?.roundMs?.takeIf { it.isFinite() && it >= 0.0 },
+        roundIndex = lastRound?.roundIndex?.takeIf { it > 0 } ?: nativeRoundIndex,
+        roundMs = lastRound?.roundMs?.takeIf { it.isFinite() && it >= 0.0 } ?: nativeRoundMs,
         slowRound = lastRound?.slowRound == true,
-        roundTopOps = lastRound?.topOps(LIVE_DEBUG_VISIBLE_ROUND_OPS).orEmpty(),
+        isNativeNodeTimingFallback = lastRound == null && fallbackTopOps.isNotEmpty(),
+        roundTopOps = lastRound?.topOps(LIVE_DEBUG_VISIBLE_ROUND_OPS) ?: fallbackTopOps,
         hasMetrics = snapshot.hasMetrics,
     )
 }
@@ -264,40 +284,47 @@ internal fun LiveDebugPanelContent(
         }
 
         // 2.5 当前轮耗时与 Top-3 慢操作（无数据时自然隐藏不占空间）
-        if (uiState.roundIndex != null || uiState.roundTopOps.isNotEmpty()) {
+        val roundIndex = uiState.roundIndex
+        if (roundIndex != null || uiState.roundTopOps.isNotEmpty()) {
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(
-                        R.string.live_debug_round_header_fmt,
-                        uiState.roundIndex ?: 0,
-                        formatLiveDebugRoundMs(uiState.roundMs ?: 0.0),
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp,
-                    ),
-                    color = if (uiState.slowRound) MaaTheme.palette.warning.content else scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (uiState.slowRound) {
+            if (roundIndex != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = stringResource(R.string.live_debug_round_slow_badge),
+                        text = stringResource(
+                            if (uiState.isNativeNodeTimingFallback) {
+                                R.string.live_debug_native_nodes_header_fmt
+                            } else {
+                                R.string.live_debug_round_header_fmt
+                            },
+                            roundIndex,
+                            formatLiveDebugRoundMs(uiState.roundMs ?: 0.0),
+                        ),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
                         ),
-                        color = scheme.error,
+                        color = if (uiState.slowRound) MaaTheme.palette.warning.content else scheme.onSurface,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (uiState.slowRound) {
+                        Text(
+                            text = stringResource(R.string.live_debug_round_slow_badge),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                            ),
+                            color = scheme.error,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
             uiState.roundTopOps.forEach { op ->

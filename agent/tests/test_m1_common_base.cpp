@@ -469,6 +469,7 @@ petit::MaaApiTable make_mock_api() {
     t.StringBufferIsEmpty = m_str_empty;
     t.StringBufferGet = m_str_get;
     t.StringBufferSize = m_str_size;
+    t.StringBufferSet = [](MaaStringBuffer*, const char*) -> MaaBool { return 1; };
     t.ContextGetTasker = m_ctx_tasker;
     t.ContextRunRecognitionDirect = m_ctx_reco;
     t.ContextRunRecognition = m_ctx_reco;
@@ -527,7 +528,7 @@ void test_frame_source_log_routing() {
 void test_all_37_actions_emit_task_result() {
     std::size_t action_count = 0;
     const auto* actions = petit::agent_rt::get_registered_actions(action_count);
-    expect_true(actions != nullptr && action_count == 44u, "All 44 actions are registered");
+    expect_true(actions != nullptr && action_count == 46u, "All 46 actions are registered");
 
     const petit::MaaApiTable api = make_mock_api();
     g_maa.return_controller = false;
@@ -573,10 +574,25 @@ void test_all_37_actions_emit_task_result() {
         expect_true(ret == 0, "Action returns 0 when controller unavailable");
 
         std::vector<std::string> tr_lines;
+        std::size_t task_timing_lines = 0u;
         for (const auto& line : captured_lines) {
             if (line.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0) {
                 tr_lines.push_back(line.substr(std::string_view("@@PETIT:TASK_RESULT@@ ").size()));
             }
+            if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0 &&
+                line.find("\"event\":\"task_timing\"") != std::string::npos) {
+                ++task_timing_lines;
+            }
+        }
+        const bool is_declarative_leaf =
+            (action_name == "PetitGuardInterruptAction" || action_name == "PetitMaskedInputAction");
+        if (is_declarative_leaf) {
+            // 声明式 Pipeline 薄叶子动作严禁发射 TASK_RESULT 或 task_timing，防止劫持外层任务终态与原生遥测。
+            expect_true(tr_lines.empty(), "Declarative leaf action must emit 0 TASK_RESULT lines");
+            expect_true(task_timing_lines == 0u, "Declarative leaf action must emit 0 task_timing lines");
+            expect_true(!std::filesystem::exists(tmp_dir / result_file),
+                        "Declarative leaf action must not overwrite outer TASK_RESULT file");
+            continue;
         }
         if (tr_lines.size() != 1u) {
             std::cerr << "[FAIL] action=" << action_name << " emitted " << tr_lines.size()

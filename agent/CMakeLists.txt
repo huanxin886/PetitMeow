@@ -505,6 +505,7 @@ if (PETIT_BUILD_AGENT_BIN)
         src/maa_agent_adapters.cpp
         src/maa_agent_runtime.cpp
         src/maa_agent_actions.cpp
+        src/maa_agent_recognitions.cpp
     )
     set_target_properties(petit_agent_inproc PROPERTIES
         OUTPUT_NAME "libpetit_agent_inproc"
@@ -741,7 +742,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_daily_ext COST 40)
     # S7 独立星码拜访与国际化 OCR 词库结构离线独立单测
     petit_add_host_test(test_star_visit_intl COST 40)
-    # 进程内 Agent 动态符号派发、44 Action 注册/回滚与生命周期离线单测
+    # 进程内 Agent 动态符号派发、46 Action + 3 Recognition 注册/回滚与生命周期离线单测
     petit_add_host_test(test_inproc_agent
         SOURCES
             tests/test_inproc_agent.cpp
@@ -749,6 +750,7 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_adapters.cpp
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
         DEFINES PETIT_INPROC_AGENT_STATIC=1
     )
     # Astra 09-N 跨框架帧代次透传与旧帧拒绝离线单测
@@ -799,6 +801,7 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_adapters.cpp
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 60
     )
@@ -857,6 +860,7 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_adapters.cpp
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 40
@@ -876,6 +880,7 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_adapters.cpp
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 40
     )
@@ -898,6 +903,7 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_adapters.cpp
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 30
@@ -925,5 +931,17 @@ if (PETIT_BUILD_TESTS)
         SOURCES tests/test_h2_task_profiles.cpp
         LIBS petit_common petit_perception
         COST 15
+    )
+    # Phase H3 声明式 Pipeline 3 个薄 CustomRecognition 与 2 个薄 CustomAction 叶子回归单测
+    petit_add_host_test(test_h3_pipeline_leaves
+        SOURCES
+            tests/test_h3_pipeline_leaves.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 30
     )
 endif()

@@ -165,7 +165,18 @@ object MaaMsg {
     const val NODE_PIPELINE_NODE_FAILED = "Node.PipelineNode.Failed"
     const val NODE_PIPELINE_NODE_CANCELLED = "Node.PipelineNode.Cancelled"
 
+    const val NODE_RECOGNITION_STARTING = "Node.Recognition.Starting"
+    const val NODE_RECOGNITION_SUCCEEDED = "Node.Recognition.Succeeded"
+    const val NODE_RECOGNITION_FAILED = "Node.Recognition.Failed"
+    const val NODE_RECOGNITION_CANCELLED = "Node.Recognition.Cancelled"
+
     const val NODE_ACTION_STARTING = "Node.Action.Starting"
     const val NODE_ACTION_SUCCEEDED = "Node.Action.Succeeded"
     const val NODE_ACTION_FAILED = "Node.Action.Failed"
+    const val NODE_ACTION_CANCELLED = "Node.Action.Cancelled"
+
+    const val NODE_WAIT_FREEZES_STARTING = "Node.WaitFreezes.Starting"
+    const val NODE_WAIT_FREEZES_SUCCEEDED = "Node.WaitFreezes.Succeeded"
+    const val NODE_WAIT_FREEZES_FAILED = "Node.WaitFreezes.Failed"
+    const val NODE_WAIT_FREEZES_CANCELLED = "Node.WaitFreezes.Cancelled"
 }

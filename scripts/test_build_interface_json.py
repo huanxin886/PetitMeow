@@ -104,6 +104,15 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_CastStrategy",
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
+    # Phase H3：7 大日常任务切为 MaaFramework 声明式 Pipeline 后，对应选项的 pipeline_override 绑定目标同步升级
+    "Mail_DeleteRead",
+    "Events_MaxRounds",
+    "Footprints_Scope",
+    "Footprints_MaxRounds",
+    "Encyclopedia_MaxRounds",
+    "BazaarDaily_MaxRounds",
+    "StarVisit_Code",
+    "StarVisit_SkipAnimation",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -249,11 +258,16 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 264 个基线选项必须 100% 深度相等
+        # 未变更的 256 个基线选项必须 100% 深度相等（其余 8 个日常基线选项已按 Phase H3 迁入声明式 pipeline_override）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 264)
+        self.assertEqual(len(unchanged_keys), 256)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
+
+        # Phase H3 声明式日常选项契约核验：不得退回旧单体自定义壳
+        self.assertIn("PetitClaimEvents_ClaimLoop", disk_opts["Events_MaxRounds"]["pipeline_override"])
+        self.assertIn("PetitClaimBazaarDaily_ClaimLoop", disk_opts["BazaarDaily_MaxRounds"]["pipeline_override"])
+        self.assertIn("PetitVisitStarCode_Input", disk_opts["StarVisit_Code"]["pipeline_override"])
 
         # 关键升级/新增选项契约核验（default_case、分支结构与 pipeline_override）
         self.assertEqual(

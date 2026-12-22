@@ -1,50 +1,439 @@
 {
   "PetitClaimMail": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimMail",
-    "custom_action_param": {
-      "delete_read_mail": false
-    },
-    "timeout": 300000
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["PetitClaimMail_InMailHeader", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_TapMailIcon", "PetitClaimMail_TapMailText", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitClaimMail_TapMailIcon": {
+    "recognition": "TemplateMatch",
+    "template": "ui/phone_mail.png",
+    "threshold": 0.72,
+    "roi": [0, 420, 1280, 300],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_InMailHeader"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimMail_TapMailText": {
+    "recognition": "OCR",
+    "expected": ["飞件箱", "飞件"],
+    "roi": [0, 120, 1280, 600],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_InMailHeader"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimMail_InMailHeader": {
+    "recognition": "OCR",
+    "expected": ["飞件箱", "日常飞件", "系统飞件"],
+    "roi": [0, 0, 680, 160],
+    "action": "DoNothing",
+    "post_delay": 300,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_SelectDailyTab", "PetitClaimMail_ClaimDaily", "PetitClaimMail_SelectSystemTab"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimMail_SelectDailyTab": {
+    "recognition": "OCR",
+    "expected": ["日常飞件"],
+    "roi": [0, 40, 620, 120],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_ClaimDaily", "PetitClaimMail_SelectSystemTab"],
+    "on_error": ["PetitClaimMail_SelectSystemTab"]
+  },
+  "PetitClaimMail_ClaimDaily": {
+    "recognition": "OCR",
+    "expected": ["领取全部", "一键领取"],
+    "roi": [160, 580, 460, 140],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 650,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_SelectSystemTab"],
+    "on_error": ["PetitClaimMail_SelectSystemTab"]
+  },
+  "PetitClaimMail_SelectSystemTab": {
+    "recognition": "OCR",
+    "expected": ["系统飞件"],
+    "roi": [120, 40, 560, 120],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_ClaimSystem", "PetitClaimMail_AfterSystem"],
+    "on_error": ["PetitClaimMail_AfterSystem"]
+  },
+  "PetitClaimMail_ClaimSystem": {
+    "recognition": "OCR",
+    "expected": ["领取全部", "一键领取"],
+    "roi": [160, 580, 460, 140],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 650,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimMail_AfterSystem"],
+    "on_error": ["PetitClaimMail_AfterSystem"]
+  },
+  "PetitClaimMail_AfterSystem": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "post_delay": 250,
+    "timeout": 5000,
+    "next": ["PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimMail_DeleteRead": {
+    "recognition": "OCR",
+    "expected": ["删除已读"],
+    "roi": [0, 580, 380, 140],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["PetitClaimMail_ConfirmDelete", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimMail_ConfirmDelete": {
+    "recognition": "OCR",
+    "expected": ["^确认$", "^确定$"],
+    "roi": [320, 280, 640, 320],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitClaimEvents": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimEvents",
-    "custom_action_param": {
-      "max_rounds": 6
-    },
-    "timeout": 600000
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["PetitClaimEvents_InEvents", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_TapHudEntry", "PetitClaimEvents_TapPhoneEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitClaimEvents_TapHudEntry": {
+    "recognition": "OCR",
+    "expected": ["活动中心", "活动"],
+    "roi": [780, 0, 500, 160],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_InEvents"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimEvents_TapPhoneEntry": {
+    "recognition": "OCR",
+    "expected": ["活动中心", "活动"],
+    "roi": [0, 100, 1280, 600],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_InEvents"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimEvents_InEvents": {
+    "recognition": "OCR",
+    "expected": ["活动中心"],
+    "roi": [0, 0, 420, 120],
+    "action": "DoNothing",
+    "post_delay": 400,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_ClaimLoop", "PetitClaimEvents_NextSpecialTab", "PetitClaimEvents_NextBadgeTab", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEvents_ClaimLoop": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [240, 80, 1020, 620]},
+    "action": "Click",
+    "max_hit": 6,
+    "post_delay": 550,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_ClaimLoop", "PetitClaimEvents_NextSpecialTab", "PetitClaimEvents_NextBadgeTab", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEvents_NextSpecialTab": {
+    "recognition": "OCR",
+    "expected": ["七日", "七盏茶", "成长礼", "签到"],
+    "roi": [0, 120, 380, 540],
+    "action": "Click",
+    "max_hit": 4,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_ClaimLoop", "PetitClaimEvents_NextBadgeTab", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEvents_NextBadgeTab": {
+    "recognition": "TemplateMatch",
+    "template": "ui/gift_badge.png",
+    "threshold": 0.62,
+    "roi": [0, 110, 380, 560],
+    "action": "Click",
+    "max_hit": 6,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEvents_ClaimLoop", "PetitClaimEvents_NextBadgeTab", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitClaimFootprints": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimFootprints",
-    "custom_action_param": {
-      "max_rounds": 40,
-      "daily_only": false
-    },
-    "timeout": 900000
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["PetitClaimFootprints_InHandbook", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_TapHudEntry", "PetitClaimFootprints_TapPhoneEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitClaimFootprints_TapHudEntry": {
+    "recognition": "OCR",
+    "expected": ["络米足迹", "足迹"],
+    "roi": [780, 0, 500, 160],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_InHandbook"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimFootprints_TapPhoneEntry": {
+    "recognition": "OCR",
+    "expected": ["络米足迹", "足迹"],
+    "roi": [0, 100, 1280, 600],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_InHandbook"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimFootprints_InHandbook": {
+    "recognition": "OCR",
+    "expected": ["足迹手册", "络米足迹", "常驻", "每日足迹行为"],
+    "roi": [0, 0, 960, 260],
+    "action": "DoNothing",
+    "post_delay": 400,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_RouteScope"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_RouteScope": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 5000,
+    "next": ["PetitClaimFootprints_SwitchPermanent", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_SwitchPermanent": {
+    "recognition": "OCR",
+    "expected": ["常驻"],
+    "roi": [0, 0, 420, 100],
+    "action": "Click",
+    "max_hit": 1,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_PermanentLoop": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitGiftBadgeReco",
+    "custom_recognition_param": {"mode": "footprint_badge"},
+    "action": "Click",
+    "max_hit": 40,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_ClaimBadge", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_JumpArrow", "PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_JumpArrow": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitGiftBadgeReco",
+    "custom_recognition_param": {"mode": "footprint_arrow"},
+    "action": "Click",
+    "max_hit": 12,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_ClaimBadge", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_JumpArrow", "PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_ClaimBadge": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [100, 90, 1100, 620]},
+    "action": "Click",
+    "max_hit": 40,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_ClaimBadge", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_JumpArrow", "PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_SwitchDaily": {
+    "recognition": "OCR",
+    "expected": ["每日"],
+    "roi": [200, 0, 420, 100],
+    "action": "Click",
+    "max_hit": 1,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_DailyLoop": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitGiftBadgeReco",
+    "custom_recognition_param": {"mode": "footprint_daily"},
+    "action": "Click",
+    "max_hit": 40,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_DailyClaim", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimFootprints_DailyClaim": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [100, 90, 1100, 620]},
+    "action": "Click",
+    "max_hit": 40,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_DailyClaim", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitClaimEncyclopedia": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimEncyclopedia",
-    "custom_action_param": {
-      "max_rounds": 30
-    },
-    "timeout": 900000
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["PetitClaimEncyclopedia_InDesk", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEncyclopedia_TapPhoneEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitClaimEncyclopedia_TapPhoneEntry": {
+    "recognition": "OCR",
+    "expected": ["万象收藏", "图鉴"],
+    "roi": [0, 100, 1280, 600],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 800,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_InDesk"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimEncyclopedia_SkipIntro": {
+    "recognition": "OCR",
+    "expected": ["跳过", "Skip"],
+    "roi": [960, 0, 320, 120],
+    "action": "Click",
+    "max_hit": 6,
+    "post_delay": 600,
+    "timeout": 5000
+  },
+  "PetitClaimEncyclopedia_InDesk": {
+    "recognition": "OCR",
+    "expected": ["万象收藏", "收藏值"],
+    "roi": [0, 0, 420, 120],
+    "action": "DoNothing",
+    "post_delay": 400,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEncyclopedia_GroupLoop": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitGiftBadgeReco",
+    "custom_recognition_param": {"mode": "encyclopedia_group"},
+    "action": "Click",
+    "max_hit": 30,
+    "post_delay": 600,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEncyclopedia_ClaimBadge": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitGiftBadgeReco",
+    "custom_recognition_param": {"mode": "encyclopedia_badge"},
+    "action": "Click",
+    "max_hit": 30,
+    "post_delay": 550,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimEncyclopedia_ClaimPopup": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [80, 80, 1120, 620]},
+    "action": "Click",
+    "max_hit": 30,
+    "post_delay": 550,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitClaimBazaarDaily": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimBazaarDaily",
-    "custom_action_param": {
-      "max_rounds": 12
-    },
-    "timeout": 600000
+    "action": "DoNothing",
+    "timeout": 12000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_InGuide", "PetitClaimBazaarDaily_TapHudEntry"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitClaimBazaarDaily_TapHudEntry": {
+    "recognition": "OCR",
+    "expected": ["街市导览"],
+    "roi": [820, 0, 460, 140],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_InGuide"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitClaimBazaarDaily_InGuide": {
+    "recognition": "OCR",
+    "expected": ["街市导览", "每日交游"],
+    "roi": [0, 0, 560, 280],
+    "action": "DoNothing",
+    "post_delay": 300,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_SelectDailyTab", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_SelectDailyTab": {
+    "recognition": "OCR",
+    "expected": ["每日交游"],
+    "roi": [0, 120, 420, 220],
+    "action": "Click",
+    "max_hit": 1,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_ClaimLoop": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [120, 280, 1040, 380]},
+    "action": "Click",
+    "max_hit": 12,
+    "post_delay": 550,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitExtendedDaily": {
     "recognition": "DirectHit",
     "action": "Custom",
@@ -65,45 +454,265 @@
     },
     "timeout": 900000
   },
+
   "PetitVisitStarCode": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitVisitStarCode",
-    "custom_action_param": {
-      "star_code": "",
-      "skip_animation": true,
-      "max_wait_s": 30
-    },
-    "timeout": 180000
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitVisitStarCode_ArrivedNotice", "PetitVisitStarCode_InputPrompt", "PetitVisitStarCode_TapEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitVisitStarCode_TapEntry": {
+    "recognition": "OCR",
+    "expected": ["星空码拜访", "星码拜访", "拜访星球", "星海旅行", "星海"],
+    "roi": [0, 60, 1280, 640],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 650,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitVisitStarCode_InputPrompt"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitVisitStarCode_InputPrompt": {
+    "recognition": "OCR",
+    "expected": ["输入星空码", "星空码", "输入星码", "星码", "拜访码"],
+    "roi": [180, 120, 920, 480],
+    "action": "DoNothing",
+    "post_delay": 200,
+    "timeout": 5000,
+    "next": ["PetitVisitStarCode_Input"]
+  },
+  "PetitVisitStarCode_Input": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitMaskedInputAction",
+    "custom_action_param": {"star_code": ""},
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 10000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitVisitStarCode_ConfirmVisit", "PetitVisitStarCode_WaitArrival"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitVisitStarCode_ConfirmVisit": {
+    "recognition": "OCR",
+    "expected": ["确认拜访", "前往拜访", "拜访", "^确认$", "^确定$"],
+    "roi": [240, 260, 800, 380],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 1500,
+    "timeout": 8000,
+    "next": ["PetitVisitStarCode_WaitArrival"],
+    "on_error": ["PetitVisitStarCode_WaitArrival"]
+  },
+  "PetitVisitStarCode_WaitArrival": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 30000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitVisitStarCode_SkipAnim", "PetitVisitStarCode_ArrivedNotice", "PetitVisitStarCode_OfflineOrFull", "PetitUi_IsWorldHud"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitVisitStarCode_SkipAnim": {
+    "recognition": "OCR",
+    "expected": ["跳过", "Skip"],
+    "roi": [960, 0, 320, 120],
+    "action": "Click",
+    "max_hit": 5,
+    "post_delay": 500,
+    "timeout": 5000
+  },
+  "PetitVisitStarCode_ArrivedNotice": {
+    "recognition": "OCR",
+    "expected": ["欢迎来到", "到达", "Welcome", "已在", "当前星球", "already on"],
+    "roi": [200, 100, 880, 500],
+    "action": "DoNothing",
+    "post_delay": 300
+  },
+  "PetitVisitStarCode_OfflineOrFull": {
+    "recognition": "OCR",
+    "expected": ["离线", "已满", "无法拜访", "offline", "full"],
+    "roi": [200, 100, 880, 500],
+    "action": "DoNothing",
+    "post_delay": 300,
+    "next": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitRedeemCodes": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitRedeemCodes",
-    "custom_action_param": {
-      "use_builtin": true,
-      "custom_codes": ""
-    },
+    "custom_action_param": {"use_builtin": true, "custom_codes": ""},
     "timeout": 900000
   },
+
   "PetitOpenMeteors": {
     "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitOpenMeteors",
-    "custom_action_param": {
-      "meteor_types": "all",
-      "max_open": 0
-    },
-    "timeout": 1800000
+    "action": "DoNothing",
+    "timeout": 12000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_InConsumables", "PetitOpenMeteors_SwitchConsumables", "PetitOpenMeteors_OpenBag"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
   },
+  "PetitOpenMeteors_OpenBag": {
+    "recognition": "OCR",
+    "expected": ["背包"],
+    "roi": [940, 0, 340, 140],
+    "action": "Click",
+    "max_hit": 3,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_InConsumables", "PetitOpenMeteors_SwitchConsumables"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitOpenMeteors_SwitchConsumables": {
+    "recognition": "OCR",
+    "expected": ["消耗品"],
+    "roi": [760, 0, 520, 360],
+    "action": "Click",
+    "max_hit": 3,
+    "post_delay": 500,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_InConsumables"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitOpenMeteors_InConsumables": {
+    "recognition": "OCR",
+    "expected": ["消耗品"],
+    "roi": [760, 0, 380, 120],
+    "action": "DoNothing",
+    "post_delay": 300,
+    "timeout": 5000,
+    "next": ["PetitOpenMeteors_ScanLoop"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitOpenMeteors_ScanLoop": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "max_hit": 520,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_BagFullStop", "PetitOpenMeteors_FindMeteor", "PetitOpenMeteors_ScrollDown", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitOpenMeteors_FindMeteor": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitMeteorItemReco",
+    "custom_recognition_param": {"meteor_types": "all"},
+    "action": "Click",
+    "max_hit": 500,
+    "post_delay": 450,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_BagFullStop", "PetitOpenMeteors_ClickOpen", "PetitOpenMeteors_ClaimPostcard", "PetitOpenMeteors_ScanLoop"],
+    "on_error": ["PetitOpenMeteors_ScanLoop"]
+  },
+  "PetitOpenMeteors_ClickOpen": {
+    "recognition": "OCR",
+    "expected": ["打开", "使用"],
+    "roi": [480, 360, 480, 220],
+    "action": "Click",
+    "max_hit": 520,
+    "post_delay": 600,
+    "timeout": 9000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_BagFullStop", "PetitOpenMeteors_ClaimPostcard", "PetitOpenMeteors_ScanLoop"],
+    "on_error": ["PetitOpenMeteors_ScanLoop"]
+  },
+  "PetitOpenMeteors_ClaimPostcard": {
+    "recognition": "OCR",
+    "expected": ["^领取$"],
+    "roi": [380, 480, 520, 200],
+    "action": "Click",
+    "max_hit": 520,
+    "post_delay": 650,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitOpenMeteors_BagFullStop", "PetitOpenMeteors_ContinueAfterClaim", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitOpenMeteors_ScanLoop"]
+  },
+  "PetitOpenMeteors_ContinueAfterClaim": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "max_hit": 499,
+    "timeout": 3000,
+    "next": ["PetitOpenMeteors_ScanLoop"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitOpenMeteors_ScrollDown": {
+    "recognition": "DirectHit",
+    "action": "Swipe",
+    "begin": [1020, 540],
+    "end": [1020, 220],
+    "duration": 300,
+    "max_hit": 12,
+    "post_delay": 500,
+    "timeout": 5000,
+    "next": ["PetitOpenMeteors_ScanLoop"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitOpenMeteors_BagFullStop": {
+    "recognition": "OCR",
+    "expected": ["背包已满", "背包空间不足", "栏位不足", "容量已满", "空间不足", "无法打开", "已达上限"],
+    "roi": [240, 80, 800, 520],
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {"mode": "dismiss_reward"},
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 6000,
+    "next": ["PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+
   "PetitNpcChat": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitNpcChat",
-    "custom_action_param": {
-      "target_name": "",
-      "rounds": 5
-    },
+    "custom_action_param": {"target_name": "", "rounds": 5},
     "timeout": 28800000
+  },
+
+  "PetitLegacyClaimMail": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimMail",
+    "custom_action_param": {"delete_read_mail": false},
+    "timeout": 300000
+  },
+  "PetitLegacyClaimEvents": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimEvents",
+    "custom_action_param": {"max_rounds": 6},
+    "timeout": 600000
+  },
+  "PetitLegacyClaimFootprints": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimFootprints",
+    "custom_action_param": {"max_rounds": 40, "daily_only": false},
+    "timeout": 900000
+  },
+  "PetitLegacyClaimEncyclopedia": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimEncyclopedia",
+    "custom_action_param": {"max_rounds": 30},
+    "timeout": 900000
+  },
+  "PetitLegacyClaimBazaarDaily": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimBazaarDaily",
+    "custom_action_param": {"max_rounds": 12},
+    "timeout": 600000
+  },
+  "PetitLegacyVisitStarCode": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitVisitStarCode",
+    "custom_action_param": {"star_code": "", "skip_animation": true, "max_wait_s": 30},
+    "timeout": 180000
+  },
+  "PetitLegacyOpenMeteors": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitOpenMeteors",
+    "custom_action_param": {"meteor_types": "all", "max_open": 0},
+    "timeout": 1800000
   }
 }

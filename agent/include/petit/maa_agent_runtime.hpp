@@ -27,6 +27,11 @@ struct ActionReg {
     MaaCustomActionCallback cb;
 };
 
+struct RecognitionReg {
+    const char* name;
+    MaaCustomRecognitionCallback cb;
+};
+
 struct AgentLogSink {
     PetitAgentLogCallback callback = nullptr;
     void* user_data = nullptr;
@@ -83,7 +88,8 @@ MaaBool run_guarded_action(MaaContext* context,
                            const char* name,
                            bool load_v2_vision,
                            const std::function<bool(TaskContext&, std::string_view)>& fn,
-                           bool emit_generic_ack = true);
+                           bool emit_generic_ack = true,
+                           bool is_leaf_action = false);
 
 /**
  * Special entrypoint for PetitStartGame (emits structured StartGameResult even on error).
@@ -93,6 +99,7 @@ MaaBool run_start_game_action(MaaContext* context,
                               void* trans_arg);
 
 const ActionReg* get_registered_actions(std::size_t& out_count);
+const RecognitionReg* get_registered_recognitions(std::size_t& out_count);
 
 /**
  * Internal helper exposed for host unit tests so registration/unregistration/stop can be

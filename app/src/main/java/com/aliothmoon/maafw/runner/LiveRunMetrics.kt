@@ -403,6 +403,44 @@ class LiveRunMetricsAccumulator(
         }
     }
 
+    /** 实时注入原生 Pipeline 节点操作耗时（识别/动作/等待），遇到 C++ `task_timing` 自动让位不双计。 */
+    fun recordNativeOpSample(
+        cat: String,
+        tag: String,
+        durationMs: Double,
+        isError: Boolean = false,
+        countDelta: Long = 1L,
+    ) {
+        synchronized(lock) {
+            opTimingAggregator.recordOpSample(cat, tag, durationMs, isError, countDelta)
+            publishOpTimingLocked()
+        }
+    }
+
+    /** 实时累计原生 Pipeline 节点总耗时与完成轮次，驱动实时调试面板与 U3 通知摘要。 */
+    fun recordNativePipelineElapsed(elapsedMs: Double, roundDelta: Int = 0) {
+        synchronized(lock) {
+            opTimingAggregator.recordNativePipelineElapsed(elapsedMs, roundDelta)
+            publishOpTimingLocked()
+        }
+    }
+
+    private fun publishOpTimingLocked() {
+        val now = clock()
+        val timingSnap = opTimingAggregator.snapshot()
+        current = current.copy(
+            lastRoundTiming = timingSnap.lastRound,
+            slowRounds = timingSnap.slowRounds,
+            taskOpTimings = timingSnap.opTimings,
+            modelTimings = timingSnap.modelTimings.map { it.toModelTimingEntry() },
+            fishingFunnel = timingSnap.fishingFunnel,
+            totalRounds = timingSnap.totalRounds,
+            startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+            updatedAtMs = now,
+        )
+        _state.value = current
+    }
+
     /** Consumes a single stdout line; returns true if the line was a `@@PETIT:METRIC@@` line. */
     fun onAgentStdoutLine(line: String): Boolean {
         if (!isPetitMetricLine(line)) return false

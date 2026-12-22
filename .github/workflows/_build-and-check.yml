@@ -157,6 +157,9 @@ jobs:
       - name: 校验静态架构、跨端契约与隐私红线门禁
         run: python3 scripts/check_arch_gates.py
 
+      - name: 校验静态 Pipeline 图谱与跨端自定义能力契约
+        run: python3 scripts/check_pipeline_graph.py
+
       - name: 校验资源包清单、外链白名单与三副本许可一致性
         shell: pwsh
         run: |

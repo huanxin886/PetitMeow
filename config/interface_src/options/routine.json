@@ -3,42 +3,78 @@
     "$kind": "switch",
     "label": "领完后删除已读飞件",
     "description": "默认仅点击「领取全部」保留邮件记录；开启后会在领取完毕后顺带点击「删除已读」并确认。",
-    "node": "PetitClaimMail",
-    "param": "delete_read_mail",
     "labels": [
       "开启（删除已读）",
       "关闭（保留记录，推荐）"
     ],
-    "default": "off"
+    "default": "off",
+    "case_overrides": [
+      {
+        "PetitClaimMail_AfterSystem": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "PetitClaimMail_DeleteRead",
+            "PetitUi_ReturnWorldHud"
+          ]
+        }
+      },
+      {
+        "PetitClaimMail_AfterSystem": {
+          "next": [
+            "PetitUi_ReturnWorldHud"
+          ]
+        }
+      }
+    ]
   },
   "Events_MaxRounds": {
     "$kind": "input",
     "label": "最大领奖轮数",
     "description": "单次活动页签遍历内最多执行的安全领奖轮数，范围 1–30，默认 6。",
-    "node": "PetitClaimEvents",
-    "param": "max_rounds",
+    "input_name": "max_rounds",
     "input_label": "最大轮数（1–30）",
     "default": "6",
     "verify": "^([1-9]|[12][0-9]|30)$",
-    "pattern_msg": "请输入 1 到 30 之间的整数"
+    "pattern_msg": "请输入 1 到 30 之间的整数",
+    "pipeline_override": {
+      "PetitClaimEvents_ClaimLoop": {
+        "max_hit": "{max_rounds}"
+      }
+    }
   },
   "Footprints_Scope": {
     "$kind": "select",
     "label": "领取范围",
     "description": "选择领取常驻成就与每日活跃全部奖励，或仅领取每日活跃奖励。",
-    "node": "PetitClaimFootprints",
-    "param": "daily_only",
     "default_case": "all",
     "cases": [
       {
         "name": "all",
         "label": "常驻 + 每日全部领取（默认）",
-        "value": false
+        "pipeline_override": {
+          "PetitClaimFootprints_RouteScope": {
+            "next": [
+              "PetitClaimFootprints_SwitchPermanent",
+              "PetitClaimFootprints_PermanentLoop",
+              "PetitClaimFootprints_SwitchDaily",
+              "PetitClaimFootprints_DailyLoop",
+              "PetitUi_ReturnWorldHud"
+            ]
+          }
+        }
       },
       {
         "name": "daily_only",
         "label": "仅领每日活跃奖励",
-        "value": true
+        "pipeline_override": {
+          "PetitClaimFootprints_RouteScope": {
+            "next": [
+              "PetitClaimFootprints_SwitchDaily",
+              "PetitClaimFootprints_DailyLoop",
+              "PetitUi_ReturnWorldHud"
+            ]
+          }
+        }
       }
     ]
   },
@@ -46,23 +82,46 @@
     "$kind": "input",
     "label": "最大领取轮数",
     "description": "络米足迹手册常驻与分类页签最多尝试领取的轮数，范围 1–100，默认 40。",
-    "node": "PetitClaimFootprints",
-    "param": "max_rounds",
+    "input_name": "max_rounds",
     "input_label": "最大轮数（1–100）",
     "default": "40",
     "verify": "^([1-9]|[1-9][0-9]|100)$",
-    "pattern_msg": "请输入 1 到 100 之间的整数"
+    "pattern_msg": "请输入 1 到 100 之间的整数",
+    "pipeline_override": {
+      "PetitClaimFootprints_PermanentLoop": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_ClaimBadge": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_DailyLoop": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_DailyClaim": {
+        "max_hit": "{max_rounds}"
+      }
+    }
   },
   "Encyclopedia_MaxRounds": {
     "$kind": "input",
     "label": "最大领取轮数",
     "description": "万象收藏图鉴最多尝试扫描角标与领取奖励的轮数，范围 1–100，默认 30。",
-    "node": "PetitClaimEncyclopedia",
-    "param": "max_rounds",
+    "input_name": "max_rounds",
     "input_label": "最大轮数（1–100）",
     "default": "30",
     "verify": "^([1-9]|[1-9][0-9]|100)$",
-    "pattern_msg": "请输入 1 到 100 之间的整数"
+    "pattern_msg": "请输入 1 到 100 之间的整数",
+    "pipeline_override": {
+      "PetitClaimEncyclopedia_GroupLoop": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimEncyclopedia_ClaimBadge": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimEncyclopedia_ClaimPopup": {
+        "max_hit": "{max_rounds}"
+      }
+    }
   },
   "AlbumSync_Categories": {
     "$kind": "select",
@@ -167,12 +226,16 @@
     "$kind": "input",
     "label": "最大领取轮数",
     "description": "星空街市日常面板最多尝试领取的轮数，范围 1–50，默认 12。",
-    "node": "PetitClaimBazaarDaily",
-    "param": "max_rounds",
+    "input_name": "max_rounds",
     "input_label": "最大轮数（1–50）",
     "default": "12",
     "verify": "^([1-9]|[1-4][0-9]|50)$",
-    "pattern_msg": "请输入 1 到 50 之间的整数"
+    "pattern_msg": "请输入 1 到 50 之间的整数",
+    "pipeline_override": {
+      "PetitClaimBazaarDaily_ClaimLoop": {
+        "max_hit": "{max_rounds}"
+      }
+    }
   },
   "DailyExt_StarAnchorLimit": {
     "$kind": "select",
@@ -323,17 +386,20 @@
     "$kind": "input",
     "label": "目标星球星码",
     "description": "输入 4–32 位字母数字星码；日志中自动脱敏，不输出明文。",
-    "node": "PetitVisitStarCode",
-    "param": "star_code",
+    "input_name": "star_code",
     "input_label": "星码（支持连字符）",
     "pipeline_type": "string",
-    "default": ""
+    "default": "",
+    "pipeline_override": {
+      "PetitVisitStarCode_Input": {
+        "custom_action_param": {
+          "star_code": "{star_code}"
+        }
+      }
+    }
   },
   "StarVisit_SkipAnimation": {
-    "$use": "skip_animation",
-    "$vars": {
-      "node": "PetitVisitStarCode"
-    },
+    "$kind": "switch",
     "label": "自动跳过飞行动画",
     "description": "拜访过场检测到跳过按钮时自动点击加速到达。",
     "names": [
@@ -343,6 +409,32 @@
     "labels": [
       "开启（默认）",
       "关闭"
+    ],
+    "default": "Yes",
+    "case_overrides": [
+      {
+        "PetitVisitStarCode_WaitArrival": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "[JumpBack]PetitUi_GuardOverlay",
+            "[JumpBack]PetitVisitStarCode_SkipAnim",
+            "PetitVisitStarCode_ArrivedNotice",
+            "PetitVisitStarCode_OfflineOrFull",
+            "PetitUi_IsWorldHud"
+          ]
+        }
+      },
+      {
+        "PetitVisitStarCode_WaitArrival": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "[JumpBack]PetitUi_GuardOverlay",
+            "PetitVisitStarCode_ArrivedNotice",
+            "PetitVisitStarCode_OfflineOrFull",
+            "PetitUi_IsWorldHud"
+          ]
+        }
+      }
     ]
   },
   "Redeem_UseBuiltin": {
@@ -555,21 +647,40 @@
     "$kind": "select",
     "label": "流星类型",
     "description": "选择要自动打开的流星类型：默认同时打开背包消耗品中的飞流星与漂流星。",
-    "node": "PetitOpenMeteors",
-    "param": "meteor_types",
     "default_case": "all",
     "cases": [
       {
         "name": "all",
-        "label": "全部（飞流星 + 漂流星）"
+        "label": "全部（飞流星 + 漂流星）",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "all"
+            }
+          }
+        }
       },
       {
         "name": "flying",
-        "label": "仅飞流星"
+        "label": "仅飞流星",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "flying"
+            }
+          }
+        }
       },
       {
         "name": "drifting",
-        "label": "仅漂流星"
+        "label": "仅漂流星",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "drifting"
+            }
+          }
+        }
       }
     ]
   },
@@ -577,34 +688,67 @@
     "$kind": "select",
     "label": "单次打开上限",
     "description": "设置单次任务最多打开的流星数量；默认全部打开（内置 500 个安全硬上限）。",
-    "node": "PetitOpenMeteors",
-    "param": "max_open",
     "default_case": "0",
     "cases": [
       {
         "name": "0",
         "label": "全部打开（不限）",
-        "value": 0
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 500
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 499
+          }
+        }
       },
       {
         "name": "10",
         "label": "10 个",
-        "value": 10
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 10
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 9
+          }
+        }
       },
       {
         "name": "20",
         "label": "20 个",
-        "value": 20
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 20
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 19
+          }
+        }
       },
       {
         "name": "50",
         "label": "50 个",
-        "value": 50
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 50
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 49
+          }
+        }
       },
       {
         "name": "100",
         "label": "100 个",
-        "value": 100
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 100
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 99
+          }
+        }
       }
     ]
   }

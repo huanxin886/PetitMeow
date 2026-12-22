@@ -1,3 +1,4 @@
+#include "petit/h3_pipeline_leaves.hpp"
 #include "petit/maa_agent_runtime.hpp"
 
 #include <cmath>
@@ -7,12 +8,21 @@
 
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/flower_placement.hpp"
 #include "petit/glen_sell.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/pond.hpp"
 #include "petit/portable_appliance.hpp"
+#include "petit/services/guard_policy.hpp"
+#include "petit/services/overlay_guard.hpp"
+#include "petit/services/phone_menu.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/stamina_resupply.hpp"
 #include "petit/task_album_sync.hpp"
@@ -24,6 +34,8 @@
 #include "petit/tasks_v2.hpp"
 #include "tasks/lifecycle/recovery_in_place.hpp"
 #include "tasks/lifecycle/recovery_star_code.hpp"
+#include "tasks/routine/routine_common.hpp"
+#include "tasks/task_internal.hpp"
 
 namespace petit::agent_rt {
 
@@ -431,7 +443,30 @@ DEFINE_ACTION(act_open_meteors, "PetitOpenMeteors", false, {
     rt->log_user(lvl, r.message);
     return r.succeeded;
 })
+#define DEFINE_LEAF_ACTION(fn_name, action_label, need_v2, body)                                       \
+    MaaBool MAA_CALL fn_name(MaaContext* context, MaaTaskId, const char*,                              \
+                             const char* custom_action_name,                                           \
+                             const char* param, MaaRecoId, const MaaRect*, void* trans_arg) {          \
+        const auto* rt = static_cast<const AgentRuntime*>(trans_arg);                                  \
+        const char* effective_label =                                                                  \
+            (custom_action_name != nullptr && custom_action_name[0] != '\0') ? custom_action_name      \
+                                                                             : action_label;           \
+        return run_guarded_action(context, param, trans_arg, effective_label, need_v2,                 \
+                                  [rt](petit::TaskContext& ctx, std::string_view p) -> bool {          \
+                                      (void)rt;                                                        \
+                                      body                                                             \
+                                  },                                                                   \
+                                  /*emit_generic_ack=*/false, /*is_leaf_action=*/true);                \
+    }
 
+DEFINE_LEAF_ACTION(act_guard_interrupt, "PetitGuardInterruptAction", true, {
+    return run_guard_interrupt_action(ctx, p);
+})
+DEFINE_LEAF_ACTION(act_masked_input, "PetitMaskedInputAction", false, {
+    return run_masked_input_action(ctx, p);
+})
+
+#undef DEFINE_LEAF_ACTION
 #undef DEFINE_ACTION
 
 const ActionReg kActions[] = {
@@ -479,9 +514,320 @@ const ActionReg kActions[] = {
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},
     {"maapetit.flower_placement", act_flower_placement},
+    {"PetitGuardInterruptAction", act_guard_interrupt},
+    {"PetitMaskedInputAction", act_masked_input},
 };
 
 } // namespace
+
+std::string validate_and_normalize_masked_star_code(std::string_view raw) {
+    const std::string trimmed = petit::common::trim_ascii(raw);
+    if (trimmed.empty() || trimmed.size() > 64u) {
+        return {};
+    }
+    std::string out;
+    out.reserve(trimmed.size());
+    for (unsigned char ch : trimmed) {
+        if (ch == '-') {
+            continue;
+        }
+        if (ch >= '0' && ch <= '9') {
+            out.push_back(static_cast<char>(ch));
+        } else if (ch >= 'A' && ch <= 'Z') {
+            out.push_back(static_cast<char>(ch));
+        } else if (ch >= 'a' && ch <= 'z') {
+            out.push_back(static_cast<char>(ch - 'a' + 'A'));
+        } else {
+            return {};
+        }
+    }
+    if (out.size() < 4u || out.size() > 32u) {
+        return {};
+    }
+    return out;
+}
+
+bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
+        return false;
+    }
+
+    petit::routine::sync_claim_vision_from_resolver(ctx.resolver);
+
+    std::string mode = "guard_all";
+    if (!petit::common::is_whitespace_only(param_json)) {
+        const auto parsed = petit::parse_json(param_json);
+        if (parsed.ok() && parsed.value.is_object()) {
+            if (const auto* mv = parsed.value.find("mode"); mv != nullptr && mv->is_string()) {
+                const std::string trimmed =
+                    petit::common::to_lower_ascii(petit::common::trim_ascii(mv->as_string()));
+                if (!trimmed.empty()) {
+                    mode = trimmed;
+                }
+            }
+        }
+    }
+
+    petit::services::ServiceContext sctx = petit::detail::make_service_context(ctx);
+    petit::services::GuardPolicy policy = petit::services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    petit::perception::FramePerception fp;
+
+    if (mode == "dismiss_reward") {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            return false;
+        }
+        const ImageView fv = cap.value.view();
+        if (ctx.ocr != nullptr) {
+            std::vector<std::string> texts;
+            for (const auto& roi_name : {"reward_prompt", "reward_title", "center_dialog"}) {
+                const Rect r = ctx.mapper->roi(roi_name).clamped(fv.width(), fv.height());
+                for (const auto& h : petit::detail::ocr_roi(ctx, fv, r)) {
+                    if (!h.text.empty()) texts.push_back(h.text);
+                }
+            }
+            if (!petit::routine::is_popup_texts_payment_or_exit_safe(texts)) {
+                petit::detail::emit_warn(
+                    ctx, "[GUARD_PAYMENT_RISK_BLOCKED] dismiss_reward 命中付费或退出风险词，已零点击安全阻断");
+                return false;
+            }
+        }
+        const int dismissed = petit::routine::dismiss_reward_popup(ctx, 4, /*assume_clicked=*/false);
+        if (dismissed < 0) {
+            petit::detail::emit_warn(ctx, "dismiss_reward 清理领奖弹窗受阻或触发安全拦截");
+            return false;
+        }
+        return true;
+    }
+
+    if (mode == "open_phone") {
+        const auto res = petit::services::PhoneMenuService::open_phone_menu(sctx, fp, policy);
+        if (!res.ok) {
+            petit::detail::emit_warn(ctx, "PetitGuardInterruptAction(open_phone) 未能打开手机菜单: " + res.message);
+        }
+        return res.ok;
+    }
+
+    if (mode == "return_hud") {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            return false;
+        }
+        fp.reset_for_frame(cap.value.view(), 1);
+        if (petit::services::PhoneMenuService::is_main_world_hud(sctx, fp)) {
+            return true;
+        }
+        if (petit::services::PhoneMenuService::is_phone_menu_open(sctx, fp)) {
+            return petit::services::PhoneMenuService::close_phone_menu(sctx, fp, policy).ok;
+        }
+
+        petit::services::OverlayGuard guard{};
+        petit::services::OverlayEvalOptions opts{};
+        opts.check_network_modal = true;
+        opts.check_blocking_overlays = true;
+        opts.check_friend_summary = true;
+        opts.check_incoming_call = true;
+        const auto verdict = guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+        if (verdict.kind == petit::services::OverlayKind::PaymentRiskBlocked) {
+            petit::detail::emit_warn(
+                ctx, "[GUARD_PAYMENT_RISK_BLOCKED] return_hud 命中付费/退出风险弹窗，已零点击阻断");
+            return false;
+        }
+        if (verdict.kind == petit::services::OverlayKind::NetworkFatalRisk) {
+            (void)guard.handle_overlay(sctx, fp, verdict, policy);
+            ctx.post_stop();
+            return false;
+        }
+        if (verdict.requires_stop) {
+            ctx.post_stop();
+            return false;
+        }
+        if (verdict.detected() && !verdict.safe_to_act) {
+            return false;
+        }
+        if (verdict.detected() && verdict.safe_to_act) {
+            const auto handled = guard.handle_overlay(sctx, fp, verdict, policy);
+            if (handled.blocked_unsafe || handled.requires_stop) {
+                if (handled.requires_stop) ctx.post_stop();
+                return false;
+            }
+        }
+
+        petit::services::PhoneExitOptions exit_opts{};
+        exit_opts.close_phone_if_open = true;
+        exit_opts.close_x_threshold = 0.78;
+        exit_opts.wait_timeout_s = 2.0;
+        const auto still_in_subapp = [&ctx](const ImageView& fv) -> bool {
+            if (petit::detail::is_main_world_hud(ctx, fv) ||
+                petit::detail::is_phone_menu_open(ctx, fv) ||
+                petit::routine::has_reward_popup_overlay(ctx, fv)) {
+                return false;
+            }
+            if (ctx.ocr != nullptr && ctx.mapper != nullptr) {
+                const Rect modal_roi = ctx.mapper->roi("center_dialog").clamped(fv.width(), fv.height());
+                const auto texts = petit::perception::extract_ocr_texts(petit::detail::ocr_roi(ctx, fv, modal_roi));
+                if (petit::perception::UiLexicon::instance().has_panel_close_forbid(texts) ||
+                    petit::perception::UiLexicon::instance().has_exit_forbid(texts)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        return petit::services::PhoneMenuService::close_subapp_and_phone_to_world(
+                   sctx, fp, guard, still_in_subapp, policy, exit_opts)
+            .ok;
+    }
+
+    if (mode == "guard_all") {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            return false;
+        }
+        const ImageView fv = cap.value.view();
+        fp.reset_for_frame(fv, 1);
+        petit::services::OverlayGuard guard{};
+        petit::services::OverlayEvalOptions opts{};
+        opts.check_network_modal = true;
+        opts.check_blocking_overlays = true;
+        opts.check_friend_summary = true;
+        opts.check_incoming_call = true;
+        const auto verdict = guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+        if (!verdict.detected()) {
+            return true;
+        }
+        if (verdict.kind == petit::services::OverlayKind::PaymentRiskBlocked) {
+            petit::detail::emit_warn(
+                ctx, "[GUARD_PAYMENT_RISK_BLOCKED] guard_all 命中付费/退出风险词，已零点击安全阻断");
+            return false;
+        }
+        if (verdict.kind == petit::services::OverlayKind::NetworkDisconnect) {
+            petit::NetworkReconnectGuard net_guard{};
+            const auto nr = net_guard.check_and_recover(ctx, fv, nullptr, /*require_visual_hint=*/false);
+            if (nr.is_fatal()) {
+                ctx.post_stop();
+            }
+            return nr.ok_to_continue();
+        }
+        const auto handled = guard.handle_overlay(sctx, fp, verdict, policy);
+        if (handled.requires_stop) {
+            ctx.post_stop();
+        }
+        if (handled.blocked_unsafe || handled.requires_stop || handled.circuit_open) {
+            return false;
+        }
+        return handled.cleared || handled.handled;
+    }
+
+    if (mode == "abort_after_guard") {
+        // 声明式 Pipeline 终态失败兜底：检查是否命中阻断/断网弹窗并按需停机，但始终返回 false，
+        // 严禁把入口/关键步骤失败静默记为 SUCCEEDED。
+        if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+            const ImageView fv = cap.value.view();
+            fp.reset_for_frame(fv, 1);
+            petit::services::OverlayGuard guard{};
+            petit::services::OverlayEvalOptions opts{};
+            opts.check_network_modal = true;
+            opts.check_blocking_overlays = true;
+            opts.check_friend_summary = true;
+            opts.check_incoming_call = true;
+            const auto verdict = guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+            if (verdict.kind == petit::services::OverlayKind::PaymentRiskBlocked) {
+                petit::detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 失败兜底检测到付费/退出风险词，已零点击阻断");
+            } else if (verdict.requires_stop || verdict.kind == petit::services::OverlayKind::NetworkFatalRisk) {
+                ctx.post_stop();
+            }
+        }
+        petit::detail::emit_warn(ctx, "[PIPELINE_ABORT_AFTER_GUARD] 声明式节点关键路径未命中，已终止并上报失败");
+        return false;
+    }
+
+    petit::detail::emit_warn(ctx, "PetitGuardInterruptAction 收到未知 mode: " + mode);
+    return false;
+}
+
+bool run_masked_input_action(TaskContext& ctx, std::string_view param_json) {
+    std::string raw_star_code;
+    std::optional<Rect> input_roi;
+    if (!petit::common::is_whitespace_only(param_json)) {
+        const auto parsed = petit::parse_json(param_json);
+        if (parsed.ok() && parsed.value.is_object()) {
+            if (const auto* cv = parsed.value.find("star_code"); cv != nullptr && cv->is_string()) {
+                raw_star_code = cv->as_string();
+            }
+            if (ctx.mapper != nullptr) {
+                if (const auto* rv = parsed.value.find("input_roi_720");
+                    rv != nullptr && rv->is_array() && rv->as_array().size() >= 4u) {
+                    const auto& a = rv->as_array();
+                    if (a[0].is_number() && a[1].is_number() && a[2].is_number() && a[3].is_number()) {
+                        const double x = a[0].as_double(), y = a[1].as_double();
+                        const double w = a[2].as_double(), h = a[3].as_double();
+                        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(w) && std::isfinite(h) &&
+                            w > 0.0 && h > 0.0) {
+                            input_roi = ctx.mapper->map_720(x, y, w, h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const std::string normalized = validate_and_normalize_masked_star_code(raw_star_code);
+    if (normalized.empty()) {
+        // 严禁在日志中回显原始星码字符串，仅报告格式校验失败。
+        petit::detail::emit_err(ctx, "星码为空或格式非法（需 4–32 位字母数字或连字符），已拦截输入");
+        return false;
+    }
+
+    const std::string masked = petit::mask_star_code(normalized);
+    if (!ctx.touch || !ctx.text_input || !ctx.mapper || ctx.should_stop()) {
+        petit::detail::emit_warn(ctx, "脱敏星码输入 [" + masked + "] 缺少触控/文本输入上下文或任务已停止");
+        return false;
+    }
+
+    std::optional<Point> click_pt;
+    if (input_roi.has_value()) {
+        click_pt = input_roi->center();
+    }
+    if (ctx.frames != nullptr && ctx.ocr != nullptr) {
+        if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+            const ImageView fv = cap.value.view();
+            const Rect search_roi =
+                input_roi.has_value()
+                    ? input_roi->clamped(fv.width(), fv.height())
+                    : Rect{0, 0, fv.width(), fv.height()};
+            if (!search_roi.empty()) {
+                if (auto hit = petit::detail::find_ocr_roi(
+                        ctx, fv, search_roi, {"输入星空码", "星空码", "输入星码", "拜访码", "请输入", "搜索"});
+                    hit.has_value() && !hit->box.empty()) {
+                    click_pt = hit->box.center();
+                }
+            }
+        }
+    }
+    if (!click_pt.has_value()) {
+        // 严禁在未确认星码输入框的未知界面盲点固定坐标注入敏感星码。
+        petit::detail::emit_warn(ctx, "脱敏星码输入 [" + masked + "] 未定位到星码输入框，已安全拦截输入");
+        return false;
+    }
+
+    if (!ctx.touch->click(click_pt->x, click_pt->y)) {
+        petit::detail::emit_warn(ctx, "脱敏星码输入 [" + masked + "] 点击输入框失败");
+        return false;
+    }
+    if (ctx.clock != nullptr) {
+        ctx.clock->sleep_s(0.35);
+    }
+    if (ctx.should_stop()) {
+        return false;
+    }
+    if (!ctx.text_input->input_text(normalized)) {
+        petit::detail::emit_warn(ctx, "脱敏星码输入 [" + masked + "] 文本注入失败");
+        return false;
+    }
+    petit::detail::emit_info(ctx, "已完成脱敏星码输入 [" + masked + "]");
+    return true;
+}
 
 const ActionReg* get_registered_actions(std::size_t& out_count) {
     out_count = std::size(kActions);

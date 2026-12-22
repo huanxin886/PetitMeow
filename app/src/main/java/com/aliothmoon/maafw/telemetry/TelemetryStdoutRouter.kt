@@ -14,6 +14,7 @@ import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
 import com.aliothmoon.maafw.runner.toModelTimingEntry
+import com.aliothmoon.maafw.util.long
 import com.aliothmoon.maafw.util.parseJsonObject
 import com.aliothmoon.maafw.util.string
 import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
@@ -21,6 +22,14 @@ import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.SafeTelemetryTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+
+/** 原生 Pipeline 回调待结账的计时起点。 */
+internal data class PendingNativeOp(
+    val name: String,
+    val startNs: Long,
+)
 
 /** 单次任务运行期本地诊断状态，由调用方持锁读写。 */
 internal class LocalTaskState(
@@ -66,6 +75,22 @@ internal class LocalTaskState(
     var repeatCount: Int? = null
     val fpsTracker = SlidingFpsTracker()
     val opTimingAggregator = OpTimingAggregator()
+
+    // 收到 C++ Agent 结构化耗时事件后置 true，关闭原生回调采样避免跨源双计。
+    var hasAgentOpTiming: Boolean = false
+    val pendingRecoStartNs = LinkedHashMap<Long, PendingNativeOp>()
+    val pendingActionStartNs = LinkedHashMap<Long, PendingNativeOp>()
+    val pendingWaitFreezesStartNs = LinkedHashMap<Long, PendingNativeOp>()
+    val pendingNodeStartNs = LinkedHashMap<Long, PendingNativeOp>()
+    var nativePipelineHitCount: Int = 0
+    var nativeNodeCount: Int = 0
+
+    fun clearPendingNativeTimers() {
+        pendingRecoStartNs.clear()
+        pendingActionStartNs.clear()
+        pendingWaitFreezesStartNs.clear()
+        pendingNodeStartNs.clear()
+    }
 }
 
 /** 单轮执行的本地诊断聚合态（含 traceId/spanId 透传与日志/stderr 环形尾缓存）。 */
@@ -139,6 +164,12 @@ internal object TelemetryStdoutRouter {
         }
     }
 
+    /** 声明式 Pipeline 辅助薄叶子动作集合：严禁其附带协议行劫持外层原生任务的耗时遥测。 */
+    private val LEAF_AUXILIARY_ACTIONS = setOf(
+        "PetitGuardInterruptAction",
+        "PetitMaskedInputAction",
+    )
+
     private fun routeStdoutLine(
         run: LocalRunState,
         line: String,
@@ -148,6 +179,10 @@ internal object TelemetryStdoutRouter {
             val payload = parsePetitMetricLine(line) ?: return
             val eventName = payload.extras["event"]
             if (eventName != null && eventName in OP_TIMING_EVENT_NAMES) {
+                val actionField = payload.extras["action"]?.trim()
+                if (actionField != null && actionField in LEAF_AUXILIARY_ACTIONS) {
+                    return
+                }
                 if (run.traceId == null) {
                     run.traceId = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
                 }
@@ -157,6 +192,8 @@ internal object TelemetryStdoutRouter {
                 val owner = run.activeTask ?: return
                 if (!owner.acceptsOpTiming(run.runId, payload)) return
                 if (consumeOpTimingPayload(owner.opTimingAggregator, eventName, payload)) {
+                    owner.hasAgentOpTiming = true
+                    owner.clearPendingNativeTimers()
                     metricsAccumulator.mergeMetric(payload)
                 }
                 return
@@ -203,35 +240,227 @@ internal object TelemetryStdoutRouter {
         }
     }
 
+    private const val MAX_PENDING_NATIVE_TIMERS = 128
+    private const val MAX_TELEMETRY_TAG_LEN = 48
+    private val LONG_DIGIT_RUN_RE = Regex("\\d{6,}")
+
     fun routeCallback(
         run: LocalRunState,
         message: String,
         details: String,
         metricsAccumulator: LiveRunMetricsAccumulator,
+        nanoClock: () -> Long = System::nanoTime,
     ) {
         val task = run.activeTask ?: return
-        if (message == MaaMsg.NODE_PIPELINE_NODE_STARTING) {
-            task.stepCount++
-            metricsAccumulator.onStepIncrement()
-        } else if (message == MaaMsg.NODE_PIPELINE_NODE_FAILED) {
-            val detail = parseJsonObject(details) ?: return
-            val searchNode = detail.string("name")
-            val hitNode = (detail["node_details"] as? JsonObject)?.string("name")
-            val node = hitNode ?: searchNode ?: return
-            val stage = if (hitNode != null) "action" else "recognition"
-            if (task.failureNode == null) {
-                task.failureNode = node
-                task.failureStage = stage
+        when (message) {
+            MaaMsg.NODE_PIPELINE_NODE_STARTING -> {
+                task.stepCount++
+                task.nativeNodeCount++
+                metricsAccumulator.onStepIncrement()
+                val detail = parseJsonObject(details) ?: return
+                val nodeId = detail.long("node_id") ?: return
+                if (!task.hasAgentOpTiming) {
+                    val name = detail.string("name").orEmpty()
+                    putBoundedTimer(task.pendingNodeStartNs, nodeId, PendingNativeOp(name, nanoClock()))
+                }
             }
-            if (task.errorMessage == null) {
-                task.errorMessage = "Node failed: $node ($stage)"
+
+            MaaMsg.NODE_PIPELINE_NODE_SUCCEEDED,
+            MaaMsg.NODE_PIPELINE_NODE_FAILED,
+            MaaMsg.NODE_PIPELINE_NODE_CANCELLED,
+            -> {
+                val detail = parseJsonObject(details)
+                if (message == MaaMsg.NODE_PIPELINE_NODE_SUCCEEDED) {
+                    task.nativePipelineHitCount++
+                }
+                val nodeId = detail?.long("node_id")
+                val pending = nodeId?.let(task.pendingNodeStartNs::remove)
+                if (pending != null && !task.hasAgentOpTiming) {
+                    val elapsedMs = elapsedMillis(pending.startNs, nanoClock())
+                    val roundDelta = if (message == MaaMsg.NODE_PIPELINE_NODE_SUCCEEDED) 1 else 0
+                    task.opTimingAggregator.recordNativePipelineElapsed(elapsedMs, roundDelta)
+                    metricsAccumulator.recordNativePipelineElapsed(elapsedMs, roundDelta)
+                }
+                if (message == MaaMsg.NODE_PIPELINE_NODE_FAILED && detail != null) {
+                    recordPipelineNodeFailure(run, task, detail)
+                }
             }
-            if (task.errorCode == null) {
-                task.errorCode = if (stage == "action") "NODE_ACTION_FAILED" else "NODE_RECO_TIMEOUT"
+
+            MaaMsg.NODE_RECOGNITION_STARTING -> {
+                if (task.hasAgentOpTiming) return
+                val detail = parseJsonObject(details) ?: return
+                val recoId = detail.long("reco_id") ?: return
+                val name = detail.string("name").orEmpty()
+                putBoundedTimer(task.pendingRecoStartNs, recoId, PendingNativeOp(name, nanoClock()))
             }
-            appendLogLine(run.recentLogs, "NODE_FAILED $node ($stage)", TelemetryController.MAX_RECENT_LOGS)
+
+            MaaMsg.NODE_RECOGNITION_SUCCEEDED,
+            MaaMsg.NODE_RECOGNITION_FAILED,
+            MaaMsg.NODE_RECOGNITION_CANCELLED,
+            -> {
+                val detail = parseJsonObject(details) ?: return
+                val recoId = detail.long("reco_id") ?: return
+                val pending = task.pendingRecoStartNs.remove(recoId) ?: return
+                if (task.hasAgentOpTiming) return
+                val name = detail.string("name") ?: pending.name
+                val elapsedMs = elapsedMillis(pending.startNs, nanoClock())
+                val cat = classifyRecognitionCategory(name)
+                val tag = buildNativeTelemetryTag("reco_", name)
+                val isError = message == MaaMsg.NODE_RECOGNITION_FAILED
+                task.opTimingAggregator.recordOpSample(cat, tag, elapsedMs, isError = isError)
+                metricsAccumulator.recordNativeOpSample(cat, tag, elapsedMs, isError = isError)
+            }
+
+            MaaMsg.NODE_ACTION_STARTING -> {
+                if (task.hasAgentOpTiming) return
+                val detail = parseJsonObject(details) ?: return
+                val actionId = detail.long("action_id") ?: return
+                val name = detail.string("name").orEmpty()
+                if (isLegacyTaskWrapperNode(task, name)) return
+                putBoundedTimer(task.pendingActionStartNs, actionId, PendingNativeOp(name, nanoClock()))
+            }
+
+            MaaMsg.NODE_ACTION_SUCCEEDED,
+            MaaMsg.NODE_ACTION_FAILED,
+            MaaMsg.NODE_ACTION_CANCELLED,
+            -> {
+                val detail = parseJsonObject(details) ?: return
+                val actionId = detail.long("action_id") ?: return
+                val pending = task.pendingActionStartNs.remove(actionId) ?: return
+                if (task.hasAgentOpTiming) return
+                val name = detail.string("name") ?: pending.name
+                if (isLegacyTaskWrapperNode(task, name)) return
+                val elapsedMs = elapsedMillis(pending.startNs, nanoClock())
+                val cat = classifyActionCategory(name)
+                val tag = buildNativeTelemetryTag("act_", name)
+                val isError = message == MaaMsg.NODE_ACTION_FAILED
+                task.opTimingAggregator.recordOpSample(cat, tag, elapsedMs, isError = isError)
+                metricsAccumulator.recordNativeOpSample(cat, tag, elapsedMs, isError = isError)
+            }
+
+            MaaMsg.NODE_WAIT_FREEZES_STARTING -> {
+                if (task.hasAgentOpTiming) return
+                val detail = parseJsonObject(details) ?: return
+                val wfId = detail.long("wf_id") ?: return
+                val name = detail.string("name").orEmpty()
+                putBoundedTimer(task.pendingWaitFreezesStartNs, wfId, PendingNativeOp(name, nanoClock()))
+            }
+
+            MaaMsg.NODE_WAIT_FREEZES_SUCCEEDED,
+            MaaMsg.NODE_WAIT_FREEZES_FAILED,
+            MaaMsg.NODE_WAIT_FREEZES_CANCELLED,
+            -> {
+                val detail = parseJsonObject(details) ?: return
+                val wfId = detail.long("wf_id")
+                val pending = wfId?.let(task.pendingWaitFreezesStartNs::remove)
+                if (task.hasAgentOpTiming) return
+                val explicitElapsed = detail.finiteNonNegDouble("elapsed")
+                val elapsedMs = when {
+                    explicitElapsed != null -> explicitElapsed
+                    pending != null -> elapsedMillis(pending.startNs, nanoClock())
+                    else -> return
+                }
+                val name = detail.string("name") ?: pending?.name.orEmpty()
+                val tag = buildNativeTelemetryTag("wf_", name)
+                val isError = message == MaaMsg.NODE_WAIT_FREEZES_FAILED
+                task.opTimingAggregator.recordOpSample("sleep_wait", tag, elapsedMs, isError = isError)
+                metricsAccumulator.recordNativeOpSample("sleep_wait", tag, elapsedMs, isError = isError)
+            }
         }
     }
+
+    private fun recordPipelineNodeFailure(
+        run: LocalRunState,
+        task: LocalTaskState,
+        detail: JsonObject,
+    ) {
+        val searchNode = detail.string("name")
+        val hitNode = (detail["node_details"] as? JsonObject)?.string("name")
+        val node = hitNode ?: searchNode ?: return
+        val stage = if (hitNode != null) "action" else "recognition"
+        if (task.failureNode == null) {
+            task.failureNode = node
+            task.failureStage = stage
+        }
+        if (task.errorMessage == null) {
+            task.errorMessage = "Node failed: $node ($stage)"
+        }
+        if (task.errorCode == null) {
+            task.errorCode = if (stage == "action") "NODE_ACTION_FAILED" else "NODE_RECO_TIMEOUT"
+        }
+        appendLogLine(run.recentLogs, "NODE_FAILED $node ($stage)", TelemetryController.MAX_RECENT_LOGS)
+    }
+
+    /** 跳过与任务名完全同名的旧单体长任务包装节点，避免与传统 C++ CustomAction 耗时双计。 */
+    private fun isLegacyTaskWrapperNode(task: LocalTaskState, nodeName: String): Boolean =
+        nodeName.isNotBlank() && nodeName == task.taskId
+
+    internal fun classifyRecognitionCategory(nodeName: String): String = when {
+        nodeName.contains("Guard", ignoreCase = true) ||
+            nodeName.contains("DismissReward", ignoreCase = true) -> "guard_overlay"
+        nodeName.contains("Phone", ignoreCase = true) -> "phone_menu"
+        else -> "ocr"
+    }
+
+    internal fun classifyActionCategory(nodeName: String): String = when {
+        nodeName.contains("Guard", ignoreCase = true) ||
+            nodeName.contains("DismissReward", ignoreCase = true) -> "guard_overlay"
+        nodeName.contains("Phone", ignoreCase = true) -> "phone_menu"
+        nodeName.contains("Click", ignoreCase = true) ||
+            nodeName.contains("Tap", ignoreCase = true) ||
+            nodeName.contains("Swipe", ignoreCase = true) ||
+            nodeName.contains("Scroll", ignoreCase = true) ||
+            nodeName.contains("Drag", ignoreCase = true) ||
+            nodeName.contains("Touch", ignoreCase = true) ||
+            nodeName.contains("Input", ignoreCase = true) -> "touch"
+        else -> "action"
+    }
+
+    /** 构造满足 `^[A-Za-z0-9_]{1,48}$` 且不含 6+ 连续数字的原生遥测安全标签。 */
+    internal fun buildNativeTelemetryTag(prefix: String, nodeName: String): String {
+        val body = sanitizeNodeTag(nodeName).ifEmpty { "node" }
+        val combined = (prefix + body).take(MAX_TELEMETRY_TAG_LEN).trimEnd('_')
+        return combined.ifEmpty { prefix.trimEnd('_').ifEmpty { "node" } }
+    }
+
+    internal fun sanitizeNodeTag(raw: String): String {
+        val foldedDigits = LONG_DIGIT_RUN_RE.replace(raw.trim(), "n")
+        val sb = StringBuilder(foldedDigits.length)
+        var prevUnderscore = true
+        for (ch in foldedDigits) {
+            val isAsciiAlnum = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
+            if (isAsciiAlnum) {
+                sb.append(ch)
+                prevUnderscore = false
+            } else if (!prevUnderscore) {
+                sb.append('_')
+                prevUnderscore = true
+            }
+        }
+        while (sb.isNotEmpty() && sb[sb.length - 1] == '_') {
+            sb.deleteCharAt(sb.length - 1)
+        }
+        return sb.toString()
+    }
+
+    private fun putBoundedTimer(
+        target: LinkedHashMap<Long, PendingNativeOp>,
+        id: Long,
+        entry: PendingNativeOp,
+    ) {
+        if (id !in target && target.size >= MAX_PENDING_NATIVE_TIMERS) {
+            target.keys.firstOrNull()?.let(target::remove)
+        }
+        target[id] = entry
+    }
+
+    private fun elapsedMillis(startNs: Long, endNs: Long): Double {
+        val deltaNs = endNs - startNs
+        return if (deltaNs > 0L) deltaNs / 1_000_000.0 else 0.0
+    }
+
+    private fun JsonObject.finiteNonNegDouble(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 }
 
     fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
         val clean = line.trim()

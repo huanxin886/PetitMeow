@@ -469,4 +469,151 @@ class OpTimingAggregatorTest {
         assertNotNull(telemetry)
         assertTrue(telemetry!!.topOps.any { it.cat == "model_load" && it.tag == "load_coastal_seg" })
     }
+
+    @Test
+    fun recordOpSampleAggregatesSanitizesCapsBucketsAndFeedsNativePipelineSnapshot() {
+        val agg = OpTimingAggregator()
+        assertFalse(agg.snapshot().hasAnyTiming)
+        assertNull(agg.toSafeTelemetrySummary())
+
+        // 正常多笔累加 + 非法数值（负值/NaN/Infinity）归一化 + 未知分类回退 + 无效 countDelta 忽略
+        agg.recordOpSample(cat = "OCR", tag = "reco_Mail_ClaimAll", durationMs = 40.0)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = 80.0, isError = true)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = -15.0)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = Double.NaN)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = Double.POSITIVE_INFINITY)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = 500.0, countDelta = 0L)
+        agg.recordOpSample(cat = "ocr", tag = "reco_Mail_ClaimAll", durationMs = 500.0, countDelta = -2L)
+        agg.recordOpSample(cat = "touch", tag = "act_Mail_ClickClaim", durationMs = 150.0)
+        agg.recordOpSample(cat = "sleep_wait", tag = "wf_Mail_Wait\nNext", durationMs = 200.0)
+        agg.recordOpSample(cat = "unknown_cat", tag = "   ", durationMs = 25.0)
+
+        // 未调用 recordNativePipelineElapsed 时，elapsedMs 仍能准确回退到样本耗时之和
+        val beforeNodeElapsed = agg.snapshot()
+        assertTrue(beforeNodeElapsed.hasAnyTiming)
+        assertEquals(495.0, beforeNodeElapsed.elapsedMs, 1e-6)
+
+        // 记录原生 Pipeline 节点总耗时与轮次：优先反映节点总耗时而不与子操作双计
+        agg.recordNativePipelineElapsed(elapsedMs = 620.0, roundDelta = 3)
+        agg.recordNativePipelineElapsed(elapsedMs = -10.0, roundDelta = -1)
+        agg.recordNativePipelineElapsed(elapsedMs = Double.NaN, roundDelta = 0)
+
+        val snap = agg.snapshot()
+        assertTrue(snap.hasAnyTiming)
+        assertEquals(620.0, snap.elapsedMs, 1e-6)
+        assertEquals(3, snap.totalRounds)
+        assertEquals(listOf("wf_Mail_Wait Next", "act_Mail_ClickClaim", "reco_Mail_ClaimAll"), agg.topBottlenecks(3).map { it.tag })
+
+        val ocrEntry = snap.opTimings.first { it.cat == "ocr" && it.tag == "reco_Mail_ClaimAll" }
+        assertEquals(5L, ocrEntry.count)
+        assertEquals(1L, ocrEntry.errors)
+        assertEquals(120.0, ocrEntry.totalMs, 1e-6)
+        assertEquals(120.0, ocrEntry.exclMs, 1e-6)
+        assertEquals(24.0, ocrEntry.avgMs, 1e-6)
+        assertEquals(80.0, ocrEntry.maxMs, 1e-6)
+
+        val fallbackEntry = snap.opTimings.first { it.cat == "other" && it.tag == "other" }
+        assertEquals(1L, fallbackEntry.count)
+        assertEquals(25.0, fallbackEntry.totalMs, 1e-6)
+
+        val safe = agg.toSafeTelemetrySummary()
+        assertNotNull(safe)
+        assertEquals(620.0, safe!!.elapsedMs, 1e-6)
+        assertEquals(3, safe.rounds)
+        assertTrue(safe.topOps.all { it.cat in OP_TIMING_ALLOWED_CATEGORIES })
+        // 含空格的多行 tag 在外发投影被白名单降级为 "other"，合规 tag 完整保留
+        assertEquals("other", safe.topOps[0].tag)
+        assertEquals("act_Mail_ClickClaim", safe.topOps[1].tag)
+        assertEquals("reco_Mail_ClaimAll", safe.topOps[2].tag)
+
+        // 桶数上限防高基数 OOM（默认 128）
+        val boundedAgg = OpTimingAggregator()
+        for (i in 1..200) {
+            boundedAgg.recordOpSample("ocr", "reco_node_$i", 5.0)
+        }
+        assertEquals(OpTimingAggregator.DEFAULT_MAX_OP_BUCKETS, boundedAgg.snapshot().opTimings.size)
+        // 已存在桶仍可正常累加
+        boundedAgg.recordOpSample("ocr", "reco_node_1", 15.0)
+        val firstBucket = boundedAgg.snapshot().opTimings.first { it.tag == "reco_node_1" }
+        assertEquals(2L, firstBucket.count)
+        assertEquals(20.0, firstBucket.totalMs, 1e-6)
+    }
+
+    @Test
+    fun agentTaskTimingAndRoundMetricsTakePrecedenceOverNativeSamplesWithoutDoubleCounting() {
+        val agg = OpTimingAggregator()
+
+        // 1. 模拟传统 C++ 任务启动前期收到若干原生入口节点回调
+        agg.recordOpSample("phone_menu", "reco_OpenPhone", 90.0)
+        agg.recordOpSample("touch", "act_ClickEntry", 35.0)
+        agg.recordNativePipelineElapsed(elapsedMs = 300.0, roundDelta = 2)
+        assertEquals(300.0, agg.snapshot().elapsedMs, 1e-6)
+        assertEquals(2, agg.snapshot().opTimings.size)
+
+        // 2. C++ 任务发出权威 task_timing 后，原生样本立即让位，绝不双计
+        agg.recordTaskTiming(
+            TaskTimingSummary(
+                task = "PetitCoastalFishing",
+                action = "PetitFishLoop",
+                domain = "fishing",
+                rounds = 5,
+                elapsedMs = 1500.0,
+                ops = listOf(
+                    OpTimingEntry(
+                        cat = "capture",
+                        tag = "frame",
+                        count = 20L,
+                        totalMs = 400.0,
+                        exclMs = 400.0,
+                        avgMs = 20.0,
+                        maxMs = 35.0,
+                    ),
+                ),
+            ),
+        )
+
+        // 3. 尾声再涌入原生回调也必须被忽略
+        agg.recordOpSample("ocr", "reco_TrailingNode", 500.0)
+        agg.recordNativePipelineElapsed(elapsedMs = 800.0, roundDelta = 4)
+
+        val snap = agg.snapshot()
+        assertEquals(1500.0, snap.elapsedMs, 1e-6)
+        assertEquals(5, snap.totalRounds)
+        assertEquals(listOf("frame"), snap.opTimings.map { it.tag })
+        assertEquals(listOf("frame"), agg.topBottlenecks(3).map { it.tag })
+
+        val safe = agg.toSafeTelemetrySummary()!!
+        assertEquals(1500.0, safe.elapsedMs, 1e-6)
+        assertEquals(5, safe.rounds)
+        assertEquals(listOf("frame"), safe.topOps.map { it.tag })
+
+        // 4. 仅收到 round_metrics 时也不应被启动前期原生样本遮蔽
+        val roundAgg = OpTimingAggregator()
+        roundAgg.recordOpSample("ocr", "reco_ShellEntry", 200.0)
+        roundAgg.recordNativePipelineElapsed(200.0, 1)
+        roundAgg.recordRound(
+            RoundTimingSnapshot(
+                task = "PetitCoastalFishing",
+                domain = "fishing",
+                roundIndex = 1,
+                roundMs = 600.0,
+                slowRound = false,
+                ops = listOf(OpTimingEntry(cat = "inference", tag = "fish_det", count = 2, totalMs = 90.0, exclMs = 90.0)),
+            ),
+        )
+        roundAgg.recordOpSample("ocr", "reco_AfterRound", 999.0)
+        assertTrue(roundAgg.snapshot().opTimings.isEmpty())
+        assertEquals(1, roundAgg.snapshot().totalRounds)
+        assertEquals(listOf("fish_det"), roundAgg.topBottlenecks(3).map { it.tag })
+
+        // 5. resetForTask 切换至下一个纯原生任务后恢复采集能力
+        agg.resetForTask()
+        agg.recordOpSample("guard_overlay", "reco_Guard_DismissReward", 45.0)
+        agg.recordNativePipelineElapsed(60.0, 1)
+        val nextSnap = agg.snapshot()
+        assertTrue(nextSnap.hasAnyTiming)
+        assertEquals(60.0, nextSnap.elapsedMs, 1e-6)
+        assertEquals(1, nextSnap.totalRounds)
+        assertEquals(listOf("reco_Guard_DismissReward"), nextSnap.opTimings.map { it.tag })
+    }
 }

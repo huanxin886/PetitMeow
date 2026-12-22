@@ -3407,6 +3407,7 @@
     <string name="diag_model_timing_metrics_fmt">calls %1$d · avg %2$s · P50 %3$s · P95 %4$s · max %5$s</string>
     <string name="diag_model_timing_cold_badge_fmt">cold %1$d</string>
     <string name="live_debug_round_header_fmt">Round #%1$d · %2$s</string>
+    <string name="live_debug_native_nodes_header_fmt">Nodes %1$d · Total %2$s</string>
     <string name="live_debug_round_slow_badge">SLOW</string>
 
     <!-- Phase U3: Unified notification policy, task filter, quiet hours, and template engine -->

@@ -54,6 +54,7 @@ bool load_common_syms(void* handle, MaaApiTable& t, std::string& err) {
            load_sym(handle, "MaaStringBufferIsEmpty", t.StringBufferIsEmpty, err) &&
            load_sym(handle, "MaaStringBufferGet", t.StringBufferGet, err) &&
            load_sym(handle, "MaaStringBufferSize", t.StringBufferSize, err) &&
+           load_sym(handle, "MaaStringBufferSet", t.StringBufferSet, err) &&
            load_sym(handle, "MaaContextGetTasker", t.ContextGetTasker, err) &&
            load_sym(handle, "MaaContextRunRecognitionDirect", t.ContextRunRecognitionDirect, err) &&
            load_sym(handle, "MaaContextRunRecognition", t.ContextRunRecognition, err) &&
@@ -104,6 +105,7 @@ bool MaaApiTable::has_common_api(std::string* missing_symbol) const {
            check(StringBufferIsEmpty != nullptr, "MaaStringBufferIsEmpty") &&
            check(StringBufferGet != nullptr, "MaaStringBufferGet") &&
            check(StringBufferSize != nullptr, "MaaStringBufferSize") &&
+           check(StringBufferSet != nullptr, "MaaStringBufferSet") &&
            check(ContextGetTasker != nullptr, "MaaContextGetTasker") &&
            check(ContextRunRecognitionDirect != nullptr, "MaaContextRunRecognitionDirect") &&
            check(ContextRunRecognition != nullptr, "MaaContextRunRecognition") &&
@@ -125,6 +127,14 @@ bool MaaApiTable::has_inproc_api(std::string* missing_symbol) const {
         if (missing_symbol) *missing_symbol = "MaaResourceUnregisterCustomAction";
         return false;
     }
+    if (ResourceRegisterCustomRecognition == nullptr) {
+        if (missing_symbol) *missing_symbol = "MaaResourceRegisterCustomRecognition";
+        return false;
+    }
+    if (ResourceUnregisterCustomRecognition == nullptr) {
+        if (missing_symbol) *missing_symbol = "MaaResourceUnregisterCustomRecognition";
+        return false;
+    }
     return true;
 }
 
@@ -132,6 +142,10 @@ bool MaaApiTable::has_agent_server_api(std::string* missing_symbol) const {
     if (!has_common_api(missing_symbol)) return false;
     if (AgentServerRegisterCustomAction == nullptr) {
         if (missing_symbol) *missing_symbol = "MaaAgentServerRegisterCustomAction";
+        return false;
+    }
+    if (AgentServerRegisterCustomRecognition == nullptr) {
+        if (missing_symbol) *missing_symbol = "MaaAgentServerRegisterCustomRecognition";
         return false;
     }
     if (AgentServerStartUp == nullptr) {
@@ -178,7 +192,9 @@ bool load_inproc_maa_api(MaaApiTable& out, std::string& error_out) {
         return false;
     }
     if (!load_sym(handle, "MaaResourceRegisterCustomAction", loaded.ResourceRegisterCustomAction, error_out) ||
-        !load_sym(handle, "MaaResourceUnregisterCustomAction", loaded.ResourceUnregisterCustomAction, error_out)) {
+        !load_sym(handle, "MaaResourceUnregisterCustomAction", loaded.ResourceUnregisterCustomAction, error_out) ||
+        !load_sym(handle, "MaaResourceRegisterCustomRecognition", loaded.ResourceRegisterCustomRecognition, error_out) ||
+        !load_sym(handle, "MaaResourceUnregisterCustomRecognition", loaded.ResourceUnregisterCustomRecognition, error_out)) {
         return false;
     }
     s_table = loaded;
@@ -204,6 +220,7 @@ bool load_agent_server_maa_api(MaaApiTable& out, std::string& error_out) {
         return false;
     }
     if (!load_sym(handle, "MaaAgentServerRegisterCustomAction", out.AgentServerRegisterCustomAction, error_out) ||
+        !load_sym(handle, "MaaAgentServerRegisterCustomRecognition", out.AgentServerRegisterCustomRecognition, error_out) ||
         !load_sym(handle, "MaaAgentServerStartUp", out.AgentServerStartUp, error_out) ||
         !load_sym(handle, "MaaAgentServerJoin", out.AgentServerJoin, error_out) ||
         !load_sym(handle, "MaaAgentServerShutDown", out.AgentServerShutDown, error_out)) {

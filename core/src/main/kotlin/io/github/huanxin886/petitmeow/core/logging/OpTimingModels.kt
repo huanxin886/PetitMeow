@@ -33,7 +33,7 @@ val OP_TIMING_ALLOWED_CATEGORIES: Set<String> = setOf(
 private val SAFE_TELEMETRY_TAG_RE = Regex("^[A-Za-z0-9_]{1,48}$")
 private val LONG_DIGIT_RUN_RE = Regex("\\d{6,}")
 private const val OP_TRACER_MAX_TAG_LEN = 47
-private const val MAX_LOCAL_TEXT_LEN = 96
+internal const val MAX_LOCAL_TEXT_LEN = 96
 private const val MAX_OPS_PER_SNAPSHOT = 64
 
 private val OP_TIMING_JSON = AppJson.Lenient
@@ -150,182 +150,39 @@ data class TaskTimingSummary(
     )
 }
 
-/** 结构化钓鱼漏斗汇总（对应 `event == "fishing_funnel_summary"`）。 */
-@Serializable
-data class FishingFunnelSummary(
-    @SerialName("schema_version") val schemaVersion: Int = OP_TIMING_SCHEMA_VERSION,
-    val task: String = "",
-    val casts: Int = 0,
-    val catches: Int = 0,
-    @SerialName("pre_bite_escape") val preBiteEscape: Int = 0,
-    @SerialName("hooked_lost") val hookedLost: Int = 0,
-    @SerialName("empty_casts") val emptyCasts: Int = 0,
-    @SerialName("verify_rejects") val verifyRejects: Int = 0,
-    @SerialName("aim_cancels") val aimCancels: Int = 0,
-) {
-    fun sanitized(): FishingFunnelSummary = copy(
-        schemaVersion = schemaVersion.coerceAtLeast(1),
-        task = sanitizeSingleLine(task, MAX_LOCAL_TEXT_LEN),
-        casts = casts.coerceAtLeast(0),
-        catches = catches.coerceAtLeast(0),
-        preBiteEscape = preBiteEscape.coerceAtLeast(0),
-        hookedLost = hookedLost.coerceAtLeast(0),
-        emptyCasts = emptyCasts.coerceAtLeast(0),
-        verifyRejects = verifyRejects.coerceAtLeast(0),
-        aimCancels = aimCancels.coerceAtLeast(0),
-    )
-
-    val hasAnyEvent: Boolean
-        get() = casts > 0 || catches > 0 || preBiteEscape > 0 || hookedLost > 0 ||
-            emptyCasts > 0 || verifyRejects > 0 || aimCancels > 0
-}
-
-/** 可持久化的模型推理分桶耗时汇总（融合 `model_inference_summary` 与 `task_timing` 推理项）。 */
-@Serializable
-data class ModelTimingSummary(
-    val task: String = "",
-    val action: String = "",
-    val model: String = "",
-    val calls: Long = 0L,
-    val errors: Long = 0L,
-    @SerialName("cold_calls") val coldCalls: Long = 0L,
-    @SerialName("avg_ms") val avgMs: Double = 0.0,
-    @SerialName("p50_ms") val p50Ms: Double = 0.0,
-    @SerialName("p95_ms") val p95Ms: Double = 0.0,
-    @SerialName("min_ms") val minMs: Double = 0.0,
-    @SerialName("max_ms") val maxMs: Double = 0.0,
-    @SerialName("total_ms") val totalMs: Double = 0.0,
-    val ep: String? = null,
-    @SerialName("fallback_reason") val fallbackReason: String? = null,
-) {
-    val bucketKey: String get() = "$task|$action|$model"
-
-    fun sanitized(): ModelTimingSummary {
-        val safeCalls = calls.coerceAtLeast(0L)
-        val safeTotal = sanitizeNonNegDouble(totalMs)
-        val rawAvg = sanitizeNonNegDouble(avgMs)
-        val effAvg = if (rawAvg > 0.0) rawAvg else if (safeCalls > 0L) safeTotal / safeCalls else 0.0
-        val safeP50 = sanitizeNonNegDouble(p50Ms).let { if (it > 0.0) it else effAvg }
-        val safeP95 = sanitizeNonNegDouble(p95Ms).let { if (it > 0.0) it else safeP50 }
-        val safeMin = sanitizeNonNegDouble(minMs)
-        val safeMax = max(sanitizeNonNegDouble(maxMs), safeP95)
-        return copy(
-            task = sanitizeSingleLine(task, MAX_LOCAL_TEXT_LEN),
-            action = sanitizeSingleLine(action, MAX_LOCAL_TEXT_LEN),
-            model = sanitizeSingleLine(model, MAX_LOCAL_TEXT_LEN),
-            calls = safeCalls,
-            errors = errors.coerceAtLeast(0L),
-            coldCalls = coldCalls.coerceAtLeast(0L),
-            avgMs = effAvg,
-            p50Ms = safeP50,
-            p95Ms = safeP95,
-            minMs = safeMin,
-            maxMs = safeMax,
-            totalMs = safeTotal,
-            ep = ep?.let { sanitizeSingleLine(it, 32).ifEmpty { null } },
-            fallbackReason = fallbackReason?.let { sanitizeSingleLine(it, 128).ifEmpty { null } },
-        )
-    }
-
-    fun formatCompactLine(): String {
-        val base = String.format(
-            Locale.US,
-            "[%s/%s] %s calls=%d err=%d cold=%d avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms",
-            task,
-            action,
-            model,
-            calls,
-            errors,
-            coldCalls,
-            avgMs,
-            p50Ms,
-            p95Ms,
-            maxMs,
-        )
-        return if (!ep.isNullOrBlank()) "$base ep=$ep" else base
-    }
-}
-
-/** Opt-in 远端遥测外发用白名单单项操作指标（仅枚举 `cat` + 安全 `tag` + 纯数值，零 PII）。 */
-@Serializable
-data class SafeOpTimingMetric(
-    val cat: String = "other",
-    val tag: String = "other",
-    @SerialName("n") val count: Long = 0L,
-    @SerialName("err") val errors: Long = 0L,
-    @SerialName("excl_ms") val exclMs: Double = 0.0,
-    @SerialName("avg_ms") val avgMs: Double = 0.0,
-    @SerialName("p95_ms") val p95Ms: Double = 0.0,
-    @SerialName("max_ms") val maxMs: Double = 0.0,
-)
-
-/** Opt-in 远端遥测外发用纯数值钓鱼漏斗投影（剥离任务名等一切自由文本）。 */
-@Serializable
-data class SafeFishingFunnelMetric(
-    val casts: Int = 0,
-    val catches: Int = 0,
-    @SerialName("pre_bite_escape") val preBiteEscape: Int = 0,
-    @SerialName("hooked_lost") val hookedLost: Int = 0,
-    @SerialName("empty_casts") val emptyCasts: Int = 0,
-    @SerialName("verify_rejects") val verifyRejects: Int = 0,
-    @SerialName("aim_cancels") val aimCancels: Int = 0,
-)
-
-/** Opt-in 远端遥测外发用耗时摘要（随 `POST /ingest/v1/runs` 可选附加，默认关闭零外发）。 */
-@Serializable
-data class SafeTelemetryTimingSummary(
-    @SerialName("schema_version") val schemaVersion: Int = OP_TIMING_SCHEMA_VERSION,
-    val rounds: Int = 0,
-    @SerialName("slow_rounds") val slowRounds: Int = 0,
-    @SerialName("elapsed_ms") val elapsedMs: Double = 0.0,
-    @SerialName("top_ops") val topOps: List<SafeOpTimingMetric> = emptyList(),
-    @SerialName("fishing_funnel") val fishingFunnel: SafeFishingFunnelMetric? = null,
-)
-
-/** [OpTimingAggregator] 对外发布的不可变聚合快照。 */
-data class OpTimingSnapshot(
-    val lastRound: RoundTimingSnapshot? = null,
-    val slowRounds: List<RoundTimingSnapshot> = emptyList(),
-    val opTimings: List<OpTimingEntry> = emptyList(),
-    val modelTimings: List<ModelTimingSummary> = emptyList(),
-    val fishingFunnel: FishingFunnelSummary? = null,
-    val totalRounds: Int = 0,
-    val elapsedMs: Double = 0.0,
-) {
-    val hasAnyTiming: Boolean
-        get() = lastRound != null ||
-            slowRounds.isNotEmpty() ||
-            opTimings.isNotEmpty() ||
-            modelTimings.isNotEmpty() ||
-            fishingFunnel != null ||
-            totalRounds > 0
-}
-
 /**
  * 纯 JVM 线程安全操作耗时与模型推理聚合器：
  * - 消费 `round_metrics` 更新 [lastRound] 并维护有界慢轮环（默认上限 10）；
  * - 消费 `task_timing` 合并生成按 `excl_ms` 降序排列的 `opTimings`，并自动提取 `cat == "inference"`
  *   补充/融合进 `modelTimings`（与 `model_inference_summary` 同键去重不双计）；
+ * - 支持 MaaFramework 原生 Pipeline 节点级增量采样 [recordOpSample] 与总耗时 [recordNativePipelineElapsed]，
+ *   一旦收到 C++ Agent 的 `round_metrics` / `task_timing` 立即切换至 C++ 权威视图，杜绝跨源双计；
  * - 消费 `fishing_funnel_summary` 保存结构化钓鱼漏斗；
  * - 提供 [topBottlenecks] 与严格白名单外发投影 [toSafeTelemetrySummary]。
  */
 class OpTimingAggregator(
     private val maxSlowRounds: Int = DEFAULT_MAX_SLOW_ROUNDS,
     private val maxModelBuckets: Int = DEFAULT_MAX_MODEL_BUCKETS,
+    private val maxOpBuckets: Int = DEFAULT_MAX_OP_BUCKETS,
 ) {
     private val lock = Any()
     private val safeSlowLimit = maxSlowRounds.coerceAtLeast(1)
     private val safeModelLimit = maxModelBuckets.coerceAtLeast(1)
+    private val safeOpBucketLimit = maxOpBuckets.coerceAtLeast(1)
 
     private var lastRound: RoundTimingSnapshot? = null
     private val slowRoundsRing = ArrayDeque<RoundTimingSnapshot>(safeSlowLimit)
     private val mergedOpBuckets = LinkedHashMap<Pair<String, String>, OpTimingEntry>()
+    private val nativeOpBuckets = LinkedHashMap<Pair<String, String>, OpTimingEntry>()
     private val summaryModelBuckets = LinkedHashMap<String, ModelTimingSummary>()
     private val tracerInferenceBuckets = LinkedHashMap<String, ModelTimingSummary>()
     private var fishingFunnel: FishingFunnelSummary? = null
     private var totalRounds: Int = 0
     private var taskElapsedMs: Double = 0.0
     private var observedRoundCount: Int = 0
+    private var hasAgentTaskTiming: Boolean = false
+    private var nativeElapsedMs: Double = 0.0
+    private var nativeRounds: Int = 0
 
     fun recordRound(snapshot: RoundTimingSnapshot) {
         val clean = snapshot.sanitized()
@@ -345,6 +202,7 @@ class OpTimingAggregator(
     fun recordTaskTiming(summary: TaskTimingSummary) {
         val clean = summary.sanitized()
         synchronized(lock) {
+            hasAgentTaskTiming = true
             totalRounds = maxOf(totalRounds, clean.rounds)
             taskElapsedMs += clean.elapsedMs
             val fallbackTask = clean.task.ifEmpty { clean.action.ifEmpty { "unknown" } }
@@ -370,6 +228,70 @@ class OpTimingAggregator(
                     accumulateModelBucketLocked(tracerInferenceBuckets, modelEntry)
                 }
             }
+        }
+    }
+
+    /**
+     * 线程安全记录单次原生 Pipeline 节点操作耗时（识别/动作/等待）。
+     * 仅在未收到 C++ Agent 耗时协议时生效；受 [maxOpBuckets] 上限保护防止高基数 OOM。
+     */
+    fun recordOpSample(
+        cat: String,
+        tag: String,
+        durationMs: Double,
+        isError: Boolean = false,
+        countDelta: Long = 1L,
+    ) {
+        if (countDelta <= 0L) return
+        val safeCat = sanitizeOpCategory(cat)
+        val safeTag = sanitizeSingleLine(tag, MAX_LOCAL_TEXT_LEN).ifEmpty { safeCat }
+        val safeDuration = sanitizeNonNegDouble(durationMs)
+        val errorDelta = if (isError) countDelta else 0L
+        val sampleUnitMs = safeDuration / countDelta
+        synchronized(lock) {
+            if (hasAgentTaskTiming || lastRound != null) return
+            val key = safeCat to safeTag
+            val existing = nativeOpBuckets[key]
+            if (existing == null) {
+                if (nativeOpBuckets.size >= safeOpBucketLimit) return
+                nativeOpBuckets[key] = OpTimingEntry(
+                    cat = safeCat,
+                    tag = safeTag,
+                    count = countDelta,
+                    errors = errorDelta,
+                    totalMs = safeDuration,
+                    exclMs = safeDuration,
+                    avgMs = sampleUnitMs,
+                    maxMs = sampleUnitMs,
+                )
+                return
+            }
+            val totalCalls = existing.count + countDelta
+            val newTotalMs = existing.totalMs + safeDuration
+            val newExclMs = existing.exclMs + safeDuration
+            nativeOpBuckets[key] = existing.copy(
+                count = totalCalls,
+                errors = existing.errors + errorDelta,
+                totalMs = newTotalMs,
+                exclMs = newExclMs,
+                avgMs = if (totalCalls > 0L) newTotalMs / totalCalls else 0.0,
+                maxMs = max(existing.maxMs, sampleUnitMs),
+            )
+        }
+    }
+
+    /**
+     * 累计原生 Pipeline 节点总耗时与完成步数/轮次增量；
+     * 一旦收到 C++ `task_timing`（或 `round_metrics`）即停止累计并由权威耗时接管，杜绝双计。
+     */
+    fun recordNativePipelineElapsed(elapsedMs: Double, roundDelta: Int = 0) {
+        val safeElapsed = sanitizeNonNegDouble(elapsedMs)
+        val safeRoundDelta = roundDelta.coerceAtLeast(0)
+        if (safeElapsed <= 0.0 && safeRoundDelta == 0) return
+        synchronized(lock) {
+            if (hasAgentTaskTiming || lastRound != null) return
+            nativeElapsedMs += safeElapsed
+            nativeRounds += safeRoundDelta
         }
     }
 
@@ -408,17 +330,12 @@ class OpTimingAggregator(
         else -> false
     }
 
-    /** 返回按 `excl_ms` 降序排列的 Top-N 瓶颈操作；尚未收到 `task_timing` 时回退到最近一轮 `ops`。 */
+    /** 返回按 `excl_ms` 降序排列的 Top-N 瓶颈操作；优先级为 C++ `task_timing` > C++ `round_metrics` > 原生 Pipeline 节点采样。 */
     fun topBottlenecks(limit: Int = 3): List<OpTimingEntry> {
         val safeLimit = limit.coerceAtLeast(0)
         if (safeLimit == 0) return emptyList()
         return synchronized(lock) {
-            val source = if (mergedOpBuckets.isNotEmpty()) {
-                mergedOpBuckets.values.sortedWith(OP_TIMING_ORDER)
-            } else {
-                lastRound?.ops.orEmpty().sortedWith(OP_TIMING_ORDER)
-            }
-            source.take(safeLimit)
+            effectiveBottleneckSourceLocked().take(safeLimit)
         }
     }
 
@@ -432,13 +349,11 @@ class OpTimingAggregator(
         maxOps: Int = DEFAULT_SAFE_MAX_OPS,
         dynamicSecrets: Collection<String> = emptyList(),
     ): SafeTelemetryTimingSummary? = synchronized(lock) {
-        val sourceOps = if (mergedOpBuckets.isNotEmpty()) {
-            mergedOpBuckets.values.sortedWith(OP_TIMING_ORDER)
-        } else {
-            lastRound?.ops.orEmpty().sortedWith(OP_TIMING_ORDER)
-        }
+        val sourceOps = effectiveBottleneckSourceLocked()
+        val effectiveRounds = effectiveTotalRoundsLocked()
+        val elapsed = effectiveSafeElapsedMsLocked()
         val funnel = fishingFunnel
-        if (sourceOps.isEmpty() && totalRounds == 0 && slowRoundsRing.isEmpty() && funnel == null) {
+        if (sourceOps.isEmpty() && effectiveRounds == 0 && slowRoundsRing.isEmpty() && funnel == null && elapsed <= 0.0) {
             return@synchronized null
         }
         val safeOps = sourceOps
@@ -466,11 +381,10 @@ class OpTimingAggregator(
                 aimCancels = f.aimCancels,
             )
         }
-        val elapsed = if (taskElapsedMs > 0.0) taskElapsedMs else (lastRound?.roundMs ?: 0.0)
         sanitizeSafeTelemetrySummary(
             raw = SafeTelemetryTimingSummary(
                 schemaVersion = OP_TIMING_SCHEMA_VERSION,
-                rounds = totalRounds,
+                rounds = effectiveRounds,
                 slowRounds = slowRoundsRing.size,
                 elapsedMs = elapsed,
                 topOps = safeOps,
@@ -485,11 +399,11 @@ class OpTimingAggregator(
         OpTimingSnapshot(
             lastRound = lastRound,
             slowRounds = slowRoundsRing.toList(),
-            opTimings = mergedOpBuckets.values.sortedWith(OP_TIMING_ORDER),
+            opTimings = effectiveOpTimingsLocked(),
             modelTimings = fuseModelTimingsLocked(),
             fishingFunnel = fishingFunnel,
-            totalRounds = totalRounds,
-            elapsedMs = taskElapsedMs,
+            totalRounds = effectiveTotalRoundsLocked(),
+            elapsedMs = effectiveSnapshotElapsedMsLocked(),
         )
     }
 
@@ -498,23 +412,61 @@ class OpTimingAggregator(
             lastRound = null
             slowRoundsRing.clear()
             mergedOpBuckets.clear()
+            nativeOpBuckets.clear()
             summaryModelBuckets.clear()
             tracerInferenceBuckets.clear()
             fishingFunnel = null
             totalRounds = 0
             taskElapsedMs = 0.0
             observedRoundCount = 0
+            hasAgentTaskTiming = false
+            nativeElapsedMs = 0.0
+            nativeRounds = 0
         }
     }
 
     /** 切换任务实例时清空任务级聚合状态，防止前序任务残留串入新任务。 */
     fun resetForTask() = reset()
 
+    private fun isAgentAuthoritativeLocked(): Boolean = hasAgentTaskTiming || lastRound != null
+
+    private fun effectiveOpTimingsLocked(): List<OpTimingEntry> = when {
+        isAgentAuthoritativeLocked() -> mergedOpBuckets.values.sortedWith(OP_TIMING_ORDER)
+        nativeOpBuckets.isNotEmpty() -> nativeOpBuckets.values.sortedWith(OP_TIMING_ORDER)
+        else -> emptyList()
+    }
+
+    private fun effectiveBottleneckSourceLocked(): List<OpTimingEntry> = when {
+        hasAgentTaskTiming -> mergedOpBuckets.values.sortedWith(OP_TIMING_ORDER)
+        lastRound?.ops?.isNotEmpty() == true -> lastRound!!.ops.sortedWith(OP_TIMING_ORDER)
+        isAgentAuthoritativeLocked() -> emptyList()
+        nativeOpBuckets.isNotEmpty() -> nativeOpBuckets.values.sortedWith(OP_TIMING_ORDER)
+        else -> emptyList()
+    }
+
+    private fun effectiveTotalRoundsLocked(): Int =
+        if (isAgentAuthoritativeLocked()) totalRounds else maxOf(totalRounds, nativeRounds)
+
+    private fun effectiveSnapshotElapsedMsLocked(): Double = when {
+        isAgentAuthoritativeLocked() -> taskElapsedMs
+        nativeElapsedMs > 0.0 -> nativeElapsedMs
+        nativeOpBuckets.isNotEmpty() -> nativeOpBuckets.values.sumOf { it.exclMs }
+        else -> 0.0
+    }
+
+    private fun effectiveSafeElapsedMsLocked(): Double = when {
+        hasAgentTaskTiming -> taskElapsedMs
+        isAgentAuthoritativeLocked() -> if (taskElapsedMs > 0.0) taskElapsedMs else (lastRound?.roundMs ?: 0.0)
+        nativeElapsedMs > 0.0 -> nativeElapsedMs
+        nativeOpBuckets.isNotEmpty() -> nativeOpBuckets.values.sumOf { it.exclMs }
+        else -> 0.0
+    }
+
     private fun mergeOpEntryLocked(incoming: OpTimingEntry) {
         val key = incoming.cat to incoming.tag
         val existing = mergedOpBuckets[key]
         if (existing == null) {
-            if (mergedOpBuckets.size >= MAX_OPS_PER_SNAPSHOT) return
+            if (mergedOpBuckets.size >= safeOpBucketLimit) return
             mergedOpBuckets[key] = incoming
             return
         }
@@ -624,6 +576,7 @@ class OpTimingAggregator(
     companion object {
         const val DEFAULT_MAX_SLOW_ROUNDS = 10
         const val DEFAULT_MAX_MODEL_BUCKETS = 64
+        const val DEFAULT_MAX_OP_BUCKETS = 128
         const val DEFAULT_SAFE_MAX_OPS = 12
 
         fun parseRoundMetrics(rawJson: String): RoundTimingSnapshot? =
@@ -702,7 +655,7 @@ fun sanitizeSafeTelemetryTag(raw: String, dynamicSecrets: Collection<String> = e
     return trimmed
 }
 
-private fun sanitizeNonNegDouble(value: Double): Double =
+internal fun sanitizeNonNegDouble(value: Double): Double =
     if (value.isFinite() && value >= 0.0) value else 0.0
 
 private fun round2(value: Double): Double = round(value * 100.0) / 100.0
@@ -778,7 +731,7 @@ fun mergePositiveMin(a: Double, b: Double): Double {
 private fun normalizedModelBucketKey(entry: ModelTimingSummary): String =
     "${entry.task}|${entry.action}|${normalizeOpTracerModelTag(entry.model)}"
 
-private fun sanitizeSingleLine(raw: String, maxLen: Int): String =
+internal fun sanitizeSingleLine(raw: String, maxLen: Int): String =
     raw.replace("\r\n", " ")
         .replace('\r', ' ')
         .replace('\n', ' ')

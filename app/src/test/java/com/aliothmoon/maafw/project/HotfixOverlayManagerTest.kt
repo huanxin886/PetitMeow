@@ -698,6 +698,68 @@ class HotfixOverlayManagerTest {
         )
     }
 
+    @Test
+    fun `default hotfix capability allowlist matches Phase H3 custom actions and recognitions`() {
+        assertEquals(46, HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
+        assertTrue("PetitGuardInterruptAction" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitMaskedInputAction" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertEquals(
+            setOf(
+                "PetitSafeClaimButtonReco",
+                "PetitGiftBadgeReco",
+                "PetitMeteorItemReco",
+            ),
+            HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_RECOGNITIONS,
+        )
+
+        val base = temp.newFolder("ext_h3_caps")
+        setupBundledPiWithModels(base)
+
+        // 默认白名单必须放行 Phase H3 新增的 2 个 CustomAction 与 3 个 CustomRecognition
+        val h3HotfixZip = buildHotfixZip(
+            version = "0.3.14",
+            requiredActions = listOf("PetitGuardInterruptAction", "PetitMaskedInputAction"),
+            requiredRecognitions = listOf(
+                "PetitSafeClaimButtonReco",
+                "PetitGiftBadgeReco",
+                "PetitMeteorItemReco",
+            ),
+            payloadFiles = mapOf(
+                "interface.json" to validHotfixInterface("0.3.14"),
+                "resource/pipeline/h3_native.json" to """{"ClaimMailNative":{"action":"DoNothing"}}""",
+            ),
+        )
+        val installed = HotfixOverlayManager.installFromStream(
+            input = ByteArrayInputStream(h3HotfixZip),
+            source = HotfixSource.LOCAL_ZIP,
+            baseDir = base,
+        )
+        assertEquals("0.3.14", installed.meta.hotfixVersion)
+        assertEquals(
+            listOf("PetitGuardInterruptAction", "PetitMaskedInputAction"),
+            installed.meta.requiredCustomActions,
+        )
+        assertEquals(
+            listOf("PetitSafeClaimButtonReco", "PetitGiftBadgeReco", "PetitMeteorItemReco"),
+            installed.meta.requiredCustomRecognitions,
+        )
+
+        // 未知 CustomRecognition 仍必须被默认能力门禁严格拒绝
+        val unknownRecZip = buildHotfixZip(
+            version = "0.3.15",
+            requiredRecognitions = listOf("PetitSafeClaimButtonReco", "PetitUnknownFutureReco"),
+            payloadFiles = mapOf("resource/pipeline/h3_bad.json" to """{"v":1}"""),
+        )
+        val thrown = try {
+            HotfixOverlayManager.installFromStream(ByteArrayInputStream(unknownRecZip), baseDir = base)
+            null
+        } catch (e: HotfixValidationException) {
+            e
+        }
+        assertNotNull("Expected UNSUPPORTED_CUSTOM_CAPABILITY for unknown custom recognition", thrown)
+        assertEquals(HotfixRejectionCode.UNSUPPORTED_CUSTOM_CAPABILITY, thrown!!.code)
+    }
+
     private companion object {
         const val TEST_BUNDLED_SENTRY_DSN = "https://pmk_0123456789abcdef0123456789abcdef@sentry.example.com/42"
     }

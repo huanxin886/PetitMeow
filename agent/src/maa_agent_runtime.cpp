@@ -301,6 +301,7 @@ struct InProcSession {
     MaaApiTable api{};
     AgentRuntime runtime{};
     std::vector<const char*> registered_names;
+    std::vector<const char*> registered_recos;
 };
 
 } // namespace
@@ -584,7 +585,8 @@ MaaBool run_guarded_action(MaaContext* context,
                            const char* name,
                            bool load_v2_vision,
                            const std::function<bool(TaskContext&, std::string_view)>& fn,
-                           bool emit_generic_ack) {
+                           bool emit_generic_ack,
+                           bool is_leaf_action) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
     const std::string action_name = (name != nullptr && name[0] != '\0') ? std::string(name) : std::string("unknown");
@@ -619,6 +621,10 @@ MaaBool run_guarded_action(MaaContext* context,
                            std::string detail,
                            bool stop_req,
                            bool is_fallback) {
+        // 声明式 Pipeline 薄叶子动作严禁向外层任务发射 TASK_RESULT，避免抢占或污染整任务终态。
+        if (is_leaf_action) {
+            return;
+        }
         petit::common::TaskResultPayload res{};
         res.action = action_name;
         res.ok = ok;
@@ -638,6 +644,10 @@ MaaBool run_guarded_action(MaaContext* context,
     const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
     petit::ModelMetricsScope model_metrics_scope(ctx_task_name, action_name);
     auto flush_all_metrics = [&]() {
+        // 薄叶子动作耗时由 MaaFramework Node.Action.* 节点级回调统计，禁止刷出 task_timing 截断原生遥测。
+        if (is_leaf_action) {
+            return;
+        }
         (void)op_tracer->flush_task_timing();
         model_metrics_scope.flush();
     };
@@ -882,6 +892,17 @@ void* register_inproc_with_api(MaaResource* maa_resource,
             : std::filesystem::path{},
         safe_sv(env_json));
 
+    auto rollback_registered = [&]() {
+        for (const char* rname : session->registered_recos) {
+            (void)session->api.ResourceUnregisterCustomRecognition(maa_resource, rname);
+        }
+        for (const char* name : session->registered_names) {
+            (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
+        }
+        petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
+        petit::common::Logger::instance().clear_sink();
+    };
+
     std::size_t count = 0;
     const ActionReg* actions = get_registered_actions(count);
     session->registered_names.reserve(count);
@@ -889,17 +910,28 @@ void* register_inproc_with_api(MaaResource* maa_resource,
         if (!session->api.ResourceRegisterCustomAction(
                 maa_resource, actions[i].name, actions[i].cb, &session->runtime)) {
             session->runtime.log_stderr(std::string("进程内注册自定义 Action 失败: ") + actions[i].name);
-            for (const char* name : session->registered_names) {
-                (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
-            }
-            petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
-            petit::common::Logger::instance().clear_sink();
+            rollback_registered();
             return nullptr;
         }
         session->registered_names.push_back(actions[i].name);
     }
+
+    std::size_t reco_count = 0;
+    const RecognitionReg* recos = get_registered_recognitions(reco_count);
+    session->registered_recos.reserve(reco_count);
+    for (std::size_t i = 0; i < reco_count; ++i) {
+        if (!session->api.ResourceRegisterCustomRecognition(
+                maa_resource, recos[i].name, recos[i].cb, &session->runtime)) {
+            session->runtime.log_stderr(std::string("进程内注册自定义 Recognition 失败: ") + recos[i].name);
+            rollback_registered();
+            return nullptr;
+        }
+        session->registered_recos.push_back(recos[i].name);
+    }
+
     session->runtime.log_diag("已进程内直连注册 " + std::to_string(count) +
-                              " 个自定义 Action（零 TCP 回环 / 零 ZeroMQ 帧拷贝）");
+                              " 个自定义 Action 与 " + std::to_string(reco_count) +
+                              " 个自定义 Recognition（零 TCP 回环 / 零 ZeroMQ 帧拷贝）");
     return session.release();
 }
 
@@ -929,13 +961,19 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     std::unique_ptr<petit::agent_rt::InProcSession> session(
         static_cast<petit::agent_rt::InProcSession*>(handle));
     session->runtime.stop_requested.store(true, std::memory_order_relaxed);
+    if (session->resource && session->api.ResourceUnregisterCustomRecognition) {
+        for (const char* rname : session->registered_recos) {
+            (void)session->api.ResourceUnregisterCustomRecognition(session->resource, rname);
+        }
+    }
     if (session->resource && session->api.ResourceUnregisterCustomAction) {
         for (const char* name : session->registered_names) {
             (void)session->api.ResourceUnregisterCustomAction(session->resource, name);
         }
     }
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
-                              " 个进程内自定义 Action");
+                              " 个进程内自定义 Action 与 " + std::to_string(session->registered_recos.size()) +
+                              " 个自定义 Recognition");
     petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
     petit::common::Logger::instance().clear_sink();
 }
@@ -1016,8 +1054,18 @@ PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
         }
     }
 
+    std::size_t reco_count = 0;
+    const auto* recos = petit::agent_rt::get_registered_recognitions(reco_count);
+    for (std::size_t i = 0; i < reco_count; ++i) {
+        if (!api.AgentServerRegisterCustomRecognition(recos[i].name, recos[i].cb, &runtime)) {
+            runtime.log_stderr(std::string("注册自定义 Recognition 失败: ") + recos[i].name);
+            return 1;
+        }
+    }
+
     runtime.log_diag("已注册 " + std::to_string(count) +
-                     " 个自定义 Action，连接 MaaAgentClient identifier=" + identifier);
+                     " 个自定义 Action 与 " + std::to_string(reco_count) +
+                     " 个自定义 Recognition，连接 MaaAgentClient identifier=" + identifier);
     if (!api.AgentServerStartUp(identifier)) {
         runtime.log_stderr("MaaAgentServerStartUp 失败");
         return 1;

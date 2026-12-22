@@ -5,6 +5,7 @@ PetitMeow 全栈一键架构与构建总门禁脚本（PowerShell 7，兼容 Win
 涵盖四大门禁支柱：
   1. 静态架构、跨端契约与脚本安全门禁：
      - scripts/check_arch_gates.py（版本锁、Notices 三副本、跨端 OpCategory、Proxy.NO_PROXY、遥测默认关闭、ABI 契约）
+     - scripts/check_pipeline_graph.py（Pipeline 图谱、JumpBack 约束、Tarjan 有向环 max_hit、模板资产、跨端自定义能力契约）
      - interface.json 零漂移校验、三语 0 错 0 警校验、资源包 -VerifyOnly、构建脚本安全回归单测
   2. Host C++ 0-warning 构建与全量 CTest
   3. Android 双 ABI NDK 构建 + 变体一致校验 + 16KB 对齐 + 8/8 C API 导出 + 五大底层静态库（双 ABI 共 10 项）0 向上引用硬守门
@@ -133,6 +134,12 @@ try {
         $out = & $PythonBin -m unittest scripts/test_build_scripts_guard.py 2>&1
         if ($LASTEXITCODE -ne 0) { throw ($out -join "`n") }
         return (($out | Where-Object { $_ -match '^Ran \d+ tests|^OK' }) -join " | ")
+    }
+
+    Invoke-Gate "1.6 Pipeline 图谱与自定义能力契约校验" {
+        $out = & $PythonBin (Join-Path "scripts" "check_pipeline_graph.py") 2>&1
+        if ($LASTEXITCODE -ne 0) { throw ($out -join "`n") }
+        return (($out | Select-Object -Last 1) -as [string])
     }
 
     if ($Quick) {

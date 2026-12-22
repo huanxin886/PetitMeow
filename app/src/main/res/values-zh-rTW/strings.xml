@@ -3391,6 +3391,7 @@
     <string name="diag_model_timing_metrics_fmt">呼叫 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
     <string name="diag_model_timing_cold_badge_fmt">冷啟 %1$d</string>
     <string name="live_debug_round_header_fmt">第 #%1$d 輪 · %2$s</string>
+    <string name="live_debug_native_nodes_header_fmt">節點 %1$d 步 · 累計 %2$s</string>
     <string name="live_debug_round_slow_badge">慢輪</string>
 
     <!-- Phase U3: 統一通知管理、任務過濾、免打擾排程與通用範本引擎 -->

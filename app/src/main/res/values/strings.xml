@@ -3393,6 +3393,7 @@
     <string name="diag_model_timing_metrics_fmt">调用 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
     <string name="diag_model_timing_cold_badge_fmt">冷启 %1$d</string>
     <string name="live_debug_round_header_fmt">第 #%1$d 轮 · %2$s</string>
+    <string name="live_debug_native_nodes_header_fmt">节点 %1$d 步 · 累计 %2$s</string>
     <string name="live_debug_round_slow_badge">慢轮</string>
 
     <!-- Phase U3: 统一通知管理、任务过滤、免打扰调度与通用模板引擎 -->

@@ -135,7 +135,7 @@ data class HotfixInstallPolicy(
 )
 
 /**
- * 当前版本 C++ Agent（`agent/src/maa_agent_actions.cpp` `kActions`）已注册的自定义能力白名单。
+ * 当前版本 C++ Agent（`agent/src/maa_agent_actions.cpp` 与自定义识别器注册表）已注册的自定义能力白名单。
  *
  * 热更包声明 `required_custom_actions` / `required_custom_recognitions` 时必须在集合内，
  * 避免新版脚本引用尚未编译进当前 APK 的原生算子导致运行期全部节点失败。
@@ -186,7 +186,13 @@ object HotfixRuntimeCapabilities {
         "PetitPlanetBlueprintBuild",
         "PetitCustomSequence",
         "maapetit.flower_placement",
+        "PetitGuardInterruptAction",
+        "PetitMaskedInputAction",
     )
 
-    val DEFAULT_SUPPORTED_CUSTOM_RECOGNITIONS: Set<String> = emptySet()
+    val DEFAULT_SUPPORTED_CUSTOM_RECOGNITIONS: Set<String> = setOf(
+        "PetitSafeClaimButtonReco",
+        "PetitGiftBadgeReco",
+        "PetitMeteorItemReco",
+    )
 }

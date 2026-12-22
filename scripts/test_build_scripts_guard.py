@@ -71,6 +71,7 @@ class ScriptHygieneStaticTests(unittest.TestCase):
             SCRIPTS_DIR / "build-slim-apk.ps1",
             SCRIPTS_DIR / "verify-all-gates.ps1",
             SCRIPTS_DIR / "check_arch_gates.py",
+            SCRIPTS_DIR / "check_pipeline_graph.py",
         ]
         bearer_hex_re = re.compile(r"Bearer\s+[0-9a-fA-F]{16,}")
         for path in targets:
@@ -174,6 +175,222 @@ class ScriptHygieneStaticTests(unittest.TestCase):
             ok4, errs4, _ = mod.run_arch_gates(r4)
             self.assertFalse(ok4)
             self.assertTrue(any("splits.abi" in e for e in errs4), msg=errs4)
+
+    def test_check_pipeline_graph_accepts_valid_and_rejects_broken_fixtures(self) -> None:
+        import importlib.util
+        import sys
+
+        spec = importlib.util.spec_from_file_location(
+            "check_pipeline_graph", SCRIPTS_DIR / "check_pipeline_graph.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+
+        # 实仓端到端校验（三轨齐全时必须 0 错误通过）
+        ok_repo, repo_errs, repo_summary = mod.run_pipeline_graph_check(REPO_ROOT)
+        self.assertTrue(ok_repo, msg=f"Live repo pipeline graph check failed: {repo_errs}")
+        self.assertIn("actions=46/46", repo_summary)
+        self.assertIn("recos=3/3", repo_summary)
+
+        def _write_json(path: Path, obj: object) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+        def _make_fixture(root: Path) -> None:
+            (root / "resource/resource/image/ui").mkdir(parents=True, exist_ok=True)
+            (root / "resource/resource/image/ui/close_x.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            _write_json(
+                root / "resource/resource/pipeline/common_ui.json",
+                {
+                    "UiGuard": {
+                        "recognition": "OCR",
+                        "expected": ["重新连接"],
+                        "action": "Custom",
+                        "custom_action": "GuardAct",
+                        "max_hit": 5,
+                    },
+                    "UiClose": {
+                        "recognition": "TemplateMatch",
+                        "template": "ui/close_x.png",
+                        "action": "Click",
+                        "max_hit": 3,
+                    },
+                },
+            )
+            _write_json(
+                root / "resource/resource/pipeline/demo.json",
+                {
+                    "DemoEntry": {
+                        "recognition": "DirectHit",
+                        "action": "DoNothing",
+                        "next": ["[JumpBack]UiGuard", "DemoLoop", "UiClose"],
+                    },
+                    "DemoLoop": {
+                        "recognition": "Custom",
+                        "custom_recognition": "SafeReco",
+                        "action": "Click",
+                        "max_hit": 6,
+                        "next": [{"name": "UiGuard", "jump_back": True}, "DemoLoop", "UiClose"],
+                    },
+                },
+            )
+            _write_json(
+                root / "resource/interface.json",
+                {
+                    "interface_version": 2,
+                    "task": [{"name": "DemoEntry", "entry": "DemoEntry", "option": ["Demo_Max"]}],
+                    "option": {
+                        "Demo_Max": {
+                            "type": "input",
+                            "inputs": [{"name": "max_rounds", "pipeline_type": "int", "default": "6"}],
+                            "pipeline_override": {"DemoLoop": {"max_hit": "{max_rounds}"}},
+                        }
+                    },
+                },
+            )
+            p_act = root / "agent/src/maa_agent_actions.cpp"
+            p_act.parent.mkdir(parents=True, exist_ok=True)
+            p_act.write_text('const ActionReg kActions[] = { {"GuardAct", fn1} };\n', encoding="utf-8")
+            p_rec = root / "agent/src/maa_agent_recognitions.cpp"
+            p_rec.write_text('const RecognitionReg kRecognitions[] = { {"SafeReco", fn2} };\n', encoding="utf-8")
+            p_kt = root / "app/src/main/java/com/aliothmoon/maafw/project/HotfixModels.kt"
+            p_kt.parent.mkdir(parents=True, exist_ok=True)
+            p_kt.write_text(
+                'object HotfixRuntimeCapabilities {\n'
+                '    val DEFAULT_SUPPORTED_CUSTOM_ACTIONS: Set<String> = setOf("GuardAct")\n'
+                '    val DEFAULT_SUPPORTED_CUSTOM_RECOGNITIONS: Set<String> = setOf("SafeReco")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            # 0) 合法夹具必须通过
+            ok_root = Path(td) / "valid"
+            _make_fixture(ok_root)
+            ok, errs, summary = mod.run_pipeline_graph_check(ok_root)
+            self.assertTrue(ok, msg=f"Valid fixture failed: {errs}")
+            self.assertIn("actions=1/1", summary)
+            self.assertIn("recos=1/1", summary)
+
+            # 1) 悬空 next 引用拦截
+            r1 = Path(td) / "dangling"
+            _make_fixture(r1)
+            _write_json(
+                r1 / "resource/resource/pipeline/demo.json",
+                {"DemoEntry": {"recognition": "DirectHit", "next": ["MissingNode"]}},
+            )
+            ok1, errs1, _ = mod.run_pipeline_graph_check(r1)
+            self.assertFalse(ok1)
+            self.assertTrue(any("dangling reference" in e and "MissingNode" in e for e in errs1), msg=errs1)
+
+            # 2) 无 max_hit 有向环（含挂载有界 JumpBack 仍须拦截无界主环）
+            r2 = Path(td) / "cycle"
+            _make_fixture(r2)
+            _write_json(
+                r2 / "resource/resource/pipeline/demo.json",
+                {
+                    "DemoEntry": {"recognition": "DirectHit", "next": ["LoopA"]},
+                    "LoopA": {"recognition": "OCR", "expected": ["A"], "next": ["[JumpBack]UiGuard", "LoopB"]},
+                    "LoopB": {"recognition": "OCR", "expected": ["B"], "next": ["LoopA"]},
+                    "DemoLoop": {"recognition": "Custom", "custom_recognition": "SafeReco", "max_hit": 6},
+                },
+            )
+            ok2, errs2, _ = mod.run_pipeline_graph_check(r2)
+            self.assertFalse(ok2)
+            self.assertTrue(any("Unbounded cycle" in e for e in errs2), msg=errs2)
+
+            # 3) 缺失 template 图片拦截
+            r3 = Path(td) / "missing_tpl"
+            _make_fixture(r3)
+            (r3 / "resource/resource/image/ui/close_x.png").unlink()
+            ok3, errs3, _ = mod.run_pipeline_graph_check(r3)
+            self.assertFalse(ok3)
+            self.assertTrue(any("missing template image" in e for e in errs3), msg=errs3)
+
+            # 4) [JumpBack] 指向 DirectHit 节点拦截
+            r4 = Path(td) / "jumpback_directhit"
+            _make_fixture(r4)
+            _write_json(
+                r4 / "resource/resource/pipeline/demo.json",
+                {
+                    "DemoEntry": {"recognition": "DirectHit", "next": ["[JumpBack]BadDirect"]},
+                    "BadDirect": {"recognition": "DirectHit", "action": "DoNothing", "max_hit": 3},
+                    "DemoLoop": {"recognition": "Custom", "custom_recognition": "SafeReco", "max_hit": 6},
+                },
+            )
+            ok4, errs4, _ = mod.run_pipeline_graph_check(r4)
+            self.assertFalse(ok4)
+            self.assertTrue(any("[JumpBack]" in e and "DirectHit" in e for e in errs4), msg=errs4)
+
+            # 4b) 父节点有 max_hit 但 [JumpBack] 目标节点缺失 max_hit 也必须拦截（防无限抢占）
+            r4b = Path(td) / "jumpback_unbounded_target"
+            _make_fixture(r4b)
+            _write_json(
+                r4b / "resource/resource/pipeline/demo.json",
+                {
+                    "DemoEntry": {"recognition": "DirectHit", "max_hit": 3, "next": ["[JumpBack]UnboundedPopup", "DemoLoop"]},
+                    "UnboundedPopup": {"recognition": "OCR", "expected": ["弹窗"]},
+                    "DemoLoop": {"recognition": "Custom", "custom_recognition": "SafeReco", "max_hit": 6},
+                },
+            )
+            ok4b, errs4b, _ = mod.run_pipeline_graph_check(r4b)
+            self.assertFalse(ok4b)
+            self.assertTrue(any("without positive max_hit on target node" in e for e in errs4b), msg=errs4b)
+
+            # 5) 未注册 custom_recognition 拦截
+            r5 = Path(td) / "unknown_reco"
+            _make_fixture(r5)
+            _write_json(
+                r5 / "resource/resource/pipeline/demo.json",
+                {
+                    "DemoEntry": {"recognition": "DirectHit", "next": ["DemoLoop"]},
+                    "DemoLoop": {
+                        "recognition": "Custom",
+                        "custom_recognition": "UnregisteredReco",
+                        "max_hit": 6,
+                    },
+                },
+            )
+            ok5, errs5, _ = mod.run_pipeline_graph_check(r5)
+            self.assertFalse(ok5)
+            self.assertTrue(any("unregistered custom_recognition" in e for e in errs5), msg=errs5)
+
+            # 6) C++ 与 Kotlin 能力集漂移拦截
+            r6 = Path(td) / "drift"
+            _make_fixture(r6)
+            (r6 / "app/src/main/java/com/aliothmoon/maafw/project/HotfixModels.kt").write_text(
+                'object HotfixRuntimeCapabilities {\n'
+                '    val DEFAULT_SUPPORTED_CUSTOM_ACTIONS: Set<String> = setOf("GuardAct", "ExtraKtAct")\n'
+                '    val DEFAULT_SUPPORTED_CUSTOM_RECOGNITIONS: Set<String> = emptySet()\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            ok6, errs6, _ = mod.run_pipeline_graph_check(r6)
+            self.assertFalse(ok6)
+            self.assertTrue(any("CustomAction registry mismatch" in e for e in errs6), msg=errs6)
+            self.assertTrue(any("CustomRecognition registry mismatch" in e for e in errs6), msg=errs6)
+
+            # 7) interface.json pipeline_override 指向不存在节点拦截
+            r7 = Path(td) / "bad_override"
+            _make_fixture(r7)
+            _write_json(
+                r7 / "resource/interface.json",
+                {
+                    "interface_version": 2,
+                    "task": [{"name": "DemoEntry", "entry": "DemoEntry"}],
+                    "option": {
+                        "BadOpt": {
+                            "type": "switch",
+                            "cases": [{"name": "on", "pipeline_override": {"GhostNode": {"max_hit": 3}}}],
+                        }
+                    },
+                },
+            )
+            ok7, errs7, _ = mod.run_pipeline_graph_check(r7)
+            self.assertFalse(ok7)
+            self.assertTrue(any("GhostNode" in e for e in errs7), msg=errs7)
 
     def test_build_resource_pack_hotfix_mode_excludes_onnx_and_writes_valid_hotfix_json(self) -> None:
         if not PWSH_BIN:
