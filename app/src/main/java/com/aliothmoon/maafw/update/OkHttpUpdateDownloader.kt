@@ -8,6 +8,10 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.await
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -25,11 +29,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
@@ -94,7 +94,7 @@ class OkHttpUpdateDownloader(
             return failed(UpdateDownloadFailure.INVALID_URL)
         }
 
-        val expectedDigest = normalizeDigest(update.sha256)
+        val expectedDigest = normalizeSha256Hex(update.sha256)
             ?: return failed(UpdateDownloadFailure.INVALID_DIGEST)
         val targetDir = targetDirProvider()
         val target = targetFileBuilder(expectedDigest)
@@ -178,7 +178,7 @@ class OkHttpUpdateDownloader(
                             )
                         }
 
-                        val actualDigest = hex(digest.digest())
+                        val actualDigest = digest.digest().toLowerHex()
                         if (actualDigest != expectedDigest) {
                             throw UpdateDownloadException(
                                 UpdateDownloadFailure.DIGEST_MISMATCH,
@@ -242,21 +242,7 @@ class OkHttpUpdateDownloader(
 
     private fun move(source: File, target: File) {
         try {
-            try {
-                Files.move(
-                    source.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!source.renameTo(target)) {
-                    throw UpdateDownloadException(
-                        UpdateDownloadFailure.STORAGE,
-                        "Cannot finalize update APK",
-                    )
-                }
-            }
+            AtomicFileStore.moveEntryReplacing(source, target)
         } catch (e: SecurityException) {
             throw UpdateDownloadException(
                 UpdateDownloadFailure.STORAGE,
@@ -284,29 +270,13 @@ class OkHttpUpdateDownloader(
     }
 
     private fun digestOf(file: File): String = try {
-        file.inputStream().use { input ->
-            val digest = MessageDigest.getInstance(SHA_256)
-            val buffer = ByteArray(BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-            hex(digest.digest())
-        }
+        sha256Hex(file, BUFFER_SIZE)
     } catch (e: IOException) {
         throw UpdateDownloadException(
             UpdateDownloadFailure.STORAGE,
             "Cannot verify downloaded update APK",
             cause = e,
         )
-    }
-
-    private fun normalizeDigest(raw: String?): String? {
-        val value = raw?.trim().orEmpty()
-        if (value.isBlank()) return null
-        val digest = value.replaceFirst(DIGEST_PREFIX_PATTERN, "").lowercase(Locale.US)
-        return digest.takeIf(DIGEST_PATTERN::matches)
     }
 
     private fun downloaded(
@@ -330,10 +300,6 @@ class OkHttpUpdateDownloader(
         return UpdateDownloadResult.Failed(reason, detail)
     }
 
-    private fun hex(value: ByteArray): String = value.joinToString("") {
-        String.format(Locale.US, "%02x", it)
-    }
-
     private class UpdateDownloadException(
         val failure: UpdateDownloadFailure,
         override val message: String,
@@ -349,8 +315,6 @@ class OkHttpUpdateDownloader(
         const val DIGEST_FILE_SUFFIX_LENGTH = 16
         const val MAX_VERSION_LENGTH = 48
         const val HTTP_OK = 200
-        val DIGEST_PREFIX_PATTERN = Regex("""^sha256:""", RegexOption.IGNORE_CASE)
-        val DIGEST_PATTERN = Regex("""^[0-9a-f]{64}$""")
         val UNSAFE_FILE_NAME = Regex("""[^A-Za-z0-9._-]""")
     }
 }

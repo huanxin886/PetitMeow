@@ -372,6 +372,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         mirrorchyanHotfixRid.value = rid.trim()
     }
 
+    override val mirrorchyanModelRid = MutableStateFlow("")
+
+    override suspend fun setMirrorchyanModelRid(rid: String) {
+        mirrorchyanModelRid.value = rid.trim()
+    }
+
     var resetAllDefaultsCalls: Int = 0
         private set
 
@@ -435,5 +441,6 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         experimentalTasksEnabled.value = false
         autoCheckHotfix.value = false
         mirrorchyanHotfixRid.value = ""
+        mirrorchyanModelRid.value = ""
     }
 }

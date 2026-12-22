@@ -79,6 +79,7 @@ class ModelHotfixUpdateServiceTest {
     private fun createService(helper: HttpClientHelper): ModelHotfixUpdateService = ModelHotfixUpdateService(
         helper = helper,
         githubApi = GitHubReleasesApi(helper),
+        mirrorApi = MirrorChyanLatestApi(helper),
         downloader = OkHttpUpdateDownloader(helper),
     )
 
@@ -622,5 +623,268 @@ class ModelHotfixUpdateServiceTest {
                 cancelProgress,
             )
             assertTrue(cacheDir.listFiles().orEmpty().isEmpty())
+        }
+
+    @Test
+    fun `mirrorchyan model check resolve and install succeeds end-to-end with cdk and reports up-to-date`() =
+        runTest {
+            val baseDir = temp.newFolder("mirror_model_e2e")
+            val cacheDir = temp.newFolder("mirror_model_cache")
+
+            val fishBytes = validOnnxBytes("mirror-fish-v12")
+            val packManifest = ModelPackManifest(
+                schemaVersion = 1,
+                version = "0.3.12",
+                minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
+                scope = "all",
+                models = listOf(
+                    ModelPackManifestEntry(
+                        id = "fish_det_int8",
+                        role = "fish_shadow_detector_int8",
+                        group = "fishing",
+                        path = "model/detect/fishing/fish_det_int8.onnx",
+                        precision = "int8",
+                        version = "0.3.12",
+                        size = fishBytes.size.toLong(),
+                        sha256 = sha256Hex(fishBytes),
+                        minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
+                    ),
+                ),
+            )
+            val bundleZip = makeZip(
+                mapOf(
+                    ModelHotfixConstants.MODEL_PACK_MANIFEST_FILE_NAME to AppJson.DefaultEncoded
+                        .encodeToString(ModelPackManifest.serializer(), packManifest)
+                        .toByteArray(Charsets.UTF_8),
+                    "model/detect/fishing/fish_det_int8.onnx" to fishBytes,
+                ),
+            )
+            val bundleSha = sha256Hex(bundleZip)
+            val downloadUrl = "https://mirror.example.com/tokens/model-bundle-0312"
+
+            val anonJson = """
+                {
+                  "code": 0,
+                  "msg": "success",
+                  "data": {
+                    "version_name": "0.3.12",
+                    "sha256": "$bundleSha",
+                    "release_note": "MirrorChyan model pack"
+                  }
+                }
+            """.trimIndent()
+            val resolvedJson = """
+                {
+                  "code": 0,
+                  "msg": "success",
+                  "data": {
+                    "version_name": "0.3.12",
+                    "url": "$downloadUrl",
+                    "sha256": "$bundleSha"
+                  }
+                }
+            """.trimIndent()
+
+            val requestedUrls = mutableListOf<String>()
+            val okHttp = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val urlStr = req.url.toString()
+                    requestedUrls += urlStr
+                    val (bodyBytes, mediaType) = when {
+                        urlStr == downloadUrl -> bundleZip to "application/zip"
+                        urlStr.contains("/api/resources/PetitMeowModels/latest") && urlStr.contains("cdk=valid-cdk") ->
+                            resolvedJson.toByteArray(Charsets.UTF_8) to "application/json"
+
+                        urlStr.contains("/api/resources/PetitMeowModels/latest") ->
+                            anonJson.toByteArray(Charsets.UTF_8) to "application/json"
+
+                        else -> error("Unexpected URL: $urlStr")
+                    }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(bodyBytes.toResponseBody(mediaType.toMediaType()))
+                        .build()
+                }
+                .build()
+            val service = createService(HttpClientHelper(okHttp))
+
+            // 1. 匿名检查：UNIVERSAL 不带 arch 与 cdk，返回 MirrorChyan bundle 候选
+            val checkRes = service.checkModelUpdates(
+                githubRepository = "huanxin886/PetitMeow",
+                channel = UpdateChannel.STABLE,
+                baseDir = baseDir,
+                source = UpdateSource.MIRRORCHYAN,
+                mirrorchyanModelRid = "PetitMeowModels",
+                currentVersion = "0.3.11",
+            ) as ModelUpdateCheckResult.Ready
+
+            assertEquals(UpdateSource.MIRRORCHYAN, checkRes.report.source)
+            val bundle = checkRes.report.mirrorBundle!!
+            assertEquals("0.3.12", bundle.version)
+            assertEquals("PetitMeowModels", bundle.rid)
+            assertEquals(bundleSha, bundle.sha256)
+            assertTrue(bundle.isUpdateAvailable)
+            assertFalse(bundle.digestMissing)
+            assertFalse("UNIVERSAL query must omit arch", requestedUrls.first().contains("arch="))
+            assertFalse("Anonymous check must omit cdk", requestedUrls.first().contains("cdk="))
+
+            // 2. 使用 CDK 下载并安装，落盘至 pi/model-hotfix/ 且标记来源为 mirrorchyan
+            val idleEntered = AtomicBoolean(false)
+            val refreshed = AtomicBoolean(false)
+            val installRes = service.downloadAndInstallMirrorModelBundle(
+                candidate = bundle,
+                currentVersion = "0.3.11",
+                channel = UpdateChannel.STABLE,
+                mirrorchyanCdk = "valid-cdk",
+                baseDir = baseDir,
+                policy = ModelHotfixInstallPolicy(currentAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV),
+                downloadCacheDir = cacheDir,
+                runUnderIdleGate = { block ->
+                    idleEntered.set(true)
+                    block()
+                },
+                onInstalledRefresh = { refreshed.set(true) },
+            ) as ModelBundleInstallOutcome.Installed
+
+            assertTrue(idleEntered.get())
+            assertTrue(refreshed.get())
+            assertEquals(listOf("fish_det_int8"), installRes.report.succeeded.map { it.id })
+            assertEquals("mirrorchyan", installRes.report.succeeded.single().source)
+            assertTrue(installRes.report.failed.isEmpty())
+            assertTrue(File(baseDir, "pi/model-hotfix/model/detect/fishing/fish_det_int8.onnx").isFile)
+            assertTrue("Temporary downloaded bundle must be cleaned up", cacheDir.listFiles().orEmpty().isEmpty())
+
+            // 3. 当前版本 >= 远端版本时标记为无需更新
+            val upToDate = service.checkModelUpdates(
+                githubRepository = "huanxin886/PetitMeow",
+                channel = UpdateChannel.STABLE,
+                baseDir = baseDir,
+                source = UpdateSource.MIRRORCHYAN,
+                mirrorchyanModelRid = "PetitMeowModels",
+                currentVersion = "0.3.12",
+            ) as ModelUpdateCheckResult.Ready
+            assertFalse(upToDate.report.mirrorBundle!!.isUpdateAvailable)
+        }
+
+    @Test
+    fun `mirrorchyan model bundle rejects missing cdk missing digest illegal rid and supports optional github fallback`() =
+        runTest {
+            val baseDir = temp.newFolder("mirror_model_guards")
+            val bundleSha = "a".repeat(64)
+
+            // 1. 缺 CDK 必须前置拦截返回 CDK_REQUIRED，绝不发起网络请求
+            val noNetRecording = RecordingHttpClientHelper(FakeHttpResponse(200, "{}"))
+            val noNetService = createService(noNetRecording.mock)
+            val candidate = MirrorChyanModelBundleCandidate(
+                version = "0.3.12",
+                rid = "PetitMeowModels",
+                assetName = "PetitMeowModels-0.3.12.zip",
+                downloadUrl = null,
+                sha256 = bundleSha,
+                isUpdateAvailable = true,
+                digestMissing = false,
+            )
+            val missingCdk = noNetService.downloadAndInstallMirrorModelBundle(
+                candidate = candidate,
+                currentVersion = "0.3.11",
+                mirrorchyanCdk = "   ",
+                baseDir = baseDir,
+            ) as ModelBundleInstallOutcome.Failed
+            assertEquals(UpdateCheckFailure.CDK_REQUIRED, missingCdk.reason)
+            assertTrue("Missing CDK must not make HTTP calls", noNetRecording.requests.isEmpty())
+
+            // 2. 缺失 SHA-256 拒装
+            val missingDigest = noNetService.downloadAndInstallMirrorModelBundle(
+                candidate = candidate.copy(sha256 = null, digestMissing = true),
+                currentVersion = "0.3.11",
+                mirrorchyanCdk = "test-cdk",
+                baseDir = baseDir,
+            ) as ModelBundleInstallOutcome.DownloadFailed
+            assertEquals(UpdateDownloadFailure.INVALID_DIGEST, missingDigest.failure)
+
+            // 3. 非法 RID 语法必须 fail-closed（即便 allowGitHubFallback = true 也绝不回退或联网）
+            for (badRid in listOf("../admin", "..", ".", "foo/bar", "rid?cdk=1")) {
+                val res = noNetService.checkModelUpdates(
+                    githubRepository = "huanxin886/PetitMeow",
+                    baseDir = baseDir,
+                    source = UpdateSource.MIRRORCHYAN,
+                    mirrorchyanModelRid = badRid,
+                    currentVersion = "0.3.11",
+                    allowGitHubFallback = true,
+                ) as ModelUpdateCheckResult.Failed
+                assertEquals("Expected INVALID_RESPONSE for rid=$badRid", UpdateCheckFailure.INVALID_RESPONSE, res.reason)
+            }
+            assertTrue(noNetRecording.requests.isEmpty())
+
+            // 4. MirrorChyan 8001 RESOURCE_NOT_FOUND：默认直接上报失败；显式开启 allowGitHubFallback 时优雅回退 GitHub 清单
+            val mirror8001 = """{"code":8001,"msg":"resource not found"}"""
+            val noFallbackService = createService(RecordingHttpClientHelper(FakeHttpResponse(404, mirror8001)).mock)
+            val strictFail = noFallbackService.checkModelUpdates(
+                githubRepository = "huanxin886/PetitMeow",
+                baseDir = baseDir,
+                source = UpdateSource.MIRRORCHYAN,
+                mirrorchyanModelRid = "UnknownModelsRid",
+                currentVersion = "0.3.11",
+                allowGitHubFallback = false,
+            ) as ModelUpdateCheckResult.Failed
+            assertEquals(UpdateCheckFailure.RESOURCE_NOT_FOUND, strictFail.reason)
+
+            val fishBytes = validOnnxBytes("github-fallback-fish")
+            val manifest = ModelPackManifest(
+                schemaVersion = 1,
+                version = "0.3.12",
+                minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
+                scope = "all",
+                models = listOf(
+                    ModelPackManifestEntry(
+                        id = "fish_det_int8",
+                        role = "fish_shadow_detector_int8",
+                        group = "fishing",
+                        path = "model/detect/fishing/fish_det_int8.onnx",
+                        precision = "int8",
+                        version = "0.3.12",
+                        size = fishBytes.size.toLong(),
+                        sha256 = sha256Hex(fishBytes),
+                        minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
+                    ),
+                ),
+            )
+            val releasesJson = """
+                [
+                  {
+                    "tag_name": "v0.3.12",
+                    "prerelease": false,
+                    "assets": [
+                      {
+                        "name": "petitmeow-models-manifest-v0.3.12.json",
+                        "state": "uploaded",
+                        "browser_download_url": "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-models-manifest-v0.3.12.json"
+                      }
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            val fallbackRecording = RecordingHttpClientHelper(
+                FakeHttpResponse(404, mirror8001),
+                FakeHttpResponse(200, releasesJson),
+                FakeHttpResponse(200, AppJson.DefaultEncoded.encodeToString(ModelPackManifest.serializer(), manifest)),
+            )
+            val fallbackService = createService(fallbackRecording.mock)
+            val fallbackReady = fallbackService.checkModelUpdates(
+                githubRepository = "huanxin886/PetitMeow",
+                baseDir = baseDir,
+                source = UpdateSource.MIRRORCHYAN,
+                mirrorchyanModelRid = "UnknownModelsRid",
+                currentVersion = "0.3.11",
+                allowGitHubFallback = true,
+            ) as ModelUpdateCheckResult.Ready
+
+            assertEquals(UpdateSource.GITHUB, fallbackReady.report.source)
+            assertEquals(null, fallbackReady.report.mirrorBundle)
+            assertEquals(listOf("fish_det_int8"), fallbackReady.report.items.map { it.id })
         }
 }

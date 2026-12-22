@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,6 +13,7 @@
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::routine {
 
@@ -40,43 +40,28 @@ struct RoutineCommonProfile {
 std::shared_ptr<const RoutineCommonProfile> load_routine_common_profile(const ResourceResolver* resolver) {
     static const auto kDef = std::make_shared<const RoutineCommonProfile>();
     if (resolver == nullptr) return kDef;
-    struct CacheEntry {
-        std::string fingerprint;
-        std::shared_ptr<const RoutineCommonProfile> prof;
-    };
-    static std::mutex g_mtx;
-    static CacheEntry g_cache;
+    static common::FingerprintCache<RoutineCommonProfile> g_cache;
     const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/routine.json");
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
-            return g_cache.prof;
-        }
-    }
-    const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
-    const auto sec = prof.root().section("routine_common");
-    auto cfg = std::make_shared<RoutineCommonProfile>();
-    const RoutineCommonProfile def{};
-    cfg->exit_subapp_close_x_threshold =
-        sec.read_double("exit_subapp_close_x_threshold", def.exit_subapp_close_x_threshold, 0.30, 0.99);
-    cfg->exit_subapp_timeout_s =
-        sec.read_double("exit_subapp_timeout_s", def.exit_subapp_timeout_s, 0.25, 10.0);
-    cfg->unity_kb_bottom_btn_roi = sec.read_rect720("unity_kb_bottom_btn_roi", 1120, 600, 160, 120);
-    cfg->unity_kb_keywords = sec.read_string_list("unity_kb_keywords", def.unity_kb_keywords, true);
-    cfg->left_memo_roi = sec.read_rect720("left_memo_roi", 16, 105, 385, 215);
-    cfg->left_memo_log_icon_pt = sec.read_point720("left_memo_log_icon_pt", 88.0, 138.0);
-    cfg->left_memo_app_fallback_pt = sec.read_point720("left_memo_app_fallback_pt", 408.0, 413.0);
-    cfg->left_memo_close_fallback_pt = sec.read_point720("left_memo_close_fallback_pt", 1212.0, 52.0);
-    cfg->left_memo_no_track_kws = sec.read_string_list("left_memo_no_track_kws", def.left_memo_no_track_kws, true);
-    cfg->left_memo_pinned_footprint_kws =
-        sec.read_string_list("left_memo_pinned_footprint_kws", def.left_memo_pinned_footprint_kws, true);
-    std::shared_ptr<const RoutineCommonProfile> out = std::move(cfg);
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        g_cache.fingerprint = fp;
-        g_cache.prof = out;
-    }
-    return out;
+    return g_cache.get_or_load(fp, [&]() {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
+        const auto sec = prof.root().section("routine_common");
+        auto cfg = std::make_shared<RoutineCommonProfile>();
+        const RoutineCommonProfile def{};
+        cfg->exit_subapp_close_x_threshold =
+            sec.read_double("exit_subapp_close_x_threshold", def.exit_subapp_close_x_threshold, 0.30, 0.99);
+        cfg->exit_subapp_timeout_s =
+            sec.read_double("exit_subapp_timeout_s", def.exit_subapp_timeout_s, 0.25, 10.0);
+        cfg->unity_kb_bottom_btn_roi = sec.read_rect720("unity_kb_bottom_btn_roi", 1120, 600, 160, 120);
+        cfg->unity_kb_keywords = sec.read_string_list("unity_kb_keywords", def.unity_kb_keywords, true);
+        cfg->left_memo_roi = sec.read_rect720("left_memo_roi", 16, 105, 385, 215);
+        cfg->left_memo_log_icon_pt = sec.read_point720("left_memo_log_icon_pt", 88.0, 138.0);
+        cfg->left_memo_app_fallback_pt = sec.read_point720("left_memo_app_fallback_pt", 408.0, 413.0);
+        cfg->left_memo_close_fallback_pt = sec.read_point720("left_memo_close_fallback_pt", 1212.0, 52.0);
+        cfg->left_memo_no_track_kws = sec.read_string_list("left_memo_no_track_kws", def.left_memo_no_track_kws, true);
+        cfg->left_memo_pinned_footprint_kws =
+            sec.read_string_list("left_memo_pinned_footprint_kws", def.left_memo_pinned_footprint_kws, true);
+        return cfg;
+    });
 }
 
 } // namespace

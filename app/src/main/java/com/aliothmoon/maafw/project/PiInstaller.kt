@@ -4,6 +4,7 @@ import android.content.Context
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -473,16 +474,13 @@ class PiInstaller(
         const val SOURCE_CUSTOM = "custom"
 
         /** 独立轻量热更叠加层目录名（`<piRoot>/hotfix/`） */
-        const val HOTFIX_DIR_NAME = HotfixConstants.HOTFIX_DIR_NAME
+        const val HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_HOTFIX
 
         /** 独立 ONNX 模型热更叠加层目录名（`<piRoot>/model-hotfix/`） */
-        const val MODEL_HOTFIX_DIR_NAME = ModelHotfixConstants.MODEL_HOTFIX_DIR_NAME
+        const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
 
-        /** reinstall、增量同步与热替换期间严格保护的根级目录与关键本地文件（含 `overrides/`、`hotfix/`、`model-hotfix/` 与 `account_salt.bin`）。 */
-        val PROTECTED_ROOT_ENTRIES: Set<String> =
-            io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES +
-                HOTFIX_DIR_NAME +
-                MODEL_HOTFIX_DIR_NAME
+        /** reinstall、增量同步与热替换期间严格保护的根级目录与关键本地文件（直接复用 [AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES]）。 */
+        val PROTECTED_ROOT_ENTRIES: Set<String> = AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES
 
         private const val INTERFACE_JSON = "interface.json"
         private const val NO_MEDIA_NAME = ".nomedia"

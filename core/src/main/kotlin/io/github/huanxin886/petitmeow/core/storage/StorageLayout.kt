@@ -27,6 +27,8 @@ object AppStorageRegistry {
     const val DIR_STORAGE_META = "storage_meta"
 
     const val DIR_PI_OVERRIDES = "overrides"
+    const val DIR_PI_HOTFIX = "hotfix"
+    const val DIR_PI_MODEL_HOTFIX = "model-hotfix"
     const val DIR_PI_CACHE_ISLANDS = "cache/islands"
     const val FILE_ACCOUNT_SALT = "account_salt.bin"
     const val FILE_ACCOUNT_INDEX = "account_index.json"
@@ -43,6 +45,8 @@ object AppStorageRegistry {
     /** PI 重装、增量同步与热替换期间严禁删除或覆写的 `<piRoot>` 根级条目。 */
     val PROTECTED_PI_ROOT_ENTRIES: Set<String> = setOf(
         DIR_PI_OVERRIDES,
+        DIR_PI_HOTFIX,
+        DIR_PI_MODEL_HOTFIX,
         FILE_ACCOUNT_SALT,
     )
 }

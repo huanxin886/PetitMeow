@@ -1,18 +1,15 @@
 package com.aliothmoon.maafw.update
 
 import com.aliothmoon.maafw.MaaDispatchers
-import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.AppPaths
-import com.aliothmoon.maafw.constant.MiscConstants
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
-import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.HotfixInstallPolicy
 import com.aliothmoon.maafw.project.HotfixInstallResult
 import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.HotfixSource
 import com.aliothmoon.maafw.project.HotfixValidationException
 import com.aliothmoon.maafw.util.HttpClientHelper
-import com.aliothmoon.maafw.util.readBody
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -81,48 +78,43 @@ class HotfixUpdateService internal constructor(
             is ResolvedTarget.Failed -> return resolved.outcome
         }
 
-        val normalizedSha = HotfixOverlayManager.normalizeSha256(target.sha256)
+        val normalizedSha = normalizeSha256Hex(target.sha256)
             ?: return HotfixInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST)
 
-        val cacheDir = downloadCacheDir ?: runCatching { AppPaths.UPDATES_CACHE_DIR }
-            .getOrElse { File(baseDir, "hotfix_downloads") }
-        val safeVer = target.version.replace(UNSAFE_FILE_CHARS, "_").take(MAX_VERSION_NAME_LEN).ifBlank { "hotfix" }
+        val cacheDir = HotfixTransportHelper.resolveDownloadCacheDir(downloadCacheDir, baseDir, "hotfix_downloads")
+        val safeVer = HotfixTransportHelper.safeFileSlug(target.version, MAX_VERSION_NAME_LEN, "hotfix")
         val tempFileName = "petit-hotfix-$safeVer-${normalizedSha.take(12)}.zip"
-        val expectedFile = File(cacheDir, tempFileName)
+        val hotfixSource = when (candidate.source) {
+            UpdateSource.GITHUB -> HotfixSource.GITHUB
+            UpdateSource.MIRRORCHYAN -> HotfixSource.MIRRORCHYAN
+        }
 
-        var downloadedFile: File? = null
         return try {
             when (
-                val dl = downloader.downloadToFile(
+                val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
+                    downloader = downloader,
                     update = target.copy(sha256 = normalizedSha),
-                    targetDir = cacheDir,
-                    fileName = tempFileName,
-                    onProgress = onDownloadProgress,
-                )
-            ) {
-                is UpdateDownloadResult.Failed -> HotfixInstallOutcome.DownloadFailed(dl.reason, dl.detail)
-                is UpdateDownloadResult.Downloaded -> {
-                    downloadedFile = dl.update.file
-                    val hotfixSource = when (candidate.source) {
-                        UpdateSource.GITHUB -> HotfixSource.GITHUB
-                        UpdateSource.MIRRORCHYAN -> HotfixSource.MIRRORCHYAN
+                    cacheDir = cacheDir,
+                    tempFileName = tempFileName,
+                    onDownloadProgress = onDownloadProgress,
+                    runUnderIdleGate = runUnderIdleGate,
+                ) { downloadedZip ->
+                    val res = withContext(MaaDispatchers.IO) {
+                        HotfixOverlayManager.installFromFile(
+                            zipFile = downloadedZip,
+                            source = hotfixSource,
+                            expectedArchiveSha256 = normalizedSha,
+                            baseDir = baseDir,
+                            baseBundledManifestSha256 = baseBundledManifestSha256,
+                            policy = policy.copy(requireArchiveSha256 = true),
+                        )
                     }
-                    val installed = runUnderIdleGate {
-                        val res = withContext(MaaDispatchers.IO) {
-                            HotfixOverlayManager.installFromFile(
-                                zipFile = dl.update.file,
-                                source = hotfixSource,
-                                expectedArchiveSha256 = normalizedSha,
-                                baseDir = baseDir,
-                                baseBundledManifestSha256 = baseBundledManifestSha256,
-                                policy = policy.copy(requireArchiveSha256 = true),
-                            )
-                        }
-                        onInstalledRefresh()
-                        res
-                    }
-                    HotfixInstallOutcome.Installed(installed)
+                    onInstalledRefresh()
+                    res
                 }
+            ) {
+                is StagedDownloadOutcome.DownloadFailed -> HotfixInstallOutcome.DownloadFailed(staged.failure, staged.detail)
+                is StagedDownloadOutcome.Installed -> HotfixInstallOutcome.Installed(staged.value)
             }
         } catch (e: CancellationException) {
             throw e
@@ -132,9 +124,6 @@ class HotfixUpdateService internal constructor(
         } catch (e: Exception) {
             Timber.tag(LOG_TAG).w(e, "Hotfix install failed")
             HotfixInstallOutcome.Failed(uiTextFromFramework(e.message ?: e.javaClass.simpleName))
-        } finally {
-            downloadedFile?.delete()
-            if (expectedFile.exists()) expectedFile.delete()
         }
     }
 
@@ -158,32 +147,26 @@ class HotfixUpdateService internal constructor(
             is UpdateSourceOutcome.Ok -> outcome.value
         }
 
-        val best = releases
-            .mapNotNull { release ->
-                val ver = UpdateVersion.parse(release.tag) ?: return@mapNotNull null
-                if (!ver.allowedFor(request.channel)) return@mapNotNull null
-                if (request.channel == UpdateChannel.STABLE && release.prerelease) return@mapNotNull null
-                val picked = selectGitHubHotfixAsset(release.assets) ?: return@mapNotNull null
-                SelectedGitHubRelease(release, ver, picked.first, picked.second)
-            }
-            .maxByOrNull { it.version }
-            ?: return HotfixCheckResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NO_MATCHING_ASSET)
+        val best = githubApi.latestEligible(releases, request.channel) { release ->
+            selectGitHubHotfixAsset(release.assets)
+        } ?: return HotfixCheckResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NO_MATCHING_ASSET)
 
         if (best.version <= currentVersion) {
             return HotfixCheckResult.UpToDate(UpdateSource.GITHUB, best.release.tag)
         }
 
-        val sha256 = resolveGitHubAssetSha256(best.release, best.asset)
+        val (asset, isLiteFallback) = best.payload
+        val sha256 = HotfixTransportHelper.resolveGitHubAssetSha256(helper, best.release, asset, LOG_TAG)
         HotfixCheckResult.Available(
             HotfixUpdateCandidate(
                 source = UpdateSource.GITHUB,
                 version = best.release.tag,
-                assetName = best.asset.name,
-                downloadUrl = best.asset.downloadUrl,
+                assetName = asset.name,
+                downloadUrl = asset.downloadUrl,
                 sha256 = sha256,
                 releaseNotes = best.release.body,
                 releaseNotesUrl = best.release.htmlUrl ?: githubApi.releasesPageUrl(repository),
-                isLiteFallback = best.isLiteFallback,
+                isLiteFallback = isLiteFallback,
                 digestMissing = sha256 == null,
             ),
         )
@@ -194,10 +177,10 @@ class HotfixUpdateService internal constructor(
         HotfixCheckResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NETWORK)
     }
 
-    private suspend fun checkMirrorChyan(request: HotfixCheckRequest): HotfixCheckResult = try {
+    private suspend fun checkMirrorChyan(request: HotfixCheckRequest): HotfixCheckResult {
         val rid = request.mirrorchyanHotfixRid?.trim()?.takeIf(String::isNotBlank)
             ?: return HotfixCheckResult.Failed(UpdateSource.MIRRORCHYAN, UpdateCheckFailure.MISSING_CONFIGURATION)
-        if (!isValidHotfixRid(rid)) {
+        if (!HotfixTransportHelper.isValidHotfixRid(rid)) {
             Timber.tag(LOG_TAG).w("Rejected illegal mirrorchyanHotfixRid syntax")
             return HotfixCheckResult.Failed(UpdateSource.MIRRORCHYAN, UpdateCheckFailure.INVALID_RESPONSE)
         }
@@ -209,12 +192,13 @@ class HotfixUpdateService internal constructor(
             )
 
         val latest = when (
-            val outcome = mirrorApi.latest(
-                rid = rid,
+            val outcome = HotfixTransportHelper.queryMirrorChyanLatest(
+                mirrorApi = mirrorApi,
+                rawRid = rid,
                 channel = request.channel,
-                abi = AndroidAbi.UNIVERSAL,
                 currentVersion = request.currentVersion,
                 cdk = null,
+                logTag = LOG_TAG,
             )
         ) {
             is UpdateSourceOutcome.Failed -> return HotfixCheckResult.Failed(
@@ -236,8 +220,8 @@ class HotfixUpdateService internal constructor(
             return HotfixCheckResult.UpToDate(UpdateSource.MIRRORCHYAN, latest.version)
         }
 
-        val sha256 = HotfixOverlayManager.normalizeSha256(latest.sha256)
-        HotfixCheckResult.Available(
+        val sha256 = normalizeSha256Hex(latest.sha256)
+        return HotfixCheckResult.Available(
             HotfixUpdateCandidate(
                 source = UpdateSource.MIRRORCHYAN,
                 version = latest.version,
@@ -248,11 +232,6 @@ class HotfixUpdateService internal constructor(
                 digestMissing = sha256 == null,
             ),
         )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Timber.tag(LOG_TAG).w(e, "MirrorChyan hotfix check failed")
-        HotfixCheckResult.Failed(UpdateSource.MIRRORCHYAN, UpdateCheckFailure.NETWORK)
     }
 
     private suspend fun resolveDownloadTarget(
@@ -265,7 +244,7 @@ class HotfixUpdateService internal constructor(
         if (candidate.source == UpdateSource.GITHUB) {
             val url = candidate.downloadUrl?.takeIf(String::isNotBlank)
                 ?: return ResolvedTarget.Failed(HotfixInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_URL))
-            val sha = HotfixOverlayManager.normalizeSha256(candidate.sha256)
+            val sha = normalizeSha256Hex(candidate.sha256)
                 ?: return ResolvedTarget.Failed(HotfixInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST))
             return ResolvedTarget.Ready(
                 ResolvedUpdate(
@@ -277,107 +256,28 @@ class HotfixUpdateService internal constructor(
             )
         }
 
-        // Mirror酱：若检查阶段未含下载地址，使用 CDK 按 UNIVERSAL 架构解析下载地址与 SHA-256
-        val existingUrl = candidate.downloadUrl?.takeIf(String::isNotBlank)
-        val existingSha = HotfixOverlayManager.normalizeSha256(candidate.sha256)
-        if (existingUrl != null && existingSha != null) {
-            return ResolvedTarget.Ready(
-                ResolvedUpdate(
-                    source = UpdateSource.MIRRORCHYAN,
-                    version = candidate.version,
-                    downloadUrl = existingUrl,
-                    sha256 = existingSha,
-                ),
+        return when (
+            val outcome = HotfixTransportHelper.resolveMirrorChyanDownload(
+                mirrorApi = mirrorApi,
+                candidateVersion = candidate.version,
+                rawRid = mirrorchyanHotfixRid,
+                channel = channel,
+                currentVersion = currentVersion,
+                rawCdk = mirrorchyanCdk,
+                existingUrl = candidate.downloadUrl,
+                existingSha256 = candidate.sha256,
+                logTag = LOG_TAG,
+            )
+        ) {
+            is MirrorResolveOutcome.Ready -> ResolvedTarget.Ready(outcome.update)
+            is MirrorResolveOutcome.DownloadFailed ->
+                ResolvedTarget.Failed(HotfixInstallOutcome.DownloadFailed(outcome.failure, outcome.detail))
+
+            is MirrorResolveOutcome.CheckFailed -> ResolvedTarget.Failed(
+                HotfixInstallOutcome.Failed(HotfixTransportHelper.formatFailureUiText(outcome.reason, outcome.detail)),
             )
         }
-
-        val rid = mirrorchyanHotfixRid?.trim()?.takeIf(String::isNotBlank)
-            ?: return ResolvedTarget.Failed(HotfixInstallOutcome.Failed(UpdateCheckFailure.MISSING_CONFIGURATION.message))
-        if (!isValidHotfixRid(rid)) {
-            Timber.tag(LOG_TAG).w("Rejected illegal mirrorchyanHotfixRid syntax during resolve")
-            return ResolvedTarget.Failed(HotfixInstallOutcome.Failed(UpdateCheckFailure.INVALID_RESPONSE.message))
-        }
-        val cdk = mirrorchyanCdk?.trim()?.takeIf(String::isNotBlank)
-            ?: return ResolvedTarget.Failed(HotfixInstallOutcome.Failed(UpdateCheckFailure.CDK_REQUIRED.message))
-
-        return try {
-            when (
-                val outcome = mirrorApi.latest(
-                    rid = rid,
-                    channel = channel,
-                    abi = AndroidAbi.UNIVERSAL,
-                    currentVersion = currentVersion,
-                    cdk = cdk,
-                )
-            ) {
-                is UpdateSourceOutcome.Failed -> ResolvedTarget.Failed(
-                    HotfixInstallOutcome.Failed(
-                        outcome.detail?.let { uiTextOf(R.string.update_fail_with_detail, outcome.reason.message, it) }
-                            ?: outcome.reason.message,
-                    ),
-                )
-
-                is UpdateSourceOutcome.Ok -> {
-                    val url = outcome.value.url?.takeIf(String::isNotBlank)
-                        ?: return ResolvedTarget.Failed(
-                            HotfixInstallOutcome.Failed(UpdateCheckFailure.NO_MATCHING_ASSET.message),
-                        )
-                    val sha = HotfixOverlayManager.normalizeSha256(outcome.value.sha256) ?: existingSha
-                        ?: return ResolvedTarget.Failed(
-                            HotfixInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST),
-                        )
-                    ResolvedTarget.Ready(
-                        ResolvedUpdate(
-                            source = UpdateSource.MIRRORCHYAN,
-                            version = outcome.value.version,
-                            downloadUrl = url,
-                            sha256 = sha,
-                        ),
-                    )
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "MirrorChyan hotfix resolve failed")
-            ResolvedTarget.Failed(HotfixInstallOutcome.DownloadFailed(UpdateDownloadFailure.NETWORK))
-        }
     }
-
-    private suspend fun resolveGitHubAssetSha256(
-        release: GitHubReleasesApi.Release,
-        asset: GitHubReleasesApi.Asset,
-    ): String? {
-        HotfixOverlayManager.normalizeSha256(asset.sha256)?.let { return it }
-
-        val companionName = "${asset.name}.sha256"
-        val companion = release.assets.firstOrNull { it.name.equals(companionName, ignoreCase = true) }
-            ?: return null
-        return try {
-            val response = helper.get(
-                url = companion.downloadUrl,
-                headers = mapOf("User-Agent" to MiscConstants.BROWSER_UA),
-            )
-            val body = response.readBody()
-            if (response.code !in 200..299) {
-                Timber.tag(LOG_TAG).w("Companion sha256 fetch failed: HTTP %d (%s)", response.code, companion.name)
-                return null
-            }
-            parseSha256Text(body, asset.name)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "Failed to fetch companion sha256 asset %s", companion.name)
-            null
-        }
-    }
-
-    private data class SelectedGitHubRelease(
-        val release: GitHubReleasesApi.Release,
-        val version: io.github.z4kn4fein.semver.Version,
-        val asset: GitHubReleasesApi.Asset,
-        val isLiteFallback: Boolean,
-    )
 
     private sealed interface ResolvedTarget {
         data class Ready(val update: ResolvedUpdate) : ResolvedTarget
@@ -391,13 +291,9 @@ class HotfixUpdateService internal constructor(
         private val HOTFIX_ASSET_PATTERN = Regex("""^petitmeow-hotfix-.*\.zip$""", RegexOption.IGNORE_CASE)
         private val LITE_ASSET_PATTERN = Regex("""^petitmeow-resource-.*-lite\.zip$""", RegexOption.IGNORE_CASE)
         private val BASELINE_SPECIFIC_PATTERN = Regex("""-(720p|1080p)(-lite)?\.zip$""", RegexOption.IGNORE_CASE)
-        private val SHA256_GNU_LINE = Regex("""^([0-9a-fA-F]{64})(?:\s+\*?(.+))?$""")
-        private val SHA256_BSD_LINE = Regex("""^SHA256\s*\((.+)\)\s*=\s*([0-9a-fA-F]{64})$""", RegexOption.IGNORE_CASE)
-        private val HOTFIX_RID_PATTERN = Regex("""^[A-Za-z0-9._-]{1,64}$""")
-        private val UNSAFE_FILE_CHARS = Regex("""[^A-Za-z0-9._-]""")
 
         internal fun isValidHotfixRid(rid: String): Boolean =
-            HOTFIX_RID_PATTERN.matches(rid) && rid != "." && rid != ".."
+            HotfixTransportHelper.isValidHotfixRid(rid)
 
         /**
          * 优先匹配 `petitmeow-hotfix-*.zip`，次选 `petitmeow-resource-*-lite.zip`。
@@ -423,39 +319,7 @@ class HotfixUpdateService internal constructor(
                     .thenBy { it.name.lowercase(Locale.US) },
             ).first()
 
-        /**
-         * 解析标准 GNU/BSD `.sha256` 伴随文件文本，返回 64 位小写 hex；无法解析返回 null。
-         * 带显式文件名的行若与 [targetAssetName] 不匹配必须 fail-closed 忽略，仅无文件名的纯 64 位 hex 裸摘要行允许作为 fallback。
-         */
-        internal fun parseSha256Text(raw: String, targetAssetName: String? = null): String? {
-            var bareFallback: String? = null
-            for (rawLine in raw.lineSequence()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val gnu = SHA256_GNU_LINE.matchEntire(line)
-                if (gnu != null) {
-                    val hex = gnu.groupValues[1].lowercase(Locale.US)
-                    val rawName = gnu.groupValues[2].trim()
-                    if (rawName.isEmpty()) {
-                        if (bareFallback == null) bareFallback = hex
-                    } else if (targetAssetName != null) {
-                        val fileName = rawName.substringAfterLast('/').substringAfterLast('\\')
-                        if (fileName.equals(targetAssetName, ignoreCase = true)) {
-                            return hex
-                        }
-                    }
-                    continue
-                }
-                val bsd = SHA256_BSD_LINE.matchEntire(line)
-                if (bsd != null && targetAssetName != null) {
-                    val fileName = bsd.groupValues[1].trim().substringAfterLast('/').substringAfterLast('\\')
-                    val hex = bsd.groupValues[2].lowercase(Locale.US)
-                    if (fileName.equals(targetAssetName, ignoreCase = true)) {
-                        return hex
-                    }
-                }
-            }
-            return bareFallback
-        }
+        internal fun parseSha256Text(raw: String, targetAssetName: String? = null): String? =
+            HotfixTransportHelper.parseSha256Text(raw, targetAssetName)
     }
 }

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.project
 
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,8 +22,6 @@ import java.util.Locale
  */
 internal object HotfixSecurityGates {
 
-    private val SHA256_PREFIX_REGEX = Regex("""^sha256:""", RegexOption.IGNORE_CASE)
-    private val SHA256_HEX_REGEX = Regex("""^[0-9a-f]{64}$""")
     private val HTTP_URL_REGEX = Regex("""https?://""", RegexOption.IGNORE_CASE)
     private val GITHUB_URL_REGEX = Regex("""^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private val SENTRY_DSN_REGEX = Regex(
@@ -31,12 +30,7 @@ internal object HotfixSecurityGates {
     private val PRIVATE_172_REGEX = Regex("""^172\.(1[6-9]|2\d|3[01])\.""")
     private val CGNAT_100_REGEX = Regex("""^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.""")
 
-    fun normalizeSha256(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        val hex = trimmed.replaceFirst(SHA256_PREFIX_REGEX, "").lowercase(Locale.US)
-        return hex.takeIf(SHA256_HEX_REGEX::matches)
-    }
+    fun normalizeSha256(raw: String?): String? = normalizeSha256Hex(raw)
 
     fun validateExpectedDigestSyntax(expectedRaw: String?, requireDigest: Boolean): String? {
         if (expectedRaw.isNullOrBlank()) {

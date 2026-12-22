@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core
 
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.crypto.sha256WithSize
@@ -177,5 +178,12 @@ class GuardedJsonStoreAndSha256Test {
         assertTrue(badLen.isFailure)
         val tooLong = runCatching { sha256ShortHex("abc", 65) }
         assertTrue(tooLong.isFailure)
+
+        assertEquals(abcExpected, normalizeSha256Hex("  SHA256:${abcExpected.uppercase()}  "))
+        assertEquals(abcExpected, normalizeSha256Hex(abcExpected))
+        assertNull(normalizeSha256Hex(null))
+        assertNull(normalizeSha256Hex("   "))
+        assertNull(normalizeSha256Hex("sha256:short"))
+        assertNull(normalizeSha256Hex("g".repeat(64)))
     }
 }

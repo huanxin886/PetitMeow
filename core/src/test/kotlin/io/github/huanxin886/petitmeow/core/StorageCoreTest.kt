@@ -310,6 +310,8 @@ class StorageCoreTest {
     @Test
     fun `storage registry protects overrides and account_salt and registers STORAGE error codes in observability catalog`() {
         assertTrue("overrides" in AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES)
+        assertTrue(AppStorageRegistry.DIR_PI_HOTFIX in AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES)
+        assertTrue(AppStorageRegistry.DIR_PI_MODEL_HOTFIX in AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES)
         assertTrue("account_salt.bin" in AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES)
 
         val storageCodes = listOf(

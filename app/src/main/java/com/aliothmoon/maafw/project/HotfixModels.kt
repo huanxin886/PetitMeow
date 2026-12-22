@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.project
 
 import com.aliothmoon.maafw.BuildConfig
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -8,8 +9,8 @@ import java.io.IOException
 
 /** 独立 Hotfix Overlay 常量与共享契约模型。 */
 object HotfixConstants {
-    /** `<piRoot>/hotfix/` 叠加层根目录名，受 [PiInstaller.PROTECTED_ROOT_ENTRIES] 保护。 */
-    const val HOTFIX_DIR_NAME = "hotfix"
+    /** `<piRoot>/hotfix/` 叠加层根目录名，受 [AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES] 保护。 */
+    const val HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_HOTFIX
 
     /** 安装后落盘于 `<piRoot>/hotfix/hotfix-meta.json` 的运行期元数据文件名。 */
     const val HOTFIX_META_FILE_NAME = "hotfix-meta.json"

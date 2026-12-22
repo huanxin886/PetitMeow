@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
-#include <ios>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -437,43 +435,6 @@ Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text, b
         state_ = std::move(next);
     }
     return Result<std::size_t>::success(added);
-}
-
-Result<std::size_t> UiLexicon::load_overrides_file(const std::filesystem::path& path) {
-    if (path.empty()) {
-        return Result<std::size_t>::failure(
-            ErrorCode::TaskInvalidConfig,
-            "ui_lexicon: override file path is empty");
-    }
-    constexpr std::size_t kMaxOverrideFileBytes = 1024u * 1024u;
-    std::ifstream ifs(path, std::ios::in | std::ios::binary);
-    if (!ifs.is_open()) {
-        return Result<std::size_t>::failure(
-            ErrorCode::StorageIoFailed,
-            "ui_lexicon: failed to open override file");
-    }
-    // 有界读取最多 1 MiB + 1 字节，既防超大文件撑爆内存又避免 file_size+open TOCTOU。
-    std::string content;
-    content.reserve(4096u);
-    std::array<char, 4096u> chunk{};
-    while (ifs.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || ifs.gcount() > 0) {
-        const auto got = static_cast<std::size_t>(ifs.gcount());
-        if (content.size() + got > kMaxOverrideFileBytes) {
-            return Result<std::size_t>::failure(
-                ErrorCode::TaskInvalidConfig,
-                "ui_lexicon: override file exceeds 1 MiB limit");
-        }
-        content.append(chunk.data(), got);
-        if (ifs.eof()) {
-            break;
-        }
-    }
-    if (ifs.bad()) {
-        return Result<std::size_t>::failure(
-            ErrorCode::StorageIoFailed,
-            "ui_lexicon: failed to read override file");
-    }
-    return load_overrides_json(content);
 }
 
 void UiLexicon::reset_overrides() {

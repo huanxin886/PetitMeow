@@ -5,7 +5,6 @@ import android.net.Uri
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.update.UpdateVersion
-import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.JsonObject
@@ -15,13 +14,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.security.DigestInputStream
-import java.security.MessageDigest
 import java.time.Instant
-import java.util.UUID
 
 /**
  * 独立 Hotfix Overlay 轻量热更新管理器（落盘 `<piRoot>/hotfix/`）。
@@ -36,7 +31,6 @@ object HotfixOverlayManager {
 
     private const val INTERFACE_JSON = "interface.json"
     private const val MANIFEST_JSON = "manifest.json"
-    private const val BUFFER_BYTES = 64 * 1024
 
     fun hotfixDir(piRoot: File): File = File(piRoot, HotfixConstants.HOTFIX_DIR_NAME)
 
@@ -46,15 +40,8 @@ object HotfixOverlayManager {
     fun readInstalledMeta(baseDir: File = AppPaths.ROOT): HotfixInstalledMeta? =
         readInstalledMetaFromPiRoot(File(baseDir, AppFiles.PI_DIR))
 
-    fun readInstalledMetaFromPiRoot(piRoot: File): HotfixInstalledMeta? {
-        val file = metaFile(piRoot)
-        if (!file.isFile) return null
-        return runCatching {
-            AppJson.Lenient.decodeFromString(HotfixInstalledMeta.serializer(), file.readText(Charsets.UTF_8))
-        }.onFailure {
-            Timber.w(it, "Failed to parse hotfix metadata at %s", file.absolutePath)
-        }.getOrNull()
-    }
+    fun readInstalledMetaFromPiRoot(piRoot: File): HotfixInstalledMeta? =
+        ZipDigestExtractor.readJsonMetaOrNull(metaFile(piRoot), HotfixInstalledMeta.serializer())
 
     /**
      * 返回当前 `<piRoot>/hotfix/` 生效指纹（`archiveSha256`）或 `null`。
@@ -286,48 +273,39 @@ object HotfixOverlayManager {
         val normalizedExpected = HotfixSecurityGates.validateExpectedDigestSyntax(expectedArchiveSha256, requireDigest)
 
         baseDir.mkdirs()
-        val token = "${System.currentTimeMillis()}.${UUID.randomUUID().toString().take(8)}"
-        val staging = File(baseDir, "pi.hotfix.staging.$token")
+        val staging = File(baseDir, "pi.hotfix.staging.${ZipDigestExtractor.uniqueToken()}")
 
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val digestInput = DigestInputStream(input, digest)
-            val extracted = try {
-                ZipSafety.extractSafely(
-                    input = NonClosingInputStream(digestInput),
-                    destDir = staging,
-                    maxEntries = policy.maxEntries,
-                    maxTotalBytes = policy.maxTotalBytes,
-                    entryFilter = { name -> !name.startsWith("__MACOSX/") && name != "__MACOSX" },
-                )
-            } catch (e: UnsafeZipEntryException) {
-                throw HotfixValidationException(
-                    HotfixRejectionCode.UNSAFE_ZIP_ENTRY,
-                    e.message ?: "Unsafe zip entry in hotfix archive",
-                    e,
-                )
-            }
-            // ZipInputStream 读完中央目录前可能停在流末尾之前，继续排空剩余字节以得到精确整包 SHA-256
-            drainStream(digestInput)
-            val actualArchiveSha256 = digest.digest().toLowerHex()
-
-            if (extracted.isEmpty()) {
-                throw HotfixValidationException(
-                    HotfixRejectionCode.EMPTY_ARCHIVE,
-                    "Hotfix archive is empty",
-                )
-            }
-            if (normalizedExpected != null && actualArchiveSha256 != normalizedExpected) {
-                throw HotfixValidationException(
-                    HotfixRejectionCode.ARCHIVE_SHA256_MISMATCH,
-                    "Hotfix archive SHA-256 mismatch: expected=$normalizedExpected actual=$actualArchiveSha256",
-                )
-            }
-
-            val payloadRoot = resolveHotfixPayloadRoot(staging)
+            val extracted = ZipDigestExtractor.extractZipComputingSha256(
+                stream = input,
+                targetDir = staging,
+                expectedSha256 = normalizedExpected,
+                maxEntries = policy.maxEntries,
+                maxTotalBytes = policy.maxTotalBytes,
+                onUnsafeEntry = { e ->
+                    HotfixValidationException(
+                        HotfixRejectionCode.UNSAFE_ZIP_ENTRY,
+                        e.message ?: "Unsafe zip entry in hotfix archive",
+                        e,
+                    )
+                },
+                onEmptyArchive = {
+                    HotfixValidationException(HotfixRejectionCode.EMPTY_ARCHIVE, "Hotfix archive is empty")
+                },
+                onShaMismatch = { expected, actual ->
+                    HotfixValidationException(
+                        HotfixRejectionCode.ARCHIVE_SHA256_MISMATCH,
+                        "Hotfix archive SHA-256 mismatch: expected=$expected actual=$actual",
+                    )
+                },
+            )
+            val payloadRoot = ZipDigestExtractor.unwrapSingleDirectoryRoot(
+                dir = staging,
+                isAnchorDir = ::isPayloadAnchorDir,
+            )
             return validateAndSwapLocked(
                 payloadRoot = payloadRoot,
-                archiveSha256 = actualArchiveSha256,
+                archiveSha256 = extracted.archiveSha256,
                 source = source,
                 baseDir = baseDir,
                 baseBundledManifestSha256 = baseBundledManifestSha256,
@@ -366,7 +344,7 @@ object HotfixOverlayManager {
             )
         }
 
-        val resolvedBaseSha = resolveBaseBundledSha(baseDir, baseBundledManifestSha256)
+        val resolvedBaseSha = ZipDigestExtractor.resolveBundledBaseSha(baseDir, baseBundledManifestSha256)
         val installedFiles = diskFiles
             .filterNot { it.path == HotfixConstants.HOTFIX_META_FILE_NAME }
             .sortedBy { it.path }
@@ -394,18 +372,12 @@ object HotfixOverlayManager {
 
         val piRoot = File(baseDir, AppFiles.PI_DIR).apply { mkdirs() }
         val targetHotfixDir = hotfixDir(piRoot)
-        val swapToken = "${System.currentTimeMillis()}.${UUID.randomUUID().toString().take(8)}"
-        val backupDir = File(baseDir, "pi.hotfix.backup.$swapToken")
-
-        var movedOldToBackup = false
-        var committed = false
-        try {
-            if (targetHotfixDir.exists()) {
-                AtomicFileStore.moveEntryReplacing(targetHotfixDir, backupDir)
-                movedOldToBackup = true
-            }
-            AtomicFileStore.moveEntryReplacing(payloadRoot, targetHotfixDir)
-            committed = true
+        return ZipDigestExtractor.retireDirectoryWithRollback(
+            targetDir = targetHotfixDir,
+            stagingDir = payloadRoot,
+            backupBaseDir = baseDir,
+            backupPrefix = "pi.hotfix.backup",
+        ) {
             Timber.i(
                 "Installed hotfix overlay v%s (source=%s, files=%d, sha256=%s)",
                 meta.hotfixVersion,
@@ -413,50 +385,21 @@ object HotfixOverlayManager {
                 meta.fileCount,
                 meta.archiveSha256.take(12),
             )
-            return HotfixInstallResult(meta = meta, hotfixDir = targetHotfixDir)
-        } catch (t: Throwable) {
-            if (!committed) {
-                runCatching { targetHotfixDir.deleteRecursively() }
-                if (movedOldToBackup && backupDir.exists()) {
-                    runCatching { AtomicFileStore.moveEntryReplacing(backupDir, targetHotfixDir) }
-                        .onFailure { restoreErr ->
-                            Timber.e(restoreErr, "Failed to restore previous hotfix backup")
-                        }
-                }
-            }
-            throw IOException("Failed to swap hotfix overlay into place: ${t.message}", t)
-        } finally {
-            if (committed && backupDir.exists()) {
-                backupDir.deleteRecursively()
-            }
+            HotfixInstallResult(meta = meta, hotfixDir = targetHotfixDir)
         }
     }
 
     private fun rollbackToBundledLocked(baseDir: File): Boolean {
-        val piRoot = File(baseDir, AppFiles.PI_DIR)
-        val targetHotfixDir = hotfixDir(piRoot)
-        if (!targetHotfixDir.exists()) return false
-
-        val retireDir = File(baseDir, "pi.hotfix.retire.${System.currentTimeMillis()}")
-        val moved = targetHotfixDir.renameTo(retireDir)
-        if (moved) {
-            retireDir.deleteRecursively()
-        } else if (!targetHotfixDir.deleteRecursively()) {
-            Timber.w("Failed to delete hotfix directory at %s", targetHotfixDir.absolutePath)
-            return false
+        val targetHotfixDir = hotfixDir(File(baseDir, AppFiles.PI_DIR))
+        val retired = ZipDigestExtractor.retireDirectory(
+            targetDir = targetHotfixDir,
+            backupBaseDir = baseDir,
+            retirePrefix = "pi.hotfix.retire",
+        )
+        if (retired) {
+            Timber.i("Rolled back hotfix overlay; active resources restored to bundled baseline")
         }
-        Timber.i("Rolled back hotfix overlay; active resources restored to bundled baseline")
-        return true
-    }
-
-    /** 兼容顶层多包一层目录的压缩包结构。 */
-    private fun resolveHotfixPayloadRoot(staging: File): File {
-        if (isPayloadAnchorDir(staging)) return staging
-        val top = staging.listFiles().orEmpty().filterNot { it.name == "__MACOSX" }
-        if (top.size == 1 && top[0].isDirectory) {
-            return top[0]
-        }
-        return staging
+        return retired
     }
 
     private fun isPayloadAnchorDir(dir: File): Boolean =
@@ -465,27 +408,4 @@ object HotfixOverlayManager {
             File(dir, MANIFEST_JSON).isFile ||
             File(dir, "resource").isDirectory ||
             File(dir, "resource_1080p").isDirectory
-
-    private fun resolveBaseBundledSha(baseDir: File, explicitSha: String?): String? {
-        explicitSha?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
-        val prevSource = ResourceFileManager.readTrimmedOrNull(File(baseDir, PiInstaller.PI_SOURCE_NAME))
-        return if (prevSource == PiInstaller.SOURCE_BUNDLED) {
-            PiManifest.readFileOrNull(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME))?.manifestSha256
-        } else {
-            ResourceFileManager.readTrimmedOrNull(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME))
-        }
-    }
-
-    private fun drainStream(input: InputStream) {
-        val buf = ByteArray(BUFFER_BYTES)
-        while (input.read(buf) >= 0) {
-            // 排空剩余尾部字节，确保 DigestInputStream 覆盖 ZIP 中央目录与 EOCD
-        }
-    }
-
-    private class NonClosingInputStream(delegate: InputStream) : FilterInputStream(delegate) {
-        override fun close() {
-            // 由外层调用方关闭底层流，防止 ZipInputStream 提前截断 DigestInputStream 的尾部排空
-        }
-    }
 }

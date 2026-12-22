@@ -348,10 +348,12 @@ class HotfixUpdateServiceTest {
         val defaults = AppSettings()
         assertEquals("false", defaults.autoCheckHotfix)
         assertEquals("", defaults.mirrorchyanHotfixRid)
+        assertEquals("", defaults.mirrorchyanModelRid)
 
         val portable = AppSettingsManager.portableSettingKeyNames()
         assertFalse(AppSettingsSchema.autoCheckHotfix.name in portable)
         assertFalse(AppSettingsSchema.mirrorchyanHotfixRid.name in portable)
+        assertFalse(AppSettingsSchema.mirrorchyanModelRid.name in portable)
     }
 
     @Test
@@ -440,5 +442,30 @@ class HotfixUpdateServiceTest {
             baseDir = temp.newFolder("mirror_nosha_2"),
         ) as HotfixInstallOutcome.DownloadFailed
         assertEquals(UpdateDownloadFailure.INVALID_DIGEST, outcome2.failure)
+    }
+
+    @Test
+    fun `mirrorchyan hotfix resolve requires cdk before calling network`() = runTest {
+        val recording = RecordingHttpClientHelper(FakeHttpResponse(200, "{}"))
+        val service = createService(recording.mock)
+        val candidate = HotfixUpdateCandidate(
+            source = UpdateSource.MIRRORCHYAN,
+            version = "0.3.12",
+            assetName = "PetitMeowHotfix-0.3.12.zip",
+            downloadUrl = null,
+            sha256 = "d".repeat(64),
+            digestMissing = false,
+        )
+
+        val outcome = service.downloadAndInstallHotfix(
+            candidate = candidate,
+            currentVersion = "0.3.11",
+            mirrorchyanHotfixRid = "PetitMeowHotfix",
+            mirrorchyanCdk = "",
+            baseDir = temp.newFolder("mirror_no_cdk"),
+        ) as HotfixInstallOutcome.Failed
+
+        assertEquals(UpdateCheckFailure.CDK_REQUIRED.message, outcome.message)
+        assertTrue(recording.requests.isEmpty())
     }
 }

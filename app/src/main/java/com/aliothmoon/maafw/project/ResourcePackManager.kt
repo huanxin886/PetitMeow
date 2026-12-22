@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
-import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.JsonArray
@@ -13,11 +12,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.security.DigestInputStream
-import java.security.MessageDigest
 import java.util.Locale
 
 /**
@@ -72,31 +68,27 @@ object ResourcePackManager {
         val backup = File(baseDir, "pi.backup.$stamp")
         val target = File(baseDir, AppFiles.PI_DIR)
         // 在覆盖已安装清单前先捕捉旧 bundled 指纹，调用方未显式传参时也能记录 custom_base_version
-        val fallbackBaseSha = if (bundledManifestSha256.isNullOrBlank()) {
-            val prevSource = ResourceFileManager.readTrimmedOrNull(File(baseDir, PiInstaller.PI_SOURCE_NAME))
-            if (prevSource == PiInstaller.SOURCE_BUNDLED) {
-                PiManifest.readFileOrNull(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME))?.manifestSha256
-            } else {
-                ResourceFileManager.readTrimmedOrNull(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME))
-            }
-        } else {
-            bundledManifestSha256.trim()
-        }
+        val fallbackBaseSha = ZipDigestExtractor.resolveBundledBaseSha(baseDir, bundledManifestSha256)
 
         var swapStarted = false
         var committed = false
 
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val digestInput = DigestInputStream(input, digest)
-            val extracted = ZipSafety.extractSafely(NonClosingInputStream(digestInput), staging)
-            drainStream(digestInput)
-            val archiveSha256 = digest.digest().toLowerHex()
-            if (extracted.isEmpty()) {
-                throw PiUnpackException("Resource archive is empty")
-            }
+            val extracted = ZipDigestExtractor.extractZipComputingSha256(
+                stream = input,
+                targetDir = staging,
+                onEmptyArchive = { PiUnpackException("Resource archive is empty") },
+            )
+            val archiveSha256 = extracted.archiveSha256
 
-            val payloadRoot = resolvePayloadRoot(staging)
+            val payloadRoot = ZipDigestExtractor.unwrapSingleDirectoryRoot(
+                dir = staging,
+                isAnchorDir = ::hasRootAnchor,
+                requireChildAnchor = true,
+            )
+            if (!hasRootAnchor(payloadRoot)) {
+                throw PiUnpackException("Resource archive is missing $INTERFACE_JSON")
+            }
             if (shouldRouteToHotfixOverlay(payloadRoot, target)) {
                 val installed = HotfixOverlayManager.installFromStagedLocked(
                     payloadRoot = payloadRoot,
@@ -209,16 +201,6 @@ object ResourcePackManager {
         }
     }
 
-    /** 若根下直接有 interface.json 或 hotfix.json 则用根；否则若仅有一个子目录且含入口文件则剥离外层目录 */
-    private fun resolvePayloadRoot(staging: File): File {
-        if (hasRootAnchor(staging)) return staging
-        val top = staging.listFiles().orEmpty().filterNot { it.name == "__MACOSX" }
-        if (top.size == 1 && top[0].isDirectory && hasRootAnchor(top[0])) {
-            return top[0]
-        }
-        throw PiUnpackException("Resource archive is missing $INTERFACE_JSON")
-    }
-
     private fun hasRootAnchor(dir: File): Boolean =
         File(dir, INTERFACE_JSON).isFile || File(dir, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME).isFile
 
@@ -254,17 +236,6 @@ object ResourcePackManager {
             val excluded = obj["excluded_models"] as? JsonArray
             excluded != null && excluded.isNotEmpty()
         }.getOrDefault(false)
-    }
-
-    private fun drainStream(input: InputStream) {
-        val buf = ByteArray(64 * 1024)
-        while (input.read(buf) >= 0) {
-            // 排空尾部字节，确保整包 SHA-256 覆盖完整 ZIP 流
-        }
-    }
-
-    private class NonClosingInputStream(delegate: InputStream) : FilterInputStream(delegate) {
-        override fun close() = Unit
     }
 
     private fun validateInterfaceJson(file: File) {

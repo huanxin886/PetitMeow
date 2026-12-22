@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <iterator>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,6 +21,7 @@
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/runtime_file_utils.hpp"
 #include "petit/services/overlay_guard.hpp"
 #include "tasks/routine/open_meteors_internal.hpp"
 #include "tasks/routine/routine_common.hpp"
@@ -42,35 +42,6 @@ Image decode_maa_image_bgr(const MaaApiTable& api, const MaaImageBuffer* image) 
     return (img.channels() != 3) ? to_bgr24(img.view()) : img;
 }
 
-template <typename T, typename Tag, typename LoaderFn>
-std::shared_ptr<const T> cached_by_fingerprint(const std::string& fp, LoaderFn&& loader) {
-    static std::mutex g_mtx;
-    static std::string g_fp;
-    static std::shared_ptr<const T> g_val;
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        if (g_val != nullptr && g_fp == fp) return g_val;
-    }
-    std::shared_ptr<const T> loaded = loader();
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        g_fp = fp;
-        g_val = loaded;
-    }
-    return loaded;
-}
-
-std::string file_fingerprint_token(const std::optional<std::filesystem::path>& path) {
-    if (!path.has_value() || path->empty()) return "-";
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(*path, ec);
-    const auto sz_val = ec ? static_cast<std::uintmax_t>(0) : sz;
-    ec.clear();
-    const auto mt = std::filesystem::last_write_time(*path, ec);
-    const auto mt_val = ec ? 0LL : static_cast<long long>(mt.time_since_epoch().count());
-    return path->string() + "#" + std::to_string(sz_val) + "#" + std::to_string(mt_val);
-}
-
 // 基于运行期安全区、黑边探测与校准 profile 指纹缓存构造当前帧 CoordMapper（与 ActionSession 同源）。
 CoordMapper build_reco_mapper(const AgentRuntime& rt, const ImageView& frame_bgr) {
     const int w = frame_bgr.width();
@@ -87,10 +58,10 @@ CoordMapper build_reco_mapper(const AgentRuntime& rt, const ImageView& frame_bgr
                      std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
                      std::to_string(eff.right) + "," + std::to_string(eff.bottom);
     for (const auto& p : profile_paths) {
-        fp += "|" + file_fingerprint_token(p);
+        fp += "|" + common::file_fingerprint_token(p);
     }
     struct RecoMapperTag {};
-    auto cached = cached_by_fingerprint<CoordMapper, RecoMapperTag>(fp, [&]() {
+    auto cached = common::cached_by_fingerprint<CoordMapper, RecoMapperTag>(fp, [&]() {
         auto m = std::make_shared<CoordMapper>(w, h, eff);
         if (const auto res = m->load_profiles(rt.resolver); !res.ok()) {
             rt.log_stderr("PetitReco 加载校准 profile 失败: " + res.error);
@@ -110,10 +81,10 @@ MaaOcrProvider make_reco_ocr_provider(const MaaApiTable& api, MaaContext* contex
 
 struct ClaimVisionCacheTag {};
 std::shared_ptr<const ClaimVision> get_cached_claim_vision(const ResourceResolver& resolver) {
-    const std::string fp = file_fingerprint_token(resolver.resolve_image("ui/gift_badge.png")) + "|" +
-                           file_fingerprint_token(resolver.resolve_image("ui/phone_mail.png")) + "|" +
-                           file_fingerprint_token(resolver.resolve_image("ui/phone_settings.png"));
-    return cached_by_fingerprint<ClaimVision, ClaimVisionCacheTag>(fp, [&]() {
+    const std::string fp = common::file_fingerprint_token(resolver.resolve_image("ui/gift_badge.png")) + "|" +
+                           common::file_fingerprint_token(resolver.resolve_image("ui/phone_mail.png")) + "|" +
+                           common::file_fingerprint_token(resolver.resolve_image("ui/phone_settings.png"));
+    return common::cached_by_fingerprint<ClaimVision, ClaimVisionCacheTag>(fp, [&]() {
         auto cv = std::make_shared<ClaimVision>();
         (void)cv->load_from_resolver(resolver);
         return cv;
@@ -129,8 +100,8 @@ struct MeteorTplCacheTag {};
 std::shared_ptr<const CachedMeteorTemplates> get_cached_meteor_templates(const ResourceResolver& resolver) {
     const auto fly_path = resolver.resolve_image("ui/meteor_flying.png");
     const auto dri_path = resolver.resolve_image("ui/meteor_drifting.png");
-    const std::string fp = file_fingerprint_token(fly_path) + "|" + file_fingerprint_token(dri_path);
-    return cached_by_fingerprint<CachedMeteorTemplates, MeteorTplCacheTag>(fp, [&]() {
+    const std::string fp = common::file_fingerprint_token(fly_path) + "|" + common::file_fingerprint_token(dri_path);
+    return common::cached_by_fingerprint<CachedMeteorTemplates, MeteorTplCacheTag>(fp, [&]() {
         auto tpls = std::make_shared<CachedMeteorTemplates>();
         if (fly_path.has_value()) {
             if (auto img = load_png_file(*fly_path); img.ok() && !img.value.empty()) tpls->flying = std::move(img.value);
@@ -158,7 +129,7 @@ std::shared_ptr<const GiftBadgeRoutineConfig> load_gift_badge_routine_config(con
     static const auto kDef = std::make_shared<const GiftBadgeRoutineConfig>();
     if (resolver == nullptr) return kDef;
     const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/routine.json");
-    return cached_by_fingerprint<GiftBadgeRoutineConfig, GiftBadgeCfgCacheTag>(fp, [&]() {
+    return common::cached_by_fingerprint<GiftBadgeRoutineConfig, GiftBadgeCfgCacheTag>(fp, [&]() {
         const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
         const auto fp_sec = prof.root().section("claim_footprints");
         const auto enc_sec = prof.root().section("claim_encyclopedia");

@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -28,9 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.resolve
+import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersionAndSource
 import com.aliothmoon.maafw.project.HotfixInstalledMeta
 import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.HotfixSource
@@ -48,12 +46,10 @@ import com.aliothmoon.maafw.update.HotfixInstallOutcome
 import com.aliothmoon.maafw.update.HotfixUpdateCandidate
 import com.aliothmoon.maafw.update.HotfixUpdateService
 import com.aliothmoon.maafw.update.UpdateChannel
-import com.aliothmoon.maafw.update.UpdateSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 private data class CheckedHotfixSnapshot(
@@ -101,16 +97,9 @@ internal fun HotfixUpdateSection(
     val sectionBusy = busy || checking
     val actionWriteEnabled = writeEnabled && !checking
 
-    fun tryBeginWrite(): Boolean {
-        if (!actionWriteEnabled || !writeLock.compareAndSet(false, true)) return false
-        onWorkingChange(true)
-        return true
-    }
+    fun tryBeginWrite(): Boolean = tryAcquireWriteLock(actionWriteEnabled, writeLock, onWorkingChange)
 
-    fun endWrite() {
-        onWorkingChange(false)
-        writeLock.set(false)
-    }
+    fun endWrite() = releaseWriteLock(writeLock, onWorkingChange)
 
     suspend fun reloadInstalledMeta() {
         installedMeta = withContext(Dispatchers.IO) {
@@ -191,8 +180,11 @@ internal fun HotfixUpdateSection(
         HotfixStatusCard(installedMeta)
 
         candidate?.let { found ->
-            HotfixCandidateBanner(
-                candidate = found,
+            HotfixArchiveCandidateBanner(
+                titleText = stringResource(R.string.hotfix_available_fmt, found.version, found.assetName),
+                digestMissing = found.digestMissing,
+                digestMissingRes = R.string.hotfix_available_digest_missing,
+                downloadingFmtRes = R.string.hotfix_downloading_fmt,
                 downloadProgress = downloadProgress,
             )
         }
@@ -208,23 +200,20 @@ internal fun HotfixUpdateSection(
                     scope.launch {
                         try {
                             val readyDef = (projectState as? ProjectState.Ready)?.definition
-                            val currentVer = installedMeta?.hotfixVersion
-                                ?: readyDef?.version
-                                ?: BuildConfig.VERSION_NAME
-                            val effectiveRid = ridInput.trim().ifEmpty { null }
+                            val target = resolveEffectiveHotfixVersionAndSource(
+                                appSettings = appSettings,
+                                projectVersion = readyDef?.version,
+                                installedHotfixVersion = installedMeta?.hotfixVersion,
+                                overrideRid = ridInput,
+                            )
                             val checkChannel = updateChannel
-                            val source = if (effectiveRid != null) {
-                                UpdateSource.MIRRORCHYAN
-                            } else {
-                                UpdateSource.GITHUB
-                            }
                             val result = hotfixUpdateService.checkForHotfix(
                                 HotfixCheckRequest(
-                                    source = source,
-                                    currentVersion = currentVer,
+                                    source = target.source,
+                                    currentVersion = target.effectiveVersion,
                                     channel = checkChannel,
                                     githubRepository = readyDef?.metadata?.githubRepository,
-                                    mirrorchyanHotfixRid = effectiveRid,
+                                    mirrorchyanHotfixRid = target.mirrorchyanRid,
                                 ),
                             )
                             when (result) {
@@ -232,7 +221,7 @@ internal fun HotfixUpdateSection(
                                     checkedSnapshot = CheckedHotfixSnapshot(
                                         candidate = result.candidate,
                                         channel = checkChannel,
-                                        mirrorchyanHotfixRid = effectiveRid,
+                                        mirrorchyanHotfixRid = target.mirrorchyanRid,
                                     )
                                 }
 
@@ -247,16 +236,7 @@ internal fun HotfixUpdateSection(
 
                                 is HotfixCheckResult.Failed -> {
                                     checkedSnapshot = null
-                                    val detailText = result.detail?.resolve(context)
-                                    val msg = if (!detailText.isNullOrBlank()) {
-                                        context.getString(
-                                            R.string.update_fail_with_detail,
-                                            result.reason.message.resolve(context),
-                                            detailText,
-                                        )
-                                    } else {
-                                        result.reason.message.resolve(context)
-                                    }
+                                    val msg = formatHotfixCheckFailure(context, result.reason, result.detail)
                                     Toast.makeText(
                                         context,
                                         context.getString(R.string.hotfix_toast_check_failed_fmt, msg),
@@ -289,9 +269,11 @@ internal fun HotfixUpdateSection(
                         scope.launch {
                             try {
                                 val readyDef = (projectState as? ProjectState.Ready)?.definition
-                                val currentVer = installedMeta?.hotfixVersion
-                                    ?: readyDef?.version
-                                    ?: BuildConfig.VERSION_NAME
+                                val currentVer = resolveEffectiveHotfixVersionAndSource(
+                                    appSettings = appSettings,
+                                    projectVersion = readyDef?.version,
+                                    installedHotfixVersion = installedMeta?.hotfixVersion,
+                                ).effectiveVersion
                                 val baseSha = withContext(Dispatchers.IO) {
                                     resourceManager.bundledManifestSha256OrNull()
                                 }
@@ -329,15 +311,7 @@ internal fun HotfixUpdateSection(
                                     }
 
                                     is HotfixInstallOutcome.DownloadFailed -> {
-                                        val msg = outcome.detail?.resolve(context)?.takeIf(String::isNotBlank)
-                                            ?.let {
-                                                context.getString(
-                                                    R.string.update_fail_with_detail,
-                                                    outcome.failure.message.resolve(context),
-                                                    it,
-                                                )
-                                            }
-                                            ?: outcome.failure.message.resolve(context)
+                                        val msg = formatHotfixCheckFailure(context, outcome.failure.message, outcome.detail)
                                         Toast.makeText(
                                             context,
                                             context.getString(R.string.hotfix_toast_install_failed_fmt, msg),
@@ -447,42 +421,29 @@ internal fun HotfixUpdateSection(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = ridInput,
-                onValueChange = { next ->
-                    if (next != ridInput) {
-                        ridInput = next
-                        checkedSnapshot = null
-                    }
-                },
-                enabled = !sectionBusy,
-                singleLine = true,
-                label = { Text(stringResource(R.string.hotfix_mirrorchyan_rid_label)) },
-                placeholder = { Text(stringResource(R.string.hotfix_mirrorchyan_rid_hint)) },
-                textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-            MaaOutlinedButton(
-                onClick = {
-                    scope.launch {
-                        appSettings.setMirrorchyanHotfixRid(ridInput)
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.hotfix_toast_rid_saved),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                },
-                enabled = !sectionBusy && ridInput.trim() != storedHotfixRid,
-            ) {
-                Text(stringResource(R.string.hotfix_btn_save_rid))
-            }
-        }
+        MirrorChyanRidInputRow(
+            ridInput = ridInput,
+            storedRid = storedHotfixRid,
+            enabled = !sectionBusy,
+            labelRes = R.string.hotfix_mirrorchyan_rid_label,
+            hintRes = R.string.hotfix_mirrorchyan_rid_hint,
+            onValueChange = { next ->
+                if (next != ridInput) {
+                    ridInput = next
+                    checkedSnapshot = null
+                }
+            },
+            onSave = {
+                scope.launch {
+                    appSettings.setMirrorchyanHotfixRid(ridInput)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.hotfix_toast_rid_saved),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -558,69 +519,4 @@ private fun HotfixStatusCard(meta: HotfixInstalledMeta?) {
             )
         }
     }
-}
-
-@Composable
-private fun HotfixCandidateBanner(
-    candidate: HotfixUpdateCandidate,
-    downloadProgress: Pair<Long, Long>?,
-) {
-    Surface(
-        color = if (candidate.digestMissing) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.tertiaryContainer
-        },
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
-        ) {
-            Text(
-                text = stringResource(R.string.hotfix_available_fmt, candidate.version, candidate.assetName),
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = if (candidate.digestMissing) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                },
-            )
-            if (candidate.digestMissing) {
-                Text(
-                    text = stringResource(R.string.hotfix_available_digest_missing),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            if (downloadProgress != null) {
-                val (done, total) = downloadProgress
-                if (total > 0L) {
-                    LinearProgressIndicator(
-                        progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                Text(
-                    text = stringResource(R.string.hotfix_downloading_fmt, formatHotfixTransfer(done, total)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-            }
-        }
-    }
-}
-
-private fun formatHotfixTransfer(done: Long, total: Long): String {
-    fun fmt(bytes: Long): String {
-        if (bytes < 1024L) return "${bytes.coerceAtLeast(0L)} B"
-        val kb = bytes / 1024.0
-        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-        return String.format(Locale.US, "%.1f MB", kb / 1024.0)
-    }
-    return if (total > 0L) "${fmt(done)} / ${fmt(total)}" else fmt(done)
 }

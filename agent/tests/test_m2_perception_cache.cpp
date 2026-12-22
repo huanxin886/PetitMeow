@@ -1,6 +1,4 @@
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -40,16 +38,6 @@ struct MockOcrProvider {
             throw std::runtime_error("mock ocr backend failure");
         }
         return scripted_hits;
-    }
-};
-
-struct TempFileGuard {
-    std::filesystem::path path;
-    ~TempFileGuard() {
-        if (!path.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(path, ec);
-        }
     }
 };
 
@@ -481,7 +469,7 @@ void test_ui_lexicon_builtin_and_battle_pass() {
                 "dialogue blacklist matches custom keyword list");
 }
 
-void test_ui_lexicon_json_overrides_and_file_loading() {
+void test_ui_lexicon_json_overrides() {
     using namespace petit;
     using namespace petit::perception;
 
@@ -521,18 +509,13 @@ void test_ui_lexicon_json_overrides_and_file_loading() {
     expect_true(lex.is_bag_full({"储物格已满"}), "JSON appended bag_full matched");
     expect_true(lex.is_tool_broken({"伐木斧已报废"}), "JSON appended tool_broken matched");
 
-    // 兼容 "categories" 嵌套格式 + 真文件热加载。
-    TempFileGuard tmp;
-    tmp.path = std::filesystem::temp_directory_path() / "petit_test_m2_ui_lexicon_override.json";
-    {
-        std::ofstream ofs(tmp.path, std::ios::out | std::ios::binary | std::ios::trunc);
-        ofs << R"({"categories":{"monthly_card_titles":["星光月卡每日福利"],"no_bait":["诱饵已耗尽"]}})";
-    }
-    const auto file_loaded = lex.load_overrides_file(tmp.path);
-    expect_true(file_loaded.ok() && file_loaded.value == 2u, "load_overrides_file loads nested categories");
+    // 兼容 "categories" 嵌套格式覆盖加载。
+    const auto nested_loaded = lex.load_overrides_json(
+        R"({"categories":{"monthly_card_titles":["星光月卡每日福利"],"no_bait":["诱饵已耗尽"]}})");
+    expect_true(nested_loaded.ok() && nested_loaded.value == 2u, "load_overrides_json loads nested categories");
     expect_true(lex.is_safe_monthly_card_overlay({"星光月卡每日福利"}),
-                "file-appended monthly card title matched");
-    expect_true(lex.is_no_bait({"诱饵已耗尽"}), "file-appended no_bait matched");
+                "nested-appended monthly card title matched");
+    expect_true(lex.is_no_bait({"诱饵已耗尽"}), "nested-appended no_bait matched");
 
     // reset_overrides 恢复纯内建词表。
     lex.reset_overrides();
@@ -540,12 +523,7 @@ void test_ui_lexicon_json_overrides_and_file_loading() {
     expect_true(!lex.is_top_right_hud({"星海巡游"}), "reset_overrides drops appended words");
     expect_true(lex.is_top_right_hud({"活动中心"}), "reset_overrides keeps builtin words");
 
-    // 错误处理验证：缺失文件与畸形 JSON。
-    const auto missing = lex.load_overrides_file(
-        std::filesystem::temp_directory_path() / "petit_nonexistent_lexicon_99999.json");
-    expect_true(!missing.ok() && missing.code == ErrorCode::StorageIoFailed,
-                "missing override file returns StorageIoFailed");
-
+    // 错误处理验证：畸形 JSON 与非法类型。
     const auto bad_json = lex.load_overrides_json("{invalid json");
     expect_true(!bad_json.ok() && bad_json.code == ErrorCode::TaskInvalidConfig,
                 "malformed override json returns TaskInvalidConfig");
@@ -580,19 +558,6 @@ void test_ui_lexicon_json_overrides_and_file_loading() {
                 "mixed top-level and categories override json merges both");
     expect_true(atomic_lex.is_bag_full({"顶层行囊满"}) && atomic_lex.is_tool_broken({"嵌套工具损毁"}),
                 "mixed top-level and categories terms both active");
-
-    // 超过 1 MiB 文件大小上限时拒绝加载。
-    TempFileGuard big_tmp;
-    big_tmp.path = std::filesystem::temp_directory_path() / "petit_test_m2_ui_lexicon_oversize.json";
-    {
-        std::ofstream ofs(big_tmp.path, std::ios::out | std::ios::binary | std::ios::trunc);
-        ofs << R"({"bag_full":[")";
-        const std::string pad(1024u * 1024u + 32u, 'a');
-        ofs << pad << R"("]})";
-    }
-    const auto oversize_res = atomic_lex.load_overrides_file(big_tmp.path);
-    expect_true(!oversize_res.ok() && oversize_res.code == ErrorCode::TaskInvalidConfig,
-                "override file exceeding 1 MiB limit rejected");
 }
 
 } // namespace
@@ -603,7 +568,7 @@ int main() {
     test_ocr_roi_cache_and_utils();
     test_structured_perception_slots();
     test_ui_lexicon_builtin_and_battle_pass();
-    test_ui_lexicon_json_overrides_and_file_loading();
+    test_ui_lexicon_json_overrides();
 
     if (g_failures > 0) {
         std::cerr << "[SUMMARY] test_m2_perception_cache FAILED (" << g_failures << " failures)\n";

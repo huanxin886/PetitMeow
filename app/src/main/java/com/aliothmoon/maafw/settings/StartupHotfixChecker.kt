@@ -3,11 +3,11 @@ package com.aliothmoon.maafw.settings
 import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersionAndSource
 import com.aliothmoon.maafw.update.HotfixCheckRequest
 import com.aliothmoon.maafw.update.HotfixCheckResult
 import com.aliothmoon.maafw.update.HotfixUpdateCandidate
 import com.aliothmoon.maafw.update.HotfixUpdateService
-import com.aliothmoon.maafw.update.UpdateSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
@@ -34,19 +34,19 @@ internal suspend fun checkStartupHotfixIfEnabled(
     if (!appSettings.autoCheckHotfix.value) return
     val ready = projectRepository.state.filterIsInstance<ProjectState.Ready>().first()
     val installedVer = withContext(ioDispatcher) { installedHotfixVersionProvider() }
-    val defVer: String? = ready.definition.version
-    val effectiveVersion = installedVer?.trim()?.takeIf(String::isNotEmpty)
-        ?: defVer?.trim()?.takeIf(String::isNotEmpty)
-        ?: fallbackVersion
-    val rid = appSettings.mirrorchyanHotfixRid.value.trim().takeIf(String::isNotEmpty)
-    val source = if (rid != null) UpdateSource.MIRRORCHYAN else UpdateSource.GITHUB
+    val target = resolveEffectiveHotfixVersionAndSource(
+        appSettings = appSettings,
+        projectVersion = ready.definition.version,
+        installedHotfixVersion = installedVer,
+        fallbackVersion = fallbackVersion,
+    )
     val result = hotfixUpdateService.checkForHotfix(
         HotfixCheckRequest(
-            source = source,
-            currentVersion = effectiveVersion,
+            source = target.source,
+            currentVersion = target.effectiveVersion,
             channel = appSettings.updateChannel.value,
             githubRepository = ready.definition.metadata.githubRepository,
-            mirrorchyanHotfixRid = rid,
+            mirrorchyanHotfixRid = target.mirrorchyanRid,
         ),
     )
     when (result) {

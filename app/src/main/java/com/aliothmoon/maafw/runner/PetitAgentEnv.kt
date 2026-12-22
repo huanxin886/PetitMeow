@@ -8,6 +8,7 @@ import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -63,11 +64,11 @@ object PetitAgentEnv {
     private const val MIN_VALID_DISPLAY_SHORT_SIDE = 360
     private const val MAX_VALID_DISPLAY_SHORT_SIDE = 4320
 
-    const val OVERRIDES_DIR_NAME = "overrides"
-    const val HOTFIX_DIR_NAME = "hotfix"
-    const val MODEL_HOTFIX_DIR_NAME = "model-hotfix"
+    const val OVERRIDES_DIR_NAME = AppStorageRegistry.DIR_PI_OVERRIDES
+    const val HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_HOTFIX
+    const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
     const val RUNTIME_DIR_NAME = "runtime"
-    const val ACCOUNT_SALT_FILE_NAME = "account_salt.bin"
+    const val ACCOUNT_SALT_FILE_NAME = AppStorageRegistry.FILE_ACCOUNT_SALT
 
     data class SafeInsets(
         val left: Int = 0,

@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.update
 
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.project.BatchModelInstallReport
 import com.aliothmoon.maafw.project.InstalledHotfixModelEntry
 import com.aliothmoon.maafw.project.ModelHotfixGroup
 import com.aliothmoon.maafw.project.ModelHotfixRejectionCode
@@ -52,12 +53,26 @@ data class RemoteModelUpdateItem(
             (directDownloadUrl != null || (groupPackDownloadUrl != null && groupPackSha256 != null))
 }
 
-/** 远端模型清单检查汇总报告（含按 4 组归类视图）。 */
+/** Mirror酱 模型合集包候选信息（整包分发，下载阶段按 CDK 解析直链并交由 ModelHotfixManager 逐模型校验安装）。 */
+data class MirrorChyanModelBundleCandidate(
+    val version: String,
+    val rid: String,
+    val assetName: String,
+    val downloadUrl: String?,
+    val sha256: String?,
+    val releaseNotes: String? = null,
+    val isUpdateAvailable: Boolean,
+    val digestMissing: Boolean = false,
+)
+
+/** 远端模型清单检查汇总报告（含按 4 组归类视图与 Mirror酱 合集包候选）。 */
 data class ModelUpdateCheckReport(
     val releaseVersion: String,
     val manifestAssetName: String,
     val items: List<RemoteModelUpdateItem>,
     val itemsByGroup: Map<ModelHotfixGroup, List<RemoteModelUpdateItem>>,
+    val source: UpdateSource = UpdateSource.GITHUB,
+    val mirrorBundle: MirrorChyanModelBundleCandidate? = null,
 )
 
 /** 检查模型更新结果。 */
@@ -85,6 +100,26 @@ sealed interface SingleModelUpdateOutcome {
     ) : SingleModelUpdateOutcome
 
     data class Failed(val message: UiText) : SingleModelUpdateOutcome
+}
+
+/** Mirror酱 模型合集包下载、校验与安装闭环结果。 */
+sealed interface ModelBundleInstallOutcome {
+    data class Installed(val report: BatchModelInstallReport) : ModelBundleInstallOutcome
+
+    data class DownloadFailed(
+        val failure: UpdateDownloadFailure,
+        val detail: UiText? = null,
+    ) : ModelBundleInstallOutcome
+
+    data class ValidationFailed(
+        val code: ModelHotfixRejectionCode,
+        val detail: String,
+    ) : ModelBundleInstallOutcome
+
+    data class Failed(
+        val reason: UpdateCheckFailure? = null,
+        val message: UiText,
+    ) : ModelBundleInstallOutcome
 }
 
 /** 分批更新进度回调载荷。 */

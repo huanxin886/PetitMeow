@@ -52,7 +52,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val DIALOG_SAMPLE_LIMIT = 5
@@ -90,16 +89,9 @@ internal fun ResourceManagerDialog(
     val busy = scanning || working
     val writeEnabled = !busy && !locked
 
-    fun tryAcquireWrite(): Boolean {
-        if (!writeEnabled || !writeLock.compareAndSet(false, true)) return false
-        working = true
-        return true
-    }
+    fun tryAcquireWrite(): Boolean = tryAcquireWriteLock(writeEnabled, writeLock) { working = it }
 
-    fun releaseWrite() {
-        working = false
-        writeLock.set(false)
-    }
+    fun releaseWrite() = releaseWriteLock(writeLock) { working = it }
 
     fun runInspect() {
         if (busy) return
@@ -473,7 +465,7 @@ internal fun ResourceManagerDialog(
                                                         op.deletedObsoleteFiles,
                                                         op.deletedTempEntries,
                                                         op.prunedEmptyDirs,
-                                                        formatResourceBytes(op.freedBytes),
+                                                        formatTransferBytes(op.freedBytes),
                                                     ),
                                                     Toast.LENGTH_LONG,
                                                 ).show()
@@ -593,8 +585,8 @@ private fun ResourceOverviewCard(report: ResourceInspectionReport) {
             Text(
                 text = stringResource(
                     R.string.resmgr_storage_summary,
-                    formatResourceBytes(report.diskManagedTotalBytes),
-                    formatResourceBytes(report.bundledTotalBytes),
+                    formatTransferBytes(report.diskManagedTotalBytes),
+                    formatTransferBytes(report.bundledTotalBytes),
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -715,13 +707,4 @@ private fun ResourceSamplesBlock(report: ResourceInspectionReport) {
             }
         }
     }
-}
-
-private fun formatResourceBytes(bytes: Long): String {
-    if (bytes < 1024L) return "${bytes.coerceAtLeast(0L)} B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
-    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

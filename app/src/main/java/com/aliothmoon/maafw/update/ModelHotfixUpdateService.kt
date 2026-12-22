@@ -24,6 +24,7 @@ import com.aliothmoon.maafw.project.PiManifest
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -33,137 +34,311 @@ import java.io.File
 import java.util.Locale
 
 /**
- * ONNX 单模型与按组/多选分批在线热更新服务：
- * - 严格复用共享 [HttpClientHelper]、[GitHubReleasesApi] 与 [OkHttpUpdateDownloader]（遵循系统 HTTP 代理，纯手动触发）；
- * - 从 GitHub Release 检索 `petitmeow-models-manifest-v*.json` 并关联单模型 `.onnx` / 分组包 `.zip` 资产；
- * - 对比远端 `sha256` 与本机生效文件（优先 `pi/model-hotfix/`，次选 `pi/resource/`），支持单模型与分批更新（复用同组 zip 且单条失败不中断其余项）。
+ * ONNX 单模型与按组/多选分批在线热更新服务（GitHub + Mirror酱 双源）：
+ * - 严格复用共享 [HttpClientHelper]、[GitHubReleasesApi]、[MirrorChyanLatestApi] 与 [OkHttpUpdateDownloader]
+ *   （遵循系统 HTTP 代理，纯手动触发）；
+ * - GitHub 源从 Release 检索 `petitmeow-models-manifest-v*.json` 并关联单模型 `.onnx` / 分组包 `.zip` 资产，
+ *   对比远端 `sha256` 与本机生效文件（优先 `pi/model-hotfix/`，次选 `pi/resource/`），支持单模型与分批更新；
+ * - Mirror酱 源在配置合法 `mirrorchyanModelRid` 时复用 [HotfixTransportHelper] 的 `AndroidAbi.UNIVERSAL` 探测与
+ *   CDK 解析路径下载模型合集包并逐模型校验落盘，支持显式失败回退 GitHub。
  */
 class ModelHotfixUpdateService internal constructor(
     private val helper: HttpClientHelper,
     private val githubApi: GitHubReleasesApi,
+    private val mirrorApi: MirrorChyanLatestApi,
     private val downloader: OkHttpUpdateDownloader,
 ) {
-    /** 手动检查远端模型清单并与本机生效模型比对差异，按 4 组返回更新状态列表。 */
+    /**
+     * 手动检查远端模型更新：
+     * - [source] == [UpdateSource.GITHUB]：拉取远端模型清单并与本机生效模型比对差异，按 4 组返回；
+     * - [source] == [UpdateSource.MIRRORCHYAN]：按 `AndroidAbi.UNIVERSAL` 查询 Mirror酱 模型包版本；
+     *   当 [allowGitHubFallback] 为 true 且非非法 RID 语法时，Mirror酱 不可用自动回退至 GitHub 清单检查。
+     */
     suspend fun checkModelUpdates(
         githubRepository: String?,
         channel: UpdateChannel = UpdateChannel.STABLE,
         baseDir: File = AppPaths.ROOT,
         currentAgentAbiRev: Long = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
+        source: UpdateSource = UpdateSource.GITHUB,
+        mirrorchyanModelRid: String? = null,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        allowGitHubFallback: Boolean = false,
     ): ModelUpdateCheckResult = withContext(MaaDispatchers.Default) {
-        try {
-            val repository = githubApi.parseRepository(githubRepository)
-                ?: return@withContext ModelUpdateCheckResult.Failed(UpdateCheckFailure.MISSING_CONFIGURATION)
-
-            val releases = when (val outcome = githubApi.releases(repository)) {
-                is UpdateSourceOutcome.Failed -> return@withContext ModelUpdateCheckResult.Failed(
-                    outcome.reason,
-                    outcome.detail,
-                )
-
-                is UpdateSourceOutcome.Ok -> outcome.value
-            }
-
-            val best = releases
-                .mapNotNull { release ->
-                    val ver = UpdateVersion.parse(release.tag) ?: return@mapNotNull null
-                    if (!ver.allowedFor(channel)) return@mapNotNull null
-                    if (channel == UpdateChannel.STABLE && release.prerelease) return@mapNotNull null
-                    val manifestAsset = release.assets.firstOrNull { MANIFEST_ASSET_REGEX.matches(it.name) }
-                        ?: return@mapNotNull null
-                    Triple(release, ver, manifestAsset)
-                }
-                .maxByOrNull { it.second }
-                ?: return@withContext ModelUpdateCheckResult.Failed(UpdateCheckFailure.NO_MATCHING_ASSET)
-
-            val (release, _, manifestAsset) = best
-            val manifestResp = helper.get(
-                url = manifestAsset.downloadUrl,
-                headers = mapOf("User-Agent" to MiscConstants.BROWSER_UA),
+        if (source == UpdateSource.MIRRORCHYAN) {
+            val mirrorRes = checkMirrorChyanModels(
+                mirrorchyanModelRid = mirrorchyanModelRid,
+                channel = channel,
+                currentVersion = currentVersion,
             )
-            val manifestBody = manifestResp.readBody()
-            if (manifestResp.code !in 200..299) {
-                return@withContext ModelUpdateCheckResult.Failed(
-                    UpdateCheckFailure.HTTP,
-                    uiTextOf(R.string.update_detail_http_status, manifestResp.code),
-                )
-            }
-            val manifest = try {
-                AppJson.Lenient.decodeFromString(ModelPackManifest.serializer(), manifestBody)
-            } catch (e: Exception) {
-                Timber.tag(LOG_TAG).w(e, "Malformed remote models manifest %s", manifestAsset.name)
-                return@withContext ModelUpdateCheckResult.Failed(UpdateCheckFailure.INVALID_RESPONSE)
-            }
+            if (mirrorRes is ModelUpdateCheckResult.Ready) return@withContext mirrorRes
+            val failed = mirrorRes as ModelUpdateCheckResult.Failed
+            // 非法 RID 语法必须 fail-closed，严禁静默回退掩盖注入输入
+            val canFallback = allowGitHubFallback &&
+                failed.reason != UpdateCheckFailure.INVALID_RESPONSE &&
+                githubApi.parseRepository(githubRepository) != null
+            if (!canFallback) return@withContext failed
+            Timber.tag(LOG_TAG).w("MirrorChyan model check failed (%s); falling back to GitHub", failed.reason)
+        }
+        checkGitHubModels(githubRepository, channel, baseDir, currentAgentAbiRev)
+    }
 
-            val piRoot = File(baseDir, AppFiles.PI_DIR)
-            val companionShaCache = mutableMapOf<String, String?>()
-
-            val items = withContext(MaaDispatchers.IO) {
-                manifest.models.mapNotNull { entry ->
-                    val cleanPath = runCatching { ModelHotfixManager.sanitizeAllowedModelPath(entry.path) }.getOrNull()
-                        ?: return@mapNotNull null
-                    val remoteSha = HotfixSecurityGates.normalizeSha256(entry.sha256)
-                        ?: return@mapNotNull null
-                    val id = entry.id.trim().ifEmpty { BuiltInModelCatalog.inferModelId(cleanPath) }
-                    val group = ModelHotfixGroup.fromWire(entry.group) ?: BuiltInModelCatalog.inferGroup(cleanPath)
-                    val precision = entry.precision.trim().ifEmpty { BuiltInModelCatalog.inferPrecision(cleanPath, group) }
-                    val effectiveAbi = maxOf(manifest.minAgentAbiRev, entry.minAgentAbiRev)
-
-                    val (localSha, localSource) = resolveLocalActiveModelSha(piRoot, cleanPath)
-                    val status = when {
-                        effectiveAbi > currentAgentAbiRev -> ModelUpdateStatus.INCOMPATIBLE_ABI
-                        localSha != null && localSha.equals(remoteSha, ignoreCase = true) -> ModelUpdateStatus.UP_TO_DATE
-                        else -> ModelUpdateStatus.UPDATE_AVAILABLE
-                    }
-
-                    val directUrl = resolveDirectModelUrl(entry, id, release.assets)
-                    val packAsset = findPackAssetForModel(id, group, release.assets)
-                    val packSha = if (packAsset != null) {
-                        companionShaCache.getOrPut(packAsset.name) {
-                            resolveAssetSha256(release, packAsset)
-                        }
-                    } else {
-                        null
-                    }
-
-                    RemoteModelUpdateItem(
-                        id = id,
-                        role = entry.role.trim().ifEmpty { id },
-                        group = group,
-                        relativePath = cleanPath,
-                        precision = precision,
-                        version = entry.version.ifBlank { manifest.version.ifBlank { release.tag } },
-                        sizeBytes = entry.size.coerceAtLeast(0L),
-                        remoteSha256 = remoteSha,
-                        localSha256 = localSha,
-                        localSource = localSource,
-                        minAgentAbiRev = effectiveAbi,
-                        status = status,
-                        directDownloadUrl = directUrl,
-                        groupPackAssetName = packAsset?.name,
-                        groupPackDownloadUrl = packAsset?.downloadUrl,
-                        groupPackSha256 = packSha,
-                    )
-                }
-            }
-
-            val grouped = linkedMapOf<ModelHotfixGroup, List<RemoteModelUpdateItem>>()
-            for (g in ModelHotfixGroup.entries) {
-                grouped[g] = items.filter { it.group == g }
-            }
-            ModelUpdateCheckResult.Ready(
-                ModelUpdateCheckReport(
-                    releaseVersion = manifest.version.ifBlank { release.tag },
-                    manifestAssetName = manifestAsset.name,
-                    items = items,
-                    itemsByGroup = grouped,
-                ),
+    /** 下载 Mirror酱 模型合集包 -> 校验整包 SHA-256 -> 在空闲闸门内逐模型校验落盘并刷新。 */
+    suspend fun downloadAndInstallMirrorModelBundle(
+        candidate: MirrorChyanModelBundleCandidate,
+        currentVersion: String,
+        channel: UpdateChannel = UpdateChannel.STABLE,
+        mirrorchyanCdk: String? = null,
+        selectedModelIds: Set<String>? = null,
+        baseDir: File = AppPaths.ROOT,
+        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        downloadCacheDir: File? = null,
+        onDownloadProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        runUnderIdleGate: suspend (suspend () -> Unit) -> Unit = { block -> block() },
+        onInstalledRefresh: suspend () -> Unit = {},
+    ): ModelBundleInstallOutcome {
+        if (candidate.digestMissing) {
+            return ModelBundleInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST)
+        }
+        val target = when (
+            val resolved = HotfixTransportHelper.resolveMirrorChyanDownload(
+                mirrorApi = mirrorApi,
+                candidateVersion = candidate.version,
+                rawRid = candidate.rid,
+                channel = channel,
+                currentVersion = currentVersion,
+                rawCdk = mirrorchyanCdk,
+                existingUrl = candidate.downloadUrl,
+                existingSha256 = candidate.sha256,
+                logTag = LOG_TAG,
             )
+        ) {
+            is MirrorResolveOutcome.Ready -> resolved.update
+            is MirrorResolveOutcome.DownloadFailed ->
+                return ModelBundleInstallOutcome.DownloadFailed(resolved.failure, resolved.detail)
+
+            is MirrorResolveOutcome.CheckFailed ->
+                return ModelBundleInstallOutcome.Failed(
+                    reason = resolved.reason,
+                    message = HotfixTransportHelper.formatFailureUiText(resolved.reason, resolved.detail),
+                )
+        }
+
+        val normalizedSha = normalizeSha256Hex(target.sha256)
+            ?: return ModelBundleInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST)
+        val cacheDir = HotfixTransportHelper.resolveDownloadCacheDir(downloadCacheDir, baseDir, DOWNLOAD_FALLBACK_DIR)
+        val safeVer = HotfixTransportHelper.safeFileSlug(target.version, 36, "mirror")
+        val tempFileName = "petit-model-mirror-$safeVer-${normalizedSha.take(12)}.zip"
+
+        return try {
+            when (
+                val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
+                    downloader = downloader,
+                    update = target.copy(sha256 = normalizedSha),
+                    cacheDir = cacheDir,
+                    tempFileName = tempFileName,
+                    onDownloadProgress = onDownloadProgress,
+                    runUnderIdleGate = { block -> HotfixTransportHelper.runInUnitIdleGate(runUnderIdleGate, block) },
+                ) { downloadedZip ->
+                    val report = withContext(MaaDispatchers.IO) {
+                        ModelHotfixManager.installModelPackZip(
+                            zipFile = downloadedZip,
+                            expectedArchiveSha256 = normalizedSha,
+                            selectedModelIds = selectedModelIds,
+                            source = HotfixSource.MIRRORCHYAN,
+                            baseDir = baseDir,
+                            policy = policy.copy(requireSha256 = true),
+                        )
+                    }
+                    if (report.succeeded.isNotEmpty()) {
+                        onInstalledRefresh()
+                    }
+                    report
+                }
+            ) {
+                is StagedDownloadOutcome.DownloadFailed ->
+                    ModelBundleInstallOutcome.DownloadFailed(staged.failure, staged.detail)
+
+                is StagedDownloadOutcome.Installed ->
+                    ModelBundleInstallOutcome.Installed(staged.value)
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ModelHotfixValidationException) {
+            Timber.tag(LOG_TAG).w(e, "MirrorChyan model bundle validation failed (%s)", e.code)
+            ModelBundleInstallOutcome.ValidationFailed(e.code, e.message ?: e.code.name)
         } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "checkModelUpdates failed")
-            ModelUpdateCheckResult.Failed(UpdateCheckFailure.NETWORK)
+            Timber.tag(LOG_TAG).w(e, "MirrorChyan model bundle install failed")
+            ModelBundleInstallOutcome.Failed(message = uiTextFromFramework(e.message ?: e.javaClass.simpleName))
         }
+    }
+
+    private suspend fun checkMirrorChyanModels(
+        mirrorchyanModelRid: String?,
+        channel: UpdateChannel,
+        currentVersion: String,
+    ): ModelUpdateCheckResult {
+        val rid = mirrorchyanModelRid?.trim()?.takeIf(String::isNotBlank)
+            ?: return ModelUpdateCheckResult.Failed(UpdateCheckFailure.MISSING_CONFIGURATION)
+        if (!HotfixTransportHelper.isValidHotfixRid(rid)) {
+            Timber.tag(LOG_TAG).w("Rejected illegal mirrorchyanModelRid syntax")
+            return ModelUpdateCheckResult.Failed(UpdateCheckFailure.INVALID_RESPONSE)
+        }
+        val currentParsed = UpdateVersion.parse(currentVersion)
+            ?: return ModelUpdateCheckResult.Failed(
+                UpdateCheckFailure.VERSION_INVALID,
+                uiTextFromFramework(currentVersion),
+            )
+        val latest = when (
+            val outcome = HotfixTransportHelper.queryMirrorChyanLatest(
+                mirrorApi = mirrorApi,
+                rawRid = rid,
+                channel = channel,
+                currentVersion = currentVersion,
+                cdk = null,
+                logTag = LOG_TAG,
+            )
+        ) {
+            is UpdateSourceOutcome.Failed -> return ModelUpdateCheckResult.Failed(outcome.reason, outcome.detail)
+            is UpdateSourceOutcome.Ok -> outcome.value
+        }
+        val latestVersion = UpdateVersion.parse(latest.version)
+            ?: return ModelUpdateCheckResult.Failed(
+                UpdateCheckFailure.VERSION_INVALID,
+                uiTextFromFramework(latest.version),
+            )
+        val isUpdateAvailable = latestVersion > currentParsed
+        val normalizedSha = normalizeSha256Hex(latest.sha256)
+        val assetName = "$rid-${latest.version}.zip"
+        val bundle = MirrorChyanModelBundleCandidate(
+            version = latest.version,
+            rid = rid,
+            assetName = assetName,
+            downloadUrl = latest.url,
+            sha256 = normalizedSha,
+            releaseNotes = latest.releaseNote,
+            isUpdateAvailable = isUpdateAvailable,
+            digestMissing = normalizedSha == null,
+        )
+        return ModelUpdateCheckResult.Ready(
+            ModelUpdateCheckReport(
+                releaseVersion = latest.version,
+                manifestAssetName = assetName,
+                items = emptyList(),
+                itemsByGroup = ModelHotfixGroup.entries.associateWith { emptyList() },
+                source = UpdateSource.MIRRORCHYAN,
+                mirrorBundle = bundle,
+            ),
+        )
+    }
+
+    private suspend fun checkGitHubModels(
+        githubRepository: String?,
+        channel: UpdateChannel,
+        baseDir: File,
+        currentAgentAbiRev: Long,
+    ): ModelUpdateCheckResult = try {
+        val repository = githubApi.parseRepository(githubRepository)
+            ?: return ModelUpdateCheckResult.Failed(UpdateCheckFailure.MISSING_CONFIGURATION)
+
+        val releases = when (val outcome = githubApi.releases(repository)) {
+            is UpdateSourceOutcome.Failed -> return ModelUpdateCheckResult.Failed(outcome.reason, outcome.detail)
+            is UpdateSourceOutcome.Ok -> outcome.value
+        }
+
+        val best = githubApi.latestEligible(releases, channel) { release ->
+            release.assets.firstOrNull { MANIFEST_ASSET_REGEX.matches(it.name) }
+        } ?: return ModelUpdateCheckResult.Failed(UpdateCheckFailure.NO_MATCHING_ASSET)
+
+        val release = best.release
+        val manifestAsset = best.payload
+        val manifestResp = helper.get(
+            url = manifestAsset.downloadUrl,
+            headers = mapOf("User-Agent" to MiscConstants.BROWSER_UA),
+        )
+        val manifestBody = manifestResp.readBody()
+        if (manifestResp.code !in 200..299) {
+            return ModelUpdateCheckResult.Failed(
+                UpdateCheckFailure.HTTP,
+                uiTextOf(R.string.update_detail_http_status, manifestResp.code),
+            )
+        }
+        val manifest = try {
+            AppJson.Lenient.decodeFromString(ModelPackManifest.serializer(), manifestBody)
+        } catch (e: Exception) {
+            Timber.tag(LOG_TAG).w(e, "Malformed remote models manifest %s", manifestAsset.name)
+            return ModelUpdateCheckResult.Failed(UpdateCheckFailure.INVALID_RESPONSE)
+        }
+
+        val piRoot = File(baseDir, AppFiles.PI_DIR)
+        val companionShaCache = mutableMapOf<String, String?>()
+
+        val items = withContext(MaaDispatchers.IO) {
+            manifest.models.mapNotNull { entry ->
+                val cleanPath = runCatching { ModelHotfixManager.sanitizeAllowedModelPath(entry.path) }.getOrNull()
+                    ?: return@mapNotNull null
+                val remoteSha = HotfixSecurityGates.normalizeSha256(entry.sha256)
+                    ?: return@mapNotNull null
+                val id = entry.id.trim().ifEmpty { BuiltInModelCatalog.inferModelId(cleanPath) }
+                val group = ModelHotfixGroup.fromWire(entry.group) ?: BuiltInModelCatalog.inferGroup(cleanPath)
+                val precision = entry.precision.trim().ifEmpty { BuiltInModelCatalog.inferPrecision(cleanPath, group) }
+                val effectiveAbi = maxOf(manifest.minAgentAbiRev, entry.minAgentAbiRev)
+
+                val (localSha, localSource) = resolveLocalActiveModelSha(piRoot, cleanPath)
+                val status = when {
+                    effectiveAbi > currentAgentAbiRev -> ModelUpdateStatus.INCOMPATIBLE_ABI
+                    localSha != null && localSha.equals(remoteSha, ignoreCase = true) -> ModelUpdateStatus.UP_TO_DATE
+                    else -> ModelUpdateStatus.UPDATE_AVAILABLE
+                }
+
+                val directUrl = resolveDirectModelUrl(entry, id, release.assets)
+                val packAsset = findPackAssetForModel(id, group, release.assets)
+                val packSha = if (packAsset != null) {
+                    companionShaCache.getOrPut(packAsset.name) {
+                        HotfixTransportHelper.resolveGitHubAssetSha256(helper, release, packAsset, LOG_TAG)
+                    }
+                } else {
+                    null
+                }
+
+                RemoteModelUpdateItem(
+                    id = id,
+                    role = entry.role.trim().ifEmpty { id },
+                    group = group,
+                    relativePath = cleanPath,
+                    precision = precision,
+                    version = entry.version.ifBlank { manifest.version.ifBlank { release.tag } },
+                    sizeBytes = entry.size.coerceAtLeast(0L),
+                    remoteSha256 = remoteSha,
+                    localSha256 = localSha,
+                    localSource = localSource,
+                    minAgentAbiRev = effectiveAbi,
+                    status = status,
+                    directDownloadUrl = directUrl,
+                    groupPackAssetName = packAsset?.name,
+                    groupPackDownloadUrl = packAsset?.downloadUrl,
+                    groupPackSha256 = packSha,
+                )
+            }
+        }
+
+        val grouped = linkedMapOf<ModelHotfixGroup, List<RemoteModelUpdateItem>>()
+        for (g in ModelHotfixGroup.entries) {
+            grouped[g] = items.filter { it.group == g }
+        }
+        ModelUpdateCheckResult.Ready(
+            ModelUpdateCheckReport(
+                releaseVersion = manifest.version.ifBlank { release.tag },
+                manifestAssetName = manifestAsset.name,
+                items = items,
+                itemsByGroup = grouped,
+                source = UpdateSource.GITHUB,
+            ),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.tag(LOG_TAG).w(e, "checkModelUpdates failed")
+        ModelUpdateCheckResult.Failed(UpdateCheckFailure.NETWORK)
     }
 
     /** 下载单模型（或从对应分组 zip 精准抽取）-> 校验 SHA-256 与 ONNX 头 -> 在空闲闸门下原子落盘并刷新。 */
@@ -182,7 +357,7 @@ class ModelHotfixUpdateService internal constructor(
                 "Model ${item.id} requires agent ABI rev ${item.minAgentAbiRev}, current APK provides ${policy.currentAgentAbiRev}",
             )
         }
-        val cacheDir = downloadCacheDir ?: defaultDownloadDir(baseDir)
+        val cacheDir = HotfixTransportHelper.resolveDownloadCacheDir(downloadCacheDir, baseDir, DOWNLOAD_FALLBACK_DIR)
 
         val directUrl = item.directDownloadUrl
         if (directUrl != null) {
@@ -234,7 +409,7 @@ class ModelHotfixUpdateService internal constructor(
         if (items.isEmpty()) {
             return BatchModelInstallReport(emptyList(), emptyList(), emptyList())
         }
-        val cacheDir = downloadCacheDir ?: defaultDownloadDir(baseDir)
+        val cacheDir = HotfixTransportHelper.resolveDownloadCacheDir(downloadCacheDir, baseDir, DOWNLOAD_FALLBACK_DIR)
         val total = items.size
         var doneCount = 0
 
@@ -287,47 +462,47 @@ class ModelHotfixUpdateService internal constructor(
                 val lead = batchItems.first()
                 val packSha = lead.groupPackSha256!!
                 onItemProgress(ModelBatchProgress(doneCount, total, lead.id, ModelBatchPhase.DOWNLOADING))
-                val tempName = "petit-model-pack-${safeSlug(lead.group.wire)}-${packSha.take(12)}.zip"
-                val expectedZip = File(cacheDir, tempName)
-                var downloadedZip: File? = null
+                val tempName = "petit-model-pack-${HotfixTransportHelper.safeFileSlug(lead.group.wire, 36, "model")}-${packSha.take(12)}.zip"
+                val selectedIds = batchItems.mapTo(linkedSetOf()) { it.id }
                 try {
-                    val dl = downloader.downloadToFile(
-                        update = ResolvedUpdate(UpdateSource.GITHUB, lead.version, packUrl, packSha),
-                        targetDir = cacheDir,
-                        fileName = tempName,
-                    )
-                    when (dl) {
-                        is UpdateDownloadResult.Failed -> {
+                    when (
+                        val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
+                            downloader = downloader,
+                            update = ResolvedUpdate(UpdateSource.GITHUB, lead.version, packUrl, packSha),
+                            cacheDir = cacheDir,
+                            tempFileName = tempName,
+                            onBeforeInstall = {
+                                onItemProgress(ModelBatchProgress(doneCount, total, lead.id, ModelBatchPhase.INSTALLING))
+                            },
+                            runUnderIdleGate = { block -> HotfixTransportHelper.runInUnitIdleGate(runUnderIdleGate, block) },
+                        ) { downloadedZip ->
+                            withContext(MaaDispatchers.IO) {
+                                ModelHotfixManager.installModelPackZip(
+                                    zipFile = downloadedZip,
+                                    expectedArchiveSha256 = packSha,
+                                    selectedModelIds = selectedIds,
+                                    source = HotfixSource.GITHUB,
+                                    baseDir = baseDir,
+                                    policy = policy.copy(requireSha256 = true),
+                                )
+                            }
+                        }
+                    ) {
+                        is StagedDownloadOutcome.DownloadFailed -> {
                             for (item in batchItems) {
                                 failed += FailedModelInstall(
                                     item.id,
                                     item.relativePath,
                                     ModelHotfixRejectionCode.IO_ERROR,
-                                    "Pack download failed: ${dl.reason.name}",
+                                    "Pack download failed: ${staged.failure.name}",
                                 )
                                 doneCount++
                                 onItemProgress(ModelBatchProgress(doneCount, total, item.id, ModelBatchPhase.FAILED))
                             }
                         }
 
-                        is UpdateDownloadResult.Downloaded -> {
-                            downloadedZip = dl.update.file
-                            onItemProgress(ModelBatchProgress(doneCount, total, lead.id, ModelBatchPhase.INSTALLING))
-                            val selectedIds = batchItems.mapTo(linkedSetOf()) { it.id }
-                            var packReport: BatchModelInstallReport? = null
-                            runUnderIdleGate {
-                                packReport = withContext(MaaDispatchers.IO) {
-                                    ModelHotfixManager.installModelPackZip(
-                                        zipFile = dl.update.file,
-                                        expectedArchiveSha256 = packSha,
-                                        selectedModelIds = selectedIds,
-                                        source = HotfixSource.GITHUB,
-                                        baseDir = baseDir,
-                                        policy = policy.copy(requireSha256 = true),
-                                    )
-                                }
-                            }
-                            val report = packReport!!
+                        is StagedDownloadOutcome.Installed -> {
+                            val report = staged.value
                             val succeededById = report.succeeded.associateBy { it.id.lowercase(Locale.US) }
                             val failedById = report.failed.associateBy { it.modelId.lowercase(Locale.US) }
                             for (item in batchItems) {
@@ -368,9 +543,6 @@ class ModelHotfixUpdateService internal constructor(
                         doneCount++
                         onItemProgress(ModelBatchProgress(doneCount, total, item.id, ModelBatchPhase.FAILED))
                     }
-                } finally {
-                    downloadedZip?.delete()
-                    if (expectedZip.exists()) expectedZip.delete()
                 }
             }
 
@@ -455,42 +627,39 @@ class ModelHotfixUpdateService internal constructor(
         onInstalledRefresh: suspend () -> Unit,
     ): SingleModelUpdateOutcome {
         val ext = if (item.relativePath.endsWith(".txt", ignoreCase = true)) ".txt" else ".onnx"
-        val tempFileName = "petit-model-${safeSlug(item.id)}-${item.remoteSha256.take(12)}$ext"
-        val expectedFile = File(cacheDir, tempFileName)
-        var downloadedFile: File? = null
+        val tempFileName = "petit-model-${HotfixTransportHelper.safeFileSlug(item.id, 36, "model")}-${item.remoteSha256.take(12)}$ext"
         return try {
-            val dl = downloader.downloadToFile(
-                update = ResolvedUpdate(UpdateSource.GITHUB, item.version, directUrl, item.remoteSha256),
-                targetDir = cacheDir,
-                fileName = tempFileName,
-                onProgress = onProgress,
-            )
-            when (dl) {
-                is UpdateDownloadResult.Failed -> SingleModelUpdateOutcome.DownloadFailed(dl.reason, dl.detail)
-                is UpdateDownloadResult.Downloaded -> {
-                    downloadedFile = dl.update.file
-                    var installedEntry: InstalledHotfixModelEntry? = null
-                    runUnderIdleGate {
-                        installedEntry = withContext(MaaDispatchers.IO) {
-                            ModelHotfixManager.installSingleModelFile(
-                                sourceFile = dl.update.file,
-                                relativePath = item.relativePath,
-                                modelId = item.id,
-                                role = item.role,
-                                group = item.group,
-                                precision = item.precision,
-                                version = item.version,
-                                minAgentAbiRev = item.minAgentAbiRev,
-                                expectedSha256 = item.remoteSha256,
-                                source = HotfixSource.GITHUB,
-                                baseDir = baseDir,
-                                policy = policy.copy(requireSha256 = true),
-                            )
-                        }
-                        onInstalledRefresh()
+            when (
+                val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
+                    downloader = downloader,
+                    update = ResolvedUpdate(UpdateSource.GITHUB, item.version, directUrl, item.remoteSha256),
+                    cacheDir = cacheDir,
+                    tempFileName = tempFileName,
+                    onDownloadProgress = onProgress,
+                    runUnderIdleGate = { block -> HotfixTransportHelper.runInUnitIdleGate(runUnderIdleGate, block) },
+                ) { downloadedFile ->
+                    val entry = withContext(MaaDispatchers.IO) {
+                        ModelHotfixManager.installSingleModelFile(
+                            sourceFile = downloadedFile,
+                            relativePath = item.relativePath,
+                            modelId = item.id,
+                            role = item.role,
+                            group = item.group,
+                            precision = item.precision,
+                            version = item.version,
+                            minAgentAbiRev = item.minAgentAbiRev,
+                            expectedSha256 = item.remoteSha256,
+                            source = HotfixSource.GITHUB,
+                            baseDir = baseDir,
+                            policy = policy.copy(requireSha256 = true),
+                        )
                     }
-                    SingleModelUpdateOutcome.Installed(installedEntry!!)
+                    onInstalledRefresh()
+                    entry
                 }
+            ) {
+                is StagedDownloadOutcome.DownloadFailed -> SingleModelUpdateOutcome.DownloadFailed(staged.failure, staged.detail)
+                is StagedDownloadOutcome.Installed -> SingleModelUpdateOutcome.Installed(staged.value)
             }
         } catch (e: CancellationException) {
             throw e
@@ -500,9 +669,6 @@ class ModelHotfixUpdateService internal constructor(
         } catch (e: Exception) {
             Timber.tag(LOG_TAG).w(e, "Single model update failed for %s", item.id)
             SingleModelUpdateOutcome.Failed(uiTextFromFramework(e.message ?: e.javaClass.simpleName))
-        } finally {
-            downloadedFile?.delete()
-            if (expectedFile.exists()) expectedFile.delete()
         }
     }
 
@@ -517,38 +683,36 @@ class ModelHotfixUpdateService internal constructor(
         runUnderIdleGate: suspend (suspend () -> Unit) -> Unit,
         onInstalledRefresh: suspend () -> Unit,
     ): SingleModelUpdateOutcome {
-        val tempFileName = "petit-model-pack-${safeSlug(item.id)}-${packSha.take(12)}.zip"
-        val expectedZip = File(cacheDir, tempFileName)
-        var downloadedZip: File? = null
+        val tempFileName = "petit-model-pack-${HotfixTransportHelper.safeFileSlug(item.id, 36, "model")}-${packSha.take(12)}.zip"
         return try {
-            val dl = downloader.downloadToFile(
-                update = ResolvedUpdate(UpdateSource.GITHUB, item.version, packUrl, packSha),
-                targetDir = cacheDir,
-                fileName = tempFileName,
-                onProgress = onProgress,
-            )
-            when (dl) {
-                is UpdateDownloadResult.Failed -> SingleModelUpdateOutcome.DownloadFailed(dl.reason, dl.detail)
-                is UpdateDownloadResult.Downloaded -> {
-                    downloadedZip = dl.update.file
-                    var report: BatchModelInstallReport? = null
-                    runUnderIdleGate {
-                        val installedReport = withContext(MaaDispatchers.IO) {
-                            ModelHotfixManager.installModelPackZip(
-                                zipFile = dl.update.file,
-                                expectedArchiveSha256 = packSha,
-                                selectedModelIds = setOf(item.id),
-                                source = HotfixSource.GITHUB,
-                                baseDir = baseDir,
-                                policy = policy.copy(requireSha256 = true),
-                            )
-                        }
-                        report = installedReport
-                        if (installedReport.succeeded.isNotEmpty()) {
-                            onInstalledRefresh()
-                        }
+            when (
+                val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
+                    downloader = downloader,
+                    update = ResolvedUpdate(UpdateSource.GITHUB, item.version, packUrl, packSha),
+                    cacheDir = cacheDir,
+                    tempFileName = tempFileName,
+                    onDownloadProgress = onProgress,
+                    runUnderIdleGate = { block -> HotfixTransportHelper.runInUnitIdleGate(runUnderIdleGate, block) },
+                ) { downloadedZip ->
+                    val installedReport = withContext(MaaDispatchers.IO) {
+                        ModelHotfixManager.installModelPackZip(
+                            zipFile = downloadedZip,
+                            expectedArchiveSha256 = packSha,
+                            selectedModelIds = setOf(item.id),
+                            source = HotfixSource.GITHUB,
+                            baseDir = baseDir,
+                            policy = policy.copy(requireSha256 = true),
+                        )
                     }
-                    val finalReport = report!!
+                    if (installedReport.succeeded.isNotEmpty()) {
+                        onInstalledRefresh()
+                    }
+                    installedReport
+                }
+            ) {
+                is StagedDownloadOutcome.DownloadFailed -> SingleModelUpdateOutcome.DownloadFailed(staged.failure, staged.detail)
+                is StagedDownloadOutcome.Installed -> {
+                    val finalReport = staged.value
                     finalReport.succeeded.firstOrNull()?.let { return SingleModelUpdateOutcome.Installed(it) }
                     finalReport.failed.firstOrNull()?.let {
                         return SingleModelUpdateOutcome.ValidationFailed(it.code, it.message)
@@ -565,9 +729,6 @@ class ModelHotfixUpdateService internal constructor(
             SingleModelUpdateOutcome.ValidationFailed(e.code, e.message ?: e.code.name)
         } catch (e: Exception) {
             SingleModelUpdateOutcome.Failed(uiTextFromFramework(e.message ?: e.javaClass.simpleName))
-        } finally {
-            downloadedZip?.delete()
-            if (expectedZip.exists()) expectedZip.delete()
         }
     }
 
@@ -622,34 +783,9 @@ class ModelHotfixUpdateService internal constructor(
         }
     }
 
-    private suspend fun resolveAssetSha256(
-        release: GitHubReleasesApi.Release,
-        asset: GitHubReleasesApi.Asset,
-    ): String? {
-        HotfixSecurityGates.normalizeSha256(asset.sha256)?.let { return it }
-        val companion = release.assets.firstOrNull { it.name.equals("${asset.name}.sha256", ignoreCase = true) }
-            ?: return null
-        return try {
-            val resp = helper.get(companion.downloadUrl, headers = mapOf("User-Agent" to MiscConstants.BROWSER_UA))
-            val body = resp.readBody()
-            if (resp.code in 200..299) HotfixUpdateService.parseSha256Text(body, asset.name) else null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "Failed to fetch companion sha256 for %s", asset.name)
-            null
-        }
-    }
-
-    private fun defaultDownloadDir(baseDir: File): File =
-        runCatching { AppPaths.UPDATES_CACHE_DIR }.getOrElse { File(baseDir, "model_hotfix_downloads") }
-
-    private fun safeSlug(raw: String): String =
-        raw.replace(UNSAFE_FILE_CHARS, "_").take(36).ifBlank { "model" }
-
     private companion object {
         const val LOG_TAG = "ModelHotfixUpdate"
+        const val DOWNLOAD_FALLBACK_DIR = "model_hotfix_downloads"
         val MANIFEST_ASSET_REGEX = Regex("""^petitmeow-models-manifest-v.*\.json$""", RegexOption.IGNORE_CASE)
-        val UNSAFE_FILE_CHARS = Regex("""[^A-Za-z0-9._-]""")
     }
 }

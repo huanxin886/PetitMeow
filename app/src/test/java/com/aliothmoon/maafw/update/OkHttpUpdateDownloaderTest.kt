@@ -301,7 +301,8 @@ class OkHttpUpdateDownloaderTest {
             Thread.sleep(5)
         }
         assertTrue("Expected move(part, target) to complete on IO thread before cancellation", targetFile.isFile)
-        job.cancel()
+        // 使用 cancelAndJoin 等待真实 Dispatchers.IO 完成清理并派回 callerDispatcher，避免 advanceUntilIdle 提前返回竞态
+        job.cancelAndJoin()
         advanceUntilIdle()
 
         assertTrue("Expected CancellationException on caller", sawCancel.get())

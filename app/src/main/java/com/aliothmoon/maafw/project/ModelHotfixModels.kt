@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.project
 
 import com.aliothmoon.maafw.BuildConfig
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -8,7 +9,7 @@ import java.util.Locale
 
 /** 独立 ONNX 模型热更叠加层（`<piRoot>/model-hotfix/`）常量与安全上限。 */
 object ModelHotfixConstants {
-    const val MODEL_HOTFIX_DIR_NAME = "model-hotfix"
+    const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
     const val MODEL_HOTFIX_META_FILE_NAME = "model-hotfix-meta.json"
     const val MODEL_PACK_MANIFEST_FILE_NAME = "model-pack.json"
     const val OCR_KEYS_RELATIVE_PATH = "model/ocr/keys.txt"

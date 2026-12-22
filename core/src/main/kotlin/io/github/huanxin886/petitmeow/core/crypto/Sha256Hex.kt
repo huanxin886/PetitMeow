@@ -4,10 +4,13 @@ import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 
 private const val LOWER_HEX = "0123456789abcdef"
 private const val STREAM_BUF_BYTES = 64 * 1024
 private const val SHA256_HEX_LEN = 64
+private val SHA256_PREFIX_REGEX = Regex("""^sha256:""", RegexOption.IGNORE_CASE)
+private val SHA256_HEX_REGEX = Regex("""^[0-9a-f]{64}$""")
 
 /** 将字节数组编码为小写 ASCII 十六进制字符串，支持按 [maxHexChars] 截断前若干位。 */
 fun ByteArray.toLowerHex(maxHexChars: Int = size * 2): String {
@@ -54,4 +57,12 @@ fun sha256ShortHex(text: String, hexLength: Int = 16): String =
 fun sha256ShortHex(bytes: ByteArray, hexLength: Int = 16): String {
     require(hexLength in 1..SHA256_HEX_LEN) { "hexLength must be in 1..$SHA256_HEX_LEN, got $hexLength" }
     return MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex(hexLength)
+}
+
+/** 规范化 `sha256:<64-hex>` 或裸 64 位十六进制摘要为小写；格式非法或空白返回 `null`。 */
+fun normalizeSha256Hex(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val hex = trimmed.replaceFirst(SHA256_PREFIX_REGEX, "").lowercase(Locale.US)
+    return hex.takeIf(SHA256_HEX_REGEX::matches)
 }

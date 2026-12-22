@@ -3,7 +3,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -80,7 +79,7 @@ struct BattlePassVerdict {
 
 // 单一真源 UI 词表中心：
 // - 内建全部静态默认词表；
-// - 支持通过 JSON 文本或文件动态追加或热更自由覆写词条（仅缺失字段安全回退内建默认值）。
+// - 支持通过 JSON 文本动态追加或热更自由覆写词条（仅缺失字段安全回退内建默认值）。
 class UiLexicon {
 public:
     UiLexicon();
@@ -98,9 +97,6 @@ public:
     // 未知键自动忽略，畸形 JSON 或非对象根返回 TaskInvalidConfig。
     [[nodiscard]] Result<std::size_t> load_overrides_json(std::string_view json_text,
                                                           bool replace_categories = false);
-
-    // 从可选 JSON 文件有界读取（<= 1 MiB）并追加扩展词条；读取失败返回 StorageIoFailed，超限返回 TaskInvalidConfig。
-    [[nodiscard]] Result<std::size_t> load_overrides_file(const std::filesystem::path& path);
 
     // 清空所有动态追加词条，恢复纯内建词表。
     void reset_overrides();

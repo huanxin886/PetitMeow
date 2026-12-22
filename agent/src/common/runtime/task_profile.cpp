@@ -1,13 +1,11 @@
 #include "petit/common/runtime/task_profile.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <fstream>
-#include <sstream>
 #include <unordered_set>
 
 #include "petit/common/runtime/log.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::common {
 namespace {
@@ -29,33 +27,6 @@ void deep_merge_objects(JsonValue& dst, const JsonValue& src, int depth) {
         }
         dst.set(k, v);
     }
-}
-
-bool read_bounded_file(const std::filesystem::path& path, std::string& out) {
-    // 分块有界读取（<= 2 MiB），避免 file_size + rdbuf TOCTOU 竞态与大文件 OOM。
-    std::ifstream ifs(path, std::ios::in | std::ios::binary);
-    if (!ifs.is_open()) {
-        return false;
-    }
-    out.clear();
-    out.reserve(4096u);
-    std::array<char, 4096u> chunk{};
-    while (ifs.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || ifs.gcount() > 0) {
-        const auto got = static_cast<std::size_t>(ifs.gcount());
-        if (out.size() + got > kMaxTaskProfileFileBytes) {
-            out.clear();
-            return false;
-        }
-        out.append(chunk.data(), got);
-        if (ifs.eof()) {
-            break;
-        }
-    }
-    if (ifs.bad()) {
-        out.clear();
-        return false;
-    }
-    return true;
 }
 
 } // namespace
@@ -243,19 +214,12 @@ std::string TaskProfile::layer_fingerprint(const ResourceResolver* resolver, std
         return {};
     }
     const auto paths = resolver->data_layer_paths(rel_path);
-    std::ostringstream oss;
-    oss << "n=" << paths.size();
+    std::string out = "n=" + std::to_string(paths.size());
     for (const auto& p : paths) {
-        std::error_code ec_sz;
-        const auto sz = std::filesystem::file_size(p, ec_sz);
-        std::error_code ec_mt;
-        const auto mt = std::filesystem::last_write_time(p, ec_mt);
-        const std::string pstr = p.generic_string();
-        oss << '|' << pstr.size() << ':' << pstr
-            << '#' << (ec_sz ? 0ull : static_cast<unsigned long long>(sz))
-            << '@' << (ec_mt ? 0ll : static_cast<long long>(mt.time_since_epoch().count()));
+        out.push_back('|');
+        out += file_fingerprint_token(p);
     }
-    return oss.str();
+    return out;
 }
 
 TaskProfile TaskProfile::load(const ResourceResolver* resolver, std::string_view rel_path) {
@@ -266,7 +230,7 @@ TaskProfile TaskProfile::load(const ResourceResolver* resolver, std::string_view
     const auto paths = resolver->data_layer_paths(rel_path);
     for (const auto& p : paths) {
         std::string raw;
-        if (!read_bounded_file(p, raw)) {
+        if (!read_bounded_file(p, kMaxTaskProfileFileBytes, raw)) {
             Logger::instance().log(LogLevel::Warn, "task_profile",
                                    "skip unreadable or oversized profile layer: " + p.filename().string(),
                                    /*to_stderr=*/true);

@@ -3575,6 +3575,14 @@
     <string name="model_hotfix_toast_import_done_fmt">本地模型匯入完成：成功 %1$d 項，失敗 %2$d 項</string>
     <string name="model_hotfix_toast_rollback_single_fmt">已回滾單模型：%1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">已全部回滾至內建模型</string>
+    <string name="model_hotfix_mirrorchyan_rid_label">Mirror醬 模型 RID（選填）</string>
+    <string name="model_hotfix_mirrorchyan_rid_hint">留空預設使用 GitHub 來源</string>
+    <string name="model_hotfix_toast_rid_saved">已儲存 Mirror醬 模型 RID</string>
+    <string name="model_hotfix_mirror_available_fmt">發現 Mirror醬 模型更新包：%1$s（%2$s）</string>
+    <string name="model_hotfix_mirror_digest_missing">該遠端模型更新包缺少 SHA-256 校驗值，已依安全原則禁止自動安裝</string>
+    <string name="model_hotfix_mirror_downloading_fmt">正在下載模型更新包… %1$s</string>
+    <string name="model_hotfix_btn_install_mirror_bundle">安裝 Mirror醬 模型包</string>
+    <string name="model_hotfix_toast_mirror_up_to_date_fmt">Mirror醬 模型已是最新（%1$s）</string>
 
     <!-- 首頁更新與快捷入口、漆黑屏保、設定分組、全量預設設定重設及關於頁聲明 -->
     <string name="home_builtin_resources">內置資源</string>

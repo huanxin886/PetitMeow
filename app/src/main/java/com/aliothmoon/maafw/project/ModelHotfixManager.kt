@@ -9,14 +9,11 @@ import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import timber.log.Timber
 import java.io.File
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
-import java.util.UUID
 
 /**
  * 独立 ONNX 模型热更新管理器（落盘 `<piRoot>/model-hotfix/`）。
@@ -37,15 +34,8 @@ object ModelHotfixManager {
     fun readInstalledMeta(baseDir: File = AppPaths.ROOT): ModelHotfixInstalledMeta? =
         readInstalledMetaFromPiRoot(File(baseDir, AppFiles.PI_DIR))
 
-    fun readInstalledMetaFromPiRoot(piRoot: File): ModelHotfixInstalledMeta? {
-        val file = metaFile(piRoot)
-        if (!file.isFile) return null
-        return runCatching {
-            AppJson.Lenient.decodeFromString(ModelHotfixInstalledMeta.serializer(), file.readText(Charsets.UTF_8))
-        }.onFailure {
-            Timber.w(it, "Failed to parse model hotfix metadata at %s", file.absolutePath)
-        }.getOrNull()
-    }
+    fun readInstalledMetaFromPiRoot(piRoot: File): ModelHotfixInstalledMeta? =
+        ZipDigestExtractor.readJsonMetaOrNull(metaFile(piRoot), ModelHotfixInstalledMeta.serializer())
 
     /**
      * 对当前已热更模型按 id 升序计算确定性 SHA-256 指纹；无已热更模型返回 `null`。
@@ -116,8 +106,7 @@ object ModelHotfixManager {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open model URI: $uri")
         baseDir.mkdirs()
-        val token = "${System.currentTimeMillis()}.${UUID.randomUUID().toString().take(8)}"
-        val tempFile = File(baseDir, "pi.model-hotfix.staging.$token.tmp")
+        val tempFile = File(baseDir, "pi.model-hotfix.staging.${ZipDigestExtractor.uniqueToken()}.tmp")
         val isOcrKeys = catalogEntry.relativePath == ModelHotfixConstants.OCR_KEYS_RELATIVE_PATH
         val maxAllowedBytes = if (isOcrKeys) {
             minOf(policy.maxSingleModelBytes, ModelHotfixSecurityGates.MAX_OCR_KEYS_BYTES)
@@ -323,8 +312,7 @@ object ModelHotfixManager {
         val hotfixRoot = modelHotfixDir(piRoot).apply { mkdirs() }
         val targetFile = ZipSafety.resolveSafeTarget(hotfixRoot, cleanPath)
         val backupFile = if (targetFile.isFile) {
-            val bakToken = "${System.currentTimeMillis()}.${UUID.randomUUID().toString().take(8)}"
-            File(baseDir, "pi.model-hotfix.backup.$bakToken.tmp")
+            File(baseDir, "pi.model-hotfix.backup.${ZipDigestExtractor.uniqueToken()}.tmp")
         } else {
             null
         }
@@ -431,41 +419,35 @@ object ModelHotfixManager {
         }
 
         baseDir.mkdirs()
-        val token = "${System.currentTimeMillis()}.${UUID.randomUUID().toString().take(8)}"
-        val staging = File(baseDir, "pi.model-hotfix.staging.$token")
+        val staging = File(baseDir, "pi.model-hotfix.staging.${ZipDigestExtractor.uniqueToken()}")
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val digestInput = DigestInputStream(input, digest)
-            val extracted = try {
-                ZipSafety.extractSafely(
-                    input = NonClosingInputStream(digestInput),
-                    destDir = staging,
-                    maxTotalBytes = policy.maxPackBytes,
-                    entryFilter = { name -> !name.startsWith("__MACOSX/") && name != "__MACOSX" },
-                )
-            } catch (e: UnsafeZipEntryException) {
-                throw ModelHotfixValidationException(
-                    ModelHotfixRejectionCode.UNSAFE_ZIP_ENTRY,
-                    e.message ?: "Unsafe zip entry in model pack",
-                    e,
-                )
-            }
-            drainStream(digestInput)
-            val actualArchiveSha = digest.digest().toLowerHex()
-            if (extracted.isEmpty()) {
-                throw ModelHotfixValidationException(
-                    ModelHotfixRejectionCode.EMPTY_ARCHIVE,
-                    "Model hotfix pack is empty",
-                )
-            }
-            if (normalizedExpected != null && actualArchiveSha != normalizedExpected) {
-                throw ModelHotfixValidationException(
-                    ModelHotfixRejectionCode.SHA256_MISMATCH,
-                    "Model pack archive SHA-256 mismatch: expected=$normalizedExpected actual=$actualArchiveSha",
-                )
-            }
+            ZipDigestExtractor.extractZipComputingSha256(
+                stream = input,
+                targetDir = staging,
+                expectedSha256 = normalizedExpected,
+                maxTotalBytes = policy.maxPackBytes,
+                onUnsafeEntry = { e ->
+                    ModelHotfixValidationException(
+                        ModelHotfixRejectionCode.UNSAFE_ZIP_ENTRY,
+                        e.message ?: "Unsafe zip entry in model pack",
+                        e,
+                    )
+                },
+                onEmptyArchive = {
+                    ModelHotfixValidationException(ModelHotfixRejectionCode.EMPTY_ARCHIVE, "Model hotfix pack is empty")
+                },
+                onShaMismatch = { expected, actual ->
+                    ModelHotfixValidationException(
+                        ModelHotfixRejectionCode.SHA256_MISMATCH,
+                        "Model pack archive SHA-256 mismatch: expected=$expected actual=$actual",
+                    )
+                },
+            )
 
-            val payloadRoot = resolvePackPayloadRoot(staging)
+            val payloadRoot = ZipDigestExtractor.unwrapSingleDirectoryRoot(staging) { dir ->
+                File(dir, ModelHotfixConstants.MODEL_PACK_MANIFEST_FILE_NAME).isFile ||
+                    File(dir, "model").isDirectory
+            }
             val manifestFile = File(payloadRoot, ModelHotfixConstants.MODEL_PACK_MANIFEST_FILE_NAME)
             val selectedLower = selectedModelIds?.map { it.trim().lowercase(Locale.US) }?.toSet()
 
@@ -623,32 +605,16 @@ object ModelHotfixManager {
     }
 
     private fun rollbackAllModelsLocked(baseDir: File): Boolean {
-        val piRoot = File(baseDir, AppFiles.PI_DIR)
-        val dir = modelHotfixDir(piRoot)
-        if (!dir.exists()) return false
-        val retire = File(baseDir, "pi.model-hotfix.retire.${System.currentTimeMillis()}")
-        val moved = dir.renameTo(retire)
-        if (moved) {
-            retire.deleteRecursively()
-        } else if (!dir.deleteRecursively()) {
-            Timber.w("Failed to delete model-hotfix directory at %s", dir.absolutePath)
-            return false
+        val dir = modelHotfixDir(File(baseDir, AppFiles.PI_DIR))
+        val retired = ZipDigestExtractor.retireDirectory(
+            targetDir = dir,
+            backupBaseDir = baseDir,
+            retirePrefix = "pi.model-hotfix.retire",
+        )
+        if (retired) {
+            Timber.i("Rolled back all hotfix models to bundled baseline")
         }
-        Timber.i("Rolled back all hotfix models to bundled baseline")
-        return true
-    }
-
-    private fun resolvePackPayloadRoot(staging: File): File {
-        if (File(staging, ModelHotfixConstants.MODEL_PACK_MANIFEST_FILE_NAME).isFile ||
-            File(staging, "model").isDirectory
-        ) {
-            return staging
-        }
-        val top = staging.listFiles().orEmpty().filterNot { it.name == "__MACOSX" }
-        if (top.size == 1 && top[0].isDirectory) {
-            return top[0]
-        }
-        return staging
+        return retired
     }
 
     private fun writeMetaAtomically(piRoot: File, meta: ModelHotfixInstalledMeta) {
@@ -674,16 +640,5 @@ object ModelHotfixManager {
             }
             break
         }
-    }
-
-    private fun drainStream(input: InputStream) {
-        val buf = ByteArray(BUFFER_BYTES)
-        while (input.read(buf) >= 0) {
-            // 排空尾部字节确保 SHA-256 覆盖完整 ZIP 流
-        }
-    }
-
-    private class NonClosingInputStream(delegate: InputStream) : FilterInputStream(delegate) {
-        override fun close() = Unit
     }
 }

@@ -11,6 +11,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/runtime_file_utils.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -228,6 +229,110 @@ PETIT_TEST(H2UiLexiconMalformedRejectAndConcurrentSafety) {
     stop.store(true, std::memory_order_relaxed);
     reader.join();
     EXPECT_EQ(lex.keywords(LexiconCategory::BlockingOverlayForbid).size(), orig_forbid_count);
+}
+
+PETIT_TEST(H2RuntimeFileUtilsBoundedReadFingerprintAndCache) {
+    using namespace petit::common;
+
+    ScopedTempDir tmp("runtime_file_utils");
+    const fs::path sample_file = tmp.dir / "sample.txt";
+    const std::string payload(5000u, 'x');
+    write_text_file(sample_file, payload);
+
+    // 1. read_bounded_file：正常读取、精确上限放行、超限清空输出、缺失与空路径失败。
+    std::string content = "stale";
+    EXPECT_TRUE(read_bounded_file(sample_file, 5000u, content));
+    EXPECT_EQ(content.size(), std::size_t{5000});
+
+    content = "stale_before_oversize";
+    EXPECT_TRUE(!read_bounded_file(sample_file, 4999u, content));
+    EXPECT_TRUE(content.empty());
+
+    content = "stale_before_missing";
+    EXPECT_TRUE(!read_bounded_file(tmp.dir / "missing.txt", 1024u, content));
+    EXPECT_TRUE(content.empty());
+
+    content = "stale_before_empty_path";
+    EXPECT_TRUE(!read_bounded_file(fs::path{}, 1024u, content));
+    EXPECT_TRUE(content.empty());
+
+    // 2. file_fingerprint_token：空/nullopt 统一为 "-"，文件变更后指纹必然变化。
+    EXPECT_EQ(file_fingerprint_token(fs::path{}), std::string("-"));
+    EXPECT_EQ(file_fingerprint_token(std::optional<fs::path>{}), std::string("-"));
+    const std::string tok1 = file_fingerprint_token(sample_file);
+    const std::string tok1_opt = file_fingerprint_token(std::optional<fs::path>{sample_file});
+    EXPECT_EQ(tok1, tok1_opt);
+    EXPECT_TRUE(tok1.find("#5000@") != std::string::npos);
+
+    write_text_file(sample_file, "short");
+    const std::string tok2 = file_fingerprint_token(sample_file);
+    EXPECT_TRUE(tok1 != tok2);
+    EXPECT_TRUE(tok2.find("#5@") != std::string::npos);
+
+    // 3. FingerprintCache / cached_by_fingerprint：命中复用、指纹变更重载、reset 失效与多线程安全。
+    FingerprintCache<int> cache;
+    std::atomic<int> loads{0};
+    auto v1 = cache.get_or_load("fp_a", [&]() {
+        loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(101);
+    });
+    auto v2 = cache.get_or_load("fp_a", [&]() {
+        loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(202);
+    });
+    EXPECT_EQ(*v1, 101);
+    EXPECT_EQ(*v2, 101);
+    EXPECT_EQ(loads.load(), 1);
+
+    auto v3 = cache.get_or_load("fp_b", [&]() {
+        loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(303);
+    });
+    EXPECT_EQ(*v3, 303);
+    EXPECT_EQ(loads.load(), 2);
+
+    cache.reset();
+    auto v4 = cache.get_or_load("fp_b", [&]() {
+        loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(404);
+    });
+    EXPECT_EQ(*v4, 404);
+    EXPECT_EQ(loads.load(), 3);
+
+    struct TestCacheTag {};
+    std::atomic<int> tag_loads{0};
+    auto t1 = cached_by_fingerprint<int, TestCacheTag>("tag_fp_1", [&]() {
+        tag_loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(77);
+    });
+    auto t2 = cached_by_fingerprint<int, TestCacheTag>("tag_fp_1", [&]() {
+        tag_loads.fetch_add(1, std::memory_order_relaxed);
+        return std::make_shared<int>(88);
+    });
+    EXPECT_EQ(*t1, 77);
+    EXPECT_EQ(*t2, 77);
+    EXPECT_EQ(tag_loads.load(), 1);
+
+    // 并发读写回归：多线程同时读取并轮换指纹时零崩溃且返回非空一致快照。
+    FingerprintCache<int> concurrent_cache;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> bad{false};
+    std::thread reader([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            auto cur = concurrent_cache.get_or_load("steady", []() { return std::make_shared<int>(1); });
+            if (cur == nullptr || *cur <= 0) {
+                bad.store(true, std::memory_order_relaxed);
+            }
+        }
+    });
+    for (int i = 1; i <= 40; ++i) {
+        const std::string key = (i % 2 == 0) ? "steady" : ("rot_" + std::to_string(i));
+        auto val = concurrent_cache.get_or_load(key, [i]() { return std::make_shared<int>(i); });
+        EXPECT_TRUE(val != nullptr && *val > 0);
+    }
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+    EXPECT_TRUE(!bad.load());
 }
 
 int main() {

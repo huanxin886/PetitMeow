@@ -36,6 +36,12 @@ internal class GitHubReleasesApi(
         val asset: Asset,
     )
 
+    internal data class SelectedRelease<T>(
+        val release: Release,
+        val version: Version,
+        val payload: T,
+    )
+
     internal data class Asset(
         val name: String,
         val downloadUrl: String,
@@ -77,17 +83,26 @@ internal class GitHubReleasesApi(
         return UpdateSourceOutcome.Ok(releases)
     }
 
-    /** 渠道过滤 + 版本解析 + 本机能装的安装包（发版时安装包晚于 release 公开）；无一条合格返回 null */
-    fun latestEligible(releases: List<Release>, channel: UpdateChannel, abi: AndroidAbi): Eligible? =
+    /** 渠道过滤 + 语义版本解析 + 自定义资产选择器；供 APK、轻热更与 AI 模型热更共用。 */
+    fun <T : Any> latestEligible(
+        releases: List<Release>,
+        channel: UpdateChannel,
+        selector: (Release) -> T?,
+    ): SelectedRelease<T>? =
         releases
             .mapNotNull { candidate ->
                 val version = UpdateVersion.parse(candidate.tag) ?: return@mapNotNull null
                 if (!version.allowedFor(channel)) return@mapNotNull null
                 if (channel == UpdateChannel.STABLE && candidate.prerelease) return@mapNotNull null
-                val asset = selectAsset(candidate.assets, abi) ?: return@mapNotNull null
-                Eligible(candidate, version, asset)
+                val picked = selector(candidate) ?: return@mapNotNull null
+                SelectedRelease(candidate, version, picked)
             }
             .maxByOrNull { it.version }
+
+    /** 渠道过滤 + 版本解析 + 本机能装的安装包（发版时安装包晚于 release 公开）；无一条合格返回 null */
+    fun latestEligible(releases: List<Release>, channel: UpdateChannel, abi: AndroidAbi): Eligible? =
+        latestEligible(releases, channel) { selectAsset(it.assets, abi) }
+            ?.let { Eligible(it.release, it.version, it.payload) }
 
     /**
      * tag 有没有 `v` 前缀都认；提供 [channel] 时同步执行通道与 prerelease 资格校验，

@@ -186,8 +186,11 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
         gateway.setBlackScreensaverAutoEnabled(true)
         assertTrue(gateway.blackScreensaverAutoEnabled.value)
+        gateway.setMirrorchyanModelRid("  PetitMeowModels  ")
+        assertEquals("PetitMeowModels", gateway.mirrorchyanModelRid.value)
         gateway.resetAllDefaults()
         assertTrue(gateway.volumeKeyEmergencyStop.value)
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
+        assertEquals("", gateway.mirrorchyanModelRid.value)
     }
 }

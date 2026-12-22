@@ -1,12 +1,13 @@
 package com.aliothmoon.maafw.ui.home
 
 import android.content.Context
-import com.aliothmoon.maafw.BuildConfig
-import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
-import com.aliothmoon.maafw.i18n.resolve
 import com.aliothmoon.maafw.project.HotfixOverlayManager
+import com.aliothmoon.maafw.project.ModelHotfixManager
 import com.aliothmoon.maafw.settings.AppSettingsGateway
+import com.aliothmoon.maafw.ui.settings.formatHotfixCheckFailure
+import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersionAndSource
+import com.aliothmoon.maafw.update.resolveEffectiveModelHotfixVersionAndSource
 import com.aliothmoon.maafw.update.HotfixCheckRequest
 import com.aliothmoon.maafw.update.HotfixCheckResult
 import com.aliothmoon.maafw.update.HotfixUpdateService
@@ -38,23 +39,30 @@ internal suspend fun checkHomeBuiltinResourceUpdates(
     githubRepository: String?,
     channel: UpdateChannel,
 ): BuiltinResourceCheckOutcome = coroutineScope {
-    val installedHotfixVersion = withContext(Dispatchers.IO) {
-        runCatching { HotfixOverlayManager.readInstalledMeta()?.hotfixVersion }.getOrNull()
+    val (installedHotfixVersion, installedModelMeta) = withContext(Dispatchers.IO) {
+        val hotfixVer = runCatching { HotfixOverlayManager.readInstalledMeta()?.hotfixVersion }.getOrNull()
+        val modelMeta = runCatching { ModelHotfixManager.readInstalledMeta() }.getOrNull()
+        hotfixVer to modelMeta
     }
-    val effectiveVersion = installedHotfixVersion?.trim()?.takeIf { it.isNotEmpty() }
-        ?: projectVersion?.trim()?.takeIf { it.isNotEmpty() }
-        ?: BuildConfig.VERSION_NAME
-    val hotfixRid = appSettings.mirrorchyanHotfixRid.value.trim().ifEmpty { null }
-    val hotfixSource = if (hotfixRid != null) UpdateSource.MIRRORCHYAN else UpdateSource.GITHUB
+    val hotfixTarget = resolveEffectiveHotfixVersionAndSource(
+        appSettings = appSettings,
+        projectVersion = projectVersion,
+        installedHotfixVersion = installedHotfixVersion,
+    )
+    val modelTarget = resolveEffectiveModelHotfixVersionAndSource(
+        appSettings = appSettings,
+        projectVersion = projectVersion,
+        installedMeta = installedModelMeta,
+    )
 
     val hotfixDeferred = async {
         hotfixUpdateService.checkForHotfix(
             HotfixCheckRequest(
-                source = hotfixSource,
-                currentVersion = effectiveVersion,
+                source = hotfixTarget.source,
+                currentVersion = hotfixTarget.effectiveVersion,
                 channel = channel,
                 githubRepository = githubRepository,
-                mirrorchyanHotfixRid = hotfixRid,
+                mirrorchyanHotfixRid = hotfixTarget.mirrorchyanRid,
             ),
         )
     }
@@ -62,6 +70,9 @@ internal suspend fun checkHomeBuiltinResourceUpdates(
         modelUpdateService.checkModelUpdates(
             githubRepository = githubRepository,
             channel = channel,
+            source = modelTarget.source,
+            mirrorchyanModelRid = modelTarget.mirrorchyanRid,
+            currentVersion = modelTarget.effectiveVersion,
         )
     }
 
@@ -70,9 +81,12 @@ internal suspend fun checkHomeBuiltinResourceUpdates(
 
     val hotfixCount = if (hotfixResult is HotfixCheckResult.Available) 1 else 0
     val modelCount = when (modelResult) {
-        is ModelUpdateCheckResult.Ready -> modelResult.report.items.count {
-            it.status == ModelUpdateStatus.UPDATE_AVAILABLE
+        is ModelUpdateCheckResult.Ready -> {
+            val itemUpdates = modelResult.report.items.count { it.status == ModelUpdateStatus.UPDATE_AVAILABLE }
+            val bundleUpdate = if (modelResult.report.mirrorBundle?.isUpdateAvailable == true) 1 else 0
+            itemUpdates + bundleUpdate
         }
+
         is ModelUpdateCheckResult.Failed -> 0
     }
     val totalUpdates = hotfixCount + modelCount
@@ -80,31 +94,25 @@ internal suspend fun checkHomeBuiltinResourceUpdates(
         return@coroutineScope BuiltinResourceCheckOutcome.UpdatesAvailable(totalUpdates)
     }
 
-    val hotfixSucceeded = hotfixResult !is HotfixCheckResult.Failed
-    val modelSucceeded = modelResult is ModelUpdateCheckResult.Ready
-    if (hotfixSucceeded || modelSucceeded) {
+    // 当用户显式配置了 Mirror酱 模型 RID 却检查失败时，不以配置热更成功掩盖该模型源错误
+    if (modelTarget.source == UpdateSource.MIRRORCHYAN && modelResult is ModelUpdateCheckResult.Failed) {
+        return@coroutineScope BuiltinResourceCheckOutcome.Failed(
+            reason = modelResult.reason.message,
+            detail = modelResult.detail,
+        )
+    }
+
+    if (hotfixResult !is HotfixCheckResult.Failed || modelResult is ModelUpdateCheckResult.Ready) {
         return@coroutineScope BuiltinResourceCheckOutcome.UpToDate
     }
 
-    val hotfixFailed = hotfixResult as HotfixCheckResult.Failed
     BuiltinResourceCheckOutcome.Failed(
-        reason = hotfixFailed.reason.message,
-        detail = hotfixFailed.detail,
+        reason = hotfixResult.reason.message,
+        detail = hotfixResult.detail,
     )
 }
 
 internal fun formatBuiltinResourceCheckFailure(
     context: Context,
     failure: BuiltinResourceCheckOutcome.Failed,
-): String {
-    val detailText = failure.detail?.resolve(context)
-    return if (!detailText.isNullOrBlank()) {
-        context.getString(
-            R.string.update_fail_with_detail,
-            failure.reason.resolve(context),
-            detailText,
-        )
-    } else {
-        failure.reason.resolve(context)
-    }
-}
+): String = formatHotfixCheckFailure(context, failure.reason, failure.detail)
