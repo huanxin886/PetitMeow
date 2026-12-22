@@ -165,6 +165,8 @@ jobs:
         run: |
           & ./scripts/build-resource-pack.ps1 -VerifyOnly
           & ./scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
+          & ./scripts/build-resource-pack.ps1 -Hotfix -VerifyOnly
+          & ./scripts/build-resource-pack.ps1 -ModelHotfix -VerifyOnly
           & ./scripts/build-resource-pack.ps1 -ModelsFp32 -VerifyOnly
 
       - name: 运行 CI 版本、MCP 代理、MaaFramework 部署与视觉基准辅助脚本单测
@@ -630,6 +632,11 @@ jobs:
           if [[ "${BUILD_PACKS}" == "true" ]]; then
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -OutDir ci-dist
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -OutDir ci-dist
+            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -Hotfix -OutDir ci-dist
+            # 按 4 个功能域生成分组模型热更包，最后生成覆盖全部现役模型的 all 清单与兜底包
+            for grp in fishing woodcutting explore ocr all; do
+              pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelHotfix -ModelGroup "${grp}" -OutDir ci-dist
+            done
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelsFp32 -OutDir ci-dist
           fi
 

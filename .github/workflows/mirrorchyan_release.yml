@@ -4,12 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
+        description: 目标 GitHub Release Tag（留空则取最新 Release）
         default: ''
         required: false
+        type: string
+      sync_app:
+        description: 是否同步主程序 APK（arm64-v8a / x86_64 / universal）与完整资源包至 Mirror酱 主项目
+        default: true
+        required: false
+        type: boolean
+      hotfix_rid:
+        description: 配置热更新包在 Mirror酱 的独立 rid（留空自动读取仓库变量 vars.MIRRORCHYAN_HOTFIX_RID，均空则跳过）
+        default: ''
+        required: false
+        type: string
 
 jobs:
   mirrorchyan:
-    if: ${{ github.repository_owner == 'huanxin886' }}
+    if: ${{ github.repository_owner == 'huanxin886' && inputs.sync_app != false }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -22,6 +34,10 @@ jobs:
           - os: android
             arch: amd64
             filename: 'PetitMeow-*-x86_64.apk'
+          # 多 ABI 通用包（arm64-v8a + x86_64）：对应客户端 AndroidAbi.UNIVERSAL 的 os=android、无 arch 请求
+          - os: android
+            arch: ''
+            filename: 'PetitMeow-*-universal.apk'
           - os: ''
             arch: ''
             filename: 'petitmeow-resource-v!(*-lite).zip'
@@ -36,6 +52,40 @@ jobs:
 
           os: ${{ matrix.os }}
           arch: ${{ matrix.arch }}
+
+          owner: huanxin886
+          repo: PetitMeow
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}
+
+  mirrorchyan-hotfix:
+    # 配置热更新包使用独立 Mirror酱 rid，避免与主程序 universal APK 共用 (os=android, arch='') 槽位冲突，
+    # 且支持不重编 APK 独立秒发配置热更；需在仓库 Variables 配置 MIRRORCHYAN_HOTFIX_RID 或手动传入 hotfix_rid。
+    if: ${{ github.repository_owner == 'huanxin886' && (inputs.hotfix_rid != '' || vars.MIRRORCHYAN_HOTFIX_RID != '') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 上传配置热更新包至 Mirror酱
+        uses: MirrorChyan/uploading-action@v1
+        with:
+          filetype: latest-release
+          filename: 'petitmeow-hotfix-v!(*-720p|*-1080p).zip'
+          mirrorchyan_rid: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
+          tag: ${{ inputs.tag }}
+
+          # 对齐客户端 HotfixUpdateService + MirrorChyanLatestApi.latest(os="android", arch=空)
+          os: android
+          arch: ''
+
+          owner: huanxin886
+          repo: PetitMeow
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}
+
+      - name: 同步配置热更新说明至 Mirror酱
+        uses: MirrorChyan/release-note-action@v1
+        with:
+          mirrorchyan_rid: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
+          version_name: ${{ inputs.tag }}
 
           owner: huanxin886
           repo: PetitMeow

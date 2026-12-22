@@ -253,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          LC_ALL=C ls -1 *.apk *.zip 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
+          LC_ALL=C ls -1 *.apk *.zip *.json 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: 生成 Release Notes 并发布 GitHub Release
@@ -314,6 +314,8 @@ jobs:
             done < <(LC_ALL=C ls -1 release-assets/*.apk)
             echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 标准资源包（主力 INT8 视觉 + FP16-B OCR） |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
+            echo "| \`petitmeow-hotfix-v${MANIFEST_VER}.zip\` | 独立配置/脚本/Pipeline 热更新叠加包（不含 ONNX 模型，支持应用内一键热更与回滚） |"
+            echo "| \`petitmeow-models-manifest-v${MANIFEST_VER}.json\` | ONNX 模型热更新清单（配合 \`petitmeow-model-pack-*-v${MANIFEST_VER}.zip\` 支持单模型与按组分批热更） |"
             echo "| \`PetitMeow-models-fp32-v${MANIFEST_VER}.zip\` | 可选高精度 FP32 视觉模型扩展包（手动解压合并至应用数据目录 \`pi/\` 下生成 \`overrides/model/\`，勿通过应用内「导入资源包」选择） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物的 SHA-256 校验值 |"
             echo ""

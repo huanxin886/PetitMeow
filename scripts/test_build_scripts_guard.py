@@ -733,6 +733,33 @@ class PowerShellGuardrailTests(unittest.TestCase):
             self.assertEqual(p_adb.returncode, 0, msg=p_adb.stderr)
             self.assertEqual(Path(p_adb.stdout.strip()).resolve(), fake_adb.resolve())
 
+    def test_ci_mirrorchyan_and_hotfix_distribution_contracts(self) -> None:
+        wf_dir = REPO_ROOT / ".github" / "workflows"
+        mirror_yml = (wf_dir / "mirrorchyan_release.yml").read_text(encoding="utf-8")
+        build_yml = (wf_dir / "_build-and-check.yml").read_text(encoding="utf-8")
+        hotfix_yml = (wf_dir / "hotfix-release.yml").read_text(encoding="utf-8")
+
+        # 1) Mirror酱 主分发必须覆盖 arm64-v8a、x86_64、universal 与标准资源包，并支持独立配置热更 rid
+        self.assertIn("PetitMeow-*-arm64-v8a.apk", mirror_yml)
+        self.assertIn("PetitMeow-*-x86_64.apk", mirror_yml)
+        self.assertIn("PetitMeow-*-universal.apk", mirror_yml)
+        self.assertIn("petitmeow-resource-v!(*-lite).zip", mirror_yml)
+        self.assertIn("mirrorchyan-hotfix:", mirror_yml)
+        self.assertIn("MIRRORCHYAN_HOTFIX_RID", mirror_yml)
+        self.assertIn("petitmeow-hotfix-v!(*-720p|*-1080p).zip", mirror_yml)
+
+        # 2) _build-and-check.yml 校验与打包必须纳入 -Hotfix 与 -ModelHotfix
+        self.assertIn("build-resource-pack.ps1 -Hotfix -VerifyOnly", build_yml)
+        self.assertIn("build-resource-pack.ps1 -ModelHotfix -VerifyOnly", build_yml)
+        self.assertIn("build-resource-pack.ps1 -Hotfix -OutDir ci-dist", build_yml)
+        self.assertIn("build-resource-pack.ps1 -ModelHotfix -ModelGroup", build_yml)
+
+        # 3) 独立 hotfix-release.yml 必须跑静态门禁、打配置热更包并可单独触发 Mirror酱 热更同步
+        self.assertIn("scripts/check_pipeline_graph.py", hotfix_yml)
+        self.assertIn("build-resource-pack.ps1 -Hotfix -HotfixVersion", hotfix_yml)
+        self.assertIn('sync_app=false', hotfix_yml)
+        self.assertFalse((wf_dir / "hotfix-release.yml").read_bytes().startswith(b"\xef\xbb\xbf"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
