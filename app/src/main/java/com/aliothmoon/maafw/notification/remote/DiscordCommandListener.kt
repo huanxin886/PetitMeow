@@ -4,18 +4,15 @@ import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketListener
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketSession
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -50,129 +47,81 @@ class DiscordCommandListener(
     private val engine: RemoteCommandEngine,
     private val appScope: CoroutineScope,
 ) {
-    private val _running = MutableStateFlow(false)
-    val running: StateFlow<Boolean> = _running.asStateFlow()
+    private data class Config(
+        val botToken: String,
+        val ownerUserId: String,
+    )
 
-    private var watchJob: Job? = null
-    private var connJob: Job? = null
-    private var activeSession: QqBotWebSocketSession? = null
+    private val activeSessionRef = AtomicReference<QqBotWebSocketSession?>(null)
 
-    fun startWatching() {
-        if (watchJob != null) return
-        watchJob = appScope.launch {
-            settingsManager.settings.collectLatest { settings ->
-                closeActive()
-                if (!shouldListen(settings)) return@collectLatest
-                val token = settings.discordBotToken.trim()
-                val ownerId = settings.discordUserId.trim()
-                connJob = launch { connectLoop(token, ownerId) }
-            }
-        }
-    }
-
-    fun stop() {
-        watchJob?.cancel()
-        watchJob = null
-        closeActive()
-    }
-
-    private fun closeActive() {
-        connJob?.cancel()
-        connJob = null
-        activeSession?.close(1000, "stopped")
-        activeSession = null
-        _running.value = false
-    }
-
-    private suspend fun connectLoop(botToken: String, ownerUserId: String) {
-        var backoffMs = 2_000L
-        try {
-            while (appScope.isActive) {
-                val gatewayUrl = fetchGatewayUrl(botToken)
-                if (gatewayUrl == null) {
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-                    continue
+    private val runner: ReconnectingCommandListenerRunner<NotificationSettings, Config> =
+        ReconnectingCommandListenerRunner(
+            tag = "DiscordCommandListener",
+            settingsFlow = settingsManager.settings,
+            appScope = appScope,
+            extractConfig = { settings ->
+                if (shouldListen(settings)) {
+                    Config(
+                        botToken = settings.discordBotToken.trim(),
+                        ownerUserId = settings.discordUserId.trim(),
+                    )
+                } else {
+                    null
                 }
-                backoffMs = 2_000L
-                val closedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
-                var heartbeatJob: Job? = null
-                var lastSeq: Long? = null
-                val wsUrl = if ('?' in gatewayUrl) "$gatewayUrl&v=10&encoding=json" else "$gatewayUrl?v=10&encoding=json"
-                val session = wsConnector.connect(
-                    url = wsUrl,
-                    listener = object : QqBotWebSocketListener {
-                        override fun onOpen() {
-                            _running.value = true
-                        }
+            },
+            onForceClose = { activeSessionRef.getAndSet(null)?.close(1000, "stopped") },
+            runStep = ::runGatewayAttempt,
+        )
 
-                        override fun onMessage(text: String) {
-                            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
-                            root["s"]?.jsonPrimitive?.longOrNull?.let { lastSeq = it }
-                            val op = root["op"]?.jsonPrimitive?.intOrNull ?: return
-                            when (op) {
-                                OP_HELLO -> {
-                                    val interval = root["d"]?.jsonObject?.get("heartbeat_interval")
-                                        ?.jsonPrimitive?.longOrNull ?: 41_250L
-                                    heartbeatJob?.cancel()
-                                    heartbeatJob = appScope.launch {
-                                        while (isActive) {
-                                            delay(interval)
-                                            val hb = buildJsonObject {
-                                                put("op", OP_HEARTBEAT)
-                                                val s = lastSeq
-                                                if (s != null) put("d", s) else put("d", null as String?)
-                                            }.toString()
-                                            activeSession?.send(hb)
-                                        }
-                                    }
-                                    activeSession?.send(buildIdentifyPayload(botToken))
-                                }
+    val running: StateFlow<Boolean> = runner.running
 
-                                OP_DISPATCH -> {
-                                    val eventType = root["t"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                    val data = root["d"] as? JsonObject ?: return
-                                    appScope.launch {
-                                        handleGatewayEvent(eventType, data, botToken, ownerUserId)
-                                    }
-                                }
-                            }
-                        }
+    fun startWatching() = runner.startWatching()
 
-                        override fun onClosing(code: Int, reason: String) {
-                            heartbeatJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
+    fun stop() = runner.stop()
 
-                        override fun onClosed(code: Int, reason: String) {
-                            heartbeatJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
-
-                        override fun onFailure(error: Throwable, httpCode: Int?) {
-                            heartbeatJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
-                    },
-                )
-                activeSession = session
-                try {
-                    closedSignal.await()
-                } finally {
+    private suspend fun runGatewayAttempt(config: Config): ListenerStepOutcome {
+        val gatewayUrl = fetchGatewayUrl(config.botToken)
+            ?: return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        val wsUrl = if ('?' in gatewayUrl) "$gatewayUrl&v=10&encoding=json" else "$gatewayUrl?v=10&encoding=json"
+        var heartbeatJob: Job? = null
+        var lastSeq: Long? = null
+        runner.awaitWebSocketSession(
+            wsConnector = wsConnector,
+            wsUrl = wsUrl,
+            activeSessionRef = activeSessionRef,
+        ) { text, send, sessionScope ->
+            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@awaitWebSocketSession
+            root["s"]?.jsonPrimitive?.longOrNull?.let { lastSeq = it }
+            val op = root["op"]?.jsonPrimitive?.intOrNull ?: return@awaitWebSocketSession
+            when (op) {
+                OP_HELLO -> {
+                    val interval = root["d"]?.jsonObject?.get("heartbeat_interval")
+                        ?.jsonPrimitive?.longOrNull ?: 41_250L
                     heartbeatJob?.cancel()
-                    session.close(1000, "stopped")
-                    if (activeSession === session) {
-                        activeSession = null
+                    heartbeatJob = sessionScope.launch {
+                        while (isActive) {
+                            delay(interval)
+                            val hb = buildJsonObject {
+                                put("op", OP_HEARTBEAT)
+                                val s = lastSeq
+                                if (s != null) put("d", s) else put("d", null as String?)
+                            }.toString()
+                            send(hb)
+                        }
+                    }
+                    send(buildIdentifyPayload(config.botToken))
+                }
+
+                OP_DISPATCH -> {
+                    val eventType = root["t"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val data = root["d"] as? JsonObject ?: return@awaitWebSocketSession
+                    sessionScope.launch {
+                        handleGatewayEvent(eventType, data, config.botToken, config.ownerUserId)
                     }
                 }
-                delay(backoffMs)
             }
-        } finally {
-            _running.value = false
         }
+        return ListenerStepOutcome.RESET_AND_DELAY
     }
 
     /** 网关事件分发入口（`MESSAGE_CREATE` / `INTERACTION_CREATE`，纯协程可离线单测）。 */
@@ -258,7 +207,7 @@ class DiscordCommandListener(
         reply: RemoteCommandReply,
     ) {
         val payload = buildReplyPayloadJson(reply)
-        runCatching {
+        try {
             httpClient.post(
                 url = "$API_BASE/channels/$channelId/messages",
                 body = payload,
@@ -268,6 +217,10 @@ class DiscordCommandListener(
                     Timber.w("DiscordCommandListener: channel reply HTTP %d", resp.code)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("DiscordCommandListener: channel reply failed %s", e.javaClass.simpleName)
         }
     }
 
@@ -278,7 +231,7 @@ class DiscordCommandListener(
         reply: RemoteCommandReply,
     ) {
         val payload = buildInteractionCallbackJson(reply)
-        runCatching {
+        try {
             httpClient.post(
                 url = "$API_BASE/interactions/$interactionId/$interactionToken/callback",
                 body = payload,
@@ -288,6 +241,10 @@ class DiscordCommandListener(
                     Timber.w("DiscordCommandListener: interaction callback HTTP %d", resp.code)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("DiscordCommandListener: interaction callback failed %s", e.javaClass.simpleName)
         }
     }
 

@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.project
 
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.sha256WithSize
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex as coreToLowerHex
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -166,21 +169,10 @@ data class PiManifest(
         fun sha256OfFile(file: File): Pair<Long, String> =
             file.inputStream().use(::sha256OfStream)
 
-        fun sha256OfStream(input: InputStream): Pair<Long, String> {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(HASH_BUFFER_BYTES)
-            var total = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
-                total += read
-            }
-            return total to digest.digest().toLowerHex()
-        }
+        fun sha256OfStream(input: InputStream): Pair<Long, String> =
+            sha256WithSize(input, HASH_BUFFER_BYTES)
 
-        fun sha256OfBytes(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex()
+        fun sha256OfBytes(bytes: ByteArray): String = sha256Hex(bytes)
 
         /** 扫描磁盘目录构建受管清单（始终排除受保护根条目如 `overrides/`） */
         fun buildFromDirectory(piRoot: File, includedRoots: Set<String>? = null): PiManifest {
@@ -254,15 +246,7 @@ data class PiManifest(
     }
 }
 
-internal fun ByteArray.toLowerHex(): String = buildString(size * 2) {
-    for (b in this@toLowerHex) {
-        val v = b.toInt() and 0xFF
-        append(HEX_CHARS_LOWER[v ushr 4])
-        append(HEX_CHARS_LOWER[v and 0x0F])
-    }
-}
-
-private const val HEX_CHARS_LOWER = "0123456789abcdef"
+internal fun ByteArray.toLowerHex(): String = coreToLowerHex()
 
 /** 串行化外部存储 `AppPaths.ROOT` 下 PI 安装、同步、热导入与清理，防并发删掉活跃 staging 目录 */
 internal object PiStorageLock

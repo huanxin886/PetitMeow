@@ -4,19 +4,15 @@ import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketListener
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketSession
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -50,128 +46,77 @@ class KookCommandListener(
     private val engine: RemoteCommandEngine,
     private val appScope: CoroutineScope,
 ) {
-    private val _running = MutableStateFlow(false)
-    val running: StateFlow<Boolean> = _running.asStateFlow()
+    private data class Config(
+        val botToken: String,
+        val ownerTargetId: String,
+        val directMessage: Boolean,
+    )
 
-    private var watchJob: Job? = null
-    private var connJob: Job? = null
-    private var activeSession: QqBotWebSocketSession? = null
+    private val activeSessionRef = AtomicReference<QqBotWebSocketSession?>(null)
 
-    fun startWatching() {
-        if (watchJob != null) return
-        watchJob = appScope.launch {
-            settingsManager.settings.collectLatest { settings ->
-                closeActive()
-                if (!shouldListen(settings)) return@collectLatest
-                val token = settings.kookBotToken.trim()
-                val ownerTargetId = settings.kookTargetId.trim()
-                val direct = settings.kookDirectMessage.toPrefBoolean()
-                connJob = launch { connectLoop(token, ownerTargetId, direct) }
-            }
-        }
-    }
-
-    fun stop() {
-        watchJob?.cancel()
-        watchJob = null
-        closeActive()
-    }
-
-    private fun closeActive() {
-        connJob?.cancel()
-        connJob = null
-        activeSession?.close(1000, "stopped")
-        activeSession = null
-        _running.value = false
-    }
-
-    private suspend fun connectLoop(
-        botToken: String,
-        ownerTargetId: String,
-        directMessage: Boolean,
-    ) {
-        var backoffMs = 2_000L
-        try {
-            while (appScope.isActive) {
-                val gatewayUrl = fetchGatewayUrl(botToken)
-                if (gatewayUrl == null) {
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-                    continue
+    private val runner: ReconnectingCommandListenerRunner<NotificationSettings, Config> =
+        ReconnectingCommandListenerRunner(
+            tag = "KookCommandListener",
+            settingsFlow = settingsManager.settings,
+            appScope = appScope,
+            extractConfig = { settings ->
+                if (shouldListen(settings)) {
+                    Config(
+                        botToken = settings.kookBotToken.trim(),
+                        ownerTargetId = settings.kookTargetId.trim(),
+                        directMessage = settings.kookDirectMessage.toPrefBoolean(),
+                    )
+                } else {
+                    null
                 }
-                backoffMs = 2_000L
-                val closedSignal = CompletableDeferred<Unit>()
-                var pingJob: Job? = null
-                var lastSn = 0
-                val session = wsConnector.connect(
-                    url = gatewayUrl,
-                    listener = object : QqBotWebSocketListener {
-                        override fun onOpen() {
-                            _running.value = true
-                        }
+            },
+            onForceClose = { activeSessionRef.getAndSet(null)?.close(1000, "stopped") },
+            runStep = ::runGatewayAttempt,
+        )
 
-                        override fun onMessage(text: String) {
-                            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
-                            val s = root["s"]?.jsonPrimitive?.intOrNull ?: return
-                            root["sn"]?.jsonPrimitive?.intOrNull?.let { if (it > lastSn) lastSn = it }
-                            when (s) {
-                                SIGNAL_HELLO -> {
-                                    pingJob?.cancel()
-                                    pingJob = appScope.launch {
-                                        while (isActive) {
-                                            delay(PING_INTERVAL_MS)
-                                            val ping = buildJsonObject {
-                                                put("s", SIGNAL_PING)
-                                                put("sn", lastSn)
-                                            }.toString()
-                                            activeSession?.send(ping)
-                                        }
-                                    }
-                                }
+    val running: StateFlow<Boolean> = runner.running
 
-                                SIGNAL_EVENT -> {
-                                    val data = root["d"] as? JsonObject ?: return
-                                    appScope.launch {
-                                        handleEventPayload(data, botToken, ownerTargetId, directMessage)
-                                    }
-                                }
-                            }
-                        }
+    fun startWatching() = runner.startWatching()
 
-                        override fun onClosing(code: Int, reason: String) {
-                            pingJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
+    fun stop() = runner.stop()
 
-                        override fun onClosed(code: Int, reason: String) {
-                            pingJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
-
-                        override fun onFailure(error: Throwable, httpCode: Int?) {
-                            pingJob?.cancel()
-                            _running.value = false
-                            closedSignal.complete(Unit)
-                        }
-                    },
-                )
-                activeSession = session
-                try {
-                    closedSignal.await()
-                } finally {
+    private suspend fun runGatewayAttempt(config: Config): ListenerStepOutcome {
+        val gatewayUrl = fetchGatewayUrl(config.botToken)
+            ?: return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        var pingJob: Job? = null
+        var lastSn = 0
+        runner.awaitWebSocketSession(
+            wsConnector = wsConnector,
+            wsUrl = gatewayUrl,
+            activeSessionRef = activeSessionRef,
+        ) { text, send, sessionScope ->
+            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@awaitWebSocketSession
+            val s = root["s"]?.jsonPrimitive?.intOrNull ?: return@awaitWebSocketSession
+            root["sn"]?.jsonPrimitive?.intOrNull?.let { if (it > lastSn) lastSn = it }
+            when (s) {
+                SIGNAL_HELLO -> {
                     pingJob?.cancel()
-                    session.close(1000, "stopped")
-                    if (activeSession === session) {
-                        activeSession = null
+                    pingJob = sessionScope.launch {
+                        while (isActive) {
+                            delay(PING_INTERVAL_MS)
+                            val ping = buildJsonObject {
+                                put("s", SIGNAL_PING)
+                                put("sn", lastSn)
+                            }.toString()
+                            send(ping)
+                        }
                     }
                 }
-                delay(backoffMs)
+
+                SIGNAL_EVENT -> {
+                    val data = root["d"] as? JsonObject ?: return@awaitWebSocketSession
+                    sessionScope.launch {
+                        handleEventPayload(data, config.botToken, config.ownerTargetId, config.directMessage)
+                    }
+                }
             }
-        } finally {
-            _running.value = false
         }
+        return ListenerStepOutcome.RESET_AND_DELAY
     }
 
     /** 单条 KOOK 事件载荷分发入口（文本/KMarkdown 与 `message_btn_click` 按钮点击，纯协程可离线单测）。 */
@@ -268,7 +213,7 @@ class KookCommandListener(
             put("target_id", targetId)
             put("content", content)
         }.toString()
-        runCatching {
+        try {
             httpClient.post(
                 url = if (direct) DIRECT_CREATE_URL else CHANNEL_CREATE_URL,
                 body = body,
@@ -278,6 +223,10 @@ class KookCommandListener(
                     Timber.w("KookCommandListener: send reply HTTP %d", resp.code)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("KookCommandListener: send reply failed %s", e.javaClass.simpleName)
         }
     }
 

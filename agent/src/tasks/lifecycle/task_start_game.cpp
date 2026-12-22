@@ -11,6 +11,7 @@
 #include <system_error>
 
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
@@ -1651,25 +1652,9 @@ bool write_task_result_atomic(const std::filesystem::path& result_dir,
         return false;
     }
 
-    const auto tmp_path = canonical_root / (task_ctx.result_file + ".tmp");
-    {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) return false;
-        ofs.write(json_payload.data(), static_cast<std::streamsize>(json_payload.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
-            std::filesystem::remove(tmp_path, ec);
-            return false;
-        }
-    }
     // 原子重命名发生在 CustomAction 返回 MaaBool 之前，确保 MaaTaskerWait 返回瞬间结果已落盘可读。
-    std::filesystem::rename(tmp_path, target_path, ec);
-    if (ec) {
-        std::filesystem::remove(tmp_path, ec);
-        return false;
-    }
-    return true;
+    return common::write_file_atomic(
+        target_path, json_payload, common::AtomicWriteMode::Fast, nullptr, /*create_parent_dirs=*/false);
 }
 
 } // namespace petit

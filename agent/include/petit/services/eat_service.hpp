@@ -248,6 +248,10 @@ public:
                                                      double now_s,
                                                      bool force_attempt = false);
 
+    // 识别并自动确认「奇迹料理」使用确认弹窗（走 FramePerception 单帧 ROI OCR 缓存）。
+    [[nodiscard]] bool try_confirm_miracle_modal(ServiceContext& ctx,
+                                                 perception::FramePerception& fp) const;
+
     // 识别并安全取消「过饱/重复食用」确认弹窗（走 FramePerception 单帧 ROI OCR 缓存）。
     [[nodiscard]] bool dismiss_overeat_confirm(ServiceContext& ctx,
                                                perception::FramePerception& fp) const;

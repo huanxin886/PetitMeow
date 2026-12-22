@@ -7,14 +7,7 @@ import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -46,94 +39,88 @@ class TelegramCommandListener(
     private val engine: RemoteCommandEngine,
     private val appScope: CoroutineScope,
 ) {
-    private val _running = MutableStateFlow(false)
-    val running: StateFlow<Boolean> = _running.asStateFlow()
+    private class Config(
+        val botToken: String,
+        val ownerChatId: String,
+        val topicId: String?,
+        var nextOffset: Long = 0L,
+    )
 
-    private var watchJob: Job? = null
-    private var pollJob: Job? = null
-
-    fun startWatching() {
-        if (watchJob != null) return
-        watchJob = appScope.launch {
-            settingsManager.settings.collectLatest { settings ->
-                pollJob?.cancel()
-                pollJob = null
-                _running.value = false
-                if (!shouldListen(settings)) return@collectLatest
-                val token = settings.telegramBotToken.trim()
-                val ownerChatId = settings.telegramChatId.trim()
-                val topicId = settings.telegramTopicId.trim().takeIf(String::isNotEmpty)
-                pollJob = launch {
-                    runPollingLoop(token, ownerChatId, topicId)
-                }
-            }
-        }
-    }
-
-    fun stop() {
-        watchJob?.cancel()
-        watchJob = null
-        pollJob?.cancel()
-        pollJob = null
-        _running.value = false
-    }
-
-    private suspend fun runPollingLoop(
-        botToken: String,
-        ownerChatId: String,
-        topicId: String?,
-    ) {
-        _running.value = true
-        registerSlashCommands(botToken)
-        var nextOffset = 0L
-        var backoffMs = 2_000L
-        try {
-            while (appScope.isActive) {
-                val url = buildString {
-                    append(API_BASE).append(botToken).append("/getUpdates?timeout=")
-                        .append(POLL_TIMEOUT_SECONDS)
-                        .append("&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D")
-                    if (nextOffset > 0L) append("&offset=").append(nextOffset)
-                }
-                val body = try {
-                    httpClient.get(url).use { resp ->
-                        if (!resp.isSuccessful) {
-                            Timber.w("TelegramCommandListener: getUpdates HTTP %d", resp.code)
-                            null
-                        } else {
-                            resp.body.string()
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Timber.w("TelegramCommandListener: poll error %s", t.javaClass.simpleName)
+    private val runner: ReconnectingCommandListenerRunner<NotificationSettings, Config> =
+        ReconnectingCommandListenerRunner(
+            tag = "TelegramCommandListener",
+            settingsFlow = settingsManager.settings,
+            appScope = appScope,
+            extractConfig = { settings ->
+                if (shouldListen(settings)) {
+                    Config(
+                        botToken = settings.telegramBotToken.trim(),
+                        ownerChatId = settings.telegramChatId.trim(),
+                        topicId = settings.telegramTopicId.trim().takeIf(String::isNotEmpty),
+                    )
+                } else {
                     null
                 }
-                if (body == null) {
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-                    continue
-                }
-                backoffMs = 2_000L
-                val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: continue
-                if (root["ok"]?.jsonPrimitive?.booleanOrNull != true) continue
-                val updates = root["result"]?.jsonArray ?: continue
-                for (elem in updates) {
-                    val obj = elem as? JsonObject ?: continue
-                    val updateId = obj["update_id"]?.jsonPrimitive?.longOrNull ?: continue
-                    if (updateId >= nextOffset) nextOffset = updateId + 1
-                    processUpdate(
-                        update = obj,
-                        botToken = botToken,
-                        ownerChatId = ownerChatId,
-                        topicId = topicId,
-                    )
+            },
+            onLoopStart = { config ->
+                setRunnerActive()
+                registerSlashCommands(config.botToken)
+            },
+            runStep = ::pollUpdatesOnce,
+        )
+
+    val running: StateFlow<Boolean> = runner.running
+
+    private fun setRunnerActive() {
+        runner.setRunning(true)
+    }
+
+    fun startWatching() = runner.startWatching()
+
+    fun stop() = runner.stop()
+
+    private suspend fun pollUpdatesOnce(config: Config): ListenerStepOutcome {
+        val url = buildString {
+            append(API_BASE).append(config.botToken).append("/getUpdates?timeout=")
+                .append(POLL_TIMEOUT_SECONDS)
+                .append("&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D")
+            if (config.nextOffset > 0L) append("&offset=").append(config.nextOffset)
+        }
+        val body = try {
+            httpClient.get(url).use { resp ->
+                if (!resp.isSuccessful) {
+                    Timber.w("TelegramCommandListener: getUpdates HTTP %d", resp.code)
+                    null
+                } else {
+                    resp.body.string()
                 }
             }
-        } finally {
-            _running.value = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("TelegramCommandListener: poll error %s", e.javaClass.simpleName)
+            null
+        } ?: return ListenerStepOutcome.RETRY_WITH_BACKOFF
+
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: return ListenerStepOutcome.CONTINUE_IMMEDIATELY
+        if (root["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            return ListenerStepOutcome.CONTINUE_IMMEDIATELY
         }
+        val updates = root["result"]?.jsonArray
+            ?: return ListenerStepOutcome.CONTINUE_IMMEDIATELY
+        for (elem in updates) {
+            val obj = elem as? JsonObject ?: continue
+            val updateId = obj["update_id"]?.jsonPrimitive?.longOrNull ?: continue
+            if (updateId >= config.nextOffset) config.nextOffset = updateId + 1
+            processUpdate(
+                update = obj,
+                botToken = config.botToken,
+                ownerChatId = config.ownerChatId,
+                topicId = config.topicId,
+            )
+        }
+        return ListenerStepOutcome.CONTINUE_IMMEDIATELY
     }
 
     /** 单条 Update 处理入口（纯协程可离线单测）。 */
@@ -194,12 +181,16 @@ class TelegramCommandListener(
 
     private suspend fun registerSlashCommands(botToken: String) {
         val payload = buildSetMyCommandsJson()
-        runCatching {
+        try {
             httpClient.post("$API_BASE$botToken/setMyCommands", payload).use { resp ->
                 if (!resp.isSuccessful) {
                     Timber.d("TelegramCommandListener: setMyCommands HTTP %d", resp.code)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("TelegramCommandListener: setMyCommands failed %s", e.javaClass.simpleName)
         }
     }
 
@@ -207,8 +198,12 @@ class TelegramCommandListener(
         val payload = buildJsonObject {
             put("callback_query_id", callbackQueryId)
         }.toString()
-        runCatching {
+        try {
             httpClient.post("$API_BASE$botToken/answerCallbackQuery", payload).close()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Timber.w("TelegramCommandListener: answerCallbackQuery failed %s", e.javaClass.simpleName)
         }
     }
 

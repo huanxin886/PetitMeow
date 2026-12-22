@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/io/atomic_file.hpp"
+
 namespace petit {
 
 namespace {
@@ -62,31 +64,7 @@ JsonValue build_layout_json(const JsonValue& params) {
 }
 
 bool write_json_atomic(const std::filesystem::path& path, const JsonValue& val) {
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-        if (ec) return false;
-    }
-    const auto tmp = path.string() + ".tmp";
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        const std::string text = val.dump();
-        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!ofs.good()) return false;
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
-        std::error_code ec2;
-        std::filesystem::remove(path, ec2);
-        ec.clear();
-        std::filesystem::rename(tmp, path, ec);
-        if (ec) {
-            std::filesystem::remove(tmp, ec2);
-            return false;
-        }
-    }
-    return true;
+    return common::write_file_atomic(path, val.dump(), common::AtomicWriteMode::Fast);
 }
 
 } // namespace flower_place_detail

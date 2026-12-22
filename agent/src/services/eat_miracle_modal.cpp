@@ -1,4 +1,4 @@
-#include "eat_service_internal.hpp"
+#include "petit/services/eat_service.hpp"
 
 #include <cmath>
 #include <optional>
@@ -11,9 +11,7 @@
 
 namespace petit::services {
 
-namespace detail {
-
-bool try_confirm_miracle_modal(ServiceContext& ctx, perception::FramePerception& fp) {
+bool AutoEatService::try_confirm_miracle_modal(ServiceContext& ctx, perception::FramePerception& fp) const {
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) return false;
     const ImageView fv = fp.frame();
     const Rect mroi =
@@ -43,8 +41,6 @@ bool try_confirm_miracle_modal(ServiceContext& ctx, perception::FramePerception&
     if (ctx.clock.valid()) (void)common::sleep_interruptible(&ctx.clock, 0.45, [&ctx]() { return ctx.should_stop(); });
     return true;
 }
-
-} // namespace detail
 
 bool AutoEatService::dismiss_overeat_confirm(ServiceContext& ctx, perception::FramePerception& fp) const {
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) return false;

@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <numeric>
+
+#include "petit/common/io/npy_reader.hpp"
+#include "petit/common/math/stats.hpp"
 
 namespace petit {
 
@@ -54,105 +56,37 @@ struct ParsedNpy {
 };
 
 Result<ParsedNpy> load_npy_raw(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return Result<ParsedNpy>::failure("无法打开 npy 文件: " + path.string());
+    constexpr std::size_t kMaxElements = 1u << 26;
+    auto res = common::load_npy_buffer(path, kMaxElements * sizeof(double), kMaxElements);
+    if (!res.ok()) {
+        return Result<ParsedNpy>::failure(res.code, res.error);
     }
-    unsigned char magic[8] = {};
-    ifs.read(reinterpret_cast<char*>(magic), 8);
-    if (ifs.gcount() != 8 || magic[0] != 0x93 || std::memcmp(magic + 1, "NUMPY", 5) != 0) {
-        return Result<ParsedNpy>::failure("无效 npy 魔数: " + path.string());
-    }
-    const unsigned char major = magic[6];
-    std::uint32_t header_len = 0;
-    if (major == 1) {
-        unsigned char b[2] = {};
-        ifs.read(reinterpret_cast<char*>(b), 2);
-        if (ifs.gcount() != 2) return Result<ParsedNpy>::failure("npy v1 头部截断");
-        header_len = static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8);
-    } else if (major == 2 || major == 3) {
-        unsigned char b[4] = {};
-        ifs.read(reinterpret_cast<char*>(b), 4);
-        if (ifs.gcount() != 4) return Result<ParsedNpy>::failure("npy v2 头部截断");
-        header_len = static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8) |
-                     (static_cast<std::uint32_t>(b[2]) << 16) | (static_cast<std::uint32_t>(b[3]) << 24);
-    } else {
-        return Result<ParsedNpy>::failure("不支持的 npy 版本");
-    }
-    if (header_len == 0 || header_len > 65536) {
-        return Result<ParsedNpy>::failure("npy 头部长度异常");
-    }
-    std::string header(header_len, '\0');
-    ifs.read(header.data(), static_cast<std::streamsize>(header_len));
-    if (static_cast<std::size_t>(ifs.gcount()) != header_len) {
-        return Result<ParsedNpy>::failure("npy 头部读取失败");
-    }
-
-    bool is_f64 = false;
-    bool is_f32 = false;
-    if (header.find("'<f8'") != std::string::npos || header.find("\"<f8\"") != std::string::npos ||
-        header.find("'float64'") != std::string::npos) {
-        is_f64 = true;
-    } else if (header.find("'<f4'") != std::string::npos || header.find("\"<f4\"") != std::string::npos ||
-               header.find("'float32'") != std::string::npos) {
-        is_f32 = true;
-    } else {
-        return Result<ParsedNpy>::failure("仅支持 <f8 / <f4 浮点 npy: " + path.string());
-    }
-    if (header.find("'fortran_order': True") != std::string::npos) {
+    auto& buf = res.value;
+    if (buf.fortran_order) {
         return Result<ParsedNpy>::failure("不支持 Fortran-order npy");
     }
+    if (buf.dtype != common::NpyDType::Float64 && buf.dtype != common::NpyDType::Float32) {
+        return Result<ParsedNpy>::failure("仅支持 <f8 / <f4 浮点 npy: " + path.string());
+    }
+    const std::size_t total = buf.total_elements();
+    if (total == 0u || total > kMaxElements) {
+        return Result<ParsedNpy>::failure("npy 尺寸越界");
+    }
 
-    const std::size_t shape_pos = header.find("'shape'");
-    if (shape_pos == std::string::npos) {
-        return Result<ParsedNpy>::failure("npy 缺少 shape 字段");
-    }
-    const std::size_t lp = header.find('(', shape_pos);
-    const std::size_t rp = header.find(')', lp);
-    if (lp == std::string::npos || rp == std::string::npos || rp <= lp) {
-        return Result<ParsedNpy>::failure("npy shape 格式无效");
-    }
     ParsedNpy out;
-    std::string tuple_str = header.substr(lp + 1, rp - lp - 1);
-    std::size_t pos = 0;
-    while (pos < tuple_str.size()) {
-        while (pos < tuple_str.size() && (tuple_str[pos] == ' ' || tuple_str[pos] == ',')) ++pos;
-        if (pos >= tuple_str.size()) break;
-        std::size_t end = pos;
-        while (end < tuple_str.size() && tuple_str[end] >= '0' && tuple_str[end] <= '9') ++end;
-        if (end == pos) break;
-        out.shape.push_back(static_cast<std::size_t>(std::stoull(tuple_str.substr(pos, end - pos))));
-        pos = end;
-    }
-    if (out.shape.empty()) {
-        return Result<ParsedNpy>::failure("npy shape 为空");
-    }
-    std::size_t total = 1;
-    for (std::size_t d : out.shape) {
-        if (d == 0 || total > (1u << 26) / d) {
-            return Result<ParsedNpy>::failure("npy 尺寸越界");
-        }
-        total *= d;
-    }
-
+    out.shape = std::move(buf.shape);
     out.values.resize(total);
-    if (is_f64) {
-        ifs.read(reinterpret_cast<char*>(out.values.data()),
-                 static_cast<std::streamsize>(total * sizeof(double)));
-        if (static_cast<std::size_t>(ifs.gcount()) != total * sizeof(double)) {
-            return Result<ParsedNpy>::failure("npy float64 数据截断");
-        }
-    } else if (is_f32) {
-        std::vector<float> tmp(total);
-        ifs.read(reinterpret_cast<char*>(tmp.data()),
-                 static_cast<std::streamsize>(total * sizeof(float)));
-        if (static_cast<std::size_t>(ifs.gcount()) != total * sizeof(float)) {
-            return Result<ParsedNpy>::failure("npy float32 数据截断");
-        }
+    if (buf.dtype == common::NpyDType::Float64) {
+        std::memcpy(out.values.data(), buf.raw_bytes.data(), total * sizeof(double));
+    } else {
         for (std::size_t i = 0; i < total; ++i) {
-            out.values[i] = static_cast<double>(tmp[i]);
+            float v = 0.0f;
+            std::memcpy(&v, buf.raw_bytes.data() + i * sizeof(float), sizeof(float));
+            out.values[i] = static_cast<double>(v);
         }
     }
+    // 转换完成后立即释放原始字节缓冲，避免与 out.values 双份常驻内存峰值。
+    std::vector<std::uint8_t>().swap(buf.raw_bytes);
     return Result<ParsedNpy>::success(std::move(out));
 }
 
@@ -166,14 +100,6 @@ double bessel_i0(double x) {
         if (term < 1e-15 * sum) break;
     }
     return sum;
-}
-
-double median_small(std::vector<double>& buf) {
-    const std::size_t n = buf.size();
-    if (n == 0) return 0.0;
-    const std::size_t mid = n / 2;
-    std::nth_element(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(mid), buf.end());
-    return buf[mid];
 }
 
 } // namespace
@@ -597,7 +523,7 @@ std::vector<double> hpss_percussive(const std::vector<double>& x22) {
                 const int ff = std::clamp(static_cast<int>(f) + d, 0, static_cast<int>(n_frames) - 1);
                 med_buf.push_back(mag[static_cast<std::size_t>(ff) * n_bins + b]);
             }
-            harm[f * n_bins + b] = median_small(med_buf);
+            harm[f * n_bins + b] = common::median_small(med_buf);
         }
     }
     for (std::size_t f = 0; f < n_frames; ++f) {
@@ -607,7 +533,7 @@ std::vector<double> hpss_percussive(const std::vector<double>& x22) {
                 const int bb = std::clamp(static_cast<int>(b) + d, 0, static_cast<int>(n_bins) - 1);
                 med_buf.push_back(mag[f * n_bins + static_cast<std::size_t>(bb)]);
             }
-            perc[f * n_bins + b] = median_small(med_buf);
+            perc[f * n_bins + b] = common::median_small(med_buf);
         }
     }
 

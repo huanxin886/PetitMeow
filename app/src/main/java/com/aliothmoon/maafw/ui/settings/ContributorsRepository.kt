@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.MaaDispatchers
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -22,7 +23,6 @@ import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -471,11 +471,7 @@ class ContributorsRepository internal constructor(
                 .toString()
         }
 
-        internal fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }
-        }
+        internal fun sha256Hex(input: String): String = coreSha256Hex(input)
     }
 }
 

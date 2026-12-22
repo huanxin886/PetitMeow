@@ -17,16 +17,8 @@
 #include <zlib.h>
 #endif
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
+#include "petit/common/io/atomic_file.hpp"
+#include "petit/common/io/binary_le.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::nav {
@@ -43,8 +35,6 @@ constexpr std::size_t kGridHeaderBytes = 24;
 constexpr std::uint32_t kMaxGridDim = 8192;
 constexpr std::size_t kMaxGridCells = 16u * 1024u * 1024u;
 constexpr std::size_t kMaxGridPayloadBytes = kMaxGridCells * sizeof(float);
-
-std::atomic<std::uint64_t> g_tmp_counter{1};
 
 void append_be32(std::vector<std::uint8_t>& out, std::uint32_t v) {
     out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
@@ -65,17 +55,8 @@ void append_le32(std::vector<std::uint8_t>& out, std::uint32_t v) {
     out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
 }
 
-std::uint16_t read_le16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>(p[0]) |
-           static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8);
-}
-
-std::uint32_t read_le32(const std::uint8_t* p) {
-    return static_cast<std::uint32_t>(p[0]) |
-           (static_cast<std::uint32_t>(p[1]) << 8) |
-           (static_cast<std::uint32_t>(p[2]) << 16) |
-           (static_cast<std::uint32_t>(p[3]) << 24);
-}
+using petit::common::read_le16;
+using petit::common::read_le32;
 
 #ifndef PETIT_HAS_ZLIB
 std::uint32_t read_be32(const std::uint8_t* p) {
@@ -405,51 +386,11 @@ Result<bool> atomic_write_bytes(const fs::path& path,
     if (path.empty()) {
         return Result<bool>::failure("atomic_write_bytes: 目标路径为空");
     }
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        fs::create_directories(path.parent_path(), ec);
-        if (ec) {
-            return Result<bool>::failure("创建父目录失败: " + path.parent_path().string() + " (" + ec.message() + ")");
-        }
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, data, size, petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
     }
-
-    const std::uint64_t seq = g_tmp_counter.fetch_add(1, std::memory_order_relaxed);
-    fs::path tmp = path;
-    tmp += ".tmp." + std::to_string(seq);
-
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            return Result<bool>::failure("无法创建临时文件: " + tmp.string());
-        }
-        if (size > 0 && data != nullptr) {
-            ofs.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
-        }
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
-            fs::remove(tmp, ec);
-            return Result<bool>::failure("写入临时文件失败: " + tmp.string());
-        }
-    }
-
-#ifdef _WIN32
-    // Windows 下 std::filesystem::rename 在部分 MinGW 运行时不会覆盖已存在目标，使用 MoveFileExW 保证原子替换。
-    const std::wstring wtmp = tmp.wstring();
-    const std::wstring wdst = path.wstring();
-    if (!MoveFileExW(wtmp.c_str(), wdst.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        fs::remove(tmp, ec);
-        return Result<bool>::failure("MoveFileExW 替换失败 (err=" + std::to_string(err) + "): " + path.string());
-    }
-#else
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        return Result<bool>::failure("rename 替换失败: " + path.string() + " (" + ec.message() + ")");
-    }
-#endif
     return Result<bool>::success(true);
 }
 
@@ -1522,21 +1463,11 @@ Result<bool> atomic_replace_file(const fs::path& src, const fs::path& dst) {
     if (dst.has_parent_path()) {
         fs::create_directories(dst.parent_path(), ec);
     }
-#ifdef _WIN32
-    const std::wstring wsrc = src.wstring();
-    const std::wstring wdst = dst.wstring();
-    if (!MoveFileExW(wsrc.c_str(), wdst.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        return Result<bool>::failure("MoveFileExW 替换失败 (err=" + std::to_string(err) +
-                                     "): " + dst.string());
+    std::string err;
+    if (!petit::common::atomic_replace_file(
+            src, dst, petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
     }
-#else
-    fs::rename(src, dst, ec);
-    if (ec) {
-        return Result<bool>::failure("rename 替换失败: " + dst.string() + " (" + ec.message() + ")");
-    }
-#endif
     return Result<bool>::success(true);
 }
 

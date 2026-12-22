@@ -1,7 +1,6 @@
 #include "orchard_internal.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +15,7 @@
 #include <vector>
 
 #include "petit/account_uid_reader.hpp"
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 
@@ -110,19 +110,10 @@ std::vector<std::uint8_t> OrchardReceipts::to_small_gray(const ImageView& roi) {
     if (roi.empty() || roi.channels() < 3) return {};
     constexpr int kSmallW = 32;
     constexpr int kSmallH = 16;
-    std::vector<std::uint8_t> out(static_cast<std::size_t>(kSmallW) * static_cast<std::size_t>(kSmallH), 0);
-    for (int y = 0; y < kSmallH; ++y) {
-        const int sy = std::min(roi.height() - 1, (y * roi.height()) / kSmallH);
-        const std::uint8_t* row = roi.row(sy);
-        for (int x = 0; x < kSmallW; ++x) {
-            const int sx = std::min(roi.width() - 1, (x * roi.width()) / kSmallW);
-            const std::uint8_t* px = row + sx * roi.channels();
-            const int gray = (px[0] * 114 + px[1] * 587 + px[2] * 299) / 1000;
-            out[static_cast<std::size_t>(y) * static_cast<std::size_t>(kSmallW) +
-                static_cast<std::size_t>(x)] = static_cast<std::uint8_t>(std::clamp(gray, 0, 255));
-        }
-    }
-    return out;
+    const Image small_bgr = resize(roi, kSmallW, kSmallH, InterpMode::Nearest);
+    const Image gray = to_gray8(small_bgr.view());
+    if (gray.empty()) return {};
+    return std::vector<std::uint8_t>(gray.data(), gray.data() + gray.byte_size());
 }
 
 double OrchardReceipts::normalized_cross_correlation(const std::vector<std::uint8_t>& a,
@@ -419,11 +410,6 @@ bool OrchardLedger::load_from_file(const std::filesystem::path& path,
 }
 
 bool OrchardLedger::save_to_file(const std::filesystem::path& path) const {
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-
     JsonValue root = JsonValue::object();
     root.set("day_key", day_key);
     root.set("account_hash", sanitize_account_hash(account_hash));
@@ -450,25 +436,7 @@ bool OrchardLedger::save_to_file(const std::filesystem::path& path) const {
         res_obj.set(k, std::move(arr));
     }
     root.set("results", std::move(res_obj));
-
-    static std::atomic<std::uint64_t> tmp_seq{0};
-    const auto tmp_path =
-        path.string() + "." + std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
-    {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) return false;
-        ofs << root.dump();
-        ofs.flush();
-        if (!ofs.good()) return false;
-    }
-    std::filesystem::rename(tmp_path, path, ec);
-    if (ec) {
-        // Windows rename onto existing file fallback
-        std::filesystem::remove(path, ec);
-        ec.clear();
-        std::filesystem::rename(tmp_path, path, ec);
-    }
-    return !ec;
+    return common::write_file_atomic(path, root.dump(), common::AtomicWriteMode::Fast);
 }
 
 } // namespace petit::nav

@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.stats
 
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,12 +110,18 @@ class SettledNeighborsStore(
     private val _state = MutableStateFlow(SettledNeighborsSnapshot(catalog = catalog))
     val state: StateFlow<SettledNeighborsSnapshot> = _state.asStateFlow()
 
-    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
-    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+    private val guard = GuardedJsonStore(
+        storeName = "SettledNeighborsStore",
+        fileProvider = { storeFile },
+        decoder = ::decodeValidFile,
+        encoder = { payload -> NeighborStoreJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
 
-    @Volatile
-    private var persistBlocked: Boolean = false
-    val isPersistBlocked: Boolean get() = persistBlocked
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     internal val storageDirectory: File
         get() = storageDir
@@ -130,37 +136,7 @@ class SettledNeighborsStore(
         synchronized(lock) {
             metIds.clear()
             settledIds.clear()
-            val nowMs = clock()
-            val parsed = when (
-                val read = AtomicFileStore.readText(
-                    primaryFile = storeFile,
-                    nowEpochMs = nowMs,
-                    decoder = ::decodeValidFile,
-                )
-            ) {
-                AtomicReadResult.NotFound -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    null
-                }
-                is AtomicReadResult.Loaded -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    read.value
-                }
-                is AtomicReadResult.RecoveredFromBackup -> {
-                    persistBlocked = false
-                    Timber.w(read.primaryError, "SettledNeighborsStore recovered from .bak: %s", read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    read.value
-                }
-                is AtomicReadResult.Corrupted -> {
-                    persistBlocked = read.isDualCorruption
-                    Timber.e(read.primaryError, "SettledNeighborsStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    null
-                }
-            }
+            val parsed = guard.load(nowMs = clock())
             if (parsed != null) {
                 for (id in parsed.metIds) {
                     if (id in validIds) metIds.add(id)
@@ -181,7 +157,7 @@ class SettledNeighborsStore(
         if (id !in validIds) return false
         val updatedSettled: Set<String>
         synchronized(lock) {
-            if (persistBlocked) return false
+            if (isPersistBlocked) return false
             val prevMet = LinkedHashSet(metIds)
             val prevSettled = LinkedHashSet(settledIds)
             val changed = if (settled) {
@@ -213,7 +189,7 @@ class SettledNeighborsStore(
         var settledChanged = false
         val updatedSettled: Set<String>
         synchronized(lock) {
-            if (persistBlocked) return false
+            if (isPersistBlocked) return false
             val prevMet = LinkedHashSet(metIds)
             val prevSettled = LinkedHashSet(settledIds)
             val changed = if (met) {
@@ -246,7 +222,7 @@ class SettledNeighborsStore(
         val filtered = ids.map { it.trim() }.filter { it in validIds }.toCollection(LinkedHashSet())
         val updatedSettled: Set<String>
         synchronized(lock) {
-            if (persistBlocked) return false
+            if (isPersistBlocked) return false
             if (filtered == settledIds) return false
             val prevMet = LinkedHashSet(metIds)
             val prevSettled = LinkedHashSet(settledIds)
@@ -283,36 +259,15 @@ class SettledNeighborsStore(
         return parsed
     }
 
-    private fun isValidFileJson(raw: String): Boolean =
-        runCatching { decodeValidFile(raw) }.isSuccess
-
-    private fun persistLocked(nowMs: Long): Boolean {
-        if (persistBlocked) {
-            Timber.e("Blocked settled neighbors persist due to unresolved dual corruption: %s", storeFile.absolutePath)
-            return false
-        }
-        val payload = SettledNeighborsFile(
+    private fun persistLocked(nowMs: Long): Boolean = guard.save(
+        value = SettledNeighborsFile(
             schemaVersion = NEIGHBOR_STORE_SCHEMA_VERSION,
             updatedAtMs = nowMs,
             metIds = metIds.toList(),
             settledIds = settledIds.toList(),
-        )
-        val content = runCatching { NeighborStoreJson.encodeToString(payload) }
-            .onFailure { err -> Timber.w(err, "Failed to encode settled neighbors") }
-            .getOrNull() ?: return false
-        val result = AtomicFileStore.writeTextAtomic(
-            target = storeFile,
-            content = content,
-            maintainBackup = true,
-            existingValidator = ::isValidFileJson,
-        )
-        if (!result.ok) {
-            Timber.w(result.cause, "Failed to persist settled neighbors [%s]: %s", result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(nowMs)
-            return false
-        }
-        return true
-    }
+        ),
+        nowMs = nowMs,
+    )
 
     companion object {
         const val FILE_NAME = "settled_neighbors.json"

@@ -1,10 +1,6 @@
 #include "petit/account_uid_reader.hpp"
 
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <cctype>
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -13,40 +9,16 @@
 #include <random>
 #include <system_error>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <process.h>
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit {
 
 namespace {
-
-inline std::uint32_t rotr32(std::uint32_t x, std::uint32_t n) noexcept {
-    return (x >> n) | (x << (32u - n));
-}
-
-std::string compact_ws(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') out.push_back(c);
-    }
-    return out;
-}
 
 bool is_ascii_digit(char c) noexcept {
     return c >= '0' && c <= '9';
@@ -115,7 +87,6 @@ std::chrono::steady_clock::time_point g_last_nolabel_at{};
 constexpr auto kNoLabelRetryCooldown = std::chrono::seconds(30);
 
 std::mutex g_salt_file_mu;
-std::atomic<std::uint64_t> g_salt_tmp_seq{0};
 
 constexpr std::size_t kMinSaltLength = 32;
 constexpr std::size_t kMaxSaltFileBytes = 4096;
@@ -185,157 +156,10 @@ std::string generate_random_hex_salt() {
     return salt;
 }
 
-unsigned long current_process_id() noexcept {
-#ifdef _WIN32
-    return static_cast<unsigned long>(::_getpid());
-#else
-    return static_cast<unsigned long>(::getpid());
-#endif
-}
-
-struct TempFileGuard {
-    std::filesystem::path path;
-    bool committed = false;
-
-    ~TempFileGuard() noexcept {
-        if (!committed && !path.empty()) {
-            std::error_code rm_ec;
-            std::filesystem::remove(path, rm_ec);
-        }
-    }
-};
-
-[[nodiscard]] bool write_and_sync_temp_file(const std::filesystem::path& tmp_path,
-                                            std::string_view content) noexcept {
-#ifdef _WIN32
-    const std::wstring wtmp = tmp_path.wstring();
-    HANDLE handle = ::CreateFileW(wtmp.c_str(),
-                                  GENERIC_WRITE,
-                                  0,
-                                  nullptr,
-                                  CREATE_NEW,
-                                  FILE_ATTRIBUTE_NORMAL,
-                                  nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    struct HandleCloser {
-        HANDLE h = INVALID_HANDLE_VALUE;
-        ~HandleCloser() noexcept {
-            if (h != INVALID_HANDLE_VALUE) {
-                ::CloseHandle(h);
-            }
-        }
-    } closer{handle};
-
-    std::size_t offset = 0;
-    while (offset < content.size()) {
-        const DWORD chunk = static_cast<DWORD>(content.size() - offset);
-        DWORD written = 0;
-        if (!::WriteFile(handle, content.data() + offset, chunk, &written, nullptr) || written == 0) {
-            return false;
-        }
-        offset += static_cast<std::size_t>(written);
-    }
-    if (!::FlushFileBuffers(handle)) {
-        return false;
-    }
-    const BOOL closed = ::CloseHandle(handle);
-    closer.h = INVALID_HANDLE_VALUE;
-    return closed != 0;
-#else
-    const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) {
-        return false;
-    }
-    struct FdCloser {
-        int f = -1;
-        ~FdCloser() noexcept {
-            if (f >= 0) {
-                ::close(f);
-            }
-        }
-    } closer{fd};
-
-    std::size_t offset = 0;
-    while (offset < content.size()) {
-        const ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        if (n == 0) {
-            return false;
-        }
-        offset += static_cast<std::size_t>(n);
-    }
-    while (::fsync(fd) != 0) {
-        if (errno == EINTR) {
-            continue;
-        }
-        return false;
-    }
-    const int rc = ::close(fd);
-    closer.f = -1;
-    return rc == 0;
-#endif
-}
-
-[[nodiscard]] bool atomic_replace_file(const std::filesystem::path& tmp_path,
-                                       const std::filesystem::path& target_path) noexcept {
-#ifdef _WIN32
-    // Windows 下 std::filesystem::rename 在部分 MinGW 运行时不会覆盖既有目标，
-    // 使用 MoveFileExW 保证同目录原子替换与落盘直写。
-    const std::wstring wtmp = tmp_path.wstring();
-    const std::wstring wdst = target_path.wstring();
-    return ::MoveFileExW(wtmp.c_str(), wdst.c_str(),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::error_code ec;
-    std::filesystem::rename(tmp_path, target_path, ec);
-    if (ec) {
-        return false;
-    }
-#ifdef O_DIRECTORY
-    // 尽力同步父目录项（相对单文件名回退 "."），降低 Android/Linux 异常断电时新文件名丢失风险。
-    const std::filesystem::path dir_path =
-        target_path.has_parent_path() ? target_path.parent_path() : std::filesystem::path(".");
-    const int dir_fd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd >= 0) {
-        (void)::fsync(dir_fd);
-        ::close(dir_fd);
-    }
-#endif
-    return true;
-#endif
-}
-
 void set_salt_error(std::string* error_out, std::string msg) {
     if (error_out != nullptr) {
         *error_out = std::move(msg);
     }
-}
-
-[[nodiscard]] bool atomic_write_salt_target(const std::filesystem::path& target_path,
-                                            std::string_view content,
-                                            std::string* error_out) {
-    const std::uint64_t seq = g_salt_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
-    std::filesystem::path tmp_path = target_path;
-    tmp_path += ".tmp." + std::to_string(current_process_id()) + "." + std::to_string(seq);
-    TempFileGuard tmp_guard{tmp_path, false};
-
-    if (!write_and_sync_temp_file(tmp_path, content)) {
-        set_salt_error(error_out, "account_salt_temp_write_failed");
-        return false;
-    }
-    if (!atomic_replace_file(tmp_path, target_path)) {
-        set_salt_error(error_out, "account_salt_atomic_replace_failed");
-        return false;
-    }
-    tmp_guard.committed = true;
-    return true;
 }
 
 } // namespace
@@ -360,7 +184,7 @@ UidTextMatch AccountUidReader::parse_uid_from_texts(const std::vector<std::strin
     bool saw_malformed = false;
     std::string joined;
     for (const auto& t : texts) {
-        const std::string c = compact_ws(t);
+        const std::string c = common::compact_ascii_ws(t);
         if (c.empty()) continue;
         const auto hit = find_labelled_uid_digits(c);
         if (hit.status == AccountUidStatus::Recognized) {
@@ -395,81 +219,7 @@ std::optional<std::string> AccountUidReader::extract_uid_from_texts(const std::v
 }
 
 std::string AccountUidReader::sha256_hex(std::string_view input) {
-    static constexpr std::array<std::uint32_t, 64> kK = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-    };
-
-    std::array<std::uint32_t, 8> h = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-    };
-
-    std::vector<std::uint8_t> msg(input.begin(), input.end());
-    const std::uint64_t bit_len = static_cast<std::uint64_t>(msg.size()) * 8ull;
-    msg.push_back(0x80u);
-    while ((msg.size() % 64u) != 56u) {
-        msg.push_back(0x00u);
-    }
-    for (int i = 7; i >= 0; --i) {
-        msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
-    }
-
-    for (std::size_t chunk = 0; chunk < msg.size(); chunk += 64u) {
-        std::array<std::uint32_t, 64> w{};
-        for (std::size_t i = 0; i < 16u; ++i) {
-            const std::size_t j = chunk + i * 4u;
-            w[i] = (static_cast<std::uint32_t>(msg[j]) << 24) |
-                   (static_cast<std::uint32_t>(msg[j + 1]) << 16) |
-                   (static_cast<std::uint32_t>(msg[j + 2]) << 8) |
-                   (static_cast<std::uint32_t>(msg[j + 3]));
-        }
-        for (std::size_t i = 16u; i < 64u; ++i) {
-            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        std::uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-
-        for (std::size_t i = 0; i < 64u; ++i) {
-            const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const std::uint32_t ch = (e & f) ^ ((~e) & g);
-            const std::uint32_t temp1 = hh + S1 + ch + kK[i] + w[i];
-            const std::uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t temp2 = S0 + maj;
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
-
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string hex;
-    hex.reserve(64);
-    for (std::uint32_t word : h) {
-        for (int shift = 28; shift >= 0; shift -= 4) {
-            hex.push_back(kHex[(word >> shift) & 0xFu]);
-        }
-    }
-    return hex;
+    return common::sha256_hex_lower(input);
 }
 
 std::string AccountUidReader::hash_uid_with_salt(std::string_view uid, std::string_view salt) {
@@ -536,12 +286,9 @@ std::string AccountUidReader::load_or_create_local_salt(const std::filesystem::p
     }
 
     const std::string salt = recovered_from_bak.has_value() ? *recovered_from_bak : generate_random_hex_salt();
-    const std::uint64_t seq = g_salt_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
-    std::filesystem::path tmp_path = salt_file;
-    tmp_path += ".tmp." + std::to_string(current_process_id()) + "." + std::to_string(seq);
-    TempFileGuard tmp_guard{tmp_path, false};
+    common::TempFileGuard tmp_guard(common::make_unique_temp_path(salt_file));
 
-    if (!write_and_sync_temp_file(tmp_path, salt)) {
+    if (!common::write_temp_file(tmp_guard.path, salt.data(), salt.size(), common::AtomicWriteMode::Durable)) {
         if (const auto raced = read_valid_salt_file(salt_file); raced.has_value()) {
             return *raced;
         }
@@ -554,19 +301,20 @@ std::string AccountUidReader::load_or_create_local_salt(const std::filesystem::p
         return *raced;
     }
 
-    if (!atomic_replace_file(tmp_path, salt_file)) {
+    if (!common::atomic_replace_file(tmp_guard.path, salt_file, common::AtomicWriteMode::Durable)) {
         if (const auto raced = read_valid_salt_file(salt_file); raced.has_value()) {
             return *raced;
         }
         set_salt_error(error_out, "account_salt_atomic_replace_failed");
         return {};
     }
-    tmp_guard.committed = true;
+    tmp_guard.commit();
 
     // 首次新建主盐时同步原子写入 .bak（与 Kotlin AtomicFileStore 契约对齐），避免由 C++ 率先建盐的设备终身缺备份。
     if (!recovered_from_bak.has_value() && !read_valid_salt_file(bak_path).has_value()) {
         std::string ignored_bak_err;
-        (void)atomic_write_salt_target(bak_path, salt, &ignored_bak_err);
+        (void)common::write_file_atomic(
+            bak_path, salt, common::AtomicWriteMode::Durable, &ignored_bak_err, /*create_parent_dirs=*/false);
     }
     return salt;
 }
@@ -585,7 +333,7 @@ AccountUidDetection AccountUidReader::detect_account_hash(TaskContext& ctx,
     const auto hits = ctx.ocr->recognize(frame, roi);
     std::vector<std::pair<int, std::string>> ordered;
     for (const auto& h : hits) {
-        const std::string c = compact_ws(h.text);
+        const std::string c = common::compact_ascii_ws(h.text);
         if (c.empty() || h.score < min_score) continue;
         ordered.emplace_back(h.box.x, c);
     }

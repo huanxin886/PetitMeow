@@ -1,16 +1,9 @@
 package com.aliothmoon.maafw.ai
 
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import com.aliothmoon.maafw.log.SecretRedaction
+import com.aliothmoon.maafw.security.KeystoreAesGcm
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
-import java.nio.charset.StandardCharsets
-import java.security.KeyStore
-import java.util.Base64
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CancellationException
 
 /**
  * BYOK API Key 加解密抽象。
@@ -41,96 +34,39 @@ class AndroidKeystoreSecretCipher(
     private val keyAlias: String = DEFAULT_KEY_ALIAS,
 ) : SecretCipher {
 
-    private val lock = Any()
-
     override fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return ""
-        return synchronized(lock) {
-            try {
-                val key = getOrCreateKey()
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                // setRandomizedEncryptionRequired(true) 下必须由 Keystore 生成 IV
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                val iv = cipher.iv
-                    ?: throw SecretCipherException("Keystore did not produce a GCM IV.")
-                if (iv.size != GCM_IV_BYTES) {
-                    throw SecretCipherException("Unexpected GCM IV length: ${iv.size}.")
-                }
-                val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-                val encoder = Base64.getEncoder().withoutPadding()
-                "$FORMAT_PREFIX:${encoder.encodeToString(iv)}:${encoder.encodeToString(ciphertext)}"
-            } catch (e: SecretCipherException) {
-                throw e
-            } catch (e: Exception) {
-                throw SecretCipherException("Failed to encrypt secret via AndroidKeyStore.", e)
-            }
+        return try {
+            val parts = KeystoreAesGcm.encryptWithKeystore(keyAlias, plaintext)
+            KeystoreAesGcm.encodeSplitNoPad(FORMAT_PREFIX, parts)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: SecretCipherException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecretCipherException("Failed to encrypt secret via AndroidKeyStore.", e)
         }
     }
 
     override fun decrypt(sealed: String): String {
         if (sealed.isEmpty()) return ""
-        val parts = sealed.split(':')
-        if (parts.size != 3 || parts[0] != FORMAT_PREFIX) {
-            throw SecretCipherException("Unsupported sealed secret format.")
+        return try {
+            val parts = KeystoreAesGcm.decodeSplit(FORMAT_PREFIX, sealed)
+            KeystoreAesGcm.decryptWithKeystore(keyAlias, parts)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: SecretCipherException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecretCipherException("Failed to decrypt secret via AndroidKeyStore.", e)
         }
-        return synchronized(lock) {
-            try {
-                val decoder = Base64.getDecoder()
-                val iv = decoder.decode(parts[1])
-                if (iv.size != GCM_IV_BYTES) {
-                    throw SecretCipherException("Invalid sealed GCM IV length: ${iv.size}.")
-                }
-                val ciphertext = decoder.decode(parts[2])
-                if (ciphertext.size < GCM_TAG_BITS / 8) {
-                    throw SecretCipherException("Truncated sealed ciphertext.")
-                }
-                val key = loadExistingKey()
-                    ?: throw SecretCipherException("Keystore key alias is missing.")
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-                val plainBytes = cipher.doFinal(ciphertext)
-                try {
-                    String(plainBytes, StandardCharsets.UTF_8)
-                } finally {
-                    plainBytes.fill(0)
-                }
-            } catch (e: SecretCipherException) {
-                throw e
-            } catch (e: Exception) {
-                throw SecretCipherException("Failed to decrypt secret via AndroidKeyStore.", e)
-            }
-        }
-    }
-
-    private fun loadExistingKey(): SecretKey? {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        return keyStore.getKey(keyAlias, null) as? SecretKey
-    }
-
-    private fun getOrCreateKey(): SecretKey {
-        loadExistingKey()?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(KEY_SIZE_BITS)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
     }
 
     companion object {
         const val DEFAULT_KEY_ALIAS = "maafw.ai-byok-key"
         const val FORMAT_PREFIX = "v1"
-        const val GCM_IV_BYTES = 12
-        const val GCM_TAG_BITS = 128
-        private const val KEY_SIZE_BITS = 256
-        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val GCM_IV_BYTES = KeystoreAesGcm.GCM_IV_BYTES
+        const val GCM_TAG_BITS = KeystoreAesGcm.GCM_TAG_BITS
     }
 }
 

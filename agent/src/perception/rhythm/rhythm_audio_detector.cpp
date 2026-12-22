@@ -9,6 +9,8 @@
 #include <mutex>
 #include <vector>
 
+#include "petit/perception/audio_resample.hpp"
+
 namespace petit {
 
 using rhythm_detail::kPi;
@@ -570,18 +572,7 @@ void RhythmAudioHub::feed_pcm16(const std::int16_t* samples,
         buf[i] = static_cast<double>(samples[i]) * kInv;
     }
     if (sample_rate_hz != kRhythmSampleRate) {
-        const std::size_t out_n = std::max<std::size_t>(
-            1, static_cast<std::size_t>(std::lround(static_cast<double>(count) * kRhythmSampleRate / sample_rate_hz)));
-        std::vector<double> resampled(out_n);
-        const double step = static_cast<double>(count) / static_cast<double>(out_n);
-        for (std::size_t i = 0; i < out_n; ++i) {
-            const double pos = i * step;
-            const std::size_t i0 = std::min(static_cast<std::size_t>(pos), count - 1);
-            const std::size_t i1 = std::min(i0 + 1, count - 1);
-            const double frac = pos - static_cast<double>(i0);
-            resampled[i] = buf[i0] * (1.0 - frac) + buf[i1] * frac;
-        }
-        buf = std::move(resampled);
+        buf = perception::linear_resample<double>(buf.data(), buf.size(), sample_rate_hz, kRhythmSampleRate);
     }
     std::lock_guard<std::mutex> lk(mu_);
     push_48k_locked(buf.data(), buf.size(), now_s);
@@ -594,22 +585,8 @@ void RhythmAudioHub::feed_float(const float* samples,
     if (!consumer_enabled_.load(std::memory_order_acquire) || !samples || count == 0 || sample_rate_hz <= 0) {
         return;
     }
-    std::vector<double> buf(count);
-    for (std::size_t i = 0; i < count; ++i) buf[i] = static_cast<double>(samples[i]);
-    if (sample_rate_hz != kRhythmSampleRate) {
-        const std::size_t out_n = std::max<std::size_t>(
-            1, static_cast<std::size_t>(std::lround(static_cast<double>(count) * kRhythmSampleRate / sample_rate_hz)));
-        std::vector<double> resampled(out_n);
-        const double step = static_cast<double>(count) / static_cast<double>(out_n);
-        for (std::size_t i = 0; i < out_n; ++i) {
-            const double pos = i * step;
-            const std::size_t i0 = std::min(static_cast<std::size_t>(pos), count - 1);
-            const std::size_t i1 = std::min(i0 + 1, count - 1);
-            const double frac = pos - static_cast<double>(i0);
-            resampled[i] = buf[i0] * (1.0 - frac) + buf[i1] * frac;
-        }
-        buf = std::move(resampled);
-    }
+    const std::vector<double> buf =
+        perception::linear_resample<double>(samples, count, sample_rate_hz, kRhythmSampleRate);
     std::lock_guard<std::mutex> lk(mu_);
     push_48k_locked(buf.data(), buf.size(), now_s);
 }

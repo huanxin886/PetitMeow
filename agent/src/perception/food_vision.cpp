@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/zh_text.hpp"
@@ -1041,136 +1042,110 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
         }
     }
 
-    // 8-连通域 BFS 枚举白色 X 字形候选并校验周围深色圆形底盘。
-    static constexpr int kDx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    static constexpr int kDy8[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
-    std::vector<int> labels(static_cast<std::size_t>(kNormW * kNormH), 0);
-    std::vector<Point> q;
-    q.reserve(256);
+    // 复用 L0 8-连通域 BFS 枚举白色 X 字形候选并校验周围深色圆形底盘。
+    const common::GrayView white_view{white.data(), kNormW, kNormH, kNormW};
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        white_view, common::Connectivity::Eight, &labels);
+
     std::vector<std::uint8_t> ring_v;
     std::vector<std::uint8_t> glyph_v;
     ring_v.reserve(512);
     glyph_v.reserve(256);
 
-    int cur_label = 0;
     std::optional<FriendSummaryHit> best;
     const double sx = static_cast<double>(roi.w) / static_cast<double>(kNormW);
     const double sy = static_cast<double>(roi.h) / static_cast<double>(kNormH);
 
-    for (int sy0 = 0; sy0 < kNormH; ++sy0) {
-        for (int sx0 = 0; sx0 < kNormW; ++sx0) {
-            const std::size_t sidx = static_cast<std::size_t>(sy0 * kNormW + sx0);
-            if (white[sidx] == 0 || labels[sidx] != 0) continue;
-            ++cur_label;
-            q.clear();
-            q.push_back({sx0, sy0});
-            labels[sidx] = cur_label;
-            int min_x = sx0, max_x = sx0, min_y = sy0, max_y = sy0;
-            double sum_x = 0.0, sum_y = 0.0;
-            glyph_v.clear();
+    for (std::size_t ci = 0; ci < comps.size(); ++ci) {
+        const auto& comp = comps[ci];
+        const std::int32_t cur_label = static_cast<std::int32_t>(ci) + 1;
+        const int min_x = comp.x;
+        const int min_y = comp.y;
+        const int bw = comp.w;
+        const int bh = comp.h;
+        const int area = comp.area;
+        if (bw < 10 || bw > 38 || bh < 10 || bh > 38 || area < 60 || area > 850) continue;
+        const double aspect = static_cast<double>(bw) / static_cast<double>(std::max(1, bh));
+        if (aspect < 0.58 || aspect > 1.72) continue;
 
-            for (std::size_t head = 0; head < q.size(); ++head) {
-                const Point p = q[head];
-                min_x = std::min(min_x, p.x);
-                max_x = std::max(max_x, p.x);
-                min_y = std::min(min_y, p.y);
-                max_y = std::max(max_y, p.y);
-                sum_x += static_cast<double>(p.x);
-                sum_y += static_cast<double>(p.y);
-                glyph_v.push_back(hsv.row(p.y)[p.x * 3 + 2]);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = p.x + kDx8[d];
-                    const int ny = p.y + kDy8[d];
-                    if (nx < 0 || ny < 0 || nx >= kNormW || ny >= kNormH) continue;
-                    const std::size_t nidx = static_cast<std::size_t>(ny * kNormW + nx);
-                    if (white[nidx] != 0 && labels[nidx] == 0) {
-                        labels[nidx] = cur_label;
-                        q.push_back({nx, ny});
-                    }
+        // 对齐 PR #828：5x5 X 字形几何校验（四对角白臂 + 四轴向凹口，过滤实心白圆/高亮图标误报），
+        // 同时收集当前连通域像素的 HSV V 值供前景/底盘亮度差复核。
+        double grid[5][5] = {};
+        int gcnt[5][5] = {};
+        glyph_v.clear();
+        for (int gy = 0; gy < bh; ++gy) {
+            const int cy5 = std::min(4, (gy * 5) / bh);
+            const std::uint8_t* hrow = hsv.row(min_y + gy);
+            for (int gx = 0; gx < bw; ++gx) {
+                const int cx5 = std::min(4, (gx * 5) / bw);
+                ++gcnt[cy5][cx5];
+                const std::size_t gidx = static_cast<std::size_t>((min_y + gy) * kNormW + (min_x + gx));
+                if (labels[gidx] == cur_label) {
+                    grid[cy5][cx5] += 1.0;
+                    glyph_v.push_back(hrow[(min_x + gx) * 3 + 2]);
                 }
             }
-
-            const int area = static_cast<int>(q.size());
-            const int bw = max_x - min_x + 1;
-            const int bh = max_y - min_y + 1;
-            if (bw < 10 || bw > 38 || bh < 10 || bh > 38 || area < 60 || area > 850) continue;
-            const double aspect = static_cast<double>(bw) / static_cast<double>(std::max(1, bh));
-            if (aspect < 0.58 || aspect > 1.72) continue;
-
-            // 对齐 PR #828：5x5 X 字形几何校验（四对角白臂 + 四轴向凹口，过滤实心白圆/高亮图标误报）。
-            double grid[5][5] = {};
-            int gcnt[5][5] = {};
-            for (int gy = 0; gy < bh; ++gy) {
-                const int cy5 = std::min(4, (gy * 5) / bh);
-                for (int gx = 0; gx < bw; ++gx) {
-                    const int cx5 = std::min(4, (gx * 5) / bw);
-                    ++gcnt[cy5][cx5];
-                    const std::size_t gidx = static_cast<std::size_t>((min_y + gy) * kNormW + (min_x + gx));
-                    if (labels[gidx] == cur_label) {
-                        grid[cy5][cx5] += 1.0;
-                    }
+        }
+        for (int r5 = 0; r5 < 5; ++r5) {
+            for (int c5 = 0; c5 < 5; ++c5) {
+                if (gcnt[r5][c5] > 0) {
+                    grid[r5][c5] /= static_cast<double>(gcnt[r5][c5]);
                 }
             }
-            for (int r5 = 0; r5 < 5; ++r5) {
-                for (int c5 = 0; c5 < 5; ++c5) {
-                    if (gcnt[r5][c5] > 0) {
-                        grid[r5][c5] /= static_cast<double>(gcnt[r5][c5]);
-                    }
+        }
+        const double c_min = std::min({grid[0][0], grid[0][4], grid[4][0], grid[4][4]});
+        const double c_mean = 0.25 * (grid[0][0] + grid[0][4] + grid[4][0] + grid[4][4]);
+        const double n_mean = 0.25 * (grid[0][2] + grid[4][2] + grid[2][0] + grid[2][4]);
+        if (grid[2][2] < 0.60 || c_min < 0.22 || (c_mean - n_mean) < 0.15) {
+            continue;
+        }
+
+        const double cx = comp.cx;
+        const double cy = comp.cy;
+        const double span = static_cast<double>(std::max(bw, bh));
+        const double r_in = std::max(7.5, span * 0.52);
+        const double r_out = std::max(r_in + 3.5, span * 0.78);
+        if (cx - r_out < -2.0 || cx + r_out > static_cast<double>(kNormW) + 2.0 ||
+            cy - r_out < -2.0 || cy + r_out > static_cast<double>(kNormH) + 2.0) {
+            continue;
+        }
+
+        ring_v.clear();
+        const int rx0 = std::max(0, static_cast<int>(std::floor(cx - r_out)));
+        const int rx1 = std::min(kNormW - 1, static_cast<int>(std::ceil(cx + r_out)));
+        const int ry0 = std::max(0, static_cast<int>(std::floor(cy - r_out)));
+        const int ry1 = std::min(kNormH - 1, static_cast<int>(std::ceil(cy + r_out)));
+        for (int ry = ry0; ry <= ry1; ++ry) {
+            const std::uint8_t* hrow = hsv.row(ry);
+            for (int rx = rx0; rx <= rx1; ++rx) {
+                const double dist = std::hypot(static_cast<double>(rx) - cx, static_cast<double>(ry) - cy);
+                if (dist >= r_in && dist <= r_out) {
+                    ring_v.push_back(hrow[rx * 3 + 2]);
                 }
             }
-            const double c_min = std::min({grid[0][0], grid[0][4], grid[4][0], grid[4][4]});
-            const double c_mean = 0.25 * (grid[0][0] + grid[0][4] + grid[4][0] + grid[4][4]);
-            const double n_mean = 0.25 * (grid[0][2] + grid[4][2] + grid[2][0] + grid[2][4]);
-            if (grid[2][2] < 0.60 || c_min < 0.22 || (c_mean - n_mean) < 0.15) {
-                continue;
-            }
+        }
+        if (ring_v.size() < 40u) continue;
+        const double ring_med = percentile_u8(ring_v, 0.50);
+        const double ring_p75 = percentile_u8(ring_v, 0.75);
+        const double glyph_med = percentile_u8(glyph_v, 0.50);
+        if (ring_med > 120.0 || ring_p75 > 138.0 || (glyph_med - ring_med) < 75.0) continue;
 
-            const double cx = sum_x / static_cast<double>(area);
-            const double cy = sum_y / static_cast<double>(area);
-            const double span = static_cast<double>(std::max(bw, bh));
-            const double r_in = std::max(7.5, span * 0.52);
-            const double r_out = std::max(r_in + 3.5, span * 0.78);
-            if (cx - r_out < -2.0 || cx + r_out > static_cast<double>(kNormW) + 2.0 ||
-                cy - r_out < -2.0 || cy + r_out > static_cast<double>(kNormH) + 2.0) {
-                continue;
-            }
-
-            ring_v.clear();
-            const int rx0 = std::max(0, static_cast<int>(std::floor(cx - r_out)));
-            const int rx1 = std::min(kNormW - 1, static_cast<int>(std::ceil(cx + r_out)));
-            const int ry0 = std::max(0, static_cast<int>(std::floor(cy - r_out)));
-            const int ry1 = std::min(kNormH - 1, static_cast<int>(std::ceil(cy + r_out)));
-            for (int ry = ry0; ry <= ry1; ++ry) {
-                const std::uint8_t* hrow = hsv.row(ry);
-                for (int rx = rx0; rx <= rx1; ++rx) {
-                    const double dist = std::hypot(static_cast<double>(rx) - cx, static_cast<double>(ry) - cy);
-                    if (dist >= r_in && dist <= r_out) {
-                        ring_v.push_back(hrow[rx * 3 + 2]);
-                    }
-                }
-            }
-            if (ring_v.size() < 40u) continue;
-            const double ring_med = percentile_u8(ring_v, 0.50);
-            const double ring_p75 = percentile_u8(ring_v, 0.75);
-            const double glyph_med = percentile_u8(glyph_v, 0.50);
-            if (ring_med > 120.0 || ring_p75 > 138.0 || (glyph_med - ring_med) < 75.0) continue;
-
-            const double score = glyph_med - ring_med;
-            if (!best.has_value() || score > best->score) {
-                FriendSummaryHit hit{};
-                hit.score = score;
-                hit.close_pt = {
-                    std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.x) + cx * sx)),
-                               0, frame_bgr.width() - 1),
-                    std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.y) + cy * sy)),
-                               0, frame_bgr.height() - 1),
-                };
-                hit.close_pt_720 = {
-                    static_cast<int>(std::lround(1010.0 + cx)),
-                    static_cast<int>(std::lround(78.0 + cy)),
-                };
-                best = hit;
-            }
+        const double score = glyph_med - ring_med;
+        if (!best.has_value() || score > best->score) {
+            FriendSummaryHit hit{};
+            hit.score = score;
+            hit.close_pt = {
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.x) + cx * sx)),
+                           0, frame_bgr.width() - 1),
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.y) + cy * sy)),
+                           0, frame_bgr.height() - 1),
+            };
+            hit.close_pt_720 = {
+                static_cast<int>(std::lround(1010.0 + cx)),
+                static_cast<int>(std::lround(78.0 + cy)),
+            };
+            best = hit;
         }
     }
     return best;

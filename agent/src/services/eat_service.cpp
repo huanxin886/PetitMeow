@@ -1,5 +1,4 @@
 #include "petit/services/eat_service.hpp"
-#include "eat_service_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -701,7 +700,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 }
                 break;
             }
-            if (detail::try_confirm_miracle_modal(ctx, after_fp)) { hud_fb = true; any_progress = true; continue; }
+            if (try_confirm_miracle_modal(ctx, after_fp)) { hud_fb = true; any_progress = true; continue; }
             if (dismiss_overeat_confirm(ctx, after_fp)) return overeat_ok();
             const perception::FoodPerception after_st = perceive_food(ctx, after_fp);
             if (st.hunger_zero && !after_st.hunger_zero) { hunger_cleared = true; any_progress = true; }

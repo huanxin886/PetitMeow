@@ -7,12 +7,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -1079,11 +1079,6 @@ class BlueprintPackStore(
                 out.write(buf, 0, n)
             }
             return out.toByteArray()
-        }
-
-        private fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return digest.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
         }
 
         @Throws(IOException::class)

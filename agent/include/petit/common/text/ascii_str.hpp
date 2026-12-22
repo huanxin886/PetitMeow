@@ -45,6 +45,35 @@ inline std::string to_lower_ascii(std::string_view sv) {
     return out;
 }
 
+// 零堆分配 ASCII 大小写不敏感比较（不依赖进程 locale，UTF-8 多字节按原字节比对）。
+inline bool ieq_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca - 'A' + 'a') : ca;
+        const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb - 'A' + 'a') : cb;
+        if (la != lb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 去除全部 ASCII 空白字符（保留合法 UTF-8 多字节序列），供 OCR 文本规整与友邻名/UID 匹配复用。
+inline std::string compact_ascii_ws(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char ch : sv) {
+        if (!is_ascii_space(static_cast<unsigned char>(ch))) {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
 inline bool starts_with(std::string_view sv, std::string_view prefix) noexcept {
     return sv.size() >= prefix.size() && sv.compare(0, prefix.size(), prefix) == 0;
 }

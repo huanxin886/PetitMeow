@@ -1,8 +1,7 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
-import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.time.Instant
@@ -17,7 +16,7 @@ import timber.log.Timber
 
 /**
  * 常驻收获统计持久化账本（支持钓鱼 / 赶海 / 捕虫分报告 + 未识别拾取原文留存）。
- * 依托 M0 [AtomicFileStore] 原子写入 `<storageDir>/harvest_ledger.json`，主坏回退 `.bak`、双损坏留证隔离。
+ * 依托 M0 [GuardedJsonStore] 原子写入 `<storageDir>/harvest_ledger.json`，主坏回退 `.bak`、双损坏留证隔离。
  */
 class HarvestStatsStore(
     private val storageDir: File,
@@ -42,12 +41,18 @@ class HarvestStatsStore(
     private val _commitEvents = MutableSharedFlow<HarvestSessionCommitEvent>(extraBufferCapacity = 64)
     val commitEvents: SharedFlow<HarvestSessionCommitEvent> = _commitEvents.asSharedFlow()
 
-    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
-    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+    private val guard = GuardedJsonStore(
+        storeName = "HarvestStatsStore",
+        fileProvider = { ledgerFile },
+        decoder = ::decodeValidLedger,
+        encoder = { payload -> HarvestStatsJson.encodeToString(HarvestLedgerFile.serializer(), payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
 
-    @Volatile
-    private var persistBlocked: Boolean = false
-    val isPersistBlocked: Boolean get() = persistBlocked
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     internal val storageDirectory: File
         get() = storageDir
@@ -64,43 +69,7 @@ class HarvestStatsStore(
             unrecognizedByRaw.clear()
             revisionFloorBySession.clear()
             lastAcceptedAtUs = 0L
-            val nowMs = clock()
-            val parsed = when (
-                val read = AtomicFileStore.readText(
-                    primaryFile = ledgerFile,
-                    nowEpochMs = nowMs,
-                    decoder = ::decodeValidLedger,
-                )
-            ) {
-                AtomicReadResult.NotFound -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    null
-                }
-                is AtomicReadResult.Loaded -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    read.value
-                }
-                is AtomicReadResult.RecoveredFromBackup -> {
-                    persistBlocked = false
-                    Timber.w(read.primaryError, "HarvestStatsStore recovered from .bak: %s", read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    read.value
-                }
-                is AtomicReadResult.Corrupted -> {
-                    persistBlocked = read.isDualCorruption
-                    Timber.e(
-                        read.primaryError,
-                        "HarvestStatsStore corruption [%s] dual=%s: %s",
-                        read.errorCode,
-                        read.isDualCorruption,
-                        read.message,
-                    )
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    null
-                }
-            }
+            val parsed = guard.load(nowMs = clock())
             if (parsed != null) {
                 lastAcceptedAtUs = parsed.lastAcceptedAtUs.coerceAtLeast(0L)
                 for (s in parsed.sessions) {
@@ -578,22 +547,18 @@ class HarvestStatsStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
-        val prevBlocked = persistBlocked
         val prevSessions = LinkedHashMap(sessionsById)
         val prevUnrec = LinkedHashMap(unrecognizedByRaw)
         val prevAtUs = lastAcceptedAtUs
         sessionsById.clear()
         unrecognizedByRaw.clear()
         lastAcceptedAtUs = 0L
-        persistBlocked = false
-        val ok = persistLocked(clock())
+        val nowMs = clock()
+        val ok = guard.clearAndUnblock(buildLedgerPayloadLocked(nowMs), nowMs = nowMs)
         if (!ok) {
             sessionsById.putAll(prevSessions)
             unrecognizedByRaw.putAll(prevUnrec)
             lastAcceptedAtUs = prevAtUs
-            persistBlocked = prevBlocked
-        } else {
-            _lastStorageError.value = null
         }
         publishLocked()
         ok
@@ -647,40 +612,16 @@ class HarvestStatsStore(
         return parsed
     }
 
-    private fun isValidLedgerJson(raw: String): Boolean =
-        runCatching { decodeValidLedger(raw) }.isSuccess
+    private fun buildLedgerPayloadLocked(nowMs: Long): HarvestLedgerFile = HarvestLedgerFile(
+        schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
+        updatedAtMs = nowMs,
+        lastAcceptedAtUs = lastAcceptedAtUs,
+        sessions = sessionsById.values.sortedByDescending { it.updatedAtMs },
+        unrecognized = unrecognizedByRaw.values.sortedByDescending { it.lastSeenAtMs },
+    )
 
-    private fun persistLocked(nowMs: Long): Boolean {
-        if (persistBlocked) {
-            Timber.e("Blocked harvest ledger persist due to unresolved dual corruption: %s", ledgerFile.absolutePath)
-            return false
-        }
-        val payload = HarvestLedgerFile(
-            schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
-            updatedAtMs = nowMs,
-            lastAcceptedAtUs = lastAcceptedAtUs,
-            sessions = sessionsById.values.sortedByDescending { it.updatedAtMs },
-            unrecognized = unrecognizedByRaw.values.sortedByDescending { it.lastSeenAtMs },
-        )
-        val encoded = runCatching {
-            HarvestStatsJson.encodeToString(HarvestLedgerFile.serializer(), payload)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to encode harvest stats ledger")
-        }.getOrNull() ?: return false
-
-        val result = AtomicFileStore.writeTextAtomic(
-            target = ledgerFile,
-            content = encoded,
-            maintainBackup = true,
-            existingValidator = ::isValidLedgerJson,
-        )
-        if (!result.ok) {
-            Timber.w(result.cause, "Failed to persist harvest stats ledger [%s]: %s", result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(nowMs)
-            return false
-        }
-        return true
-    }
+    private fun persistLocked(nowMs: Long): Boolean =
+        guard.save(buildLedgerPayloadLocked(nowMs), nowMs = nowMs)
 
     private fun publishLocked(nowMs: Long = clock()) {
         _state.value = HarvestLedgerSnapshot(

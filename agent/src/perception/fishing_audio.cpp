@@ -5,6 +5,8 @@
 #include <complex>
 #include <numbers>
 
+#include "petit/perception/audio_resample.hpp"
+
 namespace petit {
 
 namespace {
@@ -330,16 +332,8 @@ void AudioKnockGate::feed_float(const float* samples,
         return;
     }
     // 线性重采样到 48 kHz（适配 44.1 kHz / 16 kHz 等设备采样率）。
-    const double ratio = static_cast<double>(kKnockSampleRateHz) / static_cast<double>(sample_rate_hz);
-    const std::size_t out_n = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(count * ratio)));
-    std::vector<float> resampled(out_n);
-    for (std::size_t i = 0; i < out_n; ++i) {
-        const double src = static_cast<double>(i) / ratio;
-        const std::size_t idx0 = std::min(count - 1, static_cast<std::size_t>(src));
-        const std::size_t idx1 = std::min(count - 1, idx0 + 1);
-        const double frac = src - static_cast<double>(idx0);
-        resampled[i] = static_cast<float>((1.0 - frac) * samples[idx0] + frac * samples[idx1]);
-    }
+    const std::vector<float> resampled =
+        perception::linear_resample<float>(samples, count, sample_rate_hz, kKnockSampleRateHz);
     feed_48k_locked(resampled.data(), resampled.size(), now_s);
 }
 

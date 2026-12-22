@@ -1,20 +1,14 @@
 #include "petit/cast_calibration.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <system_error>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
+#include "petit/common/io/atomic_file.hpp"
+#include "petit/common/math/stats.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -22,8 +16,6 @@
 namespace petit {
 
 namespace {
-
-std::atomic<std::uint64_t> g_tmp_seq{0};
 
 bool is_valid_gain(double value) noexcept {
     return std::isfinite(value) && value >= kCastCalibMinGain && value <= kCastCalibMaxGain;
@@ -34,15 +26,7 @@ double round4(double value) noexcept {
 }
 
 double compute_median(std::vector<double> values) {
-    if (values.empty()) {
-        return 0.0;
-    }
-    std::sort(values.begin(), values.end());
-    const std::size_t n = values.size();
-    if ((n & 1u) != 0u) {
-        return values[n / 2u];
-    }
-    return 0.5 * (values[n / 2u - 1u] + values[n / 2u]);
+    return common::median_small(values);
 }
 
 bool parse_axis_field(const JsonValue& entry_obj,
@@ -124,56 +108,7 @@ std::map<std::string, CastGainPair, std::less<>> load_all_valid_entries(
 }
 
 bool atomic_write_json_text(const std::filesystem::path& dst_path, std::string_view text) {
-    if (dst_path.empty()) {
-        return false;
-    }
-    std::error_code ec;
-    const std::filesystem::path parent = dst_path.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        if (ec) {
-            return false;
-        }
-    }
-    const std::uint64_t seq = g_tmp_seq.fetch_add(1, std::memory_order_relaxed);
-    std::filesystem::path tmp_path = dst_path;
-    tmp_path += ".tmp." + std::to_string(seq);
-
-    auto cleanup_tmp = [&]() noexcept {
-        std::error_code rm_ec;
-        std::filesystem::remove(tmp_path, rm_ec);
-    };
-
-    {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            return false;
-        }
-        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
-            cleanup_tmp();
-            return false;
-        }
-    }
-
-#ifdef _WIN32
-    const std::wstring wtmp = tmp_path.wstring();
-    const std::wstring wdst = dst_path.wstring();
-    if (!MoveFileExW(wtmp.c_str(), wdst.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        cleanup_tmp();
-        return false;
-    }
-#else
-    std::filesystem::rename(tmp_path, dst_path, ec);
-    if (ec) {
-        cleanup_tmp();
-        return false;
-    }
-#endif
-    return true;
+    return common::write_file_atomic(dst_path, text, common::AtomicWriteMode::Fast);
 }
 
 } // namespace

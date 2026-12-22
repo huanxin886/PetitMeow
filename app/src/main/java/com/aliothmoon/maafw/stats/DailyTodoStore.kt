@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.stats
 
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.time.DayOfWeek
@@ -157,12 +157,18 @@ class DailyTodoStore(
     private val _state = MutableStateFlow(DailyTodoSnapshot.EMPTY)
     val state: StateFlow<DailyTodoSnapshot> = _state.asStateFlow()
 
-    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
-    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+    private val guard = GuardedJsonStore(
+        storeName = "DailyTodoStore",
+        fileProvider = { storeFile },
+        decoder = ::decodeValidFile,
+        encoder = { payload -> DailyTodoJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
 
-    @Volatile
-    private var persistBlocked: Boolean = false
-    val isPersistBlocked: Boolean get() = persistBlocked
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     internal val storageDirectory: File
         get() = storageDir
@@ -196,7 +202,7 @@ class DailyTodoStore(
 
     fun snapshot(): DailyTodoSnapshot = synchronized(lock) {
         val now = clock()
-        if (!persistBlocked) {
+        if (!isPersistBlocked) {
             val backup = backupLocked()
             if (applyResetIfNeededLocked(now)) {
                 if (!persistLocked(now)) {
@@ -214,36 +220,7 @@ class DailyTodoStore(
             neighborProgressById.clear()
             items.clear()
             val now = clock()
-            val parsed = when (
-                val read = AtomicFileStore.readText(
-                    primaryFile = storeFile,
-                    nowEpochMs = now,
-                    decoder = ::decodeValidFile,
-                )
-            ) {
-                AtomicReadResult.NotFound -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    null
-                }
-                is AtomicReadResult.Loaded -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    read.value
-                }
-                is AtomicReadResult.RecoveredFromBackup -> {
-                    persistBlocked = false
-                    Timber.w(read.primaryError, "DailyTodoStore recovered from .bak: %s", read.message)
-                    _lastStorageError.value = read.toErrorInfo(now)
-                    read.value
-                }
-                is AtomicReadResult.Corrupted -> {
-                    persistBlocked = read.isDualCorruption
-                    Timber.e(read.primaryError, "DailyTodoStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
-                    _lastStorageError.value = read.toErrorInfo(now)
-                    null
-                }
-            }
+            val parsed = guard.load(nowMs = now)
             if (parsed != null) {
                 currentDayKey = parsed.dayKey
                 currentWeekKey = parsed.weekKey
@@ -264,7 +241,7 @@ class DailyTodoStore(
             if (currentDayKey.isBlank()) currentDayKey = serverGameDayKey(now, zoneId)
             if (currentWeekKey.isBlank()) currentWeekKey = serverGameWeekKey(now, zoneId)
             val resetChanged = applyResetIfNeededLocked(now)
-            if (resetChanged && !persistBlocked) {
+            if (resetChanged && !isPersistBlocked) {
                 persistLocked(now)
             }
             publishLocked(now)
@@ -274,7 +251,7 @@ class DailyTodoStore(
     /** 同步已入住居民集合：新增未追踪居民、移除已迁出居民，并完整保留剩余居民的今日对话/送礼勾选态。 */
     fun syncSettledNeighbors(settledIds: Set<String>) {
         synchronized(lock) {
-            if (persistBlocked) return
+            if (isPersistBlocked) return
             val now = clock()
             val backup = backupLocked()
             val resetChanged = applyResetIfNeededLocked(now)
@@ -295,7 +272,7 @@ class DailyTodoStore(
     }
 
     fun toggleNeighborTalked(neighborId: String, talked: Boolean? = null): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -318,7 +295,7 @@ class DailyTodoStore(
     }
 
     fun toggleNeighborGifted(neighborId: String, gifted: Boolean? = null): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -341,7 +318,7 @@ class DailyTodoStore(
     }
 
     fun toggleTodoItem(itemId: String, completed: Boolean? = null): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -369,7 +346,7 @@ class DailyTodoStore(
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return null
         synchronized(lock) {
-            if (persistBlocked) return null
+            if (isPersistBlocked) return null
             val now = clock()
             val backup = backupLocked()
             applyResetIfNeededLocked(now)
@@ -394,7 +371,7 @@ class DailyTodoStore(
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return false
         synchronized(lock) {
-            if (persistBlocked) return false
+            if (isPersistBlocked) return false
             val now = clock()
             val backup = backupLocked()
             applyResetIfNeededLocked(now)
@@ -418,7 +395,7 @@ class DailyTodoStore(
     }
 
     fun deleteItem(itemId: String): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -436,7 +413,7 @@ class DailyTodoStore(
     }
 
     fun completeAllToday(): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -466,7 +443,7 @@ class DailyTodoStore(
     }
 
     fun resetToday(): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val backup = backupLocked()
         applyResetIfNeededLocked(now)
@@ -550,38 +527,17 @@ class DailyTodoStore(
         return parsed
     }
 
-    private fun isValidFileJson(raw: String): Boolean =
-        runCatching { decodeValidFile(raw) }.isSuccess
-
-    private fun persistLocked(nowMs: Long): Boolean {
-        if (persistBlocked) {
-            Timber.e("Blocked daily todo persist due to unresolved dual corruption: %s", storeFile.absolutePath)
-            return false
-        }
-        val payload = DailyTodoFile(
+    private fun persistLocked(nowMs: Long): Boolean = guard.save(
+        value = DailyTodoFile(
             schemaVersion = DAILY_TODO_SCHEMA_VERSION,
             updatedAtMs = nowMs,
             dayKey = currentDayKey,
             weekKey = currentWeekKey,
             neighborProgress = neighborProgressById.values.toList(),
             items = items.toList(),
-        )
-        val content = runCatching { DailyTodoJson.encodeToString(payload) }
-            .onFailure { err -> Timber.w(err, "Failed to encode daily todo file") }
-            .getOrNull() ?: return false
-        val result = AtomicFileStore.writeTextAtomic(
-            target = storeFile,
-            content = content,
-            maintainBackup = true,
-            existingValidator = ::isValidFileJson,
-        )
-        if (!result.ok) {
-            Timber.w(result.cause, "Failed to persist daily todo file [%s]: %s", result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(nowMs)
-            return false
-        }
-        return true
-    }
+        ),
+        nowMs = nowMs,
+    )
 
     companion object {
         const val FILE_NAME = "daily_todo.json"

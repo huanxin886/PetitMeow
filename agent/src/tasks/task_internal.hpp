@@ -219,16 +219,9 @@ inline Rect dialogue_speaker_roi(const CoordMapper& mapper) {
 // 检查主世界左上角 HUD 是否已显示「正在寻找 <目标友邻>」（定义于 explore/resident_tracking.cpp）。
 bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::string_view target_name);
 
-// 去除全部 ASCII 空白字符（保留 UTF-8 多字节序列），供友邻名匹配与对话选项归并共享。
+// 去除全部 ASCII 空白字符（委托 L0 common::compact_ascii_ws）。
 inline std::string compact_ascii_ws(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        if (!common::is_ascii_space(static_cast<unsigned char>(c))) {
-            out.push_back(c);
-        }
-    }
-    return out;
+    return common::compact_ascii_ws(sv);
 }
 
 // 友邻名模糊匹配（双向异体字别名 + >=3 字纯中文名首尾 2 字残缺容错；定义于 explore/resident_tracking.cpp）。

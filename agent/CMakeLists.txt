@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -85,11 +85,14 @@ petit_apply_android_release_lto(petit_json_lite)
 
 # L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_tasks 或上层业务头。
 add_library(petit_common STATIC
+    src/common/io/atomic_file.cpp
+    src/common/io/npy_reader.cpp
     src/common/text/sha256.cpp
     src/common/text/zh_text.cpp
     src/common/text/intl_lexicon.cpp
     src/common/vision/morphology.cpp
     src/common/vision/connected_components.cpp
+    src/common/vision/mask_ops.cpp
     src/common/vision/resize_area.cpp
     src/common/vision/image.cpp
     src/common/vision/image_ops.cpp
@@ -107,7 +110,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -185,7 +188,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -212,7 +215,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -233,7 +236,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -452,7 +455,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122201)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -1226,6 +1229,19 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_m1_common_l0 COMMAND test_m1_common_l0)
     petit_configure_test_env(test_m1_common_l0)
+
+    # Wave D1 L0 底座去重与 I/O 原语单测（仅链接 petit_common，物理验证 L0 零向上依赖）
+    add_executable(test_common_io_dedup tests/test_common_io_dedup.cpp)
+    target_link_libraries(test_common_io_dedup PRIVATE petit_common)
+    target_include_directories(test_common_io_dedup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_common_io_dedup PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_common_io_dedup PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_common_io_dedup COMMAND test_common_io_dedup)
+    petit_configure_test_env(test_common_io_dedup 20)
 
     # M1-A 全量基座单测：common 全模块、resize_area 精度对比、ErrorCode/Result/LogRateLimiter 与 37 Action TASK_RESULT
     add_executable(test_m1_common_base

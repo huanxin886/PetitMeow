@@ -6,13 +6,13 @@ import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
@@ -555,17 +555,7 @@ class DatasetCaptureStore(
                 .ifEmpty { "shot" }
 
         /** 计算字节数组的小写十六进制 SHA-256 摘要，供单图上传器做近期去重 */
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            val hex = CharArray(digest.size * 2)
-            val table = "0123456789abcdef"
-            for (i in digest.indices) {
-                val v = digest[i].toInt() and 0xFF
-                hex[i * 2] = table[v ushr 4]
-                hex[i * 2 + 1] = table[v and 0x0F]
-            }
-            return String(hex)
-        }
+        fun sha256Hex(bytes: ByteArray): String = coreSha256Hex(bytes)
 
         /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，保持原始宽高比 */
         internal fun scaleDimensionsToMaxLongSide(

@@ -1,14 +1,10 @@
 package com.aliothmoon.maafw.flower
 
 import android.content.Context
-import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.io.IOException
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,13 +33,19 @@ class FlowerWorkbenchStore(private val context: Context) {
     private val stateFile: File
         get() = File(context.filesDir, "flower_workbench_state.json")
 
-    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
-    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+    private val guard = GuardedJsonStore(
+        storeName = "FlowerWorkbenchStore",
+        fileProvider = { stateFile },
+        decoder = { raw -> json.decodeFromString<PersistedState>(raw) },
+        encoder = { state -> json.encodeToString(state) },
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
 
     /** 主备双损坏后置位，阻断自动写盘静默覆写原路径；仅显式 [clearAll] 或外部修复后 [loadState] 解除。 */
-    @Volatile
-    private var persistBlocked: Boolean = false
-    val isPersistBlocked: Boolean get() = persistBlocked
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     @Volatile
     private var cachedDetails: Map<String, FlowerDetailEntry>? = null
@@ -59,51 +61,8 @@ class FlowerWorkbenchStore(private val context: Context) {
         return loaded
     }
 
-    private fun decodeState(raw: String): PersistedState =
-        json.decodeFromString<PersistedState>(raw)
-
-    private fun isValidStateJson(raw: String): Boolean =
-        runCatching { decodeState(raw) }.isSuccess
-
     fun loadState(): PersistedState = synchronized(ioLock) {
-        val file = stateFile
-        val nowMs = System.currentTimeMillis()
-        val raw = when (
-            val read = AtomicFileStore.readText(
-                primaryFile = file,
-                nowEpochMs = nowMs,
-                decoder = ::decodeState,
-            )
-        ) {
-            AtomicReadResult.NotFound -> {
-                persistBlocked = false
-                _lastStorageError.value = null
-                return@synchronized PersistedState()
-            }
-            is AtomicReadResult.Loaded -> {
-                persistBlocked = false
-                _lastStorageError.value = null
-                read.value
-            }
-            is AtomicReadResult.RecoveredFromBackup -> {
-                persistBlocked = false
-                Timber.w(read.primaryError, "FlowerWorkbenchStore recovered from .bak: %s", read.message)
-                _lastStorageError.value = read.toErrorInfo(nowMs)
-                read.value
-            }
-            is AtomicReadResult.Corrupted -> {
-                persistBlocked = read.isDualCorruption
-                Timber.e(
-                    read.primaryError,
-                    "FlowerWorkbenchStore corruption [%s] dual=%s: %s",
-                    read.errorCode,
-                    read.isDualCorruption,
-                    read.message,
-                )
-                _lastStorageError.value = read.toErrorInfo(nowMs)
-                return@synchronized PersistedState()
-            }
-        }
+        val raw = guard.load() ?: return@synchronized PersistedState()
         val sanitizedInv = raw.inventory
             .filterKeys { it in FlowerCatalog.KNOWN_FLOWER_KEYS }
             .mapValues { (_, v) -> FlowerBoardAndJournal.clampQty(v) }
@@ -119,38 +78,12 @@ class FlowerWorkbenchStore(private val context: Context) {
     }
 
     fun saveState(state: PersistedState): Result<Unit> = synchronized(ioLock) {
-        if (persistBlocked) {
-            val msg = "Blocked flower workbench persist due to unresolved dual corruption: ${stateFile.absolutePath}"
-            Timber.e(msg)
-            return@synchronized Result.failure(IOException(msg))
-        }
-        val payload = runCatching { json.encodeToString(state) }.getOrElse { return@synchronized Result.failure(it) }
-        val result = AtomicFileStore.writeTextAtomic(
-            target = stateFile,
-            content = payload,
-            maintainBackup = true,
-            existingValidator = ::isValidStateJson,
-        )
-        if (result.ok) {
-            Result.success(Unit)
-        } else {
-            Timber.w(result.cause, "FlowerWorkbenchStore persist failed [%s]: %s", result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(System.currentTimeMillis())
-            Result.failure(result.cause ?: IOException(result.errorMessage ?: "Failed to persist flower workbench state"))
-        }
+        guard.saveResult(state)
     }
 
     /** 显式清空工作台持久化状态并解除双损坏写保护。 */
     fun clearAll(): Result<Unit> = synchronized(ioLock) {
-        val prevBlocked = persistBlocked
-        persistBlocked = false
-        val res = saveState(PersistedState())
-        if (res.isFailure) {
-            persistBlocked = prevBlocked
-        } else {
-            _lastStorageError.value = null
-        }
-        res
+        guard.clearAndUnblockResult(PersistedState())
     }
 
     companion object {

@@ -12,15 +12,9 @@
 #include <system_error>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <cstdio>
-#endif
-
+#include "petit/common/io/atomic_file.hpp"
+#include "petit/common/io/binary_le.hpp"
+#include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::blueprint {
@@ -37,17 +31,8 @@ constexpr std::int32_t kMaxNvdbVertsPerTile = 1 << 22;
 constexpr double kBtidCentroidTolerance = 1e-3;
 constexpr float kTransformTolerance = 1e-4f;
 
-std::uint16_t read_le16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>(p[0]) |
-           static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8);
-}
-
-std::uint32_t read_le32(const std::uint8_t* p) {
-    return static_cast<std::uint32_t>(p[0]) |
-           (static_cast<std::uint32_t>(p[1]) << 8) |
-           (static_cast<std::uint32_t>(p[2]) << 16) |
-           (static_cast<std::uint32_t>(p[3]) << 24);
-}
+using petit::common::read_le16;
+using petit::common::read_le32;
 
 std::int16_t read_i16(const std::uint8_t* p) {
     const std::uint16_t u = read_le16(p);
@@ -81,126 +66,6 @@ bool checked_mul(std::size_t a, std::size_t b, std::size_t& out) {
     out = a * b;
     return true;
 }
-
-// --------------------------- 标准 FIPS 180-4 SHA-256 ---------------------------
-
-constexpr std::array<std::uint32_t, 64> kSha256K = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
-    0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
-    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u, 0xe49b69c1u, 0xefbe4786u,
-    0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u,
-    0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
-    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u, 0xa2bfe8a1u, 0xa81a664bu,
-    0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au,
-    0x5b9cca4fu, 0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
-    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-};
-
-inline std::uint32_t rotr32(std::uint32_t x, int n) {
-    return (x >> n) | (x << (32 - n));
-}
-
-class Sha256 {
-public:
-    Sha256() { reset(); }
-
-    void reset() {
-        h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-              0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
-        buf_.fill(0);
-        buf_len_ = 0;
-        total_len_ = 0;
-    }
-
-    void update(const void* data, std::size_t len) {
-        const auto* p = static_cast<const std::uint8_t*>(data);
-        total_len_ += len;
-        while (len > 0) {
-            const std::size_t take = std::min(len, buf_.size() - buf_len_);
-            std::memcpy(buf_.data() + buf_len_, p, take);
-            buf_len_ += take;
-            p += take;
-            len -= take;
-            if (buf_len_ == buf_.size()) {
-                compress(buf_.data());
-                buf_len_ = 0;
-            }
-        }
-    }
-
-    std::string finish_hex() {
-        const std::uint64_t bit_len = total_len_ * 8u;
-        buf_[buf_len_++] = 0x80u;
-        if (buf_len_ > 56u) {
-            while (buf_len_ < 64u) buf_[buf_len_++] = 0;
-            compress(buf_.data());
-            buf_len_ = 0;
-        }
-        while (buf_len_ < 56u) buf_[buf_len_++] = 0;
-        for (int i = 7; i >= 0; --i) {
-            buf_[buf_len_++] = static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu);
-        }
-        compress(buf_.data());
-        static constexpr char kHex[] = "0123456789abcdef";
-        std::string out;
-        out.reserve(64);
-        for (const std::uint32_t v : h_) {
-            for (int shift = 28; shift >= 0; shift -= 4) {
-                out.push_back(kHex[(v >> shift) & 0x0Fu]);
-            }
-        }
-        return out;
-    }
-
-private:
-    void compress(const std::uint8_t* block) {
-        std::array<std::uint32_t, 64> w{};
-        for (std::size_t i = 0; i < 16; ++i) {
-            w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
-                   (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
-                   (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
-                   static_cast<std::uint32_t>(block[i * 4 + 3]);
-        }
-        for (std::size_t i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
-        std::uint32_t e = h_[4], f = h_[5], g = h_[6], h = h_[7];
-        for (std::size_t i = 0; i < 64; ++i) {
-            const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const std::uint32_t ch = (e & f) ^ (~e & g);
-            const std::uint32_t t1 = h + S1 + ch + kSha256K[i] + w[i];
-            const std::uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t t2 = S0 + maj;
-            h = g;
-            g = f;
-            f = e;
-            e = d + t1;
-            d = c;
-            c = b;
-            b = a;
-            a = t1 + t2;
-        }
-        h_[0] += a;
-        h_[1] += b;
-        h_[2] += c;
-        h_[3] += d;
-        h_[4] += e;
-        h_[5] += f;
-        h_[6] += g;
-        h_[7] += h;
-    }
-
-    std::array<std::uint32_t, 8> h_{};
-    std::array<std::uint8_t, 64> buf_{};
-    std::size_t buf_len_ = 0;
-    std::uint64_t total_len_ = 0;
-};
 
 // --------------------------- 文件与路径工具 ---------------------------
 
@@ -252,22 +117,6 @@ bool is_same_or_subpath(const fs::path& candidate, const fs::path& parent) {
     return c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == '/';
 }
 
-Result<bool> atomic_replace_file(const fs::path& tmp_path, const fs::path& target_path) {
-#ifdef _WIN32
-    if (!MoveFileExW(tmp_path.c_str(), target_path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        return Result<bool>::failure("MoveFileExW failed with code " + std::to_string(err));
-    }
-    return Result<bool>::success(true);
-#else
-    if (std::rename(tmp_path.c_str(), target_path.c_str()) != 0) {
-        return Result<bool>::failure("rename failed for " + target_path.generic_string());
-    }
-    return Result<bool>::success(true);
-#endif
-}
-
 std::string unique_nonce() {
     static std::atomic<std::uint64_t> counter{1};
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -275,27 +124,10 @@ std::string unique_nonce() {
 }
 
 Result<bool> atomic_write_text_file(const fs::path& target_path, std::string_view content) {
-    std::error_code ec;
-    if (target_path.has_parent_path()) fs::create_directories(target_path.parent_path(), ec);
-    const fs::path tmp_path = target_path.parent_path() /
-                              (target_path.filename().string() + ".tmp." + unique_nonce());
-    {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            return Result<bool>::failure("cannot create temp file: " + tmp_path.generic_string());
-        }
-        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
-            fs::remove(tmp_path, ec);
-            return Result<bool>::failure("temp file write failed: " + tmp_path.generic_string());
-        }
-    }
-    auto rep = atomic_replace_file(tmp_path, target_path);
-    if (!rep.ok()) {
-        fs::remove(tmp_path, ec);
-        return rep;
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            target_path, content, petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
     }
     return Result<bool>::success(true);
 }
@@ -737,7 +569,7 @@ std::string_view to_string(TileDiffKind kind) noexcept {
 }
 
 std::string sha256_hex(std::span<const std::uint8_t> data) {
-    Sha256 sha;
+    petit::common::Sha256Hasher sha;
     if (!data.empty()) sha.update(data.data(), data.size());
     return sha.finish_hex();
 }
@@ -751,11 +583,11 @@ Result<std::string> sha256_file_hex(const fs::path& path) {
 std::string make_anonymous_account_key(std::string_view raw_account_token,
                                        std::string_view domain_salt) {
     if (raw_account_token.empty()) return {};
-    Sha256 sha;
-    sha.update(domain_salt.data(), domain_salt.size());
+    petit::common::Sha256Hasher sha;
+    sha.update(domain_salt);
     constexpr char kSep = ':';
     sha.update(&kSep, 1);
-    sha.update(raw_account_token.data(), raw_account_token.size());
+    sha.update(raw_account_token);
     return "acct_" + sha.finish_hex().substr(0, 32);
 }
 
@@ -1109,7 +941,7 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
             std::array<std::uint8_t, kVandHeaderBytes> masked_hdr{};
             std::memcpy(masked_hdr.data(), tp, kVandHeaderBytes);
             masked_hdr[60] = masked_hdr[61] = masked_hdr[62] = masked_hdr[63] = 0;
-            Sha256 masked_sha;
+            petit::common::Sha256Hasher masked_sha;
             masked_sha.update(masked_hdr.data(), masked_hdr.size());
             if (tile_len > kVandHeaderBytes) {
                 masked_sha.update(tp + kVandHeaderBytes, tile_len - kVandHeaderBytes);

@@ -1,25 +1,14 @@
 #include "petit/perception/onnx/ep_policy.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <system_error>
-#include <thread>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
@@ -264,41 +253,11 @@ Result<void> NnapiProbeCache::save_to_disk() const {
     }
     root.set("entries", std::move(entries_obj));
     const std::string content = root.dump();
-
-    static std::atomic<std::uint64_t> tmp_seq{0u};
-    const std::uint64_t seq = tmp_seq.fetch_add(1u, std::memory_order_relaxed);
-    const auto tid_hash = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    std::filesystem::path tmp_path = cache_path_;
-    tmp_path += ".tmp." + std::to_string(seq) + "." + std::to_string(tid_hash);
-    {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to open nnapi cache tmp file");
-        }
-        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            std::error_code rm_ec;
-            std::filesystem::remove(tmp_path, rm_ec);
-            return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to write nnapi cache tmp file");
-        }
+    std::string write_err;
+    if (!common::write_file_atomic(
+            cache_path_, content, common::AtomicWriteMode::Fast, &write_err, /*create_parent_dirs=*/false)) {
+        return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to write nnapi cache: " + write_err);
     }
-#ifdef _WIN32
-    if (!::MoveFileExW(tmp_path.c_str(),
-                       cache_path_.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        std::error_code rm_ec;
-        std::filesystem::remove(tmp_path, rm_ec);
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to atomically move nnapi cache");
-    }
-#else
-    std::filesystem::rename(tmp_path, cache_path_, ec);
-    if (ec) {
-        std::error_code rm_ec;
-        std::filesystem::remove(tmp_path, rm_ec);
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to atomically move nnapi cache");
-    }
-#endif
     return Result<void>::success();
 }
 

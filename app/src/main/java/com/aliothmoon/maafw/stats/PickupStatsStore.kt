@@ -2,7 +2,7 @@ package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.time.ZoneId
@@ -195,12 +195,18 @@ class PickupStatsStore(
     private val _state = MutableStateFlow(PickupStatsSnapshot.EMPTY)
     val state: StateFlow<PickupStatsSnapshot> = _state.asStateFlow()
 
-    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
-    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+    private val guard = GuardedJsonStore(
+        storeName = "PickupStatsStore",
+        fileProvider = { ledgerFile },
+        decoder = ::decodeValidLedger,
+        encoder = { payload -> PickupStatsJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
 
-    @Volatile
-    private var persistBlocked: Boolean = false
-    val isPersistBlocked: Boolean get() = persistBlocked
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     internal val storageDirectory: File
         get() = storageDir
@@ -216,37 +222,7 @@ class PickupStatsStore(
             dailyByDay.clear()
             allTimeByKey.clear()
             recentDedupAtMs.clear()
-            val nowMs = clock()
-            val parsed = when (
-                val read = AtomicFileStore.readText(
-                    primaryFile = ledgerFile,
-                    nowEpochMs = nowMs,
-                    decoder = ::decodeValidLedger,
-                )
-            ) {
-                AtomicReadResult.NotFound -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    null
-                }
-                is AtomicReadResult.Loaded -> {
-                    persistBlocked = false
-                    _lastStorageError.value = null
-                    read.value
-                }
-                is AtomicReadResult.RecoveredFromBackup -> {
-                    persistBlocked = false
-                    Timber.w(read.primaryError, "PickupStatsStore recovered from .bak: %s", read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    read.value
-                }
-                is AtomicReadResult.Corrupted -> {
-                    persistBlocked = read.isDualCorruption
-                    Timber.e(read.primaryError, "PickupStatsStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    null
-                }
-            }
+            val parsed = guard.load(nowMs = clock())
             if (parsed != null) {
                 for ((day, list) in parsed.dailyByDay) {
                     if (day.isBlank()) continue
@@ -274,7 +250,7 @@ class PickupStatsStore(
     ): Boolean {
         val parsed = normalizerProvider().parse(rawText, explicitQuantity) ?: return false
         synchronized(lock) {
-            if (persistBlocked) return false
+            if (isPersistBlocked) return false
             val dedupKey = "${source.wire}|${parsed.itemName}|${parsed.quantity}"
             val prevAt = recentDedupAtMs[dedupKey]
             if (prevAt != null && timestampMs >= prevAt && (timestampMs - prevAt) < dedupWindowMs) {
@@ -334,26 +310,21 @@ class PickupStatsStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
-        val prevBlocked = persistBlocked
         val backup = snapshotStateLocked()
         dailyByDay.clear()
         allTimeByKey.clear()
         recentDedupAtMs.clear()
-        persistBlocked = false
         val now = clock()
-        val ok = persistLocked(now)
+        val ok = guard.clearAndUnblock(buildLedgerFileLocked(now), nowMs = now)
         if (!ok) {
             restoreStateLocked(backup)
-            persistBlocked = prevBlocked
-        } else {
-            _lastStorageError.value = null
         }
         publishLocked(now)
         ok
     }
 
     fun clearToday(): Boolean = synchronized(lock) {
-        if (persistBlocked) return false
+        if (isPersistBlocked) return false
         val now = clock()
         val today = serverGameDayKey(now, zoneId)
         val removedDay = dailyByDay.remove(today) ?: return false
@@ -424,30 +395,8 @@ class PickupStatsStore(
         return parsed
     }
 
-    private fun isValidLedgerJson(raw: String): Boolean =
-        runCatching { decodeValidLedger(raw) }.isSuccess
-
-    private fun persistLocked(nowMs: Long): Boolean {
-        if (persistBlocked) {
-            Timber.e("Blocked pickup ledger persist due to unresolved dual corruption: %s", ledgerFile.absolutePath)
-            return false
-        }
-        val content = runCatching { PickupStatsJson.encodeToString(buildLedgerFileLocked(nowMs)) }
-            .onFailure { err -> Timber.w(err, "Failed to encode pickup ledger") }
-            .getOrNull() ?: return false
-        val result = AtomicFileStore.writeTextAtomic(
-            target = ledgerFile,
-            content = content,
-            maintainBackup = true,
-            existingValidator = ::isValidLedgerJson,
-        )
-        if (!result.ok) {
-            Timber.w(result.cause, "Failed to persist pickup ledger [%s]: %s", result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(nowMs)
-            return false
-        }
-        return true
-    }
+    private fun persistLocked(nowMs: Long): Boolean =
+        guard.save(buildLedgerFileLocked(nowMs), nowMs = nowMs)
 
     companion object {
         const val PHASE_PICKUP_ITEM = "pickup_item"

@@ -1,11 +1,12 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
@@ -114,14 +115,7 @@ class AccountScopedStats(
     private var currentHourly = FishingHourlyFile()
     private var lastDispatchedDirs: Triple<File, File, File>? = null
     @Volatile
-    private var indexPersistBlocked: Boolean = false
-    @Volatile
-    private var hourlyPersistBlocked: Boolean = false
-    @Volatile
     private var saltCorrupted: Boolean = false
-
-    val isPersistBlocked: Boolean get() = indexPersistBlocked
-    val isSaltCorrupted: Boolean get() = saltCorrupted
 
     private val _registryState = MutableStateFlow(AccountRegistrySnapshot())
     val registryState: StateFlow<AccountRegistrySnapshot> = _registryState.asStateFlow()
@@ -131,6 +125,35 @@ class AccountScopedStats(
 
     private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
     val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
+    private val indexGuard = GuardedJsonStore(
+        storeName = "AccountScopedStats.index",
+        fileProvider = { indexFile },
+        decoder = ::decodeValidIndex,
+        encoder = { data -> AccountStatsJson.encodeToString(AccountIndexFile.serializer(), data) },
+        clock = clock,
+        sharedErrorFlow = _lastStorageError,
+        clearErrorOnHealthyLoad = true,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    private val hourlyGuard = GuardedJsonStore(
+        storeName = "AccountScopedStats.hourly",
+        fileProvider = { hourlyFileFor(DEFAULT_ACCOUNT_KEY) },
+        decoder = ::decodeValidHourly,
+        encoder = { data -> AccountStatsJson.encodeToString(FishingHourlyFile.serializer(), data) },
+        clock = clock,
+        sharedErrorFlow = _lastStorageError,
+        clearErrorOnHealthyLoad = false,
+        clearErrorOnUnblockSuccess = false,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val isPersistBlocked: Boolean get() = indexGuard.isPersistBlocked
+    internal val isHourlyPersistBlocked: Boolean get() = hourlyGuard.isPersistBlocked
+    val isSaltCorrupted: Boolean get() = saltCorrupted
 
     init {
         reload()
@@ -184,38 +207,8 @@ class AccountScopedStats(
                 return false
             }
             accountsByKey.clear()
-            val nowMs = clock()
             var repairedUnrecognizedActive = false
-            val parsed = when (
-                val read = AtomicFileStore.readText(
-                    primaryFile = indexFile,
-                    nowEpochMs = nowMs,
-                    decoder = ::decodeValidIndex,
-                )
-            ) {
-                AtomicReadResult.NotFound -> {
-                    indexPersistBlocked = false
-                    _lastStorageError.value = null
-                    null
-                }
-                is AtomicReadResult.Loaded -> {
-                    indexPersistBlocked = false
-                    _lastStorageError.value = null
-                    read.value
-                }
-                is AtomicReadResult.RecoveredFromBackup -> {
-                    indexPersistBlocked = false
-                    Timber.w(read.primaryError, "AccountScopedStats recovered index from .bak: %s", read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    read.value
-                }
-                is AtomicReadResult.Corrupted -> {
-                    indexPersistBlocked = read.isDualCorruption
-                    Timber.e(read.primaryError, "AccountScopedStats index corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
-                    _lastStorageError.value = read.toErrorInfo(nowMs)
-                    null
-                }
-            }
+            val parsed = indexGuard.load(nowMs = clock())
             if (parsed != null) {
                 multiAccountEnabled = parsed.multiAccountEnabled
                 nextSlotNumber = parsed.nextSlotNumber.coerceAtLeast(1)
@@ -398,11 +391,13 @@ class AccountScopedStats(
 
     fun clearCurrentHourly(): Boolean = synchronized(lock) {
         val effective = effectiveAccountKeyLocked()
-        val prevBlocked = hourlyPersistBlocked
-        currentHourly = FishingHourlyFile(schemaVersion = 1, updatedAtMs = clock())
-        hourlyPersistBlocked = false
-        val ok = persistHourlyLocked(hourlyFileFor(effective), currentHourly)
-        if (!ok) hourlyPersistBlocked = prevBlocked
+        val nowMs = clock()
+        currentHourly = FishingHourlyFile(schemaVersion = 1, updatedAtMs = nowMs)
+        val ok = hourlyGuard.clearAndUnblock(
+            emptyValue = currentHourly,
+            targetFile = hourlyFileFor(effective),
+            nowMs = nowMs,
+        )
         publishHourlyLocked()
         ok
     }
@@ -597,89 +592,22 @@ class AccountScopedStats(
         return parsed
     }
 
-    private fun readHourlyOrEmpty(file: File): FishingHourlyFile {
-        val nowMs = clock()
-        return when (
-            val read = AtomicFileStore.readText(
-                primaryFile = file,
-                nowEpochMs = nowMs,
-                decoder = ::decodeValidHourly,
-            )
-        ) {
-            AtomicReadResult.NotFound -> {
-                hourlyPersistBlocked = false
-                FishingHourlyFile()
-            }
-            is AtomicReadResult.Loaded -> {
-                hourlyPersistBlocked = false
-                read.value
-            }
-            is AtomicReadResult.RecoveredFromBackup -> {
-                hourlyPersistBlocked = false
-                Timber.w(read.primaryError, "AccountScopedStats recovered hourly from .bak: %s", read.message)
-                _lastStorageError.value = read.toErrorInfo(nowMs)
-                read.value
-            }
-            is AtomicReadResult.Corrupted -> {
-                hourlyPersistBlocked = true
-                Timber.e(read.primaryError, "AccountScopedStats hourly dual corruption [%s]: %s", read.errorCode, read.message)
-                _lastStorageError.value = read.toErrorInfo(nowMs)
-                FishingHourlyFile()
-            }
-        }
-    }
+    private fun readHourlyOrEmpty(file: File): FishingHourlyFile =
+        hourlyGuard.load(targetFile = file, nowMs = clock()) ?: FishingHourlyFile()
 
-    private fun persistIndexLocked(): Boolean {
-        if (indexPersistBlocked) {
-            Timber.e("Blocked account_index.json persist due to unresolved dual corruption")
-            return false
-        }
-        return writeAtomicJson(
-            target = indexFile,
-            content = AccountStatsJson.encodeToString(
-                AccountIndexFile.serializer(),
-                AccountIndexFile(
-                    schemaVersion = ACCOUNT_INDEX_SCHEMA_VERSION,
-                    multiAccountEnabled = multiAccountEnabled,
-                    activeAccountKey = activeAccountKey,
-                    nextSlotNumber = nextSlotNumber,
-                    accounts = accountsByKey.values.sortedBy { it.slotNumber },
-                ),
-            ),
-            existingValidator = { raw -> runCatching { decodeValidIndex(raw) }.isSuccess },
-        )
-    }
+    private fun persistIndexLocked(): Boolean = indexGuard.save(
+        value = AccountIndexFile(
+            schemaVersion = ACCOUNT_INDEX_SCHEMA_VERSION,
+            multiAccountEnabled = multiAccountEnabled,
+            activeAccountKey = activeAccountKey,
+            nextSlotNumber = nextSlotNumber,
+            accounts = accountsByKey.values.sortedBy { it.slotNumber },
+        ),
+        nowMs = clock(),
+    )
 
-    private fun persistHourlyLocked(file: File, data: FishingHourlyFile): Boolean {
-        if (hourlyPersistBlocked) {
-            Timber.e("Blocked hourly_stats.json persist due to unresolved dual corruption: %s", file.absolutePath)
-            return false
-        }
-        return writeAtomicJson(
-            target = file,
-            content = AccountStatsJson.encodeToString(FishingHourlyFile.serializer(), data),
-            existingValidator = { raw -> runCatching { decodeValidHourly(raw) }.isSuccess },
-        )
-    }
-
-    private fun writeAtomicJson(
-        target: File,
-        content: String,
-        existingValidator: (String) -> Boolean,
-    ): Boolean {
-        val result = AtomicFileStore.writeTextAtomic(
-            target = target,
-            content = content,
-            maintainBackup = true,
-            existingValidator = existingValidator,
-        )
-        if (!result.ok) {
-            Timber.w(result.cause, "Failed to persist stats json %s [%s]: %s", target.name, result.errorCode, result.errorMessage)
-            _lastStorageError.value = result.toErrorInfo(clock())
-            return false
-        }
-        return true
-    }
+    private fun persistHourlyLocked(file: File, data: FishingHourlyFile): Boolean =
+        hourlyGuard.save(value = data, targetFile = file, nowMs = clock())
 
     private fun publishLocked() {
         val hasUnrec = File(File(statsRootDir, "accounts"), UNRECOGNIZED_ACCOUNT_KEY).exists() ||
@@ -740,10 +668,7 @@ class AccountScopedStats(
         /** 计算本地加盐 SHA-256 账号键（`acct_<16hex>`），仅接受已通过 9 位校验的 UID。 */
         fun computeSaltedAccountKey(uid: String, saltHex: String): String {
             require(isValidGameUid(uid)) { "UID must be exact 9 ASCII digits" }
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest("$saltHex:$uid".toByteArray(Charsets.UTF_8))
-            val hex = digest.joinToString("") { "%02x".format(it) }
-            return "acct_${hex.take(16)}"
+            return "acct_${sha256ShortHex("$saltHex:$uid", 16)}"
         }
 
         private fun sanitizeKey(key: String): String =

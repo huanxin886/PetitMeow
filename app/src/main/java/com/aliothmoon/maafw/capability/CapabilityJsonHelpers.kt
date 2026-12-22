@@ -8,6 +8,7 @@ import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.ZipSafety
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -21,7 +22,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -355,18 +355,7 @@ internal fun sanitizeTag(raw: String?): String {
     return cleaned.ifEmpty { "frame" }
 }
 
-internal fun sha256Hex(file: File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val buf = ByteArray(16 * 1024)
-    file.inputStream().use { input ->
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            digest.update(buf, 0, n)
-        }
-    }
-    return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
-}
+internal fun sha256Hex(file: File): String = coreSha256Hex(file)
 
 internal fun round4(v: Double): Double = (v * 10_000.0).roundToInt() / 10_000.0
 

@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.notification
 
 import androidx.compose.runtime.Immutable
+import com.aliothmoon.maafw.stats.serverGameDayKey
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /**
  * #1268 星订单单段免打扰时间窗（左闭右开 `[fromHour, untilHour)`，支持跨午夜如 `23..8`）。
@@ -261,10 +261,7 @@ class StarOrderDailyQuotaTracker(
 ) {
     private val exhaustedByDayAndAccount = LinkedHashMap<String, MutableSet<String>>()
 
-    fun gameDayKey(epochMs: Long): String {
-        val local = Instant.ofEpochMilli(epochMs).atZone(zoneId).minusHours(GAME_DAY_ROLLOVER_HOUR)
-        return DAY_FMT.format(local.toLocalDate())
-    }
+    fun gameDayKey(epochMs: Long): String = serverGameDayKey(epochMs, zoneId)
 
     fun isKnownAccount(accountKey: String?): Boolean = normalizeKnownAccount(accountKey) != null
 
@@ -309,9 +306,7 @@ class StarOrderDailyQuotaTracker(
     }
 
     companion object {
-        private const val GAME_DAY_ROLLOVER_HOUR: Long = 6L
         private const val PLACEHOLDER_ACCOUNT_ID: String = "default"
-        private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
         private val ACCOUNT_REGEX = Regex("^CN:[0-9]{6,32}$")
     }
 }
