@@ -226,6 +226,11 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
                                                       const CoordMapper* mapper = nullptr,
                                                       const BeachSegResult* beach_seg_res = nullptr);
 
+// 仅按场景几何与帧率保护快路判断是否需要触发 beach_seg 协同（不要求 beach_seg 已加载，便于真按需懒加载）。
+bool needs_beach_seg_synergy(const ImageView& frame_bgr,
+                             const CoastalSceneSegment& base_scene,
+                             bool force_beach_seg = false);
+
 // 在已有 coastal_seg 场景上按帧率保护快路门控串行补跑 beach_seg（供双模型并行汇合后复用，严禁并发超核）。
 void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
                                        CoastalSceneSegment& scene,

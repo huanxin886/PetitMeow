@@ -269,7 +269,7 @@ class OpTimingAggregatorTest {
         assertNotNull(safe)
         val encoded = Json.encodeToString(safe!!)
 
-        // 验证全部 cat 属于 17 类白名单
+        // 验证全部 cat 属于 18 类白名单
         assertTrue(safe.topOps.all { it.cat in OP_TIMING_ALLOWED_CATEGORIES })
         assertEquals("fish_det", safe.topOps[0].tag)
         assertEquals("inference", safe.topOps[0].cat)
@@ -412,5 +412,61 @@ class OpTimingAggregatorTest {
         assertFalse(normalized.endsWith('_'))
         assertEquals("detect_fishing_fish_det_v2", normalizeOpTracerModelTag("detect/fishing/fish-det.v2"))
         assertEquals(13.0, weightedMergeP50(10.0, 30L, 22.0, 10L), 1e-6)
+    }
+
+    @Test
+    fun `model_load category is whitelisted, aggregated, and kept distinct from inference buckets`() {
+        assertTrue("model_load" in OP_TIMING_ALLOWED_CATEGORIES)
+        val agg = OpTimingAggregator()
+        agg.recordTaskTiming(
+            TaskTimingSummary(
+                task = "PetitFixedFishing",
+                action = "PetitFixedFishing",
+                domain = "fishing",
+                rounds = 2,
+                elapsedMs = 1500.0,
+                ops = listOf(
+                    OpTimingEntry(
+                        cat = "model_load",
+                        tag = "load_coastal_seg",
+                        count = 1L,
+                        errors = 0L,
+                        coldCalls = 1L,
+                        ep = "XNNPACK",
+                        totalMs = 142.3,
+                        exclMs = 142.3,
+                        avgMs = 142.3,
+                        p50Ms = 142.3,
+                        p95Ms = 142.3,
+                        maxMs = 142.3,
+                    ),
+                    OpTimingEntry(
+                        cat = "inference",
+                        tag = "coastal_seg",
+                        count = 5L,
+                        errors = 0L,
+                        coldCalls = 1L,
+                        ep = "XNNPACK",
+                        totalMs = 80.0,
+                        exclMs = 80.0,
+                        avgMs = 16.0,
+                        p50Ms = 15.0,
+                        p95Ms = 20.0,
+                        maxMs = 21.0,
+                    ),
+                ),
+            ),
+        )
+        val snap = agg.snapshot()
+        val loadOp = snap.opTimings.firstOrNull { it.cat == "model_load" && it.tag == "load_coastal_seg" }
+        assertNotNull(loadOp)
+        assertEquals(142.3, loadOp!!.totalMs, 1e-6)
+        assertEquals("XNNPACK", loadOp.ep)
+        // model_load 不应混入纯推理的 modelTimings 分桶
+        assertEquals(1, snap.modelTimings.size)
+        assertEquals("coastal_seg", snap.modelTimings[0].model)
+        val telemetry = agg.toSafeTelemetrySummary()
+        assertNotNull(telemetry)
+        assertTrue(telemetry!!.topOps.any { it.cat == "model_load" && it.tag == "load_coastal_seg" })
     }
 }

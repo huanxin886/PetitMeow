@@ -72,11 +72,13 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
         target_note += ")";
     }
+    const FishDetectorOnnx* entry_fish_ai =
+        (cfg.use_onnx && ctx.coastal_ai != nullptr) ? ctx.coastal_ai->resolve_fish_detector(ctx.resolver) : nullptr;
     detail::emit_info(ctx, "开始定点钓鱼：" + target_note + "，自动瞄准=" + (cfg.auto_aim ? "开" : "关") +
                                "，仅见鱼影=" + ((cfg.auto_aim && cfg.require_fish_shadow) ? "开" : "关") +
                                "，钓后回正=" + (cfg.recenter_water_after_catch ? "开" : "关") +
                                "，策略=" + std::string(cast_strategy_to_string(cfg.cast_strategy)) + "，ONNX=" +
-                               ((cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready()) ? "就绪" : "纯视觉") +
+                               ((entry_fish_ai != nullptr) ? "就绪" : "纯视觉") +
                                "，自动补食=" + (cfg.auto_eat ? "开" : "关") +
                                (cfg.auto_claim_footprints ? (" + 自动领足迹(" + fp_state.scheduler.describe_policy_cn() + ")") : ""));
 
@@ -93,8 +95,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     std::vector<FixedAvoidSpot> avoid_spots;
     FixedWaitFishState wait_state{};
     wait_state.last_call_check_t = last_call_check_t;
-    if (cfg.auto_aim && cfg.require_fish_shadow && cfg.use_onnx &&
-        (ctx.coastal_ai == nullptr || !ctx.coastal_ai->fish.ready())) {
+    if (cfg.auto_aim && cfg.require_fish_shadow && cfg.use_onnx && entry_fish_ai == nullptr) {
         wait_state.warned_missing_model = true;
         emit_fixed_missing_fish_model_warning(ctx);
     }

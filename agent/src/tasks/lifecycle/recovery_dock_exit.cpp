@@ -87,11 +87,16 @@ DockCoastProbe probe_dock_coast_frame(const TaskContext& ctx, const ImageView& f
     DockCoastProbe out{};
     if (fv.empty()) return out;
     const CoastalSegmenterAI* seg_ai =
-        (ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
-    const BeachSegmenterAI* beach_seg =
-        (ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
-    const CoastalSceneSegment sc = segment_coastal_scene(
-        fv, seg_ai, ctx.mapper, /*allow_onnx=*/(seg_ai != nullptr), beach_seg, /*force_beach_seg=*/false);
+        (ctx.coastal_ai != nullptr) ? ctx.coastal_ai->resolve_coastal_segmenter(ctx.resolver) : nullptr;
+    CoastalSceneSegment sc = segment_coastal_scene(
+        fv, seg_ai, ctx.mapper, /*allow_onnx=*/(seg_ai != nullptr), /*beach_seg=*/nullptr, /*force_beach_seg=*/false);
+    if (ctx.coastal_ai != nullptr && sc.used_coastal_seg_onnx &&
+        needs_beach_seg_synergy(fv, sc, /*force_beach_seg=*/false)) {
+        if (const BeachSegmenterAI* beach_seg = ctx.coastal_ai->resolve_beach_segmenter(ctx.resolver);
+            beach_seg != nullptr) {
+            apply_beach_seg_synergy_if_needed(fv, sc, beach_seg, ctx.mapper, /*force_beach_seg=*/false);
+        }
+    }
     out.ocean_ratio = sc.ocean.ocean_ratio;
     out.raw_deep_ratio = sc.raw_deep_ocean_ratio;
     out.pier_ratio = sc.pier_ratio;

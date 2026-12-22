@@ -150,7 +150,16 @@ private:
     bool open_ = false;
 };
 
-// 全局模型诊断与 5s 限流上报中心：消灭 8 模型与 OrtSession 热路径静默吞错。
+// 模型加载/探针单次耗时与复用遥测（附加到 model_ep_status 结构化指标事件）。
+struct ModelLoadTelemetry {
+    double load_ms = 0.0;
+    double session_ms = 0.0;
+    double probe_ms = 0.0;
+    bool reused = false;
+    bool nnapi_probe_hit_cache = false;
+};
+
+// 全局模型诊断与 5s 限流上报中心：消灭 9 模型与 OrtSession 热路径静默吞错。
 class ModelDiagnostics {
 public:
     static ModelDiagnostics& instance();
@@ -159,6 +168,13 @@ public:
     void set_emitter(common::ProtocolEmitter emitter);
     void clear_emitter();
     [[nodiscard]] common::ProtocolEmitter emitter_copy() const;
+
+    // 统一模型层分级日志入口：按运行期 PETIT_LOG_LEVEL 短路过滤，优先走 @@PETIT:<LEVEL>@@ 协议汇并脱敏，
+    // 离线单测/CLI 未绑定 emitter 时降级到 L0 Logger。
+    void emit_log(common::LogLevel level, std::string_view message) const;
+    static void emit_log_with_emitter(const common::ProtocolEmitter& emitter,
+                                      common::LogLevel level,
+                                      std::string_view message);
 
     // 按 (model_id, error_code) 5s 窗口聚合节流上报推理/加载错误（首帧必报，窗口内计数防刷屏）。
     void report_model_error(std::string_view model_id,
@@ -186,7 +202,8 @@ public:
                                 InferenceEp requested_ep,
                                 ActiveExecutionProvider active_ep,
                                 int intra_threads,
-                                std::string_view filename);
+                                std::string_view filename,
+                                const ModelLoadTelemetry* load_telemetry = nullptr);
 
     void reset_rate_limiter_for_tests();
 

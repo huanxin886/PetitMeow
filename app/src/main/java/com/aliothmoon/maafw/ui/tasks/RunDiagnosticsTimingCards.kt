@@ -479,6 +479,7 @@ private fun ShareProgressBar(
 @Composable
 private fun opCategoryAccentColor(cat: String): Color = when (cat) {
     "inference" -> MaaTheme.palette.violet.content
+    "model_load" -> MaterialTheme.colorScheme.secondary
     "capture" -> MaaTheme.palette.info.content
     "ocr" -> MaterialTheme.colorScheme.tertiary
     "navigation", "camera_turn", "joystick_move" -> MaaTheme.palette.success.content
@@ -493,6 +494,7 @@ internal fun opCategoryLabelRes(cat: String): Int = when (cat) {
     "round" -> R.string.diag_op_cat_round
     "capture" -> R.string.diag_op_cat_capture
     "inference" -> R.string.diag_op_cat_inference
+    "model_load" -> R.string.diag_op_cat_model_load
     "ocr" -> R.string.diag_op_cat_ocr
     "navigation" -> R.string.diag_op_cat_navigation
     "camera_turn" -> R.string.diag_op_cat_camera_turn

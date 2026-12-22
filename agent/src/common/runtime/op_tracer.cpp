@@ -763,7 +763,7 @@ JsonValue OperationTracer::build_task_timing_json() const {
         item.set("tag", op.tag);
         item.set("n", static_cast<std::int64_t>(op.count));
         item.set("err", static_cast<std::int64_t>(op.errors));
-        if (op.category == OpCategory::Inference || op.cold_calls > 0u) {
+        if (op.category == OpCategory::Inference || op.category == OpCategory::ModelLoad || op.cold_calls > 0u) {
             item.set("cold", static_cast<std::int64_t>(op.cold_calls));
         }
         if (!op.ep.empty()) {

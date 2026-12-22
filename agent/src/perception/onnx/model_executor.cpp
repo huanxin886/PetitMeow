@@ -1,5 +1,9 @@
 #include "petit/perception/onnx/model_registry.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <utility>
@@ -201,6 +205,7 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
     ModelRegistryConfig cfg{};
     cfg.inference = InferenceConfig::from_env(real_cores_override);
     cfg.inference_ep = read_inference_ep_from_env();
+    cfg.auto_touch_on_inference = true;
     cfg.precision_prefs[model_id_index(ModelId::ReticleCls)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
     cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] =
@@ -251,20 +256,254 @@ std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view 
         return {ModelId::CoastalSeg, ModelId::BeachSeg, ModelId::BeachcombingDet, ModelId::BeachcombingDetCrop};
     }
     if (action_name == "PetitFixedFishing") {
-        return {ModelId::CoastalSeg, ModelId::FishDet, ModelId::ReticleCls, ModelId::BeachSeg};
+        // 定点钓鱼开局仅预热通用鱼影与浮标模型，海岸/沙滩/内陆分割按实际钓点水域真按需懒加载。
+        return {ModelId::FishDet, ModelId::ReticleCls};
     }
     if (action_name == "PetitInlandLakeFishing" || action_name == "PetitRiverFishing" ||
         action_name == "PetitBazaarBridgeFishing") {
         return {ModelId::InlandSeg, ModelId::FishDet, ModelId::ReticleCls};
     }
-    if (action_name == "PetitAutoReel") {
-        return {ModelId::ReticleCls};
-    }
-    if (action_name == "PetitExplorationAssist" || action_name == "PetitAutoRecovery" ||
-        action_name == "PetitInspectUI") {
-        return {ModelId::CoastalSeg, ModelId::BeachSeg};
-    }
+    // PetitAutoReel / PetitExplorationAssist 不依赖任何 ONNX 模型；
+    // PetitAutoRecovery / PetitAutoNavigate / PetitInspectUI 仅在实际命中海岸分支时按需懒加载。
     return {};
+}
+
+// ============================================================================
+// ModelRegistry 时钟、生命周期卸载与按任务准备
+// ============================================================================
+
+double ModelRegistry::steady_now_s() noexcept {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+void ModelRegistry::set_clock(ClockFn fn, void* ctx) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clock_fn_ = fn;
+    clock_ctx_ = ctx;
+    if (fn != nullptr) {
+        cfg_.auto_touch_on_inference = true;
+    }
+}
+
+double ModelRegistry::current_clock_s() const noexcept {
+    ClockFn fn = nullptr;
+    void* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fn = clock_fn_;
+        ctx = clock_ctx_;
+    }
+    return (fn != nullptr) ? fn(ctx) : steady_now_s();
+}
+
+double ModelRegistry::resolve_now_s(double caller_now_s) const noexcept {
+    if (std::isfinite(caller_now_s) && caller_now_s >= 0.0) {
+        return caller_now_s;
+    }
+    return current_clock_s();
+}
+
+void ModelRegistry::touch(ModelId id, double now_s) noexcept {
+    const double eff_now = resolve_now_s(now_s);
+    std::lock_guard<std::mutex> lock(mutex_);
+    statuses_[model_id_index(id)].last_used_s = eff_now;
+}
+
+bool ModelRegistry::release(ModelId id) noexcept {
+    const std::size_t idx = model_id_index(id);
+    std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
+    const bool was_ready = is_model_ready_slot(id);
+    reset_model_slot(id);
+    {
+        std::lock_guard<std::mutex> meta_lock(mutex_);
+        clear_slot_metadata_locked(id);
+        if (was_ready) {
+            ++statuses_[idx].evict_count;
+        }
+    }
+    return was_ready;
+}
+
+std::size_t ModelRegistry::release_idle(double now_s, double idle_ttl_s) noexcept {
+    const double eff_now = resolve_now_s(now_s);
+    double ttl = idle_ttl_s;
+    if (ttl < 0.0) {
+        std::lock_guard<std::mutex> meta_lock(mutex_);
+        ttl = cfg_.idle_ttl_s;
+    }
+    if (ttl < 0.0) {
+        return 0u;
+    }
+    std::size_t released = 0u;
+    std::string evicted_names;
+    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+        const ModelId id = static_cast<ModelId>(i);
+        std::lock_guard<std::mutex> slot_lock(load_mutexes_[i]);
+        if (!is_model_ready_slot(id)) {
+            continue;
+        }
+        bool should_evict = false;
+        {
+            std::lock_guard<std::mutex> meta_lock(mutex_);
+            should_evict = ((eff_now - statuses_[i].last_used_s) >= ttl);
+        }
+        if (should_evict) {
+            reset_model_slot(id);
+            {
+                std::lock_guard<std::mutex> meta_lock(mutex_);
+                clear_slot_metadata_locked(id);
+                ++statuses_[i].evict_count;
+            }
+            if (!evicted_names.empty()) evicted_names += ", ";
+            evicted_names += model_descriptor(id).name;
+            ++released;
+        }
+    }
+    if (released > 0u && common::is_log_enabled(common::LogLevel::Info)) {
+        char ttl_buf[32];
+        std::snprintf(ttl_buf, sizeof(ttl_buf), "%.0f", std::isfinite(ttl) ? ttl : 0.0);
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Info,
+            "空闲卸载 " + std::to_string(released) + " 个模型 (ttl=" + std::string(ttl_buf) +
+                "s): " + evicted_names);
+    }
+    return released;
+}
+
+std::size_t ModelRegistry::release_except(std::span<const ModelId> keep) noexcept {
+    std::size_t released = 0u;
+    std::string evicted_names;
+    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+        const ModelId id = static_cast<ModelId>(i);
+        if (std::find(keep.begin(), keep.end(), id) != keep.end()) {
+            continue;
+        }
+        std::lock_guard<std::mutex> slot_lock(load_mutexes_[i]);
+        if (!is_model_ready_slot(id)) {
+            continue;
+        }
+        reset_model_slot(id);
+        {
+            std::lock_guard<std::mutex> meta_lock(mutex_);
+            clear_slot_metadata_locked(id);
+            ++statuses_[i].evict_count;
+        }
+        if (!evicted_names.empty()) evicted_names += ", ";
+        evicted_names += model_descriptor(id).name;
+        ++released;
+    }
+    if (released > 0u && common::is_debug_log_enabled()) {
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Debug,
+            "切任务卸载 " + std::to_string(released) + " 个非必需模型: " + evicted_names);
+    }
+    return released;
+}
+
+void ModelRegistry::release_all() noexcept {
+    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+        (void)release(static_cast<ModelId>(i));
+    }
+}
+
+void ModelRegistry::prepare_for_action(std::string_view action_name,
+                                       double now_s,
+                                       std::vector<std::string>* diag_warnings) {
+    if (!configured()) {
+        return;
+    }
+    const auto prep_t0 = std::chrono::steady_clock::now();
+    const double eff_now = resolve_now_s(now_s);
+    const ModelRegistryConfig cfg_snap = config();
+    bool dual_parallel = false;
+    const std::vector<ModelId> needed = required_models_for_action(action_name, &dual_parallel);
+    const std::size_t evicted = release_except(needed);
+    std::size_t newly_loaded = 0u;
+    std::size_t reused = 0u;
+    std::size_t failed = 0u;
+    for (ModelId id : needed) {
+        int threads = 0;
+        if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model()) {
+            if (id == ModelId::CoastalSeg) threads = cfg_snap.inference.parallel_seg_threads();
+            else if (id == ModelId::FishDet) threads = cfg_snap.inference.parallel_fish_threads();
+        }
+        const std::uint64_t before_loads = status(id).load_count;
+        const auto res = ensure_loaded(id, eff_now, threads, diag_warnings);
+        if (!res.ok()) {
+            ++failed;
+        } else if (status(id).load_count > before_loads) {
+            ++newly_loaded;
+        } else {
+            ++reused;
+        }
+    }
+    if ((evicted > 0u || newly_loaded > 0u || reused > 0u || failed > 0u) && common::is_debug_log_enabled()) {
+        const double prep_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prep_t0).count();
+        char ms_buf[32];
+        std::snprintf(ms_buf, sizeof(ms_buf), "%.1f", (std::isfinite(prep_ms) && prep_ms > 0.0) ? prep_ms : 0.0);
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Debug,
+            "模型按需准备 action=" + std::string(action_name) + " need=" + std::to_string(needed.size()) +
+                " loaded=" + std::to_string(newly_loaded) + " reused=" + std::to_string(reused) +
+                " evicted=" + std::to_string(evicted) + " failed=" + std::to_string(failed) +
+                " elapsed=" + std::string(ms_buf) + "ms");
+    }
+}
+
+bool ModelRegistry::is_loaded(ModelId id) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return statuses_[model_id_index(id)].ready || is_model_ready_slot(id);
+}
+
+std::size_t ModelRegistry::loaded_count() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t count = 0u;
+    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+        if (statuses_[i].ready || is_model_ready_slot(static_cast<ModelId>(i))) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+ModelSlotStatus ModelRegistry::status(ModelId id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return statuses_[model_id_index(id)];
+}
+
+double ModelRegistry::last_used_s(ModelId id) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return statuses_[model_id_index(id)].last_used_s;
+}
+
+ReticleClassifierAI* ModelRegistry::get_reticle(double now_s) {
+    return ensure_loaded(ModelId::ReticleCls, now_s).ok() ? slots_.reticle : nullptr;
+}
+CoastalSegmenterAI* ModelRegistry::get_coastal_seg(double now_s, int thread_override) {
+    return ensure_loaded(ModelId::CoastalSeg, now_s, thread_override).ok() ? slots_.coastal_seg : nullptr;
+}
+FishDetectorOnnx* ModelRegistry::get_fish_det(double now_s, int thread_override) {
+    return ensure_loaded(ModelId::FishDet, now_s, thread_override).ok() ? slots_.fish_det : nullptr;
+}
+InlandSegmenterAI* ModelRegistry::get_inland_seg(double now_s) {
+    return ensure_loaded(ModelId::InlandSeg, now_s).ok() ? slots_.inland_seg : nullptr;
+}
+BeachSegmenterAI* ModelRegistry::get_beach_seg(double now_s) {
+    return ensure_loaded(ModelId::BeachSeg, now_s).ok() ? slots_.beach_seg : nullptr;
+}
+BeachDetectorAI* ModelRegistry::get_beach_det(double now_s) {
+    return ensure_loaded(ModelId::BeachcombingDet, now_s).ok() ? slots_.beach_det : nullptr;
+}
+BeachDetectorAI* ModelRegistry::get_beach_crop_det(double now_s) {
+    return ensure_loaded(ModelId::BeachcombingDetCrop, now_s).ok() ? slots_.beach_crop_det : nullptr;
+}
+ChopTileSegmenterAI* ModelRegistry::get_chop_tile_seg(double now_s) {
+    return ensure_loaded(ModelId::ChopTileSeg, now_s).ok() ? slots_.chop_tile_seg : nullptr;
+}
+ChopViewGenSegmenterAI* ModelRegistry::get_chop_viewgen_seg(double now_s) {
+    return ensure_loaded(ModelId::ChopViewgenSeg, now_s).ok() ? slots_.chop_viewgen_seg : nullptr;
 }
 
 Result<void> load_ort_session_with_input_name(OrtSession& session,
@@ -300,7 +539,7 @@ bool load_single_model_from_resolver(ModelId id,
     cfg.precision_prefs[model_id_index(id)] = std::string(precision_pref);
     reg.configure(resolver, cfg);
     const std::size_t before_warn_count = (diag_warnings != nullptr) ? diag_warnings->size() : 0u;
-    const auto res = reg.ensure_loaded(id, 0.0, safe_threads, diag_warnings);
+    const auto res = reg.ensure_loaded(id, -1.0, safe_threads, diag_warnings);
     if (!res.ok()) {
         if (resolved_filename_out != nullptr) resolved_filename_out->clear();
         if (diag_warnings != nullptr && diag_warnings->size() == before_warn_count) {

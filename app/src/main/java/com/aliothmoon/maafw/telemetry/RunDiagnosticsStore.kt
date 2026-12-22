@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
 import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.media.ScreenshotProfile
+import com.aliothmoon.maafw.runner.mergeModelEpNotes
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
 import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
@@ -331,7 +332,7 @@ data class RunDiagnosticReport(
             fpsP95 = fpsP95,
             tasks = mergedTasks,
             inferenceEp = inferenceEp ?: projected.inferenceEp,
-            modelEpNotes = (modelEpNotes + projected.modelEpNotes).distinct(),
+            modelEpNotes = mergeModelEpNotes(modelEpNotes, projected.modelEpNotes),
             traceId = TraceContext.sanitizeTraceId(traceId) ?: projected.traceId,
             spanId = TraceContext.sanitizeSpanId(spanId) ?: projected.spanId,
         )

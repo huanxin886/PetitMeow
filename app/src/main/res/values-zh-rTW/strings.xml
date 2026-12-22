@@ -3371,6 +3371,7 @@
     <string name="diag_op_cat_round">單輪</string>
     <string name="diag_op_cat_capture">擷幀</string>
     <string name="diag_op_cat_inference">推理</string>
+    <string name="diag_op_cat_model_load">模型載入</string>
     <string name="diag_op_cat_ocr">文字辨識</string>
     <string name="diag_op_cat_navigation">尋路</string>
     <string name="diag_op_cat_camera_turn">轉鏡</string>

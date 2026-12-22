@@ -3387,6 +3387,7 @@
     <string name="diag_op_cat_round">Round</string>
     <string name="diag_op_cat_capture">Capture</string>
     <string name="diag_op_cat_inference">Inference</string>
+    <string name="diag_op_cat_model_load">Model Load</string>
     <string name="diag_op_cat_ocr">OCR</string>
     <string name="diag_op_cat_navigation">Navigation</string>
     <string name="diag_op_cat_camera_turn">Camera</string>

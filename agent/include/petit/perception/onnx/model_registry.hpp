@@ -126,6 +126,8 @@ struct ModelRegistryConfig {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     InferenceEp inference_ep = InferenceEp::Auto;
     double idle_ttl_s = 120.0;
+    // true 时每次模型推理完成（CPU/XNNPACK/NNAPI 全后端）自动用当前时钟刷新 last_used_s，防止长任务结束被 release_idle 误卸载。
+    bool auto_touch_on_inference = false;
     std::filesystem::path nnapi_cache_path;
     NnapiProbeConfig nnapi_probe{};
     std::array<std::string, kActiveModelCount> precision_prefs = {
@@ -150,6 +152,11 @@ struct ModelSlotStatus {
     std::string load_error;
     double last_used_s = 0.0;
     bool load_attempted = false;
+    double last_load_ms = 0.0;
+    double last_probe_ms = 0.0;
+    std::uint64_t load_count = 0;
+    std::uint64_t reuse_count = 0;
+    std::uint64_t evict_count = 0;
 };
 
 // 统一模型注册表（支持独立持有 9 个现役模型，或通过绑定适配器服务 CoastalAiBundle，实现单一真源）：
@@ -195,8 +202,13 @@ public:
                                              std::vector<std::string>* diag_warnings = nullptr,
                                              const ResourceResolver* resolver_override = nullptr);
 
-    // 标记模型最近使用时间戳（用于空闲释放判定）。
-    void touch(ModelId id, double now_s) noexcept;
+    // 标记模型最近使用时间戳（用于空闲释放判定；now_s < 0 时自动读取注册表时钟）。
+    void touch(ModelId id, double now_s = -1.0) noexcept;
+
+    using ClockFn = double (*)(void*) noexcept;
+    [[nodiscard]] static double steady_now_s() noexcept;
+    // 注入确定性单调时钟（用于单测验证推理自动保活与空闲回收；传入非空 fn 时自动启用推理保活）。
+    void set_clock(ClockFn fn, void* ctx = nullptr) noexcept;
 
     // 卸载单个模型释放 ORT 会话与线程池。
     bool release(ModelId id) noexcept;
@@ -253,6 +265,8 @@ private:
     void clear_slot_metadata_locked(ModelId id) noexcept;
     bool is_model_ready_slot(ModelId id) const noexcept;
     int model_threads_slot(ModelId id) const noexcept;
+    [[nodiscard]] double current_clock_s() const noexcept;
+    [[nodiscard]] double resolve_now_s(double caller_now_s) const noexcept;
     bool load_model_path_unlocked(ModelId id,
                                   const std::filesystem::path& path,
                                   int threads,
@@ -268,6 +282,8 @@ private:
     bool configured_ = false;
     ResourceResolver resolver_{};
     ModelRegistryConfig cfg_{};
+    ClockFn clock_fn_ = nullptr;
+    void* clock_ctx_ = nullptr;
     std::array<ModelSlotStatus, kActiveModelCount> statuses_{};
     std::array<EpCircuitBreaker, kActiveModelCount> breakers_{};
     std::array<std::filesystem::path, kActiveModelCount> loaded_paths_{};

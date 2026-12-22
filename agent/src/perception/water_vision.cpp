@@ -2376,13 +2376,9 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
     }
 }
 
-bool should_trigger_beach_seg_synergy(const ImageView& frame_bgr,
-                                      const CoastalSceneSegment& base_scene,
-                                      const BeachSegmenterAI* beach_seg,
-                                      bool force_beach_seg) {
-    if (beach_seg == nullptr || !beach_seg->ready()) {
-        return false;
-    }
+bool needs_beach_seg_synergy_impl(const ImageView& frame_bgr,
+                                  const CoastalSceneSegment& base_scene,
+                                  bool force_beach_seg) {
     if (force_beach_seg) {
         return true;
     }
@@ -2744,6 +2740,12 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
     return out;
 }
 
+bool needs_beach_seg_synergy(const ImageView& frame_bgr,
+                             const CoastalSceneSegment& base_scene,
+                             bool force_beach_seg) {
+    return needs_beach_seg_synergy_impl(frame_bgr, base_scene, force_beach_seg);
+}
+
 void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
                                        CoastalSceneSegment& scene,
                                        const BeachSegmenterAI* beach_seg,
@@ -2752,7 +2754,10 @@ void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
     if (!scene.used_coastal_seg_onnx || scene.used_beach_seg_onnx) {
         return;
     }
-    if (!should_trigger_beach_seg_synergy(frame_bgr, scene, beach_seg, force_beach_seg)) {
+    if (!needs_beach_seg_synergy_impl(frame_bgr, scene, force_beach_seg)) {
+        return;
+    }
+    if (beach_seg == nullptr || !beach_seg->ready()) {
         return;
     }
     // 严格串行调用 beach_seg（严禁 std::async 并发超配 budget==1 单核硬上限）。

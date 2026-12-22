@@ -200,6 +200,38 @@ internal fun isModelEpMetricEvent(payload: ParsedMetricPayload): Boolean {
         payload.errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
 }
 
+/** 判断 EP 诊断备注是否属于高优先级降级/熔断告警（淘汰保护，避免被常规 `MODEL_EP` 覆盖挤出）。 */
+internal fun isHighPriorityModelEpNote(note: String): Boolean =
+    note.startsWith(ObservabilityErrorCode.MODEL_EP_FALLBACK) ||
+        note.startsWith(ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN)
+
+/** 提取 EP 诊断备注的稳定语义键（剥离随每次冷加载波动的耗时数值字段，使同模型重载原地更新而不刷满容量）。 */
+internal fun modelEpNoteIdentityKey(note: String): String {
+    val stableTokens = note.trim().split(Regex("\\s+")).filterNot { token ->
+        token.startsWith("load_ms=") ||
+            token.startsWith("session_ms=") ||
+            token.startsWith("probe_ms=") ||
+            token.startsWith("probe_cache=") ||
+            token.startsWith("reused=")
+    }
+    return stableTokens.joinToString(" ").ifEmpty { note.trim() }
+}
+
+/** 按稳定语义键合并多来源 EP 备注，后到者覆盖更新最新耗时，不产生重复行。 */
+internal fun mergeModelEpNotes(primary: List<String>, secondary: List<String>): List<String> {
+    if (primary.isEmpty() && secondary.isEmpty()) return emptyList()
+    val merged = LinkedHashMap<String, String>()
+    primary.forEach { note ->
+        val clean = note.trim()
+        if (clean.isNotEmpty()) merged[modelEpNoteIdentityKey(clean)] = clean
+    }
+    secondary.forEach { note ->
+        val clean = note.trim()
+        if (clean.isNotEmpty()) merged[modelEpNoteIdentityKey(clean)] = clean
+    }
+    return merged.values.toList()
+}
+
 /** 将 EP 降级/熔断/实际后端指标格式化为单行可读诊断摘要，供报告与导出直接展示。 */
 internal fun formatModelEpMetricNote(payload: ParsedMetricPayload): String? {
     val eventName = payload.extras["event"]
@@ -222,12 +254,22 @@ internal fun formatModelEpMetricNote(payload: ParsedMetricPayload): String? {
     val reason = sanitizeSingleLineEpField(
         payload.extras["fallback_reason"] ?: payload.extras["reason"] ?: payload.extras["detail"],
     )
+    val loadMs = payload.counters["load_ms"]?.takeIf { it.isFinite() && it > 0.0 }
+    val sessionMs = payload.counters["session_ms"]?.takeIf { it.isFinite() && it > 0.0 }
+    val probeMs = payload.counters["probe_ms"]?.takeIf { it.isFinite() && it > 0.0 }
+    val probeCacheHit = payload.extras["nnapi_probe_hit_cache"]?.trim()?.equals("true", ignoreCase = true) == true
+    val reused = payload.extras["reused"]?.trim()?.equals("true", ignoreCase = true) == true
     if (epCode == null && actualEp == null) return null
     return buildString {
         if (epCode != null) append(epCode) else append("MODEL_EP")
         if (model != null) append(" model=").append(model)
         if (requestedEp != null) append(" requested_ep=").append(requestedEp)
         if (actualEp != null) append(" actual_ep=").append(actualEp)
+        if (loadMs != null) append(" load_ms=").append(String.format(Locale.US, "%.1f", loadMs))
+        if (sessionMs != null) append(" session_ms=").append(String.format(Locale.US, "%.1f", sessionMs))
+        if (probeMs != null) append(" probe_ms=").append(String.format(Locale.US, "%.1f", probeMs))
+        if (probeCacheHit) append(" probe_cache=true")
+        if (reused) append(" reused=true")
         if (reason != null) append(" detail=").append(reason)
     }
 }

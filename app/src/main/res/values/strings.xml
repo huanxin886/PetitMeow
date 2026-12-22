@@ -3373,6 +3373,7 @@
     <string name="diag_op_cat_round">单轮</string>
     <string name="diag_op_cat_capture">截帧</string>
     <string name="diag_op_cat_inference">推理</string>
+    <string name="diag_op_cat_model_load">模型加载</string>
     <string name="diag_op_cat_ocr">文字识别</string>
     <string name="diag_op_cat_navigation">寻路</string>
     <string name="diag_op_cat_camera_turn">转镜</string>

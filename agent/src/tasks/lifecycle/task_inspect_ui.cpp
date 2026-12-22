@@ -93,7 +93,7 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
     root.set("is_strong_sunset", illum.is_strong_sunset);
 
     const CoastalSegmenterAI* seg_ai =
-        (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+        ctx.coastal_ai ? ctx.coastal_ai->resolve_coastal_segmenter(ctx.resolver) : nullptr;
     const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
     const OceanSegmentResult& ocean = scene.ocean;
     root.set("ocean_from_onnx", scene.from_onnx);

@@ -48,23 +48,41 @@ bool is_fixed_spot_fish_in_front_arc(Point fish_pt, Point player_pt, double scal
     return std::abs(sec.heading_diff_deg) <= kFixedSpotMaxFishBearingDeg;
 }
 
-struct FixedAiHandles {
-    const CoastalSegmenterAI* seg = nullptr;
-    const BeachSegmenterAI* beach = nullptr;
-    const InlandSegmenterAI* inland = nullptr;
-    const FishDetectorOnnx* fish = nullptr;
-};
-
-FixedAiHandles resolve_fixed_ai(const TaskContext& ctx, bool use_onnx) {
-    FixedAiHandles h{};
+const FishDetectorOnnx* resolve_fixed_fish_ai(const TaskContext& ctx, bool use_onnx) {
     if (!use_onnx || ctx.coastal_ai == nullptr) {
-        return h;
+        return nullptr;
     }
-    if (ctx.coastal_ai->segmenter.ready()) h.seg = &ctx.coastal_ai->segmenter;
-    if (ctx.coastal_ai->beach_seg.ready()) h.beach = &ctx.coastal_ai->beach_seg;
-    h.inland = ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver);
-    if (ctx.coastal_ai->fish.ready()) h.fish = &ctx.coastal_ai->fish;
-    return h;
+    return ctx.coastal_ai->resolve_fish_detector(ctx.resolver);
+}
+
+const CoastalSegmenterAI* resolve_fixed_coastal_seg_ai(const TaskContext& ctx, bool use_onnx) {
+    if (!use_onnx || ctx.coastal_ai == nullptr) {
+        return nullptr;
+    }
+    return ctx.coastal_ai->resolve_coastal_segmenter(ctx.resolver);
+}
+
+void maybe_apply_lazy_beach_seg_synergy(const TaskContext& ctx,
+                                        const ImageView& frame_bgr,
+                                        CoastalSceneSegment& scene,
+                                        bool use_onnx) {
+    if (!use_onnx || ctx.coastal_ai == nullptr || !scene.used_coastal_seg_onnx || scene.used_beach_seg_onnx) {
+        return;
+    }
+    if (!needs_beach_seg_synergy(frame_bgr, scene, /*force_beach_seg=*/false)) {
+        return;
+    }
+    const BeachSegmenterAI* beach_ai = ctx.coastal_ai->resolve_beach_segmenter(ctx.resolver);
+    if (beach_ai != nullptr) {
+        apply_beach_seg_synergy_if_needed(frame_bgr, scene, beach_ai, ctx.mapper, /*force_beach_seg=*/false);
+    }
+}
+
+const InlandSegmenterAI* resolve_fixed_inland_ai(const TaskContext& ctx, bool use_onnx) {
+    if (!use_onnx || ctx.coastal_ai == nullptr) {
+        return nullptr;
+    }
+    return ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver);
 }
 
 Point fixed_player_anchor(const CoordMapper& mapper, bool bazaar_layout = false) {
@@ -154,7 +172,7 @@ std::vector<FishShadow> detect_fish_on_cached_scene(const TaskContext& ctx,
     if (ctx.mapper == nullptr || frame_bgr.empty()) {
         return {};
     }
-    const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
+    const FishDetectorOnnx* fish_ai = resolve_fixed_fish_ai(ctx, use_onnx);
     switch (scene.kind) {
     case FixedWaterKind::Ocean: {
         const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(scene.coastal_scene);
@@ -162,19 +180,19 @@ std::vector<FishShadow> detect_fish_on_cached_scene(const TaskContext& ctx,
             build_coastal_non_fish_exclusion_mask(scene.coastal_scene, frame_bgr, ctx.mapper);
         return detect_fish_shadows(frame_bgr, *ctx.mapper, &fish_ocean,
                                    ctx.fish_detector, use_onnx, std::nullopt, target_quality,
-                                   ai.fish, scene.pier_mask_small.view(), fish_excl.view());
+                                   fish_ai, scene.pier_mask_small.view(), fish_excl.view());
     }
     case FixedWaterKind::BazaarCanal: {
         std::vector<FishShadow> out;
-        if (use_onnx && ai.fish != nullptr && !scene.water_mask_small.empty()) {
-            const auto boxes = ai.fish->detect(frame_bgr, 0.28, 0.35);
+        if (use_onnx && fish_ai != nullptr && !scene.water_mask_small.empty()) {
+            const auto boxes = fish_ai->detect(frame_bgr, 0.28, 0.35);
             out = filter_onnx_fish_boxes(
                 frame_bgr, *ctx.mapper, boxes, scene.water_mask_small.view(), {},
                 std::nullopt, target_quality, /*min_y_720=*/100.0, /*max_y_720=*/600.0,
                 /*water_tol_px_720=*/0.0, /*strict_water_inside=*/true,
                 /*bazaar_layout=*/true, /*player_y_720=*/445.0);
         } else {
-            out = detect_bazaar_canal_fish(frame_bgr, *ctx.mapper, ctx.fish_detector, use_onnx, ai.fish);
+            out = detect_bazaar_canal_fish(frame_bgr, *ctx.mapper, ctx.fish_detector, use_onnx, fish_ai);
             filter_and_sort_bazaar_fish(out, *ctx.mapper, target_quality);
         }
         return out;
@@ -190,7 +208,7 @@ std::vector<FishShadow> detect_fish_on_cached_scene(const TaskContext& ctx,
         popts.budget_is_single_core = (ctx.coastal_ai != nullptr && !ctx.coastal_ai->allow_parallel());
         popts.route_exclusion_mask = scene.route_exclusion_mask.view();
         return detect_inland_pond_fish_shadows(
-            frame_bgr, *ctx.mapper, scene.river_water, ai.fish, ctx.fish_detector, popts);
+            frame_bgr, *ctx.mapper, scene.river_water, fish_ai, ctx.fish_detector, popts);
     }
     case FixedWaterKind::Unknown:
     default:
@@ -297,12 +315,13 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return empty_out;
     }
-    const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
-
     // 锚点水域一旦确立，严格锁定同源水域分割器：丢水时绝不跨水域跌落，避免草地/阴影/蓝天被误认作水面反向拽向岸边。
     if (preferred_kind == FixedWaterKind::Ocean) {
-        const CoastalSceneSegment coastal =
-            segment_coastal_scene(frame_bgr, ai.seg, ctx.mapper, use_onnx, ai.beach, /*force_beach_seg=*/false);
+        const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
+        CoastalSceneSegment coastal =
+            segment_coastal_scene(frame_bgr, seg_ai, ctx.mapper, use_onnx, /*beach_seg=*/nullptr,
+                                  /*force_beach_seg=*/false);
+        maybe_apply_lazy_beach_seg_synergy(ctx, frame_bgr, coastal, use_onnx);
         if (coastal.ocean.ocean_ratio >= 0.01) {
             FixedWaterScene sc = build_ocean_scene(coastal, ctx.mapper, frame_bgr);
             if (sc.water_ratio >= 0.01) {
@@ -319,8 +338,9 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
         return empty_out;
     }
     if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
+        const InlandSegmenterAI* inland_ai = resolve_fixed_inland_ai(ctx, use_onnx);
         const InlandWaterSceneSegment inland =
-            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+            segment_inland_water_scene(frame_bgr, ctx.mapper, inland_ai, use_onnx);
         if (inland.valid) {
             return build_inland_scene(inland, ctx.mapper);
         }
@@ -336,17 +356,23 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
         }
     }
 
-    // Priority A：海岸 / 海边栈桥
-    const CoastalSceneSegment coastal =
-        segment_coastal_scene(frame_bgr, ai.seg, ctx.mapper, use_onnx, ai.beach, /*force_beach_seg=*/false);
-    if (coastal.ocean.ocean_ratio >= 0.04) {
-        return build_ocean_scene(coastal, ctx.mapper, frame_bgr);
+    // Priority A：海岸 / 海边栈桥（先仅按需加载 coastal_seg，命中浅滩协同条件再懒加载 beach_seg）
+    {
+        const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
+        CoastalSceneSegment coastal =
+            segment_coastal_scene(frame_bgr, seg_ai, ctx.mapper, use_onnx, /*beach_seg=*/nullptr,
+                                  /*force_beach_seg=*/false);
+        maybe_apply_lazy_beach_seg_synergy(ctx, frame_bgr, coastal, use_onnx);
+        if (coastal.ocean.ocean_ratio >= 0.04) {
+            return build_ocean_scene(coastal, ctx.mapper, frame_bgr);
+        }
     }
 
-    // Priority C：内陆河流 / 湖泊 / 鱼塘
+    // Priority C：内陆河流 / 湖泊 / 鱼塘（仅海面未命中时按需加载内陆模型）
     {
+        const InlandSegmenterAI* inland_ai = resolve_fixed_inland_ai(ctx, use_onnx);
         const InlandWaterSceneSegment inland =
-            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+            segment_inland_water_scene(frame_bgr, ctx.mapper, inland_ai, use_onnx);
         if (inland.valid) {
             return build_inland_scene(inland, ctx.mapper);
         }
@@ -366,8 +392,8 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         return out;
     }
 
-    const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
-    out.missing_fish_model_fallback = use_onnx && (ai.fish == nullptr);
+    const FishDetectorOnnx* fish_ai = resolve_fixed_fish_ai(ctx, use_onnx);
+    out.missing_fish_model_fallback = use_onnx && (fish_ai == nullptr);
 
     auto finish_bazaar = [&](const Image& canal_mask) -> FixedSpotDetection {
         out.scene = build_bazaar_scene(canal_mask, ctx.mapper);
@@ -390,8 +416,9 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         return out;
     }
     if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
+        const InlandSegmenterAI* inland_ai = resolve_fixed_inland_ai(ctx, use_onnx);
         const InlandWaterSceneSegment inland =
-            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+            segment_inland_water_scene(frame_bgr, ctx.mapper, inland_ai, use_onnx);
         if (inland.valid) {
             return finish_inland(inland);
         }
@@ -406,12 +433,13 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         }
     }
 
-    // Priority A：海岸 / 海边栈桥（双模型就绪时并发执行 coastal_seg + fish_det）。
+    // Priority A：海岸 / 海边栈桥（双模型就绪且线程预算满足时并发执行 coastal_seg + fish_det；beach_seg 按协同门控懒加载）。
+    const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
     const double ocean_min_ratio =
         (preferred_kind == FixedWaterKind::Ocean) ? kMinUsableWaterRatio : 0.04;
     CoastalSceneSegment coastal{};
     bool ocean_parallel_filtered = false;
-    if (ai.seg != nullptr && ai.fish != nullptr && ctx.coastal_ai != nullptr) {
+    if (seg_ai != nullptr && fish_ai != nullptr && ctx.coastal_ai != nullptr) {
         CoastalParallelOptions par_opts{};
         par_opts.use_prev_mask_roi = false;
         par_opts.skip_seg_when_cached = false;
@@ -419,7 +447,7 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
             ctx.coastal_ai->segment_and_detect_fish_parallel(frame_bgr, nullptr, par_opts);
         if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
             coastal = build_coastal_scene_from_onnx_seg(frame_bgr, *par.seg, ctx.mapper);
-            apply_beach_seg_synergy_if_needed(frame_bgr, coastal, ai.beach, ctx.mapper, /*force_beach_seg=*/false);
+            maybe_apply_lazy_beach_seg_synergy(ctx, frame_bgr, coastal, use_onnx);
             if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
                 out.scene = build_ocean_scene(coastal, ctx.mapper, frame_bgr);
                 const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(coastal);
@@ -438,14 +466,16 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     }
 
     if (coastal.ocean.mask_small.empty()) {
-        coastal = segment_coastal_scene(frame_bgr, ai.seg, ctx.mapper, use_onnx, ai.beach, /*force_beach_seg=*/false);
+        coastal = segment_coastal_scene(frame_bgr, seg_ai, ctx.mapper, use_onnx, /*beach_seg=*/nullptr,
+                                        /*force_beach_seg=*/false);
+        maybe_apply_lazy_beach_seg_synergy(ctx, frame_bgr, coastal, use_onnx);
     }
     if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
         out.scene = build_ocean_scene(coastal, ctx.mapper, frame_bgr);
         const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(coastal);
         out.shadows = detect_fish_shadows(frame_bgr, *ctx.mapper, &fish_ocean,
                                           ctx.fish_detector, use_onnx, std::nullopt,
-                                          target_quality, ai.fish, coastal.pier_mask_small.view(),
+                                          target_quality, fish_ai, coastal.pier_mask_small.view(),
                                           out.scene.non_fish_exclusion_mask_small.view());
         return out;
     }
@@ -454,10 +484,11 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         return out;
     }
 
-    // Priority C：内陆河流 / 湖泊 / 鱼塘（仅未锚定时探测）
+    // Priority C：内陆河流 / 湖泊 / 鱼塘（仅未锚定且海面未命中时按需探测）
     {
+        const InlandSegmenterAI* inland_ai = resolve_fixed_inland_ai(ctx, use_onnx);
         const InlandWaterSceneSegment inland =
-            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+            segment_inland_water_scene(frame_bgr, ctx.mapper, inland_ai, use_onnx);
         if (inland.valid) {
             return finish_inland(inland);
         }
@@ -489,8 +520,8 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
     if (ctx.mapper == nullptr || !use_onnx) {
         return {};
     }
-    const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
-    if (ai.fish == nullptr) {
+    const FishDetectorOnnx* fish_ai = resolve_fixed_fish_ai(ctx, use_onnx);
+    if (fish_ai == nullptr) {
         return {};
     }
     if (cached_scene.kind == FixedWaterKind::Ocean) {
@@ -502,7 +533,7 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
                                         ? fallback_excl.view()
                                         : cached_scene.non_fish_exclusion_mask_small.view();
         return make_coastal_local_fish_detect_fn(
-            *ctx.mapper, fish_ocean, ai.fish, target_quality,
+            *ctx.mapper, fish_ocean, fish_ai, target_quality,
             cached_scene.pier_mask_small.view(), /*water_tol_px_720=*/6.0, excl_view);
     }
     if (!cached_scene.water_mask_small.empty() &&
@@ -529,7 +560,7 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
             tol = 22.0;
         }
         return make_water_mask_local_fish_detect_fn(
-            *ctx.mapper, cached_scene.water_mask_small.view(), ai.fish, target_quality, {}, tol, opts);
+            *ctx.mapper, cached_scene.water_mask_small.view(), fish_ai, target_quality, {}, tol, opts);
     }
     return {};
 }

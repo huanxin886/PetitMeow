@@ -143,13 +143,14 @@ const JsonValue* find_op_json(const JsonValue& ops_arr,
     return nullptr;
 }
 
-// ---- 1. 17 类 OpCategory 枚举名与跨端协议 1:1 对齐 ----
+// ---- 1. 18 类 OpCategory 枚举名与跨端协议 1:1 对齐 ----
 
 PETIT_TEST(CategoryNamesMatchCrossPlatformContract) {
     constexpr std::array<std::pair<OpCategory, std::string_view>, kOpCategoryCount> kExpected = {{
         {OpCategory::Round, "round"},
         {OpCategory::Capture, "capture"},
         {OpCategory::Inference, "inference"},
+        {OpCategory::ModelLoad, "model_load"},
         {OpCategory::Ocr, "ocr"},
         {OpCategory::Navigation, "navigation"},
         {OpCategory::CameraTurn, "camera_turn"},
@@ -166,7 +167,7 @@ PETIT_TEST(CategoryNamesMatchCrossPlatformContract) {
         {OpCategory::Other, "other"},
     }};
 
-    EXPECT_EQ(kOpCategoryCount, 17u);
+    EXPECT_EQ(kOpCategoryCount, 18u);
     for (const auto& [cat, name] : kExpected) {
         EXPECT_EQ(op_category_name(cat), name);
     }

@@ -390,11 +390,17 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                                 : std::nullopt;
         if (!beacon.has_value()) {
             const CoastalSegmenterAI* seg_ai =
-                (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
-            const BeachSegmenterAI* beach_seg_ai =
-                (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
-            const OceanSegmentResult oc =
-                segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai, false).ocean;
+                ctx.coastal_ai ? ctx.coastal_ai->resolve_coastal_segmenter(ctx.resolver) : nullptr;
+            CoastalSceneSegment nav_scene =
+                segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, /*beach_seg=*/nullptr, false);
+            if (ctx.coastal_ai && nav_scene.used_coastal_seg_onnx &&
+                needs_beach_seg_synergy(fv, nav_scene, /*force_beach_seg=*/false)) {
+                if (const BeachSegmenterAI* beach_seg_ai = ctx.coastal_ai->resolve_beach_segmenter(ctx.resolver);
+                    beach_seg_ai != nullptr) {
+                    apply_beach_seg_synergy_if_needed(fv, nav_scene, beach_seg_ai, ctx.mapper, false);
+                }
+            }
+            const OceanSegmentResult& oc = nav_scene.ocean;
             const auto ca = analyze_coastline(oc.mask_small.view(), OceanSide::None, 165.0);
             // 极近距信标淡出：0.8m (~0.35s) 慢步前挪 (mag=0.55) + 0.16s 刹停复检。
             if (!nudged_after_loss && last_seen_t > -1e8 && (now - last_seen_t) <= 2.0 &&

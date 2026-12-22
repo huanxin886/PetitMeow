@@ -56,4 +56,44 @@ class ModelInferenceMetricsTest {
         assertNotNull(parsed)
         assertNull(parsed!!.toModelTimingEntry())
     }
+
+    @Test
+    fun parseModelEpStatusIncludesLoadAndProbeTimings() {
+        val statusLine =
+            """@@PETIT:METRIC@@ {"event":"model_ep_status","model":"coastal_seg","requested_ep":"auto","actual_ep":"xnnpack","intra_threads":2,"filename":"coastal_seg.onnx","load_ms":142.35,"session_ms":98.1,"probe_ms":44.2,"reused":false}"""
+        val acc = LiveRunMetricsAccumulator(clock = { 2000L })
+        acc.beginRun("run-u7")
+        assertTrue(acc.onAgentStdoutLine(statusLine))
+        val snap = acc.snapshot()
+        assertTrue("model_ep_status numeric fields must not pollute business counters", snap.counters.isEmpty())
+        assertEquals(1, snap.modelEpNotes.size)
+        val note = snap.modelEpNotes.single()
+        assertTrue(note.contains("model=coastal_seg"))
+        assertTrue(note.contains("actual_ep=xnnpack"))
+        assertTrue(note.contains("load_ms=142.4"))
+        assertTrue(note.contains("session_ms=98.1"))
+        assertTrue(note.contains("probe_ms=44.2"))
+    }
+
+    @Test
+    fun repeatedModelReloadsOverwriteInPlaceAndNeverEvictFallbackAlerts() {
+        val acc = LiveRunMetricsAccumulator(clock = { 3000L })
+        acc.beginRun("run-u7-dedup")
+        val fallbackLine =
+            """@@PETIT:METRIC@@ {"event":"model_ep_fallback","error_code":"MODEL_EP_FALLBACK","model":"fish_det","requested_ep":"nnapi","actual_ep":"xnnpack","reason":"slower_than_xnnpack"}"""
+        assertTrue(acc.onAgentStdoutLine(fallbackLine))
+        // 同模型连续 40 次冷重载带不同 load_ms，不得刷满 32 槽也不得挤出早期降级告警。
+        for (i in 1..40) {
+            val loadMs = 50.0 + i * 0.7
+            val line =
+                """@@PETIT:METRIC@@ {"event":"model_ep_status","model":"coastal_seg","requested_ep":"auto","actual_ep":"xnnpack","intra_threads":2,"filename":"coastal_seg.onnx","load_ms":$loadMs,"session_ms":40.0,"reused":false,"nnapi_probe_hit_cache":true}"""
+            assertTrue(acc.onAgentStdoutLine(line))
+        }
+        val notes = acc.snapshot().modelEpNotes
+        assertEquals(2, notes.size)
+        assertTrue(notes[0].startsWith("MODEL_EP_FALLBACK"))
+        assertTrue(notes[1].contains("model=coastal_seg"))
+        assertTrue(notes[1].contains("load_ms=78.0"))
+        assertTrue(notes[1].contains("probe_cache=true"))
+    }
 }

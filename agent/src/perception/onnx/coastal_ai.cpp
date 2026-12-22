@@ -148,6 +148,8 @@ CoastalAiModelLoadStatus to_legacy_status(const ModelSlotStatus& s) {
     out.fell_back = s.fell_back;
     out.fallback_reason = s.fallback_reason;
     out.load_error = s.load_error;
+    out.last_load_ms = s.last_load_ms;
+    out.last_probe_ms = s.last_probe_ms;
     return out;
 }
 
@@ -224,6 +226,7 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.inference = InferenceConfig::from_cores(opts.inference.real_cpu_cores, opts.inference.configured_threads);
     cfg.inference_ep = opts.inference_ep;
     cfg.idle_ttl_s = opts.idle_ttl_s;
+    cfg.auto_touch_on_inference = opts.auto_touch_on_inference;
     cfg.nnapi_cache_path = opts.nnapi_cache_path;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)] = opts.reticle_cls_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)] = opts.coastal_seg_precision;
@@ -1443,6 +1446,7 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     CoastalAiLoadOptions opts{};
     opts.inference = reg_cfg.inference;
     opts.inference_ep = reg_cfg.inference_ep;
+    opts.auto_touch_on_inference = reg_cfg.auto_touch_on_inference;
     opts.coastal_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)];
     opts.fish_det_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)];
     opts.reticle_cls_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)];
@@ -1488,18 +1492,21 @@ CoastalAiBundle::CoastalAiBundle() {
 CoastalAiBundle::~CoastalAiBundle() = default;
 
 void CoastalAiBundle::sync_load_report_from_registry() const {
-    load_report_.inference = registry_->config().inference;
-    load_report_.allow_parallel = allow_parallel_;
-    load_report_.reticle = to_legacy_status(registry_->status(ModelId::ReticleCls));
-    load_report_.coastal_seg = to_legacy_status(registry_->status(ModelId::CoastalSeg));
-    load_report_.fish_det = to_legacy_status(registry_->status(ModelId::FishDet));
-    load_report_.inland_seg = to_legacy_status(registry_->status(ModelId::InlandSeg));
-    load_report_.active_inland_version = inland_seg.ready() ? std::string("v7") : std::string{};
-    load_report_.beach_seg = to_legacy_status(registry_->status(ModelId::BeachSeg));
-    load_report_.beachcombing_det = to_legacy_status(registry_->status(ModelId::BeachcombingDet));
-    load_report_.beachcombing_det_crop = to_legacy_status(registry_->status(ModelId::BeachcombingDetCrop));
-    load_report_.chop_tile_seg = to_legacy_status(registry_->status(ModelId::ChopTileSeg));
-    load_report_.chop_viewgen_seg = to_legacy_status(registry_->status(ModelId::ChopViewgenSeg));
+    CoastalAiLoadReport next{};
+    next.inference = registry_->config().inference;
+    next.allow_parallel = allow_parallel_;
+    next.reticle = to_legacy_status(registry_->status(ModelId::ReticleCls));
+    next.coastal_seg = to_legacy_status(registry_->status(ModelId::CoastalSeg));
+    next.fish_det = to_legacy_status(registry_->status(ModelId::FishDet));
+    next.inland_seg = to_legacy_status(registry_->status(ModelId::InlandSeg));
+    next.active_inland_version = inland_seg.ready() ? std::string("v7") : std::string{};
+    next.beach_seg = to_legacy_status(registry_->status(ModelId::BeachSeg));
+    next.beachcombing_det = to_legacy_status(registry_->status(ModelId::BeachcombingDet));
+    next.beachcombing_det_crop = to_legacy_status(registry_->status(ModelId::BeachcombingDetCrop));
+    next.chop_tile_seg = to_legacy_status(registry_->status(ModelId::ChopTileSeg));
+    next.chop_viewgen_seg = to_legacy_status(registry_->status(ModelId::ChopViewgenSeg));
+    std::lock_guard<std::mutex> lock(report_mu_);
+    load_report_ = std::move(next);
 }
 
 void CoastalAiBundle::configure_lazy(const ResourceResolver& resolver, const CoastalAiLoadOptions& opts) {
@@ -1532,7 +1539,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     const InferenceConfig& safe_cfg = registry_->config().inference;
     bool any_loaded = false;
     auto load_one = [&](ModelId id, int threads) {
-        if (registry_->ensure_loaded(id, 0.0, threads, diag_warnings).ok()) any_loaded = true;
+        if (registry_->ensure_loaded(id, -1.0, threads, diag_warnings).ok()) any_loaded = true;
     };
 
     // #836: reticle_cls 为极小分类网络，多核设备上封顶 2 线程以降低线程池同步开销（同时保持 allow_spinning=0）。
@@ -1551,24 +1558,73 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     return any_loaded;
 }
 
+bool CoastalAiBundle::ensure_lazy_slot(ModelId id,
+                                       const ResourceResolver* resolver,
+                                       std::vector<std::string>* diag_warnings) const {
+    if (registry_->is_loaded(id)) {
+        return true;
+    }
+    if (!registry_->configured()) {
+        if (resolver == nullptr) {
+            return false;
+        }
+        CoastalAiLoadOptions opts = CoastalAiLoadOptions::from_env();
+        opts.auto_touch_on_inference = true;
+        registry_->configure(*resolver, to_registry_config(opts));
+    } else {
+        const ModelSlotStatus st = registry_->status(id);
+        // 同一会话内已尝试加载且失败时不再逐帧重复读盘/刷错，直到重新配置或手动释放。
+        if (st.load_attempted && !st.ready) {
+            return false;
+        }
+    }
+    const auto res = registry_->ensure_loaded(id, -1.0, 0, diag_warnings, resolver);
+    sync_load_report_from_registry();
+    return res.ok();
+}
+
 bool CoastalAiBundle::ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
                                                            std::vector<std::string>* diag_warnings) const {
-    if (!registry_->configured()) {
-        CoastalAiLoadOptions opts{};
-        opts.inference = InferenceConfig::from_cores(probe_real_cpu_cores(), 0);
-        registry_->configure(resolver, to_registry_config(opts));
-    }
     bool any_ready = beach_det.ready() || beach_crop_det.ready();
-    if (!beach_det.ready() &&
-        registry_->ensure_loaded(ModelId::BeachcombingDet, 0.0, 0, diag_warnings, &resolver).ok()) {
+    if (ensure_lazy_slot(ModelId::BeachcombingDet, &resolver, diag_warnings)) {
         any_ready = true;
     }
-    if (!beach_crop_det.ready() &&
-        registry_->ensure_loaded(ModelId::BeachcombingDetCrop, 0.0, 0, diag_warnings, &resolver).ok()) {
+    if (ensure_lazy_slot(ModelId::BeachcombingDetCrop, &resolver, diag_warnings)) {
         any_ready = true;
     }
-    sync_load_report_from_registry();
     return any_ready;
+}
+
+const CoastalSegmenterAI* CoastalAiBundle::resolve_coastal_segmenter(const ResourceResolver* resolver,
+                                                                     std::vector<std::string>* diag_warnings) const {
+    if (!segmenter.ready() && !ensure_lazy_slot(ModelId::CoastalSeg, resolver, diag_warnings)) {
+        return nullptr;
+    }
+    return segmenter.ready() ? &segmenter : nullptr;
+}
+
+const BeachSegmenterAI* CoastalAiBundle::resolve_beach_segmenter(const ResourceResolver* resolver,
+                                                                 std::vector<std::string>* diag_warnings) const {
+    if (!beach_seg.ready() && !ensure_lazy_slot(ModelId::BeachSeg, resolver, diag_warnings)) {
+        return nullptr;
+    }
+    return beach_seg.ready() ? &beach_seg : nullptr;
+}
+
+const FishDetectorOnnx* CoastalAiBundle::resolve_fish_detector(const ResourceResolver* resolver,
+                                                               std::vector<std::string>* diag_warnings) const {
+    if (!fish.ready() && !ensure_lazy_slot(ModelId::FishDet, resolver, diag_warnings)) {
+        return nullptr;
+    }
+    return fish.ready() ? &fish : nullptr;
+}
+
+const ReticleClassifierAI* CoastalAiBundle::resolve_reticle_classifier(const ResourceResolver* resolver,
+                                                                       std::vector<std::string>* diag_warnings) const {
+    if (!reticle.ready() && !ensure_lazy_slot(ModelId::ReticleCls, resolver, diag_warnings)) {
+        return nullptr;
+    }
+    return reticle.ready() ? &reticle : nullptr;
 }
 
 std::string CoastalAiBundle::active_inland_version() const {
@@ -1587,14 +1643,8 @@ const InlandSegmenterAI* CoastalAiBundle::resolve_inland_segmenter(
     if (active_version_out != nullptr) active_version_out->clear();
     if (fell_back_out != nullptr) *fell_back_out = false;
 
-    if (!inland_seg.ready() && (resolver != nullptr || registry_->configured())) {
-        if (!registry_->configured() && resolver != nullptr) {
-            CoastalAiLoadOptions opts{};
-            opts.inference = InferenceConfig::from_cores(probe_real_cpu_cores(), 0);
-            registry_->configure(*resolver, to_registry_config(opts));
-        }
-        (void)registry_->ensure_loaded(ModelId::InlandSeg, 0.0, 0, diag_warnings, resolver);
-        sync_load_report_from_registry();
+    if (!inland_seg.ready()) {
+        (void)ensure_lazy_slot(ModelId::InlandSeg, resolver, diag_warnings);
     }
     if (!inland_seg.ready()) {
         return nullptr;
@@ -1608,20 +1658,14 @@ const ChopTileSegmenterAI* CoastalAiBundle::resolve_chop_tile_segmenter(
     std::vector<std::string>* diag_warnings,
     std::string* resolved_filename_out) const {
     if (resolved_filename_out != nullptr) resolved_filename_out->clear();
-    if (!chop_tile.ready() && (resolver != nullptr || registry_->configured())) {
-        if (!registry_->configured() && resolver != nullptr) {
-            CoastalAiLoadOptions opts{};
-            opts.inference = InferenceConfig::from_cores(probe_real_cpu_cores(), 0);
-            registry_->configure(*resolver, to_registry_config(opts));
-        }
-        (void)registry_->ensure_loaded(ModelId::ChopTileSeg, 0.0, 0, diag_warnings, resolver);
-        sync_load_report_from_registry();
+    if (!chop_tile.ready()) {
+        (void)ensure_lazy_slot(ModelId::ChopTileSeg, resolver, diag_warnings);
     }
     if (!chop_tile.ready()) {
         return nullptr;
     }
     if (resolved_filename_out != nullptr) {
-        *resolved_filename_out = load_report_.chop_tile_seg.filename;
+        *resolved_filename_out = registry_->status(ModelId::ChopTileSeg).filename;
     }
     return &chop_tile;
 }
@@ -1631,20 +1675,14 @@ const ChopViewGenSegmenterAI* CoastalAiBundle::resolve_chop_viewgen_segmenter(
     std::vector<std::string>* diag_warnings,
     std::string* resolved_filename_out) const {
     if (resolved_filename_out != nullptr) resolved_filename_out->clear();
-    if (!chop_viewgen.ready() && (resolver != nullptr || registry_->configured())) {
-        if (!registry_->configured() && resolver != nullptr) {
-            CoastalAiLoadOptions opts{};
-            opts.inference = InferenceConfig::from_cores(probe_real_cpu_cores(), 0);
-            registry_->configure(*resolver, to_registry_config(opts));
-        }
-        (void)registry_->ensure_loaded(ModelId::ChopViewgenSeg, 0.0, 0, diag_warnings, resolver);
-        sync_load_report_from_registry();
+    if (!chop_viewgen.ready()) {
+        (void)ensure_lazy_slot(ModelId::ChopViewgenSeg, resolver, diag_warnings);
     }
     if (!chop_viewgen.ready()) {
         return nullptr;
     }
     if (resolved_filename_out != nullptr) {
-        *resolved_filename_out = load_report_.chop_viewgen_seg.filename;
+        *resolved_filename_out = registry_->status(ModelId::ChopViewgenSeg).filename;
     }
     return &chop_viewgen;
 }
@@ -1730,7 +1768,12 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ft0).count()};
     };
 
-    if (can_seg && can_fish && allow_parallel_) {
+    // 硬不变量守门：仅当双模型各自线程数之和不超过总核数预算时才允许并发，
+    // 防止按需懒加载的全预算单跑模型（如定点钓鱼）叠加并行导致 2x ORT 线程超订。
+    const bool threads_fit_parallel =
+        !registry_->configured() ||
+        (segmenter.intra_threads() + fish.intra_threads() <= registry_->config().inference.effective_budget());
+    if (can_seg && can_fish && allow_parallel_ && threads_fit_parallel) {
         // 使用常驻轻量工作线程并行派发 fish_det，彻底消除每帧 std::async 建/毁 OS 线程开销。
         std::vector<FishDetBox> fish_boxes;
         double fish_ms = 0.0;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -295,15 +296,29 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
     verdict.from_cache = false;
     verdict.fingerprint = std::string(fingerprint);
 
+    auto format_ms = [](double ms) -> std::string {
+        char buf[32];
+        const double safe = (std::isfinite(ms) && ms > 0.0) ? ms : 0.0;
+        std::snprintf(buf, sizeof(buf), "%.1f", safe);
+        return std::string(buf);
+    };
+
     auto finalize_fallback = [&](std::string reason) -> NnapiProbeVerdict {
         verdict.enable_nnapi = false;
         verdict.reason = std::move(reason);
         store(model_id, verdict);
         (void)save_to_disk();
+        const std::string log_msg =
+            "NNAPI 首次自检回退 XNNPACK: model=" + std::string(model_id) +
+            " reason=" + verdict.reason +
+            " nnapi_p50=" + format_ms(verdict.nnapi_p50_ms) + "ms" +
+            " xnnpack_p50=" + format_ms(verdict.xnnpack_p50_ms) + "ms";
         if (emitter != nullptr && emitter->valid()) {
             ModelDiagnostics::emit_ep_fallback(*emitter, model_id, InferenceEp::Nnapi,
                                                ActiveExecutionProvider::Xnnpack, verdict.reason, &verdict);
         }
+        // 人类可读探针日志统一走全局 ModelDiagnostics 日志通道，避免污染调用方传入的纯指标 emitter。
+        ModelDiagnostics::instance().emit_log(common::LogLevel::Warn, log_msg);
         return verdict;
     };
 
@@ -385,6 +400,13 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
     verdict.reason = "approved";
     store(model_id, verdict);
     (void)save_to_disk();
+    {
+        const std::string log_msg =
+            "NNAPI 首次自检通过: model=" + std::string(model_id) +
+            " nnapi_p50=" + format_ms(verdict.nnapi_p50_ms) + "ms" +
+            " xnnpack_p50=" + format_ms(verdict.xnnpack_p50_ms) + "ms";
+        ModelDiagnostics::instance().emit_log(common::LogLevel::Info, log_msg);
+    }
     return verdict;
 }
 
@@ -576,12 +598,34 @@ void ModelDiagnostics::emit_ep_circuit_open(const common::ProtocolEmitter& emitt
     emitter.emit_metric_json(obj);
 }
 
+void ModelDiagnostics::emit_log(common::LogLevel level, std::string_view message) const {
+    if (!common::is_log_enabled(level) || message.empty()) {
+        return;
+    }
+    const common::ProtocolEmitter emitter = emitter_copy();
+    emit_log_with_emitter(emitter, level, message);
+}
+
+void ModelDiagnostics::emit_log_with_emitter(const common::ProtocolEmitter& emitter,
+                                             common::LogLevel level,
+                                             std::string_view message) {
+    if (!common::is_log_enabled(level) || message.empty()) {
+        return;
+    }
+    if (emitter.valid()) {
+        emitter.emit_level_log(level, message);
+        return;
+    }
+    common::Logger::instance().log(level, "petit-onnx", message, level == common::LogLevel::Error);
+}
+
 void ModelDiagnostics::emit_ep_summary(const common::ProtocolEmitter& emitter,
                                        std::string_view model_id,
                                        InferenceEp requested_ep,
                                        ActiveExecutionProvider active_ep,
                                        int intra_threads,
-                                       std::string_view filename) {
+                                       std::string_view filename,
+                                       const ModelLoadTelemetry* load_telemetry) {
     if (!emitter.valid()) {
         return;
     }
@@ -592,6 +636,17 @@ void ModelDiagnostics::emit_ep_summary(const common::ProtocolEmitter& emitter,
     obj.set("actual_ep", active_ep_to_string(active_ep));
     obj.set("intra_threads", intra_threads);
     obj.set("filename", std::string(filename));
+    if (load_telemetry != nullptr) {
+        obj.set("load_ms", round3(load_telemetry->load_ms));
+        obj.set("session_ms", round3(load_telemetry->session_ms));
+        if (load_telemetry->probe_ms > 0.0) {
+            obj.set("probe_ms", round3(load_telemetry->probe_ms));
+        }
+        obj.set("reused", load_telemetry->reused);
+        if (load_telemetry->nnapi_probe_hit_cache) {
+            obj.set("nnapi_probe_hit_cache", true);
+        }
+    }
     emitter.emit_metric_json(obj);
 }
 

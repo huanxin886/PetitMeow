@@ -620,6 +620,7 @@ struct CoastalAiLoadOptions {
     bool load_beachcombing_detectors = true;
     bool lazy_load = false;
     double idle_ttl_s = 120.0;
+    bool auto_touch_on_inference = false;
     std::filesystem::path nnapi_cache_path;
     bool fish_det_lut_enabled = false;
     FishDetLutConfig fish_det_lut{};
@@ -639,6 +640,8 @@ struct CoastalAiModelLoadStatus {
     bool fell_back = false;
     std::string fallback_reason;
     std::string load_error;
+    double last_load_ms = 0.0;
+    double last_probe_ms = 0.0;
 };
 
 using ModelLoadReport = CoastalAiModelLoadStatus;
@@ -714,6 +717,16 @@ struct CoastalAiBundle {
     bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
                                               std::vector<std::string>* diag_warnings = nullptr) const;
 
+    // 通用按需懒加载解析入口（单次失败记忆，避免缺模型时逐帧重复读盘）。
+    const CoastalSegmenterAI* resolve_coastal_segmenter(const ResourceResolver* resolver = nullptr,
+                                                        std::vector<std::string>* diag_warnings = nullptr) const;
+    const BeachSegmenterAI* resolve_beach_segmenter(const ResourceResolver* resolver = nullptr,
+                                                    std::vector<std::string>* diag_warnings = nullptr) const;
+    const FishDetectorOnnx* resolve_fish_detector(const ResourceResolver* resolver = nullptr,
+                                                  std::vector<std::string>* diag_warnings = nullptr) const;
+    const ReticleClassifierAI* resolve_reticle_classifier(const ResourceResolver* resolver = nullptr,
+                                                          std::vector<std::string>* diag_warnings = nullptr) const;
+
     // 内陆分割统一收口至现役主力 inland_seg_v7（按需懒加载，移除 v4/v6 死回退分支）。
     const InlandSegmenterAI* resolve_inland_segmenter(std::string_view line_model = "v7",
                                                       const ResourceResolver* resolver = nullptr,
@@ -753,9 +766,13 @@ struct CoastalAiBundle {
         const CoastalParallelOptions& opts = CoastalParallelOptions{}) const;
 
 private:
+    bool ensure_lazy_slot(perception::onnx::ModelId id,
+                          const ResourceResolver* resolver,
+                          std::vector<std::string>* diag_warnings) const;
     void sync_load_report_from_registry() const;
 
     bool allow_parallel_ = true;
+    mutable std::mutex report_mu_;
     mutable CoastalAiLoadReport load_report_{};
     mutable std::unique_ptr<perception::onnx::ModelRegistry> registry_;
 };

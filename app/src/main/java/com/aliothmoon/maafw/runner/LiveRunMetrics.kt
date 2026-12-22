@@ -323,7 +323,7 @@ class LiveRunMetricsAccumulator(
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
     private val opTimingAggregator = OpTimingAggregator()
-    private val modelEpNotes = LinkedHashSet<String>()
+    private val modelEpNotes = LinkedHashMap<String, String>()
     private val recentCasts = ArrayDeque<RecentCastResult>(MAX_RECENT_CASTS)
     private var current = LiveRunMetricsSnapshot.EMPTY
 
@@ -457,7 +457,7 @@ class LiveRunMetricsAccumulator(
                     epNote?.let(::recordModelEpNoteLocked)
                     current = current.copy(
                         modelTimings = opTimingAggregator.snapshot().modelTimings.map { it.toModelTimingEntry() },
-                        modelEpNotes = modelEpNotes.toList(),
+                        modelEpNotes = modelEpNotes.values.toList(),
                         startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                         updatedAtMs = now,
                     )
@@ -469,7 +469,7 @@ class LiveRunMetricsAccumulator(
                 val note = formatModelEpMetricNote(payload) ?: return
                 recordModelEpNoteLocked(note)
                 current = current.copy(
-                    modelEpNotes = modelEpNotes.toList(),
+                    modelEpNotes = modelEpNotes.values.toList(),
                     startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                     updatedAtMs = now,
                 )
@@ -536,12 +536,19 @@ class LiveRunMetricsAccumulator(
     }
 
     private fun recordModelEpNoteLocked(note: String) {
-        if (note in modelEpNotes) return
-        if (modelEpNotes.size >= MAX_MODEL_EP_NOTES) {
-            val eldest = modelEpNotes.firstOrNull()
-            if (eldest != null) modelEpNotes.remove(eldest)
+        val key = modelEpNoteIdentityKey(note)
+        if (key in modelEpNotes) {
+            // 同语义键原地更新最新耗时，避免冷重载抖动刷满 32 槽并保持原始插入顺序。
+            modelEpNotes[key] = note
+            return
         }
-        modelEpNotes.add(note)
+        if (modelEpNotes.size >= MAX_MODEL_EP_NOTES) {
+            val evictKey = modelEpNotes.entries.firstOrNull { !isHighPriorityModelEpNote(it.value) }?.key
+                ?: if (isHighPriorityModelEpNote(note)) modelEpNotes.keys.firstOrNull() else null
+            if (evictKey == null) return
+            modelEpNotes.remove(evictKey)
+        }
+        modelEpNotes[key] = note
     }
 
     private fun recordCastOutcomeLocked(

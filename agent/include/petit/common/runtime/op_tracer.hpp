@@ -14,11 +14,12 @@
 
 namespace petit::common {
 
-// Phase U2 L0 操作类别枚举（17 类 + Count，与 Kotlin OpTimingModels 逐字小写对齐）。
+// Phase U2/U7 L0 操作类别枚举（18 类 + Count，与 Kotlin OpTimingModels 逐字小写对齐）。
 enum class OpCategory : std::uint8_t {
     Round = 0,
     Capture,
     Inference,
+    ModelLoad,
     Ocr,
     Navigation,
     CameraTurn,
@@ -51,6 +52,7 @@ inline constexpr double kOpTracerSlowRoundMedianRatio = 2.0;
     case OpCategory::Round: return "round";
     case OpCategory::Capture: return "capture";
     case OpCategory::Inference: return "inference";
+    case OpCategory::ModelLoad: return "model_load";
     case OpCategory::Ocr: return "ocr";
     case OpCategory::Navigation: return "navigation";
     case OpCategory::CameraTurn: return "camera_turn";
@@ -131,7 +133,7 @@ struct TaskTimingSnapshot {
 };
 
 // L0 零堆分配每轮每项操作耗时追踪引擎：
-// - 热路径固定 64 槽开放寻址哈希表 + 17 类安全溢流槽，零动态内存分配；
+// - 热路径固定 64 槽开放寻址哈希表 + 18 类安全溢流槽，零动态内存分配；
 // - 32 层固定 RAII 栈，精准计算 inclusive / exclusive 耗时，父子嵌套零重复计入；
 // - 支持 PauseScope 冻结活跃时钟（扣除断网重连等待）与 RoundScope 轮次节流上报。
 class OperationTracer {

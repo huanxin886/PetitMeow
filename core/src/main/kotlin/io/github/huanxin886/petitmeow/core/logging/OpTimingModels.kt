@@ -22,9 +22,9 @@ val OP_TIMING_EVENT_NAMES: Set<String> = setOf(
     OP_TIMING_EVENT_FISHING_FUNNEL,
 )
 
-/** 与 C++ `OpCategory` 17 个固定小写枚举严格对齐的白名单集合。 */
+/** 与 C++ `OpCategory` 18 个固定小写枚举严格对齐的白名单集合。 */
 val OP_TIMING_ALLOWED_CATEGORIES: Set<String> = setOf(
-    "round", "capture", "inference", "ocr", "navigation",
+    "round", "capture", "inference", "model_load", "ocr", "navigation",
     "camera_turn", "joystick_move", "touch", "guard_overlay", "guard_network",
     "dialogue", "auto_eat", "tool_switch", "phone_menu", "sleep_wait",
     "action", "other",
@@ -424,7 +424,7 @@ class OpTimingAggregator(
 
     /**
      * 构造严格白名单的 Opt-in 远端遥测耗时投影：
-     * - `cat` 必须属于 17 类固定枚举（越界回退 `"other"`）；
+     * - `cat` 必须属于 18 类固定枚举（越界回退 `"other"`）；
      * - `tag` 必须满足 `^[A-Za-z0-9_]{1,48}$` 且通过 [UnifiedRedactor] 外发脱敏守卫，否则降级 `"other"`；
      * - 零自由文本、零路径、零 OCR、零 UID；无耗时数据时返回 `null`。
      */
@@ -678,7 +678,7 @@ val OP_TIMING_ORDER: Comparator<OpTimingEntry> =
         .thenBy { it.cat }
         .thenBy { it.tag }
 
-/** 将 `cat` 归一化为 17 类固定白名单枚举，未知值一律归并至 `"other"`。 */
+/** 将 `cat` 归一化为 18 类固定白名单枚举，未知值一律归并至 `"other"`。 */
 fun sanitizeOpCategory(raw: String): String {
     val norm = raw.trim().lowercase(Locale.ROOT)
     return if (norm in OP_TIMING_ALLOWED_CATEGORIES) norm else "other"
