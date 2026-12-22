@@ -1,7 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
 import android.content.Context
-import io.sentry.protocol.SentryId
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppFiles
@@ -10,47 +9,27 @@ import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.log.SecretRedaction
-import com.aliothmoon.maafw.maa.MaaMsg
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
-import com.aliothmoon.maafw.runner.ExecutionResult
-import com.aliothmoon.maafw.runner.FpsStats
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
-import com.aliothmoon.maafw.runner.MODEL_INFERENCE_SUMMARY_EVENT
-import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunErrorCode
-import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
-import com.aliothmoon.maafw.runner.SlidingFpsTracker
-import com.aliothmoon.maafw.runner.StopOrigin
-import com.aliothmoon.maafw.runner.consumeOpTimingPayload
-import com.aliothmoon.maafw.runner.isModelEpMetricEvent
-import com.aliothmoon.maafw.runner.isPetitMetricLine
-import com.aliothmoon.maafw.runner.parsePetitMetricLine
-import com.aliothmoon.maafw.runner.parseStructuredAgentLine
-import com.aliothmoon.maafw.runner.toModelTimingEntry
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.util.HttpClientHelper
-import com.aliothmoon.maafw.util.parseJsonObject
-import com.aliothmoon.maafw.util.string
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
-import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
-import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
-import io.github.huanxin886.petitmeow.core.logging.SafeTelemetryTimingSummary
-import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.NoOpSpan
-import io.sentry.SentryEvent
+import io.sentry.protocol.SentryId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,12 +39,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.File
-import java.util.Locale
 
 /**
  * 可选匿名崩溃与失败诊断遥测控制器（Sentry Android / 兼容自建 GlitchTip），
@@ -171,6 +146,10 @@ class TelemetryController internal constructor(
     private var agentExitSnapshotWorkers: Job = SupervisorJob()
     private var tracerMetricsOverride: RunTelemetryMetrics? = null
 
+    /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
+    @Volatile
+    private var cachedSecrets: List<String> = emptyList()
+
     private val runsReporter: RunsTelemetryReporter? = httpClient?.let { client ->
         RunsTelemetryReporter(
             scope = scope,
@@ -205,136 +184,33 @@ class TelemetryController internal constructor(
         )
     }
 
-    init {
-        // 运行期 6 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
-        DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
-        DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
-        DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }
-        DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
-    }
-
-    /**
-     * 通道 3：将单帧内存涂黑压缩图送入轻量连续直传队列（`POST /ingest/v1/optimize-images`）。
-     * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false，绝不触碰 `TelemetryUserId` 或网络。
-     */
-    internal fun enqueueOptimizeImage(frame: DatasetCaptureStore.CapturedFrame): Boolean {
-        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
-        return optimizeImageUploader?.enqueue(frame) ?: false
-    }
-
-    internal fun enqueueOptimizeImage(item: OptimizeImageItem): Boolean {
-        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
-        return optimizeImageUploader?.enqueue(item) ?: false
-    }
-
-    internal fun pendingOptimizeImagesCount(): Int = optimizeImageUploader?.pendingCount() ?: 0
-
-    internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
-
-    /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
-    @Volatile
-    private var cachedSecrets: List<String> = emptyList()
-
-    private class LocalTaskState(
-        val index: Int,
-        val taskId: String,
-        val instanceId: String,
-        val attempt: Int,
-        val label: String,
-        val group: String,
-        val startedAtMs: Long,
-    ) {
-        private var lastSequence = 0L
-
-        fun accepts(runId: String, payload: ParsedMetricPayload): Boolean {
-            val fields = payload.extras
-            if (fields["event"]?.startsWith("route_") == true && payload.task != taskId) return false
-            if (instanceId.isBlank()) return fields.keys.none { it.startsWith("metric_") }
-            if (fields["metric_run"] != runId || fields["metric_instance"] != instanceId ||
-                fields["metric_attempt"]?.toIntOrNull() != attempt
-            ) return false
-            val seq = fields["metric_seq"]?.toLongOrNull() ?: return false
-            if (seq <= lastSequence) return false
-            lastSequence = seq
-            return true
-        }
-
-        fun acceptsOpTiming(runId: String, payload: ParsedMetricPayload): Boolean =
-            OpTimingTelemetrySupport.acceptsOpTimingMetric(
-                runId = runId,
-                taskId = taskId,
-                instanceId = instanceId,
-                attempt = attempt,
-                payload = payload,
-                lastSequence = lastSequence,
-                onAcceptedSequence = { lastSequence = it },
+    private val reportFinalizer = TelemetryReportFinalizer(
+        lock = lock,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        settings = settings,
+        runtime = runtime,
+        metricsAccumulator = metricsAccumulator,
+        diagnosticsStoreProvider = diagnosticsStoreProvider,
+        maskedScreenshotProvider = maskedScreenshotProvider,
+        secrets = secrets,
+        cachedSecretsProvider = { cachedSecrets },
+        clock = clock,
+        authoritativeSnapshotFlow = authoritativeSnapshotFlow,
+        backendProvider = backendProvider,
+        fishingSessionsProvider = fishingSessionsProvider,
+        resolveTaskGroup = ::resolveTaskGroup,
+        runsReporter = runsReporter,
+        consentSnapshotLocked = {
+            TelemetryConsentSnapshot(
+                active = active,
+                consentGen = consentGeneration,
+                secondaryGen = secondaryConsentGeneration,
+                secondaryConsentGrantedAtMs = secondaryConsentGrantedAtMs,
+                workerParent = agentExitSnapshotWorkers,
             )
-
-        var stepCount: Int = 0
-        var failureNode: String? = null
-        var failureStage: String? = null
-        var errorCode: String? = null
-        var errorMessage: String? = null
-        var repeatCount: Int? = null
-        val fpsTracker = SlidingFpsTracker()
-        val opTimingAggregator = OpTimingAggregator()
-    }
-
-    private class LocalRunState(
-        val runId: String,
-        val startedAtMs: Long,
-        val backend: String,
-        val displayMode: String,
-        val resolution: String,
-        val safeInsets: String,
-        val inferenceEp: String,
-        var traceId: String? = null,
-        var spanId: String? = null,
-    ) {
-        var activeTask: LocalTaskState? = null
-        var lastIndex = -1
-        var lastAttempt = 0
-        var cachedRunTags: Map<String, String> = emptyMap()
-        val completedTasks = mutableListOf<RunTaskDiagnostic>()
-        val recentLogs = ArrayDeque<String>()
-        val stderrTail = ArrayDeque<String>()
-    }
-
-    private data class FinalizedTaskSnapshot(
-        val executionId: String,
-        val index: Int,
-        val attempt: Int,
-        val taskId: String,
-        val group: String,
-        val startedAtMs: Long,
-        val finishedAtMs: Long,
-        val durationMs: Long,
-        val stepCount: Int,
-        val outcome: String,
-        val stopReason: String,
-        val errorCode: String?,
-        val failureNode: String?,
-        val failureStage: String?,
-        val backend: String,
-        val displayMode: String,
-        val resolution: String,
-        val fps: FpsStats,
-        val timingSummary: SafeTelemetryTimingSummary? = null,
+        },
     )
-
-    private data class DiagnosticsOutcome(
-        val reportToPersist: RunDiagnosticReport? = null,
-        val finalizedTasks: List<FinalizedTaskSnapshot> = emptyList(),
-        val metricsForTracer: RunTelemetryMetrics? = null,
-    )
-
-    private val pendingPlans = mutableMapOf<String, RunPlan>()
-    private var localRun: LocalRunState? = null
-    // 缓存最近已结束轮次的本地证据底稿与已落盘权威 revision，消除 TelemetryController 与 RunLogRecorder
-    // 并发消费 ExecutionFinished 时的到达先后竞态。
-    private val finishedLocalReports = LinkedHashMap<String, RunDiagnosticReport>()
-    private val persistedSnapshotRevisions = mutableMapOf<String, Long>()
-    private val reportPersistMutex = Mutex()
 
     private val tracer = RunTracer(
         startTransaction = { name, op ->
@@ -360,7 +236,7 @@ class TelemetryController internal constructor(
         scope = scope,
         sources = logSources,
         secrets = ::loadAndCacheSecrets,
-        send = ::sendFailure,
+        send = reportFinalizer::sendFailure,
         screenshotProvider = { failure ->
             val (allowed, capturedSecGen, consentAt) = synchronized(lock) {
                 Triple(
@@ -387,8 +263,34 @@ class TelemetryController internal constructor(
         scope = scope,
         crashDir = crashDir,
         secrets = ::loadAndCacheSecrets,
-        send = ::sendAgentExit,
+        send = reportFinalizer::sendAgentExit,
     )
+
+    init {
+        // 运行期 6 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
+        DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
+        DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
+        DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }
+        DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
+    }
+
+    /**
+     * 通道 3：将单帧内存涂黑压缩图送入轻量连续直传队列（`POST /ingest/v1/optimize-images`）。
+     * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false，绝不触碰 `TelemetryUserId` 或网络。
+     */
+    internal fun enqueueOptimizeImage(frame: DatasetCaptureStore.CapturedFrame): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(frame) ?: false
+    }
+
+    internal fun enqueueOptimizeImage(item: OptimizeImageItem): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(item) ?: false
+    }
+
+    internal fun pendingOptimizeImagesCount(): Int = optimizeImageUploader?.pendingCount() ?: 0
+
+    internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
 
     fun setup() {
         scope.launch {
@@ -415,7 +317,7 @@ class TelemetryController internal constructor(
                 var reportToPersist: RunDiagnosticReport? = null
                 var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
                 synchronized(lock) {
-                    val diag = recordLocalDiagnostics(envelope)
+                    val diag = reportFinalizer.recordLocalDiagnosticsLocked(envelope)
                     reportToPersist = diag.reportToPersist
 
                     val telemetry = active ?: return@synchronized
@@ -424,6 +326,7 @@ class TelemetryController internal constructor(
                         is RunnerEvent.AgentOutput -> agentExits.onOutput(event)
                         is RunnerEvent.AgentExited ->
                             agentExits.report(event, envelope.executionId, envelope.taskLabel, telemetry.appName)
+
                         else -> Unit
                     }
                     // 在 recordLocalDiagnostics 置空 activeTask 之后，仍将刚终结任务的完整指标透传给 tracer，消除竞态
@@ -438,10 +341,10 @@ class TelemetryController internal constructor(
                     }
                 }
                 if (finalizedForTelemetry.isNotEmpty()) {
-                    enqueueFinalizedTasks(finalizedForTelemetry)
+                    reportFinalizer.enqueueFinalizedTasks(finalizedForTelemetry)
                 }
                 reportToPersist?.let { report ->
-                    persistLocalReportAsync(report)
+                    reportFinalizer.persistLocalReportAsync(report)
                 }
             }
         }
@@ -449,9 +352,9 @@ class TelemetryController internal constructor(
             scope.launch {
                 snapshotFlow.collect { snapshot ->
                     val reconciled = synchronized(lock) {
-                        reconcileCachedFinishedReportLocked(snapshot)
+                        reportFinalizer.reconcileCachedFinishedReportLocked(snapshot)
                     }
-                    reconciled?.let { persistLocalReportAsync(it) }
+                    reconciled?.let { reportFinalizer.persistLocalReportAsync(it) }
                 }
             }
         }
@@ -464,14 +367,8 @@ class TelemetryController internal constructor(
         val runSpanId = TraceContext.sanitizeSpanId(plan.spanId)
             ?: TraceContext.sanitizeSpanId(plan.piEnv[PetitAgentEnv.KEY_SPAN_ID])
         val (enabled, activated) = synchronized(lock) {
-            pendingPlans[executionId] = plan
             tracer.begin(executionId, plan)
-            val existing = localRun
-            val shouldActivate = existing == null || existing.runId == executionId
-            if (shouldActivate) {
-                localRun = createLocalRunState(executionId, plan)
-                metricsAccumulator.beginRun(executionId, clock(), traceId = runTraceId, spanId = runSpanId)
-            }
+            val shouldActivate = reportFinalizer.beginRunLocked(executionId, plan, runTraceId, runSpanId)
             (active != null) to shouldActivate
         }
         if (enabled && activated) {
@@ -483,7 +380,7 @@ class TelemetryController internal constructor(
                 val tags = runCatching { collectRunTags() }.getOrNull().orEmpty()
                 if (tags.isNotEmpty()) {
                     synchronized(lock) {
-                        localRun?.takeIf { it.runId == executionId }?.cachedRunTags = tags
+                        reportFinalizer.updateRunTagsLocked(executionId, tags)
                     }
                     tags.forEach { (key, value) -> runtime.setTag(key, value) }
                 }
@@ -492,8 +389,7 @@ class TelemetryController internal constructor(
     }
 
     fun forget(executionId: String) = synchronized(lock) {
-        pendingPlans.remove(executionId)
-        if (localRun?.runId == executionId) localRun = null
+        reportFinalizer.forgetRunLocked(executionId)
         tracer.forget(executionId)
     }
 
@@ -514,688 +410,12 @@ class TelemetryController internal constructor(
 
     private fun buildCurrentRunTelemetryMetrics(): RunTelemetryMetrics {
         tracerMetricsOverride?.let { return it }
-        val snap = metricsAccumulator.snapshot()
-        val run = localRun
-        val activeTask = run?.activeTask
-        val fallbackBackend = PetitAgentEnv.backendModeValue(backendProvider())
-        val fallbackDisplayMode = PetitAgentEnv.displayModeValue(settings.runMode.value, backendProvider())
-        return RunTelemetryMetrics(
-            fpsAvg = snap.fps.avg,
-            fpsP50 = snap.fps.p50,
-            fpsP95 = snap.fps.p95,
-            fpsSamples = snap.fps.sampleCount,
-            backend = run?.backend?.takeIf(String::isNotBlank) ?: fallbackBackend,
-            displayMode = run?.displayMode?.takeIf(String::isNotBlank) ?: fallbackDisplayMode,
-            resolution = run?.resolution ?: settings.resolutionPreset.value.id,
-            safeInsets = run?.safeInsets ?: "0,0,0,0",
-            taskGroup = activeTask?.group.orEmpty(),
-            stepCount = maxOf(snap.stepCount, activeTask?.stepCount ?: 0),
-            errorCode = activeTask?.errorCode ?: snap.errorCode,
-            phase = snap.phase,
-            counters = snap.counters,
-            matchScores = snap.matchScores,
-        )
-    }
-
-    private fun createLocalRunState(executionId: String, plan: RunPlan?): LocalRunState {
-        val env = plan?.piEnv.orEmpty()
-        val backendMode = backendProvider()
-        return LocalRunState(
-            runId = executionId,
-            startedAtMs = clock(),
-            backend = env[PetitAgentEnv.KEY_BACKEND_MODE]?.takeIf(String::isNotBlank)
-                ?: PetitAgentEnv.backendModeValue(backendMode),
-            displayMode = env[PetitAgentEnv.KEY_DISPLAY_MODE]?.takeIf(String::isNotBlank)
-                ?: PetitAgentEnv.displayModeValue(settings.runMode.value, backendMode),
-            resolution = settings.resolutionPreset.value.id,
-            safeInsets = env[PetitAgentEnv.KEY_SAFE_INSETS] ?: "0,0,0,0",
-            inferenceEp = env[PetitAgentEnv.KEY_INFERENCE_EP]?.takeIf(String::isNotBlank)
-                ?: settings.aiInferenceEp.value.wire,
-            traceId = TraceContext.sanitizeTraceId(plan?.traceId)
-                ?: TraceContext.sanitizeTraceId(env[PetitAgentEnv.KEY_TRACE_ID]),
-            spanId = TraceContext.sanitizeSpanId(plan?.spanId)
-                ?: TraceContext.sanitizeSpanId(env[PetitAgentEnv.KEY_SPAN_ID]),
-        )
-    }
-
-    private fun ensureLocalRun(executionId: String): LocalRunState {
-        val existing = localRun
-        if (existing != null && existing.runId == executionId) return existing
-        val plan = pendingPlans.remove(executionId)
-        val created = createLocalRunState(executionId, plan)
-        if (metricsAccumulator.snapshot().runId != executionId) {
-            metricsAccumulator.beginRun(executionId, clock(), traceId = created.traceId, spanId = created.spanId)
-        }
-        return created.also { localRun = it }
-    }
-
-    private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): DiagnosticsOutcome {
-        val event = envelope.event
-        when (event) {
-            is RunnerEvent.Progress -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
-                    return DiagnosticsOutcome()
-                }
-                val run = ensureLocalRun(envelope.executionId)
-                if (event.completed < run.lastIndex || (event.completed == run.lastIndex && event.taskAttempt <= run.lastAttempt)) {
-                    return DiagnosticsOutcome()
-                }
-                run.lastIndex = event.completed
-                run.lastAttempt = event.taskAttempt
-                val superseded = run.activeTask?.let { prev ->
-                    val diag = finalizeLocalTask(prev, RunTaskDiagnostic.STATUS_CANCELLED)
-                    run.completedTasks += diag
-                    buildFinalizedTaskSnapshot(
-                        run = run,
-                        task = prev,
-                        diagnostic = diag,
-                        outcome = OUTCOME_STOPPED,
-                        stopReason = "superseded",
-                    )
-                }
-                val label = envelope.taskLabel?.takeIf(String::isNotBlank) ?: event.taskName
-                run.activeTask = LocalTaskState(
-                    index = event.completed,
-                    taskId = event.taskName,
-                    instanceId = event.taskInstanceId,
-                    attempt = event.taskAttempt,
-                    label = label,
-                    group = resolveTaskGroup(event.taskName),
-                    startedAtMs = clock(),
-                )
-                metricsAccumulator.onTaskStarted(event.taskName, label)
-                appendLogLine(run.recentLogs, "START ${event.taskName} (${event.completed + 1}/${event.total})", MAX_RECENT_LOGS)
-                return DiagnosticsOutcome(finalizedTasks = listOfNotNull(superseded))
-            }
-
-            is RunnerEvent.AgentOutput -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true) return DiagnosticsOutcome()
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
-                event.line.lineSequence().forEach { line ->
-                    if (!event.fromStderr) {
-                        if (isPetitMetricLine(line)) {
-                            val payload = parsePetitMetricLine(line) ?: return@forEach
-                            val eventName = payload.extras["event"]
-                            if (eventName != null && eventName in OP_TIMING_EVENT_NAMES) {
-                                if (run.traceId == null) {
-                                    run.traceId = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
-                                }
-                                if (run.spanId == null) {
-                                    run.spanId = TraceContext.sanitizeSpanId(payload.extras["span_id"])
-                                }
-                                val owner = run.activeTask ?: return@forEach
-                                if (!owner.acceptsOpTiming(run.runId, payload)) return@forEach
-                                if (consumeOpTimingPayload(owner.opTimingAggregator, eventName, payload)) {
-                                    metricsAccumulator.mergeMetric(payload)
-                                }
-                                return@forEach
-                            }
-                            if (eventName == MODEL_INFERENCE_SUMMARY_EVENT || isModelEpMetricEvent(payload)) {
-                                val explicitRunId = payload.extras["executionId"]
-                                    ?: payload.extras["execution_id"]
-                                    ?: payload.extras["metric_run"]
-                                if (!explicitRunId.isNullOrBlank() && explicitRunId != run.runId) {
-                                    return@forEach
-                                }
-                                if (eventName == MODEL_INFERENCE_SUMMARY_EVENT) {
-                                    val owner = run.activeTask
-                                    if (owner != null) {
-                                        if (!OpTimingTelemetrySupport.acceptsModelInferenceSummaryForTask(
-                                                runId = run.runId,
-                                                taskId = owner.taskId,
-                                                instanceId = owner.instanceId,
-                                                attempt = owner.attempt,
-                                                payload = payload,
-                                            )
-                                        ) {
-                                            return@forEach
-                                        }
-                                        payload.toModelTimingEntry()?.toSummary()
-                                            ?.let(owner.opTimingAggregator::recordModelInferenceSummary)
-                                    }
-                                }
-                                metricsAccumulator.mergeMetric(payload)
-                                return@forEach
-                            }
-                            val owner = run.activeTask ?: return@forEach
-                            if (!owner.accepts(run.runId, payload)) return@forEach
-                            payload.fps?.let(owner.fpsTracker::record)
-                            metricsAccumulator.mergeMetric(payload)
-                            metricsAccumulator.snapshot().errorCode?.let { owner.errorCode = it }
-                        } else {
-                            parseStructuredAgentLine(line)?.let { parsed ->
-                                appendLogLine(run.recentLogs, "[${parsed.kind.name}] ${parsed.text}", MAX_RECENT_LOGS)
-                                if (parsed.kind == RunLogKind.Error) {
-                                    run.activeTask?.errorMessage = parsed.text
-                                }
-                            }
-                        }
-                    } else if (line.isNotBlank()) {
-                        appendLogLine(run.stderrTail, line, MAX_STDERR_LINES)
-                    }
-                }
-            }
-
-            is RunnerEvent.Callback -> {
-                val run = localRun?.takeIf { it.runId == envelope.executionId }
-                if (run != null) {
-                    handleCallbackForLocalRun(run, event.message, event.details)
-                }
-            }
-
-            is RunnerEvent.Focus -> {
-                val run = localRun?.takeIf { it.runId == envelope.executionId }
-                if (run != null) {
-                    handleCallbackForLocalRun(run, event.focus.message, event.details)
-                }
-            }
-
-            is RunnerEvent.TaskFinished -> {
-                val run = localRun?.takeIf { it.runId == envelope.executionId }
-                val activeTask = run?.activeTask?.takeIf {
-                    !event.late && it.index == event.index && it.instanceId == event.taskInstanceId &&
-                        it.attempt == event.taskAttempt
-                }
-                if (run != null && activeTask != null) {
-                    event.errorCode?.takeIf(String::isNotBlank)?.let { code ->
-                        if (activeTask.errorCode == null) activeTask.errorCode = code
-                    }
-                    if (!event.success) {
-                        event.lastStage?.takeIf(String::isNotBlank)?.let { stage ->
-                            if (activeTask.failureStage == null) activeTask.failureStage = stage
-                        }
-                        event.message?.takeIf(String::isNotBlank)?.let { msg ->
-                            if (activeTask.errorMessage.isNullOrBlank()) activeTask.errorMessage = msg
-                        }
-                    }
-                    if (!event.late) {
-                        event.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }?.let { count ->
-                            activeTask.repeatCount = maxOf(activeTask.repeatCount ?: 0, count)
-                        }
-                    }
-                    val status = when {
-                        event.success -> RunTaskDiagnostic.STATUS_OK
-                        event.cancelled -> RunTaskDiagnostic.STATUS_CANCELLED
-                        else -> RunTaskDiagnostic.STATUS_FAILED
-                    }
-                    val metricsSnapshot = buildMetricsSnapshotForTask(run, activeTask, event.errorCode)
-                    val diagnostic = finalizeLocalTask(activeTask, status)
-                    val (outcome, stopReason) = resolveTaskFinishedOutcome(event, diagnostic.errorCode)
-                    val finalized = buildFinalizedTaskSnapshot(
-                        run = run,
-                        task = activeTask,
-                        diagnostic = diagnostic,
-                        outcome = outcome,
-                        stopReason = stopReason,
-                    )
-                    run.completedTasks += diagnostic
-                    run.activeTask = null
-                    appendLogLine(run.recentLogs, "END ${activeTask.taskId}: $status", MAX_RECENT_LOGS)
-                    return DiagnosticsOutcome(
-                        finalizedTasks = listOf(finalized),
-                        metricsForTracer = metricsSnapshot,
-                    )
-                }
-            }
-
-            is RunnerEvent.AgentExited -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
-                    return DiagnosticsOutcome()
-                }
-                val run = ensureLocalRun(envelope.executionId)
-                val cause = event.signal?.let { "signal=$it" } ?: "code=${event.exitCode}"
-                appendLogLine(run.recentLogs, "AGENT_EXITED ${event.label} ($cause)", MAX_RECENT_LOGS)
-                run.activeTask?.let { task ->
-                    task.errorCode = task.errorCode ?: "AGENT_EXIT"
-                    task.errorMessage = "Agent exited: ${event.label} ($cause)"
-                }
-            }
-
-            is RunnerEvent.ExecutionFinished -> {
-                pendingPlans.remove(envelope.executionId)
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
-                val finalizedDangling = run.activeTask?.let { dangling ->
-                    val status = if (event.result is ExecutionResult.Cancelled) {
-                        RunTaskDiagnostic.STATUS_CANCELLED
-                    } else {
-                        RunTaskDiagnostic.STATUS_FAILED
-                    }
-                    event.result.errorCode?.takeIf(String::isNotBlank)?.let { code ->
-                        if (dangling.errorCode == null) dangling.errorCode = code
-                    }
-                    val diagnostic = finalizeLocalTask(dangling, status)
-                    val (outcome, stopReason) = resolveDanglingOutcome(event.result, diagnostic.errorCode)
-                    val snapshot = buildFinalizedTaskSnapshot(
-                        run = run,
-                        task = dangling,
-                        diagnostic = diagnostic,
-                        outcome = outcome,
-                        stopReason = stopReason,
-                    )
-                    run.completedTasks += diagnostic
-                    run.activeTask = null
-                    snapshot
-                }
-                val report = snapshotLocalReport(run, event.result)
-                localRun = null
-                return DiagnosticsOutcome(
-                    reportToPersist = report,
-                    finalizedTasks = listOfNotNull(finalizedDangling),
-                )
-            }
-
-            is RunnerEvent.Log -> {
-                localRun?.takeIf { it.runId == envelope.executionId }?.let { run ->
-                    appendLogLine(run.recentLogs, event.message, MAX_RECENT_LOGS)
-                }
-            }
-
-            else -> Unit
-        }
-        return DiagnosticsOutcome()
-    }
-
-    private fun buildMetricsSnapshotForTask(
-        run: LocalRunState,
-        task: LocalTaskState,
-        eventErrorCode: String?,
-    ): RunTelemetryMetrics {
-        val snap = metricsAccumulator.snapshot()
-        val taskFps = task.fpsTracker.snapshot().takeIf { it.hasSamples } ?: snap.fps
-        return RunTelemetryMetrics(
-            fpsAvg = taskFps.avg,
-            fpsP50 = taskFps.p50,
-            fpsP95 = taskFps.p95,
-            fpsSamples = taskFps.sampleCount,
-            backend = run.backend,
-            displayMode = run.displayMode,
-            resolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution,
-            safeInsets = run.safeInsets,
-            taskGroup = task.group,
-            stepCount = maxOf(task.stepCount, snap.stepCount),
-            errorCode = task.errorCode ?: eventErrorCode?.takeIf(String::isNotBlank) ?: snap.errorCode,
-            phase = snap.phase,
-            counters = snap.counters,
-            matchScores = snap.matchScores,
-        )
-    }
-
-    private fun buildFinalizedTaskSnapshot(
-        run: LocalRunState,
-        task: LocalTaskState,
-        diagnostic: RunTaskDiagnostic,
-        outcome: String,
-        stopReason: String,
-    ): FinalizedTaskSnapshot {
-        val finishedAt = clock()
-        val resolvedResolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution
-        return FinalizedTaskSnapshot(
-            executionId = run.runId,
-            index = task.index,
-            attempt = task.attempt,
-            taskId = task.taskId,
-            group = task.group,
-            startedAtMs = task.startedAtMs,
-            finishedAtMs = finishedAt,
-            durationMs = diagnostic.durationMs,
-            stepCount = diagnostic.stepCount,
-            outcome = outcome,
-            stopReason = stopReason,
-            errorCode = diagnostic.errorCode,
-            failureNode = diagnostic.failureNode,
-            failureStage = diagnostic.failureStage,
-            backend = run.backend,
-            displayMode = run.displayMode,
-            resolution = resolvedResolution,
-            fps = task.fpsTracker.snapshot(),
-            timingSummary = task.opTimingAggregator.toSafeTelemetrySummary(dynamicSecrets = cachedSecrets),
-        )
-    }
-
-    private fun resolveTaskFinishedOutcome(
-        event: RunnerEvent.TaskFinished,
-        errorCode: String?,
-    ): Pair<String, String> {
-        if (event.success) return OUTCOME_COMPLETED to "normal"
-        val normalizedCode = (event.errorCode ?: errorCode)?.trim()?.takeIf(String::isNotEmpty)
-        val upperCode = normalizedCode?.uppercase(Locale.ROOT)
-        if (event.cancelled) {
-            if (upperCode != null && upperCode in INTERRUPT_ERROR_CODES) {
-                return OUTCOME_INTERRUPTED to upperCode.lowercase(Locale.ROOT)
-            }
-            // 动态错误文本保留原始大小写交由 TelemetryScrubber 匹配动态密钥后再截断
-            val reason = if (upperCode == RunErrorCode.TASK_CANCELLED) {
-                "user_cancel"
-            } else {
-                normalizedCode ?: "user_cancel"
-            }
-            return OUTCOME_STOPPED to reason
-        }
-        return OUTCOME_FAILED to (normalizedCode ?: "task_failure")
-    }
-
-    private fun resolveDanglingOutcome(
-        result: ExecutionResult,
-        errorCode: String?,
-    ): Pair<String, String> = when (result.stopOrigin) {
-        StopOrigin.TIMEOUT -> OUTCOME_INTERRUPTED to "timeout"
-        StopOrigin.WATCHDOG -> OUTCOME_INTERRUPTED to "watchdog"
-        StopOrigin.DISPLAY_INVALID -> OUTCOME_INTERRUPTED to "display_invalid"
-        StopOrigin.REMOTE_GONE -> OUTCOME_INTERRUPTED to "remote_gone"
-        StopOrigin.USER_CANCEL -> OUTCOME_STOPPED to "user_cancel"
-        StopOrigin.NONE, StopOrigin.BUSINESS_FAILURE -> {
-            if (result is ExecutionResult.Cancelled) {
-                OUTCOME_STOPPED to "user_cancel"
-            } else {
-                val reason = (result.errorCode ?: errorCode)?.trim()?.takeIf(String::isNotEmpty)
-                    ?: "task_failure"
-                OUTCOME_FAILED to reason
-            }
-        }
-    }
-
-    private fun enqueueFinalizedTasks(tasks: List<FinalizedTaskSnapshot>) {
-        val reporter = runsReporter ?: return
-        val secretsSnapshot = cachedSecrets
-        for (task in tasks) {
-            if (synchronized(lock) { active == null }) return
-            val fishing = if (RunsTelemetryReporter.isFishingTask(task.taskId)) {
-                val sessions = runCatching {
-                    fishingSessionsProvider(task.startedAtMs, task.finishedAtMs)
-                }.getOrDefault(emptyList())
-                RunsTelemetryReporter.buildFishingStats(sessions, secretsSnapshot)
-            } else {
-                null
-            }
-            val item = RunItemDto(
-                runId = RunsTelemetryReporter.buildTaskRunId(task.executionId, task.index, task.attempt),
-                task = RunsTelemetryReporter.sanitizeTaskName(task.taskId),
-                taskGroup = RunsTelemetryReporter.normalizeTaskGroup(task.group),
-                preset = "",
-                outcome = RunsTelemetryReporter.normalizeOutcome(task.outcome),
-                startedAtMs = task.startedAtMs,
-                durationMs = task.durationMs.coerceAtLeast(0L),
-                stepCount = task.stepCount.coerceAtLeast(0),
-                stopReason = RunsTelemetryReporter.scrubField(task.stopReason, 64, secretsSnapshot) ?: "normal",
-                errorCode = RunsTelemetryReporter.scrubField(task.errorCode, 64, secretsSnapshot),
-                failedNode = RunsTelemetryReporter.scrubField(task.failureNode, 96, secretsSnapshot),
-                failureStage = RunsTelemetryReporter.scrubField(task.failureStage, 64, secretsSnapshot),
-                backend = task.backend.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
-                displayMode = task.displayMode.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
-                resolution = task.resolution.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
-                fpsAvg = task.fps.avg.takeIf { task.fps.hasSamples },
-                fpsP50 = task.fps.p50.takeIf { task.fps.hasSamples },
-                fpsP95 = task.fps.p95.takeIf { task.fps.hasSamples },
-                fpsSamples = task.fps.sampleCount.coerceAtLeast(0),
-                fishing = fishing,
-                timingSummary = task.timingSummary?.let {
-                    RunsTelemetryReporter.sanitizeTimingSummary(it, secretsSnapshot)
-                },
-            )
-            reporter.enqueue(item)
-        }
-    }
-
-    private fun handleCallbackForLocalRun(run: LocalRunState, message: String, details: String) {
-        val task = run.activeTask ?: return
-        if (message == MaaMsg.NODE_PIPELINE_NODE_STARTING) {
-            task.stepCount++
-            metricsAccumulator.onStepIncrement()
-        } else if (message == MaaMsg.NODE_PIPELINE_NODE_FAILED) {
-            val detail = parseJsonObject(details) ?: return
-            val searchNode = detail.string("name")
-            val hitNode = (detail["node_details"] as? JsonObject)?.string("name")
-            val node = hitNode ?: searchNode ?: return
-            val stage = if (hitNode != null) "action" else "recognition"
-            if (task.failureNode == null) {
-                task.failureNode = node
-                task.failureStage = stage
-            }
-            if (task.errorMessage == null) {
-                task.errorMessage = "Node failed: $node ($stage)"
-            }
-            if (task.errorCode == null) {
-                task.errorCode = if (stage == "action") "NODE_ACTION_FAILED" else "NODE_RECO_TIMEOUT"
-            }
-            appendLogLine(run.recentLogs, "NODE_FAILED $node ($stage)", MAX_RECENT_LOGS)
-        }
-    }
-
-    private fun finalizeLocalTask(task: LocalTaskState, status: String): RunTaskDiagnostic {
-        val snap = metricsAccumulator.snapshot()
-        val timingSnap = task.opTimingAggregator.snapshot()
-        return RunTaskDiagnostic(
-            taskId = task.taskId,
-            taskInstanceId = task.instanceId.ifBlank { null },
-            taskAttempt = task.attempt,
-            label = task.label,
-            group = task.group,
-            status = status,
-            durationMs = (clock() - task.startedAtMs).coerceAtLeast(0L),
-            stepCount = maxOf(task.stepCount, snap.stepCount),
-            counters = snap.counters,
-            routeTimingCounters = snap.routeTimingCounters,
-            matchScores = snap.matchScores,
-            errorCode = task.errorCode ?: if (status == RunTaskDiagnostic.STATUS_FAILED) snap.errorCode else null,
-            errorMessage = task.errorMessage,
-            failureNode = task.failureNode,
-            failureStage = task.failureStage,
-            repeatCount = task.repeatCount,
-            opTimings = timingSnap.opTimings,
-            modelTimings = timingSnap.modelTimings,
-            slowRounds = timingSnap.slowRounds,
-            fishingFunnel = timingSnap.fishingFunnel,
-            totalRounds = timingSnap.totalRounds,
-        )
-    }
-
-    private fun snapshotLocalReport(run: LocalRunState, result: ExecutionResult): RunDiagnosticReport {
-        val snap = metricsAccumulator.snapshot()
-        val outcome = when (result) {
-            is ExecutionResult.Completed -> RunDiagnosticReport.OUTCOME_OK
-            is ExecutionResult.Cancelled -> RunDiagnosticReport.OUTCOME_CANCELLED
-            is ExecutionResult.CompletedWithFailures,
-            is ExecutionResult.Failed,
-            -> RunDiagnosticReport.OUTCOME_FAILED
-        }
-        val rawReport = RunDiagnosticReport(
-            runId = run.runId,
-            startedAtMs = run.startedAtMs,
-            durationMs = (clock() - run.startedAtMs).coerceAtLeast(0L),
-            outcome = outcome,
-            backend = run.backend,
-            displayMode = run.displayMode,
-            resolution = run.resolution,
-            safeInsets = run.safeInsets,
-            fpsAvg = snap.fps.avg,
-            fpsP50 = snap.fps.p50,
-            fpsP95 = snap.fps.p95,
-            tasks = run.completedTasks.toList(),
-            recentLogs = run.recentLogs.toList(),
-            stderrTail = run.stderrTail.toList(),
-            inferenceEp = run.inferenceEp,
-            modelEpNotes = snap.modelEpNotes,
-            traceId = run.traceId,
-            spanId = run.spanId,
-        )
-        cacheFinishedLocalReportLocked(rawReport)
-        val auth = authoritativeSnapshotFlow?.value
-        return if (auth != null &&
-            auth.executionId == run.runId &&
-            auth.sessionPhase == SessionLifecyclePhase.ENDED
-        ) {
-            persistedSnapshotRevisions[run.runId] = auth.snapshotRevision
-            rawReport.reconciledWithAuthoritativeSnapshot(auth)
-        } else {
-            rawReport
-        }
-    }
-
-    private fun cacheFinishedLocalReportLocked(report: RunDiagnosticReport) {
-        finishedLocalReports[report.runId] = report
-        while (finishedLocalReports.size > MAX_CACHED_FINISHED_REPORTS) {
-            val oldestKey = finishedLocalReports.entries.firstOrNull()?.key ?: break
-            finishedLocalReports.remove(oldestKey)
-            persistedSnapshotRevisions.remove(oldestKey)
-        }
-    }
-
-    private fun reconcileCachedFinishedReportLocked(snapshot: AuthoritativeRunSnapshot): RunDiagnosticReport? {
-        if (snapshot.sessionPhase != SessionLifecyclePhase.ENDED) return null
-        val runId = snapshot.executionId?.takeIf(String::isNotBlank) ?: return null
-        val rawReport = finishedLocalReports[runId] ?: return null
-        val prevRev = persistedSnapshotRevisions[runId]
-        if (prevRev != null && prevRev >= snapshot.snapshotRevision) return null
-        persistedSnapshotRevisions[runId] = snapshot.snapshotRevision
-        return rawReport.reconciledWithAuthoritativeSnapshot(snapshot)
-    }
-
-    private fun persistLocalReportAsync(report: RunDiagnosticReport) {
-        val store = diagnosticsStoreProvider() ?: return
-        scope.launch(ioDispatcher) {
-            reportPersistMutex.withLock {
-                val superseded = synchronized(lock) {
-                    val latestRev = persistedSnapshotRevisions[report.runId]
-                    val currentRev = report.snapshotRevision
-                    latestRev != null && (currentRev == null || currentRev < latestRev)
-                }
-                if (superseded) return@withLock
-                val dynamicSecrets = runCatching { SecretRedaction.redactable(secrets()) }.getOrDefault(emptyList())
-                runCatching { store.saveReport(report, dynamicSecrets) }
-                    .onFailure { Timber.w(it, "Failed to persist local run diagnostics for %s", report.runId) }
-            }
-        }
+        return reportFinalizer.buildCurrentRunTelemetryMetricsLocked()
     }
 
     private fun captureFailure(failure: TaskFailure) {
         val telemetry = active ?: return
         reporter.report(failure, telemetry.appName)
-    }
-
-    private fun sendFailure(report: FailureReport) {
-        val current = synchronized(lock) { active } ?: return
-        val failure = report.failure
-        val jpeg = if (current.attachMaskedScreenshot) report.maskedScreenshotJpeg else null
-        val attached = jpeg != null && jpeg.isNotEmpty() && jpeg.size <= RunDiagnosticsStore.MAX_SCREENSHOT_BYTES
-        val event = TelemetryScrubber.scrubEvent(
-            failure.toSentryEvent(report.appName).apply {
-                setDiagnosticSummary(report.logs, maskedScreenshotAttached = attached)
-            },
-            cachedSecrets,
-        )
-        report.logs?.let { logs ->
-            val logContext = event.diagnosticLogContext(failure)
-            logs.entries.asSequence()
-                .flatMap { it.toRecords(logContext) }
-                .forEach { record ->
-                    runtime.captureLog(
-                        level = record.level,
-                        attributes = record.attributes,
-                        body = TelemetryScrubber.scrubText(record.body, cachedSecrets),
-                    )
-                }
-        }
-        val eventId = if (attached) {
-            runtime.captureEventWithMaskedSnapshot(event, jpeg)
-        } else {
-            runtime.captureEvent(event)
-        }
-        if (isAcceptedSentryEventId(eventId)) {
-            Timber.i(
-                "[telemetry] task failure event_id=%s run_id=%s task=%s masked_shot=%s",
-                eventId,
-                failure.runId,
-                failure.task,
-                attached,
-            )
-        } else {
-            Timber.w(
-                "[telemetry] task failure dropped or empty event_id run_id=%s task=%s masked_shot=%s",
-                failure.runId,
-                failure.task,
-                attached,
-            )
-        }
-    }
-
-    private data class AgentExitSnapshotContext(
-        val active: ActiveTelemetry,
-        val consentGen: Long,
-        val secondaryGen: Long,
-        val runId: String,
-        val startedAtMs: Long,
-        val consentGrantedAtMs: Long,
-        val workerParent: Job,
-    )
-
-    private fun sendAgentExit(event: SentryEvent) {
-        val ctx = synchronized(lock) {
-            val current = active ?: return
-            val tagRunId = event.getTag("run.id")?.trim().orEmpty()
-            val matchedStartedAt = localRun?.takeIf { it.runId == tagRunId }?.startedAtMs ?: 0L
-            AgentExitSnapshotContext(
-                active = current,
-                consentGen = consentGeneration,
-                secondaryGen = secondaryConsentGeneration,
-                runId = tagRunId,
-                startedAtMs = matchedStartedAt,
-                consentGrantedAtMs = secondaryConsentGrantedAtMs,
-                workerParent = agentExitSnapshotWorkers,
-            )
-        }
-        val metrics = synchronized(lock) { buildCurrentRunTelemetryMetrics() }
-        event.setRunMetricsContext(metrics)
-        val scrubbed = TelemetryScrubber.scrubEvent(event, cachedSecrets)
-        // NET-04: 无有效同轮 runId、无有效运行起点或未在二次同意生效后产生时，直接降级纯文本，严禁传 0L 捞取旧图
-        if (!ctx.active.attachMaskedScreenshot || ctx.runId.isBlank() || ctx.startedAtMs <= 0L || ctx.consentGrantedAtMs <= 0L) {
-            scrubbed.setExtra("attachment.status", ATTACHMENT_STATUS_DISABLED)
-            val eventId = runtime.captureEvent(scrubbed)
-            if (isAcceptedSentryEventId(eventId)) {
-                Timber.i("[telemetry] agent exit event_id=%s %s", eventId, scrubbed.message?.formatted)
-            } else {
-                Timber.w("[telemetry] agent exit dropped or empty event_id %s", scrubbed.message?.formatted)
-            }
-            return
-        }
-        val syntheticFailure = TaskFailure(
-            runId = ctx.runId,
-            task = "agent_exit",
-            taskId = null,
-            startedAtMs = maxOf(ctx.startedAtMs, ctx.consentGrantedAtMs),
-            durationMs = 0L,
-            failedNodes = 0,
-            root = null,
-            terminal = null,
-            options = emptyMap(),
-            tags = emptyMap(),
-            span = NoOpSpan.getInstance(),
-        )
-        scope.launch(ctx.workerParent + ioDispatcher) {
-            val jpeg = runCatching { maskedScreenshotProvider(syntheticFailure) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() && it.size <= RunDiagnosticsStore.MAX_SCREENSHOT_BYTES }
-            val (mainSameGen, secondarySameGen) = synchronized(lock) {
-                val act = active
-                val mainOk = act != null && consentGeneration == ctx.consentGen
-                val secOk = mainOk && act.attachMaskedScreenshot && secondaryConsentGeneration == ctx.secondaryGen
-                mainOk to secOk
-            }
-            if (!mainSameGen) return@launch
-            val attached = secondarySameGen && jpeg != null
-            scrubbed.setExtra(
-                "attachment.status",
-                if (attached) ATTACHMENT_STATUS_MASKED_SNAPSHOT else ATTACHMENT_STATUS_DISABLED,
-            )
-            val eventId = if (attached) {
-                runtime.captureEventWithMaskedSnapshot(scrubbed, jpeg)
-            } else {
-                runtime.captureEvent(scrubbed)
-            }
-            if (isAcceptedSentryEventId(eventId)) {
-                Timber.i("[telemetry] agent exit event_id=%s masked_shot=%s", eventId, attached)
-            } else {
-                Timber.w("[telemetry] agent exit dropped or empty event_id masked_shot=%s", attached)
-            }
-        }
     }
 
     private fun apply(telemetry: ActiveTelemetry?) {
@@ -1318,10 +538,7 @@ class TelemetryController internal constructor(
         )
 
         fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
-            val clean = line.trim()
-            if (clean.isEmpty()) return
-            buffer.addLast(clean.take(500))
-            while (buffer.size > limit) buffer.removeFirst()
+            TelemetryStdoutRouter.appendLogLine(buffer, line, limit)
         }
 
         fun buildRunTagsCollector(
