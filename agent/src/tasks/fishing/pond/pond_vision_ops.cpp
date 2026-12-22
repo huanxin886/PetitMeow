@@ -292,7 +292,8 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
                     Point feet,
                     Point target,
                     const ImageView& route,
-                    double cast_dist_hysteresis_720) {
+                    double cast_dist_hysteresis_720,
+                    const PondNavProfile* nav_profile) {
     constexpr Rect kBody720 = {-30, -50, 60, 61};
     const double scale = mapper.scale();
     const int bx = target.x - feet.x;
@@ -304,7 +305,8 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     const auto water = scene.water.mask_small.view();
     // 白线/路基排斥严格绕开 water_mask，绝不因水面白色瞄准圈或白波误遮水中鱼影。
     const bool blocked_by_road = mask_at(route, scene.size, target) && !mask_at(water, scene.size, target);
-    const double max_cast_dist_720 = kCastDistance720 + std::max(0.0, cast_dist_hysteresis_720);
+    const double base_cast_dist = (nav_profile != nullptr) ? nav_profile->cast_distance_720 : kCastDistance720;
+    const double max_cast_dist_720 = base_cast_dist + std::max(0.0, cast_dist_hysteresis_720);
     // 站在砖台边缘时若脚底单像素被水体分割渗色覆盖，而在 ±18px 邻域内存在干燥砖面/白线，
     // 将单岸射线起点微移到最近干燥砖点，避免整帧所有真实鱼影被 pond_has_single_shore 误杀。
     Point shore_feet = feet;
@@ -369,8 +371,10 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
             return !mask_at(scene.hud_valid.view(), scene.size, center(fish));
         });
     } else {
+        const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
+        const PondNavProfile* nav_p = &pond_prof->pond_nav;
         std::erase_if(candidates, [&](const FishShadow& fish) {
-            return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
+            return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720, nav_p);
         });
     }
     return candidates;
@@ -395,8 +399,10 @@ std::vector<FishShadow> pond_fish_fast_water(TaskContext& ctx,
 
     auto candidates = detect_inland_pond_fish_shadows(
         frame, *ctx.mapper, scene.water, nullptr, nullptr, popts);
+    const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
+    const PondNavProfile* nav_p = &pond_prof->pond_nav;
     std::erase_if(candidates, [&](const FishShadow& fish) {
-        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0);
+        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p);
     });
     return candidates;
 }
@@ -432,14 +438,15 @@ std::vector<Point> pond_floats(const ImageView& frame,
                                const detail::PondSceneSegment& scene,
                                const CoordMapper& mapper,
                                Point feet,
-                               Point landing) {
+                               Point landing,
+                               const PondNavProfile* nav_profile) {
     if (!pond_scene_water_valid(scene)) return {};
     const double scale = mapper.scale();
     const double max_dist = std::max(4.0, 31.0 * scale);
     auto hits = detail::find_inland_red_white_bobber(
-        frame, scene.water.mask_small.view(), mapper, feet, landing, /*search_radius_720=*/36.0);
+        frame, scene.water.mask_small.view(), mapper, feet, landing, /*search_radius_720=*/36.0, nav_profile);
     std::erase_if(hits, [&](Point p) {
-        return distance(p, landing) > max_dist || !is_safe_target(scene, mapper, feet, p);
+        return distance(p, landing) > max_dist || !is_safe_target(scene, mapper, feet, p, {}, 0.0, nav_profile);
     });
     return hits;
 }
@@ -523,7 +530,9 @@ bool detail::active_pond_float(TaskContext& ctx, const ImageView& frame, Point e
         return false;
     }
     const auto scene = segment_pond_scene(frame, *ctx.mapper, pond_internal::resolve_inland_seg_ai(ctx, true), true);
-    const auto candidates = pond_internal::pond_floats(frame, scene, *ctx.mapper, route_feet(*ctx.mapper), expected);
+    const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
+    const auto candidates = pond_internal::pond_floats(
+        frame, scene, *ctx.mapper, route_feet(*ctx.mapper), expected, &pond_prof->pond_nav);
     return candidates.size() == 1 && pond_internal::distance(candidates.front(), expected) <= 10.0 * ctx.mapper->scale();
 }
 

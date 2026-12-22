@@ -6,6 +6,7 @@
 
 #include "petit/cast_calibration.hpp"
 #include "petit/common/runtime/telemetry.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
 
@@ -135,7 +136,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<Image(const ImageView&)>& approach_water_mask_fn,
     fishing_core::PatrolSessionStats* session_stats,
     std::optional<double> initial_body_heading_screen_deg) {
-    const CastStrategyProfile prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    const CastStrategyProfile prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
     // 进抛竿前强制释放任何残留镜头按住，防止 contact 1 与抛竿 contact 0 并发抢占。
     stick.release_camera(TouchReleaseReason::Interact);
     auto fishing_timing = RouteMetrics::measure_active(ctx, RoutePhase::Fishing);

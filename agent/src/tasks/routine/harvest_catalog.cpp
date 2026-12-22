@@ -2,13 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
-#include <fstream>
-#include <sstream>
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/utf8.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/runtime_file_utils.hpp"
 #include "petit/zh_text.hpp"
 
 namespace petit {
@@ -185,16 +184,16 @@ Result<bool> HarvestCatalog::load_from_json(std::string_view json_text) {
 }
 
 Result<bool> HarvestCatalog::load_from_file(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return Result<bool>::failure("harvest_catalog: cannot open " + path.string());
+    constexpr std::size_t kMaxCatalogFileBytes = 8u * 1024u * 1024u;
+    std::string text;
+    if (!common::read_bounded_file(path, kMaxCatalogFileBytes, text)) {
+        return Result<bool>::failure("harvest_catalog: cannot read or exceeds 8 MiB: " + path.string());
     }
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    return load_from_json(oss.str());
+    return load_from_json(text);
 }
 
 Result<bool> HarvestCatalog::load_default(const ResourceResolver& resolver) {
+    constexpr std::size_t kMaxRecipesFileBytes = 8u * 1024u * 1024u;
     const auto path = resolver.resolve_data("harvest_catalog.json");
     if (!path.has_value()) {
         return Result<bool>::failure("harvest_catalog: data/harvest_catalog.json not found");
@@ -202,11 +201,9 @@ Result<bool> HarvestCatalog::load_default(const ResourceResolver& resolver) {
     auto res = load_from_file(*path);
     if (!res.ok()) return res;
     if (const auto recipes_path = resolver.resolve_data("cuisine_recipes.json"); recipes_path.has_value()) {
-        std::ifstream ifs(*recipes_path, std::ios::binary);
-        if (ifs.is_open()) {
-            std::ostringstream oss;
-            oss << ifs.rdbuf();
-            load_non_creature_recipes_json(oss.str());
+        std::string recipes_text;
+        if (common::read_bounded_file(*recipes_path, kMaxRecipesFileBytes, recipes_text)) {
+            load_non_creature_recipes_json(recipes_text);
         }
     }
     return res;

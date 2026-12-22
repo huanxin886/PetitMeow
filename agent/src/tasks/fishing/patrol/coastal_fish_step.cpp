@@ -66,7 +66,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
     //    严禁在不可抛竿的浅滩涉水区把海草/水纹误当鱼影反复抛竿。
     if (!cfg.patrol_only && !out_of_zone &&
         (scene.raw_deep_ocean_ratio >= 0.008 || scene.ocean.ocean_ratio >= 0.06)) {
-        const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+        const CastStrategyProfile cast_prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
         const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(scene);
         const Image fish_excl = build_coastal_non_fish_exclusion_mask(scene, fv, ctx.mapper);
         auto search_timing = route_metrics.measure(RoutePhase::FishSearch);

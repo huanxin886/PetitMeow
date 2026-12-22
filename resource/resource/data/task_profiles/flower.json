@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "flower_picking": {
+    "patrol_only": false,
+    "harvest_sides": "both",
+    "steps_per_stop": 2,
+    "hold_pickup_seconds": 0.85,
+    "max_steps": 0,
+    "max_harvests": 0,
+    "dead_end_mode": "stop",
+    "side_turn_radius": 0.42,
+    "side_turn_duration_s": 0.08,
+    "post_pickup_wait_s": 0.35,
+    "side_settle_wait_s": 0.18,
+    "realign_mag": 0.38,
+    "realign_dur_s": 0.06,
+    "realign_wait_s": 0.08
+  },
+  "white_line": {
+    "dead_end_mode": "stop",
+    "max_steps": 0,
+    "continuous_cruise": true,
+    "corner_arm_min_px": 24,
+    "up_straight_guard_px": 40,
+    "dead_end_up_max_px": 24,
+    "yaw_deadzone_px": 110.0,
+    "yaw_deg_per_px": 0.30,
+    "corner_cooldown_s": 1.2,
+    "opposite_bounce_lock_s": 2.8,
+    "post_turn_exit_steps": 2,
+    "straight_steer_clamp_deg": 22.0,
+    "stall_min_window_s": 1.8,
+    "stall_confirm_s": 2.6,
+    "stall_min_disp_px_720": 4.5,
+    "stall_max_recovery_attempts": 1
+  }
+}

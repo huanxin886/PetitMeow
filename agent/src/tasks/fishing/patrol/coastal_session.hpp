@@ -13,6 +13,7 @@
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
@@ -140,6 +141,7 @@ struct CoastalPatrolSession {
     bool has_reticle_ai = false, has_any_onnx = false;
     std::string pier_tuning_src;
     PierBypassTuningConfig pier_tuning{};
+    ScopedCoastalAvoidProfile coastal_avoid_scope;
 
     fishing_core::PatrolSessionStats session_stats{};
     bool session_interrupted = false, network_fatal_triggered = false, visit_reset_used_since_catch = false;

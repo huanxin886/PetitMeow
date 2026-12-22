@@ -9,9 +9,9 @@
 namespace petit::aim_internal {
 
 AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
-    constexpr double kCenteredHitDist720 = 24.0;
-    constexpr double kRefineFallbackDist720 = 36.0;
-    constexpr double kHitRefineBudgetS = 0.35;
+    const double centered_hit_dist_720 = verify_step_prof.centered_hit_dist_720;
+    const double refine_fallback_dist_720 = verify_step_prof.refine_fallback_dist_720;
+    const double hit_refine_budget_s = verify_step_prof.hit_refine_budget_s;
 
     const BobberHit& bh = ts.bh;
     const double now = ts.now;
@@ -361,16 +361,16 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         const double edge_dx_720 = (target_cx - static_cast<double>(rbh.center.x)) / s;
                         const double edge_dy_720 = (target_cy - static_cast<double>(rbh.center.y)) / s;
                         const double edge_dist_720 = std::hypot(edge_dx_720, edge_dy_720);
-                        constexpr double kMaxStep720 = 32.0;
-                        constexpr double kNudgeGain = 0.78;
+                        const double max_step_720 = verify_step_prof.max_step_720;
+                        const double nudge_gain = verify_step_prof.nudge_gain;
                         const double step_frac = (edge_dist_720 > 1e-3)
-                            ? std::min(kNudgeGain, kMaxStep720 / edge_dist_720)
-                            : kNudgeGain;
+                            ? std::min(nudge_gain, max_step_720 / edge_dist_720)
+                            : nudge_gain;
                         if (try_commit_anti_windup_nudge(
                                 edge_dx_720 * step_frac, edge_dy_720 * step_frac,
                                 std::clamp(active_kx(), 0.75, 1.35),
                                 std::clamp(active_ky(), 0.60, 1.35),
-                                kMaxStep720, 1.5, ctx.clock->now_s())) {
+                                max_step_720, 1.5, ctx.clock->now_s())) {
                             ctx.clock->sleep_s(0.045);
                             continue;
                         }
@@ -619,10 +619,10 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
     }
     ++hit_refine_ticks;
     const double hit_refine_elapsed = now - hit_refine_started_s;
-    const bool centered_now = (d_center_720 <= kCenteredHitDist720);
+    const bool centered_now = (d_center_720 <= centered_hit_dist_720);
     const bool refined_close_enough =
-        (d_center_720 <= kRefineFallbackDist720) &&
-        (hit_refine_elapsed >= kHitRefineBudgetS && hit_refine_ticks >= 3);
+        (d_center_720 <= refine_fallback_dist_720) &&
+        (hit_refine_elapsed >= hit_refine_budget_s && hit_refine_ticks >= 3);
     const bool high_conf_solid =
         (p_solid_now >= 0.80) || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.82);
     const bool close_enough_for_ai_solid =

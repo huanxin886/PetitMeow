@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "petit/common/math/angle.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 
 namespace petit::coastal {
 
@@ -13,10 +14,6 @@ namespace {
 using petit::common::kPi;
 constexpr double kDegToRad = kPi / 180.0;
 constexpr double kRadToDeg = 180.0 / kPi;
-
-constexpr double kInlandNudgeMinOceanRatio = 0.12;
-constexpr double kContour2DNudgeMinOceanRatio = 0.14;
-constexpr double kContour2DLandDeadendDistPx = 95.0;
 
 constexpr double kRampDeckXMin = -10.0;
 constexpr double kRampDeckYMin = -115.0;
@@ -44,26 +41,27 @@ MainInlandNudgeBudget select_main_inland_nudge_budget(
     double ahead_corridor_ratio,
     std::optional<double> player_ocean_dist_px_720,
     double cooldown_s) {
+    const auto& ca = petit::active_coastal_avoid_profile();
     if (quick_stall_streak != 0 || (walk_time_s - last_inland_nudge_walk_s) < cooldown_s) {
-        return {0, kInlandNudgeMinOceanRatio};
+        return {0, ca.inland_nudge_min_ocean_ratio};
     }
     if (use_contour_2d) {
-        if (ocean_ratio < kContour2DNudgeMinOceanRatio) {
-            return {0, kContour2DNudgeMinOceanRatio};
+        if (ocean_ratio < ca.contour_2d_nudge_min_ocean_ratio) {
+            return {0, ca.contour_2d_nudge_min_ocean_ratio};
         }
         const bool solid_land_barrier =
             ahead_corridor_ratio < 0.15 &&
             player_ocean_dist_px_720.has_value() &&
-            *player_ocean_dist_px_720 >= kContour2DLandDeadendDistPx;
+            *player_ocean_dist_px_720 >= ca.contour_2d_land_deadend_dist_px;
         if (solid_land_barrier) {
-            return {0, kContour2DNudgeMinOceanRatio};
+            return {0, ca.contour_2d_nudge_min_ocean_ratio};
         }
-        return {1, kContour2DNudgeMinOceanRatio};
+        return {1, ca.contour_2d_nudge_min_ocean_ratio};
     }
     if (ocean_ratio < 0.10) {
-        return {0, kInlandNudgeMinOceanRatio};
+        return {0, ca.inland_nudge_min_ocean_ratio};
     }
-    return {3, kInlandNudgeMinOceanRatio};
+    return {3, ca.inland_nudge_min_ocean_ratio};
 }
 
 InlandEdgeNudgeMachine::InlandEdgeNudgeMachine(OceanSide ocean_side,

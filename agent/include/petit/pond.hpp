@@ -62,6 +62,10 @@ struct PondTuningConfig {
     // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
     bool running_mode = false;
     int running_mode_target_laps = 0;      // >0 时按累计转角每 360° 计 1 圈，跑满后自动汇总停机
+
+    // 7. 单次任务/MCP 内联 JSON 原文（仅用于保证 profile < legacy_file < inline 覆写优先级）。
+    bool has_inline_override = false;
+    std::string inline_override_json;
 };
 
 struct PondFishingConfig {
@@ -86,6 +90,8 @@ struct PondFishingConfig {
 std::string normalize_inland_line_model(std::string_view raw);
 
 PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& cfg);
+
+struct PondNavProfile;
 
 namespace detail {
 
@@ -232,7 +238,8 @@ std::vector<Point> find_inland_red_white_bobber(const ImageView& frame,
                                                 const CoordMapper& mapper,
                                                 Point feet,
                                                 std::optional<Point> landing_hint = std::nullopt,
-                                                double search_radius_720 = 0.0);
+                                                double search_radius_720 = 0.0,
+                                                const PondNavProfile* nav_profile = nullptr);
 
 // 双帧无歧义同品质鱼影匹配。
 std::optional<FishShadow> match_pond_fish(const FishShadow& target,

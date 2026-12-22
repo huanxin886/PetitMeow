@@ -22,7 +22,9 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
                                                         const CoordMapper& mapper,
                                                         Point feet,
                                                         std::optional<Point> landing_hint,
-                                                        double search_radius_720) {
+                                                        double search_radius_720,
+                                                        const PondNavProfile* nav_profile) {
+    const PondNavProfile np = (nav_profile != nullptr) ? *nav_profile : PondNavProfile{};
     std::vector<Point> hits;
     if (frame.empty() || frame.channels() < 3 || water_mask.empty() || water_mask.channels() != 1) {
         return hits;
@@ -60,12 +62,12 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
         }
     }
 
-    const double ring_r = 56.0 * scale;
+    const double ring_r = np.ring_r_720 * scale;
     const double ring_r2 = ring_r * ring_r;
     const int ring_i = std::max(4, static_cast<int>(std::lround(ring_r)));
     const int ring_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
     const int cap_half = std::max(6, static_cast<int>(std::lround(24.0 * scale)));
-    const double player_excl_r = 78.0 * scale;
+    const double player_excl_r = np.player_excl_r_720 * scale;
 
     // #613 懒采样当前帧水域中位 BGR，仅在存在通过步骤 1~3 的浮漂候选时计算一次。
     bool water_bgr_ready = false;
@@ -107,7 +109,7 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
 
     for (const auto& part : connected_components(red_mask.view())) {
         const double area_720 = static_cast<double>(part.area) / scale2;
-        if (area_720 < 35.0 || area_720 > 380.0) {
+        if (area_720 < np.area_720_min || area_720 > np.area_720_max) {
             continue;
         }
         const Point p{window.x + part.x + part.w / 2, window.y + part.y + part.h / 2};
@@ -138,12 +140,12 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
                 if (in_water) ++sec_water[sec];
             }
         }
-        if (ring_total == 0 || static_cast<double>(ring_water) / static_cast<double>(ring_total) < 0.52) {
+        if (ring_total == 0 || static_cast<double>(ring_water) / static_cast<double>(ring_total) < np.ring_water_min) {
             continue;
         }
         bool all_four_wet = true;
         for (int s = 0; s < 4; ++s) {
-            if (sec_total[s] == 0 || static_cast<double>(sec_water[s]) / static_cast<double>(sec_total[s]) < 0.22) {
+            if (sec_total[s] == 0 || static_cast<double>(sec_water[s]) / static_cast<double>(sec_total[s]) < np.sector_water_min) {
                 all_four_wet = false;
                 break;
             }
@@ -169,7 +171,7 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
             }
         }
         const double white_px_720 = static_cast<double>(white_px) / scale2;
-        if (white_px_720 < 40.0) {
+        if (white_px_720 < np.white_cap_px_720_min) {
             continue;
         }
 
@@ -193,7 +195,7 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
                     const int l1 = std::abs(static_cast<int>(bgr[0]) - water_med_b) +
                                    std::abs(static_cast<int>(bgr[1]) - water_med_g) +
                                    std::abs(static_cast<int>(bgr[2]) - water_med_r);
-                    bool water_like = (l1 <= 95);
+                    bool water_like = (l1 <= np.water_l1_tol);
                     if (!water_like) {
                         std::uint8_t hh = 0, ss = 0, vv = 0;
                         bgr_to_hsv_pixel(bgr[0], bgr[1], bgr[2], hh, ss, vv);
@@ -221,7 +223,7 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
                     if (qr < 0.22) all_q_ge_22 = false;
                     if (qr >= 0.50) ++q_ge_50;
                 }
-                if (overall < 0.65 || !all_q_ge_22 || q_ge_50 < 3) {
+                if (overall < np.water_overall_min || !all_q_ge_22 || q_ge_50 < 3) {
                     continue;
                 }
             }
@@ -720,6 +722,8 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     if (const auto* pt = root.value.find("pond_tuning"); pt != nullptr && pt->is_object()) {
         apply_pond_tuning_json_obj(*pt, cfg.tuning, /*read_tuning_file=*/true);
     }
+    cfg.tuning.has_inline_override = true;
+    cfg.tuning.inline_override_json = std::string(json);
     return cfg;
 }
 
@@ -733,6 +737,16 @@ bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& d
         obj = nested;
     }
     apply_pond_tuning_json_obj(*obj, dst, /*read_tuning_file=*/false);
+    return true;
+}
+
+bool apply_pond_tuning_inline_json_text(std::string_view json_text, PondTuningConfig& dst) {
+    const auto parsed = parse_json(json_text);
+    if (!parsed.ok() || !parsed.value.is_object()) return false;
+    apply_pond_tuning_json_obj(parsed.value, dst, /*read_tuning_file=*/false);
+    if (const auto* nested = parsed.value.find("pond_tuning"); nested != nullptr && nested->is_object()) {
+        apply_pond_tuning_json_obj(*nested, dst, /*read_tuning_file=*/false);
+    }
     return true;
 }
 

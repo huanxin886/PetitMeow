@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks.hpp"
@@ -100,8 +101,14 @@ bool is_idle_hud(TaskContext& ctx, const ImageView& frame);
 bool retract_cast_and_wait(TaskContext& ctx);
 bool is_non_choice_dialogue(const DialogueDetector* dlg, const ImageView& frame, const CoordMapper& mapper);
 
-double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper);
-bool is_new_catch_toast_pop_in(double cur_score, const ImageView& cur_crop, double base_score, const ImageView& base_crop);
+double score_catch_toast_frame(const ImageView& fv,
+                               const CoordMapper& mapper,
+                               const ReelTuningProfile* reel_prof = nullptr);
+bool is_new_catch_toast_pop_in(double cur_score,
+                               const ImageView& cur_crop,
+                               double base_score,
+                               const ImageView& base_crop,
+                               const ReelTuningProfile* reel_prof = nullptr);
 bool has_explicit_catch_verb_texts(const std::vector<std::string>& texts);
 bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts);
 
@@ -132,6 +139,7 @@ struct WaitBiteOptions {
     bool fast_bite = false;
     bool retract_with_wait_on_knock_silence = false;
     double calm_baseline_delay_s = 0.20;
+    bool calm_baseline_delay_explicit = false;
     int cast_number = 0;
 };
 struct WaitBiteResult {

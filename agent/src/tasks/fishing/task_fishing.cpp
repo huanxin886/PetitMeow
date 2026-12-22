@@ -8,6 +8,7 @@
 #include <vector>
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/fixed_fishing_helper.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
@@ -88,7 +89,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     if (ctx.is_stopping) stick.set_external_stop_probe(ctx.is_stopping);
     fishing_core::ScopedStickReleaseGuard stick_guard(stick, TouchReleaseReason::Interact);
 
-    const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    const CastStrategyProfile cast_prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
     FixedWaterAnchor water_anchor{};
     FixedBodyAlignState body_align_state{};
     FishShadowTracker fixed_fish_tracker;
@@ -564,8 +565,11 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     };
                     if (!det.shadows.empty()) {
                         FishShadow target_fish = det.shadows.front();
+                        const double max_bearing_deg =
+                            load_fishing_tuning_profile(ctx.resolver)->cast_aim.fixed_fishing.max_fish_bearing_deg;
                         if (const auto best = select_fixed_spot_target_fish(
-                                fixed_fish_tracker, player_pt, cfg.target_quality, s, false, true);
+                                fixed_fish_tracker, player_pt, cfg.target_quality, s, false, true, {}, 0.0,
+                                max_bearing_deg);
                             best.has_value()) {
                             target_fish = best->latest;
                         }

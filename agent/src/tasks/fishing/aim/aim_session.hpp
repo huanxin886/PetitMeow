@@ -14,6 +14,7 @@
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../../../tasks/task_internal.hpp"
@@ -106,8 +107,7 @@ struct AimSession {
 
     AimCastOutcome res{};
     CastStrategyProfile prof{};
-    bool use_pier_aim_tuning = false;
-    PierBypassTuningConfig aim_tuning{};
+    AimVerifyStepProfile verify_step_prof{};
     double eff_v037_first_jump_frac = 0.85, eff_v037_min_solid_conf = 0.58, eff_v037_occluded_max_dist_720 = 56.0;
     bool eff_v037_require_real_fish = true;
     double eff_v037_release_max_drift_720 = 12.0, eff_v037_nudge_settle_s = 0.12;

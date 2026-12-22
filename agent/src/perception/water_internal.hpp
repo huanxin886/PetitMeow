@@ -9,6 +9,7 @@
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/image.hpp"
 #include "petit/types.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit::water_detail {
 
@@ -170,5 +171,67 @@ inline double ring_water_ratio(const ImageView& water_mask, const ComponentStat&
     }
     return (total > 0) ? (static_cast<double>(on) / total) : 0.0;
 }
+
+// ---- 跨水体分割子模块内部接口（L1 petit_perception 私有，绝不外泄至公开头文件） ----
+void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
+                                                const ImageView& hsv,
+                                                const ImageView& valid,
+                                                const ImageView& obs_valid,
+                                                int total_valid,
+                                                int obs_total_valid,
+                                                bool has_ocean_mask,
+                                                bool has_pier_mask,
+                                                bool allow_nav_merge,
+                                                CoastalSceneSegment& out);
+
+bool is_night_star_grass_inland_raw(const ImageView& small,
+                                    const ImageView& hsv,
+                                    const ImageView& pier_mask);
+
+bool is_night_star_grass_inland(const ImageView& small,
+                                const ImageView& hsv,
+                                const ImageView& hud_valid,
+                                const ImageView& ocean_mask,
+                                const ImageView& pier_mask,
+                                double raw_deep_ocean_ratio);
+
+void detect_connected_tidal_flat(const ImageView& small,
+                                 const ImageView& hsv,
+                                 const ImageView& valid,
+                                 double grass_r,
+                                 double cool_snow_r,
+                                 bool allow_nav_merge,
+                                 CoastalSceneSegment& out);
+
+void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
+                                      const CoordMapper* mapper,
+                                      CoastalSceneSegment& out);
+
+void populate_inland_surface_ratios(const ImageView& frame_bgr,
+                                    const CoordMapper* mapper,
+                                    CoastalSceneSegment& out);
+
+Image dilate_box_fast(const ImageView& mask, int radius);
+
+bool is_beach_true_green_grass_pixel(int b, int g, int r, int h, int s, int v, bool night_star_grass) noexcept;
+
+bool is_beach_vivid_turf_grass_pixel(int b, int g, int r, int h, int s, int v) noexcept;
+
+void expand_sunlit_seaweed_halo_in_tidal(const ImageView& small_180,
+                                         const ImageView& hsv_180,
+                                         const ImageView& hud_valid_180,
+                                         const ImageView& deep_safe_180,
+                                         const ImageView& pier_180,
+                                         Image& tidal_180,
+                                         int max_steps);
+
+void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
+                                       const BeachSegResult& beach_res,
+                                       const CoordMapper* mapper,
+                                       CoastalSceneSegment& out);
+
+bool needs_beach_seg_synergy_impl(const ImageView& frame_bgr,
+                                  const CoastalSceneSegment& base_scene,
+                                  bool force_beach_seg);
 
 } // namespace petit::water_detail

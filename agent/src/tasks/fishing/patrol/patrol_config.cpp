@@ -3,17 +3,17 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/common/text/sha256.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit {
 
@@ -151,13 +151,10 @@ void apply_pier_tuning_json_obj(const JsonValue& obj, PierBypassTuningConfig& ds
 }
 
 bool load_pier_tuning_file(const std::string& path, PierBypassTuningConfig& dst) {
+    constexpr std::size_t kMaxPierTuningFileBytes = 256u * 1024u;
     if (path.empty()) return false;
-    std::ifstream ifs(path, std::ios::in | std::ios::binary);
-    if (!ifs.is_open()) return false;
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    const std::string text = oss.str();
-    if (text.empty()) return false;
+    std::string text;
+    if (!common::read_bounded_file(path, kMaxPierTuningFileBytes, text) || text.empty()) return false;
     auto parsed = parse_json(text);
     if (!parsed.ok() || !parsed.value.is_object()) return false;
     if (const auto* nested = parsed.value.find("pier_tuning"); nested && nested->is_object()) {
@@ -168,13 +165,85 @@ bool load_pier_tuning_file(const std::string& path, PierBypassTuningConfig& dst)
     return true;
 }
 
+// 保留直接修改 C++ 结构体字段的调用方/单测覆写（不覆盖未修改的默认值，允许 profile/file 生效）。
+void overlay_non_default_pier_fields(const PierBypassTuningConfig& src, PierBypassTuningConfig& dst) {
+    const PierBypassTuningConfig def{};
+    auto cp_b = [&](bool PierBypassTuningConfig::*m) {
+        if (src.*m != def.*m) dst.*m = src.*m;
+    };
+    auto cp_i = [&](int PierBypassTuningConfig::*m) {
+        if (src.*m != def.*m) dst.*m = src.*m;
+    };
+    auto cp_d = [&](double PierBypassTuningConfig::*m) {
+        if (std::abs(src.*m - def.*m) > 1e-12) dst.*m = src.*m;
+    };
+    cp_b(&PierBypassTuningConfig::texture_filter_enabled);
+    cp_i(&PierBypassTuningConfig::texture_grad_thr);
+    cp_d(&PierBypassTuningConfig::texture_min_grad_ratio);
+    cp_i(&PierBypassTuningConfig::texture_min_comp_area_720);
+    cp_d(&PierBypassTuningConfig::tidal_ratio_guard);
+    cp_i(&PierBypassTuningConfig::tidal_ahead_min_px);
+    cp_i(&PierBypassTuningConfig::tidal_feet_min_px);
+    cp_i(&PierBypassTuningConfig::under_feet_min_px);
+    cp_i(&PierBypassTuningConfig::eff_feet_min_px);
+    cp_i(&PierBypassTuningConfig::eff_feet_front_min_px);
+    cp_i(&PierBypassTuningConfig::ahead_min_px);
+    cp_i(&PierBypassTuningConfig::total_min_px);
+    cp_i(&PierBypassTuningConfig::total_ahead_min_px);
+    cp_d(&PierBypassTuningConfig::phase1_deadline_s);
+    cp_d(&PierBypassTuningConfig::phase1_wide_deadline_s);
+    cp_d(&PierBypassTuningConfig::phase1_wide_blind_s);
+    cp_d(&PierBypassTuningConfig::phase2_deadline_s);
+    cp_d(&PierBypassTuningConfig::phase2_wide_deadline_s);
+    cp_d(&PierBypassTuningConfig::step_mag);
+    cp_d(&PierBypassTuningConfig::inland_grass_abort);
+    cp_d(&PierBypassTuningConfig::inland_snow_abort);
+    cp_d(&PierBypassTuningConfig::inland_sand_floor);
+    cp_d(&PierBypassTuningConfig::inland_low_sand_grass_abort);
+    cp_d(&PierBypassTuningConfig::inland_low_sand_snow_abort);
+    cp_b(&PierBypassTuningConfig::pure_yaw_steer_enabled);
+    cp_d(&PierBypassTuningConfig::pure_yaw_hug_walk_deg);
+    cp_d(&PierBypassTuningConfig::pure_yaw_aw_turn_thresh);
+    cp_d(&PierBypassTuningConfig::pure_yaw_target_offset_px);
+    cp_d(&PierBypassTuningConfig::pure_yaw_target_ocean_ratio);
+    cp_d(&PierBypassTuningConfig::pure_yaw_k_bearing);
+    cp_d(&PierBypassTuningConfig::pure_yaw_k_dist);
+    cp_d(&PierBypassTuningConfig::pure_yaw_k_ocean);
+    cp_d(&PierBypassTuningConfig::pure_yaw_max_dx);
+    cp_d(&PierBypassTuningConfig::pure_yaw_max_inland_dx);
+    cp_d(&PierBypassTuningConfig::uturn_min_turn_px);
+    cp_d(&PierBypassTuningConfig::uturn_fallback_yaw_px);
+    cp_i(&PierBypassTuningConfig::phase1_clear_total_max_px);
+    cp_i(&PierBypassTuningConfig::phase1_clear_side_max_px);
+    cp_d(&PierBypassTuningConfig::v037_first_jump_frac);
+    cp_d(&PierBypassTuningConfig::v037_min_solid_conf);
+    cp_d(&PierBypassTuningConfig::v037_occluded_max_dist_720);
+    cp_b(&PierBypassTuningConfig::v037_require_real_fish_obs);
+    cp_d(&PierBypassTuningConfig::v037_release_max_drift_720);
+    cp_d(&PierBypassTuningConfig::v037_nudge_settle_s);
+    cp_d(&PierBypassTuningConfig::v037_release_max_dist_720);
+    cp_d(&PierBypassTuningConfig::v037_micro_sweep_step_720);
+}
+
 } // namespace
 
 PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfig& cfg,
-                                                     std::string* out_source) {
-    PierBypassTuningConfig eff = cfg;
+                                                     std::string* out_source,
+                                                     const ResourceResolver* resolver) {
+    // 优先级：C++ 默认值 < task_profiles/fishing.json:pier_tuning < 外部调试文件 < 单次任务 inline pier_tuning。
+    PierBypassTuningConfig eff{};
     std::string src = "default";
-    // 优先级：默认值 < 外部热更新 JSON 文件（/data/local/tmp/petit_pier_tuning.json 或自定义路径）< 单次任务 inline pier_tuning。
+    if (resolver != nullptr) {
+        const auto prof = load_fishing_tuning_profile(resolver);
+        if (prof != nullptr && prof->has_data) {
+            eff = prof->pier_tuning;
+            src = "profile:fishing.json";
+        }
+    }
+    eff.tuning_file = cfg.tuning_file;
+    eff.has_inline_override = cfg.has_inline_override;
+    eff.inline_override_json = cfg.inline_override_json;
+
     std::string candidate_file = cfg.tuning_file;
     if (candidate_file.empty()) {
 #if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
@@ -182,25 +251,20 @@ PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfi
 #endif
     }
     if (!candidate_file.empty()) {
-        PierBypassTuningConfig file_base{};
-        if (load_pier_tuning_file(candidate_file, file_base)) {
-            file_base.tuning_file = candidate_file;
-            file_base.has_inline_override = cfg.has_inline_override;
-            file_base.inline_override_json = cfg.inline_override_json;
-            eff = file_base;
-            src = "file:" + candidate_file;
-            if (cfg.has_inline_override && !cfg.inline_override_json.empty()) {
-                auto parsed = parse_json(cfg.inline_override_json);
-                if (parsed.ok() && parsed.value.is_object()) {
-                    apply_pier_tuning_json_obj(parsed.value, eff);
-                    src += "+inline";
-                }
-            }
-        } else if (cfg.has_inline_override) {
-            src = "inline";
+        if (load_pier_tuning_file(candidate_file, eff)) {
+            eff.tuning_file = candidate_file;
+            src = (src == "default") ? ("file:" + candidate_file) : (src + "+file:" + candidate_file);
         }
+    }
+    overlay_non_default_pier_fields(cfg, eff);
+    if (cfg.has_inline_override && !cfg.inline_override_json.empty()) {
+        auto parsed = parse_json(cfg.inline_override_json);
+        if (parsed.ok() && parsed.value.is_object()) {
+            apply_pier_tuning_json_obj(parsed.value, eff);
+        }
+        src = (src == "default") ? "inline" : (src + "+inline");
     } else if (cfg.has_inline_override) {
-        src = "inline";
+        src = (src == "default") ? "inline" : (src + "+inline");
     }
     if (out_source != nullptr) *out_source = src;
     return eff;

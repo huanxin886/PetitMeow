@@ -551,7 +551,8 @@ struct PierBypassTuningConfig {
 };
 
 PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfig& cfg,
-                                                     std::string* out_source = nullptr);
+                                                     std::string* out_source = nullptr,
+                                                     const ResourceResolver* resolver = nullptr);
 
 struct PatrolFishingConfig {
     int max_catches = 20;              // [1, 200] (0=不限)

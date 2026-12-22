@@ -170,6 +170,10 @@ add_library(petit_perception STATIC
     src/perception/coastal_contour.cpp
     src/perception/beach_vision.cpp
     src/perception/water_vision.cpp
+    src/perception/water_tidal_cross_light.cpp
+    src/perception/water_tidal_nearshore.cpp
+    src/perception/water_beach_synergy.cpp
+    src/perception/water_coastal_dispatch.cpp
     src/perception/water_river_vision.cpp
     src/perception/water_fish_vision.cpp
     src/perception/fishing_audio.cpp
@@ -341,7 +345,12 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/cast_calibration.cpp
     src/tasks/fishing/fish_tracker.cpp
     src/tasks/fishing/fishing_funnel.cpp
+    src/tasks/fishing/fishing_tuning_profile.cpp
     src/tasks/fishing/line_route.cpp
+    src/tasks/fishing/line_route_scene.cpp
+    src/tasks/fishing/line_route_station.cpp
+    src/tasks/fishing/line_route_corridor.cpp
+    src/tasks/fishing/line_route_control.cpp
     src/tasks/fishing/line_route_yaw.cpp
     src/tasks/fishing/paving.cpp
     src/tasks/fishing/water_mask_common.cpp
@@ -926,11 +935,11 @@ if (PETIT_BUILD_TESTS)
         LIBS petit_common
         COST 15
     )
-    # Phase H2 L0 TaskProfileLoader 深度合并、自由覆写、同路径指纹缓存失效与 UiLexicon 并发安全单测
+    # Phase H2 + R2 TaskProfileLoader 深度合并、指纹缓存失效、UiLexicon 并发安全及钓鱼/采花热更新剖面单测
+    # （纯 L0/L1 隔离继续由 test_h1_hotfix_resolver / test_m1_common_l0 / test_m2_perception_cache 及 Gate 3.1 物理锁定）
     petit_add_host_test(test_h2_task_profiles
         SOURCES tests/test_h2_task_profiles.cpp
-        LIBS petit_common petit_perception
-        COST 15
+        COST 20
     )
     # Phase H3 声明式 Pipeline 3 个薄 CustomRecognition 与 2 个薄 CustomAction 叶子回归单测
     petit_add_host_test(test_h3_pipeline_leaves

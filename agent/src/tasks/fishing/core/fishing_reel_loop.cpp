@@ -218,7 +218,9 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
 namespace fishing_core {
 
 // 零 OCR 极速评分左侧渔获弹窗帧（<0.1ms）：捕获收线末段仅存 ~0.9s 的左侧白字暗底鱼获浮条。
-double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
+double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper, const ReelTuningProfile* reel_prof) {
+    static const ReelTuningProfile kDef{};
+    const ReelTuningProfile& rp = (reel_prof != nullptr) ? *reel_prof : kDef;
     if (fv.empty() || fv.channels() < 3) return 0.0;
     const Rect r = mapper.roi("catch_toast");
     if (r.w < 24 || r.h < 16) return 0.0;
@@ -226,17 +228,12 @@ double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
     const int y0 = std::clamp(r.y, 0, fv.height() - 1);
     const int x1 = std::clamp(r.right(), x0 + 1, fv.width());
     const int y1 = std::clamp(r.bottom(), y0 + 1, fv.height());
-    int white_px = 0;
-    int left_white_px = 0;
-    int dark_px = 0;
-    int total = 0;
+    int white_px = 0, left_white_px = 0, dark_px = 0, total = 0;
     const int left_cut = x0 + std::max(1, (x1 - x0) / 2);
     for (int y = y0; y < y1; y += 2) {
         const std::uint8_t* row = fv.ptr(0, y);
         for (int x = x0; x < x1; x += 2) {
-            const int b = row[x * 3 + 0];
-            const int g = row[x * 3 + 1];
-            const int rr = row[x * 3 + 2];
+            const int b = row[x * 3 + 0], g = row[x * 3 + 1], rr = row[x * 3 + 2];
             const int mx = std::max({b, g, rr});
             const int mn = std::min({b, g, rr});
             const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
@@ -244,7 +241,7 @@ double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
             if (mx >= 200 && sat <= 65) {
                 ++white_px;
                 if (x < left_cut) ++left_white_px;
-            } else if (mx <= 120) {
+            } else if (mx <= rp.toast_dark_luma_max) {
                 ++dark_px;
             }
         }
@@ -252,25 +249,24 @@ double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
     if (total <= 0) return 0.0;
     const double white_ratio = static_cast<double>(white_px) / static_cast<double>(total);
     const double dark_ratio = static_cast<double>(dark_px) / static_cast<double>(total);
-    if (white_px < 10 || left_white_px < 5 || white_ratio > 0.48 || dark_ratio < 0.10) {
+    if (white_px < 10 || left_white_px < 5 || white_ratio > rp.toast_white_ratio_max || dark_ratio < rp.toast_dark_ratio_min) {
         return 0.0;
     }
     return static_cast<double>(std::min(white_px, 240)) * (1.0 + dark_ratio);
 }
 
-bool is_new_catch_toast_pop_in(double cur_score,
-                               const ImageView& cur_crop,
-                               double base_score,
-                               const ImageView& base_crop) {
+bool is_new_catch_toast_pop_in(double cur_score, const ImageView& cur_crop, double base_score,
+                               const ImageView& base_crop, const ReelTuningProfile* reel_prof) {
+    static const ReelTuningProfile kDef{};
+    const ReelTuningProfile& rp = (reel_prof != nullptr) ? *reel_prof : kDef;
     if (cur_score <= 0.0) return false;
     if (base_score <= 0.0) return true;
     if (base_crop.empty()) return cur_score >= base_score + 15.0;
     const CatchToastDiffStats diff = compare_catch_toast_crops(cur_crop, base_crop);
-    if (diff.mean_l1 < 12.0) return false;
+    if (diff.mean_l1 < rp.toast_diff_mean_l1_min) return false;
     if (cur_score >= base_score + 15.0) return true;
-    // 兼容左栏常驻备忘录已触发 white_px >= 240 钳位导致分值增量被压扁的场景：
-    // 若白字像素空间分布显著重构（XOR>=12 且占比>=0.22），仍判定为新弹出鱼获条。
-    return diff.white_xor_px >= 12 && diff.white_xor_ratio >= 0.22;
+    // 兼容左栏常驻备忘录已触发 white_px >= 240 钳位导致分值增量被压扁的场景：白字分布重构即判为新弹出鱼获条。
+    return diff.white_xor_px >= rp.toast_xor_px_min && diff.white_xor_ratio >= rp.toast_xor_ratio_min;
 }
 
 bool has_explicit_catch_verb_texts(const std::vector<std::string>& texts) {
@@ -322,10 +318,16 @@ ReelResult run_reel_loop(TaskContext& ctx,
         return res;
     }
 
+    const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+    const ReelTuningProfile& rp = fishing_prof->reel;
+    const double eff_initial_lift_hold_s =
+        (std::abs(cfg.initial_lift_hold_s - FixedFishingConfig{}.initial_lift_hold_s) < 1e-9)
+            ? rp.initial_lift_hold_s : cfg.initial_lift_hold_s;
+
     const Point cast_pt = ctx.mapper->point("cast_button");
     const double start_s = ctx.clock->now_s();
-    RedLinePulser pulser(ctx.touch->capability());
-    RoundLineLock line_lock(ctx.mapper->roi("red_line"), ctx.mapper->scale());
+    RedLinePulser pulser(ctx.touch->capability(), rp.redline_clear_confirm_frames, rp.redline_event_debounce_s);
+    RoundLineLock line_lock(ctx.mapper->roi("red_line"), ctx.mapper->scale(), rp.round_lock_pad_x_720, rp.round_lock_pad_y_720);
     ReelBackgroundModel bg_model(ctx.mapper->roi("red_line"), ctx.mapper->scale());
 
     bool holding = false;
@@ -341,7 +343,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
     };
 
-    const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    const CastStrategyProfile cast_prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
     if (cast_prof.reel_immediate_hold_on_bite) {
         ensure_hold();
     } else {
@@ -400,8 +402,6 @@ ReelResult run_reel_loop(TaskContext& ctx,
         double t_s = 0.0;
         CatchToastFrame frame;
     };
-    constexpr double kToastWindowS = 6.0;
-    constexpr double kToastFreshCutoffS = 4.0;
     std::vector<ToastCand> toast_buf;
     toast_buf.reserve(4);
     std::vector<std::pair<double, CatchToastFrame>> recent_reel_frames;
@@ -428,22 +428,20 @@ ReelResult run_reel_loop(TaskContext& ctx,
         const Rect r = toast_primary_roi.clamped(frame.width(), frame.height());
         if (r.empty()) return;
         const Image cur_crop = frame.crop(r);
-        if (fishing_core::is_new_catch_toast_pop_in(ts, cur_crop.view(), baseline_toast_score, baseline_toast_crop.view())) {
+        if (fishing_core::is_new_catch_toast_pop_in(ts, cur_crop.view(), baseline_toast_score, baseline_toast_crop.view(), &rp)) {
             saw_toast_visual_pop_in = true;
         }
     };
     auto make_toast_frame = [&](const Image& frame) {
-        const Rect crop = catch_toast_capture_roi(
-            ctx.mapper->roi("catch_toast"), frame.width(), frame.height());
+        const Rect crop = catch_toast_capture_roi(ctx.mapper->roi("catch_toast"), frame.width(), frame.height());
         return CatchToastFrame{frame.crop(crop), crop};
     };
     double last_recent_reel_t = start_s - 1.0;
     auto finalize_toasts = [&]() {
         const double end_t = ctx.clock->now_s();
-        toast_buf.erase(
-            std::remove_if(toast_buf.begin(), toast_buf.end(),
-                           [&](const ToastCand& tc) { return (end_t - tc.t_s) > kToastWindowS; }),
-            toast_buf.end());
+        toast_buf.erase(std::remove_if(toast_buf.begin(), toast_buf.end(),
+                                       [&](const ToastCand& tc) { return (end_t - tc.t_s) > rp.toast_window_s; }),
+                        toast_buf.end());
         std::sort(toast_buf.begin(), toast_buf.end(),
                   [](const ToastCand& a, const ToastCand& b) { return a.score > b.score; });
         const double best_ts = toast_buf.empty() ? 0.0 : toast_buf.front().score;
@@ -451,7 +449,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         bool has_fresh_toast = false;
         res.catch_toast_frames.clear();
         for (auto& tc : toast_buf) {
-            if ((end_t - tc.t_s) <= kToastFreshCutoffS) has_fresh_toast = true;
+            if ((end_t - tc.t_s) <= rp.toast_fresh_cutoff_s) has_fresh_toast = true;
             res.catch_toast_frames.push_back(std::move(tc.frame));
         }
         const bool stale_without_pop = (baseline_toast_score > 0.0) && !saw_toast_visual_pop_in;
@@ -524,7 +522,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (!toast_baseline_captured && post_elapsed < 0.35) {
             const bool early_idle = (cfg.idle_confirm_min_s <= 0.01) && fishing_core::is_idle_hud(ctx, fv);
             if (!early_idle) {
-                baseline_toast_score = fishing_core::score_catch_toast_frame(fv, *ctx.mapper);
+                baseline_toast_score = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
                 res.had_stale_baseline_toast = (baseline_toast_score > 0.0);
                 const Rect r = toast_primary_roi.clamped(cap.value.width(), cap.value.height());
                 if (!r.empty()) baseline_toast_crop = cap.value.crop(r);
@@ -533,7 +531,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         if (post_elapsed >= 0.35 || cfg.idle_confirm_min_s <= 0.01) {
-            const double ts = fishing_core::score_catch_toast_frame(fv, *ctx.mapper);
+            const double ts = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
             check_toast_visual_pop_in(cap.value, ts);
             if (track_catch_toasts) {
                 if ((post_cap_s - last_recent_reel_t) >= 0.35) {
@@ -547,10 +545,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 if (ts > 0.0 && fresh_toast_allowed) {
                     toast_buf.erase(
                         std::remove_if(toast_buf.begin(), toast_buf.end(),
-                                       [&](const ToastCand& tc) { return (post_cap_s - tc.t_s) > kToastWindowS; }),
+                                       [&](const ToastCand& tc) { return (post_cap_s - tc.t_s) > rp.toast_window_s; }),
                         toast_buf.end());
                     if (cfg.radiant_screenshot.enabled &&
-                        (ts > best_toast_full_score || (post_cap_s - best_toast_full_t_s) > kToastWindowS)) {
+                        (ts > best_toast_full_score || (post_cap_s - best_toast_full_t_s) > rp.toast_window_s)) {
                         best_toast_full_score = ts;
                         best_toast_full_t_s = post_cap_s;
                         best_toast_full_frame = cap.value.clone();
@@ -620,7 +618,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 退出收线循环。
         if (post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
             ++idle_streak;
-            const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper);
+            const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
             check_toast_visual_pop_in(cap.value, ts_idle);
             if (idle_streak == 1) {
                 first_idle_snap_crop = make_snap_crop(cap.value);
@@ -663,18 +661,18 @@ ReelResult run_reel_loop(TaskContext& ctx,
         } else if (!line_pull_confirmed && btn_vis.has_yellow_ripple) {
             ordinary_ripple_mode = true;
             last_yellow_ripple_t = post_cap_s;
-            if (!logged_ordinary_mode && post_elapsed >= 0.22) {
+            if (!logged_ordinary_mode && post_elapsed >= rp.ordinary_log_delay_s) {
                 logged_ordinary_mode = true;
                 detail::emit_info(ctx, "识别到普通鱼按钮黄色波动，切换高频连续点击收竿");
             }
-        } else if (ordinary_ripple_mode && (post_cap_s - last_yellow_ripple_t) > 0.90) {
+        } else if (ordinary_ripple_mode && (post_cap_s - last_yellow_ripple_t) > rp.ordinary_ripple_lost_s) {
             ordinary_ripple_mode = false;
         }
 
         if (ordinary_ripple_mode) {
             if (idle_streak > 0 || saw_toast_visual_pop_in) {
                 ensure_release();
-                ctx.clock->sleep_s(0.055);
+                ctx.clock->sleep_s(rp.ordinary_idle_sleep_s);
                 continue;
             }
             pulser.reset();
@@ -682,20 +680,20 @@ ReelResult run_reel_loop(TaskContext& ctx,
             bg_model.reset();
             ensure_release();
             if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) holding = true;
-            ctx.clock->sleep_s(0.048);
+            ctx.clock->sleep_s(rp.ordinary_tap_down_s);
             ensure_release();
             ++res.pulse_taps;
-            ctx.clock->sleep_s(0.042);
+            ctx.clock->sleep_s(rp.ordinary_tap_gap_s);
             continue;
         }
 
         // 优先级 3：起竿保护期与红线控线。
-        if (cfg.gentle_redline && post_elapsed < cfg.initial_lift_hold_s) {
+        if (cfg.gentle_redline && post_elapsed < eff_initial_lift_hold_s) {
             if (post_elapsed >= 0.50) {
                 (void)bg_model.observe_safe(post_cap_s, fv);
             }
-            if (post_elapsed >= 0.35 && post_elapsed <= std::min(0.95, cfg.initial_lift_hold_s - 0.10) &&
-                bg_ignore_segments.size() < 6 && (post_cap_s - last_bg_red_sample_t) >= 0.20) {
+            if (post_elapsed >= rp.bg_red_sample_min_s && post_elapsed <= std::min(0.95, eff_initial_lift_hold_s - 0.10) &&
+                bg_ignore_segments.size() < 6 && (post_cap_s - last_bg_red_sample_t) >= rp.bg_red_sample_gap_s) {
                 last_bg_red_sample_t = post_cap_s;
                 const auto& illum = illum_cache.get(fv, post_cap_s);
                 if (auto bg_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, nullptr, nullptr); bg_hit.has_value()) {
@@ -723,7 +721,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 }
             }
             ensure_hold();
-        } else if (cfg.gentle_redline && post_elapsed >= cfg.initial_lift_hold_s) {
+        } else if (cfg.gentle_redline && post_elapsed >= eff_initial_lift_hold_s) {
             if (idle_streak > 0) {
                 const double interval = base_frame_interval_s(ActivityPhase::Reel);
                 if (interval > 0.0) ctx.clock->sleep_s(interval);

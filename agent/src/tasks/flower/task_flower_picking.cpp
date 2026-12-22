@@ -1,9 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,9 +11,11 @@
 #include "petit/common/math/angle.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/white_line_navigator.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit {
 namespace nav {
@@ -44,6 +44,8 @@ WhiteLineNavConfig build_flower_picking_nav_config(const AutoFlowerPickingConfig
     nav_cfg.max_total_minutes = cfg.max_total_minutes;
     nav_cfg.max_steps = cfg.max_steps;
     nav_cfg.hot_reload_path = "/data/local/tmp/petit_flower_tuning.json";
+    nav_cfg.profile_rel_path = "task_profiles/flower.json";
+    nav_cfg.profile_section = "white_line";
     return nav_cfg;
 }
 
@@ -55,6 +57,8 @@ AutoFlowerPickingConfig AutoFlowerPickingConfig::from_json(std::string_view json
         cfg.valid = false;
         return cfg;
     }
+    cfg.has_inline_override = true;
+    cfg.inline_override_json = std::string(json_text);
     const JsonValue& o = parsed.value;
     cfg.line_detector = common::json_string(o, "line_detector", cfg.line_detector);
     cfg.harvest_sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
@@ -86,6 +90,68 @@ namespace {
 
 using Config = nav::AutoFlowerPickingConfig;
 
+struct FlowerRuntimeParams {
+    double side_turn_radius = 0.42;
+    double side_turn_duration_s = 0.08;
+    double post_pickup_wait_s = 0.35;
+    double side_settle_wait_s = 0.18;
+    double realign_mag = 0.38;
+    double realign_dur_s = 0.06;
+    double realign_wait_s = 0.08;
+};
+
+void apply_flower_profile_fields(const FlowerPickingProfile& prof,
+                                 Config& cfg,
+                                 FlowerRuntimeParams* rt = nullptr) {
+    cfg.patrol_only = prof.patrol_only;
+    cfg.harvest_sides = prof.harvest_sides;
+    cfg.steps_per_stop = prof.steps_per_stop;
+    cfg.hold_pickup_seconds = prof.hold_pickup_seconds;
+    cfg.max_steps = prof.max_steps;
+    cfg.max_harvests = prof.max_harvests;
+    cfg.dead_end_mode = prof.dead_end_mode;
+    if (rt != nullptr) {
+        rt->side_turn_radius = prof.side_turn_radius;
+        rt->side_turn_duration_s = prof.side_turn_duration_s;
+        rt->post_pickup_wait_s = prof.post_pickup_wait_s;
+        rt->side_settle_wait_s = prof.side_settle_wait_s;
+        rt->realign_mag = prof.realign_mag;
+        rt->realign_dur_s = prof.realign_dur_s;
+        rt->realign_wait_s = prof.realign_wait_s;
+    }
+}
+
+void apply_flower_tuning_json_fields(const JsonValue& o,
+                                     Config& cfg,
+                                     FlowerRuntimeParams* rt = nullptr) {
+    cfg.patrol_only = common::json_bool(o, "patrol_only", cfg.patrol_only);
+    const std::string sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
+    if (sides == "both" || sides == "left" || sides == "right" || sides == "none") {
+        cfg.harvest_sides = sides;
+    }
+    cfg.steps_per_stop = std::clamp(common::json_int(o, "steps_per_stop", cfg.steps_per_stop), 1, 6);
+    cfg.hold_pickup_seconds =
+        std::clamp(common::json_double(o, "hold_pickup_seconds", cfg.hold_pickup_seconds), 0.35, 1.50);
+    cfg.max_steps = std::max(0, common::json_int(o, "max_steps", cfg.max_steps));
+    cfg.max_harvests = std::max(0, common::json_int(o, "max_harvests", cfg.max_harvests));
+    const std::string dead_end = common::json_string(o, "dead_end_mode", cfg.dead_end_mode);
+    if (dead_end == "stop" || dead_end == "uturn" || dead_end == "loop") {
+        cfg.dead_end_mode = dead_end;
+    }
+    if (rt != nullptr) {
+        rt->side_turn_radius = std::clamp(common::json_double(o, "side_turn_radius", rt->side_turn_radius), 0.15, 0.85);
+        rt->side_turn_duration_s =
+            std::clamp(common::json_double(o, "side_turn_duration_s", rt->side_turn_duration_s), 0.03, 0.25);
+        rt->post_pickup_wait_s =
+            std::clamp(common::json_double(o, "post_pickup_wait_s", rt->post_pickup_wait_s), 0.05, 1.50);
+        rt->side_settle_wait_s =
+            std::clamp(common::json_double(o, "side_settle_wait_s", rt->side_settle_wait_s), 0.05, 1.00);
+        rt->realign_mag = std::clamp(common::json_double(o, "realign_mag", rt->realign_mag), 0.15, 0.85);
+        rt->realign_dur_s = std::clamp(common::json_double(o, "realign_dur_s", rt->realign_dur_s), 0.02, 0.30);
+        rt->realign_wait_s = std::clamp(common::json_double(o, "realign_wait_s", rt->realign_wait_s), 0.02, 0.50);
+    }
+}
+
 // 纯业务钩子：将白线寻路、全时段感知、持续巡航、拐角转镜、防卡与判尽头 100% 委托给 WhiteLineNavigator
 class FlowerPickHooks final : public nav::IWhiteLineTaskHooks {
 public:
@@ -102,18 +168,30 @@ public:
 
     int harvests() const noexcept { return total_harvests; }
 
+    void apply_profile(const FlowerPickingProfile& prof) {
+        FlowerRuntimeParams rt{side_turn_radius, side_turn_duration_s, post_pickup_wait_s,
+                               side_settle_wait_s, realign_mag, realign_dur_s, realign_wait_s};
+        apply_flower_profile_fields(prof, cfg, &rt);
+        side_turn_radius = rt.side_turn_radius;
+        side_turn_duration_s = rt.side_turn_duration_s;
+        post_pickup_wait_s = rt.post_pickup_wait_s;
+        side_settle_wait_s = rt.side_settle_wait_s;
+        realign_mag = rt.realign_mag;
+        realign_dur_s = rt.realign_dur_s;
+        realign_wait_s = rt.realign_wait_s;
+    }
+
     void apply_tuning_json(const JsonValue& o) {
-        cfg.patrol_only = common::json_bool(o, "patrol_only", cfg.patrol_only);
-        cfg.harvest_sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
-        cfg.steps_per_stop = std::clamp(common::json_int(o, "steps_per_stop", cfg.steps_per_stop), 1, 6);
-        cfg.hold_pickup_seconds =
-            std::clamp(common::json_double(o, "hold_pickup_seconds", cfg.hold_pickup_seconds), 0.35, 1.50);
-        cfg.max_steps = std::max(0, common::json_int(o, "max_steps", cfg.max_steps));
-        cfg.max_harvests = std::max(0, common::json_int(o, "max_harvests", cfg.max_harvests));
-        cfg.dead_end_mode = common::json_string(o, "dead_end_mode", cfg.dead_end_mode);
-        side_turn_radius = std::clamp(common::json_double(o, "side_turn_radius", side_turn_radius), 0.15, 0.85);
-        side_turn_duration_s =
-            std::clamp(common::json_double(o, "side_turn_duration_s", side_turn_duration_s), 0.03, 0.25);
+        FlowerRuntimeParams rt{side_turn_radius, side_turn_duration_s, post_pickup_wait_s,
+                               side_settle_wait_s, realign_mag, realign_dur_s, realign_wait_s};
+        apply_flower_tuning_json_fields(o, cfg, &rt);
+        side_turn_radius = rt.side_turn_radius;
+        side_turn_duration_s = rt.side_turn_duration_s;
+        post_pickup_wait_s = rt.post_pickup_wait_s;
+        side_settle_wait_s = rt.side_settle_wait_s;
+        realign_mag = rt.realign_mag;
+        realign_dur_s = rt.realign_dur_s;
+        realign_wait_s = rt.realign_wait_s;
     }
 
     nav::WhiteLineHookResult on_start_ready(Image& frame,
@@ -210,7 +288,7 @@ private:
                                    " total=" + std::to_string(total_harvests) + " pt=(" +
                                    std::to_string(pill->center().x) + "," +
                                    std::to_string(pill->center().y) + ")");
-            wait(0.35);
+            wait(post_pickup_wait_s);
             if (stopped()) break;
             Image next = capture();
             if (next.empty()) break;
@@ -239,7 +317,7 @@ private:
             if (!joy.step_move(face_angle, side_turn_radius, side_turn_duration_s, /*release_after=*/true)) {
                 return false;
             }
-            wait(0.18);
+            wait(side_settle_wait_s);
             if (stopped()) return false;
             Image side_frame = capture();
             if (side_frame.empty()) return false;
@@ -249,8 +327,8 @@ private:
         }
 
         if (!stopped() && !sides.empty()) {
-            (void)joy.step_move(line_heading, 0.38, 0.06, /*release_after=*/true);
-            wait(0.08);
+            (void)joy.step_move(line_heading, realign_mag, realign_dur_s, /*release_after=*/true);
+            wait(realign_wait_s);
         }
 
         if (stop_picks > 0) {
@@ -276,7 +354,25 @@ private:
     int last_forward_steps = 0;
     double side_turn_radius = 0.42;
     double side_turn_duration_s = 0.08;
+    double post_pickup_wait_s = 0.35;
+    double side_settle_wait_s = 0.18;
+    double realign_mag = 0.38;
+    double realign_dur_s = 0.06;
+    double realign_wait_s = 0.08;
 };
+
+void overlay_non_default_flower_fields(const Config& src, Config& dst) {
+    const Config def{};
+    if (src.patrol_only != def.patrol_only) dst.patrol_only = src.patrol_only;
+    if (src.harvest_sides != def.harvest_sides) dst.harvest_sides = src.harvest_sides;
+    if (src.steps_per_stop != def.steps_per_stop) dst.steps_per_stop = src.steps_per_stop;
+    if (std::abs(src.hold_pickup_seconds - def.hold_pickup_seconds) > 1e-9) {
+        dst.hold_pickup_seconds = src.hold_pickup_seconds;
+    }
+    if (src.max_steps != def.max_steps) dst.max_steps = src.max_steps;
+    if (src.max_harvests != def.max_harvests) dst.max_harvests = src.max_harvests;
+    if (src.dead_end_mode != def.dead_end_mode) dst.dead_end_mode = src.dead_end_mode;
+}
 
 } // namespace
 
@@ -327,14 +423,20 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
 
     FlowerPickHooks hooks(ctx, cfg);
 
-    // 兼容热更新调参文件 /data/local/tmp/petit_flower_tuning.json
-    const bool live_runtime = (ctx.resolver != nullptr || ctx.coastal_ai != nullptr);
-    if (live_runtime) {
-        std::ifstream in("/data/local/tmp/petit_flower_tuning.json");
-        if (in.is_open()) {
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            if (const auto parsed = parse_json(ss.str()); parsed.ok() && parsed.value.is_object()) {
+    // 优先级：C++ 默认值 < task_profiles/flower.json < Android 调试文件 < 单次任务 inline 参数。
+    bool inline_explicit_dead_end = false;
+    bool inline_explicit_max_steps = false;
+    if (ctx.resolver != nullptr) {
+        if (const auto prof = load_flower_tuning_profile(ctx.resolver); prof != nullptr && prof->has_data) {
+            hooks.apply_profile(prof->flower_picking);
+        }
+    }
+#if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
+    if (ctx.resolver != nullptr || ctx.coastal_ai != nullptr) {
+        constexpr std::size_t kMaxFlowerTuningBytes = 256u * 1024u;
+        std::string dbg_text;
+        if (common::read_bounded_file("/data/local/tmp/petit_flower_tuning.json", kMaxFlowerTuningBytes, dbg_text)) {
+            if (const auto parsed = parse_json(dbg_text); parsed.ok() && parsed.value.is_object()) {
                 hooks.apply_tuning_json(parsed.value);
                 detail::emit_info(
                     ctx,
@@ -344,8 +446,38 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
             }
         }
     }
+#endif
+    const Config def_cfg{};
+    if (input_cfg.dead_end_mode != def_cfg.dead_end_mode) inline_explicit_dead_end = true;
+    if (input_cfg.max_steps != def_cfg.max_steps) inline_explicit_max_steps = true;
+    overlay_non_default_flower_fields(input_cfg, cfg);
+    auto has_valid_dead_end = [](const JsonValue& obj) {
+        const std::string v = common::json_string(obj, "dead_end_mode", "");
+        return v == "stop" || v == "uturn" || v == "loop";
+    };
+    if (input_cfg.has_inline_override && !input_cfg.inline_override_json.empty()) {
+        if (const auto parsed = parse_json(input_cfg.inline_override_json);
+            parsed.ok() && parsed.value.is_object()) {
+            const JsonValue& o = parsed.value;
+            if (has_valid_dead_end(o)) inline_explicit_dead_end = true;
+            if (o.find("max_steps") != nullptr) inline_explicit_max_steps = true;
+            hooks.apply_tuning_json(o);
+            if (const auto* nested = o.find("flower_picking"); nested != nullptr && nested->is_object()) {
+                if (has_valid_dead_end(*nested)) inline_explicit_dead_end = true;
+                if (nested->find("max_steps") != nullptr) inline_explicit_max_steps = true;
+                hooks.apply_tuning_json(*nested);
+            }
+        }
+    }
+    // 保护 flower_picking 剖面/调试文件/inline 设定的非默认 dead_end_mode，
+    // 避免 WhiteLineNavigator::load_hot_reload_tuning() 用 white_line.dead_end_mode 覆写覆盖。
+    if (cfg.dead_end_mode != def_cfg.dead_end_mode) {
+        inline_explicit_dead_end = true;
+    }
 
-    const nav::WhiteLineNavConfig nav_cfg = nav::build_flower_picking_nav_config(cfg);
+    nav::WhiteLineNavConfig nav_cfg = nav::build_flower_picking_nav_config(cfg);
+    nav_cfg.explicit_dead_end_mode = inline_explicit_dead_end;
+    nav_cfg.explicit_max_steps = inline_explicit_max_steps;
 
     detail::emit_info(
         ctx,
@@ -375,5 +507,51 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
     }
     return true;
 }
+
+namespace nav {
+
+WhiteLineNavConfig resolve_effective_flower_picking_nav_config(const AutoFlowerPickingConfig& input_cfg,
+                                                               const ResourceResolver* resolver,
+                                                               AutoFlowerPickingConfig& out_effective_cfg) {
+    out_effective_cfg = input_cfg;
+    bool explicit_dead_end = false;
+    bool explicit_max_steps = false;
+    if (resolver != nullptr) {
+        if (const auto prof = load_flower_tuning_profile(resolver); prof != nullptr && prof->has_data) {
+            apply_flower_profile_fields(prof->flower_picking, out_effective_cfg);
+        }
+    }
+    const AutoFlowerPickingConfig def_cfg{};
+    if (input_cfg.dead_end_mode != def_cfg.dead_end_mode) explicit_dead_end = true;
+    if (input_cfg.max_steps != def_cfg.max_steps) explicit_max_steps = true;
+    overlay_non_default_flower_fields(input_cfg, out_effective_cfg);
+    auto has_valid_dead_end = [](const JsonValue& obj) {
+        const std::string v = common::json_string(obj, "dead_end_mode", "");
+        return v == "stop" || v == "uturn" || v == "loop";
+    };
+    if (input_cfg.has_inline_override && !input_cfg.inline_override_json.empty()) {
+        if (const auto parsed = parse_json(input_cfg.inline_override_json);
+            parsed.ok() && parsed.value.is_object()) {
+            const JsonValue& o = parsed.value;
+            if (has_valid_dead_end(o)) explicit_dead_end = true;
+            if (o.find("max_steps") != nullptr) explicit_max_steps = true;
+            apply_flower_tuning_json_fields(o, out_effective_cfg);
+            if (const auto* nested = o.find("flower_picking"); nested != nullptr && nested->is_object()) {
+                if (has_valid_dead_end(*nested)) explicit_dead_end = true;
+                if (nested->find("max_steps") != nullptr) explicit_max_steps = true;
+                apply_flower_tuning_json_fields(*nested, out_effective_cfg);
+            }
+        }
+    }
+    if (out_effective_cfg.dead_end_mode != def_cfg.dead_end_mode) {
+        explicit_dead_end = true;
+    }
+    WhiteLineNavConfig nav_cfg = build_flower_picking_nav_config(out_effective_cfg);
+    nav_cfg.explicit_dead_end_mode = explicit_dead_end;
+    nav_cfg.explicit_max_steps = explicit_max_steps;
+    return nav_cfg;
+}
+
+} // namespace nav
 
 } // namespace petit

@@ -244,33 +244,16 @@ AimSession::AimSession(TaskContext& ctx_in,
       local_fish_detect_fn(local_fish_detect_fn_in),
       authorize_release(authorize_release_in),
       use_onnx(use_onnx_in),
-      prof(resolve_cast_strategy_profile(cast_strategy_in)),
-      use_pier_aim_tuning(prof.fast_damped_first_jump && (cast_strategy_in != CastStrategy::V040Adaptive)),
-      aim_tuning(use_pier_aim_tuning ? resolve_effective_pier_tuning(PierBypassTuningConfig{})
-                                     : PierBypassTuningConfig{}),
-      eff_v037_first_jump_frac(use_pier_aim_tuning
-                                   ? std::clamp(aim_tuning.v037_first_jump_frac, 0.50, 0.96)
-                                   : prof.fast_first_jump_frac),
-      eff_v037_min_solid_conf(use_pier_aim_tuning
-                                  ? std::clamp(aim_tuning.v037_min_solid_conf, 0.40, 0.85)
-                                  : prof.min_solid_conf),
-      eff_v037_occluded_max_dist_720(use_pier_aim_tuning
-                                         ? std::clamp(aim_tuning.v037_occluded_max_dist_720, 18.0, 140.0)
-                                         : prof.occluded_max_dist_720),
-      eff_v037_require_real_fish(use_pier_aim_tuning ? aim_tuning.v037_require_real_fish_obs
-                                                     : prof.require_real_fish_obs_for_occluded),
-      eff_v037_release_max_drift_720(use_pier_aim_tuning
-                                         ? std::clamp(aim_tuning.v037_release_max_drift_720, 4.0, 36.0)
-                                         : prof.release_max_drift_720),
-      eff_v037_nudge_settle_s(use_pier_aim_tuning
-                                  ? std::clamp(aim_tuning.v037_nudge_settle_s, 0.04, 0.30)
-                                  : prof.nudge_settle_s),
-      eff_v037_release_max_dist_720(use_pier_aim_tuning
-                                        ? std::clamp(aim_tuning.v037_release_max_dist_720, 12.0, 60.0)
-                                        : prof.release_max_dist_720),
-      eff_v037_micro_sweep_step_720(use_pier_aim_tuning
-                                        ? std::clamp(aim_tuning.v037_micro_sweep_step_720, 6.0, 30.0)
-                                        : prof.micro_sweep_step_720),
+      prof(resolve_effective_aim_cast_profile(cast_strategy_in, ctx_in.resolver)),
+      verify_step_prof(load_fishing_tuning_profile(ctx_in.resolver)->cast_aim.aim_verify_step),
+      eff_v037_first_jump_frac(prof.fast_first_jump_frac),
+      eff_v037_min_solid_conf(prof.min_solid_conf),
+      eff_v037_occluded_max_dist_720(prof.occluded_max_dist_720),
+      eff_v037_require_real_fish(prof.require_real_fish_obs_for_occluded),
+      eff_v037_release_max_drift_720(prof.release_max_drift_720),
+      eff_v037_nudge_settle_s(prof.nudge_settle_s),
+      eff_v037_release_max_dist_720(prof.release_max_dist_720),
+      eff_v037_micro_sweep_step_720(prof.micro_sweep_step_720),
       eff_loop_sleep_s(prof.loop_sleep_s),
       cast_pt(ctx_in.mapper->cast_stick_center()),
       s(std::max(0.25, ctx_in.mapper->scale())),

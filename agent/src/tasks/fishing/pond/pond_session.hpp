@@ -14,6 +14,7 @@
 #include "petit/cast_adaptive_v2.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/camera_control.hpp"
 #include "petit/nav/corner_turn_gate.hpp"
@@ -128,7 +129,8 @@ bool try_mobile_safe_overlay_dismiss_with_fp(TaskContext& ctx,
                                              const services::GuardPolicy& policy);
 double fish_score_pct(const FishShadow& fish) noexcept;
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
-                    const ImageView& route = {}, double cast_dist_hyst_720 = 0.0);
+                    const ImageView& route = {}, double cast_dist_hyst_720 = 0.0,
+                    const PondNavProfile* nav_profile = nullptr);
 std::vector<FishShadow> pond_fish(TaskContext& ctx, const PondFishingConfig& cfg, const ImageView& frame,
                                   const detail::PondSceneSegment& scene, Point feet, const ImageView& route = {},
                                   bool confirming = false, bool live_aiming = false);
@@ -139,9 +141,11 @@ bool heading_preserves_water_side(const ImageView& water, Size frame, Point feet
 std::optional<FishShadow> match_pond_fish_for_confirm(const FishShadow& target, const std::vector<FishShadow>& candidates,
                                                       double radius, std::string_view target_quality);
 std::vector<Point> pond_floats(const ImageView& frame, const detail::PondSceneSegment& scene,
-                               const CoordMapper& mapper, Point feet, Point landing);
+                               const CoordMapper& mapper, Point feet, Point landing,
+                               const PondNavProfile* nav_profile = nullptr);
 bool frame_geometry_ok(const TaskContext& ctx, const ImageView& frame, Size size, Rect safe);
 bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& tuning);
+bool apply_pond_tuning_inline_json_text(std::string_view json_text, PondTuningConfig& tuning);
 bool wl_fish_reachable_720(const FishShadow& fish, Point feet, double scale,
                            const PondFishingConfig& cfg, const PondTuningConfig& tuning);
 bool feet_truly_wet_wl(const detail::PondSceneSegment& scene, const ImageView& route_mask,
@@ -248,6 +252,10 @@ struct PondPatrolSession {
     Image before_step, before_step_water_mask;
 
     PondTuningConfig tuning{};
+    PondNavProfile nav_profile{};
+    std::string profile_last_fp;
+    bool has_profile_fp = false;
+    ScopedLineRouteProfile line_route_scope;
     std::string tuning_file_path;
     std::filesystem::file_time_type tuning_last_mtime{};
     bool has_tuning_mtime = false, early_water_fish_braked = false, last_cast_released_here = false;

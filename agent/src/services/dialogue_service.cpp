@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +15,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::services {
 
@@ -37,36 +37,21 @@ std::shared_ptr<const DialogueServiceProfile> load_dialogue_profile(const Resour
     if (resolver == nullptr) {
         return kDef;
     }
-    struct CacheEntry {
-        std::string fingerprint;
-        std::shared_ptr<const DialogueServiceProfile> prof;
-    };
-    static std::mutex g_mtx;
-    static CacheEntry g_cache;
+    static common::FingerprintCache<DialogueServiceProfile> g_cache;
     const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
-            return g_cache.prof;
-        }
-    }
-    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
-    const auto sec = prof.root().section("dialogue_service");
-    auto cfg = std::make_shared<DialogueServiceProfile>();
-    const DialogueServiceProfile def{};
-    cfg->broadcast_keywords = sec.read_string_list("broadcast_keywords", def.broadcast_keywords, true);
-    cfg->max_dark_broadcast_clicks = sec.read_int("max_dark_broadcast_clicks", def.max_dark_broadcast_clicks, 1, 20);
-    cfg->max_cream_fallback_clicks = sec.read_int("max_cream_fallback_clicks", def.max_cream_fallback_clicks, 1, 20);
-    cfg->dark_broadcast_min_diff = sec.read_double("dark_broadcast_min_diff", def.dark_broadcast_min_diff, 0.1, 50.0);
-    cfg->min_fallback_tap_gap_s = sec.read_double("min_fallback_tap_gap_s", def.min_fallback_tap_gap_s, 0.05, 5.0);
-    cfg->cream_miss_grace_frames = sec.read_int("cream_miss_grace_frames", def.cream_miss_grace_frames, 0, 10);
-    std::shared_ptr<const DialogueServiceProfile> out = std::move(cfg);
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        g_cache.fingerprint = fp;
-        g_cache.prof = out;
-    }
-    return out;
+    return g_cache.get_or_load(fp, [&]() {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+        const auto sec = prof.root().section("dialogue_service");
+        auto cfg = std::make_shared<DialogueServiceProfile>();
+        const DialogueServiceProfile def{};
+        cfg->broadcast_keywords = sec.read_string_list("broadcast_keywords", def.broadcast_keywords, true);
+        cfg->max_dark_broadcast_clicks = sec.read_int("max_dark_broadcast_clicks", def.max_dark_broadcast_clicks, 1, 20);
+        cfg->max_cream_fallback_clicks = sec.read_int("max_cream_fallback_clicks", def.max_cream_fallback_clicks, 1, 20);
+        cfg->dark_broadcast_min_diff = sec.read_double("dark_broadcast_min_diff", def.dark_broadcast_min_diff, 0.1, 50.0);
+        cfg->min_fallback_tap_gap_s = sec.read_double("min_fallback_tap_gap_s", def.min_fallback_tap_gap_s, 0.05, 5.0);
+        cfg->cream_miss_grace_frames = sec.read_int("cream_miss_grace_frames", def.cream_miss_grace_frames, 0, 10);
+        return cfg;
+    });
 }
 
 bool has_broadcast_keyword(const std::vector<std::string>& texts,

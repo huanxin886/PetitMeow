@@ -189,8 +189,11 @@ bool red_lines_compatible(const Segment& a, const Segment& b,
     return perp <= max_perp_px;
 }
 
-RoundLineLock::RoundLineLock(Rect bounds, double scale)
-    : bounds_(bounds), scale_(std::max(0.25, scale)) {}
+RoundLineLock::RoundLineLock(Rect bounds, double scale, double pad_x_720, double pad_y_720)
+    : bounds_(bounds),
+      scale_(std::max(0.25, scale)),
+      pad_x_720_(std::clamp(pad_x_720, 32.0, 240.0)),
+      pad_y_720_(std::clamp(pad_y_720, 24.0, 180.0)) {}
 
 void RoundLineLock::set_bounds(Rect bounds, double scale) {
     bounds_ = bounds;
@@ -205,11 +208,11 @@ void RoundLineLock::reset() {
 }
 
 int RoundLineLock::pad_x() const {
-    return static_cast<int>(std::lround(kPadX720 * scale_));
+    return static_cast<int>(std::lround(pad_x_720_ * scale_));
 }
 
 int RoundLineLock::pad_y() const {
-    return static_cast<int>(std::lround(kPadY720 * scale_));
+    return static_cast<int>(std::lround(pad_y_720_ * scale_));
 }
 
 std::optional<Rect> RoundLineLock::build_window_for_box(const Rect& box) const {
@@ -580,7 +583,12 @@ std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,
     return hit;
 }
 
-RedLinePulser::RedLinePulser(const BackendCapability& cap) : cap_(cap) {}
+RedLinePulser::RedLinePulser(const BackendCapability& cap,
+                             int clear_confirm_frames,
+                             double event_debounce_s)
+    : cap_(cap),
+      clear_confirm_frames_(std::clamp(clear_confirm_frames, 1, 6)),
+      event_debounce_s_(std::clamp(event_debounce_s, 0.05, 2.0)) {}
 
 void RedLinePulser::reset() {
     in_red_mode_ = false;
@@ -596,7 +604,7 @@ PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
         clear_streak_ = 0;
         if (!in_red_mode_) {
             in_red_mode_ = true;
-            if ((now_s - last_event_s_) >= kEventDebounceS) {
+            if ((now_s - last_event_s_) >= event_debounce_s_) {
                 ++red_event_count_;
                 last_event_s_ = now_s;
             }
@@ -616,7 +624,7 @@ PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
         return PulseAction::HoldContinuous;
     }
     ++clear_streak_;
-    if (clear_streak_ >= kClearConfirmFrames) {
+    if (clear_streak_ >= clear_confirm_frames_) {
         in_red_mode_ = false;
         clear_streak_ = 0;
         return PulseAction::HoldContinuous;

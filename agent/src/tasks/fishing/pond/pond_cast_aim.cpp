@@ -595,7 +595,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                 !wl_fish_reachable_720(cand, confirmed_route.feet, alt_scale, cfg, tuning) ||
                 fail_skip_zone.contains(center(cand), cand.is_gold, alt_now_s, alt_scale) ||
                 !is_safe_target(confirmed_scene, *ctx.mapper, confirmed_route.feet, center(cand),
-                                confirmed_route.mask.view())) {
+                                confirmed_route.mask.view(), 0.0, &nav_profile)) {
                 continue;
             }
             alt_fish = &cand;

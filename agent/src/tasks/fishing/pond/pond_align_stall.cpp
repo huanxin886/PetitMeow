@@ -72,7 +72,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 ? (moved ? 18.0 : 16.0)
                 : (moved ? 20.0 : 15.0);
         const double max_step_dx = 260.0;
-        const double deg_per_px = kPondTopDownDegPerPx720;
+        const double deg_per_px = nav_profile.top_down_deg_per_px_720;
         bool turned_any = false;
         ImageView align_water = scene_water_view;
         detail::PondSceneSegment align_scene_buf{};
@@ -308,7 +308,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
         if (cfg.auto_lock_pitch && water_edge_bridge_steps > 0 &&
             !ctx.should_stop() && !elapsed(ctx, deadline)) {
             release_sprint_hold(TouchReleaseReason::Risk);
-            (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+            (void)lock_top_down_pitch(ctx, stick, nav_profile.post_fish_pitch_passes_cap);
             water_edge_bridge_steps = 0;
             fishing_last_tick = true;
             clear_stale_turn_state();
@@ -341,7 +341,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             if (stick.is_multitouch()) {
                 set_motion_anchor(frame, scene_water_view, ctx.clock->now_s(), last_move_angle);
                 if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
-                    ctx.clock->sleep_s(kPondSprintStepDurS);
+                    ctx.clock->sleep_s(nav_profile.sprint_step_dur_s);
                 }
                 return PondFlow::ContinueTick;
             }

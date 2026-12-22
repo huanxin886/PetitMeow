@@ -162,6 +162,11 @@ struct WhiteLineNavConfig {
     double straight_steer_clamp_deg = 22.0; // <= 0 表示保留原始 route.angle 不裁角
     StallGuardConfig stall_cfg{};
     std::string hot_reload_path = "/data/local/tmp/petit_white_line_tuning.json";
+    // TaskProfile 定位键：默认读取 task_profiles/fishing.json:white_line；鱼塘/采花分别指向 pond_white_line 与 flower.json。
+    std::string profile_rel_path = "task_profiles/fishing.json";
+    std::string profile_section = "white_line";
+    bool explicit_dead_end_mode = false;
+    bool explicit_max_steps = false;
 };
 
 enum class HookDecision {

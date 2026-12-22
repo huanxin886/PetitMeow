@@ -35,15 +35,17 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         const detail::PondSceneSegment& old_scene =
             pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_old_scene;
         auto old_floats = pond_floats(pre_release, old_scene, *ctx.mapper,
-                                      confirmed_route.feet, aim.final_bobber);
+                                      confirmed_route.feet, aim.final_bobber, &nav_profile);
         const auto earlier = pond_floats(cf, confirmed_scene, *ctx.mapper,
-                                         confirmed_route.feet, aim.final_bobber);
+                                         confirmed_route.feet, aim.final_bobber, &nav_profile);
         old_floats.insert(old_floats.end(), earlier.begin(), earlier.end());
         Image previous = aim.last_frame.clone();
         Image last_poll_frame;
 
         // 缩短前置抬竿盲等并在浮漂确认窗口并发运行按钮小 ROI 黄波监视，早咬钩可即时中断浮漂确认直接提竿。
-        CastButtonWatcher pond_btn_watcher;
+        const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+        CastButtonWatcher pond_btn_watcher(fishing_prof->bite_detect.cast_btn);
+        const double fast_poll_s = fishing_prof->bite_detect.wait_bite_fast_poll_s;
         bool early_bite_hit = false;
         const double confirm_start_s = ctx.clock->now_s();
         if (pond_scene_water_valid(old_scene) && !ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -56,7 +58,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                !ctx.should_stop() && !elapsed(ctx, deadline) &&
                (ctx.clock->now_s() - confirm_start_s) < kFloatConfirmWindowS) {
             const double tick_start_s = ctx.clock->now_s();
-            const double next_tick_s = tick_start_s + kWaitBiteFastPollS;
+            const double next_tick_s = tick_start_s + fast_poll_s;
             auto cast_frame = ctx.frames->capture();
             if (!cast_frame.ok()) {
                 if (!ctx.should_stop() || frames.failed()) {
@@ -99,7 +101,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 if (route_frame_changed(previous.view(), cast_view)) {
                     const auto cast_scene = segment_frame(cast_view);
                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
-                                                      confirmed_route.feet, aim.final_bobber);
+                                                      confirmed_route.feet, aim.final_bobber, &nav_profile);
                     const double same_radius = 10.0 * ctx.mapper->scale();
                     const double remote_float_limit = 140.0 * ctx.mapper->scale();
                     const bool within_drop_guard =
@@ -314,7 +316,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             PETIT_DBG_LOG(ctx, "[鱼塘补食连钓] 补食成功跳过重复压视角，原地直连复检眼前鱼影");
         } else if (cfg.route_material == "white_line" &&
                    (is_v037_or_newer(cfg.fishing.cast_strategy) ||
-                    tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
+                    tuning.post_fish_pitch_passes < nav_profile.post_fish_pitch_passes_cap) &&
                    (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
                    !blind_aim_cancel &&
                    pond_scene_water_valid(confirmed_scene)) {
@@ -364,7 +366,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         if (!skip_pitch_for_chain) {
             const int pitch_passes = (cfg.route_material == "white_line")
                                          ? tuning.post_fish_pitch_passes
-                                         : kPondPostFishPitchPasses;
+                                         : nav_profile.post_fish_pitch_passes_cap;
             if (pitch_passes > 0) {
                 (void)lock_top_down_pitch(ctx, stick, pitch_passes);
             } else {

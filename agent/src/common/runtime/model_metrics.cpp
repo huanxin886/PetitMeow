@@ -110,8 +110,15 @@ bool probe_metrics_enabled_env() noexcept {
     return true;
 }
 
-thread_local std::string tls_task;
-thread_local std::string tls_action;
+// 使用定长 POD 线程局部指针栈替代 thread_local std::string：
+// 避免 MinGW UCRT 静态链接下多线程并发退出时触发 __cxa_thread_atexit / run_dtor_list 堆竞态（0xc0000374）。
+constexpr std::size_t kMaxMetricsScopeDepth = 16;
+struct ScopeSlot {
+    const std::string* task = nullptr;
+    const std::string* action = nullptr;
+};
+thread_local std::size_t g_tls_scope_depth = 0;
+thread_local ScopeSlot g_tls_scope_stack[kMaxMetricsScopeDepth]{};
 
 double round2(double v) {
     return std::round(v * 100.0) / 100.0;
@@ -216,13 +223,13 @@ std::string ModelMetricsRegistry::format_metric_line(const ModelTimingSummary& s
 ModelMetricsScope::ModelMetricsScope(std::string task, std::string action, EmitFn emitter)
     : task_(std::move(task)),
       action_(std::move(action)),
-      prev_task_(tls_task),
-      prev_action_(tls_action),
       emitter_(std::move(emitter)),
       active_(true),
       flushed_(false) {
-    tls_task = task_;
-    tls_action = action_;
+    if (g_tls_scope_depth < kMaxMetricsScopeDepth) {
+        g_tls_scope_stack[g_tls_scope_depth] = ScopeSlot{&task_, &action_};
+    }
+    ++g_tls_scope_depth;
 }
 
 void ModelMetricsScope::set_emitter(EmitFn emitter) {
@@ -244,12 +251,24 @@ ModelMetricsScope::~ModelMetricsScope() {
     if (!flushed_) {
         flush();
     }
-    tls_task = std::move(prev_task_);
-    tls_action = std::move(prev_action_);
+    if (g_tls_scope_depth > 0) {
+        --g_tls_scope_depth;
+        if (g_tls_scope_depth < kMaxMetricsScopeDepth) {
+            g_tls_scope_stack[g_tls_scope_depth] = ScopeSlot{};
+        }
+    }
 }
 
 std::pair<std::string_view, std::string_view> ModelMetricsScope::current_scope() noexcept {
-    return {tls_task, tls_action};
+    if (g_tls_scope_depth == 0) {
+        return {{}, {}};
+    }
+    const std::size_t idx = std::min(g_tls_scope_depth, kMaxMetricsScopeDepth) - 1u;
+    const ScopeSlot& slot = g_tls_scope_stack[idx];
+    return {
+        slot.task != nullptr ? std::string_view(*slot.task) : std::string_view{},
+        slot.action != nullptr ? std::string_view(*slot.action) : std::string_view{},
+    };
 }
 
 } // namespace petit

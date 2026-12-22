@@ -65,7 +65,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         if (!motion.frame_changed) {
             release_sprint_hold(TouchReleaseReason::StaleFrame);
             reliable_still = 0;
-            if (++unchanged_moves >= kMaxLostFrames) {
+            if (++unchanged_moves >= nav_profile.max_lost_frames) {
                 const int rc = handle_net_boundary(frame, /*require_visual_hint=*/false);
                 if (rc < 0) return PondFlow::BreakLoop;
                 if (rc > 0) return PondFlow::ContinueTick;
@@ -213,7 +213,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         clear_motion_anchor();
         last_water_cam_align_s = -1e9;
         if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
-            (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+            (void)lock_top_down_pitch(ctx, stick, nav_profile.post_fish_pitch_passes_cap);
             need_water_cam_realign = true;
             water_cam_tracker.reset();
         }

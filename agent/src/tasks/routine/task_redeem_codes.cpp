@@ -4,16 +4,15 @@
 #include <array>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit {
 
@@ -173,16 +172,15 @@ std::string mask_redeem_code_for_log(std::string_view code) {
 }
 
 std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resolver) {
+    constexpr std::size_t kMaxRedeemCodesFileBytes = 1u * 1024u * 1024u;
     std::vector<std::string> out;
     if (!resolver) return out;
     const auto path = resolver->resolve_data("redeem_codes.json");
     if (!path.has_value()) return out;
 
-    std::ifstream ifs(*path, std::ios::binary);
-    if (!ifs.is_open()) return out;
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    auto parsed = parse_json(oss.str());
+    std::string text;
+    if (!common::read_bounded_file(*path, kMaxRedeemCodesFileBytes, text)) return out;
+    auto parsed = parse_json(text);
     if (!parsed.ok()) return out;
 
     const JsonValue* arr = parsed.value.is_array()

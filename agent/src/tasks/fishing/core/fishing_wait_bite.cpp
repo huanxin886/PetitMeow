@@ -10,6 +10,7 @@
 
 #include "petit/fishing_audio.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/touch_guard.hpp"
@@ -55,11 +56,18 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         out.error_msg = "TaskContext 缺少必要依赖";
         return out;
     }
-    constexpr int kSafetyRefineStride = 6;
-    constexpr int kIdleCheckStrideAfterGrace = 6;
-    constexpr double kFastBiteFullScanIntervalS = 0.20; // #1068：快速咬钩局部 ROI 模式下每 0.20s 回退一次全区扫描保底
+    const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+    const BiteDetectProfile& bd = fishing_prof->bite_detect;
+    const int safety_refine_stride = bd.safety_refine_stride;
+    const int idle_check_stride_after_grace = bd.idle_check_stride_after_grace;
+    const double fast_bite_full_scan_interval_s = bd.fast_bite_full_scan_interval_s;
+    const double wait_bite_fast_poll_s = bd.wait_bite_fast_poll_s;
+    const double calm_baseline_delay_s =
+        (!opts.calm_baseline_delay_explicit && std::abs(opts.calm_baseline_delay_s - 0.20) < 1e-9)
+            ? bd.calm_baseline_delay_s
+            : opts.calm_baseline_delay_s;
 
-    CastButtonWatcher btn_watcher;
+    CastButtonWatcher btn_watcher(bd.cast_btn);
     const double wait_start = ctx.clock->now_s();
     IKnockGate* knock_gate = opts.use_knock_audio ? ctx.knock_gate : nullptr;
     bool knock_was_available = false;
@@ -113,7 +121,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
 
     while ((ctx.clock->now_s() - wait_start) < effective_bite_timeout_s) {
         const double iter_start_s = ctx.clock->now_s();
-        const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
+        const double next_tick_s = iter_start_s + wait_bite_fast_poll_s;
         if (ctx.should_stop()) return finish(WaitBiteOutcome::Stopped);
         if (iter_start_s >= opts.deadline_s) return finish(WaitBiteOutcome::DurationExpired);
 
@@ -171,11 +179,11 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         }
 
         const int cur_frame_idx = wait_frame_idx++;
-        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+        const bool safety_refine = ((cur_frame_idx % safety_refine_stride) == 0);
         BiteFrameEval ev{};
         ev.btn = btn_watcher.step(fv, *ctx.mapper, now_t);
         if (out.calm_button_baseline.empty() && !ev.btn.candidate && !ev.btn.triggered &&
-            (now_t - wait_start) >= opts.calm_baseline_delay_s) {
+            (now_t - wait_start) >= calm_baseline_delay_s) {
             out.calm_button_baseline = cap.value.clone();
         }
         auto check_idle_once = [&]() -> bool {
@@ -190,16 +198,16 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             if (opts.fast_bite && opts.bobber_hint.has_value()) {
                 // #1068：快速咬钩识别优先在浮漂 240x240 局部 ROI 匹配，每 0.20s 回退一次全区扫描保底。
                 const double det_t0 = ctx.clock->now_s();
-                const bool need_full = (now_t - last_full_bite_scan_t) >= kFastBiteFullScanIntervalS;
+                const bool need_full = (now_t - last_full_bite_scan_t) >= fast_bite_full_scan_interval_s;
                 const Rect local_roi = need_full
                                            ? Rect{}
                                            : BiteDetector::fast_bite_local_roi(
                                                  *opts.bobber_hint, *ctx.mapper, fv.width(), fv.height());
                 if (!need_full && !local_roi.empty()) {
-                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, &local_roi);
+                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, &local_roi, &bd.thresholds);
                     ++fast_local_scans;
                 } else {
-                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper);
+                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds);
                     last_full_bite_scan_t = now_t;
                     ++fast_full_scans;
                 }
@@ -207,10 +215,10 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                 detect_costs_ms.push_back(std::max(0.0, (ctx.clock->now_s() - det_t0) * 1000.0));
             } else {
                 ev.gate = BiteDetector::evaluate_bite_gate(
-                    fv, *ctx.mapper, opts.bobber_hint, /*sample_cast_ring=*/false);
+                    fv, *ctx.mapper, opts.bobber_hint, /*sample_cast_ring=*/false, &bd.thresholds);
                 if (ev.gate.bobber_triggered || ev.btn.candidate || safety_refine) {
                     const double det_t0 = ctx.clock->now_s();
-                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper);
+                    ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds);
                     ev.bite_by_icon = ev.bite_hit.has_value();
                     ++fast_full_scans;
                     detect_costs_ms.push_back(std::max(0.0, (ctx.clock->now_s() - det_t0) * 1000.0));
@@ -267,7 +275,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             continue;
         }
         if ((ctx.clock->now_s() - wait_start) >= opts.cancel_grace_s) {
-            if (ev.idle_checked || idle_streak > 0 || (cur_frame_idx % kIdleCheckStrideAfterGrace) == 0) {
+            if (ev.idle_checked || idle_streak > 0 || (cur_frame_idx % idle_check_stride_after_grace) == 0) {
                 const bool idle_now = check_idle_once();
                 if (idle_now) {
                     if (++idle_streak >= 3) {
@@ -356,8 +364,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         wopts.strict_pond_result = strict_pond_result;
         wopts.check_stamina_hot = true;
         wopts.use_knock_audio = cfg.use_knock_audio;
+        const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
         wopts.fast_bite = fast_bite;
-        wopts.calm_baseline_delay_s = 0.15;
+        wopts.calm_baseline_delay_s = fishing_prof->bite_detect.patrol_calm_baseline_delay_s;
+        wopts.calm_baseline_delay_explicit = true;
         WaitBiteResult wr = wait_for_bite_30hz(ctx, wopts, last_call_check_t);
         bite_wait_s = wr.wait_s;
         calm_button_baseline = std::move(wr.calm_button_baseline);

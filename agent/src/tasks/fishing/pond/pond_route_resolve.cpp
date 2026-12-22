@@ -62,7 +62,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
             }
             const double raw_dx = std::clamp(bearing_deg * 4.5, -240.0, 240.0);
             (void)pivot_lock.resolve_yaw_dx(bearing_deg, raw_dx);
-        } else if (pivot_turn_active && std::abs(bearing_deg) <= kPondPivotExitDeg) {
+        } else if (pivot_turn_active && std::abs(bearing_deg) <= nav_profile.pivot_exit_deg) {
             // #646 转正退出门限 PIVOT_EXIT_DEG = 18°：未转正前保持降速跟线，转正后恢复直道巡航。
             pivot_turn_active = false;
         }
@@ -245,7 +245,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
             turn_hint_sign = 0;
         }
-        if (moved && cfg.route_material == "white_line" && reacquire_steps < kMaxOfftrackReacquireSteps &&
+        if (moved && cfg.route_material == "white_line" && reacquire_steps < nav_profile.max_offtrack_reacquire_steps &&
             !reacquire_mask.empty()) {
             if (const auto reacquire = check_offtrack_reacquire(
                     reacquire_mask, cur_feet, cur_scale, heading,
@@ -315,7 +315,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         }
 
         // 上游 PR #517：抛竿退岸或真正远离白线（>110px）时才触发安全回线引导，严禁在拐角近线处往回倒退。
-        if (!guiding_back && !canopy_coasting && guide_back_steps < kMaxGuideBackSteps &&
+        if (!guiding_back && !canopy_coasting && guide_back_steps < nav_profile.max_guide_back_steps &&
             same_spot_ping_pong < 2 &&
             (route.status == RouteStatus::Lost ||
              (route.status == RouteStatus::End && (!moved || fishing_last_tick || guide_back_steps > 0)))) {
@@ -432,7 +432,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                     detail::emit_info(ctx, "偏离鱼塘路线，启动安全回线引导（来源=" + gb_src + "，距线约 " +
                                                std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
                                                "px，第 " + std::to_string(guide_back_steps) + "/" +
-                                               std::to_string(kMaxGuideBackSteps) + " 步）");
+                                               std::to_string(nav_profile.max_guide_back_steps) + " 步）");
                 } else {
                     detail::emit_warn(ctx, "[鱼塘回线被拒] " + last_gb_diag);
                 }
@@ -515,7 +515,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
             return PondFlow::BreakLoop;
         }
         dead_end_ticks = 0;
-        if (++route_lost_frames < kMaxLostFrames) {
+        if (++route_lost_frames < nav_profile.max_lost_frames) {
             ctx.clock->sleep_s(0.13);
             return PondFlow::ContinueTick;
         }
@@ -614,7 +614,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                 detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
                                            "/6 次），水面清晰已朝白线/干侧跨步重锁白线");
             } else {
-                (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                (void)lock_top_down_pitch(ctx, stick, nav_profile.post_fish_pitch_passes_cap);
                 need_water_cam_realign = true;
                 water_cam_tracker.reset();
                 clear_motion_anchor();

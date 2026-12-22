@@ -125,7 +125,8 @@ std::vector<DeduplicatedCenter> resolve_cast_button_centers(const CoordMapper& m
 
 double sample_cast_button_gold_ring(const ImageView& frame_bgr,
                                     const CoordMapper& mapper,
-                                    int* out_sampled_pixels) {
+                                    int* out_sampled_pixels,
+                                    double max_inner_ratio = BiteDetector::kGoldRingMaxInnerRatio) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return 0.0;
     }
@@ -156,7 +157,7 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
             if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ix, iy))) ++inner_gold;
         }
         if (inner_valid == 0 ||
-            (static_cast<double>(inner_gold) / inner_valid) > BiteDetector::kGoldRingMaxInnerRatio) {
+            (static_cast<double>(inner_gold) / inner_valid) > max_inner_ratio) {
             continue;
         }
 
@@ -306,7 +307,8 @@ std::optional<BiteHit> BiteDetector::match_in_crop(const ImageView& crop,
                                                    int offset_y,
                                                    std::optional<BiteHit> current_best,
                                                    bool from_dim,
-                                                   bool from_pyramid) const {
+                                                   bool from_pyramid,
+                                                   const BiteDetectThresholds& thr) const {
     if (crop.empty()) {
         return current_best;
     }
@@ -317,12 +319,12 @@ std::optional<BiteHit> BiteDetector::match_in_crop(const ImageView& crop,
             continue;
         }
         const MatchResult cc = match_template_best(crop, item.bgr.view(), MatchMethod::CCoeffNormed);
-        if (!cc.valid || cc.score < kCcThreshold) {
+        if (!cc.valid || cc.score < thr.cc_threshold) {
             continue;
         }
         const ImageView patch = crop.subview({cc.location.x, cc.location.y, tw, th});
         const double sq = match_patch_score(patch, item.bgr.view(), MatchMethod::OneMinusSqDiffNormed);
-        if (sq < kSqThreshold) {
+        if (sq < thr.sq_threshold) {
             continue;
         }
         BiteHit candidate;
@@ -363,7 +365,9 @@ Rect BiteDetector::fast_bite_local_roi(Point bobber,
 std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
                                             const CoordMapper& mapper,
                                             BiteDetectStats* out_stats,
-                                            const Rect* override_search_roi) {
+                                            const Rect* override_search_roi,
+                                            const BiteDetectThresholds* thresholds) {
+    const BiteDetectThresholds thr = (thresholds != nullptr) ? *thresholds : BiteDetectThresholds{};
     BiteDetectStats stats{};
     auto commit_stats = [&]() {
         if (out_stats != nullptr) {
@@ -533,7 +537,7 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
             const Rect sub{mb.x0, mb.y0, mb.x1 - mb.x0, mb.y1 - mb.y0};
             stats.searched_area_px += sub.area();
             best = match_in_crop(crop.subview(sub), search_roi.x + mb.x0, search_roi.y + mb.y0,
-                                 std::move(best), dim_only_mode, false);
+                                 std::move(best), dim_only_mode, false, thr);
         }
         commit_stats();
         return best;
@@ -554,7 +558,7 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
         int py = 0;
     };
     std::vector<Peak> peaks;
-    const double coarse_thresh = kCcThreshold - kCoarseMargin;
+    const double coarse_thresh = thr.cc_threshold - thr.coarse_margin;
     for (const auto& item_h : templates_half_) {
         if (hh_c < item_h.bgr.height() || hw_c < item_h.bgr.width()) {
             continue;
@@ -597,7 +601,7 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
         const Rect sub{x0, y0, x1 - x0, y1 - y0};
         stats.searched_area_px += sub.area();
         best = match_in_crop(crop.subview(sub), search_roi.x + x0, search_roi.y + y0,
-                             std::move(best), false, true);
+                             std::move(best), false, true, thr);
     }
 
     commit_stats();
@@ -607,7 +611,9 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
 BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
                                                 const CoordMapper& mapper,
                                                 std::optional<Point> bobber_hint,
-                                                bool sample_cast_ring) {
+                                                bool sample_cast_ring,
+                                                const BiteDetectThresholds* thresholds) {
+    const BiteDetectThresholds thr = (thresholds != nullptr) ? *thresholds : BiteDetectThresholds{};
     const auto t0 = std::chrono::steady_clock::now();
     BiteGateResult res{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
@@ -620,9 +626,10 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
 
     // 1. Cast button 外圈亮金脉冲环采样（最多 2 * (18 + 3*36) = 252 px）；已接入 CastButtonWatcher 时可跳过。
     if (sample_cast_ring) {
-        res.gold_ring_ratio = sample_cast_button_gold_ring(frame_bgr, mapper, &res.sampled_pixels);
-        res.ring_confirmed = (res.gold_ring_ratio >= kGoldRingRatioThreshold);
-        res.ring_triggered = (res.gold_ring_ratio >= kGoldRingGateThreshold);
+        res.gold_ring_ratio =
+            sample_cast_button_gold_ring(frame_bgr, mapper, &res.sampled_pixels, thr.gold_ring_max_inner_ratio);
+        res.ring_confirmed = (res.gold_ring_ratio >= thr.gold_ring_ratio_threshold);
+        res.ring_triggered = (res.gold_ring_ratio >= thr.gold_ring_gate_threshold);
     }
 
     // 2. 紧凑浮标邻域（或无 hint 时避开 HUD 的稀疏网格）HSV 金色/高亮尖峰采样。
@@ -742,12 +749,18 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
     return res;
 }
 
-double BiteDetector::cast_button_gold_ring_ratio(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    return sample_cast_button_gold_ring(frame_bgr, mapper, nullptr);
+double BiteDetector::cast_button_gold_ring_ratio(const ImageView& frame_bgr,
+                                                 const CoordMapper& mapper,
+                                                 double max_inner_ratio) {
+    return sample_cast_button_gold_ring(frame_bgr, mapper, nullptr, max_inner_ratio);
 }
 
-bool BiteDetector::detect_cast_button_gold_ring(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    return cast_button_gold_ring_ratio(frame_bgr, mapper) >= kGoldRingRatioThreshold;
+bool BiteDetector::detect_cast_button_gold_ring(const ImageView& frame_bgr,
+                                                const CoordMapper& mapper,
+                                                const BiteDetectThresholds* thresholds) {
+    const BiteDetectThresholds thr = (thresholds != nullptr) ? *thresholds : BiteDetectThresholds{};
+    return cast_button_gold_ring_ratio(frame_bgr, mapper, thr.gold_ring_max_inner_ratio) >=
+           thr.gold_ring_ratio_threshold;
 }
 
 CastButtonWatcher::CastButtonWatcher(CastButtonWatchConfig cfg) : cfg_(cfg) {}

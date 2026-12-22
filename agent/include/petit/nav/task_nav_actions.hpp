@@ -207,6 +207,9 @@ struct AutoFlowerPickingConfig {
     int sunset = 960;                      // UTC+8 日落分钟（默认 16:00）
     std::int64_t now_epoch_sec_override = 0;
     bool valid = true;
+    // 保留单次任务/MCP 内联 JSON 原文，确保 flower.json < 调试文件 < inline 参数覆写优先级。
+    bool has_inline_override = false;
+    std::string inline_override_json;
 
     static AutoFlowerPickingConfig from_json(std::string_view json_text);
 };
@@ -214,6 +217,9 @@ struct AutoFlowerPickingConfig {
 // 白线采花几何与导航配置纯函数（供运行时与单测共享）
 double flower_side_facing_angle(double heading_rad, int side_sign) noexcept;
 WhiteLineNavConfig build_flower_picking_nav_config(const AutoFlowerPickingConfig& cfg);
+WhiteLineNavConfig resolve_effective_flower_picking_nav_config(const AutoFlowerPickingConfig& input_cfg,
+                                                               const ResourceResolver* resolver,
+                                                               AutoFlowerPickingConfig& out_effective_cfg);
 
 // 校验暗色交互胶囊 OCR 文本是否为允许的交互动作（拾取/摇树等），
 // 统一排除「雪球」与友邻对话/社交胶囊（避免砍树/采花附近存在友邻时误触社交交互）。

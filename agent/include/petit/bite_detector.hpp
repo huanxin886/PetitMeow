@@ -167,6 +167,15 @@ private:
     int tier2_streak_ = 0;
 };
 
+struct BiteDetectThresholds {
+    double cc_threshold = 0.78;
+    double sq_threshold = 0.70;
+    double coarse_margin = 0.14;
+    double gold_ring_ratio_threshold = 0.55;
+    double gold_ring_gate_threshold = 0.25;
+    double gold_ring_max_inner_ratio = 0.35;
+};
+
 class BiteDetector {
 public:
     static constexpr double kCcThreshold = 0.78;
@@ -198,18 +207,24 @@ public:
     std::optional<BiteHit> detect(const ImageView& frame,
                                   const CoordMapper& mapper,
                                   BiteDetectStats* out_stats = nullptr,
-                                  const Rect* override_search_roi = nullptr);
+                                  const Rect* override_search_roi = nullptr,
+                                  const BiteDetectThresholds* thresholds = nullptr);
 
     // WaitBite 超快 HSV 门控：可选采样主动作钮外圈亮金环 + 紧凑浮标邻域（或无 hint 时稀疏网格），总计 < 2,000 px。
     // 已由 CastButtonWatcher 单独监控按钮环的 30Hz 等咬主回路可传 sample_cast_ring=false 省去重复 252px 采样。
     static BiteGateResult evaluate_bite_gate(const ImageView& frame_bgr,
                                              const CoordMapper& mapper,
                                              std::optional<Point> bobber_hint = std::nullopt,
-                                             bool sample_cast_ring = true);
+                                             bool sample_cast_ring = true,
+                                             const BiteDetectThresholds* thresholds = nullptr);
 
     // 手机端等咬钩兜底判据：检测主动作大圆钮外圈亮金脉冲环占比（36 点采样，排除实心亮金铺屏）。
-    static double cast_button_gold_ring_ratio(const ImageView& frame_bgr, const CoordMapper& mapper);
-    static bool detect_cast_button_gold_ring(const ImageView& frame_bgr, const CoordMapper& mapper);
+    static double cast_button_gold_ring_ratio(const ImageView& frame_bgr,
+                                              const CoordMapper& mapper,
+                                              double max_inner_ratio = kGoldRingMaxInnerRatio);
+    static bool detect_cast_button_gold_ring(const ImageView& frame_bgr,
+                                             const CoordMapper& mapper,
+                                             const BiteDetectThresholds* thresholds = nullptr);
 
 private:
     struct ScaledTemplate {
@@ -223,7 +238,8 @@ private:
                                          int offset_y,
                                          std::optional<BiteHit> current_best,
                                          bool from_dim,
-                                         bool from_pyramid) const;
+                                         bool from_pyramid,
+                                         const BiteDetectThresholds& thr) const;
 
     Image base_template_;
     double tpl_scale_ = 1.0;

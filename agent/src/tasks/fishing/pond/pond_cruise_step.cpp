@@ -258,7 +258,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         if (!forbid_moving_slew && cfg.auto_lock_pitch && cfg.fishing.use_onnx &&
             (!safe_water.empty() || (inland_ai != nullptr && locked_water_side != 0)) &&
             stall_heal_stage == StallHealStage::None && stall_bypass_remaining == 0) {
-            const double deg_per_px = kPondTopDownDegPerPx720;
+            const double deg_per_px = nav_profile.top_down_deg_per_px_720;
             const double feet_x_720 = static_cast<double>(move_step.feet.x) / std::max(0.25, cur_scale);
             const double feet_y_720 = static_cast<double>(move_step.feet.y) / std::max(0.25, cur_scale);
             if (!safe_water.empty()) {
@@ -291,7 +291,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         if (!forbid_moving_slew && slew_dec.should_slew) {
             const double damped_slew_dx = std::clamp(slew_dec.dx_720, -180.0, 180.0);
             const auto sr = stick.slew_camera(damped_slew_dx, 0.0, /*keep_contact_held=*/true);
-            const double est_yaw_deg = sr.applied_dx_720 * kPondTopDownDegPerPx720;
+            const double est_yaw_deg = sr.applied_dx_720 * nav_profile.top_down_deg_per_px_720;
             if (sr.ok && std::abs(est_yaw_deg) > 0.5) {
                 apply_camera_yaw_rotation(est_yaw_deg);
                 move_step.heading = rotate_pond_angle_by_camera_yaw(move_step.heading, est_yaw_deg);
@@ -326,19 +326,22 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         const bool sharp_steering = pivot_turn_active || turn_delta_deg >= 40.0;
         const double guide_back_slice_s =
             (last_guide_back_dist >= 55.0 * cur_scale) ? 0.26 : 0.14;
+        const double bend_dur_s = nav_profile.bend_cruise_step_dur_s;
+        const double sharp_bend_dur_s = nav_profile.sharp_bend_cruise_step_dur_s;
+        const double sprint_dur_s = nav_profile.sprint_step_dur_s;
         const double gentle_slice_s =
             (tuning.cruise_step_s > 0.0)
-                ? std::min(kPondBendCruiseStepDurS, tuning.cruise_step_s)
+                ? std::min(bend_dur_s, tuning.cruise_step_s)
                 : ((cfg.route_material == "white_line" && tuning.water_watch_enabled)
-                       ? std::max(kPondBendCruiseStepDurS, 0.28)
-                       : kPondBendCruiseStepDurS);
+                       ? std::max(bend_dur_s, 0.28)
+                       : bend_dur_s);
         const double step_slice_s =
             guiding_back
                 ? guide_back_slice_s
                 : (sharp_steering
-                       ? kPondSharpBendCruiseStepDurS
+                       ? sharp_bend_dur_s
                        : (gentle_mode ? gentle_slice_s
-                                      : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : kPondSprintStepDurS)));
+                                      : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : sprint_dur_s)));
         const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
         if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
             const double slice_end_s = ctx.clock->now_s() + rem_slice_s;
@@ -479,6 +482,8 @@ bool PondPatrolSession::run_white_line_running_mode() {
     nav_cfg.continuous_cruise = true;
     nav_cfg.max_total_minutes = std::max(1.0, (deadline - start_s) / 60.0);
     nav_cfg.hot_reload_path = "/data/local/tmp/petit_pond_white_line_tuning.json";
+    nav_cfg.profile_rel_path = "task_profiles/fishing.json";
+    nav_cfg.profile_section = "pond_white_line";
 
     PondRunningHooks hooks(ctx, geometry, ctx.mapper->scale(), tuning.running_mode_target_laps);
     nav::WhiteLineNavigator navigator(ctx, nav_cfg, &hooks);

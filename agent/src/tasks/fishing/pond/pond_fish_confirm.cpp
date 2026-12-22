@@ -238,8 +238,8 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
             }
             const double base_match_r =
                 (cfg.route_material == "white_line")
-                    ? std::max(was_in_motion ? 180.0 : kLockRadius720, tuning.confirm_match_radius_720)
-                    : (was_in_motion ? 180.0 : kLockRadius720);
+                    ? std::max(was_in_motion ? 180.0 : nav_profile.lock_radius_720, tuning.confirm_match_radius_720)
+                    : (was_in_motion ? 180.0 : nav_profile.lock_radius_720);
             const double first_match_radius = base_match_r * ctx.mapper->scale();
             std::optional<FishShadow> locked;
             if (fast_still_direct) {
@@ -299,7 +299,7 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                                 }
                                 cf2_fish_n = fish2.size();
                                 if (!confirmed_fish.empty()) {
-                                    const double strict_radius = kLockRadius720 * ctx.mapper->scale();
+                                    const double strict_radius = nav_profile.lock_radius_720 * ctx.mapper->scale();
                                     for (const auto& prev_f : confirmed_fish) {
                                         locked = match_pond_fish_for_confirm(
                                             prev_f, fish2, strict_radius, cfg.fishing.target_quality);

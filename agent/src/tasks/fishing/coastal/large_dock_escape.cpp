@@ -3,13 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "petit/fishing_tuning_profile.hpp"
+
 namespace petit::coastal {
 
 namespace {
 
-constexpr double kOceanPenaltyWeight = 120.0;       // 强避海权重：坚决背离海面与海侧栏杆
-constexpr double kDeepOceanPenaltyWeight = 100.0;   // 深海面额外惩罚权重
-constexpr double kInlandGrassCap = 0.45;            // 草地占比封顶（防止海侧绿顶码头亭/船棚 90% 绿像素盖过真背海轴向）
 constexpr double kInlandGrassBonusWeight = 40.0;    // 适度趋陆奖励（封顶 +18 分，用于在陆侧扇区内细化方向）
 constexpr double kAheadWoodTieBreakMax = 2.0;       // 同为无海无草方向时的极轻木板平局破除项
 constexpr double kAheadWoodTieBreakScale = 250000.0;
@@ -49,17 +48,18 @@ bool is_direct_large_dock_exit(const LargeDockScanSample& sample, double min_gra
 }
 
 double score_large_dock_exit_heading(const LargeDockScanSample& sample) noexcept {
+    const auto& ca = petit::active_coastal_avoid_profile();
     const double oc = std::clamp(sample.ocean_ratio, 0.0, 1.0);
     const double deep_oc = std::clamp(sample.raw_deep_ocean_ratio, 0.0, 1.0);
     const double eff_land = std::max(sample.inland_grass_ratio, sample.inland_snow_ratio);
-    const double grass = std::min(std::clamp(eff_land, 0.0, 1.0), kInlandGrassCap);
+    const double grass = std::min(std::clamp(eff_land, 0.0, 1.0), ca.dock_inland_grass_cap);
     const double clamped_ahead = static_cast<double>(
         std::clamp(sample.ahead_px, 0, static_cast<int>(kAheadWoodTieBreakScale)));
     const double wood_tie_break = (clamped_ahead / kAheadWoodTieBreakScale) * kAheadWoodTieBreakMax;
 
     // 大码头陆侧出口本身铺有木栈道，不能对 in_no_go_zone 或 ahead_px 做大额负惩罚；
-    // 草地占比封顶在 kInlandGrassCap，避免绿顶船棚/围栏后灌木 90% 绿像素盖过真正的背海出口轴向。
-    return -oc * kOceanPenaltyWeight - deep_oc * kDeepOceanPenaltyWeight +
+    // 草地占比封顶在 dock_inland_grass_cap，避免绿顶船棚/围栏后灌木 90% 绿像素盖过真正的背海出口轴向。
+    return -oc * ca.dock_ocean_penalty_weight - deep_oc * ca.dock_deep_ocean_penalty_weight +
            grass * kInlandGrassBonusWeight - wood_tie_break;
 }
 

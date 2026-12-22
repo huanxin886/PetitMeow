@@ -4,14 +4,14 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
-#include <sstream>
 #include <vector>
 
 #include "../task_internal.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/camera_control.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::nav {
 
@@ -389,12 +389,29 @@ bool WhiteLineNavigator::advance_step_or_cruise(const LineObservation& step_rout
 }
 
 void WhiteLineNavigator::load_hot_reload_tuning() {
+    // 1. 优先加载 TaskProfile（base -> hotfix -> overrides），按任务来源选择 fishing.json 或 flower.json 对应节。
+    if (ctx_.resolver != nullptr) {
+        if (cfg_.profile_rel_path == "task_profiles/flower.json") {
+            if (const auto prof = load_flower_tuning_profile(ctx_.resolver); prof != nullptr && prof->has_data) {
+                apply_white_line_tuning_profile(prof->white_line, cfg_);
+                stall_guard_ = SlidingWindowStallGuard(cfg_.stall_cfg);
+            }
+        } else {
+            if (const auto prof = load_fishing_tuning_profile(ctx_.resolver); prof != nullptr && prof->has_data) {
+                const WhiteLineTuningProfile& wl =
+                    (cfg_.profile_section == "pond_white_line") ? prof->pond_white_line : prof->white_line;
+                apply_white_line_tuning_profile(wl, cfg_);
+                stall_guard_ = SlidingWindowStallGuard(cfg_.stall_cfg);
+            }
+        }
+    }
+
+    // 2. 可选本地调试覆盖文件（有界读取，避免大文件 OOM）。
     if (cfg_.hot_reload_path.empty()) return;
-    std::ifstream in(cfg_.hot_reload_path);
-    if (!in.is_open()) return;
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    const auto parsed = parse_json(ss.str());
+    constexpr std::size_t kMaxWhiteLineTuningBytes = 256u * 1024u;
+    std::string text;
+    if (!common::read_bounded_file(cfg_.hot_reload_path, kMaxWhiteLineTuningBytes, text)) return;
+    const auto parsed = parse_json(text);
     if (!parsed.ok() || !parsed.value.is_object()) return;
     const JsonValue& o = parsed.value;
     if (const auto* v = o.find("dead_end_mode")) cfg_.dead_end_mode = v->as_string_or(cfg_.dead_end_mode);

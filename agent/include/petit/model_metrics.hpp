@@ -75,8 +75,6 @@ public:
 private:
     std::string task_;
     std::string action_;
-    std::string prev_task_;
-    std::string prev_action_;
     EmitFn emitter_;
     bool active_ = false;
     bool flushed_ = false;

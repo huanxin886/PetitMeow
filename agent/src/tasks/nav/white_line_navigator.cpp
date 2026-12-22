@@ -6,6 +6,7 @@
 
 #include "../task_internal.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
@@ -102,6 +103,7 @@ std::optional<WhiteLineRunStats> WhiteLineNavigator::step_forward_resume(
 }
 
 WhiteLineRunStats WhiteLineNavigator::run() {
+    ScopedLineRouteProfile line_route_scope(ctx_.resolver);
     const bool live_runtime = (ctx_.resolver != nullptr || ctx_.coastal_ai != nullptr);
     if (cfg_.auto_lock_pitch && live_runtime && !stopped()) {
         (void)lock_top_down_pitch(ctx_, joy_, 5);

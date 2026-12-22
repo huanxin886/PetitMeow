@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "petit/cast_calibration.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/route_metrics.hpp"
 
 namespace petit::patrol_internal {
@@ -46,7 +47,7 @@ void center_camera_on_fish(TaskContext& ctx,
         stick.release_camera(TouchReleaseReason::Interact);
     }
     auto turn_timing = RouteMetrics::measure_active(ctx, RoutePhase::CameraTurn);
-    const CastStrategyProfile prof = resolve_cast_strategy_profile(cast_strategy);
+    const CastStrategyProfile prof = resolve_effective_cast_strategy_profile(cast_strategy, ctx.resolver);
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;

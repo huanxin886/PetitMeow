@@ -16,6 +16,7 @@
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/runtime_file_utils.hpp"
 #include "petit/services/phone_menu.hpp"
 
 namespace petit::services {
@@ -49,70 +50,54 @@ L2OverlayProfilePair load_overlay_profiles_cached(const ResourceResolver* resolv
     if (resolver == nullptr) {
         return default_overlay_profiles();
     }
-    struct CacheEntry {
-        std::string fingerprint;
-        L2OverlayProfilePair pair;
-    };
-    static std::mutex g_mtx;
-    static CacheEntry g_cache;
+    static common::FingerprintCache<L2OverlayProfilePair> g_cache;
     const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        if (g_cache.fingerprint == fp &&
-            g_cache.pair.guard != nullptr && g_cache.pair.net != nullptr) {
-            return g_cache.pair;
-        }
-    }
+    const auto cached = g_cache.get_or_load(fp, [&]() {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+        const auto gsec = prof.root().section("overlay_guard");
+        const auto nsec = prof.root().section("overlay_network");
 
-    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
-    const auto gsec = prof.root().section("overlay_guard");
-    const auto nsec = prof.root().section("overlay_network");
+        auto g = std::make_shared<detail::OverlayGuardProfile>();
+        const detail::OverlayGuardProfile gdef{};
+        g->pure_exit_confirm_keywords =
+            gsec.read_string_list("pure_exit_confirm_keywords", gdef.pure_exit_confirm_keywords, true);
+        g->reward_owned_prefix = gsec.read_string("reward_owned_prefix", gdef.reward_owned_prefix, /*allow_empty=*/true);
+        g->reward_owned_min_score = gsec.read_double("reward_owned_min_score", gdef.reward_owned_min_score, 0.0, 1.0);
+        g->max_reward_detail_recoveries =
+            gsec.read_int("max_reward_detail_recoveries", gdef.max_reward_detail_recoveries, 0, 10);
+        g->dismiss_sleep_s = gsec.read_double("dismiss_sleep_s", gdef.dismiss_sleep_s, 0.05, 5.0);
+        g->friend_summary_sleep_s = gsec.read_double("friend_summary_sleep_s", gdef.friend_summary_sleep_s, 0.05, 5.0);
+        g->call_hangup_sleep_s = gsec.read_double("call_hangup_sleep_s", gdef.call_hangup_sleep_s, 0.05, 5.0);
 
-    auto g = std::make_shared<detail::OverlayGuardProfile>();
-    const detail::OverlayGuardProfile gdef{};
-    g->pure_exit_confirm_keywords =
-        gsec.read_string_list("pure_exit_confirm_keywords", gdef.pure_exit_confirm_keywords, true);
-    g->reward_owned_prefix = gsec.read_string("reward_owned_prefix", gdef.reward_owned_prefix, /*allow_empty=*/true);
-    g->reward_owned_min_score = gsec.read_double("reward_owned_min_score", gdef.reward_owned_min_score, 0.0, 1.0);
-    g->max_reward_detail_recoveries =
-        gsec.read_int("max_reward_detail_recoveries", gdef.max_reward_detail_recoveries, 0, 10);
-    g->dismiss_sleep_s = gsec.read_double("dismiss_sleep_s", gdef.dismiss_sleep_s, 0.05, 5.0);
-    g->friend_summary_sleep_s = gsec.read_double("friend_summary_sleep_s", gdef.friend_summary_sleep_s, 0.05, 5.0);
-    g->call_hangup_sleep_s = gsec.read_double("call_hangup_sleep_s", gdef.call_hangup_sleep_s, 0.05, 5.0);
+        auto n = std::make_shared<detail::OverlayNetworkProfile>();
+        const detail::OverlayNetworkProfile ndef{};
+        const auto center_pt = nsec.read_point720("modal_center_720", ndef.modal_center_x_720, ndef.modal_center_y_720);
+        n->modal_center_x_720 = center_pt.x;
+        n->modal_center_y_720 = center_pt.y;
+        const auto fb_pt = nsec.read_point720(
+            "right_reconnect_fallback_720", ndef.right_reconnect_fallback_x_720, ndef.right_reconnect_fallback_y_720);
+        n->right_reconnect_fallback_x_720 = fb_pt.x;
+        n->right_reconnect_fallback_y_720 = fb_pt.y;
+        n->button_min_y_720 = nsec.read_double("button_min_y_720", ndef.button_min_y_720, 0.0, 720.0);
+        n->retry_click_cooldown_s = nsec.read_double("retry_click_cooldown_s", ndef.retry_click_cooldown_s, 0.2, 30.0);
+        n->ready_streak_need = nsec.read_int("ready_streak_need", ndef.ready_streak_need, 1, 10);
+        n->disconnect_keywords = nsec.read_string_list("disconnect_keywords", ndef.disconnect_keywords, true);
+        n->explicit_reconnect_btns = nsec.read_string_list("explicit_reconnect_btns", ndef.explicit_reconnect_btns, true);
+        n->generic_reconnect_btns = nsec.read_string_list("generic_reconnect_btns", ndef.generic_reconnect_btns, true);
+        n->confirm_btns = nsec.read_string_list("confirm_btns", ndef.confirm_btns, true);
+        n->exit_button_forbid = nsec.read_string_list("exit_button_forbid", ndef.exit_button_forbid, true);
+        n->left_exit_btns = nsec.read_string_list("left_exit_btns", ndef.left_exit_btns, true);
+        n->remote_login_risk = to_lower_list(nsec.read_string_list("remote_login_risk", ndef.remote_login_risk, true));
+        n->captcha_risk = to_lower_list(nsec.read_string_list("captcha_risk", ndef.captcha_risk, true));
+        n->account_restrict_risk =
+            to_lower_list(nsec.read_string_list("account_restrict_risk", ndef.account_restrict_risk, true));
+        n->soft_manual_login_risk =
+            to_lower_list(nsec.read_string_list("soft_manual_login_risk", ndef.soft_manual_login_risk, true));
+        n->title_reentry_keywords = nsec.read_string_list("title_reentry_keywords", ndef.title_reentry_keywords, true);
 
-    auto n = std::make_shared<detail::OverlayNetworkProfile>();
-    const detail::OverlayNetworkProfile ndef{};
-    const auto center_pt = nsec.read_point720("modal_center_720", ndef.modal_center_x_720, ndef.modal_center_y_720);
-    n->modal_center_x_720 = center_pt.x;
-    n->modal_center_y_720 = center_pt.y;
-    const auto fb_pt = nsec.read_point720(
-        "right_reconnect_fallback_720", ndef.right_reconnect_fallback_x_720, ndef.right_reconnect_fallback_y_720);
-    n->right_reconnect_fallback_x_720 = fb_pt.x;
-    n->right_reconnect_fallback_y_720 = fb_pt.y;
-    n->button_min_y_720 = nsec.read_double("button_min_y_720", ndef.button_min_y_720, 0.0, 720.0);
-    n->retry_click_cooldown_s = nsec.read_double("retry_click_cooldown_s", ndef.retry_click_cooldown_s, 0.2, 30.0);
-    n->ready_streak_need = nsec.read_int("ready_streak_need", ndef.ready_streak_need, 1, 10);
-    n->disconnect_keywords = nsec.read_string_list("disconnect_keywords", ndef.disconnect_keywords, true);
-    n->explicit_reconnect_btns = nsec.read_string_list("explicit_reconnect_btns", ndef.explicit_reconnect_btns, true);
-    n->generic_reconnect_btns = nsec.read_string_list("generic_reconnect_btns", ndef.generic_reconnect_btns, true);
-    n->confirm_btns = nsec.read_string_list("confirm_btns", ndef.confirm_btns, true);
-    n->exit_button_forbid = nsec.read_string_list("exit_button_forbid", ndef.exit_button_forbid, true);
-    n->left_exit_btns = nsec.read_string_list("left_exit_btns", ndef.left_exit_btns, true);
-    n->remote_login_risk = to_lower_list(nsec.read_string_list("remote_login_risk", ndef.remote_login_risk, true));
-    n->captcha_risk = to_lower_list(nsec.read_string_list("captcha_risk", ndef.captcha_risk, true));
-    n->account_restrict_risk =
-        to_lower_list(nsec.read_string_list("account_restrict_risk", ndef.account_restrict_risk, true));
-    n->soft_manual_login_risk =
-        to_lower_list(nsec.read_string_list("soft_manual_login_risk", ndef.soft_manual_login_risk, true));
-    n->title_reentry_keywords = nsec.read_string_list("title_reentry_keywords", ndef.title_reentry_keywords, true);
-
-    L2OverlayProfilePair out{std::move(g), std::move(n)};
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        g_cache.fingerprint = fp;
-        g_cache.pair = out;
-    }
-    return out;
+        return std::make_shared<L2OverlayProfilePair>(L2OverlayProfilePair{std::move(g), std::move(n)});
+    });
+    return cached != nullptr ? *cached : default_overlay_profiles();
 }
 
 double clamp_vscale(double vscale) noexcept {

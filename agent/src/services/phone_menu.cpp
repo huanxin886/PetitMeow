@@ -4,13 +4,13 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::services {
 
@@ -33,39 +33,24 @@ std::shared_ptr<const PhoneMenuProfile> load_phone_menu_profile(const ResourceRe
     if (resolver == nullptr) {
         return kDef;
     }
-    struct CacheEntry {
-        std::string fingerprint;
-        std::shared_ptr<const PhoneMenuProfile> prof;
-    };
-    static std::mutex g_mtx;
-    static CacheEntry g_cache;
+    static common::FingerprintCache<PhoneMenuProfile> g_cache;
     const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
-            return g_cache.prof;
-        }
-    }
-    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
-    const auto sec = prof.root().section("phone_menu");
-    auto cfg = std::make_shared<PhoneMenuProfile>();
-    cfg->template_threshold = sec.read_double("template_threshold", 0.78, 0.30, 0.99);
-    const auto close_pt = sec.read_point720("close_pt_720", 83.0, 71.0);
-    cfg->close_x_720 = close_pt.x;
-    cfg->close_y_720 = close_pt.y;
-    cfg->open_attempts = sec.read_int("open_attempts", 3, 1, 10);
-    cfg->open_wait_s = sec.read_double("open_wait_s", 3.0, 0.25, 15.0);
-    cfg->close_attempts = sec.read_int("close_attempts", 2, 1, 10);
-    cfg->close_poll_s = sec.read_double("close_poll_s", 0.30, 0.05, 2.0);
-    cfg->render_poll_s = sec.read_double("render_poll_s", 0.25, 0.05, 2.0);
-    cfg->main_world_grace_s = sec.read_double("main_world_grace_s", 0.75, 0.10, 5.0);
-    std::shared_ptr<const PhoneMenuProfile> out = std::move(cfg);
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        g_cache.fingerprint = fp;
-        g_cache.prof = out;
-    }
-    return out;
+    return g_cache.get_or_load(fp, [&]() {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+        const auto sec = prof.root().section("phone_menu");
+        auto cfg = std::make_shared<PhoneMenuProfile>();
+        cfg->template_threshold = sec.read_double("template_threshold", 0.78, 0.30, 0.99);
+        const auto close_pt = sec.read_point720("close_pt_720", 83.0, 71.0);
+        cfg->close_x_720 = close_pt.x;
+        cfg->close_y_720 = close_pt.y;
+        cfg->open_attempts = sec.read_int("open_attempts", 3, 1, 10);
+        cfg->open_wait_s = sec.read_double("open_wait_s", 3.0, 0.25, 15.0);
+        cfg->close_attempts = sec.read_int("close_attempts", 2, 1, 10);
+        cfg->close_poll_s = sec.read_double("close_poll_s", 0.30, 0.05, 2.0);
+        cfg->render_poll_s = sec.read_double("render_poll_s", 0.25, 0.05, 2.0);
+        cfg->main_world_grace_s = sec.read_double("main_world_grace_s", 0.75, 0.10, 5.0);
+        return cfg;
+    });
 }
 
 bool detect_phone_open_uncached(const ServiceContext& ctx, perception::FramePerception& fp) {
