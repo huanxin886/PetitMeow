@@ -154,4 +154,38 @@ double mean_absdiff_roi_gray(const ImageView& a,
     return (count > 0u) ? (sum / static_cast<double>(count)) : fallback;
 }
 
+double mean_absdiff_roi_bgr(const ImageView& a,
+                            const ImageView& b,
+                            const Rect& roi,
+                            int step,
+                            double fallback) noexcept {
+    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+        a.channels() < 3 || b.channels() < 3) {
+        return fallback;
+    }
+    const Rect r = roi.empty() ? Rect{0, 0, a.width(), a.height()}
+                               : roi.clamped(a.width(), a.height());
+    if (r.empty()) {
+        return fallback;
+    }
+    const int stride_step = std::max(1, step);
+    const int ca = a.channels();
+    const int cb = b.channels();
+    double sum = 0.0;
+    std::size_t samples = 0u;
+    for (int y = r.y; y < r.bottom(); y += stride_step) {
+        const std::uint8_t* ra = a.row(y);
+        const std::uint8_t* rb = b.row(y);
+        for (int x = r.x; x < r.right(); x += stride_step) {
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(ca);
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(cb);
+            sum += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0]));
+            sum += std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1]));
+            sum += std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+            samples += 3u;
+        }
+    }
+    return (samples > 0u) ? (sum / static_cast<double>(samples)) : fallback;
+}
+
 } // namespace petit::common

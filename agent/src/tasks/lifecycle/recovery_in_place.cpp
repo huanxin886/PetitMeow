@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
@@ -199,29 +200,10 @@ double compute_recovery_frame_displacement_mad(const ImageView& before_bgr,
     const int h = before_bgr.height();
     // 聚焦屏幕中部 60% 世界区域，避开顶部状态栏与底部摇杆/按钮 HUD 干扰。
     const int x0 = w / 5;
-    const int x1 = w - w / 5;
     const int y0 = h / 5;
-    const int y1 = h - h / 5;
+    const Rect roi{x0, y0, std::max(0, w - 2 * x0), std::max(0, h - 2 * y0)};
     const int step = std::max(1, std::min(w, h) / 64);
-
-    double sum_abs = 0.0;
-    int samples = 0;
-    for (int y = y0; y < y1; y += step) {
-        const std::uint8_t* row_a = before_bgr.row(y);
-        const std::uint8_t* row_b = after_bgr.row(y);
-        for (int x = x0; x < x1; x += step) {
-            const int idx = x * before_bgr.channels();
-            const int g_a = (static_cast<int>(row_a[idx]) * 29 +
-                             static_cast<int>(row_a[idx + 1]) * 150 +
-                             static_cast<int>(row_a[idx + 2]) * 77) >> 8;
-            const int g_b = (static_cast<int>(row_b[idx]) * 29 +
-                             static_cast<int>(row_b[idx + 1]) * 150 +
-                             static_cast<int>(row_b[idx + 2]) * 77) >> 8;
-            sum_abs += std::abs(g_a - g_b);
-            ++samples;
-        }
-    }
-    return samples > 0 ? (sum_abs / static_cast<double>(samples)) : 0.0;
+    return common::mean_absdiff_roi_gray(before_bgr, after_bgr, roi, step, /*fallback=*/0.0);
 }
 
 Result<AutoRecoveryConfig> AutoRecoveryConfig::from_json(std::string_view json_text) {

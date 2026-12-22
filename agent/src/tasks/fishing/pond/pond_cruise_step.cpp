@@ -6,8 +6,48 @@
 #include <string>
 
 #include "../water_mask_common.hpp"
+#include "petit/common/math/angle.hpp"
+#include "petit/nav/corner_turn_gate.hpp"
 
 namespace petit::pond_internal {
+
+namespace {
+
+// 双向同步 PondPatrolSession 拐角状态与共享 CornerTurnGate，确保与 pond_route_resolve 零漂移共享。
+struct PondCornerGateSync {
+    PondPatrolSession& s;
+    nav::CornerTurnGate gate;
+
+    explicit PondCornerGateSync(PondPatrolSession& session) noexcept : s(session) {
+        nav::CornerTurnGateConfig cfg{};
+        cfg.cooldown_s = 0.90;
+        cfg.opposite_bounce_lock_s = 4.0;
+        cfg.opposite_bounce_min_steps = 0;
+        cfg.repeat_spot_min_steps = 0;
+        cfg.post_turn_exit_steps = 3;
+        cfg.burst_reset_window_s = 4.2;
+        cfg.max_burst_steps = 2;
+        cfg.max_burst_deg = 135.0;
+        gate = nav::CornerTurnGate(cfg);
+        gate.last_turn_sign = s.last_corner_turn_sign;
+        gate.last_turn_s = s.last_corner_turn_s;
+        gate.post_turn_forward_steps = s.post_turn_forward_steps;
+        gate.cooldown_until_s = s.corner_turn_cooldown_until_s;
+        gate.burst_steps = s.corner_turn_burst_steps;
+        gate.burst_deg = s.corner_turn_burst_deg;
+    }
+
+    ~PondCornerGateSync() noexcept {
+        s.last_corner_turn_sign = gate.last_turn_sign;
+        s.last_corner_turn_s = gate.last_turn_s;
+        s.post_turn_forward_steps = gate.post_turn_forward_steps;
+        s.corner_turn_cooldown_until_s = gate.cooldown_until_s;
+        s.corner_turn_burst_steps = gate.burst_steps;
+        s.corner_turn_burst_deg = gate.burst_deg;
+    }
+};
+
+} // namespace
 
 PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     const ImageView frame = ts.frame;
@@ -128,31 +168,25 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         locked_water_side != 0) {
         constexpr double kRadToDeg = 180.0 / std::numbers::pi;
         const double now_corner_s = ctx.clock->now_s();
-        if (now_corner_s - last_corner_turn_s > 4.2) {
-            last_corner_turn_sign = 0;
-            corner_turn_burst_steps = 0;
-            corner_turn_burst_deg = 0.0;
-        }
+        PondCornerGateSync corner_sync(*this);
+        auto& gate = corner_sync.gate;
+        gate.expire_burst_if_stale(now_corner_s);
         const double heading_err_deg =
-            std::remainder(move_step.heading - kHeadingForward, 2.0 * std::numbers::pi) * kRadToDeg;
+            petit::common::wrap_rad_pi(move_step.heading - kHeadingForward) * kRadToDeg;
         const double fwd_err_deg =
-            std::remainder(move_step.angle - kHeadingForward, 2.0 * std::numbers::pi) * kRadToDeg;
-        const double corner_trigger_deg = (corner_turn_burst_steps > 0) ? 50.0 : 44.0;
-        const bool in_corner_cooldown = (now_corner_s < corner_turn_cooldown_until_s) || (post_turn_forward_steps > 0);
-        const bool need_stop_turn = !in_corner_cooldown && std::abs(heading_err_deg) > corner_trigger_deg;
+            petit::common::wrap_rad_pi(move_step.angle - kHeadingForward) * kRadToDeg;
+        const double corner_trigger_deg = (gate.burst_steps > 0) ? 50.0 : 44.0;
+        const bool need_stop_turn =
+            !gate.in_cooldown(now_corner_s) && std::abs(heading_err_deg) > corner_trigger_deg;
         if (need_stop_turn) {
-            if (corner_turn_burst_steps >= 2 || corner_turn_burst_deg >= 135.0) {
+            if (gate.burst_exhausted()) {
                 detail::emit_info(
                     ctx,
                     std::string("拐角停步转镜已达单弯上限（连转 ") +
-                        std::to_string(corner_turn_burst_steps) + " 拍/" +
-                        std::to_string(static_cast<int>(std::lround(corner_turn_burst_deg))) +
+                        std::to_string(gate.burst_steps) + " 拍/" +
+                        std::to_string(static_cast<int>(std::lround(gate.burst_deg))) +
                         "°），立即正前迈步走出拐角");
-                corner_turn_burst_steps = 0;
-                corner_turn_burst_deg = 0.0;
-                last_corner_turn_sign = 0;
-                corner_turn_cooldown_until_s = now_corner_s + 1.0;
-                post_turn_forward_steps = 2;
+                gate.reset_burst_with_cooldown(now_corner_s, /*cooldown_s=*/1.0, /*exit_steps=*/2);
                 const double escape_err_deg =
                     (std::abs(fwd_err_deg) > 120.0)
                         ? (static_cast<double>(-locked_water_side) * 12.0)
@@ -164,7 +198,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 double turn_deg = heading_err_deg;
                 if (std::abs(turn_deg) >= 165.0) {
                     const int locked_turn_sign =
-                        (last_corner_turn_sign != 0) ? last_corner_turn_sign : -locked_water_side;
+                        (gate.last_turn_sign != 0) ? gate.last_turn_sign : -locked_water_side;
                     turn_deg = static_cast<double>(locked_turn_sign) * 90.0;
                 } else if (std::abs(turn_deg) > 135.0) {
                     turn_deg = (turn_deg >= 0.0 ? 1.0 : -1.0) * 90.0;
@@ -173,22 +207,15 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 }
                 const double yaw_dx = pond_corner_yaw_dx(turn_deg);
                 const int cand_turn_sign = (yaw_dx > 0.0) ? 1 : (yaw_dx < 0.0 ? -1 : 0);
-                const bool bounce_locked =
-                    (cand_turn_sign != 0 && last_corner_turn_sign != 0 &&
-                     cand_turn_sign == -last_corner_turn_sign &&
-                     (now_corner_s - last_corner_turn_s) < 4.0);
-                if (std::abs(yaw_dx) >= 20.0 && !bounce_locked) {
-                    last_corner_turn_sign = cand_turn_sign;
-                    last_corner_turn_s = now_corner_s;
-                    ++corner_turn_burst_steps;
-                    corner_turn_burst_deg += std::abs(turn_deg);
-                    post_turn_forward_steps = 3;
+                if (std::abs(yaw_dx) >= 20.0 &&
+                    !gate.is_bounce_blocked(cand_turn_sign, now_corner_s, /*current_step=*/0)) {
+                    gate.record_turn(cand_turn_sign, now_corner_s, /*current_step=*/0, std::abs(turn_deg));
                     detail::emit_info(
                         ctx,
                         std::string("拐角停步单次校准转镜（切向偏角 ") +
                             std::to_string(static_cast<int>(std::lround(heading_err_deg))) +
                             "°，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) +
-                            "，第 " + std::to_string(corner_turn_burst_steps) +
+                            "，第 " + std::to_string(gate.burst_steps) +
                             "/2 拍，保水" + (locked_water_side < 0 ? "左侧" : "右侧") + "）");
                     nav::drag_camera_yaw_calibrated(
                         stick, turn_deg, 105.0, 1.89,
@@ -199,8 +226,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                         fail_skip_zone.clear();
                     }
                     const double post_turn_now_s = ctx.clock->now_s();
-                    last_corner_turn_s = post_turn_now_s;
-                    corner_turn_cooldown_until_s = post_turn_now_s + 0.90;
+                    gate.refresh_cooldown(post_turn_now_s, /*override_cooldown_s=*/0.90);
                     last_water_cam_align_s = post_turn_now_s;
                     need_water_cam_realign = false;
                     water_cam_tracker.reset();
@@ -210,15 +236,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 }
             }
         } else {
-            if (post_turn_forward_steps > 0) {
-                --post_turn_forward_steps;
-            } else if (std::abs(heading_err_deg) <= 25.0) {
-                corner_turn_burst_steps = 0;
-                corner_turn_burst_deg = 0.0;
-                if (std::abs(heading_err_deg) <= 18.0) {
-                    last_corner_turn_sign = 0;
-                }
-            }
+            gate.on_straight_step(std::abs(heading_err_deg), 25.0, 18.0);
             // 正常巡逻摇杆始终保持正前（仅 ±18° 居中防偏微调），严禁用摇杆在拐角转弯。
             const double clamped_err =
                 (std::abs(fwd_err_deg) > 120.0)
@@ -233,7 +251,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 upcoming_corner = detect_pond_upcoming_corner_720(
                     corner_mask, geometry, cur_scale, fx720, fy720, move_step.heading);
             }
-            if (upcoming_corner && sprint_state.last_visual_sprinting) {
+            if (upcoming_corner && (stick.last_visual_sprinting() || sprint_state.last_visual_sprinting)) {
                 release_sprint_hold(TouchReleaseReason::NormalHold);
             }
         }
@@ -264,45 +282,15 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
             }
             return PondFlow::BreakLoop;
         }
-        if (want_sprint) {
-            const double full_since = stick.move_full_outer_since_s();
-            if (full_since >= 0.0) {
-                const double held_s = std::max(0.0, ctx.clock->now_s() - full_since);
-                if (held_s < kPondSprintFullHoldSettleS && !ctx.should_stop() && !elapsed(ctx, deadline)) {
-                    ctx.clock->sleep_s(kPondSprintFullHoldSettleS - held_s);
-                }
-            }
-            const std::uint64_t cur_gen = stick.move_hold_generation();
-            if (cur_gen != sprint_state.last_hold_gen) {
-                sprint_state.last_hold_gen = cur_gen;
-                sprint_state.same_gen_dark_taps = 0;
-            }
-            if (step_visual_sprinting) {
-                sprint_state.last_visual_sprinting = true;
-                sprint_state.same_gen_dark_taps = 0;
-                stick.set_sprinting_state(true);
-            } else {
-                sprint_state.last_visual_sprinting = false;
-                stick.set_sprinting_state(false);
-                const double sp_now = ctx.clock->now_s();
-                const double hold_s = (stick.move_full_outer_since_s() >= 0.0)
-                                          ? std::max(0.0, sp_now - stick.move_full_outer_since_s())
-                                          : 0.0;
-                if (stick.is_move_outer_ring_held() &&
-                    hold_s >= kPondSprintFullHoldSettleS - 1e-6 &&
-                    (sp_now - sprint_state.last_tap_s) >= kPondSprintTapDebounceS &&
-                    sprint_state.same_gen_dark_taps < kPondSprintMaxDarkTapsPerGen) {
-                    if (stick.tap_slot("sprint_button", 0.04, /*resume_move=*/true)) {
-                        sprint_state.last_tap_s = ctx.clock->now_s();
-                        ++sprint_state.same_gen_dark_taps;
-                        stick.set_sprinting_state(true);
-                    }
-                }
-            }
-        } else {
-            sprint_state.last_visual_sprinting = false;
-            stick.set_sprinting_state(false);
-        }
+        SprintHoldConfig sprint_cfg{};
+        sprint_cfg.mode = SprintControlMode::VisualTap;
+        sprint_cfg.full_hold_settle_s = kPondSprintFullHoldSettleS;
+        sprint_cfg.tap_debounce_s = kPondSprintTapDebounceS;
+        sprint_cfg.tap_hold_s = 0.04;
+        sprint_cfg.max_dark_taps_per_gen = kPondSprintMaxDarkTapsPerGen;
+        sprint_cfg.resume_move_on_tap = true;
+        (void)stick.maintain_sprint_hold(want_sprint, step_visual_sprinting, sprint_cfg);
+        sprint_state.last_visual_sprinting = stick.last_visual_sprinting();
         double slew_spent_s = 0.0;
         const bool forbid_moving_slew =
             (cfg.route_material == "white_line" && locked_water_side != 0);

@@ -11,6 +11,7 @@
 #include "../../task_internal.hpp"
 #include "../woodcut_hold.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 
 namespace petit::nav {
@@ -519,14 +520,21 @@ int SideWoodRun::drag_yaw_deg(double deg, bool damped, std::optional<double> ppd
         }
     }
     if (dx != 0) {
-        joy.release_all(TouchReleaseReason::SharpTurn);
-        const int chunks = std::clamp(
-            static_cast<int>(std::ceil(std::abs(dx) / 140.0)), 1, 6);
-        const double chunk_dx = static_cast<double>(dx) / static_cast<double>(chunks);
-        for (int i = 0; i < chunks && !stopped(); ++i) {
-            (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.018, /*resume_move=*/false);
-            wait(0.04);
-        }
+        SegmentedYawConfig ycfg{};
+        ycfg.max_seg_px = 140.0;
+        ycfg.min_rem_px = 0.5;
+        ycfg.steps = 6;
+        ycfg.step_dt_s = 0.018;
+        ycfg.inter_seg_wait_s = 0.04;
+        ycfg.wait_after_last = true;
+        ycfg.release_before = true;
+        ycfg.release_reason = TouchReleaseReason::SharpTurn;
+        ycfg.stop_on_drag_fail = false;
+        ycfg.even_split = true;
+        ycfg.min_segments = 1;
+        ycfg.max_segments = 6;
+        (void)drag_yaw_segmented(
+            joy, static_cast<double>(dx), ycfg, [this]() { return stopped(); }, [this](double s) { wait(s); });
         wait(kYawCameraSettleS);
     }
     return dx;

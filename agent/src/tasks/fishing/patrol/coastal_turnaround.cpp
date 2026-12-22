@@ -4,6 +4,10 @@
 #include <cmath>
 #include <string>
 
+#include "petit/common/math/angle.hpp"
+#include "petit/common/vision/mask_ops.hpp"
+#include "petit/nav/camera_control.hpp"
+
 namespace petit::patrol_internal {
 namespace {
 
@@ -11,30 +15,16 @@ void compute_mask_centroid_norm(const ImageView& mask, double& out_cx, double& o
     out_cx = 0.5;
     out_cy = 1.0;
     if (mask.empty() || mask.width() <= 2 || mask.height() <= 2) return;
-    double sum_x = 0.0;
-    double sum_y = 0.0;
-    int cnt = 0;
-    for (int y = 0; y < mask.height(); ++y) {
-        const std::uint8_t* r = mask.row(y);
-        for (int x = 0; x < mask.width(); ++x) {
-            if (r[x] > 127) {
-                sum_x += static_cast<double>(x);
-                sum_y += static_cast<double>(y);
-                ++cnt;
-            }
-        }
-    }
-    if (cnt > 0) {
-        out_cx = (sum_x / static_cast<double>(cnt)) / static_cast<double>(mask.width());
-        out_cy = (sum_y / static_cast<double>(cnt)) / static_cast<double>(mask.height());
-    }
+    const auto c = common::mask_centroid_norm(mask, /*thresh=*/127, /*roi=*/{}, 0.5, 1.0);
+    out_cx = c.cx_norm;
+    out_cy = c.cy_norm;
 }
 
 double wrap_turn_yaw(double dx, double full_turn_px) noexcept {
-    double w = std::fmod(dx, full_turn_px);
-    if (w > full_turn_px * 0.5) w -= full_turn_px;
-    if (w < -full_turn_px * 0.5) w += full_turn_px;
-    return w;
+    if (!std::isfinite(dx) || !std::isfinite(full_turn_px) || full_turn_px <= 1e-6) {
+        return 0.0;
+    }
+    return common::wrap_rad_pi(dx * (common::kTwoPi / full_turn_px)) * (full_turn_px / common::kTwoPi);
 }
 
 } // namespace
@@ -73,19 +63,24 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
         return dx;
     };
     auto drag_yaw_segmented = [&](double total_dx, int steps = 5, double step_s = 0.012) {
-        double rem = total_dx;
-        while (std::abs(rem) >= 12.0 && !ctx.should_stop()) {
-            const double seg = std::clamp(rem, -215.0, 215.0);
-            if (!stick.drag_camera(seg, 0.0, steps, step_s, false)) {
-                break;
-            }
-            nav::record_cam_drag_yaw(nav, seg);
-            sent_yaw_dx += seg;
-            rem -= seg;
-            if (std::abs(rem) >= 12.0) {
-                ctx.clock->sleep_s(0.03);
-            }
-        }
+        nav::SegmentedYawConfig cfg{};
+        cfg.max_seg_px = 215.0;
+        cfg.min_rem_px = 12.0;
+        cfg.steps = steps;
+        cfg.step_dt_s = step_s;
+        cfg.inter_seg_wait_s = 0.03;
+        cfg.stop_on_drag_fail = true;
+        (void)nav::drag_yaw_segmented(
+            stick,
+            total_dx,
+            cfg,
+            [&]() { return ctx.should_stop(); },
+            [&](double s) { ctx.clock->sleep_s(s); },
+            [&](double seg, bool ok) {
+                if (!ok) return;
+                nav::record_cam_drag_yaw(nav, seg);
+                sent_yaw_dx += seg;
+            });
     };
 
     if (recovery_level >= 2) {

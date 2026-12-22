@@ -44,4 +44,12 @@ bool mask_subtract_inplace(Image& dst, const ImageView& sub, std::uint8_t thresh
                                            int step = 1,
                                            double fallback = 0.0) noexcept;
 
+// 计算两帧在可选 ROI 内的 3 通道 BGR 逐通道平均绝对差（避免等亮度色差被灰度化合并漏检）。
+// 支持隔点采样步长 step >= 1；尺寸不匹配、通道 < 3 或 ROI 为空时返回 fallback。
+[[nodiscard]] double mean_absdiff_roi_bgr(const ImageView& a,
+                                          const ImageView& b,
+                                          const Rect& roi = {},
+                                          int step = 1,
+                                          double fallback = 0.0) noexcept;
+
 } // namespace petit::common

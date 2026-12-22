@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
@@ -124,22 +125,7 @@ double ShopVision::compute_card_crop_mean_abs_diff(const ImageView& frame_a,
         frame_a.channels() < 3 || frame_b.channels() < 3 || roi.empty()) {
         return 255.0;
     }
-    const Rect r = roi.clamped(frame_a.width(), frame_a.height());
-    if (r.empty()) return 255.0;
-    double sum_abs = 0.0;
-    const std::size_t samples = static_cast<std::size_t>(r.w) * static_cast<std::size_t>(r.h) * 3u;
-    for (int y = r.y; y < r.bottom(); ++y) {
-        const std::uint8_t* ra = frame_a.row(y);
-        const std::uint8_t* rb = frame_b.row(y);
-        for (int x = r.x; x < r.right(); ++x) {
-            const std::uint8_t* pa = ra + x * frame_a.channels();
-            const std::uint8_t* pb = rb + x * frame_b.channels();
-            sum_abs += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0]));
-            sum_abs += std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1]));
-            sum_abs += std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
-        }
-    }
-    return sum_abs / static_cast<double>(samples);
+    return common::mean_absdiff_roi_bgr(frame_a, frame_b, roi, /*step=*/1, /*fallback=*/255.0);
 }
 
 // ============================================================================

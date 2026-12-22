@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+
 namespace petit::nav {
 namespace {
 
@@ -467,7 +469,7 @@ SideGroundShift side_ground_shift(const ImageView& prev, const ImageView& cur) {
             const std::uint8_t* r = img.row(y);
             for (int x = 0; x < kSideNormW; ++x) {
                 g[static_cast<std::size_t>(y) * kSideNormW + x] =
-                    0.114f * r[x * 3 + 0] + 0.587f * r[x * 3 + 1] + 0.299f * r[x * 3 + 2];
+                    static_cast<float>(common::luma_rec601(r[x * 3 + 0], r[x * 3 + 1], r[x * 3 + 2]));
             }
         }
         return g;

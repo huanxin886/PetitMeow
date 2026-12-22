@@ -33,59 +33,12 @@
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
+#include "nav_sweep_internal.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
 
 namespace nav {
-
-namespace detail {
-
-// 与 map_sweep_calib.cpp 保持完全一致的内部契约（模块化拆分避免单文件膨胀）。
-struct SweepCaptureResult {
-    std::vector<StitchTileInput> tiles;
-    Image center_frame;
-    int eff_rows = 1;
-    int eff_cols = 1;
-    int expanded_tiles = 0;
-    std::string south_stop_reason = "fixed_grid";
-    OuterBorderLandRatios border_ratios{};
-    std::optional<std::size_t> player_tile_idx;
-    std::optional<PlayerArrowHit> player_tile_hit;
-};
-
-Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,
-                                                          int cols,
-                                                          int rows,
-                                                          double overlap_ratio,
-                                                          double foot_offset_px,
-                                                          std::string& io_self_name);
-
-Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
-                                                        int base_cols,
-                                                        int base_rows,
-                                                        double overlap_ratio,
-                                                        double foot_offset_px,
-                                                        std::string& io_self_name);
-
-Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
-                                                              int max_cols,
-                                                              int max_rows,
-                                                              double foot_offset_px,
-                                                              std::string& io_self_name);
-
-Result<StitchResult> stitch_island_tiles_with_retry(const std::vector<StitchTileInput>& tiles,
-                                                    double overlap_ratio,
-                                                    double top_inset_ratio,
-                                                    bool use_spherical_unwarp,
-                                                    bool* out_used_spherical = nullptr);
-
-Image align_panorama_to_prev_frame(const ImageView& prev_bgr,
-                                   const ImageView& new_bgr,
-                                   double reg_dx,
-                                   double reg_dy);
-
-} // namespace detail
 
 namespace {
 

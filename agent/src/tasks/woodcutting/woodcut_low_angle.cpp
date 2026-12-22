@@ -12,8 +12,10 @@
 #include "../task_internal.hpp"
 #include "petit/axe_probe.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
@@ -73,20 +75,23 @@ public:
                      "，启用防重砍记忆与 90° 拐角自动转向。");
         petit::detail::emit_woodcutting_progress(ctx, 0, "confirmed");
 
-        // 归一化俯仰角初始化（u = 0.0 表示保持用户当前手动视角）。
-        if (cfg.low_angle_pitch_u > 0.0 && !stopped()) {
-            for (int i = 0; i < 3 && !stopped(); ++i) {
-                (void)joy.drag_camera(0.0, +180.0, 6, 0.020, /*resume_move=*/false);
-                wait(0.06);
-            }
-            const double total_up_dy = -cfg.low_angle_pitch_u * 380.0;
+        auto reset_pitch = [&](double target_pitch_u, double step_wait_s) {
             constexpr int kPitchChunks = 3;
-            const double chunk_dy = total_up_dy / static_cast<double>(kPitchChunks);
+            for (int i = 0; i < kPitchChunks && !stopped(); ++i) {
+                (void)joy.drag_camera(0.0, +180.0, 6, 0.020, /*resume_move=*/false);
+                wait(step_wait_s);
+            }
+            const double chunk_dy = (-target_pitch_u * 380.0) / static_cast<double>(kPitchChunks);
             for (int i = 0; i < kPitchChunks && !stopped(); ++i) {
                 (void)joy.drag_camera(0.0, chunk_dy, 6, 0.020, /*resume_move=*/false);
-                wait(0.06);
+                wait(step_wait_s);
             }
             wait(0.15);
+        };
+
+        // 归一化俯仰角初始化（u = 0.0 表示保持用户当前手动视角）。
+        if (cfg.low_angle_pitch_u > 0.0 && !stopped()) {
+            reset_pitch(cfg.low_angle_pitch_u, 0.06);
         }
         {
             Image startup_frame = capture();
@@ -116,14 +121,19 @@ public:
         };
 
         auto drag_yaw_deg = [&](double yaw_deg) {
-            const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-            const double total_dx = yaw_deg / deg_per_px;
-            const int chunks = std::clamp(static_cast<int>(std::ceil(std::abs(total_dx) / 130.0)), 1, 6);
-            const double chunk_dx = total_dx / static_cast<double>(chunks);
-            for (int ci = 0; ci < chunks && !stopped(); ++ci) {
-                (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.020, /*resume_move=*/false);
-                wait(0.04);
-            }
+            SegmentedYawConfig ycfg{};
+            ycfg.max_seg_px = 130.0;
+            ycfg.min_rem_px = 1e-3;
+            ycfg.steps = 6;
+            ycfg.step_dt_s = 0.020;
+            ycfg.inter_seg_wait_s = 0.04;
+            ycfg.wait_after_last = true;
+            ycfg.stop_on_drag_fail = false;
+            ycfg.even_split = true;
+            ycfg.min_segments = 1;
+            ycfg.max_segments = 6;
+            (void)drag_yaw_degrees(
+                joy, yaw_deg, 0.0, ycfg, [&]() { return stopped(); }, [&](double s) { wait(s); });
         };
 
         auto probe_frame = [&](Image* out_frame,
@@ -145,22 +155,16 @@ public:
             joy.release_all(TouchReleaseReason::SharpTurn);
             // 1) 若画面下半部偏左/偏右可见明显白线（例如砍树回轨偏出 kRailXMin..kRailXMax），先横移回线。
             if (!last_seg.white_line_mask.empty() && last_seg.white_line_mask.channels() == 1) {
-                int cnt = 0;
-                double sum_x = 0.0;
                 const int w = last_seg.white_line_mask.width();
                 const int h = last_seg.white_line_mask.height();
-                for (int y = std::max(0, h * 500 / 720); y < std::min(h, h * 718 / 720); ++y) {
-                    const std::uint8_t* row = last_seg.white_line_mask.row(y);
-                    for (int x = std::max(0, w * 120 / 1280); x < std::min(w, w * 1160 / 1280); ++x) {
-                        if (row[x] != 0) {
-                            sum_x += static_cast<double>(x);
-                            ++cnt;
-                        }
-                    }
-                }
-                if (cnt >= 120) {
-                    const double mean_x = sum_x / static_cast<double>(cnt);
-                    const double err_x = mean_x - 640.0;
+                const int x0 = std::max(0, w * 120 / 1280);
+                const int x1 = std::min(w, w * 1160 / 1280);
+                const int y0 = std::max(0, h * 500 / 720);
+                const int y1 = std::min(h, h * 718 / 720);
+                const Rect roi{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+                const auto centroid = common::mask_centroid_norm(last_seg.white_line_mask.view(), 0, roi);
+                if (centroid.valid && centroid.count >= 120) {
+                    const double err_x = centroid.cx_px - 640.0;
                     if (std::abs(err_x) >= 65.0) {
                         const double step_angle = (err_x > 0.0) ? 0.0 : kPi;
                         for (int step = 0; step < 2 && !stopped(); ++step) {
@@ -199,17 +203,7 @@ public:
 
             // 3) 若俯仰角因树冠碰撞偏移导致白线被挡，重压俯仰至低俯角后再小幅复扫一次。
             if (!stopped()) {
-                for (int i = 0; i < 3 && !stopped(); ++i) {
-                    (void)joy.drag_camera(0.0, +180.0, 6, 0.020, /*resume_move=*/false);
-                    wait(0.05);
-                }
-                const double pitch_u = (cfg.low_angle_pitch_u > 0.0) ? cfg.low_angle_pitch_u : 0.55;
-                const double chunk_dy = (-pitch_u * 380.0) / 3.0;
-                for (int i = 0; i < 3 && !stopped(); ++i) {
-                    (void)joy.drag_camera(0.0, chunk_dy, 6, 0.020, /*resume_move=*/false);
-                    wait(0.05);
-                }
-                wait(0.15);
+                reset_pitch((cfg.low_angle_pitch_u > 0.0) ? cfg.low_angle_pitch_u : 0.55, 0.05);
                 constexpr double kPitchRecheckDeg[] = {0.0, -35.0, +70.0};
                 for (double d : kPitchRecheckDeg) {
                     if (stopped()) return false;

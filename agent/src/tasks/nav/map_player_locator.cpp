@@ -1588,10 +1588,10 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             return summary;
         }
     }
+    MapOverlayGuard map_guard(ctx, close_on_finish);
     if (is_timed_out()) {
         summary.elapsed_seconds = ctx.clock->now_s() - t0;
         summary.message = "timeout";
-        if (close_on_finish) (void)close_mobile_map(ctx);
         return summary;
     }
 
@@ -1695,7 +1695,6 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
                     summary.message = is_timed_out()
                                           ? "timeout"
                                           : (ctx.should_stop() ? "Task stopped by user." : "zoom_max_failed");
-                    if (close_on_finish) (void)close_mobile_map(ctx);
                     return summary;
                 }
                 zoomed_to_max = true;
@@ -1716,7 +1715,6 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             summary.reached_boundary = reached_boundary;
             summary.frame = last_frame.clone();
             summary.message = plan.reason;
-            if (close_on_finish) (void)close_mobile_map(ctx);
             return summary;
         }
 
@@ -1775,7 +1773,6 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
         }
     }
 
-    if (close_on_finish) (void)close_mobile_map(ctx);
     return summary;
 }
 

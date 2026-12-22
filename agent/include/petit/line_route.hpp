@@ -42,6 +42,29 @@ struct LineObservation {
     std::optional<Point> preview_xy;  // 远端前瞻点（far arm），供拐点斜率估计使用
 };
 
+// 直角弯前出腿浮点坐标点（供鱼塘与通用白线拐角几何共用）。
+struct CornerPoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 对齐上游 #758：计算前方直角弯前出腿屏幕斜率 (far.y - near.y) / (far.x - near.x)；
+// 横跨 < min_run_px、方向与玩家相背或斜率超限时返回 nullopt。
+std::optional<double> corner_leg_slope(CornerPoint near_xy,
+                                       CornerPoint far_xy,
+                                       CornerPoint player_xy,
+                                       double min_run_px = 36.0,
+                                       double max_slope = 0.65) noexcept;
+
+// 对齐上游 #758：计算玩家脚下直行到前方拐点延长线的屏幕距离（像素，走过拐点后为负）。
+// 若传入 leg_slope_override（多帧中值斜率），则用其替代单帧斜率抑制浅色地面/花丛误读。
+std::optional<double> corner_ahead_px(CornerPoint near_xy,
+                                      CornerPoint far_xy,
+                                      CornerPoint player_xy,
+                                      std::optional<double> leg_slope_override = std::nullopt,
+                                      double min_run_px = 36.0,
+                                      double max_slope = 0.65) noexcept;
+
 // 对齐上游 #758：计算前方直角弯下一段白线的屏幕斜率（dy/dx）；无有效前方拐点时返回 nullopt。
 std::optional<double> white_line_corner_leg_slope(const LineObservation& obs,
                                                   std::optional<Point> player_xy = std::nullopt,
@@ -56,8 +79,11 @@ std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
                                                  double min_run_px = 36.0,
                                                  double max_slope = 0.65);
 
-// 对齐上游 #758：直角弯直行逼近状态机（多帧斜率含 0.0 中值平滑 + 连续 2 次无进展才跳过）。
-struct WhiteLineCornerApproachState {
+// 统一上游 #758 直角弯直行逼近守卫（合并原 WhiteLineCornerApproachState 与 PondCornerApproachGuard）：
+// 1. 多帧斜率自带水平 0.0 先验中值平滑（median([*slopes, 0.0])），单帧沙地/花丛误读自动衰减、真实斜坡 2 帧收敛；
+// 2. 连续 >= 2 次无进展 (< min_progress) 或总步数达到上限才放弃逼近并交回常规转向；
+// 3. 同时提供逐帧自动评估接口 evaluate_step(...) 与鱼塘细粒度记账接口 observe_slope()/effective_slope()/record_tap_progress()。
+struct CornerApproachGuard {
     static constexpr double kDefaultTapPxPerS = 120.0;
     static constexpr double kMinTapPxPerS = 40.0;
     static constexpr double kMaxTapPxPerS = 320.0;
@@ -66,6 +92,7 @@ struct WhiteLineCornerApproachState {
     static constexpr double kAtCornerThresholdPx720 = 18.0;
     static constexpr int kStallTapsLimit = 2;
     static constexpr int kMaxSteps = 6;
+    static constexpr std::size_t kMaxSlopeHistory = 32;
 
     double tap_px_per_s = kDefaultTapPxPerS;
     int corner_steps = 0;
@@ -76,8 +103,19 @@ struct WhiteLineCornerApproachState {
     std::optional<double> last_tap_ahead_px;
     double last_tap_held_s = 0.0;
 
+    void reset() noexcept;
     void reset_on_lost_or_dead_end() noexcept;
     void reset_after_pause() noexcept;
+
+    void observe_slope(std::optional<double> slope);
+    [[nodiscard]] double effective_slope() const;
+
+    // 记录一次接近点按前后的 ahead_px，返回 true 表示可继续逼近，false 表示应放弃回退。
+    bool record_tap_progress(double prev_ahead_px,
+                             double cur_ahead_px,
+                             double min_progress_px = kMinProgressPx720,
+                             int stall_taps_limit = kStallTapsLimit,
+                             int max_steps = kMaxSteps) noexcept;
 
     // 返回本帧需要直行逼近拐点的估算剩余像素（> 0）；返回 nullopt 表示交由常规转向/跟线。
     std::optional<double> evaluate_step(const LineObservation& obs,
@@ -86,7 +124,14 @@ struct WhiteLineCornerApproachState {
                                         bool after_pause,
                                         double scale = 1.0,
                                         double held_s = 0.12);
+
+    [[nodiscard]] bool skipped() const noexcept { return corner_skip; }
+    [[nodiscard]] int stall_taps() const noexcept { return corner_stalls; }
+    [[nodiscard]] int steps() const noexcept { return corner_steps; }
+    [[nodiscard]] std::size_t slope_count() const noexcept { return corner_slopes.size(); }
 };
+
+using WhiteLineCornerApproachState = CornerApproachGuard;
 
 Point route_feet(const CoordMapper& mapper);
 

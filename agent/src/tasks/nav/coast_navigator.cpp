@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "petit/common/input/input_guards.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -33,18 +35,6 @@ constexpr int kDx4[4] = {1, -1, 0, 0};
 constexpr int kDy4[4] = {0, 0, 1, -1};
 constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
 constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-
-bool ieq_ascii(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        const auto ca = static_cast<unsigned char>(a[i]);
-        const auto cb = static_cast<unsigned char>(b[i]);
-        const auto la = (ca >= 'A' && ca <= 'Z') ? (ca - 'A' + 'a') : ca;
-        const auto lb = (cb >= 'A' && cb <= 'Z') ? (cb - 'A' + 'a') : cb;
-        if (la != lb) return false;
-    }
-    return true;
-}
 
 // 提取外海 WaterDeep 掩膜：
 // 先对 WaterDeep 做 3x3 形态学腐蚀（仅保留宽度 >= 3 格的开阔外海核，掐断 1~2 格宽内陆河入海口，
@@ -189,30 +179,14 @@ std::vector<std::uint8_t> compute_outer_ocean_mask(const WeightedTraversableGrid
     return outer;
 }
 
-bool has_neighbor_kind8(const WeightedTraversableGrid& grid, int gx, int gy, GridCellKind kind) {
-    for (int d = 0; d < 8; ++d) {
-        const int nx = gx + kDx8[d];
-        const int ny = gy + kDy8[d];
-        if (grid.in_bounds(nx, ny) && grid.cell_kind(nx, ny) == kind) return true;
-    }
-    return false;
-}
-
 std::pair<bool, bool> check_adj_outer_ocean(const WeightedTraversableGrid& grid,
                                             const std::vector<std::uint8_t>& outer,
                                             int gx,
                                             int gy) {
     const int w = grid.width();
-    bool adj8 = false;
-    for (int d = 0; d < 8; ++d) {
-        const int nx = gx + kDx8[d];
-        const int ny = gy + kDy8[d];
-        if (grid.in_bounds(nx, ny) && outer[static_cast<std::size_t>(ny * w + nx)] != 0) {
-            if (d < 4) return {true, true};
-            adj8 = true;
-        }
-    }
-    return {adj8, false};
+    return grid_detail::check_grid_neighbor_adj(grid, gx, gy, [&](int nx, int ny) {
+        return outer[static_cast<std::size_t>(ny * w + nx)] != 0;
+    });
 }
 
 int count_unwalkable_neighbors8(const WeightedTraversableGrid& grid, int gx, int gy) {
@@ -262,20 +236,27 @@ void turn_camera_smooth(TaskContext& ctx,
         (nav != nullptr) ? nav->calibrated_deg_per_camera_px() : std::nullopt);
     const double dpp = std::clamp((std::abs(deg_per_cam_px) > 1e-6) ? deg_per_cam_px : fallback_dpp,
                                   0.08, 0.45);
-    double rem = normalize_angle_deg(delta_deg);
-    for (int i = 0; i < 6 && std::abs(rem) >= 4.0 && !ctx.should_stop(); ++i) {
-        const double step_px = std::clamp(rem / dpp, -180.0, 180.0);
-        if (std::abs(step_px) < 4.0) break;
-        (void)joy.drag_camera(step_px, 0.0, 8, 0.025, false);
-        const double applied = step_px * dpp;
-        if (nav != nullptr && nav->active()) {
-            (void)nav->record_yaw_delta(static_cast<float>(applied));
-        }
-        rem -= applied;
-        if (std::abs(rem) >= 4.0 && !ctx.should_stop()) {
-            sleep_interruptible(ctx, 0.12);
-        }
-    }
+    const double rem_deg = normalize_angle_deg(delta_deg);
+    SegmentedYawConfig cfg{};
+    cfg.max_seg_px = 180.0;
+    cfg.min_rem_px = std::max(4.0, 4.0 / dpp);
+    cfg.steps = 8;
+    cfg.step_dt_s = 0.025;
+    cfg.inter_seg_wait_s = 0.12;
+    cfg.max_segments = 6;
+    cfg.stop_on_drag_fail = false;
+    (void)drag_yaw_degrees(
+        joy,
+        rem_deg,
+        dpp,
+        cfg,
+        [&]() { return ctx.should_stop(); },
+        [&](double s) { sleep_interruptible(ctx, s); },
+        [&](double step_px, bool /*ok*/) {
+            if (nav != nullptr && nav->active()) {
+                (void)nav->record_yaw_delta(static_cast<float>(step_px * dpp));
+            }
+        });
 }
 
 const CoastalSegmenterAI* active_coastal_segmenter(const TaskContext& ctx) noexcept {
@@ -448,23 +429,24 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
 } // namespace
 
 NavTaskProfile nav_profile_from_tag(std::string_view task_tag) noexcept {
-    if (ieq_ascii(task_tag, "woodcutting") || ieq_ascii(task_tag, "auto_woodcutting")) {
+    if (common::ieq_ascii(task_tag, "woodcutting") || common::ieq_ascii(task_tag, "auto_woodcutting")) {
         return NavTaskProfile::Woodcutting;
     }
-    if (ieq_ascii(task_tag, "coastal_fishing")) return NavTaskProfile::CoastalFishing;
-    if (ieq_ascii(task_tag, "river_fishing")) return NavTaskProfile::RiverFishing;
-    if (ieq_ascii(task_tag, "bazaar_fishing") || ieq_ascii(task_tag, "bazaar_bridge_fishing")) {
+    if (common::ieq_ascii(task_tag, "coastal_fishing")) return NavTaskProfile::CoastalFishing;
+    if (common::ieq_ascii(task_tag, "river_fishing")) return NavTaskProfile::RiverFishing;
+    if (common::ieq_ascii(task_tag, "bazaar_fishing") || common::ieq_ascii(task_tag, "bazaar_bridge_fishing")) {
         return NavTaskProfile::BazaarFishing;
     }
-    if (ieq_ascii(task_tag, "coastal_pickup")) return NavTaskProfile::CoastalPickup;
-    if (ieq_ascii(task_tag, "bug_catch") || ieq_ascii(task_tag, "auto_bug_catch")) {
+    if (common::ieq_ascii(task_tag, "coastal_pickup")) return NavTaskProfile::CoastalPickup;
+    if (common::ieq_ascii(task_tag, "bug_catch") || common::ieq_ascii(task_tag, "auto_bug_catch")) {
         return NavTaskProfile::BugCatch;
     }
-    if (ieq_ascii(task_tag, "tongs") || ieq_ascii(task_tag, "tongs_catch") || ieq_ascii(task_tag, "auto_tongs")) {
+    if (common::ieq_ascii(task_tag, "tongs") || common::ieq_ascii(task_tag, "tongs_catch") ||
+        common::ieq_ascii(task_tag, "auto_tongs")) {
         return NavTaskProfile::TongsCatch;
     }
-    if (ieq_ascii(task_tag, "npc_chat")) return NavTaskProfile::NpcChat;
-    if (ieq_ascii(task_tag, "navigate_to_coast") || ieq_ascii(task_tag, "coast")) {
+    if (common::ieq_ascii(task_tag, "npc_chat")) return NavTaskProfile::NpcChat;
+    if (common::ieq_ascii(task_tag, "navigate_to_coast") || common::ieq_ascii(task_tag, "coast")) {
         return NavTaskProfile::NavigateToCoast;
     }
     return NavTaskProfile::AutoNavigate;
@@ -489,16 +471,7 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
         if (require_outer) {
             return check_adj_outer_ocean(grid_, outer, gx, gy);
         }
-        bool adj8 = false;
-        for (int d = 0; d < 8; ++d) {
-            const int nx = gx + kDx8[d];
-            const int ny = gy + kDy8[d];
-            if (grid_.in_bounds(nx, ny) && grid_.cell_kind(nx, ny) == GridCellKind::WaterDeep) {
-                adj8 = true;
-                if (d < 4) return {true, true};
-            }
-        }
-        return {adj8, false};
+        return grid_detail::check_grid_adj_kind(grid_, gx, gy, GridCellKind::WaterDeep);
     };
 
     // 1. 单源 Dijkstra 计算真实绕河/绕建筑步行代价（严格复用 grid_.edge_cost 与区域权限），
@@ -557,7 +530,7 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
                     if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
                         continue;
                     }
-                    if (avoid_cliff && has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
+                    if (avoid_cliff && grid_detail::has_grid_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
                     if (prefer_open_beach && count_unwalkable_neighbors8(grid_, gx, gy) > 4) continue;
                     const auto [adj8, adj4] = check_shore_adj(gx, gy, require_outer);
                     if (!adj8) continue;
@@ -601,7 +574,7 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
                 if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
                     continue;
                 }
-                if (avoid_cliff && has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
+                if (avoid_cliff && grid_detail::has_grid_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
                 const auto [adj8, adj4] = check_shore_adj(gx, gy, require_outer);
                 if (!adj8) continue;
 
@@ -663,7 +636,7 @@ std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_
                     const auto [adj8, adj4] = check_adj_outer_ocean(grid_, outer, gx, gy);
                     (void)adj4;
                     if (!adj8) continue;
-                    if (has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) {
+                    if (grid_detail::has_grid_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) {
                         shore_with_cliff.push_back({gx, gy});
                     } else {
                         shore_tiles.push_back({gx, gy});
@@ -701,7 +674,7 @@ std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_
                 const GridCellKind k = grid_.cell_kind(gx, gy);
                 if (k != GridCellKind::Walkable && k != GridCellKind::Bridge) continue;
                 if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, tag)) continue;
-                if (has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
+                if (grid_detail::has_grid_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
 
                 bool adj_river = false;
                 bool near_bridge = (k == GridCellKind::Bridge);

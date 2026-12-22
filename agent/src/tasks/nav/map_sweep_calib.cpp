@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/mask_ops.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -18,21 +20,10 @@
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "nav_sweep_internal.hpp"
 #include "../task_internal.hpp"
 
 namespace petit::nav::detail {
-
-struct SweepCaptureResult {
-    std::vector<StitchTileInput> tiles;
-    Image center_frame;
-    int eff_rows = 1;
-    int eff_cols = 1;
-    int expanded_tiles = 0;
-    std::string south_stop_reason = "fixed_grid";
-    OuterBorderLandRatios border_ratios{};
-    std::optional<std::size_t> player_tile_idx;
-    std::optional<PlayerArrowHit> player_tile_hit;
-};
 
 namespace {
 
@@ -77,9 +68,8 @@ Rect viewport_roi_for_border(int fw, int fh) {
 
 bool is_strip_unchanged(const ImageView& prev, const ImageView& cur, const Rect& vp_roi) {
     if (prev.empty() || cur.empty() || prev.width() != cur.width() || prev.height() != cur.height()) return false;
-    const Image g0 = to_gray8(prev.subview(vp_roi));
-    const Image g1 = to_gray8(cur.subview(vp_roi));
-    return mean_absdiff_gray(g0.view(), g1.view()) < kStripUnchangedMadThresh;
+    return common::mean_absdiff_roi_gray(prev, cur, vp_roi, /*step=*/1, /*fallback=*/255.0) <
+           kStripUnchangedMadThresh;
 }
 
 std::optional<PlayerArrowHit> detect_player_for_mask(const ImageView& frame,
@@ -106,22 +96,31 @@ CalibTurnResult turn_camera_for_calib(TaskContext& ctx,
     double rem = normalize_angle_deg(delta_deg);
     const int max_iters = std::clamp(
         static_cast<int>(std::ceil(std::abs(rem) / (180.0 * dpp))) + 2, 8, 24);
+    SegmentedYawConfig cfg{};
+    cfg.max_seg_px = 180.0;
+    cfg.min_rem_px = std::max(3.0, 3.0 / dpp);
+    cfg.steps = 8;
+    cfg.step_dt_s = 0.025;
+    cfg.inter_seg_wait_s = 0.12;
+    cfg.max_segments = max_iters;
+    cfg.stop_on_drag_fail = true;
+
     bool moved = false;
-    for (int i = 0; i < max_iters && std::abs(rem) >= 3.0 && !ctx.should_stop(); ++i) {
-        const double step = std::clamp(rem / dpp, -180.0, 180.0);
-        if (std::abs(step) < 3.0) break;
-        if (!joy.drag_camera(step, 0.0, 8, 0.025, false)) {
-            break;
-        }
-        const double applied = step * dpp;
-        res.applied_deg += applied;
-        ++res.drags_succeeded;
-        moved = true;
-        rem -= applied;
-        if (std::abs(rem) >= 3.0 && !ctx.should_stop()) {
-            sleep_interruptible(ctx, 0.12);
-        }
-    }
+    (void)drag_yaw_degrees(
+        joy,
+        rem,
+        dpp,
+        cfg,
+        [&]() { return ctx.should_stop(); },
+        [&](double s) { sleep_interruptible(ctx, s); },
+        [&](double step_px, bool ok) {
+            if (!ok) return;
+            const double applied = step_px * dpp;
+            res.applied_deg += applied;
+            ++res.drags_succeeded;
+            moved = true;
+            rem -= applied;
+        });
     if (moved && !ctx.should_stop()) {
         sleep_interruptible(ctx, kCalibTurnSettleS);
     }
@@ -149,13 +148,12 @@ bool walk_leg_guarded_calib(TaskContext& ctx,
     // 多指模式下先推左摇杆再以 contact 2 全程按住冲刺键测纯奔跑速度，结束时由 joy.release_all() 统一释放。
     const double hold_start_s = ctx.clock ? ctx.clock->now_s() : 0.0;
     if (sprint_tap && !ctx.should_stop()) {
-        if (multitouch && ctx.touch && ctx.mapper) {
+        if (multitouch) {
             (void)joy.push(-VirtualJoystick::kPi * 0.5, mag);
-            const Point sp = ctx.mapper->point("sprint_button");
-            (void)ctx.touch->down(VirtualJoystick::kActionContact, sp.x, sp.y);
+            (void)joy.begin_sprint_hold("sprint_button", 0.04, false);
             sleep_interruptible(ctx, 0.03);
         } else {
-            (void)joy.tap_slot("sprint_button", 0.04, false);
+            (void)joy.begin_sprint_hold("sprint_button", 0.04, false);
             sleep_interruptible(ctx, kCalibSprintTapSettleS);
         }
     }

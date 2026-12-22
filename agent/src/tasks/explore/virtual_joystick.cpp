@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "petit/common/vision/color.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit {
@@ -531,6 +532,10 @@ void VirtualJoystick::stop_and_lock(TouchReleaseReason reason) noexcept {
     move_full_outer_since_s_ = -1.0;
     camera_held_ = false;
     camera_rate_px720_s_ = 0.0;
+    sprint_holding_ = false;
+    sprint_hold_started_s_ = -1e9;
+    sprint_last_visual_sprinting_ = false;
+    sprinting_ = false;
     try {
         motion_intent_ = "stop";
     } catch (...) {
@@ -558,6 +563,10 @@ bool VirtualJoystick::check_stop_and_cleanup() noexcept {
         }
         moving_ = false;
         camera_held_ = false;
+        sprint_holding_ = false;
+        sprint_hold_started_s_ = -1e9;
+        sprint_last_visual_sprinting_ = false;
+        sprinting_ = false;
         return true;
     }
     bool external_stopped = false;
@@ -786,7 +795,7 @@ std::optional<Point> VirtualJoystick::detect_hud_joystick_center(const ImageView
         const int ix = std::clamp(static_cast<int>(std::lround(fx)), 0, fw - 1);
         const int iy = std::clamp(static_cast<int>(std::lround(fy)), 0, fh - 1);
         const std::uint8_t* p = frame_bgr.row(iy) + static_cast<std::size_t>(ix) * static_cast<std::size_t>(sc);
-        return 0.114 * static_cast<double>(p[0]) + 0.587 * static_cast<double>(p[1]) + 0.299 * static_cast<double>(p[2]);
+        return common::luma_rec601(p[0], p[1], p[2]);
     };
 
     // 摇杆闲置态兼容暗/中性地面白环与高亮草地/浅滩暗底盘两种光学特征。
@@ -1450,6 +1459,10 @@ void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
             move_full_outer_since_s_ = -1.0;
         }
     }
+    // 严格在主摇杆 contact=0 抬起后再释放冲刺副指 contact=2，保证停步瞬间的冲刺计距语义完整且不残留粘指。
+    if (sprint_holding_) {
+        release_sprint_hold(reason, /*clear_sprinting=*/true);
+    }
 }
 
 void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_dwell_s) noexcept {
@@ -1488,7 +1501,7 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
 void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
     const bool move_ok = tracked_up(kMoveContact, reason);
     const bool cam_ok = tracked_up(kCameraContact, reason);
-    (void)tracked_up(kActionContact, reason);
+    const bool action_ok = tracked_up(kActionContact, reason);
     if (move_ok || !touch_.is_pressed(kMoveContact)) {
         moving_ = false;
         current_mag_ = 0.0;
@@ -1503,6 +1516,14 @@ void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
     } else {
         camera_held_ = true;
     }
+    if (action_ok || !touch_.is_pressed(kActionContact)) {
+        sprint_holding_ = false;
+        sprint_hold_started_s_ = -1e9;
+    } else {
+        sprint_holding_ = true;
+    }
+    sprint_last_visual_sprinting_ = false;
+    sprinting_ = false;
     last_release_reason_ = reason;
 }
 
@@ -2147,6 +2168,185 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
 
 bool VirtualJoystick::tap_slot(std::string_view point_slot, double hold_s, bool resume_move) {
     return tap_action(mapper_.point(point_slot), hold_s, resume_move);
+}
+
+bool VirtualJoystick::begin_sprint_hold(std::string_view slot, double tap_hold_s, bool resume_move) {
+    if (check_stop_and_cleanup()) {
+        return false;
+    }
+    if (is_multitouch()) {
+        if (sprint_holding_ && touch_.is_pressed(kActionContact)) {
+            sprinting_ = true;
+            return true;
+        }
+        // 多指按住冲刺键前若存在常驻镜头指 contact=1 先安全释放，避免 0+1+2 三指系统手势。
+        if (camera_held_ || touch_.is_pressed(kCameraContact)) {
+            release_camera(TouchReleaseReason::Interact);
+            if (touch_.is_pressed(kCameraContact)) {
+                return false;
+            }
+            if (!wait_contact_gap_guarded(kCameraContact, 0.015)) {
+                return false;
+            }
+        }
+        const Point sp = mapper_.point(slot);
+        if (!tracked_down(kActionContact, sp.x, sp.y, 0.0, TouchReleaseReason::Interact)) {
+            return false;
+        }
+        sprint_holding_ = true;
+        sprint_hold_started_s_ = clock_.now_s();
+        sprinting_ = true;
+        return true;
+    }
+    const bool ok = tap_slot(slot, tap_hold_s, resume_move);
+    if (ok) {
+        sprinting_ = true;
+    }
+    return ok;
+}
+
+void VirtualJoystick::release_sprint_hold(TouchReleaseReason reason, bool clear_sprinting) noexcept {
+    if (sprint_holding_ || touch_.is_pressed(kActionContact)) {
+        const bool up_ok = tracked_up(kActionContact, reason);
+        if (up_ok || !touch_.is_pressed(kActionContact)) {
+            sprint_holding_ = false;
+            sprint_hold_started_s_ = -1e9;
+        } else {
+            sprint_holding_ = true;
+        }
+    } else {
+        sprint_holding_ = false;
+        sprint_hold_started_s_ = -1e9;
+    }
+    if (clear_sprinting) {
+        sprinting_ = false;
+        sprint_last_visual_sprinting_ = false;
+    }
+}
+
+void VirtualJoystick::poll_sprint_hold_latch(double latch_hold_s) noexcept {
+    if (!sprint_holding_) {
+        return;
+    }
+    if (!touch_.is_pressed(kActionContact)) {
+        sprint_holding_ = false;
+        sprint_hold_started_s_ = -1e9;
+        return;
+    }
+    double now_s = 0.0;
+    try {
+        now_s = clock_.now_s();
+    } catch (...) {
+        return;
+    }
+    const double eff_latch = std::max(0.1, latch_hold_s);
+    if ((now_s - sprint_hold_started_s_) >= eff_latch) {
+        // 手机端奔跑键已长按满 3.2s 完成常亮锁存，安全释放 contact 2 并维持奔跑态。
+        release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/false);
+    }
+}
+
+bool VirtualJoystick::maintain_sprint_hold(bool want_sprint,
+                                           std::optional<bool> visual_sprinting,
+                                           const SprintHoldConfig& cfg) {
+    if (check_stop_and_cleanup()) {
+        return false;
+    }
+    if (!want_sprint) {
+        if (sprint_holding_) {
+            release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/true);
+        } else {
+            sprinting_ = false;
+            sprint_last_visual_sprinting_ = false;
+        }
+        return false;
+    }
+
+    if (cfg.mode == SprintControlMode::VisualTap) {
+        const double full_since = move_full_outer_since_s();
+        if (full_since >= 0.0) {
+            const double held_s = std::max(0.0, clock_.now_s() - full_since);
+            if (held_s < cfg.full_hold_settle_s) {
+                if (!sleep_guarded(cfg.full_hold_settle_s - held_s)) {
+                    return false;
+                }
+            }
+        }
+        const std::uint64_t cur_gen = move_hold_generation();
+        if (cur_gen != sprint_last_hold_gen_) {
+            sprint_last_hold_gen_ = cur_gen;
+            sprint_same_gen_dark_taps_ = 0;
+        }
+        if (visual_sprinting.value_or(false)) {
+            sprint_last_visual_sprinting_ = true;
+            sprint_same_gen_dark_taps_ = 0;
+            sprinting_ = true;
+            return true;
+        }
+        sprint_last_visual_sprinting_ = false;
+        sprinting_ = false;
+        const double sp_now = clock_.now_s();
+        const double hold_s = (move_full_outer_since_s() >= 0.0)
+                                  ? std::max(0.0, sp_now - move_full_outer_since_s())
+                                  : 0.0;
+        if (is_move_outer_ring_held() &&
+            hold_s >= cfg.full_hold_settle_s - 1e-6 &&
+            (sp_now - sprint_last_tap_s_) >= cfg.tap_debounce_s &&
+            sprint_same_gen_dark_taps_ < cfg.max_dark_taps_per_gen) {
+            if (tap_slot(cfg.slot, cfg.tap_hold_s, cfg.resume_move_on_tap)) {
+                sprint_last_tap_s_ = clock_.now_s();
+                ++sprint_same_gen_dark_taps_;
+                sprinting_ = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // HoldLatch 模式：先检查 3.2s 常亮松开，再按视觉暗灭或未冲刺态自动按下/重按 contact=2。
+    poll_sprint_hold_latch(cfg.latch_hold_s);
+    if (visual_sprinting.has_value()) {
+        sprint_last_visual_sprinting_ = *visual_sprinting;
+        if (!*visual_sprinting && !sprint_holding_) {
+            sprinting_ = false;
+        } else if (*visual_sprinting) {
+            sprinting_ = true;
+        }
+    }
+    if (!sprinting_) {
+        return begin_sprint_hold(cfg.slot, cfg.tap_hold_s, cfg.resume_move_on_tap);
+    }
+    return true;
+}
+
+bool VirtualJoystick::cancel_sprint_if_active(double cancel_debounce_s,
+                                              std::string_view slot,
+                                              bool resume_move) {
+    if (check_stop_and_cleanup()) {
+        return false;
+    }
+    const double now_s = clock_.now_s();
+    if (sprint_holding_) {
+        release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/true);
+        sprint_last_cancel_s_ = now_s;
+        return true;
+    }
+    if (sprinting_ && (now_s - sprint_last_cancel_s_) >= std::max(0.0, cancel_debounce_s)) {
+        (void)tap_slot(slot, 0.04, resume_move);
+        sprinting_ = false;
+        sprint_last_visual_sprinting_ = false;
+        sprint_last_cancel_s_ = now_s;
+        return true;
+    }
+    return false;
+}
+
+void VirtualJoystick::reset_sprint_tracking() noexcept {
+    sprint_last_cancel_s_ = -1e9;
+    sprint_last_hold_gen_ = 0;
+    sprint_last_tap_s_ = -1e9;
+    sprint_same_gen_dark_taps_ = 0;
+    sprint_last_visual_sprinting_ = false;
 }
 
 } // namespace petit

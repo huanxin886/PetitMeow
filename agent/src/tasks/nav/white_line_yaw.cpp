@@ -11,6 +11,7 @@
 #include "../task_internal.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/camera_control.hpp"
 
 namespace petit::nav {
 
@@ -31,16 +32,41 @@ WhiteLineNavigator::WhiteLineNavigator(TaskContext& ctx,
       stall_guard_(cfg_.stall_cfg) {
     joy_.set_external_stop_probe([this] { return stopped(); });
     load_hot_reload_tuning();
+    // 若会话或全域已有实测转镜灵敏度标定，按比例缩放自适应初值，避免高敏设备首拍即 180° 过冲。
+    if (const auto cal_dpp = global_calibrated_deg_per_camera_px720();
+        cal_dpp.has_value() && std::isfinite(*cal_dpp) && *cal_dpp > 0.05) {
+        const double ratio = kCameraBaseDegPerPx720 / (*cal_dpp);
+        adaptive_yaw_px_per_deg_ = std::clamp(adaptive_yaw_px_per_deg_ * ratio, 0.55, 1.85);
+    }
+    CornerTurnGateConfig gate_cfg{};
+    gate_cfg.cooldown_s = cfg_.corner_cooldown_s;
+    gate_cfg.opposite_bounce_lock_s = cfg_.opposite_bounce_lock_s;
+    gate_cfg.opposite_bounce_min_steps = 2;
+    gate_cfg.repeat_spot_lock_s = 2.2;
+    gate_cfg.repeat_spot_min_steps = 1;
+    gate_cfg.post_turn_exit_steps = cfg_.post_turn_exit_steps;
+    gate_cfg.burst_reset_window_s = 0.0;
+    corner_gate_ = CornerTurnGate(gate_cfg);
     if (cfg_.line_detector == "ai" && ctx_.coastal_ai != nullptr) {
         inland_ai_ = ctx_.coastal_ai->resolve_inland_segmenter("v7", ctx_.resolver);
     }
 }
 
 double WhiteLineNavigator::now() const { return ctx_.clock->now_s(); }
-bool WhiteLineNavigator::stopped() const { return ctx_.should_stop() || now() >= deadline_; }
-void WhiteLineNavigator::wait(double s) { ctx_.clock->sleep_s(s); }
+bool WhiteLineNavigator::stopped() const {
+    return ctx_.should_stop() || now() >= deadline_ ||
+           ctx_.mapper->safe_rect() != safe_ ||
+           ctx_.mapper->frame_width() != width_ ||
+           ctx_.mapper->frame_height() != height_;
+}
+void WhiteLineNavigator::wait(double s) {
+    for (double left = s; left > 1e-5 && !stopped(); left -= 0.05) {
+        ctx_.clock->sleep_s(std::min(0.05, left));
+    }
+}
 
 Image WhiteLineNavigator::capture() {
+    if (stopped()) return {};
     auto f = ctx_.frames->capture();
     if (!f.ok() || f.value.empty() || f.value.width() != width_ || f.value.height() != height_) {
         return {};
@@ -48,7 +74,23 @@ Image WhiteLineNavigator::capture() {
     return std::move(f.value);
 }
 
+void populate_white_line_snapshot_arms(WhiteLineSnapshot& snap, double scale) {
+    const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
+    if (!pm.empty()) {
+        snap.up_px = count_arm_pixels(pm, snap.route.feet, scale, kUpHeadingRad);
+        snap.left_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad - kPi * 0.5));
+        snap.right_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi * 0.5));
+        snap.down_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi));
+    }
+    snap.heading_err_deg = rad_to_deg(wrap_angle(snap.route.heading - kUpHeadingRad));
+}
+
 WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
+    if (hooks_ != nullptr) {
+        if (auto custom = hooks_->custom_observe(frame, heading_)) {
+            return std::move(*custom);
+        }
+    }
     WhiteLineSnapshot snap{};
     snap.illum = estimate_ground_illumination(frame, safe_);
 
@@ -109,14 +151,7 @@ WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
     }
 
     snap.route = std::move(obs);
-    const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
-    if (!pm.empty()) {
-        snap.up_px = count_arm_pixels(pm, snap.route.feet, scale_, kUpHeadingRad);
-        snap.left_px = count_arm_pixels(pm, snap.route.feet, scale_, wrap_angle(kUpHeadingRad - kPi * 0.5));
-        snap.right_px = count_arm_pixels(pm, snap.route.feet, scale_, wrap_angle(kUpHeadingRad + kPi * 0.5));
-        snap.down_px = count_arm_pixels(pm, snap.route.feet, scale_, wrap_angle(kUpHeadingRad + kPi));
-    }
-    snap.heading_err_deg = rad_to_deg(wrap_angle(snap.route.heading - kUpHeadingRad));
+    populate_white_line_snapshot_arms(snap, scale_);
     return snap;
 }
 
@@ -126,26 +161,7 @@ void drag_camera_yaw_calibrated(VirtualJoystick& joy,
                                 double px_per_deg,
                                 const std::function<bool()>& stop_probe,
                                 const std::function<void(double)>& wait_fn) {
-    if (!std::isfinite(yaw_deg) || std::abs(yaw_deg) < 12.0) return;
-    const double sign = (yaw_deg >= 0.0) ? 1.0 : -1.0;
-    const double abs_deg = std::abs(yaw_deg);
-    const double dz = std::clamp(deadzone_px, 80.0, 230.0);
-    const double k = std::clamp(px_per_deg, 0.45, 2.50);
-    // 自适应镜头水平转镜曲线：dx = eff_dz + |deg| * k（小角 <45° 平滑收紧死区防止微调过冲；>120° 才拆多拍，
-    // 单拍 dx 严格 <= 275px < kMaxCameraSegDx720(280)，避免 drag_camera 内部静默拆成 2 段导致过转与双倍耗时）。
-    const int chunks = (abs_deg > 120.0)
-                           ? std::clamp(static_cast<int>(std::ceil(abs_deg / 95.0)), 2, 4)
-                           : 1;
-    const double per_chunk_deg = abs_deg / static_cast<double>(chunks);
-    const double eff_dz = (per_chunk_deg < 45.0)
-                              ? (dz * (0.82 + 0.18 * (per_chunk_deg / 45.0)))
-                              : dz;
-    const double chunk_dx = sign * std::clamp(eff_dz + per_chunk_deg * k, 130.0, 275.0);
-    joy.release_all(TouchReleaseReason::SharpTurn);
-    for (int ci = 0; ci < chunks && (!stop_probe || !stop_probe()); ++ci) {
-        (void)joy.drag_camera(chunk_dx, 0.0, 8, 0.012, /*resume_move=*/false);
-        if (wait_fn) wait_fn(0.08); // 纯镜头旋转渲染稳定节拍，触控跨指防吞由 L0 TouchGuard 统一保障
-    }
+    (void)drag_yaw_calibrated(joy, yaw_deg, deadzone_px, px_per_deg, stop_probe, wait_fn);
 }
 
 void WhiteLineNavigator::drag_yaw_calibrated(double yaw_deg) {
@@ -158,40 +174,16 @@ void WhiteLineNavigator::drag_yaw_calibrated(double yaw_deg) {
 
 namespace wl_detail {
 
-// 12 扇区（30° 步进）罗盘臂探测：在拐角/歧义/丢线态仍能精准读出最强白线延伸方向
-std::pair<double, int> find_dominant_arm_deg(const ImageView& mask,
-                                             Point feet,
-                                             double scale,
-                                             int prefer_sign) {
-    if (mask.empty()) return {0.0, 0};
-    int best_px = -1;
-    double best_deg = 0.0;
-    for (int k = 0; k < 12; ++k) {
-        const double deg = -180.0 + static_cast<double>(k) * 30.0;
-        const double ang = wrap_angle(kUpHeadingRad + deg * (kPi / 180.0));
-        const int px = count_arm_pixels(mask, feet, scale, ang);
-        const bool tie_prefer =
-            (px == best_px && prefer_sign != 0 &&
-             ((prefer_sign < 0 && deg < 0.0) || (prefer_sign > 0 && deg > 0.0)));
-        if (px > best_px || tie_prefer) {
-            best_px = px;
-            best_deg = deg;
-        }
-    }
-    return {best_deg, std::max(0, best_px)};
-}
-
-// 非后向宽角罗盘探测：扫描 [-105°, -30°] 与 [+30°, +105°]（排除 ±120°~180° 身后来路），
-// 防止因相机残余偏角导致 90° 拐角落在 ±100°~±110° 时被狭角 left_px/right_px 漏检，同时不把真尽头的来路误判为拐角
-std::pair<double, int> find_side_compass_arm_deg(const ImageView& mask,
-                                                 Point feet,
-                                                 double scale,
-                                                 int prefer_sign) {
-    if (mask.empty()) return {0.0, 0};
-    constexpr double kAnglesDeg[] = {-105.0, -90.0, -60.0, -30.0, 30.0, 60.0, 90.0, 105.0};
+// 统一罗盘臂扫描原语：遍历候选角度集合（相对正上方 -PI/2），返回最强白线方向（度）与臂像素数。
+std::pair<double, int> find_best_arm_deg(const ImageView& mask,
+                                         Point feet,
+                                         double scale,
+                                         std::span<const double> angles_deg,
+                                         int prefer_sign) {
+    if (mask.empty() || angles_deg.empty()) return {0.0, 0};
     int best_px = 0;
     double best_deg = 0.0;
-    for (double deg : kAnglesDeg) {
+    for (double deg : angles_deg) {
         const double ang = wrap_angle(kUpHeadingRad + deg * (kPi / 180.0));
         const int px = count_arm_pixels(mask, feet, scale, ang);
         const bool tie_prefer =
@@ -204,39 +196,43 @@ std::pair<double, int> find_side_compass_arm_deg(const ImageView& mask,
     }
     return {best_deg, best_px};
 }
-
-// 前半平面罗盘臂探测（仅扫描 [-max_abs_deg, +max_abs_deg]，步进 15°，绝不看身后来路 ±120°~180°）：
-// 防止转镜未转满 90° 时因透视下身后来路像素面积更大而误选 ±150° 提前放弃校准。
-std::pair<double, int> find_forward_cone_arm_deg(const ImageView& mask,
-                                                 Point feet,
-                                                 double scale,
-                                                 double max_abs_deg,
-                                                 int prefer_sign) {
-    if (mask.empty()) return {0.0, 0};
-    int best_px = 0;
-    double best_deg = 0.0;
-    const int steps = std::max(1, static_cast<int>(std::floor(max_abs_deg / 15.0)));
-    for (int k = -steps; k <= steps; ++k) {
-        const double deg = static_cast<double>(k) * 15.0;
-        const double ang = wrap_angle(kUpHeadingRad + deg * (kPi / 180.0));
-        const int px = count_arm_pixels(mask, feet, scale, ang);
-        const bool tie_prefer =
-            (px == best_px && px > 0 && prefer_sign != 0 &&
-             ((prefer_sign < 0 && deg < 0.0) || (prefer_sign > 0 && deg > 0.0)));
-        if (px > best_px || tie_prefer) {
-            best_px = px;
-            best_deg = deg;
-        }
-    }
-    return {best_deg, best_px};
-}
-
 
 } // namespace wl_detail
+
+namespace {
+
+// 测量脚底沿指定单位方向 (dir_x, dir_y) 的白线延伸距离（归一化至 720p 像素，供 PR #1047 180° 过冲判定复用）。
+double measure_white_line_extent_720(const ImageView& mask,
+                                     Point feet,
+                                     double scale,
+                                     double dir_x,
+                                     double dir_y) noexcept {
+    if (mask.empty() || mask.channels() != 1 || scale <= 0.0) return 0.0;
+    double best = 0.0;
+    for (double r = 20.0 * scale; r <= 240.0 * scale; r += 6.0 * scale) {
+        int hits = 0;
+        for (double off = -18.0 * scale; off <= 18.0 * scale; off += 3.0 * scale) {
+            const int px = static_cast<int>(std::lround(feet.x + dir_x * r - dir_y * off));
+            const int py = static_cast<int>(std::lround(feet.y + dir_y * r + dir_x * off));
+            if (px >= 0 && px < mask.width() && py >= 0 && py < mask.height() &&
+                mask.row(py)[px] != 0) {
+                ++hits;
+            }
+        }
+        if (hits >= 2) best = r / scale;
+    }
+    return best;
+}
+
+} // namespace
 
 void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
     double turn_deg = initial_turn_deg;
     const int init_sign = (initial_turn_deg >= 0.0) ? 1 : -1;
+    const bool is_quarter_turn =
+        std::isfinite(initial_turn_deg) &&
+        std::abs(initial_turn_deg) >= 65.0 && std::abs(initial_turn_deg) <= 115.0;
+    bool overshoot_corrected = false;
     int final_up_px = 0;
     int final_status = -1;
     int final_rem_deg = 0;
@@ -253,6 +249,37 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
         final_up_px = snap.up_px;
         final_status = static_cast<int>(snap.route.status);
         const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
+
+        // PR #1047 L 形拐角 180° 过冲结构特征检测（必须先于 up_px >= 90 早退）：
+        // 若高敏设备首拍转镜过冲 ~180° 对准旧来路，正前方虽有长直白线，但原拐角腿会出现在反侧且预期侧无线；
+        // 命中时立刻收紧自适应灵敏度并反向纠偏 90°，防止原路走回。
+        if (iter == 0 && is_quarter_turn && !overshoot_corrected) {
+            Image fallback_wl;
+            ImageView ov_mask = pm;
+            if (ov_mask.empty()) {
+                fallback_wl = extract_soil_sandwich_white_line(f.view(), {}, ctx_.mapper);
+                ov_mask = fallback_wl.view();
+            }
+            if (!ov_mask.empty()) {
+                const double ahead_px = measure_white_line_extent_720(ov_mask, snap.route.feet, scale_, 0.0, -1.0);
+                const double behind_px = measure_white_line_extent_720(ov_mask, snap.route.feet, scale_, 0.0, 1.0);
+                const double left_px = measure_white_line_extent_720(ov_mask, snap.route.feet, scale_, -1.0, 0.0);
+                const double right_px = measure_white_line_extent_720(ov_mask, snap.route.feet, scale_, 1.0, 0.0);
+                const bool opposite_branch = (init_sign > 0 ? left_px : right_px) >= 55.0;
+                const bool expected_back_branch = (init_sign > 0 ? right_px : left_px) >= 55.0;
+                if (looks_like_corner_180_overshoot(
+                        ahead_px, behind_px, opposite_branch, expected_back_branch, init_sign)) {
+                    overshoot_corrected = true;
+                    adaptive_yaw_px_per_deg_ = std::clamp(adaptive_yaw_px_per_deg_ * 0.55, 0.55, 1.05);
+                    adaptive_yaw_deadzone_px_ = std::clamp(adaptive_yaw_deadzone_px_ * 0.85, 110.0, 182.0);
+                    adaptive_yaw_samples_ = 0;
+                    detail::emit_warn(
+                        ctx_, cfg_.task_label + "：检测到拐角疑似 180° 过冲，重置转向灵敏度并反向纠偏 90°");
+                    turn_deg = -static_cast<double>(init_sign) * 90.0;
+                    continue;
+                }
+            }
+        }
 
         // 在线自适应灵敏度标定（抗发散保护）：
         // 仅在首拍 70°~105° 转镜后处于清晰 Follow 态（up_px >= 40 且 |残余偏角| <= 35°）时更新，
@@ -302,7 +329,7 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
         // 严禁扫到身后 ±120°~180° 旧来路导致过早退出或反向回转。
         if (iter < 2 && !pm.empty()) {
             const auto [fwd_deg, fwd_px] =
-                find_forward_cone_arm_deg(pm, snap.route.feet, scale_, 75.0, init_sign);
+                find_best_arm_deg(pm, snap.route.feet, scale_, kForwardCone75AnglesDeg, init_sign);
             if (fwd_px >= 24 && std::abs(fwd_deg) >= 18.0) {
                 final_rem_deg = static_cast<int>(std::lround(fwd_deg));
                 const double damp = (std::abs(fwd_deg) < 45.0) ? 0.80 : 0.92;
@@ -349,6 +376,10 @@ bool WhiteLineNavigator::advance_step_or_cruise(const LineObservation& step_rout
         }
         wait(step_route.bend ? 0.16 : 0.22);
         return !stopped();
+    }
+    if (cfg_.use_route_step_primitive) {
+        const bool moved = route_step(ctx_, joy_, step_route);
+        return moved && !stopped();
     }
     // 无障碍单指或显式步进模式：加长单步推杆时长 (>= 0.26s)，避免 < 0.1s 微步
     const double dur = step_route.bend ? 0.26 : 0.34;
@@ -405,7 +436,9 @@ WhiteLineRunStats WhiteLineNavigator::finish_ok(std::string_view reason) {
 
 WhiteLineRunStats WhiteLineNavigator::finish_err(std::string_view reason) {
     joy_.release_all();
-    detail::emit_err(ctx_, cfg_.task_label + "中止：" + std::string(reason));
+    if (!reason.empty() && !ctx_.should_stop()) {
+        detail::emit_err(ctx_, cfg_.task_label + "中止：" + std::string(reason));
+    }
     WhiteLineRunStats st{};
     st.completed = false;
     st.reason = std::string(reason);

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/shop_craft.hpp"
@@ -246,7 +247,7 @@ bool GlenSellVision::is_tile_occupied(const ImageView& frame_bgr, const Rect& ti
         const std::uint8_t* row = frame_bgr.row(y);
         for (int x = inner.x; x < inner.right(); ++x) {
             const std::uint8_t* p = row + x * frame_bgr.channels();
-            const double luma = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+            const double luma = common::luma_rec601(p[0], p[1], p[2]);
             sum += luma;
             sum_sq += luma * luma;
         }

@@ -9,6 +9,7 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
@@ -477,7 +478,7 @@ bool is_blank_or_flat_splash(const ImageView& fv, double* out_center_std = nullp
                 const int b = p[0], g = p[1], r = p[2];
                 if (b >= 238 && g >= 238 && r >= 238) ++white_cnt;
                 if (b <= 18 && g <= 18 && r <= 18) ++black_cnt;
-                lum = 0.114 * b + 0.587 * g + 0.299 * r;
+                lum = common::luma_rec601(p[0], p[1], p[2]);
             } else {
                 const int v = p[0];
                 if (v >= 238) ++white_cnt;

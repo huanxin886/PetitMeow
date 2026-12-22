@@ -1,4 +1,5 @@
 #include "petit/shop_craft.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/zh_text.hpp"
 
 #include <algorithm>
@@ -532,7 +533,7 @@ bool ShopVision::is_card_visually_sold_out(const ImageView& frame_bgr,
         for (int x = clamped.x; x < clamped.right(); ++x) {
             const std::uint8_t* p = row + x * frame_bgr.channels();
             const int b = p[0], g = p[1], r = p[2];
-            gray_sum += 0.114 * b + 0.587 * g + 0.299 * r;
+            gray_sum += common::luma_rec601(p[0], p[1], p[2]);
             if (r >= 200 && g >= 200 && b >= 180) {
                 ++cream_bright;
             }

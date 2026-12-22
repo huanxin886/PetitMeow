@@ -6,6 +6,9 @@
 #include <numbers>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+#include "petit/common/vision/mask_ops.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit {
@@ -30,20 +33,26 @@ bool perform_yaw_drag(TaskContext& ctx,
     if (drag_fn) {
         return drag_fn(dx);
     }
-    joy.release_all(TouchReleaseReason::SharpTurn);
-    int rem = dx;
-    constexpr int kChunkMaxPx = 260;
-    while (rem != 0 && !ctx.should_stop()) {
-        const int chunk = std::clamp(rem, -kChunkMaxPx, kChunkMaxPx);
-        if (!joy.drag_camera(static_cast<double>(chunk), 0.0, 6, 0.018, /*resume_move=*/false)) {
-            return false;
-        }
-        rem -= chunk;
-        if (rem != 0 && ctx.clock) {
-            ctx.clock->sleep_s(0.055);
-        }
-    }
-    return !ctx.should_stop();
+    nav::SegmentedYawConfig cfg{};
+    cfg.max_seg_px = 260.0;
+    cfg.min_rem_px = 0.5;
+    cfg.steps = 6;
+    cfg.step_dt_s = 0.018;
+    cfg.inter_seg_wait_s = 0.055;
+    cfg.release_before = true;
+    cfg.release_reason = TouchReleaseReason::SharpTurn;
+    cfg.stop_on_drag_fail = true;
+    const auto res = nav::drag_yaw_segmented(
+        joy,
+        static_cast<double>(dx),
+        cfg,
+        [&]() { return ctx.should_stop(); },
+        [&](double s) {
+            if (ctx.clock) {
+                ctx.clock->sleep_s(s);
+            }
+        });
+    return res.completed;
 }
 
 void sleep_yaw_settle(TaskContext& ctx, double seconds) {
@@ -69,7 +78,48 @@ double default_ppd_from_joy(const VirtualJoystick& joy) noexcept {
     return kYawDefaultPxPerDeg;
 }
 
+double median_slope_with_zero_prior(const std::vector<double>& slopes) {
+    if (slopes.empty()) {
+        return 0.0;
+    }
+    std::vector<double> values = slopes;
+    values.push_back(0.0);
+    std::sort(values.begin(), values.end());
+    const std::size_t n = values.size();
+    return (n % 2 == 1) ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
+}
+
 } // namespace
+
+std::optional<double> corner_leg_slope(CornerPoint near_xy,
+                                       CornerPoint far_xy,
+                                       CornerPoint player_xy,
+                                       double min_run_px,
+                                       double max_slope) noexcept {
+    const double run = far_xy.x - near_xy.x;
+    if (std::abs(run) < min_run_px || (near_xy.x - player_xy.x) * run < 0.0) {
+        return std::nullopt;
+    }
+    const double slope = (far_xy.y - near_xy.y) / run;
+    if (!std::isfinite(slope) || std::abs(slope) > max_slope) {
+        return std::nullopt;
+    }
+    return slope;
+}
+
+std::optional<double> corner_ahead_px(CornerPoint near_xy,
+                                      CornerPoint far_xy,
+                                      CornerPoint player_xy,
+                                      std::optional<double> leg_slope_override,
+                                      double min_run_px,
+                                      double max_slope) noexcept {
+    const auto raw_slope = corner_leg_slope(near_xy, far_xy, player_xy, min_run_px, max_slope);
+    if (!raw_slope.has_value()) {
+        return std::nullopt;
+    }
+    const double use_slope = leg_slope_override.value_or(*raw_slope);
+    return player_xy.y - (near_xy.y + (player_xy.x - near_xy.x) * use_slope);
+}
 
 std::optional<double> white_line_corner_leg_slope(const LineObservation& obs,
                                                   std::optional<Point> player_xy,
@@ -78,20 +128,13 @@ std::optional<double> white_line_corner_leg_slope(const LineObservation& obs,
     if (obs.status != RouteStatus::Follow || !obs.target_xy.has_value() || !obs.preview_xy.has_value()) {
         return std::nullopt;
     }
-    const double px_x = static_cast<double>(player_xy.has_value() ? player_xy->x : obs.feet.x);
-    const double tx = static_cast<double>(obs.target_xy->x);
-    const double ty = static_cast<double>(obs.target_xy->y);
-    const double qx = static_cast<double>(obs.preview_xy->x);
-    const double qy = static_cast<double>(obs.preview_xy->y);
-    const double run = qx - tx;
-    if (std::abs(run) < min_run_px || (tx - px_x) * run < 0.0) {
-        return std::nullopt;
-    }
-    const double slope = (qy - ty) / run;
-    if (!std::isfinite(slope) || std::abs(slope) > max_slope) {
-        return std::nullopt;
-    }
-    return slope;
+    const Point feet_pt = player_xy.value_or(obs.feet);
+    return corner_leg_slope(
+        {static_cast<double>(obs.target_xy->x), static_cast<double>(obs.target_xy->y)},
+        {static_cast<double>(obs.preview_xy->x), static_cast<double>(obs.preview_xy->y)},
+        {static_cast<double>(feet_pt.x), static_cast<double>(feet_pt.y)},
+        min_run_px,
+        max_slope);
 }
 
 std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
@@ -99,38 +142,83 @@ std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
                                                  std::optional<double> leg_slope,
                                                  double min_run_px,
                                                  double max_slope) {
-    const auto slope = white_line_corner_leg_slope(obs, player_xy, min_run_px, max_slope);
-    if (!slope.has_value()) {
+    if (obs.status != RouteStatus::Follow || !obs.target_xy.has_value() || !obs.preview_xy.has_value()) {
         return std::nullopt;
     }
     const Point feet_pt = player_xy.value_or(obs.feet);
-    const double px_x = static_cast<double>(feet_pt.x);
-    const double px_y = static_cast<double>(feet_pt.y);
-    const double tx = static_cast<double>(obs.target_xy->x);
-    const double ty = static_cast<double>(obs.target_xy->y);
-    const double use_slope = leg_slope.value_or(*slope);
-    return px_y - (ty + (px_x - tx) * use_slope);
+    return corner_ahead_px(
+        {static_cast<double>(obs.target_xy->x), static_cast<double>(obs.target_xy->y)},
+        {static_cast<double>(obs.preview_xy->x), static_cast<double>(obs.preview_xy->y)},
+        {static_cast<double>(feet_pt.x), static_cast<double>(feet_pt.y)},
+        leg_slope,
+        min_run_px,
+        max_slope);
 }
 
-void WhiteLineCornerApproachState::reset_on_lost_or_dead_end() noexcept {
+void CornerApproachGuard::reset() noexcept {
+    corner_slopes.clear();
+    corner_steps = 0;
+    corner_stalls = 0;
+    corner_skip = false;
+    at_corner = false;
+    last_tap_ahead_px.reset();
+    last_tap_held_s = 0.0;
+}
+
+void CornerApproachGuard::reset_on_lost_or_dead_end() noexcept {
     last_tap_ahead_px.reset();
     last_tap_held_s = 0.0;
     corner_slopes.clear();
     at_corner = false;
 }
 
-void WhiteLineCornerApproachState::reset_after_pause() noexcept {
+void CornerApproachGuard::reset_after_pause() noexcept {
     last_tap_ahead_px.reset();
     last_tap_held_s = 0.0;
     corner_slopes.clear();
 }
 
-std::optional<double> WhiteLineCornerApproachState::evaluate_step(const LineObservation& obs,
-                                                                  bool align_camera,
-                                                                  bool pivoting,
-                                                                  bool after_pause,
-                                                                  double scale,
-                                                                  double held_s) {
+void CornerApproachGuard::observe_slope(std::optional<double> slope) {
+    if (!slope.has_value()) {
+        return;
+    }
+    if (corner_slopes.size() >= kMaxSlopeHistory) {
+        corner_slopes.erase(corner_slopes.begin());
+    }
+    corner_slopes.push_back(*slope);
+}
+
+double CornerApproachGuard::effective_slope() const {
+    return median_slope_with_zero_prior(corner_slopes);
+}
+
+bool CornerApproachGuard::record_tap_progress(double prev_ahead_px,
+                                              double cur_ahead_px,
+                                              double min_progress_px,
+                                              int stall_taps_limit,
+                                              int max_steps) noexcept {
+    ++corner_steps;
+    const double moved = prev_ahead_px - cur_ahead_px;
+    if (moved < min_progress_px) {
+        ++corner_stalls;
+        if (corner_stalls >= stall_taps_limit) {
+            corner_skip = true;
+        }
+    } else {
+        corner_stalls = 0;
+    }
+    if (corner_steps >= max_steps) {
+        corner_skip = true;
+    }
+    return !corner_skip;
+}
+
+std::optional<double> CornerApproachGuard::evaluate_step(const LineObservation& obs,
+                                                         bool align_camera,
+                                                         bool pivoting,
+                                                         bool after_pause,
+                                                         double scale,
+                                                         double held_s) {
     const auto prev_tap_ahead = last_tap_ahead_px;
     const double prev_tap_held = last_tap_held_s;
     last_tap_ahead_px.reset();
@@ -147,18 +235,16 @@ std::optional<double> WhiteLineCornerApproachState::evaluate_step(const LineObse
     // 累帧收集斜率并额外计入一次水平先验 0.0 取中值，避免单帧歪斜导致过早转向或冲过拐点。
     std::vector<double> slopes = after_pause ? std::vector<double>{} : corner_slopes;
     if (slope.has_value()) {
+        if (slopes.size() >= kMaxSlopeHistory) {
+            slopes.erase(slopes.begin());
+        }
         slopes.push_back(*slope);
     }
     corner_slopes.clear();
 
     std::optional<double> ahead;
     if (slope.has_value()) {
-        std::vector<double> with_level = slopes;
-        with_level.push_back(0.0);
-        std::sort(with_level.begin(), with_level.end());
-        const size_t n = with_level.size();
-        const double med_slope =
-            (n % 2 == 1) ? with_level[n / 2] : 0.5 * (with_level[n / 2 - 1] + with_level[n / 2]);
+        const double med_slope = median_slope_with_zero_prior(slopes);
         ahead = white_line_corner_ahead_px(obs, std::nullopt, med_slope, 36.0 * safe_scale);
     }
 
@@ -277,13 +363,7 @@ std::optional<double> estimate_route_yaw_deg(const ImageView& frame,
     const int w = wl.width();
     const int h = wl.height();
     const ImageView wlv = wl.view();
-    int wl_count = 0;
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = wlv.row(y);
-        for (int x = 0; x < w; ++x) {
-            if (row[x] != 0) ++wl_count;
-        }
-    }
+    const int wl_count = common::mask_count_nonzero(wlv);
     if (wl_count < 40) {
         if (!clock_free) {
             return std::nullopt;
@@ -308,7 +388,7 @@ std::optional<double> estimate_route_yaw_deg(const ImageView& frame,
 
     auto luma = [&](int x, int y) -> double {
         const std::uint8_t* p = frame.row(y) + x * 3;
-        return 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+        return common::luma_rec601(p[0], p[1], p[2]);
     };
 
     const bool use_wl_gate = (wl_count >= 40);

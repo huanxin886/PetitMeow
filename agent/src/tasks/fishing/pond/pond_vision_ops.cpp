@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/paving.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "../water_mask_common.hpp"
@@ -156,30 +157,16 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water,
 std::optional<PondCornerPoint> water_mask_centroid_720(const ImageView& water_mask,
                                                        Size frame,
                                                        double scale) noexcept {
-    if (water_mask.empty() || water_mask.channels() != 1 || frame.empty() || scale <= 0.0) {
+    if (frame.empty() || scale <= 0.0) {
         return std::nullopt;
     }
-    const int mw = water_mask.width();
-    const int mh = water_mask.height();
-    double sx = 0.0;
-    double sy = 0.0;
-    int cnt = 0;
-    for (int y = 0; y < mh; ++y) {
-        const std::uint8_t* row = water_mask.row(y);
-        for (int x = 0; x < mw; ++x) {
-            if (row[x] != 0) {
-                sx += static_cast<double>(x) + 0.5;
-                sy += static_cast<double>(y) + 0.5;
-                ++cnt;
-            }
-        }
-    }
-    if (cnt < 24) {
+    const auto c = common::mask_centroid_norm(water_mask);
+    if (!c.valid || c.count < 24) {
         return std::nullopt;
     }
     const double inv_s = 1.0 / std::max(0.25, scale);
-    const double fx = (sx / static_cast<double>(cnt)) * (static_cast<double>(frame.width) / static_cast<double>(mw));
-    const double fy = (sy / static_cast<double>(cnt)) * (static_cast<double>(frame.height) / static_cast<double>(mh));
+    const double fx = (c.cx_px + 0.5) * (static_cast<double>(frame.width) / static_cast<double>(water_mask.width()));
+    const double fy = (c.cy_px + 0.5) * (static_cast<double>(frame.height) / static_cast<double>(water_mask.height()));
     return PondCornerPoint{fx * inv_s, fy * inv_s};
 }
 

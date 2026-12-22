@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
@@ -16,6 +17,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/craft_shop/shop_nav_internal.hpp"
 
 namespace fs = std::filesystem;
 
@@ -1181,6 +1183,35 @@ PETIT_TEST(WaveP1ZhTextNormalizeShopTextHandoff) {
     EXPECT_EQ(petit::normalize_shop_text("鳳梨種子"), std::string("菠萝种子"));
     EXPECT_EQ(petit::normalize_shop_text("高麗菜種子"), std::string("卷心菜种子"));
     EXPECT_EQ(petit::normalize_shop_text("繽紛園藝"), std::string("缤纷园艺"));
+}
+
+// Wave D2 盲审 P2 回归：等亮度色差（ΔB=+20, ΔR=-8，Rec.601 亮度差 <1.0）必须被 3 通道 BGR MAD 识别，严禁误命中 ShopCardCache
+PETIT_TEST(WaveD2IsoluminantCardShiftRejectsShopCardCache) {
+    const petit::Rect card_roi{500, 200, 80, 80};
+    petit::Image frame_a(1280, 720, 3);
+    frame_a.fill_bgr(100, 120, 140);
+    petit::Image frame_b = frame_a.clone();
+    // ΔB=+20, ΔG=0, ΔR=-8 -> Rec.601 亮度差 = |0.114*20 - 0.299*8| = 0.112 < 1.0，但 3 通道 BGR MAD = (20+0+8)/3 ≈ 9.33 > 2.0
+    frame_b.fill_rect_bgr(card_roi, 120, 120, 132);
+
+    const double gray_mad = petit::common::mean_absdiff_roi_gray(frame_a.view(), frame_b.view(), card_roi);
+    EXPECT_TRUE(gray_mad < 1.0);
+
+    const double bgr_mad = petit::ShopVision::compute_card_crop_mean_abs_diff(
+        frame_a.view(), frame_b.view(), card_roi);
+    EXPECT_TRUE(bgr_mad > 2.0);
+    EXPECT_TRUE(std::abs(bgr_mad - (28.0 / 3.0)) < 1e-6);
+
+    petit::ShopCardHit hit{};
+    hit.click_pt = {540, 240};
+    hit.estimated_card_box = card_roi;
+    petit::detail::shop::ShopCardCache cache{};
+    cache.store("土豆种子", hit, frame_a, 10.0);
+    EXPECT_FALSE(cache.take("土豆种子", frame_b.view(), 10.1).has_value());
+
+    // 对照：未变色同帧在有效时间窗内仍正常命中单次缓存
+    cache.store("土豆种子", hit, frame_a, 10.2);
+    EXPECT_TRUE(cache.take("土豆种子", frame_a.view(), 10.3).has_value());
 }
 
 int main() {

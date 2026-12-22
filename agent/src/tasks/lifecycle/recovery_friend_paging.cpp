@@ -6,34 +6,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "petit/image.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
 
 namespace {
-
-// BGR 转 OpenCV 8-bit HSV（H∈[0,179], S∈[0,255], V∈[0,255]）。
-inline void bgr_to_hsv_cv(int b, int g, int r, int& out_h, int& out_s, int& out_v) noexcept {
-    const int mx = std::max({b, g, r});
-    const int mn = std::min({b, g, r});
-    const int diff = mx - mn;
-    out_v = mx;
-    out_s = (mx > 0) ? ((diff * 255) / mx) : 0;
-    if (diff == 0) {
-        out_h = 0;
-        return;
-    }
-    double h_deg = 0.0;
-    if (mx == r) {
-        h_deg = 60.0 * (static_cast<double>(g - b) / static_cast<double>(diff));
-    } else if (mx == g) {
-        h_deg = 120.0 + 60.0 * (static_cast<double>(b - r) / static_cast<double>(diff));
-    } else {
-        h_deg = 240.0 + 60.0 * (static_cast<double>(r - g) / static_cast<double>(diff));
-    }
-    if (h_deg < 0.0) h_deg += 360.0;
-    out_h = std::clamp(static_cast<int>(std::lround(h_deg * 0.5)), 0, 179);
-}
 
 std::string compact_text(std::string_view sv) {
     std::string out;
@@ -81,8 +59,8 @@ bool is_visitor_tab_active(const ImageView& frame_bgr, const CoordMapper& mapper
             const std::uint8_t* row = frame_bgr.row(y);
             for (int x = roi.x; x < roi.right(); ++x) {
                 const std::uint8_t* p = row + x * sc;
-                int h = 0, s = 0, v = 0;
-                bgr_to_hsv_cv(p[0], p[1], p[2], h, s, v);
+                std::uint8_t h = 0, s = 0, v = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
                 ++total;
                 if (h >= 12 && h <= 42 && s >= 80 && v >= 130) {
                     ++gold;
@@ -161,8 +139,8 @@ std::optional<int> detect_selected_friend_y_720(const ImageView& frame_bgr,
             const std::uint8_t* row = frame_bgr.row(marker_roi.y + dy);
             for (int x = marker_roi.x; x < marker_roi.right(); ++x) {
                 const std::uint8_t* p = row + x * sc;
-                int h = 0, s = 0, v = 0;
-                bgr_to_hsv_cv(p[0], p[1], p[2], h, s, v);
+                std::uint8_t h = 0, s = 0, v = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
                 if (h >= 12 && h <= 40 && s >= 90 && v >= 140) {
                     row_hits[static_cast<std::size_t>(dy)] += 1;
                     row_min_x[static_cast<std::size_t>(dy)] = std::min(row_min_x[static_cast<std::size_t>(dy)], x);

@@ -13,6 +13,7 @@
 
 #include "petit/common/input/input_guards.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
@@ -80,7 +81,7 @@ bool slot_has_portrait(const ImageView& frame_bgr,
             const double dg = static_cast<double>(p[1]) - bg_g;
             const double dr = static_cast<double>(p[2]) - bg_r;
             if (db * db + dg * dg + dr * dr > 900.0) ++diff_px;
-            const double luma = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+            const double luma = common::luma_rec601(p[0], p[1], p[2]);
             luma_sum += luma;
             luma_sq += luma * luma;
             ++total;

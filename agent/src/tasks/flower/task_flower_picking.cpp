@@ -10,8 +10,11 @@
 #include <vector>
 
 #include "../task_internal.hpp"
+#include "petit/common/math/angle.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/camera_control.hpp"
+#include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 
@@ -45,31 +48,20 @@ bool parse_sun_hours_pair(std::string_view raw, int& out_sunrise, int& out_sunse
     return true;
 }
 
-double wrap_angle(double a) noexcept {
-    return std::remainder(a, 2.0 * kPi);
-}
-
 } // namespace
 
 double flower_corner_yaw_dx(double turn_deg) noexcept {
-    if (!std::isfinite(turn_deg) || std::abs(turn_deg) < 12.0) return 0.0;
-    const double sign = (turn_deg >= 0.0) ? 1.0 : -1.0;
-    return sign * std::clamp(145.0 + std::abs(turn_deg) * 1.05, 165.0, 260.0);
+    return compute_linear_yaw_dx_720(turn_deg, 145.0, 1.05, 12.0, 165.0, 260.0);
 }
 
 double flower_side_facing_angle(double heading_rad, int side_sign) noexcept {
-    if (side_sign == 0) return wrap_angle(heading_rad);
+    if (side_sign == 0) return petit::common::wrap_rad_pi(heading_rad);
     const double delta = (side_sign < 0) ? (-kPi * 0.5) : (kPi * 0.5);
-    return wrap_angle(heading_rad + delta);
+    return petit::common::wrap_rad_pi(heading_rad + delta);
 }
 
 int flower_choose_corner_turn_sign(int left_arm_px, int right_arm_px, int min_arm_px) noexcept {
-    if (left_arm_px < min_arm_px && right_arm_px < min_arm_px) return 0;
-    if (left_arm_px >= min_arm_px && right_arm_px < min_arm_px) return -1;
-    if (right_arm_px >= min_arm_px && left_arm_px < min_arm_px) return 1;
-    if (static_cast<double>(left_arm_px) >= static_cast<double>(right_arm_px) * 1.25) return -1;
-    if (static_cast<double>(right_arm_px) >= static_cast<double>(left_arm_px) * 1.25) return 1;
-    return (left_arm_px >= right_arm_px) ? -1 : 1;
+    return choose_corner_turn_sign(left_arm_px, right_arm_px, min_arm_px, /*preferred_sign=*/0);
 }
 
 AutoFlowerPickingConfig AutoFlowerPickingConfig::from_json(std::string_view json_text) {

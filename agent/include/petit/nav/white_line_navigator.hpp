@@ -8,6 +8,7 @@
 
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
+#include "petit/nav/corner_turn_gate.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -126,6 +127,9 @@ struct WhiteLineSnapshot {
     double heading_err_deg = 0.0; // 相对正上方 (-PI/2) 的偏角 [-180, 180]
 };
 
+// 填充白线快照的四向臂长（up/left/right/down）与相对正上方偏角，供默认感知与自定义业务感知共用。
+void populate_white_line_snapshot_arms(WhiteLineSnapshot& snap, double scale);
+
 // 通用白线寻路配置
 struct WhiteLineNavConfig {
     std::string task_label = "白线寻路";
@@ -135,6 +139,15 @@ struct WhiteLineNavConfig {
     bool auto_jump = true;
     bool wood_stations = false;
     bool continuous_cruise = true; // 多指默认持续推杆巡航
+    bool complete_on_timeout = true; // 超时是否按正常完成结束
+    bool use_stall_guard = true;     // 是否启用内置滑动窗受阻守卫
+    bool use_route_step_primitive = false; // 点步模式是否直接委托 route_step
+    bool allow_corner_turns = true;  // 是否允许内核自动执行拐角转镜
+    int max_unchanged_frames = 4;    // 画面静止冻结保护阈值
+    double post_step_wait_s = 0.0;   // 点步推杆后的画面结算等待时长
+    int server_minute = -1;          // 服务器分钟（用于日照敏感回线，-1 表示默认）
+    int sunrise = 420;
+    int sunset = 960;
     double max_total_minutes = 60.0;
     int max_steps = 0; // 0 表示不限
     int corner_arm_min_px = 24;
@@ -145,7 +158,7 @@ struct WhiteLineNavConfig {
     double corner_cooldown_s = 1.2;
     double opposite_bounce_lock_s = 2.8;
     int post_turn_exit_steps = 2;
-    double straight_steer_clamp_deg = 22.0;
+    double straight_steer_clamp_deg = 22.0; // <= 0 表示保留原始 route.angle 不裁角
     StallGuardConfig stall_cfg{};
     std::string hot_reload_path = "/data/local/tmp/petit_white_line_tuning.json";
 };
@@ -153,6 +166,7 @@ struct WhiteLineNavConfig {
 enum class HookDecision {
     Continue,
     PauseAndAct,
+    SkipStep,
     Complete,
     Abort,
 };
@@ -175,6 +189,54 @@ struct WhiteLineRunStats {
 class IWhiteLineTaskHooks {
 public:
     virtual ~IWhiteLineTaskHooks() = default;
+
+    // 实机开局压完俯视角后、进入主巡线循环前调用（如砍树检查并自动切换镐斧）
+    virtual WhiteLineHookResult on_pitch_locked(VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 每轮巡线循环抓帧前调用（如砍树检查单站寻找超时）
+    virtual WhiteLineHookResult on_tick_begin() {
+        return {};
+    }
+
+    // 帧变化/运动检验回调：在存在上一帧基准时调用（供砍树执行低纹理 VO 进展与停滞检查）
+    virtual WhiteLineHookResult on_frame_motion(const ImageView& /*prev*/,
+                                                const ImageView& /*cur*/,
+                                                bool /*frame_changed*/,
+                                                VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 可选自定义单帧感知（返回 std::nullopt 时使用内核默认全时段融合感知）
+    virtual std::optional<WhiteLineSnapshot> custom_observe(const ImageView& /*frame*/,
+                                                            double /*heading*/) {
+        return std::nullopt;
+    }
+
+    // 可选自定义起步对齐：返回 std::nullopt 走默认 12 扇区罗盘；返回 true 表示已转镜需重抓下一帧；返回 false 表示已探测且无需转镜。
+    virtual std::optional<bool> on_startup_align(const ImageView& /*frame*/,
+                                                 const WhiteLineSnapshot& /*snap*/,
+                                                 VirtualJoystick& /*joy*/,
+                                                 double& /*heading*/) {
+        return std::nullopt;
+    }
+
+    // 可选自定义起步 180° 掉头：返回 std::nullopt 走默认掉头；返回 true 表示已掉头需重抓下一帧；返回 false 表示无需掉头。
+    virtual std::optional<bool> on_startup_flip_180(const ImageView& /*frame*/,
+                                                    const WhiteLineSnapshot& /*snap*/,
+                                                    VirtualJoystick& /*joy*/,
+                                                    double& /*heading*/) {
+        return std::nullopt;
+    }
+
+    // 脱线重获或回线引导推杆后回调（供砍树累计总步数与弯向记忆）
+    virtual WhiteLineHookResult on_recovery_step(int /*side_sign*/) {
+        return {};
+    }
+
+    // 断网重连或画面冻结恢复后通知业务钩子复位瞬态计数
+    virtual void on_network_recovered() {}
 
     // 任务开始、俯视角压完且首次跟线成功时调用（如采花起点先采一次）
     virtual WhiteLineHookResult on_start_ready(Image& /*frame*/,
@@ -251,6 +313,22 @@ private:
     void rotate_camera_to_vertical(double initial_turn_deg);
     void rotate_camera_180();
     bool advance_step_or_cruise(const LineObservation& step_route, bool force_step = false);
+    [[nodiscard]] bool is_turn_blocked(int turn_sign, bool check_repeat_spot) const noexcept;
+    std::optional<WhiteLineRunStats> execute_corner_turn(Image& frame,
+                                                         int turn_sign,
+                                                         double turn_deg,
+                                                         std::string_view log_msg,
+                                                         bool invoke_before_turn_hook,
+                                                         bool moved);
+    std::optional<WhiteLineRunStats> dispatch_step_progress_hook(const WhiteLineSnapshot& snap,
+                                                                 Image& prev_frame);
+    std::optional<WhiteLineRunStats> step_forward_resume(const Image& frame,
+                                                         const WhiteLineSnapshot& snap,
+                                                         Image& prev_frame,
+                                                         int& lost,
+                                                         bool& moved,
+                                                         std::string_view fail_msg);
+    WhiteLineRunStats finish_timeout_or_err(std::string_view fail_msg);
     void load_hot_reload_tuning();
     WhiteLineRunStats finish_ok(std::string_view reason);
     WhiteLineRunStats finish_err(std::string_view reason);
@@ -274,6 +352,7 @@ private:
     double adaptive_yaw_px_per_deg_ = 1.05;
     int adaptive_yaw_samples_ = 0;
     WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
+    CornerTurnGate corner_gate_{};
     SlidingWindowStallGuard stall_guard_;
     const InlandSegmenterAI* inland_ai_ = nullptr;
     NetworkReconnectGuard net_guard_{};

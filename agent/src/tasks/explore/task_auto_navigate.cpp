@@ -249,10 +249,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     double last_err_x = 0.0;
     double last_seen_t = -1e9;
     int scan_steps = 0;
-    bool sprinting = false;
     double walk_started_t = -1e9;
     double suppress_sprint_until = -1e9;
-    double last_sprint_cancel_t = -1e9;
     bool near_range_approach = false;
     bool close_settle_done = false;
     bool nudged_after_loss = false;
@@ -267,25 +265,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     double last_vo_stall_reprobe_t = -1e9;
     NetworkReconnectGuard net_guard{};
 
-    bool sprint_holding_c2 = false;
-    double sprint_hold_start_t = -1e9;
-    auto cancel_sprint_if_active = [&](double now_s) -> bool {
-        if (sprint_holding_c2) {
-            if (ctx.touch && ctx.touch->is_pressed(VirtualJoystick::kActionContact)) {
-                (void)ctx.touch->up(VirtualJoystick::kActionContact);
-            }
-            sprint_holding_c2 = false;
-            sprinting = false;
-            last_sprint_cancel_t = now_s;
-            return true;
-        }
-        if (sprinting && (now_s - last_sprint_cancel_t) >= 0.45) {
-            (void)stick.tap_slot("sprint_button", 0.04, true);
-            sprinting = false;
-            last_sprint_cancel_t = now_s;
-            return true;
-        }
-        return false;
+    auto nudge_pitch_down = [&]() {
+        (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
     };
 
     // 统一 0.16s 刹停复核交互提示/对话归属，防止疾跑惯性掠过目标。
@@ -344,10 +325,10 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (ctx.should_stop()) break;
         if (arr == ArrivalCheck::WrongDialogue) {
             stick.release_move();
-            sprinting = false;
+            stick.release_sprint_hold();
             const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
             if (rec.was_blocked && rec.recovered && !ctx.should_stop()) {
-                (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                nudge_pitch_down();
                 last_dlg_check_t = ctx.clock->now_s();
                 prev_frame = {};
                 nav_track.reset(last_dlg_check_t);
@@ -362,9 +343,9 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
             last_dlg_check_t = now;
             const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
             if (rec.was_blocked) {
-                sprinting = false;
+                stick.release_sprint_hold();
                 if (rec.recovered && !ctx.should_stop()) {
-                    (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                    nudge_pitch_down();
                 }
                 prev_frame = {};
                 nav_track.reset(ctx.clock->now_s());
@@ -374,7 +355,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (arr == ArrivalCheck::Arrived) {
             if (stick.is_moving() || near_range_approach) {
                 stick.release_move();
-                sprinting = false;
+                stick.release_sprint_hold();
                 bool stopped = false;
                 const auto recheck = settle_and_recheck_arrival("已到达目标信标附近", &stopped);
                 if (stopped) break;
@@ -419,8 +400,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                 nudged_after_loss = true;
                 suppress_sprint_until = now + 4.5;
                 stick.release_move();
-                (void)cancel_sprint_if_active(now);
-                sprinting = false;
+                (void)stick.cancel_sprint_if_active(0.45);
+                stick.release_sprint_hold();
                 for (int seg = 0; seg < 2 && !ctx.should_stop(); ++seg) {
                     (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 0.55, 0.175, /*release_after=*/(seg == 1));
                     if (has_nav) {
@@ -443,14 +424,14 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                 continue;
             }
             stick.release_move();
-            sprinting = false;
+            stick.release_sprint_hold();
             walk_started_t = -1e9;
             if (scan_steps >= 1) {
                 const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
                 if (rec.was_blocked) {
                     last_dlg_check_t = ctx.clock->now_s();
                     if (rec.recovered && !ctx.should_stop()) {
-                        (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                        nudge_pitch_down();
                     }
                     prev_frame = {};
                     nav_track.reset(last_dlg_check_t);
@@ -538,7 +519,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (behind || std::abs(err_x) > limit_err) {
             stick.release_move();
             commanded_walk = false;
-            sprinting = false;
+            stick.release_sprint_hold();
             walk_started_t = -1e9;
             double dx = behind ? std::copysign(300.0, err_x == 0.0 ? 1.0 : err_x)
                                : std::clamp(err_x * 0.48, -360.0, 360.0);
@@ -552,7 +533,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                 suppress_sprint_until = now + 4.5;
                 near_range_approach = true;
             }
-            const bool sprint_cancelled = (now < suppress_sprint_until) && cancel_sprint_if_active(now);
+            const bool sprint_cancelled =
+                (now < suppress_sprint_until) && stick.cancel_sprint_if_active(0.45);
             // 进入近距区 (by>=320) 首次刹停 0.16s 复核交互提示，防止疾跑惯性掠过友邻。
             if (by >= 320.0 && !close_settle_done && (walking || sprint_cancelled)) {
                 close_settle_done = true;
@@ -585,26 +567,10 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                     last_steer_dx = dx;
                 }
             }
-            if (sprint_holding_c2 && (now - sprint_hold_start_t) >= 3.2) {
-                // 手机端奔跑键已长按满 3.2s 完成常亮锁存，可安全释放 contact 2 保持奔跑态。
-                if (ctx.touch && ctx.touch->is_pressed(VirtualJoystick::kActionContact)) {
-                    (void)ctx.touch->up(VirtualJoystick::kActionContact);
-                }
-                sprint_holding_c2 = false;
-            }
-            if (cfg.allow_sprint && !sprinting && by < 275.0 &&
+            stick.poll_sprint_hold_latch();
+            if (cfg.allow_sprint && by < 275.0 &&
                 (now - walk_started_t) >= 1.1 && now >= suppress_sprint_until) {
-                if (stick.is_multitouch() && ctx.touch && ctx.mapper) {
-                    const Point sp = ctx.mapper->point("sprint_button");
-                    if (ctx.touch->down(VirtualJoystick::kActionContact, sp.x, sp.y)) {
-                        sprint_holding_c2 = true;
-                        sprint_hold_start_t = now;
-                        sprinting = true;
-                    }
-                } else {
-                    (void)stick.tap_slot("sprint_button", 0.04, true);
-                    sprinting = true;
-                }
+                (void)stick.maintain_sprint_hold(/*want_sprint=*/true);
             }
         }
 
@@ -620,22 +586,23 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                     const auto rec = recover_from_accidental_dialogue(
                         ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
                     if (rec.was_blocked) {
-                        sprinting = false;
+                        stick.release_sprint_hold();
                         last_dlg_check_t = ctx.clock->now_s();
                         if (rec.recovered && !ctx.should_stop()) {
-                            (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                            nudge_pitch_down();
                         }
                         stall_ticks = 0;
                         prev_frame = {};
                         nav_track.reset(last_dlg_check_t);
                         continue;
                     }
+                    const bool was_sprinting = stick.sprinting_state();
                     nav_track.flush_accessibility_pulse(
-                        stick.is_multitouch(), commanded_walk, walk_angle, walk_mag, sprinting);
+                        stick.is_multitouch(), commanded_walk, walk_angle, walk_mag, was_sprinting);
                     commanded_walk = false;
                     stick.release_move();
-                    const double back_s = sprinting ? 0.55 : 0.90;
-                    sprinting = false;
+                    stick.release_sprint_hold();
+                    const double back_s = was_sprinting ? 0.55 : 0.90;
                     (void)stick.step_move(VirtualJoystick::kPi * 0.5, 1.0, back_s);
                     const double strafe_ang = (flank_dir > 0) ? 0.0 : VirtualJoystick::kPi;
                     (void)stick.step_move(strafe_ang, 1.0, 1.45);
@@ -671,16 +638,16 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
             (now - last_vo_stall_reprobe_t) >= 2.0) {
             last_vo_stall_reprobe_t = now;
             nav_track.flush_accessibility_pulse(
-                stick.is_multitouch(), commanded_walk, walk_angle, walk_mag, sprinting);
+                stick.is_multitouch(), commanded_walk, walk_angle, walk_mag, stick.sprinting_state());
             commanded_walk = false;
             stick.release_move();
-            sprinting = false;
+            stick.release_sprint_hold();
             (void)nav_session->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false);
             nav_did_discrete_step = true;
         }
 
         nav_track.update_after_tick(stick, nav_did_discrete_step, commanded_walk, walk_angle, walk_mag,
-                                    std::move(cap.value), ctx.clock->now_s(), sprinting);
+                                    std::move(cap.value), ctx.clock->now_s(), stick.sprinting_state());
         ctx.clock->sleep_s(0.08);
     }
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/zh_text.hpp"
@@ -253,7 +254,7 @@ bool is_backpack_slot_occupied(const ImageView& frame_bgr,
     for (int y = cell.y; y < cell.y + cell.h; y += 2) {
         for (int x = cell.x; x < cell.x + cell.w; x += 2) {
             const std::uint8_t* p = frame_bgr.ptr(x, y);
-            const double luma = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+            const double luma = common::luma_rec601(p[0], p[1], p[2]);
             sum_luma += luma;
             sum_sq += luma * luma;
             std::uint8_t h = 0, s = 0, v = 0;

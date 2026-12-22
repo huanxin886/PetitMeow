@@ -4,8 +4,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/nav/pose_estimator.hpp"
 
 namespace petit::nav {
@@ -50,60 +53,16 @@ int count_arm_pixels(const ImageView& mask,
     return hits;
 }
 
-int choose_corner_turn_sign(int left_px, int right_px, int min_arm_px, int preferred_sign) {
-    const bool has_left = left_px >= min_arm_px;
-    const bool has_right = right_px >= min_arm_px;
-    if (!has_left && !has_right) return 0;
-    if (has_left && !has_right) return -1;
-    if (has_right && !has_left) return 1;
-    // 两侧均有臂时，若业务侧有偏好且该侧足够强（>= 另一侧 60%），尊重偏好；否则选像素更多的一侧
-    if (preferred_sign < 0 && left_px * 10 >= right_px * 6) return -1;
-    if (preferred_sign > 0 && right_px * 10 >= left_px * 6) return 1;
-    return (right_px > left_px) ? 1 : -1;
-}
-
 void erase_water_inplace(Image& mask, const ImageView& water_mask) {
-    if (mask.empty() || water_mask.empty() || water_mask.channels() != 1) return;
-    const int w = mask.width();
-    const int h = mask.height();
-    const int ww = water_mask.width();
-    const int wh = water_mask.height();
-    for (int y = 0; y < h; ++y) {
-        const int wy = std::clamp((y * wh) / h, 0, wh - 1);
-        const std::uint8_t* wrow = water_mask.row(wy);
-        std::uint8_t* mrow = mask.row(y);
-        for (int x = 0; x < w; ++x) {
-            const int wx = std::clamp((x * ww) / w, 0, ww - 1);
-            if (wrow[wx] > 0) mrow[x] = 0;
-        }
-    }
-}
-
-void or_mask_inplace(Image& dst, const ImageView& src) {
-    if (dst.empty() || src.empty() || dst.width() != src.width() || dst.height() != src.height()) {
+    if (mask.empty() || water_mask.empty() || mask.channels() != 1 || water_mask.channels() != 1) {
         return;
     }
-    const int w = dst.width();
-    const int h = dst.height();
-    for (int y = 0; y < h; ++y) {
-        std::uint8_t* d = dst.row(y);
-        const std::uint8_t* s = src.row(y);
-        for (int x = 0; x < w; ++x) {
-            if (s[x] > 0) d[x] = 255;
-        }
+    if (mask.width() == water_mask.width() && mask.height() == water_mask.height()) {
+        (void)common::mask_subtract_inplace(mask, water_mask);
+        return;
     }
-}
-
-int count_mask_nonzero(const ImageView& m) {
-    if (m.empty() || m.channels() != 1) return 0;
-    int cnt = 0;
-    for (int y = 0; y < m.height(); ++y) {
-        const std::uint8_t* row = m.row(y);
-        for (int x = 0; x < m.width(); ++x) {
-            if (row[x] > 0) ++cnt;
-        }
-    }
-    return cnt;
+    const Image scaled = resize(water_mask, mask.width(), mask.height(), InterpMode::Nearest);
+    (void)common::mask_subtract_inplace(mask, scaled.view());
 }
 
 } // namespace wl_detail
@@ -140,7 +99,7 @@ IlluminationStats estimate_ground_illumination(const ImageView& bgr_frame,
             ++hist_b[b];
             ++hist_g[g];
             ++hist_r[r];
-            const double l = 0.114 * b + 0.587 * g + 0.299 * r;
+            const double l = common::luma_rec601(b, g, r);
             sum_l += l;
             sum_l2 += l * l;
             ++count;
@@ -245,7 +204,7 @@ Image extract_adaptive_white_line_ridge(const ImageView& bgr_frame,
             const std::uint8_t* rp = raw_row + static_cast<std::size_t>(x) * static_cast<std::size_t>(src_ch);
             const int raw_c = std::max({rp[0], rp[1], rp[2]}) - std::min({rp[0], rp[1], rp[2]});
             const std::size_t idx = static_cast<std::size_t>(y * kWorkW + x);
-            luma[idx] = 0.114f * b + 0.587f * g + 0.299f * r;
+            luma[idx] = static_cast<float>(common::luma_rec601(b, g, r));
             chroma[idx] = static_cast<std::uint8_t>(std::min(wb_c, raw_c));
         }
     }
@@ -385,7 +344,7 @@ Image fuse_all_day_white_line_mask(const ImageView& bgr_frame,
         /*include_soil_sandwich=*/true,
         neural_soil_mask);
 
-    const int base_px = count_mask_nonzero(base.view());
+    const int base_px = common::mask_count_nonzero(base.view());
     const double area_scale =
         static_cast<double>(bgr_frame.width() * bgr_frame.height()) / (1280.0 * 720.0);
     const int rich_base_px = std::max(1500, static_cast<int>(std::lround(6000.0 * area_scale)));
@@ -400,7 +359,7 @@ Image fuse_all_day_white_line_mask(const ImageView& bgr_frame,
 
     // 存在耕土语义掩膜时，仅允许在耕土走廊附近吸纳 CV 亮脊，彻底隔离路外浅色方砖与花丛
     if (!neural_soil_mask.empty() && neural_soil_mask.channels() == 1) {
-        const int soil_nz = count_mask_nonzero(neural_soil_mask);
+        const int soil_nz = common::mask_count_nonzero(neural_soil_mask);
         const double soil_scale =
             static_cast<double>(neural_soil_mask.width() * neural_soil_mask.height()) / (1280.0 * 720.0);
         if (soil_nz >= std::max(150, static_cast<int>(std::lround(1200.0 * soil_scale)))) {
@@ -427,13 +386,13 @@ Image fuse_all_day_white_line_mask(const ImageView& bgr_frame,
     if (base_px >= min_seed_px) {
         // 用神经/耕土白线做空间门控，仅吸纳与之相连的光照不变脊线，补全黄昏/夜晚断口且零花丛误检
         Image gated = gate_cv_components_by_neural_seed(ridge.view(), base.view());
-        or_mask_inplace(base, gated.view());
+        (void)common::mask_or_inplace(base, gated.view());
         erase_water_inplace(base, water_mask);
         return base;
     }
     // 极端光照导致神经白线几乎零响应时，直接回退光照不变脊线骨架
     if (!base.empty()) {
-        or_mask_inplace(ridge, base.view());
+        (void)common::mask_or_inplace(ridge, base.view());
     }
     erase_water_inplace(ridge, water_mask);
     return ridge;
@@ -454,7 +413,7 @@ Image normalize_luma_for_motion(const ImageView& bgr_frame) {
             for (int x = 0; x < w; ++x) {
                 const std::uint8_t* p = s + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
                 d[x] = static_cast<std::uint8_t>(
-                    std::clamp(static_cast<int>(0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2]), 0, 255));
+                    std::clamp(static_cast<int>(common::luma_rec601(p[0], p[1], p[2])), 0, 255));
             }
         }
     }
@@ -540,17 +499,9 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
     const int x1 = w * 82 / 100;
     const int y0 = h * 18 / 100;
     const int y1 = h * 84 / 100;
-    double diff_sum = 0.0;
-    int cnt = 0;
-    for (int y = y0; y < y1; y += 4) {
-        const std::uint8_t* a = anchor_luma_.row(y);
-        const std::uint8_t* b = cur_luma.row(y);
-        for (int x = x0; x < x1; x += 4) {
-            diff_sum += std::abs(static_cast<int>(a[x]) - static_cast<int>(b[x]));
-            ++cnt;
-        }
-    }
-    const double mad = diff_sum / std::max(1, cnt);
+    const Rect ground_roi{x0, y0, x1 - x0, y1 - y0};
+    const double mad = common::mean_absdiff_roi_gray(
+        anchor_luma_.view(), cur_luma.view(), ground_roi, /*step=*/4, /*fallback=*/0.0);
 
     double disp_720 = 0.0;
     if (mad >= 1.5) {

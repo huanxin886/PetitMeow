@@ -29,8 +29,6 @@ constexpr double kWaypointAdvanceRadiusTiles = 0.65;
 constexpr double kUnanchoredSigmaXy = 2.5;
 constexpr double kUnanchoredSigmaYawDeg = 25.0;
 constexpr double kFallbackDegPerCamPx = 0.25;
-constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
-constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
 
 std::string format_opaque_island_key(std::string_view island_id) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -45,19 +43,6 @@ std::string format_opaque_island_key(std::string_view island_id) {
 
 double monotonic_now_s() noexcept {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-std::pair<bool, bool> check_adj_kind(const WeightedTraversableGrid& grid, int gx, int gy, GridCellKind target) {
-    bool adj8 = false;
-    for (int d = 0; d < 8; ++d) {
-        const int nx = gx + kDx8[d];
-        const int ny = gy + kDy8[d];
-        if (grid.in_bounds(nx, ny) && grid.cell_kind(nx, ny) == target) {
-            if (d < 4) return {true, true};
-            adj8 = true;
-        }
-    }
-    return {adj8, false};
 }
 
 template <typename AcceptFn>
@@ -780,7 +765,7 @@ std::optional<TileCoord> NavSession::find_nearest_building_approach_tile(TileCoo
 
     return scan_nearest_tile(grid_, qx, qy, [&](int gx, int gy, bool& pref) {
         if (!grid_.is_walkable(gx, gy)) return false;
-        const auto [adj8, adj4] = check_adj_kind(grid_, gx, gy, GridCellKind::Building);
+        const auto [adj8, adj4] = grid_detail::check_grid_adj_kind(grid_, gx, gy, GridCellKind::Building);
         if (!adj8 || !is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag_)) {
             return false;
         }

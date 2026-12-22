@@ -9,7 +9,9 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coastal_contour.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/image.hpp"
+#include "petit/nav/camera_control.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -29,45 +31,15 @@ double compute_dock_center_world_mad_gray(const ImageView& a, const ImageView& b
     const int x1 = w * 82 / 100;
     const int y0 = h * 20 / 100;
     const int y1 = h * 80 / 100;
-    const int step = std::max(2, h / 120);
-    const int cha = a.channels();
-    const int chb = b.channels();
-    double sum = 0.0;
-    int cnt = 0;
-    for (int y = y0; y < y1; y += step) {
-        const std::uint8_t* ra = a.ptr(0, y);
-        const std::uint8_t* rb = b.ptr(0, y);
-        for (int x = x0; x < x1; x += step) {
-            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(cha);
-            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(chb);
-            const double la = 0.114 * pa[0] + 0.587 * pa[1] + 0.299 * pa[2];
-            const double lb = 0.114 * pb[0] + 0.587 * pb[1] + 0.299 * pb[2];
-            sum += std::abs(la - lb);
-            ++cnt;
-        }
-    }
-    return (cnt > 0) ? (sum / static_cast<double>(cnt)) : -1.0;
+    const Rect roi{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+    return common::mean_absdiff_roi_gray(a, b, roi, std::max(2, h / 120), /*fallback=*/-1.0);
 }
 
 // 计算二值海面掩膜水平归一化质心 x ∈ [0, 1]（无足够海面像素时返回 std::nullopt）。
 std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small) noexcept {
-    if (mask_small.empty() || mask_small.width() <= 0 || mask_small.height() <= 0) return std::nullopt;
-    const int w = mask_small.width();
-    const int h = mask_small.height();
-    const int ch = mask_small.channels();
-    double sum_x = 0.0;
-    int cnt = 0;
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = mask_small.ptr(0, y);
-        for (int x = 0; x < w; ++x) {
-            if (row[static_cast<std::size_t>(x) * static_cast<std::size_t>(ch)] > 0) {
-                sum_x += static_cast<double>(x);
-                ++cnt;
-            }
-        }
-    }
-    if (cnt < 24) return std::nullopt;
-    return (sum_x / static_cast<double>(cnt)) / static_cast<double>(w);
+    const auto c = common::mask_centroid_norm(mask_small);
+    if (!c.valid || c.count < 24) return std::nullopt;
+    return c.cx_norm;
 }
 
 void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
@@ -75,16 +47,24 @@ void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double
     // R125：VirtualJoystick::drag_camera 带起步驻留，实测无 adb swipe 的 touchSlop 损耗，
     // 直接使用 effective_deg_per_camera_px720 (0.215 deg/px -> 837px=180°)，避免 0.78x 过转 50° 撞向码头右侧木箱堆。
     const double deg_per_px = std::max(0.08, stick.effective_deg_per_camera_px720());
-    double remaining = degrees / deg_per_px;
-    constexpr double kMaxSegPx720 = 260.0;
-    while (std::abs(remaining) >= 1.0 && !ctx.should_stop()) {
-        const double step = std::clamp(remaining, -kMaxSegPx720, kMaxSegPx720);
-        (void)stick.drag_camera(step, 0.0, 8, 0.018, /*resume_move=*/false);
-        remaining -= step;
-        if (std::abs(remaining) >= 1.0 && ctx.clock != nullptr && !ctx.should_stop()) {
-            ctx.clock->sleep_s(0.04);
-        }
-    }
+    nav::SegmentedYawConfig cfg{};
+    cfg.max_seg_px = 260.0;
+    cfg.min_rem_px = 1.0;
+    cfg.steps = 8;
+    cfg.step_dt_s = 0.018;
+    cfg.inter_seg_wait_s = 0.04;
+    cfg.stop_on_drag_fail = false;
+    (void)nav::drag_yaw_degrees(
+        stick,
+        degrees,
+        deg_per_px,
+        cfg,
+        [&]() { return ctx.should_stop(); },
+        [&](double s) {
+            if (ctx.clock != nullptr) {
+                ctx.clock->sleep_s(s);
+            }
+        });
 }
 
 struct DockCoastProbe {

@@ -495,5 +495,45 @@ bool try_nav_shore_recovery(TaskContext& ctx, VirtualJoystick& stick, NavSession
                             std::string_view task_tag, bool stalled, bool target_missing,
                             bool out_of_zone_only, int& io_stall_attempts, bool& out_arrived);
 
+namespace grid_detail {
+
+inline constexpr int kGridDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+inline constexpr int kGridDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+
+// 检查栅格 (gx, gy) 的 8-邻域与 4-邻域是否命中 pred(nx, ny)，返回 {adj8, adj4}。
+template <typename Pred>
+inline std::pair<bool, bool> check_grid_neighbor_adj(const WeightedTraversableGrid& grid,
+                                                     int gx,
+                                                     int gy,
+                                                     Pred&& pred) {
+    bool adj8 = false;
+    for (int d = 0; d < 8; ++d) {
+        const int nx = gx + kGridDx8[d];
+        const int ny = gy + kGridDy8[d];
+        if (grid.in_bounds(nx, ny) && pred(nx, ny)) {
+            if (d < 4) return {true, true};
+            adj8 = true;
+        }
+    }
+    return {adj8, false};
+}
+
+inline std::pair<bool, bool> check_grid_adj_kind(const WeightedTraversableGrid& grid,
+                                                 int gx,
+                                                 int gy,
+                                                 GridCellKind target) {
+    return check_grid_neighbor_adj(
+        grid, gx, gy, [&](int nx, int ny) { return grid.cell_kind(nx, ny) == target; });
+}
+
+inline bool has_grid_neighbor_kind8(const WeightedTraversableGrid& grid,
+                                    int gx,
+                                    int gy,
+                                    GridCellKind target) {
+    return check_grid_adj_kind(grid, gx, gy, target).first;
+}
+
+} // namespace grid_detail
+
 } // namespace nav
 } // namespace petit

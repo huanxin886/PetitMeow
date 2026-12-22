@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/common/vision/morphology.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/white_line_navigator.hpp"
@@ -1107,35 +1108,11 @@ Image align_binary_mask_nearest(const ImageView& mask, int dst_w, int dst_h) {
 }
 
 void or_binary_mask_inplace(Image& dst, const ImageView& src) {
-    if (dst.empty() || src.empty() || dst.channels() != 1 || src.channels() != 1 ||
-        dst.width() != src.width() || dst.height() != src.height()) {
-        return;
-    }
-    for (int y = 0; y < dst.height(); ++y) {
-        std::uint8_t* drow = dst.row(y);
-        const std::uint8_t* srow = src.row(y);
-        for (int x = 0; x < dst.width(); ++x) {
-            if (srow[x] != 0) {
-                drow[x] = 255;
-            }
-        }
-    }
+    (void)common::mask_or_inplace(dst, src);
 }
 
 void subtract_binary_mask_inplace(Image& dst, const ImageView& excl) {
-    if (dst.empty() || excl.empty() || dst.channels() != 1 || excl.channels() != 1 ||
-        dst.width() != excl.width() || dst.height() != excl.height()) {
-        return;
-    }
-    for (int y = 0; y < dst.height(); ++y) {
-        std::uint8_t* drow = dst.row(y);
-        const std::uint8_t* erow = excl.row(y);
-        for (int x = 0; x < dst.width(); ++x) {
-            if (erow[x] != 0) {
-                drow[x] = 0;
-            }
-        }
-    }
+    (void)common::mask_subtract_inplace(dst, excl);
 }
 
 constexpr int kSoilCvW = 480;

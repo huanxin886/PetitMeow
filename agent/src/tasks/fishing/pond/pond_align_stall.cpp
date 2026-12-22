@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 #include <string>
+
+#include "petit/common/vision/mask_ops.hpp"
 
 namespace petit::pond_internal {
 
@@ -160,6 +163,46 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             return PondFlow::ContinueTick;
         }
     }
+    struct CandidateFollowPick {
+        std::optional<LineObservation> route;
+        bool preserved_water_side = false;
+    };
+    auto pick_follow_route_from_candidates = [&](const double* candidates,
+                                                 std::size_t count,
+                                                 bool allow_side_fallback,
+                                                 double max_turn_rad = 0.0) -> CandidateFollowPick {
+        CandidateFollowPick pick{};
+        std::optional<LineObservation> fallback_follow;
+        for (std::size_t i = 0; i < count; ++i) {
+            auto resolved = observe_pond_route(frame, candidates[i], scene);
+            if (resolved.status != RouteStatus::Follow) {
+                continue;
+            }
+            if (ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                continue;
+            }
+            if (max_turn_rad > 0.0 &&
+                std::abs(std::remainder(resolved.heading - heading, 2.0 * std::numbers::pi)) >= max_turn_rad) {
+                continue;
+            }
+            if (locked_water_side == 0 ||
+                heading_preserves_water_side(
+                    scene_water_view, geometry, cur_feet, resolved.heading, locked_water_side, cur_scale)) {
+                pick.route = std::move(resolved);
+                pick.preserved_water_side = true;
+                return pick;
+            }
+            if (allow_side_fallback && !fallback_follow.has_value()) {
+                fallback_follow = std::move(resolved);
+            }
+        }
+        if (allow_side_fallback && fallback_follow.has_value()) {
+            pick.route = std::move(fallback_follow);
+            pick.preserved_water_side = false;
+        }
+        return pick;
+    };
+
     // 开局尚未建立巡逻方向时，以 locked_water_side（水体在左/右）唯一确定沿白线前进方向。
     const bool startup_side_mismatch =
         !moved && route.status == RouteStatus::Follow && locked_water_side != 0 &&
@@ -177,29 +220,14 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             std::numbers::pi,
             std::numbers::pi * 0.5,
         };
-        std::optional<LineObservation> fallback_follow;
-        bool locked_follow = false;
-        for (const double cand_h : kStartupHeadings) {
-            auto resolved = observe_pond_route(frame, cand_h, scene);
-            if (resolved.status != RouteStatus::Follow) continue;
-            if (ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) continue;
-            if (locked_water_side == 0 ||
-                heading_preserves_water_side(
-                    scene_water_view, geometry, cur_feet, resolved.heading, locked_water_side, cur_scale)) {
-                route = std::move(resolved);
-                heading = route.heading;
-                locked_follow = true;
-                detail::emit_info(ctx, "开局按固定水体侧自动确定脚下白线巡逻方向");
-                break;
-            }
-            if (!fallback_follow.has_value()) {
-                fallback_follow = std::move(resolved);
-            }
-        }
-        if (!locked_follow && route.status != RouteStatus::Follow && fallback_follow.has_value()) {
-            route = std::move(*fallback_follow);
+        auto pick = pick_follow_route_from_candidates(
+            kStartupHeadings, std::size(kStartupHeadings), route.status != RouteStatus::Follow);
+        if (pick.route.has_value()) {
+            route = std::move(*pick.route);
             heading = route.heading;
-            detail::emit_info(ctx, "开局自动对齐脚下白线方向，开始沿线巡逻");
+            detail::emit_info(ctx,
+                              pick.preserved_water_side ? "开局按固定水体侧自动确定脚下白线巡逻方向"
+                                                        : "开局自动对齐脚下白线方向，开始沿线巡逻");
         }
     } else if (moved && (fishing_last_tick || just_water_cam_aligned) &&
                cfg.route_material == "white_line") {
@@ -234,31 +262,14 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 std::remainder(-std::numbers::pi * 0.5 - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
                                2.0 * std::numbers::pi),
             };
-            std::optional<LineObservation> fallback_follow;
-            bool locked_follow = false;
-            for (const double cand_h : cand_headings) {
-                auto resolved = observe_pond_route(frame, cand_h, scene);
-                if (resolved.status != RouteStatus::Follow) continue;
-                if (ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
-                    continue;
-                }
-                if (locked_water_side == 0 ||
-                    heading_preserves_water_side(
-                        scene_water_view, geometry, cur_feet, resolved.heading, locked_water_side, cur_scale)) {
-                    route = std::move(resolved);
-                    heading = route.heading;
-                    locked_follow = true;
-                    detail::emit_info(ctx, "钓后/转视角按固定水体侧重锁白线方向，继续沿线巡逻");
-                    break;
-                }
-                if (!fallback_follow.has_value()) {
-                    fallback_follow = std::move(resolved);
-                }
-            }
-            if (!locked_follow && route.status != RouteStatus::Follow && fallback_follow.has_value()) {
-                route = std::move(*fallback_follow);
+            auto pick = pick_follow_route_from_candidates(
+                cand_headings, std::size(cand_headings), route.status != RouteStatus::Follow);
+            if (pick.route.has_value()) {
+                route = std::move(*pick.route);
                 heading = route.heading;
-                detail::emit_info(ctx, "钓后/转视角自动重锁脚下白线方向，继续沿线巡逻");
+                detail::emit_info(ctx,
+                                  pick.preserved_water_side ? "钓后/转视角按固定水体侧重锁白线方向，继续沿线巡逻"
+                                                            : "钓后/转视角自动重锁脚下白线方向，继续沿线巡逻");
             }
         }
     }
@@ -279,31 +290,15 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             std::remainder(heading - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
                            2.0 * std::numbers::pi),
         };
-        std::optional<LineObservation> fallback_arm;
-        bool resolved_locked = false;
-        for (const double cand_h : cand_headings) {
-            auto resolved = observe_pond_route(frame, cand_h, scene);
-            if (resolved.status != RouteStatus::Follow ||
-                ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
-                continue;
-            }
-            if (locked_water_side == 0 ||
-                heading_preserves_water_side(
-                    scene_water_view, geometry, cur_feet, resolved.heading, locked_water_side, cur_scale)) {
-                route = std::move(resolved);
-                heading = route.heading;
-                resolved_locked = true;
-                detail::emit_info(ctx, "回线/入线遇双臂歧义，按固定水体侧选定单向前行航向恢复跟线");
-                break;
-            }
-            if (!fallback_arm.has_value()) {
-                fallback_arm = std::move(resolved);
-            }
-        }
-        if (!resolved_locked && fallback_arm.has_value()) {
-            route = std::move(*fallback_arm);
+        auto pick = pick_follow_route_from_candidates(
+            cand_headings, std::size(cand_headings), /*allow_side_fallback=*/true);
+        if (pick.route.has_value()) {
+            route = std::move(*pick.route);
             heading = route.heading;
-            detail::emit_info(ctx, "回线/入线遇双臂歧义，已沿无水侧有效航向恢复跟线");
+            detail::emit_info(ctx,
+                              pick.preserved_water_side
+                                  ? "回线/入线遇双臂歧义，按固定水体侧选定单向前行航向恢复跟线"
+                                  : "回线/入线遇双臂歧义，已沿无水侧有效航向恢复跟线");
         }
     }
     ts.guiding_back = false;
@@ -407,11 +402,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             }
             bool narrow_rim_fallback = false;
             if (!backout_ang.has_value() && !scene.white_line_mask.empty()) {
-                int wl_cnt = 0;
-                for (int y = 0; y < scene.white_line_mask.height(); ++y) {
-                    const auto* r = scene.white_line_mask.row(y);
-                    for (int x = 0; x < scene.white_line_mask.width(); ++x) wl_cnt += (r[x] > 0);
-                }
+                const int wl_cnt = common::mask_count_nonzero(scene.white_line_mask.view());
                 if (wl_cnt >= 400) {
                     // 窄白线石沿（如池塘与蓝砖下沉庭院夹缝）双侧均被分割判为邻水时，允许沿原路反向撤离 2 步脱困。
                     backout_ang = std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi);
@@ -537,21 +528,13 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                     std::remainder(heading - static_cast<double>(pref_turn) * (std::numbers::pi * 0.5),
                                    2.0 * std::numbers::pi),
                 };
-                std::optional<LineObservation> best_alt;
-                for (const double cand_h : corner_candidates) {
-                    const auto cand_r = observe_pond_route(frame, cand_h, scene);
-                    if (cand_r.status != RouteStatus::Follow) continue;
-                    if (ray_hits_water(scene_water_view, geometry, cur_feet, cand_r.angle, cur_scale, false)) continue;
-                    const double turn_rad =
-                        std::abs(std::remainder(cand_r.heading - heading, 2.0 * std::numbers::pi));
-                    if (turn_rad >= 2.10) continue; // 严禁 120° 以上误掉头
-                    if (!heading_preserves_water_side(scene_water_view, geometry, cur_feet, cand_r.heading,
-                                                      locked_water_side, cur_scale)) {
-                        continue;
-                    }
-                    best_alt = cand_r;
-                    break;
-                }
+                std::optional<LineObservation> best_alt =
+                    pick_follow_route_from_candidates(
+                        corner_candidates,
+                        std::size(corner_candidates),
+                        /*allow_side_fallback=*/false,
+                        /*max_turn_rad=*/2.10)
+                        .route;
                 if (!best_alt.has_value() && same_spot_ping_pong >= 2) {
                     const auto rev_r = observe_pond_route(frame, *recent_gb_angle, scene);
                     if (rev_r.status == RouteStatus::Follow &&
