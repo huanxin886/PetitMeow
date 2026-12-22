@@ -437,6 +437,7 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     if (has_env_object) {
         apply_managed_env_vars(env_map);
     }
+    (void)petit::common::sync_runtime_log_level_from_env();
     petit::common::OperationTracer::refresh_enabled_from_env();
 
     auto read_cfg = [&](const char* key, const char* fallback) -> std::string {
@@ -499,19 +500,23 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
                 sink.emit_line(line, false);
             }
         }));
-    // 绑定 L0 全局诊断日志器，将底层与离线探针辅助诊断统一汇入运行时日志汇。
+    // 绑定 L0 全局诊断日志器，将底层与离线探针辅助诊断统一汇入运行时日志汇（保持敏感词脱敏一致）。
     petit::common::Logger::instance().set_sink(
         [sink = log_sink](petit::common::LogLevel /*level*/,
                           std::string_view tag,
                           std::string_view msg,
                           bool to_stderr) {
+            const std::string clean_msg = petit::common::sanitize_sensitive_text(msg);
+            if (clean_msg.empty()) {
+                return;
+            }
             const std::string_view eff_tag = tag.empty() ? std::string_view("petit-agent") : tag;
             std::string line;
-            line.reserve(eff_tag.size() + msg.size() + 4u);
+            line.reserve(eff_tag.size() + clean_msg.size() + 4u);
             line.push_back('[');
             line.append(eff_tag);
             line.append("] ");
-            line.append(msg);
+            line.append(clean_msg);
             sink.emit_line(line, to_stderr);
         });
 
@@ -560,15 +565,23 @@ MaaBool run_guarded_action(MaaContext* context,
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
     const std::string action_name = (name != nullptr && name[0] != '\0') ? std::string(name) : std::string("unknown");
+    (void)petit::common::sync_runtime_log_level_from_env();
     // 动作入口一次性冻结 active_task.json 快照，防止退出重读时串写后继任务结果文件。
     const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
-    const std::string ctx_execution_id = entry_active.has_value() ? entry_active->execution_id : std::string{};
+    const std::string env_run_id = petit::common::trim_ascii(get_env_str("PETIT_RUN_ID"));
+    const std::string ctx_execution_id =
+        (entry_active.has_value() && !entry_active->execution_id.empty()) ? entry_active->execution_id : env_run_id;
     const std::string ctx_task_name =
         (entry_active.has_value() && !entry_active->task_name.empty()) ? entry_active->task_name : action_name;
     const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
     const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const std::string ctx_trace_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_TRACE_ID"), petit::common::kMaxTraceIdLen);
+    const std::string ctx_span_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_SPAN_ID"), petit::common::kMaxSpanIdLen);
     const petit::common::ScopedLogContext log_ctx_guard(
-        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt);
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt,
+        /*round_index=*/-1, /*op_stage=*/{}, ctx_trace_id, ctx_span_id);
     const auto started_at = std::chrono::steady_clock::now();
     auto elapsed_ms_now = [&]() -> std::int64_t {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -726,16 +739,24 @@ MaaBool run_start_game_action(MaaContext* context,
                               void* trans_arg) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
+    (void)petit::common::sync_runtime_log_level_from_env();
     const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
-    const std::string ctx_execution_id = entry_active.has_value() ? entry_active->execution_id : std::string{};
+    const std::string env_run_id = petit::common::trim_ascii(get_env_str("PETIT_RUN_ID"));
+    const std::string ctx_execution_id =
+        (entry_active.has_value() && !entry_active->execution_id.empty()) ? entry_active->execution_id : env_run_id;
     const std::string ctx_task_name =
         (entry_active.has_value() && !entry_active->task_name.empty())
             ? entry_active->task_name
             : std::string("PetitStartGame");
     const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
     const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const std::string ctx_trace_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_TRACE_ID"), petit::common::kMaxTraceIdLen);
+    const std::string ctx_span_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_SPAN_ID"), petit::common::kMaxSpanIdLen);
     const petit::common::ScopedLogContext log_ctx_guard(
-        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt);
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt,
+        /*round_index=*/-1, /*op_stage=*/{}, ctx_trace_id, ctx_span_id);
     auto op_tracer = std::make_unique<petit::common::OperationTracer>(
         ctx_task_name, "PetitStartGame", "lifecycle", petit::common::ProtocolEmitter{});
     const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());

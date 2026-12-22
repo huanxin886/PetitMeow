@@ -108,6 +108,9 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             /*log_unconfirmed_eat=*/true);
 
         const auto hr = run_woodcut_hold_chop(ctx_, joy, frame, hold_opts, hold_cb);
+        PETIT_DBG_LOG(ctx_, "[WOODCUT] hold_chop ok=" + std::to_string(hr.ok() ? 1 : 0) +
+                                " hit=" + std::to_string(hr.hit_confirmed ? 1 : 0) +
+                                " ai_station=" + std::to_string(ai_station_mode ? 1 : 0));
         if (!hr.ok()) {
             return fatal(hr.reason.empty() ? "长按挥斧中止" : hr.reason);
         }
@@ -140,6 +143,10 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             }
             const auto feedback = detect_chop_hit_feedback(before.view(), frame.view(), t->bbox, false);
             const bool new_pickup_appeared = !had_pickup_before && ops_.has_pickup_pill(frame.view());
+            PETIT_DBG_LOG(ctx_, "[WOODCUT] tap_chop idx=" + std::to_string(i + 1) + "/" +
+                                    std::to_string(cfg_.hits_per_tree) + " hit=" +
+                                    std::to_string(feedback.hit ? 1 : 0) + " new_pickup=" +
+                                    std::to_string(new_pickup_appeared ? 1 : 0));
             if (!feedback.hit && !new_pickup_appeared) {
                 return fatal("树干未响应，停止补砍");
             }
@@ -232,6 +239,8 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
         return false;
     }
 
+    PETIT_DBG_LOG(ctx, "[WOODCUT] dispatch route=" + cfg.route_style + " walk=" + cfg.line_walk +
+                           " detector=" + cfg.line_detector + " chop=" + cfg.chop_mode);
     if (cfg.route_style == "orchard_select") {
         return nav::run_woodcut_orchard_route(ctx, cfg);
     }

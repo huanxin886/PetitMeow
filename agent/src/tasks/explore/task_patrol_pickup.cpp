@@ -394,6 +394,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             // 1. 严禁涉水：前方水 >= 0.22 或脚下水 >= 0.20 立即向内陆急转 ±190。
             if (coast.ahead_water_ratio >= 0.22 || coast.feet_water_ratio >= 0.20) {
                 ++res.water_evades;
+                PETIT_DBG_LOG(ctx, "[PICKUP] water_evade ahead=" + std::to_string(static_cast<int>(std::lround(coast.ahead_water_ratio * 100.0))) + "% feet=" + std::to_string(static_cast<int>(std::lround(coast.feet_water_ratio * 100.0))) + "%");
                 if (now - last_water_log_t >= 5.0) {
                     last_water_log_t = now;
                     detail::emit_info(ctx, "防涉水急转内陆（累计避水 " + std::to_string(res.water_evades) + " 次）");
@@ -421,6 +422,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
                 prev_out_of_zone = out_of_zone;
                 if (out_of_zone && now >= nav_recovery_cooldown_until) {
+                    PETIT_DBG_LOG(ctx, "[PICKUP] out_of_zone_recover stalls=" + std::to_string(stall_ticks) + " lost=" + std::to_string(lost_streak));
                     did_nav_recovery = true;
                     if (run_shore_recovery(cap.value, stall_ticks >= 5, lost_streak >= 6,
                                            /*out_of_zone_only=*/(lost_streak < 6 && stall_ticks < 5),
@@ -558,6 +560,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                     // 远距目标：轻转视角靠近（将 dx 留至下拍 record_motion 与 VO 融合，避免偏航重复计入）。
                     const double dx = std::clamp((target_tag->box.center().x - fv.width() * 0.5) / s * 0.30, -140.0, 140.0);
+                    PETIT_DBG_LOG(ctx, "[PICKUP] steer_far_target dist_px=" + std::to_string(static_cast<int>(std::lround(dist_px))) + " dx=" + std::to_string(static_cast<int>(std::lround(dx))));
                     (void)stick.drag_camera(dx, 0.0, 3, 0.014, true);
                     const bool pushed = stick.walk_forward(1.0);
                     if (nav.active()) {

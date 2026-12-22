@@ -12,6 +12,7 @@
 
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/tasks.hpp"
 #include "../task_internal.hpp"
@@ -187,27 +188,7 @@ Result<fs::path> resolve_radiant_screenshot_dir(const TaskContext& ctx, std::str
 }
 
 void mask_bottom_right_uid(Image& img) {
-    if (img.empty() || img.channels() < 3) {
-        return;
-    }
-    const int w = img.width();
-    const int h = img.height();
-    const int ch = img.channels();
-    // 同步 App UidMasker (1010..1280, 675..720 @ 1280x720)，同时完整覆盖上游 [1140,700,140,20] 区域。
-    const int left = std::clamp(static_cast<int>(std::floor(static_cast<double>(w) * (1010.0 / 1280.0))), 0, w);
-    const int top = std::clamp(static_cast<int>(std::floor(static_cast<double>(h) * (675.0 / 720.0))), 0, h);
-    for (int y = top; y < h; ++y) {
-        std::uint8_t* row = img.row(y);
-        for (int x = left; x < w; ++x) {
-            std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-            p[0] = 0;
-            p[1] = 0;
-            p[2] = 0;
-            if (ch >= 4) {
-                p[3] = 255;
-            }
-        }
-    }
+    common::mask_bottom_right_uid(img);
 }
 
 RadiantScreenshotSaveResult save_radiant_catch_screenshot(TaskContext& ctx,

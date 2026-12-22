@@ -485,6 +485,8 @@ bool scan_extended_major_category(TaskContext& ctx,
             if (!after.ok() || after.value.empty()) break;
             const double delta = sidebar_strip_delta(before.value.view(), after.value.view(), sidebar, *ctx.mapper);
             if (delta < kSidebarDeltaThreshold) {
+                PETIT_DBG_LOG(ctx, "[ALBUM] sidebar_low_delta scroll=" + std::to_string(scroll_i) +
+                                       " streak=" + std::to_string(sidebar_stuck + 1));
                 if (++sidebar_stuck >= 2) break;
                 continue;
             }
@@ -588,6 +590,8 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                         header_joined += hh.text;
                     }
                     if (album_header_matches_local_count(header_joined, it->second)) {
+                        PETIT_DBG_LOG(ctx, "[ALBUM] skip_cached cat=" + cat + " owned=" +
+                                               std::to_string(it->second.owned));
                         res.skipped_categories.push_back(cat);
                         res.skipped_counts[cat] = it->second.owned;
                         emit_album_skipped(ctx, cat, it->second.owned);
@@ -634,6 +638,8 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                 const Point dismiss_pt = album_reward_dismiss_point(*ctx.mapper);
                 (void)ctx.touch->click(dismiss_pt.x, dismiss_pt.y);
                 ++res.popups_dismissed;
+                PETIT_DBG_LOG(ctx, "[ALBUM] dismiss_reward_popup total=" +
+                                       std::to_string(res.popups_dismissed));
                 ctx.clock->sleep_s(0.35);
                 continue;
             }

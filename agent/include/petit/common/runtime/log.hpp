@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -34,6 +35,63 @@ constexpr const char* log_level_to_string(LogLevel level) noexcept {
     }
     return "INFO";
 }
+
+// 运行期默认最低日志级别：编译期定义 PETIT_DEBUG_LOG 时默认 Debug，否则默认 Info。
+constexpr LogLevel default_runtime_log_level() noexcept {
+#ifdef PETIT_DEBUG_LOG
+    return LogLevel::Debug;
+#else
+    return LogLevel::Info;
+#endif
+}
+
+// 过滤严重度阶梯：Debug(0) < Info/Ok(1) < Warn(2) < Error(3)。
+constexpr int log_level_rank(LogLevel level) noexcept {
+    switch (level) {
+    case LogLevel::Debug: return 0;
+    case LogLevel::Info: return 1;
+    case LogLevel::Ok: return 1;
+    case LogLevel::Warn: return 2;
+    case LogLevel::Error: return 3;
+    }
+    return 1;
+}
+
+namespace detail {
+extern std::atomic<std::uint8_t> g_runtime_log_level;
+} // namespace detail
+
+// 线程安全原子读取/更新当前运行期最低日志级别（热路径仅一次 memory_order_relaxed 读）。
+[[nodiscard]] inline LogLevel runtime_log_level() noexcept {
+    const auto raw = detail::g_runtime_log_level.load(std::memory_order_relaxed);
+    if (raw <= static_cast<std::uint8_t>(LogLevel::Ok)) {
+        return static_cast<LogLevel>(raw);
+    }
+    return default_runtime_log_level();
+}
+
+inline void set_runtime_log_level(LogLevel level) noexcept {
+    const auto raw = static_cast<std::uint8_t>(level);
+    const LogLevel safe = (raw <= static_cast<std::uint8_t>(LogLevel::Ok))
+                              ? level
+                              : default_runtime_log_level();
+    detail::g_runtime_log_level.store(static_cast<std::uint8_t>(safe), std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline bool is_log_enabled(LogLevel level) noexcept {
+    return log_level_rank(level) >= log_level_rank(runtime_log_level());
+}
+
+[[nodiscard]] inline bool is_debug_log_enabled() noexcept {
+    return is_log_enabled(LogLevel::Debug);
+}
+
+// 解析日志级别字符串（支持 "debug"/"info"/"warn"/"warning"/"error"/"err"，大小写无关；非法时回退 fallback）。
+[[nodiscard]] LogLevel parse_log_level(std::string_view raw,
+                                       LogLevel fallback = default_runtime_log_level()) noexcept;
+
+// 从环境变量 PETIT_LOG_LEVEL 读取并同步运行期最低日志级别（未设置或非法时回落默认初值）。
+LogLevel sync_runtime_log_level_from_env() noexcept;
 
 // 线程安全日志限流器：按 (module, error_code) 维度在固定窗口（默认 5 秒）内聚合重复错误。
 // 首次命中立即放行；窗口内重复命中被折叠计数；窗口到期或 flush 时携带 repeat_count 汇总放行，防止日志洪泛。

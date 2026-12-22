@@ -206,6 +206,10 @@ private:
             }
             ++picked;
             ++total_harvests;
+            PETIT_DBG_LOG(ctx, "[FLOWER] pickup_hold attempt=" + std::to_string(attempt + 1) +
+                                   " total=" + std::to_string(total_harvests) + " pt=(" +
+                                   std::to_string(pill->center().x) + "," +
+                                   std::to_string(pill->center().y) + ")");
             wait(0.35);
             if (stopped()) break;
             Image next = capture();
@@ -255,6 +259,9 @@ private:
                 "白线自动采花：本停靠点长按拾取 " + std::to_string(stop_picks) +
                     " 次（累计 " + std::to_string(total_harvests) + " 次，已前进 " +
                     std::to_string(last_forward_steps) + " 步）");
+        } else {
+            PETIT_DBG_LOG(ctx, "[FLOWER] stop_no_pickup sides=" + cfg.harvest_sides +
+                                   " steps=" + std::to_string(last_forward_steps));
         }
         return !stopped();
     }

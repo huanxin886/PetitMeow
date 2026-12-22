@@ -15,7 +15,9 @@
 #include <utility>
 
 #include "petit/common/json/json_extract.hpp"
+#include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
@@ -1544,6 +1546,14 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
                         "策略 pause_on_any 检测到 " + std::to_string(res.progress.unknown) +
                             " 项未知状态（UNKNOWN），已暂停分批排程");
     }
+    if (::petit::common::is_debug_log_enabled() && ctx.log) {
+        ::petit::common::ProtocolEmitter(ctx.log).emit_level_log(
+            ::petit::common::LogLevel::Debug,
+            "[BLUEPRINT] diff_done snap=" + res.snapshot_status +
+                " pending=" + std::to_string(res.progress.pending) +
+                " unknown=" + std::to_string(res.progress.unknown) +
+                " paused=" + std::to_string(res.execution_paused ? 1 : 0));
+    }
 
     // 5. 拓扑分批预演：未暂停时按 batch_limit（1..10）切分安全待建批次；未知格绝不编入批次。
     if (!res.execution_paused) {
@@ -1637,6 +1647,11 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
 
     if (cfg.execution_mode == BlueprintExecutionMode::VerifiedBatch) {
         if (!res.calibration_gate.live_write_allowed) {
+            if (::petit::common::is_debug_log_enabled() && ctx.log) {
+                ::petit::common::ProtocolEmitter(ctx.log).emit_level_log(
+                    ::petit::common::LogLevel::Debug,
+                    "[BLUEPRINT] calibration_gate_blocked batches=" + std::to_string(res.planned_batches.size()));
+            }
             res.calibration_gate_blocked = true;
             return fail_with(std::string(kCalibrationGateBlockedCode),
                              std::string(kCalibrationGateBlockedMessageCn), true);

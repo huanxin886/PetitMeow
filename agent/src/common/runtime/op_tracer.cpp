@@ -728,7 +728,7 @@ JsonValue OperationTracer::build_round_metrics_json(const RoundMetricsSnapshot& 
     obj.set("round_index", snap.round_index);
     obj.set("round_ms", round2(snap.round_ms));
     obj.set("slow_round", snap.slow_round);
-
+    attach_trace_context_fields(obj);
     JsonValue ops = JsonValue::array();
     for (const auto& op : snap.ops) {
         JsonValue item = JsonValue::object();
@@ -755,7 +755,7 @@ JsonValue OperationTracer::build_task_timing_json() const {
     obj.set("domain", snap.domain);
     obj.set("rounds", snap.rounds);
     obj.set("elapsed_ms", round2(snap.elapsed_ms));
-
+    attach_trace_context_fields(obj);
     JsonValue ops = JsonValue::array();
     for (const auto& op : snap.ops) {
         JsonValue item = JsonValue::object();

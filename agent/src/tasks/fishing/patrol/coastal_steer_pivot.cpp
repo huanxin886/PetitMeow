@@ -281,7 +281,7 @@ TickFlow CoastalPatrolSession::run_contour_pivot_step(CoastalTickState& ts, cons
             ctx, "[PATROL_EVT] pivot tick=" + std::to_string(turn_in_place_ticks) +
                      " side=" + (side == OceanSide::Left ? "L" : "R") +
                      " roll=" + std::to_string(rolling_pivot ? 1 : 0) +
-                     " b=" + std::to_string(static_cast<int>(std::lround(eff_b))) +
+                     " b=" + std::to_string(static_cast<int>(std::lround(p.eff_b))) +
                      "° pb=" + std::to_string(static_cast<int>(std::lround(contour_plan->preview_bearing_deg))) +
                      "° aw=" + std::to_string(static_cast<int>(std::lround(coast.ahead_corridor_water_ratio * 100.0))) +
                      "% spr_g=" + std::to_string(sprint_curve_guard ? 1 : 0) +

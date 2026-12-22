@@ -735,6 +735,10 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (!cap.ok() || cap.value.empty()) {
             ++consecutive_cap_err;
             hud_streak = 0;
+            if (consecutive_cap_err == 1 || (consecutive_cap_err % 5) == 0) {
+                PETIT_DBG_LOG(ctx, "[START_GAME] capture_err streak=" +
+                                       std::to_string(consecutive_cap_err));
+            }
             if (consecutive_cap_err >= 20) {
                 res.success = false;
                 res.world_ready = false;
@@ -791,9 +795,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (dismissed) {
                 hud_streak = 0;
+                PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
                 continue;
             }
             ++hud_streak;
+            PETIT_DBG_LOG(ctx, "[START_GAME] hud_streak=" + std::to_string(hud_streak) + "/" +
+                                   std::to_string(needed_hud));
             if (hud_streak == 1 && needed_hud > 1) {
                 ctx.emit_log("首次检测到主世界特征: " + *hud_reason + "，等待二次确认……");
             }
@@ -946,9 +953,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (dismissed) {
                 hud_streak = 0;
+                PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
                 continue;
             }
             ++hud_streak;
+            PETIT_DBG_LOG(ctx, "[START_GAME] hud_streak=" + std::to_string(hud_streak) + "/" +
+                                   std::to_string(needed_hud));
             if (hud_streak >= needed_hud) {
                 res.success = true;
                 res.world_ready = true;

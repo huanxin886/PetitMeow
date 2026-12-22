@@ -404,6 +404,9 @@ bool run_cook_preflight(TaskContext& ctx,
                 else ++res.stage2_clicks;
                 const double now_done = ctx.clock->now_s();
                 preflight_ctrl.on_acted(d, now_done);
+                PETIT_DBG_LOG(ctx, "[COOK_PRE] act kind=" + std::to_string(static_cast<int>(d.kind)) +
+                                       " pt=(" + std::to_string(d.click_pt.x) + "," + std::to_string(d.click_pt.y) +
+                                       ") cd_ms=" + std::to_string(static_cast<int>(std::lround(d.cooldown_s * 1000.0))));
                 next_skip_at = now_done + d.cooldown_s;
                 if (d.kind != MobileCookingSkipController::Kind::Stage2) {
                     start_deadline = std::min(hard_start_deadline, std::max(start_deadline, now_done + 4.0));
@@ -459,6 +462,8 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
         const double now = ctx.clock->now_s();
         if (cfg.idle_timeout_s > 0.0 && (now - last_seen) >= cfg.idle_timeout_s) {
             res.stop_reason = "idle_timeout";
+            detail::emit_info(ctx, "烹饪辅助空闲超时，安全结束（已完成 " +
+                                       std::to_string(res.dishes_completed) + " 道）");
             break;
         }
 
@@ -510,6 +515,9 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
                 }
                 (void)ctx.touch->click(sk->click_pt.x, sk->click_pt.y);
                 ++res.skips;
+                PETIT_DBG_LOG(ctx, "[COOK_ASSIST] skip_click count=" + std::to_string(res.skips) +
+                                       " pt=(" + std::to_string(sk->click_pt.x) + "," +
+                                       std::to_string(sk->click_pt.y) + ")");
                 armed_until = now + 15.0;
                 last_act = now;
                 last_seen = now;
@@ -527,6 +535,7 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
                 if (ctx.should_stop()) break;
                 (void)ctx.touch->click(safe_cont_pt.x, safe_cont_pt.y);
                 ++res.rewards;
+                PETIT_DBG_LOG(ctx, "[COOK_ASSIST] reward_click count=" + std::to_string(res.rewards));
                 saw_reward_in_dish = true;
                 reward_miss_streak = 0;
                 last_act = now;
@@ -653,6 +662,9 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
                 }
                 (void)ctx.touch->click(sk->click_pt.x, sk->click_pt.y);
                 ++res.skips;
+                PETIT_DBG_LOG(ctx, "[COOK_ASSIST] skip_click count=" + std::to_string(res.skips) +
+                                       " pt=(" + std::to_string(sk->click_pt.x) + "," +
+                                       std::to_string(sk->click_pt.y) + ")");
                 armed_until = now + 15.0;
                 last_act = now;
                 last_seen = now;
@@ -666,6 +678,7 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
             if (auto rw = ctx.vision->cooking.detect_reward(fv, *ctx.mapper); rw && (now - last_act) >= 0.40) {
                 (void)ctx.touch->click(safe_cont_pt.x, safe_cont_pt.y);
                 ++res.rewards;
+                PETIT_DBG_LOG(ctx, "[COOK_ASSIST] reward_click count=" + std::to_string(res.rewards));
                 saw_reward_in_dish = true;
                 reward_miss_streak = 0;
                 last_act = now;

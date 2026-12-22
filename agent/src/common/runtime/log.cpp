@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "petit/common/text/ascii_str.hpp"
@@ -20,6 +21,41 @@ double steady_now_seconds() noexcept {
 }
 
 } // namespace
+
+namespace detail {
+
+std::atomic<std::uint8_t> g_runtime_log_level{
+    static_cast<std::uint8_t>(default_runtime_log_level())};
+
+} // namespace detail
+
+LogLevel parse_log_level(std::string_view raw, LogLevel fallback) noexcept {
+    const std::string_view sv = trim_ascii_view(raw);
+    if (sv.empty()) {
+        return fallback;
+    }
+    if (ieq_ascii(sv, "debug")) {
+        return LogLevel::Debug;
+    }
+    if (ieq_ascii(sv, "info")) {
+        return LogLevel::Info;
+    }
+    if (ieq_ascii(sv, "warn") || ieq_ascii(sv, "warning")) {
+        return LogLevel::Warn;
+    }
+    if (ieq_ascii(sv, "error") || ieq_ascii(sv, "err")) {
+        return LogLevel::Error;
+    }
+    return fallback;
+}
+
+LogLevel sync_runtime_log_level_from_env() noexcept {
+    const LogLevel fallback = default_runtime_log_level();
+    const char* raw = std::getenv("PETIT_LOG_LEVEL");
+    const LogLevel resolved = (raw != nullptr) ? parse_log_level(raw, fallback) : fallback;
+    set_runtime_log_level(resolved);
+    return resolved;
+}
 
 Logger& Logger::instance() {
     static Logger inst;

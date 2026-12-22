@@ -609,7 +609,7 @@ PETIT_TEST(FixedFishingMissingFishModelWarnsAndRefusesBlindCast) {
 
     bool saw_missing_model_warn = false;
     for (const auto& l : logs) {
-        if (l.find("[warn]") != std::string::npos && l.find("fish_det.onnx") != std::string::npos) {
+        if (l.rfind("@@PETIT:WARN@@ ", 0) == 0 && l.find("fish_det.onnx") != std::string::npos) {
             saw_missing_model_warn = true;
         }
     }
@@ -911,7 +911,7 @@ PETIT_TEST(FixedFishingPostCatchRecenterWaterYawAndPitchSignedAndBounded) {
 
         bool saw_warn = false;
         for (const auto& l : logs) {
-            if (l.find("[warn]") != std::string::npos && l.find("未在视野周边检测到足够水面") != std::string::npos) {
+            if (l.rfind("@@PETIT:WARN@@ ", 0) == 0 && l.find("未在视野周边检测到足够水面") != std::string::npos) {
                 saw_warn = true;
             }
         }

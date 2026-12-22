@@ -302,6 +302,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     const auto ar = bundle.dialogue().advance(bundle.sctx(), tick_fp, dlg_policy);
                     if (ar.acted) {
                         ++res.dialogue_actions;
+                        PETIT_DBG_LOG(ctx, "[ASSIST] dialogue_advance total=" +
+                                               std::to_string(res.dialogue_actions) + " src=" +
+                                               std::to_string(static_cast<int>(dv.source)));
                         last_dlg_t = ctx.clock->now_s();
                         last_choice_blocked_kw.clear();
                     }
@@ -339,6 +342,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         er.outcome != services::EatOutcome::PolicyDisabled) {
                         eat_ran_this_tick = true;
                         if (er.food_bag_misopened) ++res.food_bag_misopens;
+                        PETIT_DBG_LOG(ctx, "[ASSIST] auto_eat outcome=" +
+                                               std::to_string(static_cast<int>(er.outcome)) +
+                                               " misopens=" + std::to_string(res.food_bag_misopens));
                         if (er.food_bag_circuit_broken || ctx.food->bag_backoff().paused()) {
                             res.food_bag_circuit_broken = true;
                         } else if (er.outcome == services::EatOutcome::AteRestored) {
@@ -390,6 +396,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 }
             }
             if (bite_by_ring || bite_by_icon) {
+                PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger ring=" + std::to_string(bite_by_ring ? 1 : 0) +
+                                       " icon=" + std::to_string(bite_by_icon ? 1 : 0));
                 FixedFishingConfig fcfg{};
                 const auto rr = run_reel_loop(ctx, fcfg, illum);
                 fish_btn_watcher.reset();
@@ -445,6 +453,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     } else {
                         ctx.vision->pickup.remember_rejected(ph->signature_36x10, now);
                         ++res.pickups_rejected;
+                        PETIT_DBG_LOG(ctx, "[ASSIST] pickup_rejected total=" +
+                                               std::to_string(res.pickups_rejected));
                     }
                 }
             } else if (ctx.ocr != nullptr && has_pickup_tpl) {

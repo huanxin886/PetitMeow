@@ -124,6 +124,7 @@ public:
             }
             wait(0.10);
         }
+        PETIT_DBG_LOG(ctx_, "[WOODCUT] capture_settled_unchanged retries=3");
         return false;
     }
 
@@ -154,13 +155,22 @@ public:
             v.decision == services::StaminaDecision::CooldownActive) {
             return false;
         }
-        return v.hunger_zero || v.low_stamina_toast;
+        if (v.hunger_zero || v.low_stamina_toast) {
+            PETIT_DBG_LOG(ctx_, "[WOODCUT] low_stamina hunger_zero=" +
+                                    std::to_string(v.hunger_zero ? 1 : 0) + " toast=" +
+                                    std::to_string(v.low_stamina_toast ? 1 : 0));
+            return true;
+        }
+        return false;
     }
 
     [[nodiscard]] bool try_safe_eat(Image& cur, VirtualJoystick& joy, bool log_unconfirmed = true) {
         if (!ctx_.food || cur.empty()) return false;
         const services::GuardPolicy policy = make_eat_policy(cfg_.auto_eat, joy);
         const auto er = bundle_.execute_eat_synced(cur.view(), policy, now(), /*force_attempt=*/false);
+        PETIT_DBG_LOG(ctx_, "[WOODCUT] try_safe_eat outcome=" +
+                                std::to_string(static_cast<int>(er.outcome)) +
+                                " hud_blocked=" + std::to_string(er.hud_pre_blocked ? 1 : 0));
         if (er.outcome == services::EatOutcome::AteRestored || er.outcome == services::EatOutcome::NotNeeded) {
             return capture_settled(cur, 0.10, /*require_change=*/false);
         }

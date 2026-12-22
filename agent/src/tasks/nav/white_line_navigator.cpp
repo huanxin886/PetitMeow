@@ -166,6 +166,7 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             !nr.ok_to_continue()) {
             return finish_err("网络断线重连失败");
         } else if (nr.recovered()) {
+            PETIT_DBG_LOG(ctx_, "[WHITELINE] network_recovered steps=" + std::to_string(forward_steps_));
             prev_frame = {};
             unchanged = 0;
             lost = 0;
@@ -181,6 +182,8 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                     (void)hooks_->on_frame_motion(prev_frame.view(), frame.view(), false, joy_);
                 }
                 if (++unchanged >= max_unchanged) {
+                    PETIT_DBG_LOG(ctx_, "[WHITELINE] frame_frozen unchanged=" + std::to_string(unchanged) +
+                                            " steps=" + std::to_string(forward_steps_));
                     const auto nr = net_guard_.check_and_recover(
                         ctx_, frame.view(), &joy_, /*require_visual_hint=*/false);
                     if (!nr.ok_to_continue()) return finish_err("画面冻结且重连失败");
@@ -268,6 +271,8 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             if (hr.decision == HookDecision::PauseAndAct) {
                 joy_.release_all();
                 ++pause_actions_;
+                PETIT_DBG_LOG(ctx_, "[WHITELINE] pause_and_act count=" + std::to_string(pause_actions_) +
+                                        " steps=" + std::to_string(forward_steps_));
                 const auto act_r = hooks_->on_pause_act(frame, heading_, joy_);
                 stall_guard_.mark_non_cruise_event();
                 if (act_r.decision == HookDecision::Complete) return finish_ok(act_r.reason);
@@ -597,6 +602,7 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             !nr.ok_to_continue()) {
             return finish_err("连续丢线且网络重连失败");
         } else if (nr.recovered()) {
+            PETIT_DBG_LOG(ctx_, "[WHITELINE] network_recovered steps=" + std::to_string(forward_steps_));
             prev_frame = {};
             unchanged = 0;
             lost = 0;

@@ -16,6 +16,7 @@
 #include "petit/common/io/binary_le.hpp"
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/math/checked.hpp"
+#include "petit/common/runtime/log.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
@@ -1499,6 +1500,14 @@ AcceptanceGateResult StrictSnapshotLoader::evaluate_acceptance_gate(
     gate.confirm_construction_completed =
         gate.accepted && (expected.construction_diff == nullptr ||
                           expected.construction_diff->has_actionable_geometry_change());
+    if (petit::common::is_debug_log_enabled()) {
+        petit::common::Logger::instance().log(
+            petit::common::LogLevel::Debug, "blueprint-snap",
+            "[SNAP_GATE] accepted=" + std::to_string(gate.accepted ? 1 : 0) +
+                " validity=" + std::string(to_string(snapshot.validity)) +
+                " reasons=" + std::to_string(gate.reasons.size()),
+            true);
+    }
     return gate;
 }
 
@@ -1514,6 +1523,11 @@ Result<AtomicCommitReceipt> StrictSnapshotLoader::commit_readonly_snapshot_atomi
     }
     // 硬性红线：严禁写回游戏缓存目录或其任何子目录。
     if (is_same_or_subpath(request.app_snapshot_root, request.source_cache_root)) {
+        if (petit::common::is_debug_log_enabled()) {
+            petit::common::Logger::instance().log(
+                petit::common::LogLevel::Debug, "blueprint-snap",
+                "[SNAP_COMMIT] refused_overlap_source_cache", true);
+        }
         return Result<AtomicCommitReceipt>::failure(
             "refused: app_snapshot_root overlaps read-only source_cache_root");
     }

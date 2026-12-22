@@ -232,6 +232,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             res.ok = false;
             res.stop_reason = sel.stop_reason;
             res.message = "自动选中菜谱「" + resolved_recipe + "」失败：" + sel.stop_reason;
+            detail::emit_warn(ctx, res.message);
             return res;
         }
     }
@@ -277,6 +278,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         if (cfg.auto_confirm && has_reward_overlay(frame1.view())) {
             if (residual_reward_dismisses < 6) {
                 ++residual_reward_dismisses;
+                PETIT_DBG_LOG(ctx, "[COOK] dismiss_residual_reward attempt=" +
+                                       std::to_string(residual_reward_dismisses));
                 const Point safe_pt = CookingDetector::safe_continue_point(*ctx.mapper);
                 (void)ctx.touch->click(safe_pt.x, safe_pt.y);
                 ++res.rewards;
@@ -303,6 +306,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         auto btn1 = vision.detect_cook_button(frame1.view(), *ctx.mapper);
         // 2 帧防过渡抖动复核（#558）：界面未稳、按钮暗幕或首帧显示材料不足时复检 1 帧再定性。
         if (!btn1.has_value() || !btn1->enabled) {
+            PETIT_DBG_LOG(ctx, "[COOK] btn_recheck present=" + std::to_string(btn1.has_value() ? 1 : 0) +
+                                   " enabled=" + std::to_string((btn1.has_value() && btn1->enabled) ? 1 : 0));
             if (cfg.double_check_s > 0.0) {
                 ctx.clock->sleep_s(cfg.double_check_s);
                 if (ctx.should_stop()) break;
@@ -381,6 +386,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 }
                 clear_frames = 0;
                 ++retries;
+                PETIT_DBG_LOG(ctx, "[COOK] slot_retry reason=" + reason + " attempt=" +
+                                       std::to_string(retries) + "/" + std::to_string(kSlotMaxRetries) +
+                                       " rows=" + std::to_string(expected_rows.size()));
             } else {
                 if (adjust_batch) {
                     adjust_batch = false;

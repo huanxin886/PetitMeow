@@ -181,6 +181,15 @@ struct TaskContext {
     common::ProtocolEmitter protocol_emitter() const {
         return common::ProtocolEmitter(log);
     }
+    void emit_level_log(common::LogLevel level, std::string_view msg) const {
+        if (!common::is_log_enabled(level)) {
+            return;
+        }
+        const auto emitter = protocol_emitter();
+        if (emitter.valid()) {
+            emitter.emit_level_log(level, msg);
+        }
+    }
     void emit_metric(std::string_view json_payload) const {
         if (log) log(common::ProtocolEmitter::format_metric(json_payload));
     }

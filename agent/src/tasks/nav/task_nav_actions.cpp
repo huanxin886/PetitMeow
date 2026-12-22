@@ -1504,6 +1504,11 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     if (const auto reused = locate_cached_island(pi_root, {}, fp_id, center_frame.view(), 0.78, planet_name);
         reused.has_value()) {
         island_id = reused->first;
+        PETIT_DBG_LOG(ctx, "[NAV_INIT] reuse_cached_island tiles=" +
+                               std::to_string(sweep_res.value.tiles.size()));
+    } else {
+        PETIT_DBG_LOG(ctx, "[NAV_INIT] new_island_dir tiles=" +
+                               std::to_string(sweep_res.value.tiles.size()) + " mode=" + sweep_mode);
     }
     auto dir_res = island_dir_path(pi_root, island_id);
     if (!dir_res.ok()) {
@@ -1538,6 +1543,8 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
         cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid, cfg.package);
+    PETIT_DBG_LOG(ctx, "[NAV_INIT] bpp_probe available=" + std::to_string(bpp_probe.available ? 1 : 0) +
+                           " flat_grid=" + std::to_string(use_pr54_flat_grid ? 1 : 0));
 
     bool used_spherical = false;
     MapGridProjection grid_projection{};

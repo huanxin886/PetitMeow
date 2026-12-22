@@ -398,8 +398,12 @@ OpenMeteorsResult run_open_meteors(
         compute_frame_scales(cap.value.view(), sx, sy);
 
         if (!is_bag_open(ctx, cap.value.view(), sx, sy)) {
+            PETIT_DBG_LOG(ctx, "[METEOR] bag_not_open_reopen");
             if (!ensure_bag_consumables_open(ctx)) {
                 stop_reason = ctx.should_stop() ? "stopped" : "bag_lost";
+                if (!ctx.should_stop()) {
+                    detail::emit_warn(ctx, "【自动打开流星】背包界面丢失且重开失败，安全退出。");
+                }
                 break;
             }
             cap = ctx.frames->capture();
@@ -443,6 +447,8 @@ OpenMeteorsResult run_open_meteors(
             if (after.ok() && !after.value.empty() &&
                 bag_grid_changed(cap.value.view(), after.value.view(), grid_roi)) {
                 ++scroll_pages;
+                PETIT_DBG_LOG(ctx, "[METEOR] bag_scroll_page=" + std::to_string(scroll_pages) +
+                                       " raw_cands=" + std::to_string(candidates.size()));
                 no_change_scrolls = 0;
                 skipped_points.clear();
             } else {
@@ -486,6 +492,9 @@ OpenMeteorsResult run_open_meteors(
             break;
         }
         if (!confirmed_kind.has_value() || detail_frame.empty()) {
+            PETIT_DBG_LOG(ctx, "[METEOR] detail_verify_miss pt=(" + std::to_string(next_cand->center.x) +
+                                   "," + std::to_string(next_cand->center.y) + ") score=" +
+                                   std::to_string(static_cast<int>(std::lround(next_cand->score * 100.0))) + "%");
             skipped_points.push_back(next_cand->center);
             continue;
         }

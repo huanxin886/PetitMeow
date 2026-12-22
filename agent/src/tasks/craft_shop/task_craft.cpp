@@ -187,6 +187,9 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                     PETIT_OP_SPAN(common::OpCategory::Action, "craft");
                     (void)ctx.touch->click(dec.click_point.x, dec.click_point.y);
                     controller.on_acted(dec, t);
+                    PETIT_DBG_LOG(ctx, "[CRAFT] assist_act kind=" + dec.kind + " pt=(" +
+                                           std::to_string(dec.click_point.x) + "," +
+                                           std::to_string(dec.click_point.y) + ")");
                     action_cooldown_until = t + dec.cooldown_s;
                     last_activity_t = t;
                     if (dec.action == CraftingActionKind::ClickSkip) {
@@ -243,6 +246,9 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                         (cfg.idle_timeout_s > 0.0) ? cfg.idle_timeout_s : kAutoCraftWaitConfirmTimeoutS;
                     if ((t - last_activity_t) >= wait_limit) {
                         res.stop_reason = (res.craft_starts > 0) ? "craft_menu_gone" : "confirm_not_found";
+                        detail::emit_warn(ctx, res.craft_starts > 0
+                                                   ? "制作界面长时间未返回，手工制作安全停止"
+                                                   : "未检测到制作确认按钮，手工制作超时停止");
                         break;
                     }
                     ctx.clock->sleep_s(0.15);
@@ -281,11 +287,16 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                 if (!confirm_hit.has_value()) {
                     // 拉满数量后若确认按钮消失/变灰（材料不足或外部切页），安全退出。
                     res.stop_reason = "confirm_disabled";
+                    detail::emit_info(ctx, "确认制作按钮不可用（材料不足或界面变化），安全停止");
                     break;
                 }
 
                 (void)ctx.touch->click(confirm_hit->click_point.x, confirm_hit->click_point.y);
                 ++res.craft_starts;
+                PETIT_DBG_LOG(ctx, "[CRAFT] start count=" + std::to_string(res.craft_starts) +
+                                       " plus_total=" + std::to_string(res.plus_clicks) +
+                                       " pt=(" + std::to_string(confirm_hit->click_point.x) + "," +
+                                       std::to_string(confirm_hit->click_point.y) + ")");
                 const double start_t = ctx.clock->now_s();
                 controller.reset();
                 controller.arm_from_craft_menu(start_t);
@@ -305,6 +316,9 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
             if (t >= action_cooldown_until) {
                 (void)ctx.touch->click(dec.click_point.x, dec.click_point.y);
                 controller.on_acted(dec, t);
+                PETIT_DBG_LOG(ctx, "[CRAFT] round_act kind=" + dec.kind + " pt=(" +
+                                       std::to_string(dec.click_point.x) + "," +
+                                       std::to_string(dec.click_point.y) + ")");
                 action_cooldown_until = t + dec.cooldown_s;
                 last_activity_t = t;
                 if (dec.action == CraftingActionKind::ClickSkip) {
@@ -342,6 +356,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
             // 若「继续制作」按钮不存在而是点了「收下」，通常意味着当前配方材料已耗尽或退出续作。
             if (res.accepts > 0 && !cfg.prefer_accept && dec.kind != "craft_menu") {
                 res.stop_reason = "materials_exhausted";
+                detail::emit_info(ctx, "当前配方材料已耗尽（共完成 " + std::to_string(res.rounds_completed) + " 轮），安全停止");
                 break;
             }
             continue;

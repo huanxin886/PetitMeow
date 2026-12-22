@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -113,7 +113,10 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
+if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(petit_common PUBLIC PETIT_DEBUG_LOG=1)
+endif()
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -191,7 +194,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -219,7 +222,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -240,7 +243,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -466,10 +469,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122206)
-if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
-endif()
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122207)
 
 if (MSVC)
     target_compile_options(petit_tasks PRIVATE /W4 /utf-8)
@@ -881,6 +881,18 @@ if (PETIT_BUILD_TESTS)
     # Phase U5 轻量组合 TaskServiceBundle、bag_backoff 自动双向同步、通用轮询与模板匹配原语回归单测
     petit_add_host_test(test_u5_common_and_bundle
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        COST 30
+    )
+    # Phase U6 运行期动态日志级别、跨端 Trace/Span 上下文贯通与 L0 右下角 UID 涂黑规范回归单测
+    petit_add_host_test(test_u6_log_trace_uid_mask
+        SOURCES
+            tests/test_u6_log_trace_uid_mask.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 30
     )
 endif()

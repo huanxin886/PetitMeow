@@ -1,4 +1,5 @@
 #include "flower_placement_internal.hpp"
+#include "../task_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -283,6 +284,7 @@ void FlowerPlacementRunner::prepare_camera() {
         if (!vision_.button(frame.view(), "ten")) {
             throw PlacementFailure("未确认已切到 10 层，请检查右侧层数后重试。");
         }
+        PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] layer_switched_to_10");
     }
     for (int i = 0; i < 2; ++i) {
         log("正在将镜头调到俯视，下拖 " + std::to_string(i + 1) + "/2。");
@@ -324,6 +326,10 @@ bool FlowerPlacementRunner::place_one(const FlowerTarget& target, Point pos, Flo
         });
         stage_ = label + "落位结果未知";
         if (preview.has_value()) {
+            PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] preview_hit retry=" + std::to_string(retry) +
+                                    " blocked=" + std::to_string(preview->blocked ? 1 : 0) +
+                                    " pt=(" + std::to_string(preview->center.x) + "," +
+                                    std::to_string(preview->center.y) + ")");
             got_preview = true;
             break;
         }
@@ -396,6 +402,9 @@ bool FlowerPlacementRunner::place_one(const FlowerTarget& target, Point pos, Flo
                 save_progress(nullptr);
             }
             log("已摆放 " + std::to_string(placed_) + " 株，" + target.label() + "放入" + target.name + "。");
+            PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] confirmed placed=" + std::to_string(placed_) +
+                                    " remain=" + std::to_string(count_val) +
+                                    " attempt=" + std::to_string(attempt + 1));
             return true;
         }
     }

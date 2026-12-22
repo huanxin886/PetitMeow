@@ -350,6 +350,9 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
         if (st.has_modal || detect_center_modal_visual_cue(fv, *ctx.mapper)) {
             const auto safety = evaluate_modal_safety_before_click(ctx, fv, stick, {});
             if (safety != ModalSafetyVerdict::Safe) {
+                PETIT_DBG_LOG(ctx, "[RECOVERY] modal_safety_abort verdict=" +
+                                       std::to_string(static_cast<int>(safety)) +
+                                       " iter=" + std::to_string(iter));
                 res.was_blocked = false;
                 res.recovered = false;
                 break;
@@ -361,6 +364,9 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             absent_streak = 0;
             (void)ctx.touch->click(st.incoming_call->hangup.x, st.incoming_call->hangup.y);
             ++res.actions_taken;
+            PETIT_DBG_LOG(ctx, "[RECOVERY] hangup_call pt=(" + std::to_string(st.incoming_call->hangup.x) +
+                                   "," + std::to_string(st.incoming_call->hangup.y) + ") iter=" +
+                                   std::to_string(iter));
             ctx.clock->sleep_s(0.28);
             continue;
         }

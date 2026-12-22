@@ -34,31 +34,42 @@
 
 namespace petit::detail {
 
+inline void emit_level_log(TaskContext& ctx, common::LogLevel level, std::string_view msg) {
+    ctx.emit_level_log(level, msg);
+}
+
+inline void emit_debug(TaskContext& ctx, std::string_view msg) {
+    ctx.emit_level_log(common::LogLevel::Debug, msg);
+}
+
 inline void emit_info(TaskContext& ctx, std::string_view msg) {
-    ctx.emit_log(msg);
+    ctx.emit_level_log(common::LogLevel::Info, msg);
 }
 
 inline void emit_ok(TaskContext& ctx, std::string_view msg) {
-    ctx.emit_log(std::string("[ok] ") + std::string(msg));
+    ctx.emit_level_log(common::LogLevel::Ok, msg);
 }
 
 inline void emit_warn(TaskContext& ctx, std::string_view msg) {
-    ctx.emit_log(std::string("[warn] ") + std::string(msg));
+    ctx.emit_level_log(common::LogLevel::Warn, msg);
 }
 
 inline void emit_err(TaskContext& ctx, std::string_view msg) {
-    ctx.emit_log(std::string("[err] ") + std::string(msg));
+    ctx.emit_level_log(common::LogLevel::Error, msg);
 }
 
-// 仅在 Debug 打包（PETIT_DEBUG_LOG=1）时编译进二进制的详细诊断日志宏；Release 打包在预处理阶段彻底剥离（零字符串/零分支开销）。
+// 运行期零开销门控调试日志宏：Release 与 Debug 构建均受 PETIT_LOG_LEVEL / runtime_log_level 动态控制，
+// 关闭时短路跳过 msg_expr 求值与字符串构造；PETIT_IF_DEBUG 仍保留给极重调试状态块。
+#define PETIT_DBG_LOG(ctx, msg_expr)                                          \
+    do {                                                                      \
+        if (::petit::common::is_debug_log_enabled()) {                        \
+            ::petit::detail::emit_debug((ctx), (msg_expr));                   \
+        }                                                                     \
+    } while (false)
+
 #ifdef PETIT_DEBUG_LOG
-inline void emit_debug(TaskContext& ctx, std::string_view msg) {
-    ctx.emit_log(std::string("[DBG] ") + std::string(msg));
-}
-#define PETIT_DBG_LOG(ctx, msg_expr) ::petit::detail::emit_debug((ctx), (msg_expr))
 #define PETIT_IF_DEBUG(...) __VA_ARGS__
 #else
-#define PETIT_DBG_LOG(ctx, msg_expr) ((void)0)
 #define PETIT_IF_DEBUG(...)
 #endif
 

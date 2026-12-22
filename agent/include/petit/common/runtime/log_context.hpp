@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <string>
@@ -9,6 +10,49 @@ namespace petit::common {
 
 // L0 零堆分配线程局部日志关联栈的最大嵌套深度（供 U1 日志与 U2 OperationTracer 共用）。
 inline constexpr std::size_t kMaxLogContextDepth = 16;
+inline constexpr std::size_t kMaxTraceIdLen = 32;
+inline constexpr std::size_t kMaxSpanIdLen = 16;
+
+// 严格校验并归一化十六进制 Trace/Span ID：仅放行纯 ASCII [0-9a-fA-F] 并转小写，
+// 任一非法字符出现即整体置空（防日志/JSON 注入与零 PII 子串残留），超长纯 hex 截断至 max_len。
+[[nodiscard]] inline std::string sanitize_hex_id(std::string_view raw, std::size_t max_len = 64) {
+    auto is_ws = [](unsigned char c) noexcept {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    std::size_t start = 0;
+    std::size_t end = raw.size();
+    while (start < end && is_ws(static_cast<unsigned char>(raw[start]))) {
+        ++start;
+    }
+    while (end > start && is_ws(static_cast<unsigned char>(raw[end - 1]))) {
+        --end;
+    }
+    if (start >= end || max_len == 0u) {
+        return {};
+    }
+    const std::string_view trimmed = raw.substr(start, end - start);
+    for (char ch : trimmed) {
+        const auto u = static_cast<unsigned char>(ch);
+        const bool is_hex = (u >= '0' && u <= '9') ||
+                            (u >= 'a' && u <= 'f') ||
+                            (u >= 'A' && u <= 'F');
+        if (!is_hex) {
+            return {};
+        }
+    }
+    const std::size_t out_len = std::min(trimmed.size(), max_len);
+    std::string out;
+    out.reserve(out_len);
+    for (std::size_t i = 0; i < out_len; ++i) {
+        const auto u = static_cast<unsigned char>(trimmed[i]);
+        if (u >= 'A' && u <= 'F') {
+            out.push_back(static_cast<char>(u - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(u));
+        }
+    }
+    return out;
+}
 
 // 非拥有只读字符串视图参数包装：显式禁用右值 std::string&& 隐式转换，
 // 在编译期阻断临时字符串传入 ScopedLogContext / ScopedLogStage 造成的悬空 string_view。
@@ -33,10 +77,13 @@ struct LogContextSnapshot {
     int task_attempt = 0;
     int round_index = -1;
     std::string_view op_stage{};
+    std::string_view trace_id{};
+    std::string_view span_id{};
 
     [[nodiscard]] bool empty() const noexcept {
         return execution_id.empty() && task_name.empty() && task_instance_id.empty() &&
-               task_attempt == 0 && round_index < 0 && op_stage.empty();
+               task_attempt == 0 && round_index < 0 && op_stage.empty() &&
+               trace_id.empty() && span_id.empty();
     }
 };
 
@@ -96,7 +143,9 @@ public:
                      BorrowedStringView task_instance_id = {},
                      int task_attempt = 0,
                      int round_index = -1,
-                     BorrowedStringView op_stage = {}) noexcept
+                     BorrowedStringView op_stage = {},
+                     BorrowedStringView trace_id = {},
+                     BorrowedStringView span_id = {}) noexcept
         : ScopedLogContext(LogContextSnapshot{
               execution_id.value,
               task_name.value,
@@ -104,6 +153,8 @@ public:
               task_attempt,
               round_index,
               op_stage.value,
+              trace_id.value,
+              span_id.value,
           }) {}
 
     ~ScopedLogContext() noexcept {

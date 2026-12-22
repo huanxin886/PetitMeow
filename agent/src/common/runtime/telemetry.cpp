@@ -1,10 +1,12 @@
 #include "petit/common/runtime/telemetry.hpp"
 #include "telemetry_internal.hpp"
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <utility>
 
+#include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
@@ -95,6 +97,54 @@ JsonValue canonicalize_generic_json_value(const JsonValue& value) {
         return out;
     }
     return value;
+}
+
+LogLevel parse_emitter_level(std::string_view level) noexcept {
+    const std::string_view sv = trim_ascii_view(level);
+    if (ieq_ascii(sv, "ok")) {
+        return LogLevel::Ok;
+    }
+    if (ieq_ascii(sv, "dbg")) {
+        return LogLevel::Debug;
+    }
+    return parse_log_level(sv, LogLevel::Info);
+}
+
+std::string sanitize_stage_token(std::string_view raw) {
+    std::string out;
+    out.reserve(std::min<std::size_t>(raw.size(), 48u));
+    for (char ch : raw) {
+        const auto u = static_cast<unsigned char>(ch);
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
+                        (u >= '0' && u <= '9') || u == '_' || u == '-' || u == '.' || u == ':';
+        if (ok) {
+            out.push_back(ch);
+            if (out.size() >= 48u) {
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+std::string format_log_context_prefix(const LogContextSnapshot& ctx) {
+    const bool has_round = (ctx.round_index >= 0);
+    const std::string safe_stage = ctx.op_stage.empty() ? std::string{} : sanitize_stage_token(ctx.op_stage);
+    const bool has_stage = !safe_stage.empty();
+    if (!has_round && !has_stage) {
+        return {};
+    }
+    std::string out = "[ctx";
+    if (has_round) {
+        out.append(" r=");
+        out.append(std::to_string(ctx.round_index));
+    }
+    if (has_stage) {
+        out.append(" s=");
+        out.append(safe_stage);
+    }
+    out.append("] ");
+    return out;
 }
 
 } // namespace
@@ -286,17 +336,34 @@ void ProtocolEmitter::emit_risk(std::string_view category, std::string_view deta
 }
 
 void ProtocolEmitter::emit_level_log(std::string_view level, std::string_view msg) const {
-    if (!sink_) {
-        return;
-    }
-    const std::string line = format_level_log(level, msg);
-    if (!line.empty()) {
-        sink_(line);
-    }
+    emit_level_log(parse_emitter_level(level), msg);
 }
 
 void ProtocolEmitter::emit_level_log(LogLevel level, std::string_view msg) const {
-    emit_level_log(log_level_to_string(level), msg);
+    if (!sink_ || !is_log_enabled(level)) {
+        return;
+    }
+    const std::string clean = sanitize_sensitive_text(sanitize_single_line(msg));
+    if (clean.empty()) {
+        return;
+    }
+    const std::string_view prefix = level_log_prefix(level);
+    const bool attach_ctx =
+        (level == LogLevel::Debug || level == LogLevel::Warn || level == LogLevel::Error) &&
+        !starts_with(clean, "[ctx ");
+    if (attach_ctx) {
+        const std::string ctx_hdr = format_log_context_prefix(current_log_context());
+        if (!ctx_hdr.empty()) {
+            std::string line;
+            line.reserve(prefix.size() + ctx_hdr.size() + clean.size());
+            line.append(prefix);
+            line.append(ctx_hdr);
+            line.append(clean);
+            sink_(line);
+            return;
+        }
+    }
+    sink_(format_prefixed(prefix, clean));
 }
 
 TaskMaturity action_maturity(std::string_view action_name) noexcept {

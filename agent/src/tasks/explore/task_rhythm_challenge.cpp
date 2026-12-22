@@ -428,6 +428,8 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
             detail::emit_warn(ctx, "镜头初始化失败（" + pr.reason + "），请在报名展牌旁重新启动。");
             return false;
         }
+        PETIT_DBG_LOG(ctx, "[RHYTHM] pitch_ok achieved=" +
+                               std::to_string(static_cast<int>(std::lround(pr.achieved_u * 100.0))) + "%");
         return true;
     };
 
@@ -486,6 +488,7 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
                 }
             } else if (screen.find_exact_or_sub("选择街舞音乐", Rect{0, 0, 300, 100}) != nullptr) {
                 if (select_first_song_easy(ctx, frame.view(), screen)) {
+                    PETIT_DBG_LOG(ctx, "[RHYTHM] selected_easy_song");
                     submitted_at = ctx.clock->now_s();
                 }
             } else {
@@ -500,12 +503,14 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
                         continue;
                     }
                     search_active = false;
+                    PETIT_DBG_LOG(ctx, "[RHYTHM] tap_signup_prompt");
                     tap_box_center(ctx, *prompt);
                     submitted_at.reset();
                 } else if (!submitted_at.has_value() && !first && is_main_world_frame(ctx, frame.view())) {
                     if (!search_active) {
                         sign_search.reset();
                         search_active = true;
+                        PETIT_DBG_LOG(ctx, "[RHYTHM] sign_search_start");
                     }
                     const SignMove move = sign_search.next_move(frame.view());
                     if (move.forward > 0.0) {

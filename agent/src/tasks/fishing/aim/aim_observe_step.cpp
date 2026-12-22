@@ -16,7 +16,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ++aim_loop_frames;
     if (v037_verify_cooldown_frames > 0) --v037_verify_cooldown_frames;
     ++telem.loop_frames;
-    PETIT_IF_DEBUG(++dbg_aim_frames;);
+    ++dbg_aim_frames;
     ts.frame = std::move(cap.value);
     ts.fv = ts.frame.view();
     const ImageView fv = ts.fv;

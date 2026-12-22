@@ -858,6 +858,10 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             if (auto found = find_item_on_current_tab(ctx, target.name, cur_frame, current_scroll_depth);
                 found.has_value()) {
                 located_tab = tab;
+                PETIT_DBG_LOG(ctx, "[SHOP] card_located tab=" + std::to_string(static_cast<int>(tab)) +
+                                       " pt=(" + std::to_string(found->click_pt.x) + "," +
+                                       std::to_string(found->click_pt.y) + ") sold_out=" +
+                                       std::to_string(found->sold_out ? 1 : 0));
                 first_card = std::move(found);
                 break;
             }
@@ -970,6 +974,7 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 const double now_m = ctx.clock->now_s();
                 if (!retried_open && (open_deadline - now_m) <= 1.5) {
                     retried_open = true;
+                    PETIT_DBG_LOG(ctx, "[SHOP] retry_open_modal round=" + std::to_string(round_idx));
                     (void)ctx.touch->click(card->click_pt.x, card->click_pt.y);
                     ctx.clock->sleep_s(0.30);
                 }
@@ -1016,6 +1021,9 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             const bool already_at_cap =
                 ShopVision::is_slider_at_max(modal_frame.view(), *modal) ||
                 (ShopVision::is_plus_button_disabled(modal_frame.view(), *modal) && val.buy_qty.value_or(1) <= 1);
+            PETIT_DBG_LOG(ctx, "[SHOP] modal_ok round=" + std::to_string(round_idx) +
+                                   " max_batch=" + std::to_string(cfg.max_batch ? 1 : 0) +
+                                   " at_cap=" + std::to_string(already_at_cap ? 1 : 0));
             if (cfg.max_batch && !already_at_cap) {
                 const double s = std::max(0.25, ctx.mapper->scale());
                 const int drag_end_x = std::min(

@@ -182,6 +182,16 @@ public:
 
     // 供 ScopedOpSpan / PauseScope / RoundScope 调用的零堆分配热路径原语。
     [[nodiscard]] SpanHandle begin_span(OpCategory cat, std::string_view tag) noexcept;
+    [[nodiscard]] std::string_view span_tag_view(const SpanHandle& handle) const noexcept {
+        if (!enabled_ || !handle.active || handle.index >= stack_depth_) {
+            return {};
+        }
+        const ActiveSpanFrame& frame = stack_[handle.index];
+        if (frame.token != handle.token || frame.bucket == nullptr) {
+            return {};
+        }
+        return frame.bucket->tag_view();
+    }
     void mark_span_error(const SpanHandle& handle) noexcept;
     void set_span_inference_meta(const SpanHandle& handle, std::string_view ep, bool is_cold) noexcept;
     void end_span(const SpanHandle& handle) noexcept;
@@ -344,7 +354,42 @@ template <typename Ctx>
     return (ctx != nullptr && ctx->tracer != nullptr) ? ctx->tracer : current_op_tracer();
 }
 
-// 操作耗时 RAII Span：离开作用域自动结算 inclusive / exclusive 耗时并回扣父帧。
+// 判断操作类别是否应联动同步当前线程 LogContextSnapshot::op_stage（跳过逐帧高频叶操作，防止覆盖业务阶段名）。
+[[nodiscard]] constexpr bool is_stage_sync_op_category(OpCategory cat) noexcept {
+    switch (cat) {
+    case OpCategory::Action:
+    case OpCategory::Navigation:
+    case OpCategory::GuardOverlay:
+    case OpCategory::GuardNetwork:
+    case OpCategory::Dialogue:
+    case OpCategory::AutoEat:
+    case OpCategory::ToolSwitch:
+    case OpCategory::PhoneMenu:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// 辅助将当前线程已校验的纯 hex trace_id / span_id 附加到 round_metrics / task_timing JSON。
+inline void attach_trace_context_fields(JsonValue& obj) {
+    const LogContextSnapshot& log_ctx = current_log_context();
+    if (!log_ctx.trace_id.empty()) {
+        const std::string clean_trace = sanitize_hex_id(log_ctx.trace_id, kMaxTraceIdLen);
+        if (!clean_trace.empty()) {
+            obj.set("trace_id", clean_trace);
+        }
+    }
+    if (!log_ctx.span_id.empty()) {
+        const std::string clean_span = sanitize_hex_id(log_ctx.span_id, kMaxSpanIdLen);
+        if (!clean_span.empty()) {
+            obj.set("span_id", clean_span);
+        }
+    }
+}
+
+// 操作耗时 RAII Span：离开作用域自动结算 inclusive / exclusive 耗时并回扣父帧；
+// 关键业务阶段 Span 自动联动同步线程日志上下文 op_stage（引用稳定 bucket 缓冲，零悬空视图与零堆分配）。
 class ScopedOpSpan {
 public:
     ScopedOpSpan(OpCategory cat, std::string_view tag) noexcept
@@ -354,10 +399,21 @@ public:
         : tracer_(tracer) {
         if (tracer_ != nullptr && tracer_->enabled()) {
             handle_ = tracer_->begin_span(cat, tag);
+            if (handle_.active && is_stage_sync_op_category(cat)) {
+                const std::string_view stage = tracer_->span_tag_view(handle_);
+                if (!stage.empty()) {
+                    LogContextSnapshot next = current_log_context();
+                    next.op_stage = stage;
+                    log_stage_pushed_ = detail::push_log_context(next);
+                }
+            }
         }
     }
 
     ~ScopedOpSpan() noexcept {
+        if (log_stage_pushed_) {
+            detail::pop_log_context();
+        }
         if (handle_.active && tracer_ != nullptr) {
             tracer_->end_span(handle_);
         }
@@ -381,10 +437,14 @@ public:
     }
 
     [[nodiscard]] bool active() const noexcept { return handle_.active; }
+    [[nodiscard]] std::string_view stage() const noexcept {
+        return (handle_.active && tracer_ != nullptr) ? tracer_->span_tag_view(handle_) : std::string_view{};
+    }
 
 private:
     OperationTracer* tracer_ = nullptr;
     OperationTracer::SpanHandle handle_{};
+    bool log_stage_pushed_ = false;
 };
 
 // 活跃时钟冻结 RAII 守卫：重连等外源等待期间暂停所有在途 Span、当前轮与任务总耗时累计。

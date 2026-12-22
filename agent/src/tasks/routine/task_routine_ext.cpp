@@ -91,6 +91,7 @@ int tap_ocr_action_loop(TaskContext& ctx,
             break;
         }
         if (required_context.size() > 0 && !perception::find_ocr_any(hits, required_context).has_value()) {
+            PETIT_DBG_LOG(ctx, "[DAILY_EXT] context_miss subtask=" + std::string(subtask_id));
             break;
         }
         if (skip_completed_today && is_completed_today_hits(hits)) {
@@ -104,6 +105,9 @@ int tap_ocr_action_loop(TaskContext& ctx,
         const Point pt = hit->box.center();
         if (!ctx.touch->click(pt.x, pt.y)) break;
         ++clicks;
+        PETIT_DBG_LOG(ctx, "[DAILY_EXT] tap subtask=" + std::string(subtask_id) + " clicks=" +
+                               std::to_string(clicks) + " pt=(" + std::to_string(pt.x) + "," +
+                               std::to_string(pt.y) + ")");
         ctx.clock->sleep_s(0.35);
     }
     return clicks;
@@ -153,6 +157,8 @@ bool execute_single_subtask(TaskContext& ctx,
         if (!high_hit.has_value() || high_hit->box.empty()) return false;
         const Point pt = high_hit->box.center();
         if (!ctx.touch->click(pt.x, pt.y)) return false;
+        PETIT_DBG_LOG(ctx, "[DAILY_EXT] crop_market_click pt=(" + std::to_string(pt.x) + "," +
+                               std::to_string(pt.y) + ")");
         ctx.clock->sleep_s(0.35);
         return true;
     }
