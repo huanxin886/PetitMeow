@@ -448,10 +448,29 @@ add_library(petit_tasks STATIC
     src/tasks/nav/spherical_affine.cpp
     src/tasks/nav/spherical_blend.cpp
     src/tasks/nav/spherical_grid.cpp
+    src/tasks/nav/flat_grid_crop_hud.cpp
+    src/tasks/nav/flat_grid_chunk_rectify.cpp
+    src/tasks/nav/flat_grid_keystone.cpp
+    src/tasks/nav/flat_grid_match_pair.cpp
+    src/tasks/nav/flat_grid_match_9patch.cpp
+    src/tasks/nav/flat_grid_shading.cpp
+    src/tasks/nav/flat_grid_blend.cpp
     src/tasks/nav/flat_grid_stitch.cpp
     src/tasks/nav/island_cache.cpp
     src/tasks/nav/bpp_map_tuning_profile.cpp
+    src/tasks/nav/bpp_map_io_parse.cpp
+    src/tasks/nav/bpp_map_snapshot_discovery.cpp
+    src/tasks/nav/bpp_map_snapshot_sync.cpp
+    src/tasks/nav/bpp_map_rasterize.cpp
+    src/tasks/nav/bpp_map_fusion.cpp
+    src/tasks/nav/bpp_map_chunk_rectify.cpp
+    src/tasks/nav/bpp_map_pano_align.cpp
     src/tasks/nav/bpp_map_rebuild.cpp
+    src/tasks/nav/voxel_color_morph.cpp
+    src/tasks/nav/voxel_tree_fruit.cpp
+    src/tasks/nav/voxel_water_cliff.cpp
+    src/tasks/nav/voxel_classical_objects.cpp
+    src/tasks/nav/voxel_classical_grid.cpp
     src/tasks/nav/voxel_detector.cpp
     src/tasks/nav/pose_estimator.cpp
     src/tasks/nav/map_player_locator.cpp
