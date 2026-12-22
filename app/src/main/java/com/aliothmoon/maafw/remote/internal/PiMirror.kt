@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.remote.internal
 
 import com.aliothmoon.maafw.constant.AppFiles
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -229,7 +231,7 @@ internal object PiMirror {
                 throw IOException("Failed to swap staged PI mirror into place")
             }
             activated = true
-            writeMarkerAtomically(mirrorBaseDir, markerFile, "$fingerprint:$currentUid", token)
+            writeMarkerAtomically(markerFile, "$fingerprint:$currentUid")
             backupDir.deleteRecursively()
             activeDir
         } catch (t: Throwable) {
@@ -468,18 +470,13 @@ internal object PiMirror {
         }
     }
 
-    private fun writeMarkerAtomically(baseDir: File, markerFile: File, content: String, token: String) {
-        val tmp = File(baseDir, "$MARKER_TMP_PREFIX$token")
-        try {
-            tmp.writeText(content, Charsets.UTF_8)
-            if (markerFile.exists()) markerFile.delete()
-            if (!tmp.renameTo(markerFile)) {
-                markerFile.writeText(content, Charsets.UTF_8)
-                tmp.delete()
-            }
-        } finally {
-            if (tmp.exists()) tmp.delete()
-        }
+    private fun writeMarkerAtomically(markerFile: File, content: String) {
+        AtomicFileStore.writeTextAtomicOrThrow(
+            target = markerFile,
+            content = content,
+            maintainBackup = false,
+            rejectSymlink = true,
+        )
     }
 
     private fun cleanupStaleTempEntriesLocked(mirrorBaseDir: File) {
@@ -487,7 +484,8 @@ internal object PiMirror {
             val name = child.name
             if (name.startsWith(STAGING_PREFIX) ||
                 name.startsWith(BACKUP_PREFIX) ||
-                name.startsWith(MARKER_TMP_PREFIX)
+                name.startsWith(MARKER_TMP_PREFIX) ||
+                (name.startsWith("$FINGERPRINT_FILE_NAME.") && name.endsWith(".tmp"))
             ) {
                 runCatching { child.deleteRecursively() }
             }
@@ -496,15 +494,4 @@ internal object PiMirror {
 
     private fun isSymlink(file: File): Boolean =
         runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
-
-    private fun ByteArray.toLowerHex(): String {
-        val digits = "0123456789abcdef"
-        val out = CharArray(size * 2)
-        for (i in indices) {
-            val v = this[i].toInt() and 0xFF
-            out[i * 2] = digits[v ushr 4]
-            out[i * 2 + 1] = digits[v and 0x0F]
-        }
-        return String(out)
-    }
 }

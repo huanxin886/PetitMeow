@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.calibration.RoiSpec
 import com.aliothmoon.maafw.calibration.SlotModule
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -43,21 +44,7 @@ internal val capabilityStoreJson = Json {
 }
 
 internal fun writeTextAtomically(target: File, content: String) {
-    val parent = target.parentFile
-    if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
-        throw IOException("Failed to create parent directory: ${parent.name}")
-    }
-    val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
-    try {
-        tmp.writeText(content, Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
-            tmp.delete()
-        }
-    } catch (t: Throwable) {
-        tmp.delete()
-        throw t
-    }
+    AtomicFileStore.writeTextAtomicOrThrow(target = target, content = content, maintainBackup = false)
 }
 
 /**

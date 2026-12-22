@@ -1,7 +1,9 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.maa.MaaStatus
+import com.aliothmoon.maafw.project.ZipSafety
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -1000,14 +1002,12 @@ class AgentResultChannel(
             )
         }
         runCatching {
-            if (!resultDir.isDirectory) resultDir.mkdirs()
             val target = resolveSafeChild(ACTIVE_TASK_FILE) ?: return resultFile
-            val tmp = File(resultDir, "$ACTIVE_TASK_FILE.tmp.${System.nanoTime()}")
-            tmp.writeText(runPlanWireJson.encodeToString(descriptor), Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
+            AtomicFileStore.writeTextAtomicOrThrow(
+                target = target,
+                content = runPlanWireJson.encodeToString(descriptor),
+                maintainBackup = false,
+            )
         }
         return resultFile
     }
@@ -1026,14 +1026,12 @@ class AgentResultChannel(
             reason = reason,
         )
         runCatching {
-            if (!resultDir.isDirectory) resultDir.mkdirs()
             val target = resolveSafeChild(STOP_SIGNAL_FILE) ?: return
-            val tmp = File(resultDir, "$STOP_SIGNAL_FILE.tmp.${System.nanoTime()}")
-            tmp.writeText(runPlanWireJson.encodeToString(signal), Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
+            AtomicFileStore.writeTextAtomicOrThrow(
+                target = target,
+                content = runPlanWireJson.encodeToString(signal),
+                maintainBackup = false,
+            )
         }
     }
 
@@ -1186,16 +1184,10 @@ class AgentResultChannel(
 
     /** 仅允许普通文件名且 canonical 严格位于 [resultDir] 内，防路径穿越与符号链接逃逸。 */
     internal fun resolveSafeChild(fileName: String): File? {
-        if (fileName.isBlank() || fileName.contains('/') || fileName.contains('\\') || fileName.contains("..")) {
+        if (fileName.isBlank() || '/' in fileName || '\\' in fileName || ".." in fileName) {
             return null
         }
-        return runCatching {
-            val rootCanon = resultDir.canonicalFile
-            val candidate = File(rootCanon, fileName)
-            val candCanon = candidate.canonicalFile
-            val prefix = rootCanon.path.trimEnd(File.separatorChar) + File.separatorChar
-            if (candCanon.path.startsWith(prefix)) candCanon else null
-        }.getOrNull()
+        return runCatching { ZipSafety.resolveSafeTarget(resultDir, fileName) }.getOrNull()
     }
 
     companion object {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -119,14 +120,14 @@ object ResourcePackManager {
                 target.listFiles()?.forEach { existing ->
                     if (existing.name !in PiInstaller.PROTECTED_ROOT_ENTRIES) {
                         val destBackup = File(backup, existing.name)
-                        moveEntry(existing, destBackup)
+                        AtomicFileStore.moveEntryReplacing(existing, destBackup)
                         movedOld += existing.name
                     }
                 }
                 // Step 2: 将暂存校验通过的新条目移入目标目录
                 incomingChildren.forEach { child ->
                     val dest = File(target, child.name)
-                    moveEntry(child, dest)
+                    AtomicFileStore.moveEntryReplacing(child, dest)
                     installedNew += child.name
                 }
 
@@ -137,11 +138,11 @@ object ResourcePackManager {
                 val installedManifest = PiManifest.buildFromDirectory(target, includedRoots = newRoots)
                 PiManifest.writeAtomically(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME), installedManifest)
                 if (!fallbackBaseSha.isNullOrBlank()) {
-                    writeTextAtomically(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME), fallbackBaseSha)
+                    writePiMetadataAtomically(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME), fallbackBaseSha)
                 }
-                writeTextAtomically(File(baseDir, PiInstaller.PI_ROOTS_NAME), newRoots.joinToString("\n"))
-                writeTextAtomically(File(baseDir, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_CUSTOM)
-                writeTextAtomically(File(baseDir, PiInstaller.PI_MARKER_NAME), versionCode.toString())
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_ROOTS_NAME), newRoots.joinToString("\n"))
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_CUSTOM)
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_MARKER_NAME), versionCode.toString())
 
                 committed = true
                 return ImportResult(fileCount = installedManifest.entries.size, rootEntries = newRoots)
@@ -164,7 +165,7 @@ object ResourcePackManager {
                 previousMetadata.forEach { (file, prevBytes) ->
                     runCatching {
                         if (prevBytes != null) {
-                            writeBytesAtomically(file, prevBytes)
+                            writePiMetadataBytesAtomically(file, prevBytes)
                         } else if (file.isFile && !file.delete()) {
                             throw IOException("Failed to delete newly created metadata file: ${file.name}")
                         }
@@ -203,41 +204,10 @@ object ResourcePackManager {
         }
     }
 
-    private fun moveEntry(src: File, dst: File) {
-        dst.deleteRecursively()
-        if (src.renameTo(dst)) return
-        // 同盘偶发 renameTo 失败（如部分 Android FUSE 外部存储）时退回复制再删
-        copyEntry(src, dst)
-        src.deleteRecursively()
-    }
-
     private fun copyEntry(src: File, dst: File) {
         dst.deleteRecursively()
         if (!src.copyRecursively(dst, overwrite = true)) {
             throw IOException("Failed to copy ${src.name} to ${dst.absolutePath}")
-        }
-    }
-
-    private fun writeTextAtomically(file: File, text: String) {
-        writeBytesAtomically(file, text.toByteArray(Charsets.UTF_8))
-    }
-
-    private fun writeBytesAtomically(file: File, bytes: ByteArray) {
-        if (file.isDirectory) {
-            throw IOException("Metadata path is a directory: ${file.absolutePath}")
-        }
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp.${System.nanoTime()}")
-        try {
-            tmp.writeBytes(bytes)
-            // POSIX/Android 上 renameTo 可原子覆写目标；仅失败时（如 Windows 既有文件）退回先删再改名
-            if (tmp.renameTo(file)) return
-            if (file.exists() && file.delete() && tmp.renameTo(file)) return
-            file.writeBytes(bytes)
-            tmp.delete()
-        } catch (t: Throwable) {
-            tmp.delete()
-            throw t
         }
     }
 

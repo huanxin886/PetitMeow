@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -1144,7 +1145,7 @@ object QqBotCommandFormatter {
             lines += "- **${e(labels.statusSectionFailure)}**${e(labels.colonSep)}`${NotificationTextSanitizer.sanitizeInline(err, 64)}`"
         }
         last.fpsAvg?.let { fps ->
-            lines += "- **${e(labels.statusFieldHistoryFps)}**${e(labels.colonSep)}`${formatOneDecimal(fps)} FPS`"
+            lines += "- **${e(labels.statusFieldHistoryFps)}**${e(labels.colonSep)}`${NotificationReport.formatOneDecimal(fps)} FPS`"
         }
         return lines.joinToString("\n")
     }
@@ -1202,9 +1203,9 @@ object QqBotCommandFormatter {
         val fps = snapshot.liveFps ?: return e(labels.statusFpsNoSamples)
         return e(
             labels.formatFpsLine(
-                cur = formatOneDecimal(fps.current),
-                avg = formatOneDecimal(fps.avg),
-                p95 = formatOneDecimal(fps.p95),
+                cur = NotificationReport.formatOneDecimal(fps.current),
+                avg = NotificationReport.formatOneDecimal(fps.avg),
+                p95 = NotificationReport.formatOneDecimal(fps.p95),
             ),
         )
     }
@@ -1220,10 +1221,10 @@ object QqBotCommandFormatter {
                 sessions = today.sessions,
                 catches = today.catches,
                 casts = today.casts,
-                rateText = formatOneDecimal(today.catchRatePct),
+                rateText = NotificationReport.formatOneDecimal(today.catchRatePct),
             )
             val rateSuffix = if (today.estimatedCatchesPerHour > 0.0) {
-                " \u00B7 ${formatOneDecimal(today.estimatedCatchesPerHour)}/h"
+                " \u00B7 ${NotificationReport.formatOneDecimal(today.estimatedCatchesPerHour)}/h"
             } else {
                 ""
             }
@@ -1346,7 +1347,7 @@ object QqBotCommandFormatter {
                     add("\u2022 ${labels.statusFieldTimeDuration}${labels.colonSep}$startStr \u00B7 ${formatDurationMs(last.durationMs, labels)}")
                     add("\u2022 ${labels.statusFieldTaskStats}${labels.colonSep}${labels.statusCountOk} ${last.succeeded}/${last.totalTasks} \u00B7 ${labels.statusCountFailed} ${last.failed}")
                     last.fpsAvg?.let { fps ->
-                        add("\u2022 ${labels.statusFieldHistoryFps}${labels.colonSep}${formatOneDecimal(fps)} FPS")
+                        add("\u2022 ${labels.statusFieldHistoryFps}${labels.colonSep}${NotificationReport.formatOneDecimal(fps)} FPS")
                     }
                 }
             }
@@ -1363,7 +1364,7 @@ object QqBotCommandFormatter {
             val fishLines = buildList {
                 add("[${labels.statusSectionFishing}]")
                 fish.today?.let { today ->
-                    add("\u2022 ${labels.statusFieldFishingToday}${labels.colonSep}${labels.formatFishingToday(today.sessions, today.catches, today.casts, formatOneDecimal(today.catchRatePct))}")
+                    add("\u2022 ${labels.statusFieldFishingToday}${labels.colonSep}${labels.formatFishingToday(today.sessions, today.catches, today.casts, NotificationReport.formatOneDecimal(today.catchRatePct))}")
                     add("  ${labels.formatFishingRarity(today.goldCount, today.purpleCount, today.normalCount, today.radiantCount)}")
                 }
                 fish.total?.let { total ->
@@ -1479,9 +1480,9 @@ object QqBotCommandFormatter {
     ): String {
         val fps = snapshot.liveFps ?: return labels.statusFpsNoSamples
         return labels.formatFpsLine(
-            cur = formatOneDecimal(fps.current),
-            avg = formatOneDecimal(fps.avg),
-            p95 = formatOneDecimal(fps.p95),
+            cur = NotificationReport.formatOneDecimal(fps.current),
+            avg = NotificationReport.formatOneDecimal(fps.avg),
+            p95 = NotificationReport.formatOneDecimal(fps.p95),
         )
     }
 
@@ -1502,22 +1503,13 @@ object QqBotCommandFormatter {
         task.errorCode?.takeIf(String::isNotBlank)?.let { add(NotificationTextSanitizer.sanitizeInline(it, 48)) }
     }.joinToString(" \u00B7 ")
 
-    private fun formatDurationMs(durationMs: Long, labels: QqBotCommandLabels): String {
-        val secs = (durationMs / 1_000L).coerceAtLeast(0L)
-        val hours = secs / 3_600L
-        val mins = (secs % 3_600L) / 60L
-        val remSecs = secs % 60L
-        return when {
-            hours > 0L && mins > 0L -> "$hours${labels.unitHour}$mins${labels.unitMinute}"
-            hours > 0L -> "$hours${labels.unitHour}"
-            mins > 0L && remSecs > 0L -> "$mins${labels.unitMinute}$remSecs${labels.unitSecond}"
-            mins > 0L -> "$mins${labels.unitMinute}"
-            else -> "$remSecs${labels.unitSecond}"
-        }
-    }
-
-    private fun formatOneDecimal(value: Double): String =
-        if (value.isFinite()) String.format(Locale.US, "%.1f", value) else "0.0"
+    private fun formatDurationMs(durationMs: Long, labels: QqBotCommandLabels): String =
+        NotificationReport.formatDurationSecs(
+            durationSecs = durationMs / 1_000L,
+            unitHour = labels.unitHour,
+            unitMinute = labels.unitMinute,
+            unitSecond = labels.unitSecond,
+        )
 
     private fun phaseIcon(phase: SessionLifecyclePhase): String = when (phase) {
         SessionLifecyclePhase.RUNNING -> "\uD83D\uDFE2"

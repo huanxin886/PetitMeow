@@ -9,6 +9,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
+import kotlinx.coroutines.flow.StateFlow
+import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -166,6 +170,25 @@ class BlueprintPackStore(
     constructor(piRoot: File, clockMs: () -> Long = System::currentTimeMillis) : this({ piRoot }, clockMs)
 
     private val ioLock = Any()
+
+    private val indexGuard = GuardedJsonStore(
+        storeName = "BlueprintPackStore",
+        fileProvider = {
+            val root = blueprintsRootOrNull()
+                ?: throw IOException("PI root directory is not initialized.")
+            File(root, FILE_INDEX)
+        },
+        decoder = { raw -> storeJson.decodeFromString(BlueprintPackIndex.serializer(), raw) },
+        encoder = { index -> storeJson.encodeToString(BlueprintPackIndex.serializer(), index) + "\n" },
+        clock = clockMs,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastIndexStorageError: StateFlow<StorageErrorInfo?> = indexGuard.lastStorageError
+
+    /** 索引主备双损坏后置位，阻断自动写盘静默归零覆写；外部修复后重新读取解除。 */
+    val isIndexPersistBlocked: Boolean get() = indexGuard.isPersistBlocked
 
     fun blueprintsRootOrNull(): File? = piRootProvider()?.let { blueprintsRoot(it) }
 
@@ -443,7 +466,7 @@ class BlueprintPackStore(
         val file = File(root, FILE_JOURNAL)
         val payload = (BlueprintJsonCodec.encodeJournal(journal.snapshot(), pretty = true) + "\n")
             .toByteArray(Charsets.UTF_8)
-        atomicWriteBytes(file, payload)
+        AtomicFileStore.writeBytesAtomicOrThrow(target = file, bytes = payload, maintainBackup = false)
     }
 
     /** 将声明式规格编译为标准 `world-cell-v1` [BlueprintDocument]（纯函数便于单测）。 */
@@ -648,6 +671,12 @@ class BlueprintPackStore(
 
         val now = clockMs()
         val index = loadIndexLocked()
+        if (indexGuard.isPersistBlocked) {
+            return BlueprintPackImportResult.Failure(
+                code = "io_error",
+                message = "Blocked BlueprintPackStore persist due to unresolved dual corruption in $FILE_INDEX.",
+            )
+        }
         val existing = index.packs.firstOrNull { it.packId == resolvedPackId }
         val meta = BlueprintPackMeta(
             packId = resolvedPackId,
@@ -667,7 +696,7 @@ class BlueprintPackStore(
         )
 
         try {
-            atomicWriteBytes(targetFile, payloadBytes)
+            AtomicFileStore.writeBytesAtomicOrThrow(target = targetFile, bytes = payloadBytes, maintainBackup = false)
             val shouldActivate = activate || (index.activePackId == null && index.packs.isEmpty())
             val nextActiveId = if (shouldActivate) resolvedPackId else index.activePackId
             val nextPacks = index.packs.filterNot { it.packId == resolvedPackId } + meta
@@ -738,10 +767,12 @@ class BlueprintPackStore(
     private fun loadIndexLocked(): BlueprintPackIndex {
         val root = blueprintsRootOrNull() ?: return BlueprintPackIndex()
         val file = File(root, FILE_INDEX)
-        if (!file.isFile) return BlueprintPackIndex()
-        return runCatching {
-            storeJson.decodeFromString(BlueprintPackIndex.serializer(), file.readText(Charsets.UTF_8))
-        }.getOrDefault(BlueprintPackIndex())
+        val backup = AtomicFileStore.backupFileFor(file)
+        // 主备双损坏已被隔离留证且磁盘尚未恢复有效文件时，禁止误将 NotFound 视为首次空盘而解除写保护
+        if (indexGuard.isPersistBlocked && !file.exists() && !backup.exists()) {
+            return BlueprintPackIndex()
+        }
+        return indexGuard.load(targetFile = file, nowMs = clockMs()) ?: BlueprintPackIndex()
     }
 
     @Throws(IOException::class)
@@ -749,9 +780,7 @@ class BlueprintPackStore(
         val root = blueprintsRootOrNull()
             ?: throw IOException("PI root directory is not initialized.")
         val file = File(root, FILE_INDEX)
-        val payload = (storeJson.encodeToString(BlueprintPackIndex.serializer(), index) + "\n")
-            .toByteArray(Charsets.UTF_8)
-        atomicWriteBytes(file, payload)
+        indexGuard.saveResult(value = index, targetFile = file, nowMs = clockMs()).getOrThrow()
     }
 
     private fun packFileOrNull(packId: String): File? {
@@ -1049,13 +1078,11 @@ class BlueprintPackStore(
 
         private fun resolveSafePackFile(root: File, packId: String): File {
             require(isSafePackId(packId)) { "Unsafe blueprint packId rejected: $packId" }
-            val canonRoot = root.canonicalFile
-            val target = File(canonRoot, "$packId.json").canonicalFile
-            val prefix = canonRoot.path.trimEnd(File.separatorChar) + File.separator
-            if (!target.path.startsWith(prefix)) {
-                throw SecurityException("Blueprint pack path escapes overrides/blueprints: $packId")
+            return try {
+                ZipSafety.resolveSafeTarget(root, "$packId.json")
+            } catch (e: UnsafeZipEntryException) {
+                throw SecurityException("Blueprint pack path escapes overrides/blueprints: $packId", e)
             }
-            return target
         }
 
         private fun isZipMagic(bytes: ByteArray): Boolean =
@@ -1079,18 +1106,6 @@ class BlueprintPackStore(
                 out.write(buf, 0, n)
             }
             return out.toByteArray()
-        }
-
-        @Throws(IOException::class)
-        private fun atomicWriteBytes(target: File, data: ByteArray) {
-            val result = AtomicFileStore.writeBytesAtomic(
-                target = target,
-                bytes = data,
-                maintainBackup = false,
-            )
-            if (!result.ok) {
-                throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
-            }
         }
     }
 }

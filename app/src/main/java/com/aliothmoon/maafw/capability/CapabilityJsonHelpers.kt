@@ -8,7 +8,6 @@ import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.ZipSafety
-import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -354,8 +353,6 @@ internal fun sanitizeTag(raw: String?): String {
     val cleaned = raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9_-]"), "_").take(32)
     return cleaned.ifEmpty { "frame" }
 }
-
-internal fun sha256Hex(file: File): String = coreSha256Hex(file)
 
 internal fun round4(v: Double): Double = (v * 10_000.0).roundToInt() / 10_000.0
 

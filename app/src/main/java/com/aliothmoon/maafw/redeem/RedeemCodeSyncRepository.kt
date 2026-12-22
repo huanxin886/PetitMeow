@@ -4,11 +4,11 @@ import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import java.io.ByteArrayOutputStream
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -695,16 +695,7 @@ class RedeemCodeSyncRepository internal constructor(
                 .map { it.value }
                 .maxByOrNull { it.length }
                 ?: return null
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest((HASH_SALT_PREFIX + digits).toByteArray(Charsets.UTF_8))
-            val hex = buildString(16) {
-                for (i in 0 until 8) {
-                    val b = digest[i].toInt() and 0xFF
-                    append(HEX_CHARS[b ushr 4])
-                    append(HEX_CHARS[b and 0x0F])
-                }
-            }
-            return "acct_$hex"
+            return "acct_${sha256ShortHex(HASH_SALT_PREFIX + digits, hexLength = 16)}"
         }
 
         /** 强制校验账号桶键，仅放行 `default` 或 `acct_<16位小写hex>`，彻底阻断明文 UID 落盘。 */
@@ -840,8 +831,6 @@ class RedeemCodeSyncRepository internal constructor(
         private fun formatUtc8Iso(epochMs: Long): String =
             Instant.ofEpochMilli(epochMs).atOffset(UTC_PLUS_8)
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT))
-
-        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 }
 

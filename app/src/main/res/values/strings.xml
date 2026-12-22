@@ -144,18 +144,13 @@
     <string name="settings_section_global_option">通用</string>
     <string name="settings_section_resource_option">资源设置</string>
     <string name="settings_section_controller_option">控制器设置</string>
-    <string name="settings_section_display">显示设置</string>
-    <string name="settings_section_duration_limit">运行时长上限</string>
     <string name="settings_duration_limit_enabled">单轮超时后自动停止</string>
     <string name="settings_duration_limit_minutes">最长运行分钟数</string>
     <string name="settings_duration_limit_hint">范围 %1$d–%2$d 分钟；运行中改动下一轮生效</string>
     <string name="queue_resilience_continue_on_failure_title">单任务失败后继续队列</string>
     <string name="queue_resilience_continue_on_failure_desc">默认关闭。开启后，单个任务失败时跳过该任务并继续执行后续任务，连续失败达到上限时自动熔断停止</string>
-    <string name="queue_resilience_circuit_breaker_tripped">连续失败已达上限（%1$d/%2$d），已熔断停止剩余队列</string>
-    <string name="queue_resilience_skipped_failed_summary">已跳过失败任务：%1$s</string>
     <string name="settings_max_consecutive_failures">连续失败熔断上限</string>
     <string name="settings_max_consecutive_failures_hint">范围 %1$d–%2$d 次；达到上限将中止剩余队列，改动下一轮生效</string>
-    <string name="settings_section_other">其他设置</string>
     <string name="settings_pip_on_home">后台运行时自动画中画</string>
     <string name="settings_pip_on_home_desc">后台模式任务运行中，停在任务页时按 Home 或手势回桌面，自动缩为画中画小窗继续显示画面。小窗内无法操作目标应用</string>
     <string name="settings_theme">主题</string>
@@ -341,7 +336,6 @@
     <string name="schedule_add">新建规则</string>
     <string name="schedule_empty">暂无定时规则</string>
     <string name="schedule_empty_hint">新建规则后，到达设定时间会自动执行绑定的运行配置</string>
-    <string name="schedule_next_trigger">下次 %1$s</string>
     <string name="schedule_next_none">规则不完整，不会触发</string>
     <string name="schedule_disabled">已停用</string>
     <string name="schedule_foreground_reminder_title">前台模式仅支持到点提醒功能</string>
@@ -574,7 +568,6 @@
     <string name="msg_reject_service_rejected">特权进程拒绝了本次执行</string>
 
     <!-- 资源切换与运行选项 -->
-    <string name="resource_switch_title">资源</string>
     <string name="runner_quick_options">快捷选项</string>
     <string name="quick_actions_title">快捷操作</string>
     <string name="quick_settings_title">自动设置</string>
@@ -694,7 +687,6 @@
     <string name="run_log_task_skipped">已跳过任务「%1$s」：%2$s</string>
     <string name="run_log_adb_input_restricted">未开启「USB 调试（安全设置）」，系统会拦截触控输入，请在开发者选项中开启（未生效可重启手机）</string>
     <string name="run_log_virtual_display_compat">兼容档：不支持系统锁屏，请用内置纯黑屏保（当前后台虚拟屏缺少独立显示组或常亮免锁权限，熄屏或锁屏时任务会暂停，运行期间主屏可能失去输入焦点）</string>
-    <string name="status_virtual_display_compat_lockscreen">兼容档：不支持系统锁屏，请用内置纯黑屏保</string>
     <string name="run_log_smart_resolution_enabled">系统已开启「智能分辨率」，后台模式下会导致识别出错，请在系统显示设置中手动关闭</string>
     <string name="run_log_eye_protection_enabled">设备当前处于护眼/夜光模式 (%1$s)，可能影响正常图像识别，请手动关闭</string>
 
@@ -743,7 +735,6 @@
     <string name="log_export_subject">MaaFwApp 日志</string>
 
     <!-- 设置页「日志」分组入口 -->
-    <string name="settings_section_log">日志信息</string>
     <string name="settings_section_log_diagnostics">日志与诊断</string>
     <string name="settings_log_verbosity_title">日志详细程度</string>
     <string name="settings_log_verbosity_info">控制运行日志显示的级别，以及识别失败时是否保存调试图像。仅影响日志与排查，不会开启开发者调试模式。</string>
@@ -763,7 +754,6 @@
     <string name="settings_log_archive_desc">查看每次运行的执行日志</string>
     <string name="settings_log_error_desc">查看应用异常和错误记录</string>
     <string name="settings_log_export_desc">打包所有日志为 ZIP 文件分享</string>
-    <string name="settings_section_backup">备份与恢复</string>
     <string name="config_export_title">导出配置</string>
     <string name="config_export_desc">保存任务配置、定时与应用设置，不含密码、CDK 与推送凭据</string>
     <string name="config_import_title">导入配置</string>
@@ -913,13 +903,11 @@
     <string name="foreground_switch_action_migrate">迁回主屏并关闭虚拟屏</string>
     <string name="foreground_switch_action_keep_only">仅切换为前台模式</string>
     <string name="foreground_switch_kept_only_notice">已切换为前台模式，虚拟屏中的游戏暂保留，切回主屏或开始任务时将自动迁回</string>
-    <string name="preview_action_migrate_primary">切回主屏手操</string>
     <string name="msg_migrated_to_primary_manual">已将游戏切回主屏，可直接手动操作</string>
     <string name="msg_migrate_to_primary_failed">切回主屏失败，请检查特权服务状态或手动切回游戏</string>
     <string name="run_mode_accessibility_foreground_only_hint">无障碍后端仅支持前台主屏运行</string>
 
     <!-- 设置页「通知」分组入口 -->
-    <string name="settings_section_notification">通知</string>
 
     <!-- 通知设置页 -->
     <string name="notification_settings_title">通知设置</string>
@@ -1055,7 +1043,6 @@
     <string name="notification_placeholder_optional_signing_secret">可选，机器人选「加签」时填</string>
     <string name="notification_placeholder_optional_required_when_auth">开启认证后必填</string>
     <string name="notification_placeholder_kook_target_id">私聊填用户 ID，频道填频道 ID</string>
-    <string name="notification_supported_placeholders">可用占位符：{title} {content} {time}</string>
 
     <!-- 测试推送的逐条反馈 -->
     <string name="notification_feedback_no_channel">请先启用至少一个推送渠道</string>
@@ -1214,11 +1201,8 @@
 
     <string name="settings_petit_section">星布喵工具与安全</string>
     <string name="settings_calibration_mode">实机框选 / 采图校准模式</string>
-    <string name="settings_calibration_mode_desc">冻结游戏画面框选 6 个点位与 17 个 ROI、裁剪模板 PNG、离线导入导出校准包</string>
-    <string name="calib_reset_section_title">抛竿自适应校准</string>
     <string name="calib_reset_title">已学习的抛竿倍率缓存</string>
     <string name="calib_reset_empty">尚未学习到抛竿倍率缓存（下次钓鱼将从默认参数起学）</string>
-    <string name="calib_reset_summary_fmt">已持久化 %1$d 条分辨率/策略倍率记录，变更分辨率或抛竿异常时可按需重置</string>
     <string name="calib_reset_badge_none">未学习</string>
     <string name="calib_reset_badge_count_fmt">%1$d 条</string>
     <string name="calib_reset_strategy_action">重置此策略</string>
@@ -1723,9 +1707,6 @@
     <string name="diag_hint_vd_disconnected">后台虚拟屏已断开或目标应用离开虚拟屏。请检查 Shizuku/Root 连接、关闭系统省电杀后台限制后重试。</string>
     <string name="diag_hint_white_splash">游戏启动白屏或加载超时。可尝试提高启动超时时间、确认网络与热更新完成，或在实机先手动进服一次。</string>
     <string name="diag_hint_low_stamina">检测到角色体力不足。请先补充食物/体力，或开启自动吃食辅助任务后再继续。</string>
-    <string name="coop_stamina_depleted_title">联机生机值已耗尽</string>
-    <string name="coop_stamina_depleted_hint">检测到联机生机值已耗尽，已安全停止当前任务以避免空转与误触发自动吃食。</string>
-    <string name="coop_stamina_stop_reason">今日联机生机值已耗尽，任务提前结束</string>
     <string name="diag_hint_a11y_pinch">无障碍前台模式对双指缩放/视角手势兼容性受系统限制。建议切换至 Shizuku 或 Root 虚拟屏，或手动调整相机缩放。</string>
     <string name="diag_hint_adb_input">系统拦截了模拟触控输入。请在开发者选项中开启「USB 调试（安全设置）」（部分机型需重启生效）。</string>
     <string name="diag_hint_agent_crash">原生 Agent 进程异常退出。请展开下方 stderr 尾部日志，或导出离线调试 ZIP 反馈排查。</string>
@@ -1750,7 +1731,6 @@
     <string name="diag_export_zip_button">一键导出离线调试 ZIP</string>
     <string name="diag_refresh">刷新诊断数据</string>
     <!-- map-ui (Wave 1) -->
-    <string name="map_cache_inconsistent_rebuild">地图缓存清单或高程文件不一致，已拒用旧缓存，请重新初始化建图。</string>
     <string name="map_editor_title">岛屿地图编辑</string>
     <string name="map_select_island">选择岛屿</string>
     <string name="map_island_item_meta">%1$d 棵树 · 修订 #%2$d</string>
@@ -2132,7 +2112,6 @@
     <string name="account_last_catch_label">最近钓获</string>
     <string name="account_multi_toggle_title">启用多账号统计</string>
     <string name="account_multi_toggle_desc">按游戏账号分桶记录鱼获、采集与图鉴进度；账号标识仅在本地加盐哈希保存，明文 UID 不落盘也不外泄</string>
-    <string name="account_switcher_title">当前统计账号</string>
     <string name="account_default_label">全部账号</string>
     <string name="account_slot_label_fmt">账号 %1$d</string>
     <string name="account_unrecognized_label">未识别账号</string>
@@ -2215,7 +2194,6 @@
     <string name="schedule_countdown_hours_minutes">%1$d小时%2$d分钟后</string>
     <string name="schedule_countdown_minutes">%1$d分钟后</string>
     <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
-    <string name="settings_section_performance_guard">性能与温控守卫</string>
     <string name="settings_section_runtime_permissions">运行与权限</string>
     <string name="settings_section_performance_inference">性能、预览与推理</string>
     <string name="settings_section_data_backup">数据、资源与备份</string>
@@ -2226,13 +2204,11 @@
     <string name="settings_thermal_tier_normal">温度正常</string>
     <string name="settings_thermal_tier_throttle">高温预警中</string>
     <string name="settings_thermal_tier_critical">高温冷却保护中</string>
-    <string name="settings_thermal_guard_desc_live">当前 %1$s°C（%2$s）｜%3$s</string>
     <string name="settings_section_developer_mode">开发者模式</string>
     <string name="settings_developer_mode_toggle_title">启用开发者与高级调优工具</string>
     <string name="settings_developer_mode_toggle_desc">常规挂机自动适配全面屏与安全区，无需开启；仅调试 MCP、热换资源包或手动覆写锚点时展开</string>
     <string name="settings_calibration_mode_override_desc">仅异形屏自动适配异常时手动覆写（默认运行时自动探测安全区与黑边）</string>
     <string name="settings_section_display_notifications">外观与通知提醒</string>
-    <string name="settings_section_backend_permissions">运行后端与权限</string>
     <string name="tasks_readiness_permission_needed">%1$s 运行权限未就绪，授权后即可直接发车</string>
     <string name="tasks_readiness_one_tap_fix">一键修复</string>
     <string name="tasks_readiness_granting">授权中…</string>
@@ -2384,15 +2360,8 @@
     <string name="tasks_detail_blueprint_desc">导入 JSON / ZIP 蓝图包、查看 AI·MCP 生成的方案、切换当前激活包并查看 8 态差分预演。</string>
     <string name="map_action_blueprint_packs">管理 / 上传蓝图包</string>
     <string name="fishing_stats_mode_pond">鱼塘钓鱼</string>
-    <string name="fishing_radiant_screenshot_label">焕彩鱼获自动截图</string>
-    <string name="fishing_radiant_screenshot_desc">识别到焕彩个体鱼获时自动保存防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）</string>
-    <string name="fishing_radiant_screenshot_dir_label">焕彩截图保存目录</string>
-    <string name="fishing_radiant_screenshot_dir_desc">留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止路径遍历</string>
-    <string name="fishing_radiant_screenshot_mask_uid_label">遮挡截图中的 UID</string>
-    <string name="fishing_radiant_screenshot_mask_uid_desc">保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）</string>
 
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
-    <string name="settings_ai_inference_title">本地视觉推理设置</string>
     <string name="settings_ai_inference_desc">按当前已安装资源包与 overrides/ 实际包含的模型变体动态开放精度切换，缺失时自动回退默认版本</string>
     <string name="settings_ai_ep_title">推理计算后端</string>
     <string name="settings_ai_ep_desc">自动模式在 Android 上优先对 NNAPI 做精度与速度自检，通过后启用，否则无感回退 XNNPACK</string>
@@ -2689,10 +2658,6 @@
     <string name="notification_event_bazaar_fishing_progress_body">已运行 %1$s · 当前任务：%2$s</string>
 
     <!-- explore-auto-sprint -->
-    <string name="auto_sprint_option_title">探索自动疾跑</string>
-    <string name="auto_sprint_option_desc">摇杆持续推至外圈后自动补点疾跑键，低体力、钓鱼、对话或非主世界界面自动抑制（默认关闭）</string>
-    <string name="auto_sprint_status_active">自动疾跑已触发</string>
-    <string name="auto_sprint_status_suppressed">自动疾跑已抑制（低体力/钓鱼/对话/非主世界）</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">全部页签</string>
@@ -2811,10 +2776,6 @@
     <string name="cook_plan_error_limit_fmt">计划最多支持 %1$d 道菜谱</string>
 
     <!-- p0-fps15-fix -->
-    <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
-    <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>
-    <string name="preview_low_fps_migrate_action">切回主屏</string>
-    <string name="preview_low_fps_hint_dismiss">关闭提示</string>
     <string name="preview_inactive_no_virtual_display">后台虚拟屏未启动，当前无法触控预览</string>
     <string name="preview_keyboard_button_cd">虚拟屏输入</string>
     <string name="preview_text_input_placeholder">输入要发送到虚拟屏的文字…</string>
@@ -2852,12 +2813,6 @@
     <string name="qqbot_info_field_binding">绑定状态</string>
 
     <!-- WeChat ClawBot remote channel -->
-    <string name="wechat_channel_title">微信 ClawBot 远程指令</string>
-    <string name="wechat_channel_desc">默认关闭且零静默联网；启用后通过本地加密 Token 长轮询接收斜杠指令，支持 REVOKED 自动挂起绑定。</string>
-    <string name="wechat_status_revoked">远端绑定已撤销，已自动挂起监听</string>
-    <string name="wechat_field_base_url">网关基础地址</string>
-    <string name="wechat_field_owner_id">管理员用户 ID</string>
-    <string name="wechat_field_bot_token">Bot 访问令牌（加密存储）</string>
     <string name="qqbot_info_field_version">应用版本</string>
     <string name="qqbot_info_field_gateway">网关通道</string>
     <string name="qqbot_info_field_overview">运行概览</string>
@@ -3101,8 +3056,6 @@
     <string name="qqbot_ctrl_no_tasks_in_profile_fmt">方案「%1$s」中没有任何任务条目。</string>
     <string name="qqbot_ctrl_busy_cannot_modify_fmt">当前任务流「%1$s」正在运行，为避免队列错乱禁止修改方案，请先发送 /停止自动流。</string>
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">参数格式无效（%1$s）。请发送 /菜单 查看正确指令用法。</string>
-    <string name="notification_report_table_metric">指标</string>
-    <string name="notification_report_table_value">数值</string>
     <string name="notification_remote_command_listener">双向远程指令监听</string>
     <string name="notification_remote_listener_status_running">监听状态：运行中</string>
     <string name="notification_remote_listener_status_waiting">监听状态：已开启（等待凭据或重连）</string>
@@ -3126,12 +3079,6 @@
     <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">光流补帧 120 FPS 属于高风险高刷 GPU 渲染模式：仅在 90Hz 及以上屏幕生效（低刷屏自动回落 60 FPS 补帧），同源帧对内复用光流场并最多合成 3 帧子帧，会进一步增加 GPU 功耗与机身发热（触控预览时仍保持 0ms 直通）。42°C 将自动先降级至 60 FPS 补帧，45°C、超出 GPU 预算或驱动异常将自动回退。随时可切回「原画直通」立即释放显存。</string>
     <string name="settings_preview_smoothness_confirm_action">了解风险并开启</string>
     <string name="search_keywords_preview_smoothness">预览 稳帧 补帧 插帧 光流 60fps 60帧 120fps 120帧 危险 gpu memc</string>
-    <string name="settings_dev_preview_telemetry_title">预览管线 P0 遥测采集</string>
-    <string name="settings_dev_preview_telemetry_desc">默认关闭；仅用于开发者采集预览帧节奏、丢帧原因与 GPU 耗时摘要，关闭后零开销</string>
-    <string name="settings_dev_preview_telemetry_export_title">导出预览遥测摘要 JSON</string>
-    <string name="settings_dev_preview_telemetry_export_desc">复制当前特权端预览管线遥测摘要 JSON 到剪贴板</string>
-    <string name="settings_dev_preview_telemetry_export_copied">已复制预览遥测摘要 JSON 到剪贴板</string>
-    <string name="settings_dev_preview_telemetry_export_empty">暂无可导出的预览遥测摘要（请确认特权进程已连接）</string>
     <string name="preview_fps_tag_interp">补帧</string>
     <string name="preview_fps_tag_pacing">稳帧</string>
     <string name="preview_fps_tag_touch">触控直通</string>
@@ -3200,22 +3147,14 @@
     <string name="user_guide_ch6_desc">断连排查、点位偏移、日志导出与防骗声明</string>
     <string name="config_backup_drawer_title">配置备份与恢复</string>
     <string name="config_backup_drawer_summary">导出 / 导入 / 分享码</string>
-    <string name="account_switcher_sheet_title">切换账号</string>
     <string name="account_switcher_tap_hint">点击展开切换账号</string>
     <string name="account_switcher_active_badge">当前</string>
     <string name="setup_guide_button_title">新手引导（画框分步教学）</string>
     <string name="setup_guide_button_desc">自动跳转各页面并高亮框选核心功能区，像 MAA 一样快速上手</string>
-    <string name="setup_guide_button_cta">开始引导</string>
     <string name="guided_tour_skip">跳过引导</string>
-    <string name="setup_guide_dialog_title">新手引导设置</string>
-    <string name="setup_guide_step_fmt">第 %1$d / %2$d 步</string>
     <string name="setup_guide_prev">上一步</string>
     <string name="setup_guide_next">下一步</string>
     <string name="setup_guide_finish">完成引导</string>
-    <string name="setup_guide_s1_tab">1. 权限</string>
-    <string name="setup_guide_s2_tab">2. 画面</string>
-    <string name="setup_guide_s3_tab">3. 任务</string>
-    <string name="setup_guide_s4_tab">4. 完成</string>
     <string name="guided_tour_s1_title">欢迎使用 星布喵 (PetitMeow)</string>
     <string name="guided_tour_s1_body">《星布谷地》免费开源自动化助手，日常、钓鱼、赶海、捕虫一键托管。\n\n运行前需要 Shizuku、Root 或无障碍提供权限。接下来花一分钟带你认识各个核心区域。\n\n本软件完全免费开源，如为付费购买请立刻退款并举报商家。</string>
     <string name="guided_tour_s2_title">状态总览</string>

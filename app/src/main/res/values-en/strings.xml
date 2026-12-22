@@ -150,18 +150,13 @@
     <string name="settings_section_global_option">General</string>
     <string name="settings_section_resource_option">Resource settings</string>
     <string name="settings_section_controller_option">Controller settings</string>
-    <string name="settings_section_display">Display</string>
-    <string name="settings_section_duration_limit">Run duration limit</string>
     <string name="settings_duration_limit_enabled">Stop automatically after timeout</string>
     <string name="settings_duration_limit_minutes">Maximum run duration (minutes)</string>
     <string name="settings_duration_limit_hint">%1$d–%2$d minutes; changes while a run is in progress apply to the next run</string>
     <string name="queue_resilience_continue_on_failure_title">Continue queue after task failure</string>
     <string name="queue_resilience_continue_on_failure_desc">Off by default. When enabled, a failed task is skipped so remaining tasks can still run, with a consecutive-failure circuit breaker</string>
-    <string name="queue_resilience_circuit_breaker_tripped">Consecutive failure limit reached (%1$d/%2$d); remaining queue halted</string>
-    <string name="queue_resilience_skipped_failed_summary">Skipped failed tasks: %1$s</string>
     <string name="settings_max_consecutive_failures">Consecutive failure limit</string>
     <string name="settings_max_consecutive_failures_hint">%1$d–%2$d failures; stops remaining queue once reached; applies to the next run</string>
-    <string name="settings_section_other">Other</string>
     <string name="settings_pip_on_home">Auto picture-in-picture while running</string>
     <string name="settings_pip_on_home_desc">While a background-mode task is running and you are on the Tasks page, pressing Home or swiping to the desktop shrinks the app into a picture-in-picture window showing the virtual display. The target app cannot be controlled inside the window</string>
     <string name="settings_theme">Theme</string>
@@ -348,7 +343,6 @@
     <string name="schedule_add">New rule</string>
     <string name="schedule_empty">No schedules</string>
     <string name="schedule_empty_hint">Once a rule is added, its bound run configuration runs automatically at the scheduled time</string>
-    <string name="schedule_next_trigger">Next %1$s</string>
     <string name="schedule_next_none">Incomplete rule, will not fire</string>
     <string name="schedule_disabled">Disabled</string>
     <string name="schedule_foreground_reminder_title">Foreground mode only supports scheduled reminders</string>
@@ -582,7 +576,6 @@
     <string name="msg_reject_service_rejected">Privileged process rejected the run</string>
 
     <!-- Server switching & run options -->
-    <string name="resource_switch_title">Resource</string>
     <string name="runner_quick_options">Options</string>
     <string name="quick_actions_title">Quick actions</string>
     <string name="quick_settings_title">Automation</string>
@@ -705,7 +698,6 @@
     <string name="run_log_task_skipped">Skipped task "%1$s": %2$s</string>
     <string name="run_log_adb_input_restricted">“USB debugging (Security settings)” is off, so the system blocks touch input. Turn it on in Developer options (restart the phone if it does not take effect)</string>
     <string name="run_log_virtual_display_compat">Compatibility mode: system lock screen is not supported, please use the built-in pure-black screen saver (this background virtual display lacks an independent display group or always-unlocked privilege; tasks pause when locked or screen is off, and the main screen may lose input focus)</string>
-    <string name="status_virtual_display_compat_lockscreen">Compatibility mode: lock screen unsupported, use built-in pure-black screen saver</string>
     <string name="run_log_smart_resolution_enabled">System “Smart resolution” is enabled, which breaks recognition in background mode. Please turn it off manually in the system display settings</string>
     <string name="run_log_eye_protection_enabled">Eye comfort / night mode is active (%1$s), which may affect normal image recognition. Please turn it off manually</string>
 
@@ -755,7 +747,6 @@
     <string name="log_export_subject">MaaFwApp logs</string>
 
     <!-- Settings "Logs" group entries -->
-    <string name="settings_section_log">Log display</string>
     <string name="settings_log_debug">Debug</string>
     <string name="settings_log_debug_desc">Show recorded details without turning on developer mode.</string>
     <string name="settings_log_info">Info</string>
@@ -766,7 +757,6 @@
     <string name="settings_log_archive_desc">View the execution log of each run</string>
     <string name="settings_log_error_desc">View the app\'s own exceptions and errors</string>
     <string name="settings_log_export_desc">Pack all logs into a ZIP file to share</string>
-    <string name="settings_section_backup">Backup &amp; restore</string>
     <string name="config_export_title">Export configuration</string>
     <string name="config_export_desc">Saves task configurations, schedules and app settings, without passwords, CDK or push credentials</string>
     <string name="config_import_title">Import configuration</string>
@@ -917,13 +907,11 @@
     <string name="foreground_switch_action_migrate">Move to main screen &amp; close VD</string>
     <string name="foreground_switch_action_keep_only">Switch mode only</string>
     <string name="foreground_switch_kept_only_notice">Switched to foreground mode. The game stays on the virtual display until you move it back or start a task</string>
-    <string name="preview_action_migrate_primary">Move to main screen</string>
     <string name="msg_migrated_to_primary_manual">Game moved to the main screen for direct manual play</string>
     <string name="msg_migrate_to_primary_failed">Could not move the game to the main screen; check the privileged service or switch manually</string>
     <string name="run_mode_accessibility_foreground_only_hint">Accessibility backend runs in foreground mode only</string>
 
     <!-- Settings "Notifications" group entry -->
-    <string name="settings_section_notification">Notifications</string>
 
     <!-- Notification settings screen -->
     <string name="notification_settings_title">Notification settings</string>
@@ -1059,7 +1047,6 @@
     <string name="notification_placeholder_optional_signing_secret">Optional, for bots set to signed mode</string>
     <string name="notification_placeholder_optional_required_when_auth">Required once sign-in is on</string>
     <string name="notification_placeholder_kook_target_id">User ID for direct messages, channel ID for channels</string>
-    <string name="notification_supported_placeholders">Placeholders: {title} {content} {time}</string>
 
     <!-- Per-channel feedback for a test push -->
     <string name="notification_feedback_no_channel">Turn on at least one push channel first</string>
@@ -1219,11 +1206,8 @@
 
     <string name="settings_petit_section">PetitMeow Tools &amp; Safety</string>
     <string name="settings_calibration_mode">On-Device Calibration Mode</string>
-    <string name="settings_calibration_mode_desc">Freeze frames to calibrate 6 points &amp; 17 ROIs, crop template PNGs, and export/import calibration zips offline</string>
-    <string name="calib_reset_section_title">Adaptive Cast Calibration</string>
     <string name="calib_reset_title">Learned Cast Multiplier Cache</string>
     <string name="calib_reset_empty">No learned cast multipliers cached yet (next fishing run starts from defaults)</string>
-    <string name="calib_reset_summary_fmt">%1$d persisted strategy/resolution calibration entries; reset if resolution changed or casts drift</string>
     <string name="calib_reset_badge_none">None</string>
     <string name="calib_reset_badge_count_fmt">%1$d entries</string>
     <string name="calib_reset_strategy_action">Reset</string>
@@ -1728,9 +1712,6 @@
     <string name="diag_hint_vd_disconnected">Virtual display disconnected or target app left the display. Check Shizuku/Root status, disable battery optimization, and retry.</string>
     <string name="diag_hint_white_splash">Game splash screen or startup timed out. Increase launch timeout, check network/hotfix updates, or launch once manually.</string>
     <string name="diag_hint_low_stamina">Low character stamina detected. Restore stamina/food or enable the auto-eat assist option before retrying.</string>
-    <string name="coop_stamina_depleted_title">Co-op Vitality Depleted</string>
-    <string name="coop_stamina_depleted_hint">Co-op vitality is depleted. The task stopped safely to avoid idle looping or unnecessary auto-eat.</string>
-    <string name="coop_stamina_stop_reason">Daily co-op vitality depleted; task stopped early</string>
     <string name="diag_hint_a11y_pinch">Accessibility mode has limited pinch/zoom gesture support on some ROMs. Switch to Shizuku/Root virtual display or adjust camera zoom manually.</string>
     <string name="diag_hint_adb_input">Simulated touch input was blocked. Enable \"USB debugging (Security settings)\" in Developer Options (a reboot may be required).</string>
     <string name="diag_hint_agent_crash">Native Agent exited unexpectedly. Expand the stderr tail below or export an offline debug ZIP for analysis.</string>
@@ -1755,7 +1736,6 @@
     <string name="diag_export_zip_button">Export Offline Debug ZIP</string>
     <string name="diag_refresh">Refresh diagnostics</string>
     <!-- map-ui (Wave 1) -->
-    <string name="map_cache_inconsistent_rebuild">Map cache manifest or elevation data is inconsistent; cached data was rejected. Please rebuild the island map.</string>
     <string name="map_editor_title">Island Map Editor</string>
     <string name="map_select_island">Select island</string>
     <string name="map_island_item_meta">%1$d trees · rev #%2$d</string>
@@ -2137,7 +2117,6 @@
     <string name="account_last_catch_label">Last Catch</string>
     <string name="account_multi_toggle_title">Multi-Account Stats</string>
     <string name="account_multi_toggle_desc">Isolate fishing, harvest, and album progress per game account using local salted hashing; plaintext UID is never stored or shared</string>
-    <string name="account_switcher_title">Active Account</string>
     <string name="account_default_label">All Accounts</string>
     <string name="account_slot_label_fmt">Account %1$d</string>
     <string name="account_unrecognized_label">Unrecognized</string>
@@ -2220,7 +2199,6 @@
     <string name="schedule_countdown_hours_minutes">In %1$dh %2$dm</string>
     <string name="schedule_countdown_minutes">In %1$dm</string>
     <string name="schedule_next_trigger_with_countdown">%1$s (%2$s)</string>
-    <string name="settings_section_performance_guard">Performance &amp; Thermal Guard</string>
     <string name="settings_section_runtime_permissions">Runtime &amp; Permissions</string>
     <string name="settings_section_performance_inference">Performance, Preview &amp; AI</string>
     <string name="settings_section_data_backup">Data, Resources &amp; Backup</string>
@@ -2240,13 +2218,11 @@
     <string name="settings_thermal_tier_normal">Normal</string>
     <string name="settings_thermal_tier_throttle">Thermal Warning</string>
     <string name="settings_thermal_tier_critical">Overheat Cooldown</string>
-    <string name="settings_thermal_guard_desc_live">Current %1$s°C (%2$s) | %3$s</string>
     <string name="settings_section_developer_mode">Developer Mode</string>
     <string name="settings_developer_mode_toggle_title">Enable Developer &amp; Tuning Tools</string>
     <string name="settings_developer_mode_toggle_desc">Safe areas and full-screen ratios adapt automatically. Expand only for MCP debugging, resource hot-swap, or manual anchor overrides.</string>
     <string name="settings_calibration_mode_override_desc">Manual override only if auto notch/letterbox adaptation fails (detected automatically by default)</string>
     <string name="settings_section_display_notifications">Appearance &amp; Notifications</string>
-    <string name="settings_section_backend_permissions">Backend &amp; Permissions</string>
     <string name="tasks_readiness_permission_needed">%1$s permission is not ready; grant access to start immediately</string>
     <string name="tasks_readiness_one_tap_fix">Fix Now</string>
     <string name="tasks_readiness_granting">Granting…</string>
@@ -2398,15 +2374,8 @@
     <string name="tasks_detail_blueprint_desc">Upload JSON/ZIP blueprint packs, review AI/MCP plans, switch the active pack, and inspect 8-state diff previews.</string>
     <string name="map_action_blueprint_packs">Manage / Upload Blueprint Packs</string>
     <string name="fishing_stats_mode_pond">Pond fishing</string>
-    <string name="fishing_radiant_screenshot_label">Auto-save Radiant Catch Screenshots</string>
-    <string name="fishing_radiant_screenshot_desc">Automatically save a non-overwriting PNG screenshot when a Radiant catch is detected (independent of species logging, off by default)</string>
-    <string name="fishing_radiant_screenshot_dir_label">Radiant Screenshot Folder</string>
-    <string name="fishing_radiant_screenshot_dir_desc">Leave blank to save under overrides/fishing_screenshots; safe relative subfolders allowed, path traversal rejected</string>
-    <string name="fishing_radiant_screenshot_mask_uid_label">Mask UID in Screenshots</string>
-    <string name="fishing_radiant_screenshot_mask_uid_desc">Automatically mask the bottom-right player UID watermark when saving Radiant catch screenshots (on by default)</string>
 
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
-    <string name="settings_ai_inference_title">Local Vision Inference</string>
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_ep_title">Inference Backend (EP)</string>
     <string name="settings_ai_ep_desc">Auto mode probes Android NNAPI for accuracy and speed first, falling back seamlessly to XNNPACK if needed</string>
@@ -2703,10 +2672,6 @@
     <string name="notification_event_bazaar_fishing_progress_body">Elapsed %1$s · Task: %2$s</string>
 
     <!-- explore-auto-sprint -->
-    <string name="auto_sprint_option_title">Exploration Auto Sprint</string>
-    <string name="auto_sprint_option_desc">Automatically tap sprint after holding the joystick on the outer ring; suppressed during low stamina, fishing, dialogue, or non-main-world HUD (off by default)</string>
-    <string name="auto_sprint_status_active">Auto sprint engaged</string>
-    <string name="auto_sprint_status_suppressed">Auto sprint suppressed (low stamina/fishing/dialogue/non-main-world)</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">All Tabs</string>
@@ -2825,10 +2790,6 @@
     <string name="cook_plan_error_limit_fmt">Plan supports at most %1$d recipes</string>
 
     <!-- p0-fps15-fix -->
-    <string name="preview_low_fps_migrate_hint_fmt">Low FPS on virtual display (%1$d FPS). Switch to main screen?</string>
-    <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
-    <string name="preview_low_fps_migrate_action">Main Screen</string>
-    <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
     <string name="preview_inactive_no_virtual_display">Virtual display is not active; preview touch is unavailable</string>
     <string name="preview_keyboard_button_cd">Virtual display text input</string>
     <string name="preview_text_input_placeholder">Type text for virtual display…</string>
@@ -2866,12 +2827,6 @@
     <string name="qqbot_info_field_binding">Binding Status</string>
 
     <!-- WeChat ClawBot remote channel -->
-    <string name="wechat_channel_title">WeChat ClawBot Remote Commands</string>
-    <string name="wechat_channel_desc">Off by default with zero silent network traffic. When enabled, polls slash commands with an encrypted token and suspends local binding on REVOKED.</string>
-    <string name="wechat_status_revoked">Remote binding revoked; listener suspended</string>
-    <string name="wechat_field_base_url">Gateway Base URL</string>
-    <string name="wechat_field_owner_id">Admin User ID</string>
-    <string name="wechat_field_bot_token">Bot Access Token (Encrypted)</string>
     <string name="qqbot_info_field_version">App Version</string>
     <string name="qqbot_info_field_gateway">Gateway</string>
     <string name="qqbot_info_field_overview">Runtime Overview</string>
@@ -3115,8 +3070,6 @@
     <string name="qqbot_ctrl_no_tasks_in_profile_fmt">Profile %1$s has no tasks.</string>
     <string name="qqbot_ctrl_busy_cannot_modify_fmt">%1$s is currently running. Send /stop before editing the task flow.</string>
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">Invalid arguments (%1$s). Send /menu to view command usage.</string>
-    <string name="notification_report_table_metric">Metric</string>
-    <string name="notification_report_table_value">Value</string>
     <string name="notification_remote_command_listener">Bidirectional Remote Commands</string>
     <string name="notification_remote_listener_status_running">Listener status: Running</string>
     <string name="notification_remote_listener_status_waiting">Listener status: Enabled (waiting for credentials or reconnect)</string>
@@ -3140,12 +3093,6 @@
     <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">Optical Flow 120 FPS is a high-risk high-refresh GPU mode: active only on 90Hz+ displays (auto-falls back to 60 FPS on lower refresh screens), reusing cached optical flow for up to 3 subframes per real pair with higher GPU power and heat (still 0ms passthrough on touch). Auto-steps down to 60 FPS at 42°C and reverts at 45°C, GPU budget overrun, or driver errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
     <string name="settings_preview_smoothness_confirm_action">Accept Risk &amp; Enable</string>
     <string name="search_keywords_preview_smoothness">preview pacing interpolation optical flow 60fps 120fps dangerous gpu memc smoothness</string>
-    <string name="settings_dev_preview_telemetry_title">Preview Pipeline P0 Telemetry</string>
-    <string name="settings_dev_preview_telemetry_desc">Off by default; collects preview cadence, drop reasons, and GPU timing summary for debugging with zero overhead when off</string>
-    <string name="settings_dev_preview_telemetry_export_title">Export Preview Telemetry JSON</string>
-    <string name="settings_dev_preview_telemetry_export_desc">Copy the current privileged preview pipeline telemetry summary JSON to clipboard</string>
-    <string name="settings_dev_preview_telemetry_export_copied">Preview telemetry summary JSON copied to clipboard</string>
-    <string name="settings_dev_preview_telemetry_export_empty">No preview telemetry summary available (check privileged service connection)</string>
     <string name="preview_fps_tag_interp">Interp</string>
     <string name="preview_fps_tag_pacing">Pacing</string>
     <string name="preview_fps_tag_touch">Touch Direct</string>
@@ -3214,22 +3161,14 @@
     <string name="user_guide_ch6_desc">Disconnections, calibration, log export &amp; anti-scam</string>
     <string name="config_backup_drawer_title">Config Backup &amp; Restore</string>
     <string name="config_backup_drawer_summary">Export / Import / Share Code</string>
-    <string name="account_switcher_sheet_title">Switch Account</string>
     <string name="account_switcher_tap_hint">Tap to expand account switcher</string>
     <string name="account_switcher_active_badge">Active</string>
     <string name="setup_guide_button_title">Interactive Guided Tour</string>
     <string name="setup_guide_button_desc">Spotlight walkthrough across Home, Tasks, Schedule, and Settings</string>
-    <string name="setup_guide_button_cta">Start Tour</string>
     <string name="guided_tour_skip">Skip</string>
-    <string name="setup_guide_dialog_title">Guided Setup Wizard</string>
-    <string name="setup_guide_step_fmt">Step %1$d / %2$d</string>
     <string name="setup_guide_prev">Back</string>
     <string name="setup_guide_next">Next</string>
     <string name="setup_guide_finish">Finish</string>
-    <string name="setup_guide_s1_tab">1. Backend</string>
-    <string name="setup_guide_s2_tab">2. Display</string>
-    <string name="setup_guide_s3_tab">3. Tasks</string>
-    <string name="setup_guide_s4_tab">4. Ready</string>
     <string name="guided_tour_s1_title">Welcome to PetitMeow</string>
     <string name="guided_tour_s1_body">A free, open-source automation assistant for Petit Planet—handling dailies, fishing, shore foraging, and bug catching.\n\nShizuku, Root, or Accessibility permission is required before running. Take one minute to explore each core section.\n\nThis app is 100% free and open-source. If you paid for it, request a refund and report the seller immediately.</string>
     <string name="guided_tour_s2_title">Status Overview</string>

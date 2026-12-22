@@ -318,16 +318,16 @@ object CalibrationStorage {
             val hadOverrides = overrides.exists()
             try {
                 if (hadOverrides) {
-                    moveDirectorySameVolume(overrides, backup)
+                    AtomicFileStore.moveEntryReplacing(overrides, backup)
                     movedOldToBackup = true
                 }
-                moveDirectorySameVolume(merged, overrides)
+                AtomicFileStore.moveEntryReplacing(merged, overrides)
                 committed = true
             } catch (t: Throwable) {
                 if (movedOldToBackup && !committed) {
                     rollbackSucceeded = runCatching {
                         if (overrides.exists()) overrides.deleteRecursively()
-                        moveDirectorySameVolume(backup, overrides)
+                        AtomicFileStore.moveEntryReplacing(backup, overrides)
                         true
                     }.getOrDefault(false)
                 }
@@ -341,14 +341,5 @@ object CalibrationStorage {
                 backup.deleteRecursively()
             }
         }
-    }
-
-    private fun moveDirectorySameVolume(src: File, dst: File) {
-        if (dst.exists()) dst.deleteRecursively()
-        if (src.renameTo(dst)) return
-        if (!src.copyRecursively(dst, overwrite = true)) {
-            throw IOException("Failed to move directory ${src.name} -> ${dst.name}")
-        }
-        src.deleteRecursively()
     }
 }

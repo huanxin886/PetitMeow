@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.project.ZipSafety
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.LEGACY_SCHEMA_VERSION
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
@@ -425,8 +426,7 @@ class RunSessionLogStore {
         if ('/' in fileName || '\\' in fileName || ".." in fileName || '\u0000' in fileName) return null
         val dir = sessionDir(create = false)
         if (!dir.isDirectory) return null
-        val target = File(dir, fileName)
-        return target.takeIf { it.parentFile == dir }
+        return runCatching { ZipSafety.resolveSafeTarget(dir, fileName) }.getOrNull()
     }
 
     internal companion object {

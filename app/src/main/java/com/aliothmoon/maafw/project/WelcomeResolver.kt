@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.project
 
 import com.aliothmoon.maafw.domain.ProjectMetadata
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import java.security.MessageDigest
 
 /** 拉 URL 形态的正文；失败返回 null，由调用方决定怎么降级 */
 fun interface RemoteTextFetcher {
@@ -46,8 +46,5 @@ class WelcomeResolver(private val fetcher: RemoteTextFetcher) {
  */
 internal fun welcomeFingerprint(declarations: List<String>, version: String?): String {
     val declaration = declarations.singleOrNull() ?: JsonArray(declarations.map(::JsonPrimitive)).toString()
-    return MessageDigest.getInstance("SHA-256")
-        .digest("$declaration@${version.orEmpty()}".toByteArray())
-        .take(8)
-        .joinToString("") { "%02x".format(it) }
+    return sha256ShortHex("$declaration@${version.orEmpty()}", hexLength = 16)
 }

@@ -50,6 +50,7 @@ import com.aliothmoon.maafw.remote.internal.XmsfFirewall
 import com.aliothmoon.maafw.root.ProcessExit
 import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.aliothmoon.maafw.third.FakeContext
@@ -1289,24 +1290,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
         var bitmap: Bitmap? = null
         return try {
             bitmap = NativeBridgeLib.getFrameBufferBitmap() ?: return false
-            val parent = target.parentFile ?: return false
-            if (!parent.isDirectory && !parent.mkdirs()) return false
-            val tmp = File(parent, "${target.name}.tmp")
-            val encoded = tmp.outputStream().use { bitmap.compress(format, quality, it) }
-            if (!encoded) {
-                tmp.delete()
-                return false
+            val res = AtomicFileStore.writeStreamAtomic(target = target, maintainBackup = false) { out ->
+                bitmap.compress(format, quality, out)
             }
-            if (!tmp.renameTo(target)) {
-                val copied = target.outputStream().use { out ->
-                    tmp.inputStream().use { it.copyTo(out) }
-                    true
-                }
-                tmp.delete()
-                copied
-            } else {
-                true
+            if (!res.ok) {
+                Ln.w("$TAG: writeDisplayFrame failed: ${res.errorMessage}")
             }
+            res.ok
         } catch (e: Throwable) {
             Ln.w("$TAG: writeDisplayFrame failed: ${e.message}")
             false

@@ -11,6 +11,7 @@ import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -996,17 +997,11 @@ class RunDiagnosticsStore(
         )
 
         private fun writeAtomically(target: File, content: String) {
-            writeBytesAtomically(target, content.toByteArray(Charsets.UTF_8))
+            AtomicFileStore.writeTextAtomicOrThrow(target = target, content = content, maintainBackup = false)
         }
 
         private fun writeBytesAtomically(target: File, bytes: ByteArray) {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
-            }
+            AtomicFileStore.writeBytesAtomicOrThrow(target = target, bytes = bytes, maintainBackup = false)
         }
     }
 }

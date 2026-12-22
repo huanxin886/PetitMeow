@@ -43,17 +43,24 @@ enum class FishingMode(val wire: String) {
 }
 
 /**
+ * 计算 06:00 游戏日对应的本地日期（凌晨 00:00–05:59 归属上一游戏日）。
+ */
+fun serverGameDate(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): LocalDate = Instant.ofEpochMilli(epochMs)
+    .atZone(zoneId)
+    .minusHours(GAME_DAY_RESET_HOUR)
+    .toLocalDate()
+
+/**
  * 计算 06:00 游戏日切键（`YYYY-MM-DD`）。
  * 将时刻回退 6 小时取当地日期，使凌晨 00:00–05:59 归属上一游戏日。
  */
 fun serverGameDayKey(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
-): String = Instant.ofEpochMilli(epochMs)
-    .atZone(zoneId)
-    .minusHours(GAME_DAY_RESET_HOUR)
-    .toLocalDate()
-    .format(DateTimeFormatter.ISO_LOCAL_DATE)
+): String = serverGameDate(epochMs, zoneId).format(DateTimeFormatter.ISO_LOCAL_DATE)
 
 /**
  * 计算指定游戏日键（`YYYY-MM-DD`）当日 06:00 的本地起始时间戳（毫秒）。

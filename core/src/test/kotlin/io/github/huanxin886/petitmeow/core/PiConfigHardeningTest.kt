@@ -1,9 +1,5 @@
 package io.github.huanxin886.petitmeow.core
 
-import io.github.huanxin886.petitmeow.core.ipc.SharedRingBufferChannel
-import io.github.huanxin886.petitmeow.core.logging.FrameStageTimings
-import io.github.huanxin886.petitmeow.core.logging.LogEvent
-import io.github.huanxin886.petitmeow.core.logging.LogLevel
 import io.github.huanxin886.petitmeow.core.pi.ConfigMirrorWriteException
 import io.github.huanxin886.petitmeow.core.pi.MirrorRecoveryResult
 import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
@@ -13,7 +9,6 @@ import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -116,37 +111,6 @@ class PiConfigHardeningTest {
         } finally {
             dir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun `shared ring buffer streams circular packets with zero drops across wrap-around boundary`() {
-        val shared = ByteBuffer.allocateDirect(2_048)
-        val writer = SharedRingBufferChannel.createNew(shared.duplicate())
-        val reader = SharedRingBufferChannel.attachExisting(shared.duplicate())
-
-        val collected = mutableListOf<String>()
-        for (i in 1..24) {
-            val ok = writer.tryWriteEvent(
-                LogEvent(
-                    timestampEpochMs = 10_000L + i,
-                    sessionId = "sess-ring",
-                    taskId = "PetitFixedFishing",
-                    module = "vision.ort",
-                    level = LogLevel.DEBUG,
-                    message = "pkt-$i",
-                    timings = FrameStageTimings(captureMs = 1.1, cvGateMs = 0.3, inferMs = 8.9, actionMs = 0.4),
-                ),
-            )
-            assertTrue(ok)
-            if (i % 3 == 0) {
-                collected += reader.drainAvailable().map { it.message }
-            }
-        }
-        collected += reader.drainAvailable().map { it.message }
-        assertEquals(0L, reader.droppedCount())
-        assertEquals(24, collected.size)
-        assertEquals("pkt-1", collected.first())
-        assertEquals("pkt-24", collected.last())
     }
 
     @Test

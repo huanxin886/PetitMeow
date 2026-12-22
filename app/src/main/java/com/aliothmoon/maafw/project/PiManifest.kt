@@ -2,7 +2,8 @@ package com.aliothmoon.maafw.project
 
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.crypto.sha256WithSize
-import io.github.huanxin886.petitmeow.core.crypto.toLowerHex as coreToLowerHex
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -156,14 +157,11 @@ data class PiManifest(
 
         /** 原子写盘，避免中途掉电留下半截 JSON */
         fun writeAtomically(file: File, manifest: PiManifest) {
-            val result = io.github.huanxin886.petitmeow.core.storage.AtomicFileStore.writeTextAtomic(
+            AtomicFileStore.writeTextAtomicOrThrow(
                 target = file,
                 content = toJson(manifest),
                 maintainBackup = false,
             )
-            if (!result.ok) {
-                throw java.io.IOException(result.errorMessage ?: "Failed to write PI manifest ${file.name}", result.cause)
-            }
         }
 
         fun sha256OfFile(file: File): Pair<Long, String> =
@@ -246,7 +244,29 @@ data class PiManifest(
     }
 }
 
-internal fun ByteArray.toLowerHex(): String = coreToLowerHex()
-
 /** 串行化外部存储 `AppPaths.ROOT` 下 PI 安装、同步、热导入与清理，防并发删掉活跃 staging 目录 */
 internal object PiStorageLock
+
+/** 共享 PI 元数据文本原子写盘（`pi.roots`/`pi.source`/`pi.version`/`pi.custom_base_version` 共用）。 */
+@Throws(IOException::class)
+internal fun writePiMetadataAtomically(file: File, content: String) {
+    if (content.isBlank()) {
+        if (file.isDirectory) throw IOException("Metadata path is a directory: ${file.absolutePath}")
+        file.parentFile?.mkdirs()
+        file.writeText(content, Charsets.UTF_8)
+        return
+    }
+    AtomicFileStore.writeTextAtomicOrThrow(target = file, content = content, maintainBackup = false)
+}
+
+/** 共享 PI 元数据字节原子写盘（资源包回滚恢复旧元数据快照时使用）。 */
+@Throws(IOException::class)
+internal fun writePiMetadataBytesAtomically(file: File, bytes: ByteArray) {
+    if (bytes.isEmpty()) {
+        if (file.isDirectory) throw IOException("Metadata path is a directory: ${file.absolutePath}")
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+        return
+    }
+    AtomicFileStore.writeBytesAtomicOrThrow(target = file, bytes = bytes, maintainBackup = false)
+}

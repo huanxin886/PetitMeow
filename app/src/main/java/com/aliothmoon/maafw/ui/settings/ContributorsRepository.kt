@@ -4,28 +4,25 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.MaaDispatchers
-import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
+import com.aliothmoon.maafw.util.await
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resumeWithException
 
 @Serializable
 data class ContributorsPayload(
@@ -214,7 +211,7 @@ class ContributorsRepository internal constructor(
             .build()
 
         return try {
-            val response = shortTimeoutClient.newCall(request).awaitResponse()
+            val response = shortTimeoutClient.newCall(request).await()
             val bodyText = withContext(MaaDispatchers.IO) {
                 response.use { resp ->
                     if (!resp.isSuccessful) {
@@ -282,7 +279,7 @@ class ContributorsRepository internal constructor(
             .build()
 
         return try {
-            val response = shortTimeoutClient.newCall(request).awaitResponse()
+            val response = shortTimeoutClient.newCall(request).await()
             val decoded = withContext(MaaDispatchers.IO) {
                 val bytes = response.use { resp ->
                     if (!resp.isSuccessful) return@withContext null
@@ -357,23 +354,7 @@ class ContributorsRepository internal constructor(
         File(avatarsCacheDir, "${sha256Hex(loginKey)}.img")
 
     private fun writeAtomically(target: File, bytes: ByteArray) {
-        val parent = target.parentFile ?: return
-        if (!parent.exists()) {
-            parent.mkdirs()
-        }
-        val temp = File(parent, "${target.name}.tmp")
-        try {
-            temp.writeBytes(bytes)
-            if (target.exists() && !temp.renameTo(target)) {
-                // 某些文件系统不支持直接覆盖已存在目标，先删除再移动
-                target.delete()
-                check(temp.renameTo(target)) { "Failed to replace ${target.name}" }
-            } else if (!target.exists()) {
-                check(temp.renameTo(target)) { "Failed to move ${target.name} into place" }
-            }
-        } finally {
-            temp.delete()
-        }
+        AtomicFileStore.writeBytesAtomicOrThrow(target = target, bytes = bytes, maintainBackup = false)
     }
 
     companion object {
@@ -470,24 +451,5 @@ class ContributorsRepository internal constructor(
                 .build()
                 .toString()
         }
-
-        internal fun sha256Hex(input: String): String = coreSha256Hex(input)
     }
-}
-
-private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
-    continuation.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (continuation.isActive) {
-                continuation.resumeWithException(e)
-            }
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            continuation.resume(response) { _, _, _ ->
-                runCatching { response.close() }
-            }
-        }
-    })
 }

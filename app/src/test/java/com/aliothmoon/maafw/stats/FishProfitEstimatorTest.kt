@@ -341,4 +341,31 @@ class FishProfitEstimatorTest {
         assertEquals("1,200 - 1,560", FishProfitEstimator.formatCoinsRange(1_200L, 1_560L))
         assertEquals("500 - 500", FishProfitEstimator.formatCoinsRange(500L, 200L))
     }
+
+    @Test
+    fun fishProfitEstimatorAttributesSoupNetGainPerSpecies() {
+        val estimator = FishProfitEstimator.fromJson(
+            """
+            {
+              "datasetVersion": "test",
+              "items": [
+                {"name": "鲫鱼", "rarity": "normal", "prices": [100, 200, 300], "canSoup": true},
+                {"name": "鲤鱼", "rarity": "normal", "prices": [50, 100, 150], "canSoup": true}
+              ]
+            }
+            """.trimIndent(),
+        )
+        // 3 条鱼 -> 1 锅（2 条高价鱼：2 条鲫鱼入锅，1 条鲤鱼落单直卖）
+        val estimate = estimator.estimateCounts(
+            fishCounts = mapOf("鲫鱼" to 2, "鲤鱼" to 1),
+            options = FishProfitOptions(
+                starWeights = StarWeights.CONSERVATIVE, // 1★: 鲫鱼=100, 鲤鱼=50
+                soupTier = SoupProficiencyTier.PERFECT, // 1.2x -> +20%
+            ),
+        )
+        assertEquals(1, estimate.soupPotCount)
+        assertEquals(40L, estimate.soupBonusCoins)
+        assertEquals(40L, estimate.soupNetGainBySpecies["鲫鱼"])
+        assertNull(estimate.soupNetGainBySpecies["鲤鱼"])
+    }
 }

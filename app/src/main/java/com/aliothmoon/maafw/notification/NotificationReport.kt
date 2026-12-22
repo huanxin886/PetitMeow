@@ -423,17 +423,26 @@ data class NotificationReport(
             return "${startZoned.format(fmt)} - ${endZoned.format(fmt)}"
         }
 
-        fun formatDuration(durationSecs: Long, labels: ReportLabels): String {
+        fun formatDuration(durationSecs: Long, labels: ReportLabels): String =
+            formatDurationSecs(durationSecs, labels.unitHour, labels.unitMinute, labels.unitSecond)
+
+        /** 统一格式化秒级时长（小时/分钟/秒本地化单位），供全渠道通知与 QQ Bot 共用。 */
+        internal fun formatDurationSecs(
+            durationSecs: Long,
+            unitHour: String,
+            unitMinute: String,
+            unitSecond: String,
+        ): String {
             val safe = durationSecs.coerceAtLeast(0L)
             val hours = safe / 3600L
             val minutes = (safe % 3600L) / 60L
             val seconds = safe % 60L
             return when {
-                hours > 0L && minutes > 0L -> "$hours${labels.unitHour}$minutes${labels.unitMinute}"
-                hours > 0L -> "$hours${labels.unitHour}"
-                minutes > 0L && seconds > 0L -> "$minutes${labels.unitMinute}$seconds${labels.unitSecond}"
-                minutes > 0L -> "$minutes${labels.unitMinute}"
-                else -> "$seconds${labels.unitSecond}"
+                hours > 0L && minutes > 0L -> "$hours$unitHour$minutes$unitMinute"
+                hours > 0L -> "$hours$unitHour"
+                minutes > 0L && seconds > 0L -> "$minutes$unitMinute$seconds$unitSecond"
+                minutes > 0L -> "$minutes$unitMinute"
+                else -> "$seconds$unitSecond"
             }
         }
 

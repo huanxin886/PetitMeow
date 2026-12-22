@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.ui.tasks
 
-import android.os.Build
 import android.os.RemoteException
 import android.view.MotionEvent
 import android.view.Surface
@@ -17,10 +16,7 @@ import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.MAX_PREVIEW_CONTACTS
 import com.aliothmoon.maafw.runner.RemotePreviewPort
 import com.aliothmoon.maafw.runner.ResolutionPresets
-import com.aliothmoon.maafw.ui.components.PREVIEW_TARGET_FRAME_RATE_HZ
-import com.aliothmoon.maafw.ui.components.applyPreviewFrameRateHint
 import com.aliothmoon.maafw.ui.pip.PipController
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -375,44 +371,6 @@ class PreviewInteractionPacingRegressionTest {
                 ratio in PipController.MIN_RATIO..PipController.MAX_RATIO,
             )
         }
-
-        // Frame-rate hint respects API floor, Surface validity, and concurrent PiP/fullscreen release.
-        val validSurface = mockk<Surface>()
-        every { validSurface.isValid } returns true
-        val releasedSurface = mockk<Surface>()
-        every { releasedSurface.isValid } returns false
-
-        var hintCalls = 0
-        assertFalse(
-            applyPreviewFrameRateHint(
-                surface = validSurface,
-                sdkInt = Build.VERSION_CODES.Q,
-                applyHint = { _, _ -> hintCalls++ },
-            ),
-        )
-        assertFalse(
-            applyPreviewFrameRateHint(
-                surface = releasedSurface,
-                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-                applyHint = { _, _ -> hintCalls++ },
-            ),
-        )
-        assertTrue(
-            applyPreviewFrameRateHint(
-                surface = validSurface,
-                sdkInt = Build.VERSION_CODES.R,
-                applyHint = { _, _ -> hintCalls++ },
-            ),
-        )
-        assertFalse(
-            applyPreviewFrameRateHint(
-                surface = validSurface,
-                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-                applyHint = { _, _ -> throw IllegalStateException("surface detached during PiP transition") },
-            ),
-        )
-        assertEquals(1, hintCalls)
-        assertEquals(60f, PREVIEW_TARGET_FRAME_RATE_HZ, 0.001f)
     }
 
     @Test

@@ -238,12 +238,6 @@ class TaskMaturityAndGuardrailTest {
         assertEquals(TaskMaturity.EXPERIMENTAL, resolvedTasks[2].maturity)
         assertTrue("Legacy enabled experimental task must stay effectiveEnabled", resolvedTasks[2].effectiveEnabled)
 
-        // 成熟度筛选（工作区任务列表 & 目录分组）
-        assertEquals(3, filterConfiguredTasksByMaturity(resolvedTasks, TaskMaturityFilter.ALL).size)
-        assertEquals(listOf("t1"), filterConfiguredTasksByMaturity(resolvedTasks, TaskMaturityFilter.STABLE).map { it.instanceId })
-        assertEquals(listOf("t2"), filterConfiguredTasksByMaturity(resolvedTasks, TaskMaturityFilter.NEW).map { it.instanceId })
-        assertEquals(listOf("t3"), filterConfiguredTasksByMaturity(resolvedTasks, TaskMaturityFilter.EXPERIMENTAL).map { it.instanceId })
-
         val expCatalogItems = filterCatalogGroupsByMaturity(resolved.taskCatalog, TaskMaturityFilter.EXPERIMENTAL)
             .flatMap { it.tasks }
             .map { it.taskName }
@@ -383,9 +377,20 @@ class TaskMaturityAndGuardrailTest {
                 )
                 vm = createdVm
 
-                // 初始：全局关闭且会话确认集为空 -> 首次勾选实验任务触发护栏
+                // 初始：全局关闭且会话确认集为空 -> 首次勾选实验任务触发护栏，且 ViewModel 下沉检查阻断绕过添加/开启
                 assertFalse(createdVm.uiState.value.experimentalTasksEnabled)
                 assertTrue(createdVm.uiState.value.acknowledgedExperimentalTasks.isEmpty())
+                createdVm.onIntent(SessionIntent.ToggleTask(cfgId, "exp-1", true))
+                assertFalse(
+                    "Unacknowledged experimental task must not be enabled via raw ToggleTask",
+                    store.current.configurations.first().tasks.first { it.instanceId == "exp-1" }.enabled,
+                )
+                createdVm.onIntent(SessionIntent.ConfirmAddTasks(cfgId, listOf("PetitPlanetBlueprintBuild")))
+                assertEquals(
+                    "Unacknowledged experimental task must not be added via raw ConfirmAddTasks",
+                    1,
+                    store.current.configurations.first().tasks.size,
+                )
                 assertTrue(
                     requiresExperimentalGuardrail(
                         maturity = TaskMaturity.EXPERIMENTAL,
@@ -395,11 +400,21 @@ class TaskMaturityAndGuardrailTest {
                     ),
                 )
 
-                // 忽略空白名；确认后主界面与悬浮窗共享同一套会话已确认集合，且不改全局开关
+                // 忽略空白名；确认后主界面与悬浮窗共享同一套会话已确认集合，且放行后续启用/添加，不改全局开关
                 createdVm.onIntent(SessionIntent.AcknowledgeExperimentalTask("   "))
                 createdVm.onIntent(SessionIntent.AcknowledgeExperimentalTask(" PetitPlanetBlueprintBuild "))
                 assertEquals(setOf("PetitPlanetBlueprintBuild"), createdVm.uiState.value.acknowledgedExperimentalTasks)
                 assertFalse(createdVm.uiState.value.experimentalTasksEnabled)
+                createdVm.onIntent(SessionIntent.ToggleTask(cfgId, "exp-1", true))
+                assertTrue(
+                    "Acknowledged experimental task must be toggleable on",
+                    store.current.configurations.first().tasks.first { it.instanceId == "exp-1" }.enabled,
+                )
+                createdVm.onIntent(SessionIntent.ToggleTask(cfgId, "exp-1", false))
+                assertFalse(
+                    "Disabling experimental task must never be blocked",
+                    store.current.configurations.first().tasks.first { it.instanceId == "exp-1" }.enabled,
+                )
                 assertFalse(
                     requiresExperimentalGuardrail(
                         maturity = TaskMaturity.EXPERIMENTAL,

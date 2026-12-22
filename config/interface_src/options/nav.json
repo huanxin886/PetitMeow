@@ -32,14 +32,6 @@
       "node": "PetitIslandMapInit"
     }
   },
-  "MapInit_RunAutoCalibration": {
-    "$kind": "switch",
-    "label": "建图后自动标定步速",
-    "description": "建图完成后自动短距试走并对比大地图位移，校准摇杆步行速度与方向映射，显著降低航位推算漂移。",
-    "node": "PetitIslandMapInit",
-    "param": "run_auto_calibration",
-    "default": "off"
-  },
   "MapInit_PreserveOverrides": {
     "$kind": "switch",
     "label": "保留已有手动覆写",

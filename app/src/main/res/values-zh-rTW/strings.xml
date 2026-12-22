@@ -128,18 +128,13 @@
     <string name="settings_section_global_option">通用</string>
     <string name="settings_section_resource_option">資源設定</string>
     <string name="settings_section_controller_option">控制器設定</string>
-    <string name="settings_section_display">顯示設定</string>
-    <string name="settings_section_duration_limit">運行時長上限</string>
     <string name="settings_duration_limit_enabled">單輪逾時后自動停止</string>
     <string name="settings_duration_limit_minutes">最長運行分鐘數</string>
     <string name="settings_duration_limit_hint">范圍 %1$d–%2$d 分鐘；運行中改動下一輪生效</string>
     <string name="queue_resilience_continue_on_failure_title">單任務失敗后繼續隊列</string>
     <string name="queue_resilience_continue_on_failure_desc">預設關閉。開啟后，單個任務失敗時略過該任務并繼續執行后續任務，連續失敗達到上限時自動熔斷停止</string>
-    <string name="queue_resilience_circuit_breaker_tripped">連續失敗已達上限（%1$d/%2$d），已熔斷停止剩余隊列</string>
-    <string name="queue_resilience_skipped_failed_summary">已略過失敗任務：%1$s</string>
     <string name="settings_max_consecutive_failures">連續失敗熔斷上限</string>
     <string name="settings_max_consecutive_failures_hint">范圍 %1$d–%2$d 次；達到上限將中止剩余隊列，改動下一輪生效</string>
-    <string name="settings_section_other">其他設定</string>
     <string name="settings_pip_on_home">背景運行時自動畫中畫</string>
     <string name="settings_pip_on_home_desc">背景模式任務運行中，停在任務頁時按 Home 或手勢回桌面，自動縮为畫中畫小窗繼續顯示畫面。小窗內無法操作目标應用</string>
     <string name="settings_theme">主題</string>
@@ -324,7 +319,6 @@
     <string name="schedule_add">新建規則</string>
     <string name="schedule_empty">暫無定時規則</string>
     <string name="schedule_empty_hint">新建規則后，到達設定時間會自動執行綁定的運行配置</string>
-    <string name="schedule_next_trigger">下次 %1$s</string>
     <string name="schedule_next_none">規則不完整，不會觸发</string>
     <string name="schedule_disabled">已停用</string>
     <string name="schedule_foreground_reminder_title">前台模式僅支持到點提醒功能</string>
@@ -557,7 +551,6 @@
     <string name="msg_reject_service_rejected">特權進程拒絕了本次執行</string>
 
     <!-- 资源切换与运行选项 -->
-    <string name="resource_switch_title">資源</string>
     <string name="runner_quick_options">快捷選項</string>
     <string name="quick_actions_title">快捷操作</string>
     <string name="quick_settings_title">自動設定</string>
@@ -677,7 +670,6 @@
     <string name="run_log_task_skipped">已略過任務「%1$s」：%2$s</string>
     <string name="run_log_adb_input_restricted">未開啟「USB 除錯（安全設定）」，系統會攔截觸控輸入，請在開发者選項中開啟（未生效可重启手機）</string>
     <string name="run_log_virtual_display_compat">兼容檔：不支持系統鎖屏，請用內置純黑屏保（目前背景虛擬屏缺少獨立顯示組或常亮免鎖權限，熄屏或鎖屏時任務會暫停，運行期間主屏可能失去輸入焦點）</string>
-    <string name="status_virtual_display_compat_lockscreen">兼容檔：不支持系統鎖屏，請用內置純黑屏保</string>
     <string name="run_log_smart_resolution_enabled">系統已開啟「智能分辨率」，背景模式下會導致辨識出錯，請在系統顯示設定中手動關閉</string>
     <string name="run_log_eye_protection_enabled">設備目前處于護眼/夜光模式 (%1$s)，可能影響正常圖像辨識，請手動關閉</string>
 
@@ -726,7 +718,6 @@
     <string name="log_export_subject">MaaFwApp 日誌</string>
 
     <!-- 设置页「日志」分组入口 -->
-    <string name="settings_section_log">日誌資訊</string>
     <string name="settings_section_log_diagnostics">日誌與診斷</string>
     <string name="settings_log_verbosity_title">日誌詳細程度</string>
     <string name="settings_log_verbosity_info">控制運行日誌顯示的級别，以及辨識失敗時是否儲存除錯圖像。僅影響日誌與排查，不會開啟開发者除錯模式。</string>
@@ -746,7 +737,6 @@
     <string name="settings_log_archive_desc">查看每次運行的執行日誌</string>
     <string name="settings_log_error_desc">查看應用異常和錯誤紀錄</string>
     <string name="settings_log_export_desc">打包所有日誌为 ZIP 檔案分享</string>
-    <string name="settings_section_backup">備份與恢復</string>
     <string name="config_export_title">匯出配置</string>
     <string name="config_export_desc">儲存任務配置、定時與應用設定，不含密碼、CDK 與推送憑據</string>
     <string name="config_import_title">匯入配置</string>
@@ -896,13 +886,11 @@
     <string name="foreground_switch_action_migrate">遷回主屏并關閉虛擬屏</string>
     <string name="foreground_switch_action_keep_only">僅切換为前台模式</string>
     <string name="foreground_switch_kept_only_notice">已切換为前台模式，虛擬屏中的游戲暫保留，切回主屏或開始任務時將自動遷回</string>
-    <string name="preview_action_migrate_primary">切回主屏手操</string>
     <string name="msg_migrated_to_primary_manual">已將游戲切回主屏，可直接手動操作</string>
     <string name="msg_migrate_to_primary_failed">切回主屏失敗，請檢查特權服務狀態或手動切回游戲</string>
     <string name="run_mode_accessibility_foreground_only_hint">無障礙后端僅支持前台主屏運行</string>
 
     <!-- 设置页「通知」分组入口 -->
-    <string name="settings_section_notification">通知</string>
 
     <!-- 通知设置页 -->
     <string name="notification_settings_title">通知設定</string>
@@ -1038,7 +1026,6 @@
     <string name="notification_placeholder_optional_signing_secret">可選，機器人選「加签」時填</string>
     <string name="notification_placeholder_optional_required_when_auth">開啟認證后必填</string>
     <string name="notification_placeholder_kook_target_id">私聊填用戶 ID，頻道填頻道 ID</string>
-    <string name="notification_supported_placeholders">可用占位符：{title} {content} {time}</string>
 
     <!-- 测试推送的逐条反馈 -->
     <string name="notification_feedback_no_channel">請先啟用至少一個推送渠道</string>
@@ -1197,11 +1184,8 @@
 
     <string name="settings_petit_section">星佈喵工具與安全</string>
     <string name="settings_calibration_mode">實機框選 / 採圖校准模式</string>
-    <string name="settings_calibration_mode_desc">凍結游戲畫面框選 6 個點位與 17 個 ROI、裁剪模板 PNG、離线匯入匯出校准包</string>
-    <string name="calib_reset_section_title">拋竿自適應校准</string>
     <string name="calib_reset_title">已學習的拋竿倍率快取</string>
     <string name="calib_reset_empty">尚未學習到拋竿倍率快取（下次釣魚將從預設參數起學）</string>
-    <string name="calib_reset_summary_fmt">已持久化 %1$d 條分辨率/策略倍率紀錄，變更分辨率或拋竿異常時可按需重設</string>
     <string name="calib_reset_badge_none">未學習</string>
     <string name="calib_reset_badge_count_fmt">%1$d 條</string>
     <string name="calib_reset_strategy_action">重設此策略</string>
@@ -1730,7 +1714,6 @@
     <string name="diag_export_zip_button">一鍵匯出離线除錯 ZIP</string>
     <string name="diag_refresh">重新整理診斷資料</string>
     <!-- map-ui (Wave 1) -->
-    <string name="map_cache_inconsistent_rebuild">地圖快取清單或高程檔案不一致，已拒用舊快取，請重新初始化建圖。</string>
     <string name="map_editor_title">島嶼地圖編輯</string>
     <string name="map_select_island">選擇島嶼</string>
     <string name="map_island_item_meta">%1$d 棵樹 · 修訂 #%2$d</string>
@@ -2112,7 +2095,6 @@
     <string name="account_last_catch_label">最近釣获</string>
     <string name="account_multi_toggle_title">啟用多帳號統計</string>
     <string name="account_multi_toggle_desc">按游戲帳號分桶紀錄魚获、採集與圖鑑進度；帳號标識僅在本地加鹽哈希儲存，明文 UID 不落盤也不外洩</string>
-    <string name="account_switcher_title">目前統計帳號</string>
     <string name="account_default_label">預設賬本</string>
     <string name="account_slot_label_fmt">帳號 %1$d</string>
     <string name="account_unrecognized_label">未辨識帳號</string>
@@ -2195,7 +2177,6 @@
     <string name="schedule_countdown_hours_minutes">%1$d小時%2$d分鐘后</string>
     <string name="schedule_countdown_minutes">%1$d分鐘后</string>
     <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
-    <string name="settings_section_performance_guard">性能與溫控守衛</string>
     <string name="settings_section_runtime_permissions">運行與權限</string>
     <string name="settings_section_performance_inference">性能、預覽與推理</string>
     <string name="settings_section_data_backup">資料、資源與備份</string>
@@ -2206,13 +2187,11 @@
     <string name="settings_thermal_tier_normal">溫度正常</string>
     <string name="settings_thermal_tier_throttle">高溫預警中</string>
     <string name="settings_thermal_tier_critical">高溫冷卻保護中</string>
-    <string name="settings_thermal_guard_desc_live">目前 %1$s°C（%2$s）｜%3$s</string>
     <string name="settings_section_developer_mode">開发者模式</string>
     <string name="settings_developer_mode_toggle_title">啟用開发者與高級調優工具</string>
     <string name="settings_developer_mode_toggle_desc">常規掛機自動適配全面屏與安全區，無需開啟；僅除錯 MCP、熱換資源包或手動覆寫錨點時展開</string>
     <string name="settings_calibration_mode_override_desc">僅異形屏自動適配異常時手動覆寫（預設運行時自動探測安全區與黑邊）</string>
     <string name="settings_section_display_notifications">外觀與通知提醒</string>
-    <string name="settings_section_backend_permissions">運行后端與權限</string>
     <string name="tasks_readiness_permission_needed">%1$s 運行權限未就緒，授權后即可直接发車</string>
     <string name="tasks_readiness_one_tap_fix">一鍵修复</string>
     <string name="tasks_readiness_granting">授權中…</string>
@@ -2364,15 +2343,8 @@
     <string name="tasks_detail_blueprint_desc">匯入 JSON / ZIP 藍圖包、查看 AI·MCP 生成的方案、切換目前激活包并查看 8 態差分預演。</string>
     <string name="map_action_blueprint_packs">管理 / 上傳藍圖包</string>
     <string name="fishing_stats_mode_pond">魚塘釣魚</string>
-    <string name="fishing_radiant_screenshot_label">煥彩魚获自動截圖</string>
-    <string name="fishing_radiant_screenshot_desc">辨識到煥彩個體魚获時自動儲存防覆蓋 PNG 截圖（獨立于魚種名稱統計，預設關閉）</string>
-    <string name="fishing_radiant_screenshot_dir_label">煥彩截圖儲存目錄</string>
-    <string name="fishing_radiant_screenshot_dir_desc">留空預設儲存在 overrides/fishing_screenshots，支持安全相對子目錄，禁止路徑遍历</string>
-    <string name="fishing_radiant_screenshot_mask_uid_label">遮擋截圖中的 UID</string>
-    <string name="fishing_radiant_screenshot_mask_uid_desc">儲存煥彩魚获截圖時自動塗黑右下角玩家 UID 水印（預設開啟）</string>
 
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
-    <string name="settings_ai_inference_title">本地視覺推理設定</string>
     <string name="settings_ai_inference_desc">按目前已安裝資源包與 overrides/ 實際包含的模型變體動態開放精度切換，缺失時自動回退預設版本</string>
     <string name="settings_ai_threads_title">推理线程上限</string>
     <string name="settings_ai_threads_summary">設備實測 %1$d 核 · 上限 %2$d 核（≤50%%）</string>
@@ -2661,10 +2633,6 @@
     <string name="notification_event_bazaar_fishing_progress_body">已執行 %1$s · 目前任務：%2$s</string>
 
     <!-- explore-auto-sprint -->
-    <string name="auto_sprint_option_title">探索自動疾跑</string>
-    <string name="auto_sprint_option_desc">搖桿持續推至外圈后自動補點疾跑鍵，低體力、釣魚、對話或非主世界界面自動抑制（預設關閉）</string>
-    <string name="auto_sprint_status_active">自動疾跑已觸发</string>
-    <string name="auto_sprint_status_suppressed">自動疾跑已抑制（低體力/釣魚/對話/非主世界）</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">全部頁签</string>
@@ -2783,10 +2751,6 @@
     <string name="cook_plan_error_limit_fmt">計划最多支持 %1$d 道菜譜</string>
 
     <!-- p0-fps15-fix -->
-    <string name="preview_low_fps_migrate_hint_fmt">虛擬屏持續低幀（%1$d FPS），建議切回主屏手操</string>
-    <string name="preview_low_fps_migrate_hint_generic">虛擬屏持續低幀，建議切回主屏手操</string>
-    <string name="preview_low_fps_migrate_action">切回主屏</string>
-    <string name="preview_low_fps_hint_dismiss">關閉提示</string>
     <string name="preview_inactive_no_virtual_display">背景虛擬屏未啟動，目前無法觸控預覽</string>
     <string name="preview_inactive_migrated_primary">已切至主屏操作，目前無活躍背景虛擬屏</string>
 
@@ -2819,12 +2783,6 @@
     <string name="qqbot_info_field_binding">綁定狀態</string>
 
     <!-- WeChat ClawBot remote channel -->
-    <string name="wechat_channel_title">微信 ClawBot 遠程指令</string>
-    <string name="wechat_channel_desc">預設關閉且零靜默聯網；啟用后通過本地加密 Token 長輪詢接收斜杠指令，支持 REVOKED 自動掛起綁定。</string>
-    <string name="wechat_status_revoked">遠端綁定已撤銷，已自動掛起監聽</string>
-    <string name="wechat_field_base_url">網關基礎地址</string>
-    <string name="wechat_field_owner_id">管理員用戶 ID</string>
-    <string name="wechat_field_bot_token">Bot 訪問令牌（加密存儲）</string>
     <string name="qqbot_info_field_version">應用版本</string>
     <string name="qqbot_info_field_gateway">網關通道</string>
     <string name="qqbot_info_field_overview">運行概覽</string>
@@ -3068,8 +3026,6 @@
     <string name="qqbot_ctrl_no_tasks_in_profile_fmt">方案「%1$s」中沒有任何任務條目。</string>
     <string name="qqbot_ctrl_busy_cannot_modify_fmt">目前任務流「%1$s」正在運行，为避免隊列錯亂禁止修改方案，請先发送 /停止自動流。</string>
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">參數格式無效（%1$s）。請发送 /選單 查看正確指令用法。</string>
-    <string name="notification_report_table_metric">指标</string>
-    <string name="notification_report_table_value">數值</string>
     <string name="notification_remote_command_listener">雙向遠程指令監聽</string>
     <string name="notification_remote_listener_status_running">監聽狀態：運行中</string>
     <string name="notification_remote_listener_status_waiting">監聽狀態：已開啟（等待憑據或重連）</string>
@@ -3093,12 +3049,6 @@
     <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">光流補幀 120 FPS 屬于高風險高刷 GPU 渲染模式：僅在 90Hz 及以上螢幕生效（低刷屏自動回落 60 FPS 補幀），同源幀對內复用光流場并最多合成 3 幀子幀，會進一步增加 GPU 功耗與機身发熱（觸控預覽時仍保持 0ms 直通）。42°C 將自動先降級至 60 FPS 補幀，45°C、超出 GPU 預算或驅動異常將自動回退。隨時可切回「原畫直通」立即釋放顯存。</string>
     <string name="settings_preview_smoothness_confirm_action">了解風險并開啟</string>
     <string name="search_keywords_preview_smoothness">預覽 穩幀 補幀 插幀 光流 60fps 60幀 120fps 120幀 危險 gpu memc</string>
-    <string name="settings_dev_preview_telemetry_title">預覽管线 P0 遙測採集</string>
-    <string name="settings_dev_preview_telemetry_desc">預設關閉；僅用于開发者採集預覽幀節奏、丟幀原因與 GPU 耗時摘要，關閉后零開銷</string>
-    <string name="settings_dev_preview_telemetry_export_title">匯出預覽遙測摘要 JSON</string>
-    <string name="settings_dev_preview_telemetry_export_desc">複製目前特權端預覽管线遙測摘要 JSON 到剪貼板</string>
-    <string name="settings_dev_preview_telemetry_export_copied">已複製預覽遙測摘要 JSON 到剪貼板</string>
-    <string name="settings_dev_preview_telemetry_export_empty">暫無可匯出的預覽遙測摘要（請確認特權進程已連線）</string>
     <string name="preview_fps_tag_interp">補幀</string>
     <string name="preview_fps_tag_pacing">穩幀</string>
     <string name="preview_fps_tag_touch">觸控直通</string>
@@ -3239,7 +3189,6 @@
 
     <!-- 補齊繁體中文介面文案 -->
     <string name="account_switcher_active_badge">目前</string>
-    <string name="account_switcher_sheet_title">切換帳號</string>
     <string name="account_switcher_tap_hint">點擊展開切換帳號</string>
     <string name="album_extended_title">萬象收藏其他大類（已同步）</string>
     <string name="album_item_separator">、</string>
@@ -3253,9 +3202,6 @@
     <string name="album_unlocked_preview">已解鎖：%1$s%2$s</string>
     <string name="config_backup_drawer_summary">匯出 / 匯入 / 分享碼</string>
     <string name="config_backup_drawer_title">設定備份與還原</string>
-    <string name="coop_stamina_depleted_hint">偵測到連線生機值已耗盡，已安全停止目前任務以避免空轉與誤觸發自動吃食。</string>
-    <string name="coop_stamina_depleted_title">連線生機值已耗盡</string>
-    <string name="coop_stamina_stop_reason">今日連線生機值已耗盡，任務提前結束</string>
     <string name="custom_theme_accent_label">強調色</string>
     <string name="custom_theme_bg_dark_label">深色背景</string>
     <string name="custom_theme_bg_light_label">淺色背景</string>
@@ -3323,18 +3269,11 @@
     <string name="settings_fish_det_lut_wb_title">灰世界白平衡</string>
     <string name="settings_section_update_about">更新與關於</string>
     <string name="settings_section_user_guide">使用文件&amp;引導</string>
-    <string name="setup_guide_button_cta">開始引導</string>
     <string name="setup_guide_button_desc">自動跳轉各頁面並高亮框選核心功能區，像 MAA 一樣快速上手</string>
     <string name="setup_guide_button_title">新手引導（畫框分步教學）</string>
-    <string name="setup_guide_dialog_title">新手引導設定</string>
     <string name="setup_guide_finish">完成引導</string>
     <string name="setup_guide_next">下一步</string>
     <string name="setup_guide_prev">上一步</string>
-    <string name="setup_guide_s1_tab">1. 權限</string>
-    <string name="setup_guide_s2_tab">2. 畫面</string>
-    <string name="setup_guide_s3_tab">3. 任務</string>
-    <string name="setup_guide_s4_tab">4. 完成</string>
-    <string name="setup_guide_step_fmt">第 %1$d / %2$d 步</string>
     <string name="ui_style_custom_desc">自由客製主題色、強調色、背景色與卡片外觀</string>
     <string name="ui_style_custom_name">自訂風格</string>
     <string name="user_guide_ch1_body">**首次執行只需 3 步：**\n\n1. **授權權限後端**：在「首頁」檢查權限狀態，推薦優先使用 **Shizuku** 或 **Root**（支援背景虛擬螢幕掛機，不佔用手機主螢幕）；若未啟動 Shizuku，也可切換至 **無障礙前景模式**。\n2. **勾選要跑的任務**：切到「任務」頁，可以直接套用頂部 **一鍵預設**（如日常清體力、海岸巡邏釣魚、定時趕海），或手動勾選所需任務並展開調整參數。\n3. **啟動與檢視進度**：點擊右下角 **開始** 即可執行。背景模式下，任務頁上方會即時顯示虛擬螢幕預覽與執行日誌；隨時可按 **音量下鍵** 一鍵急停。\n\n&gt; **免校準提示**：內建 720P / 1080P 雙套無損範本與安全區自適應錨點，絕大多數機型開箱即用，無需手動校準。</string>

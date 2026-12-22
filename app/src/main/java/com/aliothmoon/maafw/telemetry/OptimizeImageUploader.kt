@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.util.HttpClientHelper
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,7 +24,7 @@ internal data class OptimizeImageItem(
     val tag: String = "",
     val contentType: String = DatasetCaptureStore.CONTENT_TYPE_JPEG,
     val imageBytes: ByteArray,
-    val sha256: String = DatasetCaptureStore.sha256Hex(imageBytes),
+    val sha256: String = sha256Hex(imageBytes),
     val uidMasked: Boolean = true,
 ) {
     override fun equals(other: Any?): Boolean {
@@ -149,7 +150,7 @@ internal class OptimizeImageUploader(
         if (item.imageBytes.isEmpty() || item.imageBytes.size > sizeCap) return false
 
         val hash = item.sha256.trim().lowercase(Locale.ROOT)
-            .ifEmpty { DatasetCaptureStore.sha256Hex(item.imageBytes) }
+            .ifEmpty { sha256Hex(item.imageBytes) }
         val normalizedItem = item.copy(
             category = normalizedCategory,
             contentType = normalizedContentType,

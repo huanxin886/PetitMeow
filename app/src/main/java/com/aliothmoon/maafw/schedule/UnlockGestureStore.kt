@@ -4,6 +4,7 @@ import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.domain.UnlockGesture
 import com.aliothmoon.maafw.domain.UnlockGestureJson
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,11 +61,11 @@ class UnlockGestureStore(private val context: Context) : UnlockGestureReader {
         val saved = writeMutex.withLock {
             withContext(MaaDispatchers.IO) {
                 runCatching {
-                    val file = gestureFile
-                    file.parentFile?.mkdirs()
-                    val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-                    tmp.writeText(UnlockGestureJson.encodeToString(UnlockGesture.serializer(), gesture))
-                    check(tmp.renameTo(file)) { "rename to ${file.name} failed" }
+                    AtomicFileStore.writeTextAtomicOrThrow(
+                        target = gestureFile,
+                        content = UnlockGestureJson.encodeToString(UnlockGesture.serializer(), gesture),
+                        maintainBackup = false,
+                    )
                 }.onFailure { Timber.e(it, "save unlock gesture failed") }.isSuccess
             }
         }
@@ -75,7 +76,7 @@ class UnlockGestureStore(private val context: Context) : UnlockGestureReader {
     suspend fun clear() {
         writeMutex.withLock {
             withContext(MaaDispatchers.IO) {
-                runCatching { gestureFile.delete() }
+                runCatching { AtomicFileStore.deleteWithBackup(gestureFile) }
                     .onFailure { Timber.w(it, "clear unlock gesture failed") }
             }
         }

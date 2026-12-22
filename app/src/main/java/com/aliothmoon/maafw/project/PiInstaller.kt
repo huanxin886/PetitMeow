@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.project
 import android.content.Context
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -235,9 +236,9 @@ class PiInstaller(
 
         ensureNoMedia(base)
         PiManifest.writeAtomically(installedManifestFile, newManifest)
-        rootsFile.writeText(result.roots.joinToString("\n"), Charsets.UTF_8)
-        sourceFile.writeText(SOURCE_BUNDLED, Charsets.UTF_8)
-        marker.writeText(bundledMarker, Charsets.UTF_8)
+        writePiMetadataAtomically(rootsFile, result.roots.joinToString("\n"))
+        writePiMetadataAtomically(sourceFile, SOURCE_BUNDLED)
+        writePiMetadataAtomically(marker, bundledMarker)
         return target
     }
 

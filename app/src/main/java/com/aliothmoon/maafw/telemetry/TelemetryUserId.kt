@@ -3,8 +3,8 @@ package com.aliothmoon.maafw.telemetry
 import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 
 /**
@@ -28,9 +28,7 @@ object TelemetryUserId {
         }
 
     internal fun hash(raw: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest((SALT + raw).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        sha256Hex(SALT + raw)
 
     internal fun usableAndroidId(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals(BROKEN_ANDROID_ID, ignoreCase = true) }

@@ -295,14 +295,6 @@
     ],
     "default": "off"
   },
-  "Explore_BlockSnowball": {
-    "$use": "block_snowball",
-    "$vars": {
-      "node": "PetitExplorationAssist"
-    },
-    "label": "拾取屏蔽雪球",
-    "description": "开启自动拾取时自动忽略雪球，避免背包杂物堆积。"
-  },
   "Explore_PickupWhitelist": {
     "$kind": "input",
     "label": "拾取白名单关键词",
@@ -423,13 +415,6 @@
       "关闭（推荐）"
     ],
     "default": "off"
-  },
-  "Pickup_BlockSnowball": {
-    "$use": "block_snowball",
-    "$vars": {
-      "node": "PetitAutoPickup"
-    },
-    "description": "自动跳过冬季雪球拾取提示。"
   },
   "Pickup_Whitelist": {
     "$kind": "input",

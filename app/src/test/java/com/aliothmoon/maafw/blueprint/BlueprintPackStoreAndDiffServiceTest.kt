@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.blueprint
 
 import com.aliothmoon.maafw.project.PiParser
 import com.aliothmoon.maafw.project.PiTextResolver
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -465,5 +466,48 @@ class BlueprintPackStoreAndDiffServiceTest {
         assertEquals("3", params["batch_limit"]!!.jsonPrimitive.content)
         assertEquals("pause_on_any", params["conflict_policy"]!!.jsonPrimitive.content)
         assertEquals("true", params["verify_island_match"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `index recovers from bak and blocks silent overwrite on dual corruption`() {
+        val doc = sampleValidDocument(blueprintId = "guarded_pack")
+        val imported = store.importJson(
+            rawJson = BlueprintJsonCodec.encodeBlueprint(doc, pretty = true),
+            name = "Guarded Pack",
+            source = BlueprintPackSource.USER_UPLOAD,
+            packIdOverride = "guarded_pack",
+            activate = true,
+        )
+        assertTrue("Expected Success, got $imported", imported is BlueprintPackImportResult.Success)
+
+        val root = store.blueprintsRootOrNull()!!
+        val indexFile = File(root, BlueprintPackStore.FILE_INDEX)
+        val backupFile = AtomicFileStore.backupFileFor(indexFile)
+        assertTrue(indexFile.isFile)
+        assertTrue(backupFile.isFile)
+
+        // 破坏主索引文件 -> 自动从 .bak 恢复并保持蓝图包列表完整
+        indexFile.writeText("{corrupt-primary", Charsets.UTF_8)
+        val recovered = store.listPacks()
+        assertEquals(1, recovered.size)
+        assertEquals("guarded_pack", recovered.first().packId)
+        assertFalse(store.isIndexPersistBlocked)
+
+        // 主备双损坏 -> 隔离留证并阻断写盘，绝不静默归零覆写
+        indexFile.writeText("{corrupt-primary-2", Charsets.UTF_8)
+        backupFile.writeText("{corrupt-backup-2", Charsets.UTF_8)
+        assertTrue(store.listPacks().isEmpty())
+        assertTrue(store.isIndexPersistBlocked)
+        assertNotNull(store.lastIndexStorageError.value)
+        val blockedImport = store.importJson(
+            rawJson = BlueprintJsonCodec.encodeBlueprint(doc, pretty = true),
+            name = "Blocked Pack",
+            source = BlueprintPackSource.USER_UPLOAD,
+            packIdOverride = "blocked_pack",
+            activate = true,
+        )
+        assertTrue(blockedImport is BlueprintPackImportResult.Failure)
+        assertEquals("io_error", (blockedImport as BlueprintPackImportResult.Failure).code)
+        assertFalse("Index must not be silently rewritten while dual-corrupted", indexFile.exists())
     }
 }

@@ -4,7 +4,7 @@
 验证要点：
 1. 对比磁盘 `resource/interface.json` 与 `config/interface_src/` 内存编译结果逐字节一致（零漂移、无 BOM）。
 2. 校验相对基线 `eabb5a54` 的不可变元数据与未变更任务/选项 100% 深度相等，同时锁定 Wave P5 新增的
-   5 项任务（共 42 任务：27 stable / 12 new / 3 experimental）、322 选项、预设与 `manifest.json` 计数一致。
+   5 项任务（共 42 任务：27 stable / 12 new / 3 experimental）、316 选项、预设与 `manifest.json` 计数一致。
 3. 校验 `config/interface_src/` 源码文件编码、单文件 <=800 行纪律与净瘦身 >=40%。
 4. 校验 `--check` 零漂移模式（正常返回 0，漂移返回 1）及非法配置报错守门。
 """
@@ -81,6 +81,12 @@ EXPECTED_REMOVED_OPTIONS = {
     "Wood_NavTimeoutPerTreeS",
     "Wood_MaxTotalMinutes",
     "TreeChopping_LineDetector",
+    "Explore_BlockSnowball",
+    "Pickup_BlockSnowball",
+    "Wood_CustomStop",
+    "Wood_CustomStopLimits",
+    "Wood_AutoJump",
+    "MapInit_RunAutoCalibration",
 }
 EXPECTED_MODIFIED_OPTIONS = {
     "Global_FootprintsUnifiedPolicy",
@@ -196,7 +202,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 f"顶层字段 {key} 发生意外变更",
             )
 
-        # 资源说明与 manifest 计数精确一致（50 模板、42 任务、322 选项）
+        # 资源说明与 manifest 计数精确一致（50 模板、42 任务、316 选项）
         res_by_name = {r["name"]: r for r in self.disk_data["resource"]}
         self.assertIn("50 张 720P", res_by_name["default"]["description"])
         self.assertIn("ONNX v8", res_by_name["default"]["description"])
@@ -210,7 +216,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 322})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 316})
 
         # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -235,17 +241,17 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertNotIn("（实验性）", new_desc)
         self.assertEqual(new_desc, expected_desc)
 
-    def test_all_322_options_integrity_and_baseline_preservation(self) -> None:
+    def test_all_316_options_integrity_and_baseline_preservation(self) -> None:
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 322)
+        self.assertEqual(len(disk_opts), 316)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 270 个基线选项必须 100% 深度相等
+        # 未变更的 264 个基线选项必须 100% 深度相等
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 270)
+        self.assertEqual(len(unchanged_keys), 264)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 

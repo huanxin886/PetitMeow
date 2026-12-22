@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.capability.PermissionTier
 import com.aliothmoon.maafw.capability.buildIslandMapTools
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.project.UnsafeZipEntryException
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -825,4 +826,60 @@ class IslandMapRepositoryAndFilterTest {
         x = x,
         y = y,
     )
+
+    @Test
+    fun `island json readers recover calibration, user_overrides, daily_progress, and minimap_state from bak`() {
+        val piRoot = tempFolder.newFolder("pi_bak_recovery")
+        val repo = IslandMapRepository(piRoot)
+        val id = "isle_bak"
+        val dir = File(IslandMapRepository.islandsRoot(piRoot), id).apply { mkdirs() }
+
+        // 1. user_overrides.json: saveOverrides maintains .bak; corrupt primary recovers from .bak
+        val saved = repo.saveOverrides(
+            id,
+            UserMapOverrides(islandId = id, excludedIds = listOf("tree_a")),
+        )
+        assertEquals(1L, saved.revision)
+        val overridesFile = File(dir, IslandMapRepository.FILE_USER_OVERRIDES)
+        assertTrue(AtomicFileStore.backupFileFor(overridesFile).isFile)
+        overridesFile.writeText("{broken-overrides", Charsets.UTF_8)
+        val recOverrides = repo.loadOverrides(id)
+        assertEquals(1L, recOverrides.revision)
+        assertEquals(listOf("tree_a"), recOverrides.excludedIds)
+
+        // 2. calibration.json
+        val calFile = File(dir, IslandMapRepository.FILE_CALIBRATION)
+        val calJson = IslandMapRepository.json.encodeToString(
+            IslandNavCalibration.serializer(),
+            IslandNavCalibration(vWalk = 2.75),
+        )
+        AtomicFileStore.writeTextAtomicOrThrow(calFile, calJson, maintainBackup = true)
+        calFile.writeText("{broken-cal", Charsets.UTF_8)
+        val recCal = repo.loadCalibration(id)
+        assertNotNull(recCal)
+        assertEquals(2.75, recCal!!.vWalk, 1e-4)
+
+        // 3. daily_progress.json
+        val dailyFile = File(dir, IslandMapRepository.FILE_DAILY_PROGRESS)
+        val dailyJson = IslandMapRepository.json.encodeToString(
+            DailyProgress.serializer(),
+            DailyProgress(gameDay = "2026-12-22", completedIds = setOf("tree_1")),
+        )
+        AtomicFileStore.writeTextAtomicOrThrow(dailyFile, dailyJson, maintainBackup = true)
+        dailyFile.writeText("{broken-daily", Charsets.UTF_8)
+        val recDaily = repo.loadDailyProgress(id, expectedGameDay = "2026-12-22")
+        assertEquals(setOf("tree_1"), recDaily.completedIds)
+
+        // 4. minimap_state.json
+        val stateFile = File(dir, IslandMapRepository.FILE_MINIMAP_STATE)
+        val stateJson = IslandMapRepository.json.encodeToString(
+            MinimapStateSnapshot.serializer(),
+            MinimapStateSnapshot(islandId = id, status = "running", updatedAtMs = 123456L),
+        )
+        AtomicFileStore.writeTextAtomicOrThrow(stateFile, stateJson, maintainBackup = true)
+        stateFile.writeText("{broken-state", Charsets.UTF_8)
+        val recState = repo.loadMinimapState(id)
+        assertNotNull(recState)
+        assertEquals(123456L, recState!!.updatedAtMs)
+    }
 }

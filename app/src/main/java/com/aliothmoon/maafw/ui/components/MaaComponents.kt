@@ -725,33 +725,6 @@ fun MaaSelectionMarker(
     }
 }
 
-/** 图标外的一层圆或圆角方底；[shape] 默认圆角方，行尾的收起钮传 CircleShape */
-@Composable
-fun MaaIconBadge(
-    icon: ImageVector,
-    containerColor: Color,
-    contentColor: Color,
-    modifier: Modifier = Modifier,
-    containerSize: Dp = MaaDesignTokens.IconContainer.md,
-    shape: Shape? = null,
-) {
-    val badgeShape = shape ?: RoundedCornerShape(MaaTheme.style.radii.button)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .size(containerSize)
-            .clip(badgeShape)
-            .background(containerColor),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-        )
-    }
-}
-
 /** 卡片内一组控件的小标题；一张卡装多组时靠它区分，没有它几排 chip 分不清谁是谁 */
 @Composable
 fun MaaFieldLabel(text: String, modifier: Modifier = Modifier) {

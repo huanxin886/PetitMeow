@@ -6,7 +6,7 @@ import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
-import io.github.huanxin886.petitmeow.core.crypto.sha256Hex as coreSha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -553,9 +553,6 @@ class DatasetCaptureStore(
                 .joinToString("")
                 .take(48)
                 .ifEmpty { "shot" }
-
-        /** 计算字节数组的小写十六进制 SHA-256 摘要，供单图上传器做近期去重 */
-        fun sha256Hex(bytes: ByteArray): String = coreSha256Hex(bytes)
 
         /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，保持原始宽高比 */
         internal fun scaleDimensionsToMaxLongSide(

@@ -18,6 +18,8 @@ import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.DiagnosticSeverity
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.ProjectDefinition
+import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.domain.duplicateTask
 import com.aliothmoon.maafw.domain.renameTask
 import com.aliothmoon.maafw.domain.RunConfiguration
@@ -779,8 +781,17 @@ class SessionViewModel(
 
             is SessionIntent.ConfirmAddTasks -> guarded {
                 val definition = (projectRepository.state.value as? ProjectState.Ready)?.definition
+                val allowedTaskNames = intent.orderedTaskNames.filter { taskName ->
+                    if (!isTaskSupported(taskName)) return@filter false
+                    if (isBlockedByExperimentalGuardrail(taskName, definition)) {
+                        Timber.w("Blocked adding unacknowledged experimental task: %s", taskName)
+                        return@filter false
+                    }
+                    true
+                }
+                if (allowedTaskNames.isEmpty()) return@guarded
                 configurationStore.update { config ->
-                    val added = intent.orderedTaskNames.filter(::isTaskSupported).map { taskName ->
+                    val added = allowedTaskNames.map { taskName ->
                         // 新建/重加任务统一走 initialOptionsForNewTask，隔离历史 CoastalFish_PatrolOnly=off 污染，同时不改动既有旧实例。
                         val initialOptions = if (definition != null) {
                             ConfigurationResolver.initialOptionsForNewTask(
@@ -825,7 +836,14 @@ class SessionViewModel(
 
             is SessionIntent.ToggleTask -> guarded {
                 mutateTask(intent.configurationId, intent.taskInstanceId) {
-                    if (intent.enabled && !isTaskSupported(it.taskName)) it else it.copy(enabled = intent.enabled)
+                    if (intent.enabled && (!isTaskSupported(it.taskName) || isBlockedByExperimentalGuardrail(it.taskName))) {
+                        if (intent.enabled && isTaskSupported(it.taskName)) {
+                            Timber.w("Blocked enabling unacknowledged experimental task: %s", it.taskName)
+                        }
+                        it
+                    } else {
+                        it.copy(enabled = intent.enabled)
+                    }
                 }
             }
 
@@ -1164,6 +1182,24 @@ class SessionViewModel(
             ?.sortedByDescending { it.lastModified() }
             ?.drop(MANUAL_SCREENSHOT_KEEP)
             ?.forEach { it.delete() }
+    }
+
+    /**
+     * 下沉至 ViewModel 的实验任务防御性护栏：确保快捷入口或任意非 UI 路径在添加/开启
+     * `"experimental"` 任务时不会绕过 [requiresExperimentalGuardrail] 确认机制；
+     * 既有老配置中已启用的实验任务或取消勾选不受影响。
+     */
+    private fun isBlockedByExperimentalGuardrail(
+        taskName: String,
+        definition: ProjectDefinition? = (projectRepository.state.value as? ProjectState.Ready)?.definition,
+    ): Boolean {
+        val maturity = definition?.tasks?.firstOrNull { it.name == taskName }?.maturity ?: return false
+        return requiresExperimentalGuardrail(
+            maturity = maturity,
+            enabling = true,
+            experimentalTasksEnabled = appSettings.experimentalTasksEnabled.value,
+            acknowledgedInSession = taskName in acknowledgedExperimentalTasks.value,
+        )
     }
 
     /** Screen 禁用之外的第二层写锁：写入前再读 RunnerState */

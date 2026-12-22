@@ -2,7 +2,9 @@ package io.github.huanxin886.petitmeow.core.storage
 
 import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -136,6 +138,27 @@ object AtomicFileStore {
         )
     }
 
+    /** 原子写入 UTF-8 文本文件，写失败时直接抛出 [IOException]。 */
+    @Throws(IOException::class)
+    fun writeTextAtomicOrThrow(
+        target: File,
+        content: String,
+        maintainBackup: Boolean = false,
+        rejectSymlink: Boolean = false,
+        existingValidator: ((String) -> Boolean)? = null,
+    ) {
+        val result = writeTextAtomic(
+            target = target,
+            content = content,
+            maintainBackup = maintainBackup,
+            rejectSymlink = rejectSymlink,
+            existingValidator = existingValidator,
+        )
+        if (!result.ok) {
+            throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
+        }
+    }
+
     /** 原子写入二进制文件（如 `account_salt.bin` 同步副本、回滚原始字节），严格执行 `tmp -> fsync -> atomic move`。 */
     fun writeBytesAtomic(
         target: File,
@@ -190,9 +213,9 @@ object AtomicFileStore {
                 try {
                     PiBackupMirror.writeBytesFsyncAndMove(bakTmp, bakTarget, bakBytes)
                 } catch (bakErr: Exception) {
-                    if (bakErr is CancellationException) throw bakErr
                     runCatching { if (bakTmp.isFile) bakTmp.delete() }
                     runCatching { if (tmpFile.isFile) tmpFile.delete() }
+                    if (bakErr is CancellationException) throw bakErr
                     return@withFileLock AtomicWriteResult(
                         ok = false,
                         primaryFile = target,
@@ -212,8 +235,8 @@ object AtomicFileStore {
                 bytesWritten = bytes.size,
             )
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             runCatching { if (tmpFile.isFile) tmpFile.delete() }
+            if (e is CancellationException) throw e
             AtomicWriteResult(
                 ok = false,
                 primaryFile = target,
@@ -222,6 +245,171 @@ object AtomicFileStore {
                 errorMessage = "Failed to atomically write bytes to ${target.path}: ${e.message ?: e::class.simpleName}",
                 cause = e,
             )
+        }
+    }
+
+    /** 原子写入二进制文件，写失败时直接抛出 [IOException]。 */
+    @Throws(IOException::class)
+    fun writeBytesAtomicOrThrow(
+        target: File,
+        bytes: ByteArray,
+        maintainBackup: Boolean = false,
+        rejectSymlink: Boolean = false,
+    ) {
+        val result = writeBytesAtomic(
+            target = target,
+            bytes = bytes,
+            maintainBackup = maintainBackup,
+            rejectSymlink = rejectSymlink,
+        )
+        if (!result.ok) {
+            throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
+        }
+    }
+
+    /**
+     * 原子流式写盘（适用于位图压缩/大文件拷贝，避免整块先缓存进内存）：
+     * 严格执行 `unique .tmp -> writer -> flush + fsync -> (optional .bak) -> atomic move`。
+     * 当 [writer] 返回 `false`、抛异常或产出 0 字节时自动清理临时文件并返回失败结果。
+     */
+    fun writeStreamAtomic(
+        target: File,
+        maintainBackup: Boolean = false,
+        rejectSymlink: Boolean = false,
+        allowEmpty: Boolean = false,
+        writer: (OutputStream) -> Boolean,
+    ): AtomicWriteResult = withFileLock(target) {
+        val backupFile = if (maintainBackup) backupFileFor(target) else null
+        val parent = target.parentFile
+            ?: return@withFileLock AtomicWriteResult(
+                ok = false,
+                primaryFile = target,
+                backupFile = backupFile,
+                errorCode = StorageErrorCode.PATH_UNSAFE,
+                errorMessage = "Target file has no parent directory: ${target.path}",
+            )
+        if (rejectSymlink && isSymlink(target)) {
+            return@withFileLock AtomicWriteResult(
+                ok = false,
+                primaryFile = target,
+                backupFile = backupFile,
+                errorCode = StorageErrorCode.PATH_UNSAFE,
+                errorMessage = "Refused to write symbolic link: ${target.path}",
+            )
+        }
+
+        val tmpFile = uniqueTempFile(parent, target.name)
+        try {
+            ensureParentDir(parent)
+            if (target.exists() && target.isDirectory) {
+                throw IOException("Target path is a directory: ${target.path}")
+            }
+            FileOutputStream(tmpFile).use { fos ->
+                if (!writer(fos)) {
+                    throw IOException("Stream writer aborted for ${target.name}")
+                }
+                fos.flush()
+                fos.fd.sync()
+            }
+            val written = tmpFile.length()
+            if (!tmpFile.isFile || (!allowEmpty && written <= 0L)) {
+                throw IOException("Refused to commit empty stream payload to ${target.name}")
+            }
+
+            if (maintainBackup) {
+                val bakTarget = backupFile!!
+                val bakTmp = uniqueTempFile(parent, "${target.name}.bak")
+                try {
+                    val srcForBak = if (target.isFile && target.length() > 0L) target else tmpFile
+                    val expectedBakBytes = srcForBak.length()
+                    FileOutputStream(bakTmp).use { fos ->
+                        srcForBak.inputStream().use { input -> input.copyTo(fos) }
+                        fos.flush()
+                        fos.fd.sync()
+                    }
+                    PiBackupMirror.atomicMoveVerified(bakTmp, bakTarget, expectedBakBytes)
+                } catch (bakErr: Exception) {
+                    runCatching { if (bakTmp.isFile) bakTmp.delete() }
+                    runCatching { if (tmpFile.isFile) tmpFile.delete() }
+                    if (bakErr is CancellationException) throw bakErr
+                    return@withFileLock AtomicWriteResult(
+                        ok = false,
+                        primaryFile = target,
+                        backupFile = bakTarget,
+                        errorCode = StorageErrorCode.BACKUP_MIRROR_FAILED,
+                        errorMessage = "Failed to write stream .bak for ${target.name}: ${bakErr.message ?: bakErr::class.simpleName}",
+                        cause = bakErr,
+                    )
+                }
+            }
+
+            PiBackupMirror.atomicMoveVerified(tmpFile, target, written)
+            AtomicWriteResult(
+                ok = true,
+                primaryFile = target,
+                backupFile = backupFile,
+                bytesWritten = written.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+        } catch (e: Exception) {
+            runCatching { if (tmpFile.isFile) tmpFile.delete() }
+            if (e is CancellationException) throw e
+            AtomicWriteResult(
+                ok = false,
+                primaryFile = target,
+                backupFile = backupFile,
+                errorCode = StorageErrorCode.IO_WRITE_FAILED,
+                errorMessage = "Failed to atomically stream-write ${target.path}: ${e.message ?: e::class.simpleName}",
+                cause = e,
+            )
+        }
+    }
+
+    /**
+     * 同卷安全替换文件或目录（资源包热导入与校准目录切换共用）：
+     * 1. 先校验源路径存在，防止空源误毁既有目标；
+     * 2. 若目标已存在，先挪至同目录唯一备份路径再移入新源，成功后删备份，任一步失败清理半成品并尽力回滚原目标。
+     */
+    @Throws(IOException::class)
+    fun moveEntryReplacing(src: File, dst: File) {
+        if (!src.exists()) {
+            throw IOException("Source does not exist: ${src.path}")
+        }
+        if (sameCanonicalPath(src, dst)) return
+        val dstParent = dst.parentFile
+            ?: throw IOException("Destination has no parent directory: ${dst.path}")
+        ensureParentDir(dstParent)
+
+        var dstBak: File? = null
+        if (dst.exists()) {
+            val backup = File(dstParent, "${dst.name}.${tempSeq.incrementAndGet()}.replace_bak")
+            moveEntryUnchecked(dst, backup)
+            dstBak = backup
+        }
+
+        try {
+            moveEntryUnchecked(src, dst)
+        } catch (t: Throwable) {
+            runCatching { if (dst.exists()) dst.deleteRecursively() }
+            if (dstBak != null && dstBak.exists()) {
+                runCatching { moveEntryUnchecked(dstBak, dst) }
+                    .onFailure { rollbackErr -> t.addSuppressed(rollbackErr) }
+            }
+            throw t
+        }
+
+        if (dstBak != null && dstBak.exists()) {
+            runCatching { dstBak.deleteRecursively() }
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun moveEntryUnchecked(src: File, dst: File) {
+        if (src.renameTo(dst)) return
+        if (!src.copyRecursively(dst, overwrite = true)) {
+            throw IOException("Failed to move ${src.name} -> ${dst.name}")
+        }
+        if (!src.deleteRecursively() && src.exists()) {
+            throw IOException("Failed to remove source after copy fallback: ${src.path}")
         }
     }
 
@@ -458,8 +646,8 @@ object AtomicFileStore {
                 bytesWritten = bytes.size,
             )
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             runCatching { if (tmpFile.isFile) tmpFile.delete() }
+            if (e is CancellationException) throw e
             AtomicWriteResult(
                 ok = false,
                 primaryFile = target,

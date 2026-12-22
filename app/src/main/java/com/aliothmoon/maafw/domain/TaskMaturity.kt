@@ -72,12 +72,6 @@ fun countTaskMaturities(maturities: Iterable<TaskMaturity>): TaskMaturityCounts 
     )
 }
 
-fun filterConfiguredTasksByMaturity(
-    tasks: List<ResolvedConfiguredTask>,
-    filter: TaskMaturityFilter,
-): List<ResolvedConfiguredTask> =
-    if (filter == TaskMaturityFilter.ALL) tasks else tasks.filter { filter.matches(it.maturity) }
-
 fun filterCatalogGroupsByMaturity(
     catalog: List<TaskCatalogGroup>,
     filter: TaskMaturityFilter,

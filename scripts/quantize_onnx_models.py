@@ -22,6 +22,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from _common import build_sequence_calib_reader  # noqa: E402
 import quantize_fish_det as qfd  # noqa: E402
 from onnx_quant_families import (  # noqa: E402
     AUTO_TUNE_CANDIDATES,
@@ -166,24 +167,11 @@ def _copy_metadata_props(src_model: Any, dst_path: Path) -> None:
 
 
 def _build_unified_calib_reader(input_name: str, entries: Sequence[Dict[str, Any]], spec: ModelQuantSpec) -> Any:
-    from onnxruntime.quantization import CalibrationDataReader  # type: ignore[import-not-found]
-
-    class _UnifiedCalibReader(CalibrationDataReader):
-        def __init__(self) -> None:
-            self._entries = list(entries)
-            self._idx = 0
-
-        def get_next(self) -> Optional[Dict[str, Any]]:
-            if self._idx >= len(self._entries):
-                return None
-            tensor, _meta = preprocess_sample_for_spec(self._entries[self._idx], spec)
-            self._idx += 1
-            return {input_name: tensor}
-
-        def rewind(self) -> None:
-            self._idx = 0
-
-    return _UnifiedCalibReader()
+    return build_sequence_calib_reader(
+        input_name,
+        entries,
+        lambda entry: preprocess_sample_for_spec(entry, spec)[0],
+    )
 
 
 def quantize_onnx_model(

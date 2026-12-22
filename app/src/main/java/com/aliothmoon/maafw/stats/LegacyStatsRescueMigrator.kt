@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
@@ -12,7 +13,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -658,9 +658,7 @@ object LegacyStatsRescueMigrator {
     }
 
     private fun sha256FileOrNull(file: File): String? = try {
-        val bytes = file.readBytes()
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        sha256Hex(file)
     } catch (e: Exception) {
         if (e is CancellationException) throw e
         Timber.w(e, "Failed to hash file %s", file.path)

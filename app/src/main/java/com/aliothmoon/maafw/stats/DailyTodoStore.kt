@@ -5,7 +5,6 @@ import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.time.DayOfWeek
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -96,10 +95,7 @@ fun serverGameWeekKey(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     val monday = gameDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     return monday.format(DateTimeFormatter.ISO_LOCAL_DATE)
 }
@@ -108,10 +104,7 @@ fun nextDailyResetEpochMs(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Long {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     return gameDate.plusDays(1)
         .atTime(GAME_DAY_RESET_HOUR.toInt(), 0)
         .atZone(zoneId)
@@ -123,10 +116,7 @@ fun nextWeeklyResetEpochMs(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Long {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     val nextMonday = gameDate.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
     return nextMonday
         .atTime(GAME_DAY_RESET_HOUR.toInt(), 0)

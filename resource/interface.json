@@ -9811,36 +9811,6 @@
         }
       ]
     },
-    "Explore_BlockSnowball": {
-      "type": "switch",
-      "label": "拾取屏蔽雪球",
-      "description": "开启自动拾取时自动忽略雪球，避免背包杂物堆积。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitExplorationAssist": {
-              "custom_action_param": {
-                "block_snowball": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitExplorationAssist": {
-              "custom_action_param": {
-                "block_snowball": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "Explore_PickupWhitelist": {
       "type": "input",
       "label": "拾取白名单关键词",
@@ -10144,36 +10114,6 @@
             "PetitAutoPickup": {
               "custom_action_param": {
                 "allow_open": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Pickup_BlockSnowball": {
-      "type": "switch",
-      "label": "屏蔽雪球拾取",
-      "description": "自动跳过冬季雪球拾取提示。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitAutoPickup": {
-              "custom_action_param": {
-                "block_snowball": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitAutoPickup": {
-              "custom_action_param": {
-                "block_snowball": false
               }
             }
           }
@@ -10934,109 +10874,6 @@
         }
       }
     },
-    "Wood_CustomStop": {
-      "type": "switch",
-      "label": "自定义停止条件",
-      "description": "开启后改按自定义的砍树棵数、最长运行时长或单趟最大步数保护上限停止（接管上方棵数与总时长，任一先达标即安全收尾）。",
-      "default_case": "off",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启",
-          "option": [
-            "Wood_CustomStopLimits"
-          ],
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "custom_stop": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（沿用默认棵数/时长）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "custom_stop": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Wood_CustomStopLimits": {
-      "type": "input",
-      "label": "自定义停止阈值",
-      "description": "填写目标砍树棵数、最长执行分钟数或单趟最大步数保护上限；0 表示不限，全填 0 时一直运行（最长 24 小时，由手动或双音量键急停结束）。",
-      "inputs": [
-        {
-          "name": "custom_target_trees",
-          "label": "目标砍树棵数（0=不限，1–999）",
-          "pipeline_type": "int",
-          "default": "0",
-          "verify": "^(0|[1-9][0-9]{0,2})$",
-          "pattern_msg": "请输入 0 到 999 之间的整数"
-        },
-        {
-          "name": "custom_max_duration_minutes",
-          "label": "最长执行分钟数（0=不限，1–999）",
-          "pipeline_type": "int",
-          "default": "60",
-          "verify": "^(0|[1-9][0-9]{0,2})$",
-          "pattern_msg": "请输入 0 到 999 之间的整数"
-        },
-        {
-          "name": "custom_max_steps",
-          "label": "单趟最大步数保护上限（0=不限，1–9999）",
-          "pipeline_type": "int",
-          "default": "0",
-          "verify": "^(0|[1-9][0-9]{0,3})$",
-          "pattern_msg": "请输入 0 到 9999 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "custom_target_trees": "{custom_target_trees}",
-            "custom_max_duration_minutes": "{custom_max_duration_minutes}",
-            "custom_max_steps": "{custom_max_steps}"
-          }
-        }
-      }
-    },
-    "Wood_AutoJump": {
-      "type": "switch",
-      "label": "自动跳跃",
-      "description": "沿白线巡走途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。",
-      "default_case": "off",
-      "cases": [
-        {
-          "name": "off",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "auto_jump": false
-              }
-            }
-          }
-        },
-        {
-          "name": "on",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "auto_jump": true
-              }
-            }
-          }
-        }
-      ]
-    },
     "Wood_RouteStyle": {
       "type": "select",
       "label": "路线方案",
@@ -11480,36 +11317,6 @@
             "PetitIslandMapInit": {
               "custom_action_param": {
                 "sweep_mode": "fixed_grid"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "MapInit_RunAutoCalibration": {
-      "type": "switch",
-      "label": "建图后自动标定步速",
-      "description": "建图完成后自动短距试走并对比大地图位移，校准摇杆步行速度与方向映射，显著降低航位推算漂移。",
-      "default_case": "off",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "run_auto_calibration": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "run_auto_calibration": false
               }
             }
           }

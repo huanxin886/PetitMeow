@@ -281,6 +281,72 @@ def load_manifest(manifest_path: Path, dataset_root: Optional[Path] = None) -> T
     return dataset_name, specs
 
 
+def _make_subprocess_invoker(
+    cmd: Sequence[str],
+    *,
+    run_timeout_s: float,
+    error_prefix: str = "",
+    scan_json_lines: bool = False,
+) -> ProbeInvokeFn:
+    """共享宿主/ADB 子进程探针调用器：统一超时、错误码前缀与 JSON 响应解析。"""
+    argv = list(cmd)
+
+    def _invoke(request_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
+        payload = json.dumps(request_obj, ensure_ascii=False)
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                argv,
+                input=payload,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=run_timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return {"ok": False, "error_code": f"{error_prefix}timeout"}, elapsed
+        except OSError:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return {"ok": False, "error_code": f"{error_prefix}exec_error"}, elapsed
+        elapsed = (time.perf_counter() - t0) * 1000.0
+
+        parsed: Optional[Dict[str, Any]] = None
+        if scan_json_lines:
+            lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+            for ln in reversed(lines):
+                if ln.startswith("{") and ln.endswith("}"):
+                    try:
+                        cand = json.loads(ln)
+                        if isinstance(cand, dict):
+                            parsed = cand
+                            break
+                    except json.JSONDecodeError:
+                        pass
+            if parsed is None:
+                return {"ok": False, "error_code": f"{error_prefix}bad_output_rc_{proc.returncode}"}, elapsed
+        else:
+            lines = (proc.stdout or "").strip().splitlines()
+            if not lines:
+                return {"ok": False, "error_code": f"empty_stdout_rc_{proc.returncode}"}, elapsed
+            try:
+                cand = json.loads(lines[-1])
+            except json.JSONDecodeError:
+                return {"ok": False, "error_code": "invalid_json"}, elapsed
+            if not isinstance(cand, dict):
+                return {"ok": False, "error_code": "invalid_response_type"}, elapsed
+            parsed = cand
+
+        if proc.returncode != 0:
+            if parsed.get("ok") is False:
+                return parsed, elapsed
+            return {"ok": False, "error_code": f"{error_prefix}nonzero_rc_{proc.returncode}"}, elapsed
+        return parsed, elapsed
+
+    return _invoke
+
+
 def make_host_invoker(
     probe_bin: Path,
     pi_root: Path,
@@ -290,43 +356,7 @@ def make_host_invoker(
     cmd = [str(probe_bin), "--probe", "-", "--pi-root", str(pi_root)]
     if overrides_dir is not None:
         cmd.extend(["--overrides-dir", str(overrides_dir)])
-
-    def _invoke(request_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
-        payload = json.dumps(request_obj, ensure_ascii=False)
-        t0 = time.perf_counter()
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=payload,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
-                timeout=timeout_s,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            return {"ok": False, "error_code": "timeout"}, elapsed
-        except OSError:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            return {"ok": False, "error_code": "exec_error"}, elapsed
-        elapsed = (time.perf_counter() - t0) * 1000.0
-        line = (proc.stdout or "").strip().splitlines()
-        if not line:
-            return {"ok": False, "error_code": f"empty_stdout_rc_{proc.returncode}"}, elapsed
-        try:
-            parsed = json.loads(line[-1])
-        except json.JSONDecodeError:
-            return {"ok": False, "error_code": "invalid_json"}, elapsed
-        if not isinstance(parsed, dict):
-            return {"ok": False, "error_code": "invalid_response_type"}, elapsed
-        if proc.returncode != 0:
-            if parsed.get("ok") is False:
-                return parsed, elapsed
-            return {"ok": False, "error_code": f"nonzero_rc_{proc.returncode}"}, elapsed
-        return parsed, elapsed
-
-    return _invoke
+    return _make_subprocess_invoker(cmd, run_timeout_s=timeout_s)
 
 
 def make_adb_invoker(
@@ -349,43 +379,12 @@ def make_adb_invoker(
         "--pi-root",
         device_pi_root,
     ])
-
-    def _invoke(request_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
-        payload = json.dumps(request_obj, ensure_ascii=False)
-        t0 = time.perf_counter()
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=payload,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
-                timeout=timeout_s + 2.0,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            return {"ok": False, "error_code": "adb_timeout"}, elapsed
-        except OSError:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            return {"ok": False, "error_code": "adb_exec_error"}, elapsed
-        elapsed = (time.perf_counter() - t0) * 1000.0
-        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-        for ln in reversed(lines):
-            if ln.startswith("{") and ln.endswith("}"):
-                try:
-                    parsed = json.loads(ln)
-                    if isinstance(parsed, dict):
-                        if proc.returncode != 0:
-                            if parsed.get("ok") is False:
-                                return parsed, elapsed
-                            return {"ok": False, "error_code": f"adb_nonzero_rc_{proc.returncode}"}, elapsed
-                        return parsed, elapsed
-                except json.JSONDecodeError:
-                    pass
-        return {"ok": False, "error_code": f"adb_bad_output_rc_{proc.returncode}"}, elapsed
-
-    return _invoke
+    return _make_subprocess_invoker(
+        cmd,
+        run_timeout_s=timeout_s + 2.0,
+        error_prefix="adb_",
+        scan_json_lines=True,
+    )
 
 
 def build_metrics_block(records: Sequence[Dict[str, Any]], latencies_ms: Sequence[float]) -> Dict[str, Any]:

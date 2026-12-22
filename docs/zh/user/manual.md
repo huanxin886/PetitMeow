@@ -241,7 +241,7 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
 若只需要单一能力，也可以直接勾选以下独立任务：
 
 - **`PetitAutoCooking`（自动烹饪）**：在灶台界面启动，默认上限 `20` 道（`Cooking_MaxDishes`），支持 `Cooking_SkipAnimation` 跳过动画与 `Cooking_AutoConfirm` 关闭「获得物品」和熟练度展示页。
-- **`PetitAutoPickup`（自动拾取 / 采集）**：替代 PC 端 `[F]` 键帽检测，结合手机原生 `pickup_text.png` 模板与**炭棕交互胶囊快速检测器**，仅对胶囊局部运行离线 OCR；默认开启 `Pickup_BlockSnowball` 拦截「拾取雪球」，并支持 `Pickup_Whitelist` / `Pickup_Blacklist` 自定义词表。NPC 对话、坐下、收回等非安全词会写入短期签名缓存，避免重复 OCR 或误触。
+- **`PetitAutoPickup`（自动拾取 / 采集）**：替代 PC 端 `[F]` 键帽检测，结合手机原生 `pickup_text.png` 模板与**炭棕交互胶囊快速检测器**，仅对胶囊局部运行离线 OCR；默认开启 `CoastalPickup_BlockSnowball` 拦截「拾取雪球」，并支持 `Pickup_Whitelist` / `Pickup_Blacklist` 自定义词表。NPC 对话、坐下、收回等非安全词会写入短期签名缓存，避免重复 OCR 或误触。
 - **`PetitAutoBugCatch`（自动捕虫）**：在 `catch_search` 区域检测到黄色捕虫图标后，对 `cast_button` 执行 **`0.42s` 长按松手**捕获，并与钳子模板互判防止误触发。支持 `BugCatch_MaxCatches`、`BugCatch_AutoEat`、`BugCatch_MaxMinutes`。
 - **`PetitAutoTongs`（自动钳子赶海）**：检测到黄色赶海钳图标后执行 **`0.42s` 长按松手**捕获，同样与捕虫图标同框互判防串触发。支持 `Tongs_MaxCatches`、`Tongs_AutoEat`、`Tongs_MaxMinutes`。
 - **`PetitAutoRhythm`（自动节拍演奏）**：针对国服移动端 **30 FPS 锁帧**（`kLowFpsMedDtS = 0.034s`，单帧约 `33.3ms`）调优，支持单帧切姿确认与同键连击 `RETRIG`；视觉读取主持人姿态并在演奏阶段点击 `rhythm_key_a` / `w` / `d`（按键按住 `22ms`，抓帧锁止 `95ms`）。可通过 `Rhythm_ReplayBiasMs`（默认 **`-15ms`**）微调设备触控延迟。

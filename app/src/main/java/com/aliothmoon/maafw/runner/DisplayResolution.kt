@@ -6,7 +6,7 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.domain.RunMode
-import java.security.MessageDigest
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 
 /** 虚拟屏尺寸；预览 SurfaceView 的 fixed size 也用它 */
 data class DisplayResolution(val width: Int, val height: Int) {
@@ -450,10 +450,8 @@ object DisplayResolutionResolver {
     fun isStandardBuiltInSize(width: Int, height: Int): Boolean =
         ResolutionPresets.builtIn.any { it.resolution.width == width && it.resolution.height == height }
 
-    private fun shortSha256(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.take(8).joinToString("") { "%02x".format(it) }
-    }
+    private fun shortSha256(input: String): String =
+        sha256ShortHex(input, hexLength = 16)
 }
 
 /**

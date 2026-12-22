@@ -6,7 +6,6 @@ import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishingMode
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.SpeciesStatItem
-import java.util.Locale
 
 /** `/钓鱼进度` 权威只读快照（取自当前进行中或最近一轮钓鱼会话）。 */
 data class QqBotFishingProgressSnapshot(
@@ -81,11 +80,16 @@ object QqBotFishingFormatter {
         val modeText = modeLabel(snapshot.mode, labels)
         val statusIcon = sessionStatusIcon(snapshot.status)
         val statusText = sessionStatusLabel(snapshot.status, labels)
-        val elapsedText = formatDurationSecs(snapshot.durationSecs, labels)
+        val elapsedText = NotificationReport.formatDurationSecs(
+            snapshot.durationSecs,
+            labels.unitHour,
+            labels.unitMinute,
+            labels.unitSecond,
+        )
         val castsCatchesText = labels.formatFishCastsCatches(snapshot.casts, snapshot.catches)
         val rateSpeedText = labels.formatFishRateSpeed(
-            formatOneDecimal(snapshot.catchRatePct),
-            formatOneDecimal(snapshot.estimatedCatchesPerHour),
+            NotificationReport.formatOneDecimal(snapshot.catchRatePct),
+            NotificationReport.formatOneDecimal(snapshot.estimatedCatchesPerHour),
         )
         val rarityText = buildRarityLine(
             gold = snapshot.goldCount,
@@ -175,12 +179,17 @@ object QqBotFishingFormatter {
             )
         }
 
-        val elapsedText = formatDurationSecs(snapshot.durationSecs, labels)
+        val elapsedText = NotificationReport.formatDurationSecs(
+            snapshot.durationSecs,
+            labels.unitHour,
+            labels.unitMinute,
+            labels.unitSecond,
+        )
         val sessionsLine = "${labels.formatFishSessionCount(snapshot.sessions)} \u00B7 $elapsedText"
         val castsCatchesText = labels.formatFishCastsCatches(snapshot.casts, snapshot.catches)
         val rateSpeedText = labels.formatFishRateSpeed(
-            formatOneDecimal(snapshot.catchRatePct),
-            formatOneDecimal(snapshot.estimatedCatchesPerHour),
+            NotificationReport.formatOneDecimal(snapshot.catchRatePct),
+            NotificationReport.formatOneDecimal(snapshot.estimatedCatchesPerHour),
         )
         val rarityText = buildRarityLine(
             gold = snapshot.goldCount,
@@ -333,21 +342,4 @@ object QqBotFishingFormatter {
         FishingSessionRecord.STATUS_INTERRUPTED -> labels.fishStatusInterrupted
         else -> labels.fishStatusCompleted
     }
-
-    private fun formatDurationSecs(durationSecs: Long, labels: QqBotCommandLabels): String {
-        val safe = durationSecs.coerceAtLeast(0L)
-        val hours = safe / 3_600L
-        val mins = (safe % 3_600L) / 60L
-        val secs = safe % 60L
-        return when {
-            hours > 0L && mins > 0L -> "$hours${labels.unitHour}$mins${labels.unitMinute}"
-            hours > 0L -> "$hours${labels.unitHour}"
-            mins > 0L && secs > 0L -> "$mins${labels.unitMinute}$secs${labels.unitSecond}"
-            mins > 0L -> "$mins${labels.unitMinute}"
-            else -> "$secs${labels.unitSecond}"
-        }
-    }
-
-    private fun formatOneDecimal(value: Double): String =
-        if (value.isFinite()) String.format(Locale.US, "%.1f", value) else "0.0"
 }

@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
@@ -558,7 +559,7 @@ class AccountScopedStats(
                 saltCorrupted = false
                 val bytes = ByteArray(32)
                 SecureRandom().nextBytes(bytes)
-                val hex = bytes.joinToString("") { "%02x".format(it) }
+                val hex = bytes.toLowerHex()
                 val writeRes = AtomicFileStore.writeTextAtomic(
                     target = saltFile,
                     content = hex,

@@ -253,28 +253,3 @@ private class ExtractModeEditText(context: Context) : AppCompatEditText(context)
         return result
     }
 }
-
-@Composable
-fun FloatWindowMultilineField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    label: String? = null,
-    hint: String = "",
-    enabled: Boolean = true,
-    minHeight: Dp = 100.dp,
-    onFocusChange: ((Boolean) -> Unit)? = null
-) {
-    FloatWindowEditText(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = modifier,
-        label = label,
-        hint = hint,
-        singleLine = false,
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-        enabled = enabled,
-        minHeight = minHeight,
-        onFocusChange = onFocusChange
-    )
-}

@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.capability
 
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -431,12 +433,12 @@ private suspend fun executeCropAndTestTemplate(
                 overrideTarget.copyTo(backupFile, overwrite = true)
                 backupPath = backupFile.name
             }
-            overrideTarget.parentFile?.mkdirs()
-            val staged = File(overrideTarget.parentFile, "${overrideTarget.name}.tmp")
-            tmpTemplate.copyTo(staged, overwrite = true)
-            if (!staged.renameTo(overrideTarget)) {
-                staged.copyTo(overrideTarget, overwrite = true)
-                staged.delete()
+            val writeRes = AtomicFileStore.writeStreamAtomic(target = overrideTarget, maintainBackup = false) { out ->
+                tmpTemplate.inputStream().use { it.copyTo(out) }
+                true
+            }
+            if (!writeRes.ok) {
+                throw IOException(writeRes.errorMessage ?: "Failed to save override template", writeRes.cause)
             }
         }
 

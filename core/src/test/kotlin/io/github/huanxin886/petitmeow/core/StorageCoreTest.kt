@@ -328,4 +328,81 @@ class StorageCoreTest {
             assertNotNull("Missing STORAGE_* error code in catalog: $code", ObservabilityErrorCode.lookup(code))
         }
     }
+
+    @Test
+    fun `atomic file store OrThrow, writeStreamAtomic, and moveEntryReplacing preserve atomicity and reject failed streams`() {
+        val dir = tempRoot("atomic-stream-move-")
+        try {
+            val txtFile = File(dir, "meta.txt")
+            AtomicFileStore.writeTextAtomicOrThrow(txtFile, "hello", maintainBackup = false)
+            assertEquals("hello", txtFile.readText(Charsets.UTF_8))
+
+            val binFile = File(dir, "blob.bin")
+            AtomicFileStore.writeBytesAtomicOrThrow(binFile, byteArrayOf(9, 8, 7), maintainBackup = false)
+            assertArrayEquals(byteArrayOf(9, 8, 7), binFile.readBytes())
+
+            // writeStreamAtomic: success with backup, then aborted writer keeps previous intact
+            val imgFile = File(dir, "frame.bin")
+            val r1 = AtomicFileStore.writeStreamAtomic(imgFile, maintainBackup = true) { out ->
+                out.write(byteArrayOf(1, 2, 3))
+                true
+            }
+            assertTrue(r1.ok)
+            assertArrayEquals(byteArrayOf(1, 2, 3), imgFile.readBytes())
+            assertArrayEquals(byteArrayOf(1, 2, 3), AtomicFileStore.backupFileFor(imgFile).readBytes())
+
+            val rAbort = AtomicFileStore.writeStreamAtomic(imgFile, maintainBackup = true) { out ->
+                out.write(byteArrayOf(9, 9))
+                false
+            }
+            assertFalse(rAbort.ok)
+            assertArrayEquals(byteArrayOf(1, 2, 3), imgFile.readBytes())
+
+            val rEmpty = AtomicFileStore.writeStreamAtomic(imgFile, maintainBackup = false) { true }
+            assertFalse(rEmpty.ok)
+            assertArrayEquals(byteArrayOf(1, 2, 3), imgFile.readBytes())
+
+            // moveEntryReplacing replaces destination directory cleanly
+            val srcDir = File(dir, "src_dir").apply {
+                mkdirs()
+                File(this, "a.txt").writeText("new-a", Charsets.UTF_8)
+            }
+            val dstDir = File(dir, "dst_dir").apply {
+                mkdirs()
+                File(this, "old.txt").writeText("old", Charsets.UTF_8)
+            }
+            AtomicFileStore.moveEntryReplacing(srcDir, dstDir)
+            assertFalse(srcDir.exists())
+            assertTrue(File(dstDir, "a.txt").isFile)
+            assertFalse(File(dstDir, "old.txt").exists())
+            assertTrue(dir.listFiles { f -> f.name.contains(".replace_bak") }.orEmpty().isEmpty())
+
+            // moveEntryReplacing: 源不存在时必须抛 IOException 且不破坏既有目标内容
+            val missingSrc = File(dir, "missing_src_dir")
+            try {
+                AtomicFileStore.moveEntryReplacing(missingSrc, dstDir)
+                fail("Expected IOException when moving non-existent source")
+            } catch (_: java.io.IOException) {
+                // expected
+            }
+            assertTrue("Existing destination must stay intact when source is missing", File(dstDir, "a.txt").isFile)
+            assertEquals("new-a", File(dstDir, "a.txt").readText(Charsets.UTF_8))
+
+            // writeStreamAtomic: 协程取消时必须清理已创建的 .tmp 临时文件后再透传 CancellationException
+            val cancelFile = File(dir, "cancel.bin")
+            try {
+                AtomicFileStore.writeStreamAtomic(cancelFile, maintainBackup = false) { out ->
+                    out.write(byteArrayOf(42))
+                    throw CancellationException("stream cancelled")
+                }
+                fail("CancellationException must be rethrown")
+            } catch (_: CancellationException) {
+                // expected
+            }
+            assertFalse(cancelFile.exists())
+            assertTrue(dir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

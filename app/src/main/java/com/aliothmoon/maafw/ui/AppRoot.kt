@@ -108,7 +108,9 @@ import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.ThemeMode
+import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.i18n.resolve
 import com.aliothmoon.maafw.map.IslandMapEditorScreen
@@ -190,6 +192,7 @@ import com.aliothmoon.maafw.ui.settings.ConfigBackupController
 import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
 import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
+import com.aliothmoon.maafw.ui.tasks.ExperimentalTaskConfirmDialog
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.PreviewInteractiveState
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
@@ -507,35 +510,31 @@ fun AppRoot(
                 }
             }
         }
-        // 通过既有 SessionViewModel / RunLauncher 流程拉起单次建图或增量更新任务，完整保留前置检查与确认弹窗
-        val runMapTask: (String) -> Unit = { taskName ->
+        // 通过既有 SessionViewModel / RunLauncher 流程拉起单次建图或增量更新任务，完整保留前置检查与实验任务确认弹窗
+        var pendingExperimentalMapTask by remember { mutableStateOf<TaskCatalogItem?>(null) }
+        val launchMapTask: (String) -> Unit = { taskName ->
             val latest = viewModel.uiState.value
             val active = latest.activeConfiguration
-            val supported = latest.taskCatalog.any { group ->
-                group.tasks.any { it.taskName == taskName }
-            }
             when {
                 latest.configurationLocked ->
                     Toast.makeText(context, context.getString(R.string.msg_locked_while_running), Toast.LENGTH_SHORT).show()
-                active == null ->
-                    Toast.makeText(context, context.getString(R.string.msg_project_not_loaded), Toast.LENGTH_SHORT).show()
-                !supported ->
-                    Toast.makeText(context, context.getString(R.string.msg_no_executable_tasks), Toast.LENGTH_SHORT).show()
-                else -> {
+                active != null -> {
                     scope.launch {
                         val tail = active.tasks.lastOrNull()
                         val targetInstanceId = if (tail?.taskName == taskName) {
                             if (!tail.enabled) {
                                 viewModel.onIntent(SessionIntent.ToggleTask(active.id, tail.instanceId, true))
-                                withTimeoutOrNull(2_000L) {
+                                val enabledState = withTimeoutOrNull(2_000L) {
                                     viewModel.uiState.first { s ->
                                         s.activeConfiguration?.tasks?.any {
                                             it.instanceId == tail.instanceId && it.enabled
                                         } == true
                                     }
                                 }
+                                if (enabledState == null) null else tail.instanceId
+                            } else {
+                                tail.instanceId
                             }
-                            tail.instanceId
                         } else {
                             val existingIds = active.tasks.mapTo(HashSet(active.tasks.size)) { it.instanceId }
                             viewModel.onIntent(SessionIntent.ConfirmAddTasks(active.id, listOf(taskName)))
@@ -557,6 +556,28 @@ fun AppRoot(
                         }
                     }
                 }
+            }
+        }
+        val runMapTask: (String) -> Unit = { taskName ->
+            val latest = viewModel.uiState.value
+            val active = latest.activeConfiguration
+            val catalogItem = latest.taskCatalog.asSequence()
+                .flatMap { it.tasks.asSequence() }
+                .firstOrNull { it.taskName == taskName }
+            when {
+                latest.configurationLocked ->
+                    Toast.makeText(context, context.getString(R.string.msg_locked_while_running), Toast.LENGTH_SHORT).show()
+                active == null ->
+                    Toast.makeText(context, context.getString(R.string.msg_project_not_loaded), Toast.LENGTH_SHORT).show()
+                catalogItem == null ->
+                    Toast.makeText(context, context.getString(R.string.msg_no_executable_tasks), Toast.LENGTH_SHORT).show()
+                requiresExperimentalGuardrail(
+                    maturity = catalogItem.maturity,
+                    enabling = true,
+                    experimentalTasksEnabled = latest.experimentalTasksEnabled,
+                    acknowledgedInSession = taskName in latest.acknowledgedExperimentalTasks,
+                ) -> pendingExperimentalMapTask = catalogItem
+                else -> launchMapTask(taskName)
             }
         }
 
@@ -1284,6 +1305,24 @@ fun AppRoot(
                 onConfirm = { abiWarningDismissed = true },
                 onDismissRequest = { abiWarningDismissed = true },
                 dismissOnOutsideClick = false,
+            )
+        }
+
+        pendingExperimentalMapTask?.let { taskItem ->
+            ExperimentalTaskConfirmDialog(
+                taskLabel = taskItem.label,
+                onAllowOnce = {
+                    viewModel.onIntent(SessionIntent.AcknowledgeExperimentalTask(taskItem.taskName))
+                    pendingExperimentalMapTask = null
+                    launchMapTask(taskItem.taskName)
+                },
+                onEnableGlobalAndAllow = {
+                    viewModel.onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
+                    viewModel.onIntent(SessionIntent.AcknowledgeExperimentalTask(taskItem.taskName))
+                    pendingExperimentalMapTask = null
+                    launchMapTask(taskItem.taskName)
+                },
+                onDismiss = { pendingExperimentalMapTask = null },
             )
         }
 
