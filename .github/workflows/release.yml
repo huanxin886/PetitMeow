@@ -15,9 +15,9 @@ on:
         type: string
         required: true
       run_unit_tests:
-        description: 是否额外执行宿主机、build-logic 与 :core/:app 单元测试（默认关闭以加快发版）
+        description: 是否执行宿主机、build-logic 与 :core/:app 单元测试（默认开启，仅紧急发版时可手动关闭）
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -181,7 +181,7 @@ jobs:
       contents: read
     with:
       run_preflight: ${{ matrix.primary }}
-      run_unit_tests: ${{ matrix.primary && github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
+      run_unit_tests: ${{ matrix.primary && (github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false) }}
       build_apk: true
       build_resource_packs: ${{ matrix.primary }}
       upload_artifacts: true
@@ -349,5 +349,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml -f "tag=${TAG}"
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml \
+            -f "tag=${TAG}" \
+            -f "sync_model=true"
           gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release_note.yml -f "tag=${TAG}"

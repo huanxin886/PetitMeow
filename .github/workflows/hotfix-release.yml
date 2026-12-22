@@ -29,7 +29,12 @@ on:
           - explore
           - ocr
       hotfix_rid:
-        description: Mirror酱 独立热更 rid（留空自动读取 vars.MIRRORCHYAN_HOTFIX_RID，均空则仅发 GitHub Release）
+        description: Mirror酱 独立配置热更 rid（留空自动读取 vars.MIRRORCHYAN_HOTFIX_RID，均空则跳过配置热更同步）
+        default: ''
+        required: false
+        type: string
+      model_rid:
+        description: Mirror酱 独立模型热更 rid（仅当 include_model_hotfix=true 且 model_group=all 时生效；留空自动读取 vars.MIRRORCHYAN_MODEL_RID）
         default: ''
         required: false
         type: string
@@ -184,15 +189,33 @@ jobs:
           fi
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
-      - name: 触发 Mirror酱 独立配置热更新同步
-        if: steps.publish.outputs.published == 'true' && github.repository_owner == 'huanxin886' && (inputs.hotfix_rid != '' || vars.MIRRORCHYAN_HOTFIX_RID != '')
+      - name: 触发 Mirror酱 独立热更新同步（配置与可选模型合集）
+        if: >-
+          steps.publish.outputs.published == 'true' &&
+          github.repository_owner == 'huanxin886' &&
+          (
+            inputs.hotfix_rid != '' || vars.MIRRORCHYAN_HOTFIX_RID != '' ||
+            (inputs.include_model_hotfix == true && inputs.model_group == 'all' && (inputs.model_rid != '' || vars.MIRRORCHYAN_MODEL_RID != ''))
+          )
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.validate.outputs.tag }}
-          EFFECTIVE_RID: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
+          EFFECTIVE_HOTFIX_RID: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
+          EFFECTIVE_MODEL_RID: ${{ inputs.model_rid || vars.MIRRORCHYAN_MODEL_RID }}
+          INCLUDE_MODELS: ${{ inputs.include_model_hotfix }}
+          MODEL_GROUP: ${{ inputs.model_group }}
         run: |
           set -euo pipefail
-          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml \
-            -f "tag=${TAG}" \
-            -f "sync_app=false" \
-            -f "hotfix_rid=${EFFECTIVE_RID}"
+          args=(
+            -f "tag=${TAG}"
+            -f "sync_app=false"
+          )
+          if [[ -n "${EFFECTIVE_HOTFIX_RID}" ]]; then
+            args+=(-f "hotfix_rid=${EFFECTIVE_HOTFIX_RID}")
+          fi
+          if [[ "${INCLUDE_MODELS}" == "true" && "${MODEL_GROUP}" == "all" && -n "${EFFECTIVE_MODEL_RID}" ]]; then
+            args+=(-f "sync_model=true" -f "model_rid=${EFFECTIVE_MODEL_RID}")
+          else
+            args+=(-f "sync_model=false")
+          fi
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml "${args[@]}"
