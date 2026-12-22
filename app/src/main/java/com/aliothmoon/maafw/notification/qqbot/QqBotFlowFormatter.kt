@@ -9,7 +9,7 @@ import java.util.Locale
  */
 object QqBotFlowFormatter {
 
-    private const val PLAIN_DIVIDER: String = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+    private const val PLAIN_DIVIDER: String = QqBotMessageFormatter.PLAIN_DIVIDER
     private const val MAX_TASKS_DISPLAY: Int = 20
 
     fun formatProfilesReply(

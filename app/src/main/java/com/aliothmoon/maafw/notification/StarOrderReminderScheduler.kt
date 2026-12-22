@@ -6,6 +6,14 @@ import androidx.compose.runtime.Immutable
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import io.github.huanxin886.petitmeow.core.notification.DispatchDecision
+import io.github.huanxin886.petitmeow.core.notification.NotificationEventType
+import io.github.huanxin886.petitmeow.core.notification.NotificationRateLimiter
+import io.github.huanxin886.petitmeow.core.notification.NotificationSeverity
+import io.github.huanxin886.petitmeow.core.notification.TaskDomains
+import io.github.huanxin886.petitmeow.core.notification.TaskFilterMode
+import io.github.huanxin886.petitmeow.core.notification.TaskFilterRule
+import io.github.huanxin886.petitmeow.core.notification.TaskRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -63,6 +71,7 @@ class StarOrderReminderScheduler(
     private val clock: () -> Long = System::currentTimeMillis,
     private val zoneId: () -> ZoneId = ZoneId::systemDefault,
     private val playLocalChime: suspend () -> Unit = ::playDefaultDualChime,
+    private val rateLimiter: NotificationRateLimiter = NotificationRateLimiter(clock = clock, zoneId = zoneId),
 ) {
     private val _state = MutableStateFlow(StarOrderReminderState())
     val state: StateFlow<StarOrderReminderState> = _state.asStateFlow()
@@ -134,9 +143,17 @@ class StarOrderReminderScheduler(
         val elapsedAfterTopOfHour = nowMs - (hourEpoch * HOUR_MS)
         if (elapsedAfterTopOfHour >= STALE_CUTOFF_MS) return false
 
-        // #1268 多段跨午夜免打扰判定：命中静默时段时抑制本机与外部推送
+        // #1268 多段跨午夜免打扰判定 + Phase U3 全局免打扰判定：命中静默时段时抑制本机与外部推送
+        val resolvedZone = zoneId()
         val options = StarOrderFishingOptions.fromSettings(latest)
-        if (options.isSilentAtEpochMs(hourEpoch * HOUR_MS, zoneId())) {
+        val unifiedPolicy = latest.resolvedUnifiedPolicy()
+        val suppressedByQuiet = options.isSilentAtEpochMs(hourEpoch * HOUR_MS, resolvedZone) ||
+            unifiedPolicy.quietHours.shouldSuppress(
+                severity = NotificationSeverity.INFO,
+                epochMs = hourEpoch * HOUR_MS,
+                zoneId = resolvedZone,
+            )
+        if (suppressedByQuiet) {
             lastFiredHourEpoch = hourEpoch
             _state.value = _state.value.copy(
                 nextTriggerEpochMs = (hourEpoch + 1L) * HOUR_MS,
@@ -163,15 +180,42 @@ class StarOrderReminderScheduler(
             afterChime.starOrderExternalNotifyEnabled.toPrefBoolean(default = true) &&
             (revBefore == null || policyRevisions.current.starOrderRev == revBefore)
         if (canPushExternal) {
-            val report = NotificationReport(
+            val afterPolicy = afterChime.resolvedUnifiedPolicy()
+            val brand = afterPolicy.template.effectiveBrand()
+            val labels = ReportLabels.resolve(renderText).copy(footerBrand = brand)
+            val baseReport = NotificationReport(
                 status = NotificationReportStatus.STAR_ORDER,
                 statusLabel = ReportLabels.statusLabel(NotificationReportStatus.STAR_ORDER, renderText),
-                datePrefix = NotificationReport.datePrefixOf(nowMs),
+                datePrefix = NotificationReport.datePrefixOf(nowMs, resolvedZone),
                 title = title,
                 summary = body,
-                labels = ReportLabels.resolve(renderText),
+                compact = afterChime.compactReport.toPrefBoolean(),
+                brand = brand,
+                taskRef = TaskRef(
+                    taskId = STAR_ORDER_TASK_ID,
+                    displayName = title,
+                    domain = TaskDomains.STAR_ORDER,
+                ),
+                eventType = NotificationEventType.SCHEDULE_EVENT,
+                timestampMs = nowMs,
+                labels = labels,
             )
-            externalService.sendReport(report)
+            // 尊重显式黑名单（排除 star_order 域或 star_order_reminder）与 minIntervalMs，
+            // 同时避免 8 大挂机任务白名单（INCLUDE_ONLY）误杀独立星订单整点提醒
+            val starOrderPolicy = if (afterPolicy.taskFilter.mode == TaskFilterMode.INCLUDE_ONLY) {
+                afterPolicy.copy(taskFilter = TaskFilterRule(mode = TaskFilterMode.ALL))
+            } else {
+                afterPolicy
+            }
+            val event = NotificationEventBridge.toTaskNotificationEvent(baseReport)
+            if (rateLimiter.evaluateGlobal(event, starOrderPolicy, nowMs) is DispatchDecision.Allow) {
+                val styled = NotificationEventBridge.applyTemplate(
+                    report = baseReport,
+                    policy = afterPolicy,
+                    zoneId = resolvedZone,
+                )
+                externalService.sendReport(styled)
+            }
         }
 
         _state.value = _state.value.copy(
@@ -181,61 +225,6 @@ class StarOrderReminderScheduler(
             nextTriggerEpochMs = (hourEpoch + 1L) * HOUR_MS,
             lastFiredHourEpoch = hourEpoch,
         )
-        return true
-    }
-
-    /**
-     * #1268 钓鱼巡逻空档查单命中后的纯文本报价推送：
-     * - 校验总开关、钓鱼查单开关、免打扰时段、53s 巡逻发布截断窗口、剩余额度与非空过滤结果；
-     * - 复用现有 `STAR_ORDER` 通知渠道与本机提醒，不推送截图。
-     */
-    suspend fun deliverFishingPatrolQuote(
-        quote: StarOrderQuote,
-        nowMs: Long = clock(),
-    ): Boolean {
-        val current = settingsManager.current()
-        if (!current.starOrderReminderEnabled.toPrefBoolean()) return false
-        val options = StarOrderFishingOptions.fromSettings(current)
-        if (!options.fishingAutoCheckEnabled) return false
-        if (quote.remainingQuota <= 0 || quote.orders.isEmpty()) return false
-        val ageMs = nowMs - (quote.hourEpoch * HOUR_MS)
-        if (ageMs < -EARLY_SKEW_MS || ageMs >= PATROL_PUBLISH_CUTOFF_MS) return false
-        if (options.isSilentAtEpochMs(quote.hourEpoch * HOUR_MS, zoneId())) return false
-
-        val qualified = quote.orders.filter {
-            it.hasAcceptButton && it.baseReward in options.minBaseReward..StarOrderFishingOptions.MAX_BASE_REWARD
-        }
-        if (qualified.isEmpty()) return false
-
-        val filteredQuote = quote.copy(orders = qualified)
-        val revBefore = policyRevisions?.current?.starOrderRev
-        val title = renderText(uiTextOf(R.string.star_order_reminder_notify_title))
-        val body = StarOrderFilterEngine.formatQuoteText(filteredQuote)
-        val muted = current.starOrderReminderMuted.toPrefBoolean()
-        val externalEnabled = current.starOrderExternalNotifyEnabled.toPrefBoolean(default = true)
-
-        eventNotifier.notifyStarOrder(title = title, text = body, muted = muted)
-        if (!muted) {
-            playLocalChimeSafely()
-        }
-
-        val afterChime = settingsManager.current()
-        val canPushExternal = externalEnabled &&
-            afterChime.starOrderReminderEnabled.toPrefBoolean() &&
-            afterChime.starOrderFishingAutoCheckEnabled.toPrefBoolean(default = false) &&
-            afterChime.starOrderExternalNotifyEnabled.toPrefBoolean(default = true) &&
-            (revBefore == null || policyRevisions.current.starOrderRev == revBefore)
-        if (canPushExternal) {
-            val report = NotificationReport(
-                status = NotificationReportStatus.STAR_ORDER,
-                statusLabel = ReportLabels.statusLabel(NotificationReportStatus.STAR_ORDER, renderText),
-                datePrefix = NotificationReport.datePrefixOf(nowMs),
-                title = title,
-                summary = body,
-                labels = ReportLabels.resolve(renderText),
-            )
-            externalService.sendReport(report)
-        }
         return true
     }
 
@@ -282,6 +271,7 @@ class StarOrderReminderScheduler(
     }
 
     companion object {
+        const val STAR_ORDER_TASK_ID: String = "star_order_reminder"
         const val HOUR_MS: Long = 3_600_000L
         /** 允许时钟比整点提前至多 5 秒触发（#632）。 */
         const val EARLY_SKEW_MS: Long = 5_000L

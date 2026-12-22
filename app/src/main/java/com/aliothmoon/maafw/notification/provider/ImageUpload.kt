@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.notification.provider
 
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,27 +29,40 @@ internal fun discordEmbedMultipart(payloadJson: String, image: NotificationImage
         .build()
 
 /**
- * 先发文字、成功后再按许可补发图片的通用辅助（供 Telegram / KOOK 结构化发送共用）。
- * 文字发送成功即返回 Success；[canAttachImage] 复核不通过或发图异常时丢弃附件不影响正文结果。
+ * 先发文字、成功后再按许可与 R1 [deliveryGuard] 补发图片的通用辅助（供 Telegram / KOOK 结构化发送共用）。
+ * 文字发送成功即返回 Success；[canAttachImage] 或 `deliveryGuard.canDeliver(1)` 复核不通过时立即跳过二次发图。
  */
 internal suspend fun NotificationProvider.sendPrimaryThenAttach(
     sendPrimary: suspend () -> NotificationSendResult,
     canAttachImage: (suspend () -> Boolean)? = null,
+    deliveryGuard: NotificationDeliveryGuard? = null,
     attach: suspend () -> Unit,
 ): NotificationSendResult {
     val result = sendPrimary()
-    if (result is NotificationSendResult.Success && (canAttachImage?.invoke() != false)) {
-        runCatching { attach() }.onFailure { Timber.e(it, "%s image send failed", id) }
+    if (result is NotificationSendResult.Success &&
+        (canAttachImage?.invoke() != false) &&
+        (deliveryGuard == null || deliveryGuard.canDeliver(1))
+    ) {
+        try {
+            attach()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: DeliveryAbortedByGuardException) {
+            Timber.i("%s secondary image attachment aborted by delivery guard", id)
+        } catch (t: Throwable) {
+            Timber.e(t, "%s image send failed", id)
+        }
     }
     return result
 }
 
 /**
  * 图文同次请求发送的通用辅助（供 Discord / DiscordWebhook / SMTP 结构化发送共用）：
- * 附件被拒（或显式要求瞬态重试）时自动降级重发纯文字版，全程透传同一份冻结配置。
+ * 附件被拒（或显式要求瞬态重试）时，先经 R1 [deliveryGuard] 复核再降级重发纯文字版，全程透传同一份冻结配置。
  */
 internal suspend fun NotificationProvider.sendPrimaryWithTextFallback(
     retryOnTransient: Boolean = false,
+    deliveryGuard: NotificationDeliveryGuard? = null,
     sendWithImage: suspend () -> NotificationSendResult,
     sendTextOnly: suspend () -> NotificationSendResult,
 ): NotificationSendResult {
@@ -55,6 +70,9 @@ internal suspend fun NotificationProvider.sendPrimaryWithTextFallback(
     val retry = result is NotificationSendResult.Failed ||
         (retryOnTransient && result is NotificationSendResult.Transient)
     if (!retry) return result
+    if (deliveryGuard != null && !deliveryGuard.canDeliver(1)) {
+        throw DeliveryAbortedByGuardException()
+    }
     Timber.w("%s image send failed, retry without image", id)
     return sendTextOnly()
 }

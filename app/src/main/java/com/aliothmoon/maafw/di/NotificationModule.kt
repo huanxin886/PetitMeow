@@ -8,14 +8,17 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.FishingReportSummaryCollector
 import com.aliothmoon.maafw.notification.NotificationCenter
+import com.aliothmoon.maafw.notification.NotificationEventBridge
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import io.github.huanxin886.petitmeow.core.notification.NotificationRateLimiter
 import com.aliothmoon.maafw.notification.live.FocusSequenceStore
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationFactory
@@ -61,9 +64,15 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
+import timber.log.Timber
 
 val notificationModule = module {
     single { NotificationSettingsManager(androidContext()) }
+    single {
+        NotificationRateLimiter(
+            onOverflow = { msg -> Timber.w("NotificationRateLimiter: %s", msg) },
+        )
+    }
     single { RunEventNotifier(androidContext(), get()) }
 
     // 运行通知的三种展示方式：前台服务按它们拼进度通知，通知设置页读能力、发测试
@@ -228,6 +237,7 @@ val notificationModule = module {
                     else -> ""
                 }
             },
+            rateLimiter = get(),
         )
     }
 
@@ -241,6 +251,7 @@ val notificationModule = module {
             renderText = renderer::render,
             appScope = get(named<AppCoroutineScope>()),
             policyRevisions = center.policyRevisions,
+            rateLimiter = get(),
         )
     }
 
@@ -276,6 +287,10 @@ val notificationModule = module {
                         ?.fishName,
                 )
             },
+            timingBottlenecksProvider = {
+                NotificationEventBridge.extractTopBottlenecks(LiveRunMetricsBus.state.value, limit = 2)
+            },
+            rateLimiter = get(),
             observerScope = get(named<AppCoroutineScope>()),
         )
     }

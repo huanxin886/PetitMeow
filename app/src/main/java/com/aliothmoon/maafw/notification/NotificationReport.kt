@@ -7,6 +7,11 @@ import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsAggregator
+import io.github.huanxin886.petitmeow.core.notification.DomainSection
+import io.github.huanxin886.petitmeow.core.notification.NotificationEventType
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
+import io.github.huanxin886.petitmeow.core.notification.TaskRef
+import io.github.huanxin886.petitmeow.core.notification.TimingBottleneckItem
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -14,6 +19,7 @@ import java.util.Locale
 
 /** 通知报告业务状态，决定渠道配色、徽标、优先级与默认标题风格。 */
 enum class NotificationReportStatus {
+    RUN_STARTED,
     SUCCESS,
     PARTIAL,
     ERROR,
@@ -23,6 +29,7 @@ enum class NotificationReportStatus {
     PROGRESS,
     RADIANT_CATCH,
     NO_CATCH_ALERT,
+    RUN_ALERT,
     STAR_ORDER,
     SCHEDULE_FAILED,
     TEST,
@@ -31,13 +38,14 @@ enum class NotificationReportStatus {
     val defaultSeverity: NotificationReportSeverity
         get() = when (this) {
             SUCCESS, RADIANT_CATCH -> NotificationReportSeverity.SUCCESS
-            PARTIAL, TIME_LIMIT, NO_CATCH_ALERT -> NotificationReportSeverity.WARNING
+            PARTIAL, TIME_LIMIT, NO_CATCH_ALERT, RUN_ALERT -> NotificationReportSeverity.WARNING
             ERROR, SERVICE_DIED, SCHEDULE_FAILED -> NotificationReportSeverity.ERROR
-            MANUAL_STOP, PROGRESS, STAR_ORDER, TEST -> NotificationReportSeverity.INFO
+            RUN_STARTED, MANUAL_STOP, PROGRESS, STAR_ORDER, TEST -> NotificationReportSeverity.INFO
         }
 
     val badgeEmoji: String
         get() = when (this) {
+            RUN_STARTED -> "\uD83D\uDE80"
             SUCCESS -> "\u2705"
             PARTIAL -> "\u26A0\uFE0F"
             ERROR, SERVICE_DIED, SCHEDULE_FAILED -> "\u274C"
@@ -46,12 +54,14 @@ enum class NotificationReportStatus {
             PROGRESS -> "\uD83D\uDCCA"
             RADIANT_CATCH -> "\u2728"
             NO_CATCH_ALERT -> "\u26A0\uFE0F"
+            RUN_ALERT -> "\uD83D\uDEA8"
             STAR_ORDER -> "\u2B50"
             TEST -> "\uD83D\uDD14"
         }
 
     val defaultLabel: String
         get() = when (this) {
+            RUN_STARTED -> "Started"
             SUCCESS -> "Completed"
             PARTIAL -> "Partial"
             ERROR -> "Failed"
@@ -61,6 +71,7 @@ enum class NotificationReportStatus {
             PROGRESS -> "In Progress"
             RADIANT_CATCH -> "Radiant Catch"
             NO_CATCH_ALERT -> "No-Catch Alert"
+            RUN_ALERT -> "Runtime Alert"
             STAR_ORDER -> "Star Order"
             SCHEDULE_FAILED -> "Schedule Failed"
             TEST -> "Test"
@@ -104,6 +115,7 @@ data class ReportLabels(
     val fieldProfitDirect: String = "Direct Sell",
     val fieldProfitSoup: String = "Fish Soup",
     val fieldProfitNote: String = "Profit Note",
+    val fieldTimingBottlenecks: String = "Top Bottlenecks",
     val unitHour: String = "h",
     val unitMinute: String = "m",
     val unitSecond: String = "s",
@@ -138,7 +150,7 @@ data class ReportLabels(
     val qmsgHeaderFormat: String = "[%1\$s]",
     val listSeparator: String = ", ",
     val colonSeparator: String = ": ",
-    val footerBrand: String = "MaaFwApp",
+    val footerBrand: String = TaskNotificationTemplateEngine.DEFAULT_BRAND,
     val attachmentHint: String = "Completion screenshot attached below",
     private val localizedRenderer: ((UiText) -> String)? = null,
 ) {
@@ -188,6 +200,7 @@ data class ReportLabels(
             fieldProfitDirect = renderText(uiTextOf(R.string.notification_report_field_profit_direct)),
             fieldProfitSoup = renderText(uiTextOf(R.string.notification_report_field_profit_soup)),
             fieldProfitNote = renderText(uiTextOf(R.string.notification_report_field_profit_note)),
+            fieldTimingBottlenecks = renderText(uiTextOf(R.string.notification_report_field_timing_bottlenecks)),
             unitHour = renderText(uiTextOf(R.string.notification_report_unit_hour)),
             unitMinute = renderText(uiTextOf(R.string.notification_report_unit_minute)),
             unitSecond = renderText(uiTextOf(R.string.notification_report_unit_second)),
@@ -217,12 +230,13 @@ data class ReportLabels(
             defaultProfitDisclaimer = renderText(uiTextOf(R.string.notification_report_profit_disclaimer)),
             listSeparator = renderText(uiTextOf(R.string.common_list_separator)),
             colonSeparator = renderText(uiTextOf(R.string.notification_report_colon_sep)),
-            footerBrand = "MaaFwApp",
+            footerBrand = TaskNotificationTemplateEngine.DEFAULT_BRAND,
             attachmentHint = renderText(uiTextOf(R.string.notification_report_attachment_hint)),
             localizedRenderer = renderText,
         )
 
         fun statusLabel(status: NotificationReportStatus, renderText: (UiText) -> String): String = when (status) {
+            NotificationReportStatus.RUN_STARTED -> renderText(uiTextOf(R.string.notification_report_status_started))
             NotificationReportStatus.SUCCESS -> renderText(uiTextOf(R.string.notification_report_status_success))
             NotificationReportStatus.PARTIAL -> renderText(uiTextOf(R.string.notification_report_status_partial))
             NotificationReportStatus.ERROR -> renderText(uiTextOf(R.string.notification_report_status_error))
@@ -232,6 +246,7 @@ data class ReportLabels(
             NotificationReportStatus.PROGRESS -> renderText(uiTextOf(R.string.notification_report_status_progress))
             NotificationReportStatus.RADIANT_CATCH -> renderText(uiTextOf(R.string.notification_report_status_radiant_catch))
             NotificationReportStatus.NO_CATCH_ALERT -> renderText(uiTextOf(R.string.notification_report_status_no_catch_alert))
+            NotificationReportStatus.RUN_ALERT -> renderText(uiTextOf(R.string.notification_run_alert_title))
             NotificationReportStatus.STAR_ORDER -> renderText(uiTextOf(R.string.star_order_section_title))
             NotificationReportStatus.SCHEDULE_FAILED -> renderText(uiTextOf(R.string.notification_report_status_schedule_failed))
             NotificationReportStatus.TEST -> renderText(uiTextOf(R.string.notification_report_status_test))
@@ -251,7 +266,7 @@ data class NotificationReport(
     val severity: NotificationReportSeverity = status.defaultSeverity,
     /** 本地时区日期前缀 `MM-DD` */
     val datePrefix: String = "",
-    /** 主标题（不含 `[MaaFwApp]` 渠道前缀，由各渠道按规则拼接） */
+    /** 主标题（不含品牌前缀，由各渠道按规则拼接） */
     val title: String,
     /** 一句话结论摘要 */
     val summary: String,
@@ -272,7 +287,34 @@ data class NotificationReport(
     val timestampMs: Long = System.currentTimeMillis(),
     /** 本地化标签包 */
     val labels: ReportLabels = ReportLabels(),
+    /** Phase U3：品牌名（默认 PetitMeow，可自定义） */
+    val brand: String = TaskNotificationTemplateEngine.DEFAULT_BRAND,
+    /** Phase U2/U3：Top-2 操作耗时瓶颈摘要 */
+    val timingSummary: String? = null,
+    /** Phase U2/U3：原始 Top-N 耗时瓶颈条目，供单渠道覆写 CUSTOM 模板时无损重渲染 `{timing_summary}` */
+    val timingBottlenecks: List<TimingBottleneckItem> = emptyList(),
+    /** Phase U3：泛型业务域附加区块（伐木/采花/星订单/烹饪/日常/拾取无侵入扩展） */
+    val domainSections: List<DomainSection> = emptyList(),
+    /** Phase U3：自定义模板渲染后的覆盖标题与正文（仅 CUSTOM 预设启用） */
+    val customRenderedTitle: String? = null,
+    val customRenderedPlainBody: String? = null,
+    val customRenderedMarkdownBody: String? = null,
+    val taskRef: TaskRef? = null,
+    val involvedTasks: List<TaskRef> = emptyList(),
+    val eventType: NotificationEventType? = null,
+    val errorCode: String? = null,
+    val stopReason: String? = null,
+    val executionId: String = "",
 ) {
+    /** 有效品牌名（优先取 [brand]，回退 [labels.footerBrand] 与 `PetitMeow`）。 */
+    fun effectiveBrand(): String =
+        brand.trim().take(32).ifEmpty {
+            labels.footerBrand.trim().take(32).ifEmpty { TaskNotificationTemplateEngine.DEFAULT_BRAND }
+        }
+
+    /** 有效品牌方括号前缀（如 `[PetitMeow]`）。 */
+    fun effectiveBrandPrefix(): String = "[${effectiveBrand()}]"
+
     /** 带日期前缀与徽标的可读短标题（如 `✅ [12-15] 任务已全部完成`）。 */
     fun displayHeadline(): String = buildString {
         append(status.badgeEmoji)
@@ -291,12 +333,20 @@ data class NotificationReport(
 
     /** 将报告格式化为不带任何 Markdown/HTML 标记的清晰纯文本，供默认渠道实现及回退使用。 */
     fun toPlainText(zoneId: ZoneId = ZoneId.systemDefault()): Pair<String, String> {
+        if (!customRenderedTitle.isNullOrBlank() && customRenderedPlainBody != null) {
+            return NotificationTextSanitizer.sanitizeHeaderLine(customRenderedTitle, 160) to
+                NotificationTextSanitizer.sanitizeMultiline(customRenderedPlainBody, 4000)
+        }
         val headline = displayHeadline()
         val body = buildString {
             appendLine(NotificationTextSanitizer.sanitizeMultiline(summary, 500))
             timing?.let { t ->
                 append(labels.fieldTime).append(labels.colonSeparator).append(formatTimeRange(t, zoneId))
                 append(" (").append(formatDuration(t.durationSecs, labels)).appendLine(')')
+            }
+            timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                append(labels.fieldTimingBottlenecks).append(labels.colonSeparator)
+                appendLine(NotificationTextSanitizer.sanitizeInline(perf, 200))
             }
             tasks?.let { ts ->
                 appendLine()
@@ -321,6 +371,12 @@ data class NotificationReport(
                 appendLine(labels.sectionFishing)
                 formatFishingLines(fish, labels, compact).forEach { line ->
                     append("  ").appendLine(line)
+                }
+            }
+            if (domainSections.isNotEmpty()) {
+                formatDomainSectionLines(domainSections, labels, compact).forEach { block ->
+                    appendLine()
+                    appendLine(block)
                 }
             }
             alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
@@ -426,25 +482,18 @@ data class NotificationReport(
         fun formatDuration(durationSecs: Long, labels: ReportLabels): String =
             formatDurationSecs(durationSecs, labels.unitHour, labels.unitMinute, labels.unitSecond)
 
-        /** 统一格式化秒级时长（小时/分钟/秒本地化单位），供全渠道通知与 QQ Bot 共用。 */
+        /** 统一格式化秒级时长（小时/分钟/秒本地化单位），委托 core 模板引擎避免重复实现。 */
         internal fun formatDurationSecs(
             durationSecs: Long,
             unitHour: String,
             unitMinute: String,
             unitSecond: String,
-        ): String {
-            val safe = durationSecs.coerceAtLeast(0L)
-            val hours = safe / 3600L
-            val minutes = (safe % 3600L) / 60L
-            val seconds = safe % 60L
-            return when {
-                hours > 0L && minutes > 0L -> "$hours$unitHour$minutes$unitMinute"
-                hours > 0L -> "$hours$unitHour"
-                minutes > 0L && seconds > 0L -> "$minutes$unitMinute$seconds$unitSecond"
-                minutes > 0L -> "$minutes$unitMinute"
-                else -> "$seconds$unitSecond"
-            }
-        }
+        ): String = TaskNotificationTemplateEngine.formatDurationSecs(
+            durationSecs = durationSecs,
+            unitHour = unitHour,
+            unitMinute = unitMinute,
+            unitSecond = unitSecond,
+        )
 
         fun formatTaskCountLine(tasks: TaskSummary, labels: ReportLabels): String {
             val parts = buildList {
@@ -582,17 +631,46 @@ data class NotificationReport(
             }
         }
 
-        /** 渲染统一 10 格等宽进度条（0..1000 千分比），跨全渠道与 QQ Bot 保持一致。 */
-        fun renderProgressBar(permille: Int): String {
-            val clamped = permille.coerceIn(0, 1_000)
-            val pct = clamped / 10
-            val filled = (pct / 10).coerceIn(0, 10)
-            val bar = buildString(10) {
-                repeat(filled) { append('\u2588') }
-                repeat(10 - filled) { append('\u2591') }
+        /** 将泛型 [DomainSection] 列表转为清晰纯文本块，供纯文本/卡片/Markdown 渠道复用。 */
+        fun formatDomainSectionLines(
+            sections: List<DomainSection>,
+            labels: ReportLabels,
+            compact: Boolean,
+        ): List<String> = sections.mapNotNull { section ->
+            val cleanTitle = NotificationTextSanitizer.sanitizeInline(section.title, 80)
+            when (section) {
+                is DomainSection.KeyValues -> {
+                    if (section.entries.isEmpty()) return@mapNotNull null
+                    val limit = if (compact) 4 else 12
+                    buildString {
+                        appendLine(cleanTitle)
+                        section.entries.take(limit).forEach { entry ->
+                            val k = NotificationTextSanitizer.sanitizeInline(entry.key, 48)
+                            val v = NotificationTextSanitizer.sanitizeInline(entry.value, 160)
+                            append("  ").append(k).append(labels.colonSeparator).appendLine(v)
+                        }
+                    }.trimEnd()
+                }
+                is DomainSection.ListBlock -> {
+                    if (section.items.isEmpty()) return@mapNotNull null
+                    val limit = if (compact) 3 else 12
+                    buildString {
+                        appendLine(cleanTitle)
+                        section.items.take(limit).forEach { item ->
+                            append("  \u2022 ").appendLine(NotificationTextSanitizer.sanitizeMultiline(item, 240))
+                        }
+                    }.trimEnd()
+                }
+                is DomainSection.Notice -> {
+                    if (section.text.isBlank()) return@mapNotNull null
+                    "$cleanTitle${labels.colonSeparator}${NotificationTextSanitizer.sanitizeMultiline(section.text, 300)}"
+                }
             }
-            return "[$bar] $pct%"
         }
+
+        /** 渲染统一 10 格等宽进度条（0..1000 千分比），委托 core 模板引擎共享单一实现。 */
+        fun renderProgressBar(permille: Int): String =
+            TaskNotificationTemplateEngine.renderProgressBar(permille)
 
         internal fun formatOneDecimal(value: Double): String =
             if (value.isFinite()) String.format(Locale.US, "%.1f", value) else "0.0"
@@ -675,7 +753,8 @@ object FishingReportSummaryCollector {
         )
     }
 
-    private fun resolveInterruptReason(raw: String, renderText: (UiText) -> String): String {
+    /** 跨通知报告与 QQ Bot 共享的钓鱼停机/中断原因本地化解析入口。 */
+    internal fun resolveInterruptReason(raw: String, renderText: ((UiText) -> String)?): String {
         val resId = com.aliothmoon.maafw.stats.EatDiagnostics.resolveLabelRes(raw)
             ?: when (raw.trim().lowercase(Locale.US)) {
                 FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
@@ -687,7 +766,7 @@ object FishingReportSummaryCollector {
                 FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
                 else -> null
             }
-        return if (resId != null) {
+        return if (resId != null && renderText != null) {
             renderText(uiTextOf(resId))
         } else {
             NotificationTextSanitizer.sanitizeInline(raw, 80)

@@ -4,20 +4,10 @@ com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	【自动摆阵】
 com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	已停止
 com/aliothmoon/maafw/notification/NotificationCenter.kt	伐木
 com/aliothmoon/maafw/notification/NotificationCenter.kt	集市
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	⏱ ${order.minutes} 分钟
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	　
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	來自未知星球
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	加急 +${order.bonusFee}
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	可接剩余 ${quote.remainingQuota} 次 · 符合条件 ${lines.size} 单
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	库存 $stockBadge
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	接单后揭晓
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	接單後揭曉
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知料理
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知星球
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	来自未知星球
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	（仅扫描部分列表，可能仍有更多订单）
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	🪙 基础 ${order.baseReward}
 com/aliothmoon/maafw/project/ProjectLoader.kt	未分组
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	任务失败: ${task.taskName}
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	任务完成: ${task.taskName}

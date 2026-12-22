@@ -171,7 +171,7 @@ class NotificationProvidersDispatchTest {
         val obj = Json.parseToJsonElement(bodySlot.captured).jsonObject
         assertEquals("markdown", obj["msgtype"]!!.jsonPrimitive.content)
         val md = obj["markdown"]!!.jsonObject
-        assertTrue(md["title"]!!.jsonPrimitive.content.contains("[MaaFwApp]"))
+        assertTrue(md["title"]!!.jsonPrimitive.content.contains("[PetitMeow]"))
         assertTrue(md["text"]!!.jsonPrimitive.content.contains("  \n"))
     }
 

@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationReportSeverity
 import com.aliothmoon.maafw.notification.NotificationReportStatus
@@ -31,8 +30,10 @@ object NotificationEmailFormatter {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): SmtpPayload {
         // 主题严格剔除 \r \n 与控制字符，防止 MIME Header 注入
+        val rawSubject = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${report.displayHeadline()}"
         val subject = NotificationTextSanitizer.sanitizeHeaderLine(
-            "${ExternalNotificationService.TITLE_PREFIX} ${report.displayHeadline()}",
+            rawSubject,
             160,
         )
         val (_, plainBody) = report.toPlainText(zoneId)
@@ -70,6 +71,39 @@ object NotificationEmailFormatter {
         val e = NotificationTextSanitizer::escapeHtml
         val labels = report.labels
         val (accentBg, accentFg, accentBorder) = severityColors(report.severity)
+        val imageHtml = if (hasInlineImage) {
+            """<div style="margin-top:16px;">""" +
+                """<div style="font-size:12px;color:#6b7280;margin-bottom:6px;">${e(labels.attachmentHint)}</div>""" +
+                """<img src="cid:$INLINE_IMAGE_CID" alt="screenshot" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e7eb;display:block;"/>""" +
+                """</div>"""
+        } else {
+            ""
+        }
+
+        if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            val safeBody = e(NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, 8_000))
+                .replace("\n", "<br/>")
+            return """
+                <!DOCTYPE html>
+                <html>
+                <body style="margin:0;padding:16px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1f2937;line-height:1.55;">
+                  <div style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">
+                    <div style="padding:16px 20px;background:$accentBg;border-bottom:1px solid $accentBorder;">
+                      <span style="display:inline-block;padding:2px 10px;border-radius:999px;background:#ffffff;border:1px solid $accentBorder;color:$accentFg;font-size:12px;font-weight:600;">${e(report.statusLabel)}</span>
+                      <h2 style="margin:10px 0 4px 0;font-size:18px;color:#111827;">${e(subject)}</h2>
+                    </div>
+                    <div style="padding:16px 20px;font-size:14px;color:#374151;">
+                      <div>$safeBody</div>
+                      $imageHtml
+                    </div>
+                    <div style="padding:10px 20px;background:#f9fafb;border-top:1px solid #f3f4f6;font-size:12px;color:#6b7280;">
+                      ${e(report.effectiveBrand())}
+                    </div>
+                  </div>
+                </body>
+                </html>
+            """.trimIndent()
+        }
 
         val metaRows = buildString {
             appendKvRow(e(labels.fieldStatus), e(report.statusLabel))
@@ -81,6 +115,9 @@ object NotificationEmailFormatter {
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 appendKvRow(e(labels.fieldTime), e(range))
                 appendKvRow(e(labels.fieldDuration), e(dur))
+            }
+            report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                appendKvRow(e(labels.fieldTimingBottlenecks), e(NotificationTextSanitizer.sanitizeInline(perf, 180)))
             }
         }
 
@@ -134,6 +171,16 @@ object NotificationEmailFormatter {
             }
         }.orEmpty()
 
+        val domainSectionsHtml = if (report.domainSections.isNotEmpty()) {
+            NotificationReport.formatDomainSectionLines(report.domainSections, labels, report.compact)
+                .joinToString("") { block ->
+                    """<div style="margin-top:14px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;color:#334155;">""" +
+                        e(block).replace("\n", "<br/>") + "</div>"
+                }
+        } else {
+            ""
+        }
+
         val noticeHtml = report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
             """<div style="margin-top:14px;padding:10px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:13px;color:#92400e;">""" +
                 """<strong>${e(labels.sectionNotice)}${e(labels.colonSeparator)}</strong>${e(NotificationTextSanitizer.sanitizeMultiline(detail, 500)).replace("\n", "<br/>")}</div>"""
@@ -154,15 +201,6 @@ object NotificationEmailFormatter {
             ""
         }
 
-        val imageHtml = if (hasInlineImage) {
-            """<div style="margin-top:16px;">""" +
-                """<div style="font-size:12px;color:#6b7280;margin-bottom:6px;">${e(labels.attachmentHint)}</div>""" +
-                """<img src="cid:$INLINE_IMAGE_CID" alt="screenshot" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e7eb;display:block;"/>""" +
-                """</div>"""
-        } else {
-            ""
-        }
-
         return """
             <!DOCTYPE html>
             <html>
@@ -177,12 +215,13 @@ object NotificationEmailFormatter {
                   <table style="width:100%;border-collapse:collapse;font-size:13px;">$metaRows</table>
                   $tasksHtml
                   $fishingHtml
+                  $domainSectionsHtml
                   $noticeHtml
                   $imageHtml
                   $logsHtml
                 </div>
                 <div style="padding:10px 20px;background:#f9fafb;border-top:1px solid #f3f4f6;font-size:12px;color:#6b7280;">
-                  ${e(labels.footerBrand)}
+                  ${e(report.effectiveBrand())}
                 </div>
               </div>
             </body>

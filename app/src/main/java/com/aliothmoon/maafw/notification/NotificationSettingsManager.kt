@@ -7,6 +7,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.aliothmoon.maafw.security.CredentialCipher
+import io.github.huanxin886.petitmeow.core.notification.NotificationTemplateConfig
+import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePreset
+import io.github.huanxin886.petitmeow.core.notification.NotificationThrottleRule
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
+import io.github.huanxin886.petitmeow.core.notification.UnifiedNotificationPolicyConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -238,3 +243,61 @@ object ProgressNotifyInterval {
 /** 盘上是历史遗留或手改的非法值时按 false 处理，不让读取本身抛异常 */
 fun String.toPrefBoolean(default: Boolean = false): Boolean =
     toBooleanStrictOrNull() ?: default
+
+/**
+ * 解析 [NotificationSettings] 为权威统一通知策略配置：
+ * - 当 `unifiedPolicyJson` 非空时直接作为单一权威源，消除顶层默认值回退覆盖歧义；
+ * - 当 `unifiedPolicyJson` 为空（老配置升级）时按顶层历史字段平滑构造，100% 兼容旧行为。
+ */
+fun NotificationSettings.resolvedUnifiedPolicy(): UnifiedNotificationPolicyConfig {
+    if (unifiedPolicyJson.isNotBlank()) {
+        return UnifiedNotificationPolicyConfig.fromJsonOrDefault(unifiedPolicyJson).normalized()
+    }
+    val explicitPreset = templatePreset.trim()
+    val effectivePreset = when {
+        explicitPreset.equals(NotificationTemplatePreset.CUSTOM.wireName, ignoreCase = true) ->
+            NotificationTemplatePreset.CUSTOM
+        explicitPreset.equals(NotificationTemplatePreset.DETAILED.wireName, ignoreCase = true) ->
+            NotificationTemplatePreset.DETAILED
+        explicitPreset.equals(NotificationTemplatePreset.COMPACT.wireName, ignoreCase = true) ->
+            NotificationTemplatePreset.COMPACT
+        compactReport.toPrefBoolean() -> NotificationTemplatePreset.COMPACT
+        explicitPreset.isNotEmpty() -> NotificationTemplatePreset.fromWire(explicitPreset)
+        else -> NotificationTemplatePreset.DEFAULT
+    }
+    val effectiveBrand = brandPrefix.trim().take(32)
+        .ifEmpty { TaskNotificationTemplateEngine.DEFAULT_BRAND }
+    return UnifiedNotificationPolicyConfig(
+        throttle = NotificationThrottleRule(
+            progressIntervalMin = ProgressNotifyInterval.parse(progressNotifyIntervalMinutes),
+        ),
+        template = NotificationTemplateConfig(
+            preset = effectivePreset,
+            brand = effectiveBrand,
+            customTitleTemplate = customTitleTemplate,
+            customBodyTemplate = customBodyTemplate,
+        ),
+        sendOnStart = sendOnStart.toPrefBoolean(default = false),
+        externalAlertPushEnabled = externalAlertPushEnabled.toPrefBoolean(default = false),
+        externalTimeLimitPushEnabled = externalTimeLimitPushEnabled.toPrefBoolean(default = false),
+    ).normalized()
+}
+
+/** 原子更新统一通知策略并同步回写顶层镜像字段，确保新旧读取路径始终一致。 */
+fun NotificationSettings.withUnifiedPolicy(
+    transform: (UnifiedNotificationPolicyConfig) -> UnifiedNotificationPolicyConfig,
+): NotificationSettings {
+    val next = transform(resolvedUnifiedPolicy()).normalized()
+    return copy(
+        unifiedPolicyJson = next.toJson(),
+        sendOnStart = next.sendOnStart.toString(),
+        externalAlertPushEnabled = next.externalAlertPushEnabled.toString(),
+        externalTimeLimitPushEnabled = next.externalTimeLimitPushEnabled.toString(),
+        brandPrefix = next.template.effectiveBrand(),
+        templatePreset = next.template.preset.wireName,
+        customTitleTemplate = next.template.customTitleTemplate,
+        customBodyTemplate = next.template.customBodyTemplate,
+        progressNotifyIntervalMinutes = ProgressNotifyInterval.normalize(next.throttle.progressIntervalMin).toString(),
+        compactReport = (next.template.preset == NotificationTemplatePreset.COMPACT).toString(),
+    )
+}

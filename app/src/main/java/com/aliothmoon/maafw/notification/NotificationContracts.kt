@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.notification.live.LiveBackend
 import com.aliothmoon.maafw.notification.live.LiveCapability
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayState
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionSnapshot
+import io.github.huanxin886.petitmeow.core.notification.UnifiedNotificationPolicyConfig
 
 /**
  * 通知设置页的聚合态
@@ -39,12 +40,21 @@ data class NotificationUiState(
     val wechatSession: WeChatSessionSnapshot = WeChatSessionSnapshot(),
     /** 星订单整点提醒实时运行态（#632） */
     val starOrderState: StarOrderReminderState = StarOrderReminderState(),
+    /** Phase U3：已解析的统一通知策略配置快照 */
+    val unifiedPolicy: UnifiedNotificationPolicyConfig = UnifiedNotificationPolicyConfig(),
+    /** Phase U3：来自 PI 工程目录的本地化任务展示名映射（`taskId -> displayLabel`） */
+    val taskCatalogLabels: Map<String, String> = emptyMap(),
 )
 
 sealed interface NotificationIntent {
     /** 改推送配置的任意字段；transform 在当前值上做 copy */
     data class UpdateSettings(val transform: NotificationSettings.() -> NotificationSettings) :
         NotificationIntent
+
+    /** Phase U3：原子更新统一通知策略（任务过滤/节流/免打扰/模板）并同步落盘镜像字段 */
+    data class UpdateUnifiedPolicy(
+        val transform: (UnifiedNotificationPolicyConfig) -> UnifiedNotificationPolicyConfig,
+    ) : NotificationIntent
 
     data class ToggleProvider(val id: String, val enabled: Boolean) : NotificationIntent
 

@@ -632,24 +632,10 @@ class QqBotStatusSnapshotProvider(
         internal fun resolveFishingInterruptReason(
             raw: String,
             renderText: ((UiText) -> String)?,
-        ): String {
-            val resId = com.aliothmoon.maafw.stats.EatDiagnostics.resolveLabelRes(raw)
-                ?: when (raw.trim().lowercase(java.util.Locale.US)) {
-                    FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
-                    FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
-                    FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
-                    FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
-                    FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
-                    FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
-                    FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
-                    else -> null
-                }
-            return if (resId != null && renderText != null) {
-                renderText(uiTextOf(resId))
-            } else {
-                NotificationTextSanitizer.sanitizeInline(raw, 80)
-            }
-        }
+        ): String = com.aliothmoon.maafw.notification.FishingReportSummaryCollector.resolveInterruptReason(
+            raw = raw,
+            renderText = renderText,
+        )
 
         internal fun parseVirtualDisplayInfoJson(rawJson: String?): QqBotStatusSnapshot.DisplayHealthView? {
             val text = rawJson?.trim()?.takeIf(String::isNotEmpty) ?: return null

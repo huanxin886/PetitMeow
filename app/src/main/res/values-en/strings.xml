@@ -3402,4 +3402,98 @@
     <string name="diag_model_timing_cold_badge_fmt">cold %1$d</string>
     <string name="live_debug_round_header_fmt">Round #%1$d · %2$s</string>
     <string name="live_debug_round_slow_badge">SLOW</string>
+
+    <!-- Phase U3: Unified notification policy, task filter, quiet hours, and template engine -->
+    <string name="notification_report_field_timing_bottlenecks">Top Bottlenecks</string>
+    <string name="notification_report_status_started">Started</string>
+    <string name="notification_event_run_started_title">Task Queue Started</string>
+    <string name="notification_event_run_started_body">Profile %1$s started with %2$d planned tasks</string>
+    <string name="notification_domain_woodcutting_count_label">Confirmed Cuts</string>
+    <string name="star_order_quote_unknown_planet">Unknown Planet</string>
+    <string name="star_order_quote_unknown_dish">Unknown Dish</string>
+    <string name="star_order_quote_header_fmt">Quota left %1$d · Matched %2$d</string>
+    <string name="star_order_quote_base_reward_fmt">🪙 Base %1$d</string>
+    <string name="star_order_quote_bonus_fee_fmt">Bonus +%1$d</string>
+    <string name="star_order_quote_minutes_fmt">⏱ %1$d min</string>
+    <string name="star_order_quote_stock_fmt">Stock %1$s</string>
+    <string name="star_order_quote_partial_notice">(Partial scan only; more orders may be available)</string>
+
+    <string name="notification_send_on_start">Push when run starts</string>
+    <string name="notification_send_on_start_desc">Send a start confirmation to external channels when a run begins (off by default)</string>
+    <string name="notification_external_alert_push">Push runtime alerts externally</string>
+    <string name="notification_external_alert_push_desc">Forward watchdog, risk circuit-breaker, and thermal alerts to external channels (local-only by default)</string>
+    <string name="notification_external_time_limit_push">Push time-limit stops externally</string>
+    <string name="notification_external_time_limit_push_desc">Send an external notification when a run stops at the configured duration limit (local-only by default)</string>
+
+    <string name="notification_section_task_alerts">Task-Specific Alerts &amp; Periodic Reports</string>
+    <string name="notification_no_catch_enabled">No-catch fishing anomaly alert</string>
+    <string name="notification_no_catch_enabled_desc">Push an alert after 5 consecutive minutes without catches (deduplicated per task)</string>
+    <string name="notification_radiant_catch_enabled">Instant radiant catch alert</string>
+    <string name="notification_radiant_catch_enabled_desc">Push immediately when catching a radiant fish (can be batched with coalesce window)</string>
+    <string name="notification_woodcutting_interval_enabled">Woodcutting periodic report</string>
+    <string name="notification_woodcutting_interval_enabled_desc">Report cumulative confirmed cuts periodically; interval updates take effect immediately</string>
+    <string name="notification_woodcutting_interval_label">Woodcutting report interval</string>
+    <string name="notification_bazaar_fishing_interval_enabled">Bazaar bridge fishing periodic report</string>
+    <string name="notification_bazaar_fishing_interval_enabled_desc">Report progress and fishing summary periodically during Bazaar Bridge fishing</string>
+    <string name="notification_bazaar_fishing_interval_label">Bazaar fishing report interval</string>
+
+    <string name="star_order_quiet_enabled_label">Star Order quiet hours</string>
+    <string name="star_order_quiet_enabled_desc">Suppress both local chime and external push during Star Order quiet windows</string>
+    <string name="star_order_quiet_periods_label">Quiet hour windows (up to 4)</string>
+    <string name="star_order_quiet_periods_hint">Comma-separated 24h ranges supporting overnight, e.g. 23-8,12-14</string>
+    <string name="notification_quiet_periods_error_format">Invalid format: use 0-23 hour ranges (e.g. 23-8,12-14); invalid values are not saved</string>
+    <string name="notification_quiet_periods_error_max_count">At most %1$d quiet periods are supported; please remove extra ranges</string>
+
+    <string name="notification_section_task_filter">Task Notification Filter</string>
+    <string name="notification_task_filter_desc">Choose which tasks or domains are allowed to send external notifications</string>
+    <string name="notification_task_filter_mode_all">Notify all tasks</string>
+    <string name="notification_task_filter_mode_include">Selected tasks only</string>
+    <string name="notification_task_filter_mode_exclude">Exclude selected tasks</string>
+    <string name="notification_task_filter_domains_label">Quick filter by domain</string>
+    <string name="notification_task_filter_tasks_label_fmt">Select individual tasks (%1$d / %2$d)</string>
+    <string name="notification_task_filter_expand_tasks">Show all tasks</string>
+    <string name="notification_task_filter_collapse_tasks">Hide task list</string>
+    <string name="notification_task_filter_clear">Clear selection</string>
+    <string name="notification_domain_fishing">Fishing</string>
+    <string name="notification_domain_woodcutting">Woodcutting</string>
+    <string name="notification_domain_flower">Flower Picking</string>
+    <string name="notification_domain_craft_shop">Cooking &amp; Shop</string>
+    <string name="notification_domain_routine">Daily Routine</string>
+    <string name="notification_domain_explore">Explore &amp; Pickup</string>
+    <string name="notification_domain_mapping">Map &amp; Blueprint</string>
+    <string name="notification_domain_lifecycle">Lifecycle &amp; Debug</string>
+
+    <string name="notification_section_schedule_and_quiet">Rate Limiting &amp; Global Quiet Hours</string>
+    <string name="notification_min_interval_label">Minimum per-task interval</string>
+    <string name="notification_min_interval_desc">Allow at most one notification per event type and task within the cooldown window</string>
+    <string name="notification_channel_min_interval_label">Minimum per-channel interval</string>
+    <string name="notification_coalesce_window_label">High-frequency coalesce window</string>
+    <string name="notification_coalesce_window_desc">Merge rapid bursts (e.g. radiant catches) within the window into one digest</string>
+    <string name="notification_interval_off">Off</string>
+    <string name="notification_interval_seconds_fmt">%1$ds</string>
+    <string name="notification_interval_minutes_fmt">%1$dm</string>
+    <string name="notification_quiet_hours_enabled">Enable global quiet hours</string>
+    <string name="notification_quiet_hours_desc">Silence routine and progress notifications during quiet windows (overnight supported)</string>
+    <string name="notification_quiet_hours_periods_label">Global quiet windows</string>
+    <string name="notification_quiet_hours_periods_hint">e.g. 23-8 or 23-8,12-14 (up to 4 half-open ranges)</string>
+    <string name="notification_quiet_hours_bypass_error">Allow critical errors to bypass quiet hours</string>
+    <string name="notification_quiet_hours_bypass_error_desc">Deliver ERROR alerts (failures, service stop, risk/thermal guard) even during quiet hours</string>
+
+    <string name="notification_section_template">Universal Notification Template</string>
+    <string name="notification_template_preset_label">Template preset</string>
+    <string name="notification_template_preset_default">Default</string>
+    <string name="notification_template_preset_compact">Compact</string>
+    <string name="notification_template_preset_detailed">Detailed</string>
+    <string name="notification_template_preset_custom">Custom</string>
+    <string name="notification_template_brand_label">Brand name ({brand})</string>
+    <string name="notification_template_brand_hint">Default PetitMeow, used for channel title prefix and footer</string>
+    <string name="notification_template_custom_title_label">Custom title template</string>
+    <string name="notification_template_custom_body_label">Custom body template</string>
+    <string name="notification_template_placeholders_hint">Placeholders: {brand} {badge} {date} {time} {profile} {task_name} {domain} {status} {severity} {title} {summary} {duration} {queue} {timing_summary} {sections} {error_code} {stop_reason} {logs}</string>
+    <string name="notification_template_reset_default">Reset default template</string>
+    <string name="notification_template_preview_title">Live preview</string>
+    <string name="notification_template_preview_sample_title">All tasks completed</string>
+    <string name="notification_template_preview_sample_summary">3 tasks finished with top timing bottlenecks included</string>
+    <string name="notification_template_preview_sample_profile">Daily AFK</string>
+    <string name="notification_template_preview_sample_task">Coastal Patrol Fishing</string>
 </resources>

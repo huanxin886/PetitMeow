@@ -3388,4 +3388,98 @@
     <string name="diag_model_timing_cold_badge_fmt">冷启 %1$d</string>
     <string name="live_debug_round_header_fmt">第 #%1$d 轮 · %2$s</string>
     <string name="live_debug_round_slow_badge">慢轮</string>
+
+    <!-- Phase U3: 统一通知管理、任务过滤、免打扰调度与通用模板引擎 -->
+    <string name="notification_report_field_timing_bottlenecks">耗时瓶颈</string>
+    <string name="notification_report_status_started">已启动</string>
+    <string name="notification_event_run_started_title">任务队列已启动</string>
+    <string name="notification_event_run_started_body">配置「%1$s」已开始执行，共计划 %2$d 个任务</string>
+    <string name="notification_domain_woodcutting_count_label">累计砍伐</string>
+    <string name="star_order_quote_unknown_planet">未知星球</string>
+    <string name="star_order_quote_unknown_dish">未知料理</string>
+    <string name="star_order_quote_header_fmt">可接剩余 %1$d 次 · 符合条件 %2$d 单</string>
+    <string name="star_order_quote_base_reward_fmt">🪙 基础 %1$d</string>
+    <string name="star_order_quote_bonus_fee_fmt">加急 +%1$d</string>
+    <string name="star_order_quote_minutes_fmt">⏱ %1$d 分钟</string>
+    <string name="star_order_quote_stock_fmt">库存 %1$s</string>
+    <string name="star_order_quote_partial_notice">（仅扫描部分列表，可能仍有更多订单）</string>
+
+    <string name="notification_send_on_start">任务启动时推送</string>
+    <string name="notification_send_on_start_desc">每轮任务开始执行时外推一条启动确认，默认关闭</string>
+    <string name="notification_external_alert_push">运行告警同步外推</string>
+    <string name="notification_external_alert_push_desc">将看门狗、风控熔断或过热保护告警同步发送到外部渠道，默认仅本机提醒</string>
+    <string name="notification_external_time_limit_push">时长上限停机同步外推</string>
+    <string name="notification_external_time_limit_push_desc">到达单次运行时长上限自动停止时同步发送到外部渠道，默认仅本机提醒</string>
+
+    <string name="notification_section_task_alerts">专项任务提醒与定时播报</string>
+    <string name="notification_no_catch_enabled">钓鱼无渔获异常提醒</string>
+    <string name="notification_no_catch_enabled_desc">连续 5 分钟无渔获时外推异常提醒（按任务独立去重）</string>
+    <string name="notification_radiant_catch_enabled">璀璨鱼即时外推提醒</string>
+    <string name="notification_radiant_catch_enabled_desc">钓获璀璨稀有鱼时立即推送（支持配合合并窗口防刷屏）</string>
+    <string name="notification_woodcutting_interval_enabled">伐木定时进度播报</string>
+    <string name="notification_woodcutting_interval_enabled_desc">执行自动砍树期间按间隔播报累计砍伐数，修改间隔立即重排生效</string>
+    <string name="notification_woodcutting_interval_label">伐木播报间隔</string>
+    <string name="notification_bazaar_fishing_interval_enabled">星海集市大桥钓鱼定时播报</string>
+    <string name="notification_bazaar_fishing_interval_enabled_desc">执行星空街市绕桥钓鱼期间按间隔播报进度与渔获小结</string>
+    <string name="notification_bazaar_fishing_interval_label">集市钓鱼播报间隔</string>
+
+    <string name="star_order_quiet_enabled_label">星订单免打扰时段</string>
+    <string name="star_order_quiet_enabled_desc">命中静默时段时同时抑制星订单本机提示音与外部推送</string>
+    <string name="star_order_quiet_periods_label">免打扰小时段（最多 4 段）</string>
+    <string name="star_order_quiet_periods_hint">逗号分隔的 24 小时制区间，支持跨午夜，如 23-8,12-14</string>
+    <string name="notification_quiet_periods_error_format">格式无效：请填写 0-23 小时区间（如 23-8,12-14），不会保存非法内容</string>
+    <string name="notification_quiet_periods_error_max_count">最多支持 %1$d 个免打扰时段，请删减后再保存</string>
+
+    <string name="notification_section_task_filter">任务通知过滤</string>
+    <string name="notification_task_filter_desc">控制哪些任务或业务域允许外推通知，单任务可精准开关</string>
+    <string name="notification_task_filter_mode_all">全部任务通知</string>
+    <string name="notification_task_filter_mode_include">仅选定任务通知</string>
+    <string name="notification_task_filter_mode_exclude">排除选定任务</string>
+    <string name="notification_task_filter_domains_label">按业务域快速筛选</string>
+    <string name="notification_task_filter_tasks_label_fmt">按单任务勾选（已选 %1$d / %2$d）</string>
+    <string name="notification_task_filter_expand_tasks">展开全部任务列表</string>
+    <string name="notification_task_filter_collapse_tasks">收起任务列表</string>
+    <string name="notification_task_filter_clear">清空已选</string>
+    <string name="notification_domain_fishing">钓鱼</string>
+    <string name="notification_domain_woodcutting">伐木</string>
+    <string name="notification_domain_flower">采花</string>
+    <string name="notification_domain_craft_shop">烹饪与商店</string>
+    <string name="notification_domain_routine">日常领取</string>
+    <string name="notification_domain_explore">探索与拾取</string>
+    <string name="notification_domain_mapping">地图与蓝图</string>
+    <string name="notification_domain_lifecycle">启停与调试</string>
+
+    <string name="notification_section_schedule_and_quiet">通知频率与全局免打扰</string>
+    <string name="notification_min_interval_label">同任务最小通知间隔</string>
+    <string name="notification_min_interval_desc">同一事件类型与任务在冷却期内只发一次，防止异常循环刷屏</string>
+    <string name="notification_channel_min_interval_label">单渠道最小发送间隔</string>
+    <string name="notification_coalesce_window_label">高频事件合并窗口</string>
+    <string name="notification_coalesce_window_desc">开启后将窗口内连续触发的璀璨鱼等高频事件合并为单条摘要发出</string>
+    <string name="notification_interval_off">不限制</string>
+    <string name="notification_interval_seconds_fmt">%1$d 秒</string>
+    <string name="notification_interval_minutes_fmt">%1$d 分钟</string>
+    <string name="notification_quiet_hours_enabled">启用全局免打扰</string>
+    <string name="notification_quiet_hours_desc">全局免打扰时段内静默普通进度与日常完成推送（支持跨午夜）</string>
+    <string name="notification_quiet_hours_periods_label">全局免打扰时段</string>
+    <string name="notification_quiet_hours_periods_hint">如 23-8 或 23-8,12-14（最多 4 段，左闭右开）</string>
+    <string name="notification_quiet_hours_bypass_error">允许严重错误穿透免打扰</string>
+    <string name="notification_quiet_hours_bypass_error_desc">任务失败、服务中断或风控过热等 ERROR 级别通知不受免打扰拦截</string>
+
+    <string name="notification_section_template">通用通知模板</string>
+    <string name="notification_template_preset_label">模板预设</string>
+    <string name="notification_template_preset_default">标准</string>
+    <string name="notification_template_preset_compact">精简</string>
+    <string name="notification_template_preset_detailed">详细</string>
+    <string name="notification_template_preset_custom">自定义</string>
+    <string name="notification_template_brand_label">通知品牌名（{brand}）</string>
+    <string name="notification_template_brand_hint">默认 PetitMeow，用于跨渠道标题前缀与页脚</string>
+    <string name="notification_template_custom_title_label">自定义标题模板</string>
+    <string name="notification_template_custom_body_label">自定义正文模板</string>
+    <string name="notification_template_placeholders_hint">支持占位符：{brand} {badge} {date} {time} {profile} {task_name} {domain} {status} {severity} {title} {summary} {duration} {queue} {timing_summary} {sections} {error_code} {stop_reason} {logs}</string>
+    <string name="notification_template_reset_default">恢复默认模板</string>
+    <string name="notification_template_preview_title">实时渲染预览</string>
+    <string name="notification_template_preview_sample_title">任务已全部完成</string>
+    <string name="notification_template_preview_sample_summary">共 3 个任务全部完成，已附带性能瓶颈摘要</string>
+    <string name="notification_template_preview_sample_profile">日常挂机</string>
+    <string name="notification_template_preview_sample_task">海岸巡逻海钓</string>
 </resources>

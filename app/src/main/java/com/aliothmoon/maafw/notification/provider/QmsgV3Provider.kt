@@ -2,11 +2,14 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import timber.log.Timber
@@ -30,25 +33,52 @@ class QmsgV3Provider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
-    ): NotificationSendResult = sendInternal(
-        msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
-        settings = frozenSettings ?: settingsManager.current(),
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
     )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
+    ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
+        return sendInternal(
+            msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
+            settings = frozenSettings ?: settingsManager.current(),
+        )
+    }
 
     private suspend fun sendInternal(msg: String, settings: NotificationSettings): NotificationSendResult {
         val key = settings.qmsgV3Key.trim().takeIf { it.isNotEmpty() }
-            ?: return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_qmsg_key_empty))
+            ?: return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_qmsg_key_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
+            )
         // 不填群号时省略 group，推到 Key 绑定的 QQ 单聊
         val body = buildJsonObject {
             put("msg", msg)
             settings.qmsgV3Group.trim().takeIf { it.isNotEmpty() }?.let { put("group", it) }
         }.toString()
 
-        return runCatching {
+        return try {
             httpClient.post("$BASE_URL/v3/jsend/$key", body).use { it.toQmsgResult(id) }
-        }.getOrElse {
-            Timber.e(it, "QmsgV3 send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("QmsgV3 send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 

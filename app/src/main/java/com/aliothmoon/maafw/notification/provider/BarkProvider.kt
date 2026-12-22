@@ -2,11 +2,15 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
+import kotlinx.coroutines.CancellationException
 import java.net.URI
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -33,7 +37,24 @@ class BarkProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val (url, sendKey) = resolveTarget(settings) ?: return validateTargetFailure(settings)
         val payload = NotificationChannelFormatters.formatBark(report, deviceKey = sendKey)
@@ -55,23 +76,30 @@ class BarkProvider(
         return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_bark_key_empty))
     }
 
-    private suspend fun postPush(url: String, body: String): NotificationSendResult = runCatching {
+    private suspend fun postPush(url: String, body: String): NotificationSendResult = try {
         httpClient.post(url, body).use { response ->
             val responseBody = response.body.string()
-            if (response.isSuccessful &&
-                providerJson.decodeFromString<BarkResponse>(responseBody).code == 200
-            ) {
+            val parsedCode = runCatching {
+                providerJson.decodeFromString<BarkResponse>(responseBody).code
+            }.getOrDefault(-1)
+            if (response.isSuccessful && parsedCode == 200) {
                 NotificationSendResult.Success
             } else {
-                Timber.w("Bark rejected: HTTP %d, body=%s", response.code, responseBody)
+                Timber.w("Bark rejected: HTTP %d, apiCode=%d", response.code, parsedCode)
                 NotificationSendResult.Failed(
                     uiTextOf(R.string.notification_err_http_status, response.code),
+                    evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                 )
             }
         }
-    }.getOrElse {
-        Timber.e(it, "Bark send failed")
-        NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Timber.w("Bark send failed (%s)", t.javaClass.simpleName)
+        NotificationSendResult.Transient(
+            uiTextOf(R.string.notification_err_network),
+            evidenceOverride = DeliveryEvidence.Unknown,
+        )
     }
 
     @Serializable
@@ -80,7 +108,7 @@ class BarkProvider(
         val body: String,
         @SerialName("device_key") val deviceKey: String,
         /** 同一分组在 iOS 通知中心里会折叠成一摞，不至于把整屏刷满 */
-        val group: String = "MaaFwApp",
+        val group: String = TaskNotificationTemplateEngine.DEFAULT_BRAND,
     )
 
     @Serializable

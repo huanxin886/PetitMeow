@@ -2,11 +2,14 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import timber.log.Timber
 
@@ -35,20 +38,39 @@ class ServerChanProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
         val settings = frozenSettings ?: settingsManager.current()
         val payload = NotificationChannelFormatters.formatServerChan(report)
-        return sendInternal(title = payload.title, desp = payload.desp, settings = settings)
+        return sendInternal(title = payload.title, desp = payload.desp, settings = settings, deliveryGuard = deliveryGuard)
     }
 
     private suspend fun sendInternal(
         title: String,
         desp: String,
         settings: NotificationSettings,
+        deliveryGuard: NotificationDeliveryGuard? = null,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val sendKey = settings.serverChanSendKey.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_serverchan_key_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         // 标题走 text 字段，那头有长度上限也不接受换行
         val normalizedTitle = title.replace("\r", "").replace("\n", "").take(TITLE_LIMIT)
@@ -57,32 +79,42 @@ class ServerChanProvider(
             val match = SCTP_PREFIX.find(sendKey)
                 ?: return NotificationSendResult.Failed(
                     uiTextOf(R.string.notification_err_serverchan_sctp_fmt),
+                    evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
                 )
             "https://${match.groupValues[1]}.push.ft07.com/send/$sendKey.send"
         } else {
             "https://sctapi.ftqq.com/$sendKey.send"
         }
 
-        return runCatching {
+        return try {
             httpClient.postForm(
                 url,
                 mapOf("text" to normalizedTitle, "desp" to desp),
             ).use { response ->
                 val body = response.body.string()
-                if (response.isSuccessful &&
-                    providerJson.decodeFromString<ServerChanResponse>(body).code == 0
-                ) {
+                val apiCode = runCatching {
+                    providerJson.decodeFromString<ServerChanResponse>(body).code
+                }.getOrDefault(-1)
+                if (response.isSuccessful && apiCode == 0) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w("ServerChan rejected: HTTP %d, body=%s", response.code, body)
+                    Timber.w("ServerChan rejected: HTTP %d, code=%d", response.code, apiCode)
                     NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_http_status, response.code),
+                        evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                     )
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "ServerChan send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (abort: DeliveryAbortedByGuardException) {
+            throw abort
+        } catch (t: Throwable) {
+            Timber.w("ServerChan send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 

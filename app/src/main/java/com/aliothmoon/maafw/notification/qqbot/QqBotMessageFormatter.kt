@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationReportStatus
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
 import java.time.ZoneId
 
 /**
@@ -54,25 +55,14 @@ object QqBotMessageFormatter {
     const val MARKDOWN_MAX_CHARS: Int = 3_800
     const val PLAIN_MAX_CHARS: Int = 1_800
     private const val MAX_TASK_ITEMS: Int = 12
-    private const val PLAIN_DIVIDER: String = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
-    private const val BAR_FILLED: Char = '\u2588'
-    private const val BAR_EMPTY: Char = '\u2591'
-    private const val BAR_WIDTH: Int = 10
+    internal const val PLAIN_DIVIDER: String = TaskNotificationTemplateEngine.PLAIN_DIVIDER
 
     /**
-     * 渲染 10 格等宽进度条（基于 0..1000 精确已结算千分比，绝不虚报满格或人为加半格）。
+     * 渲染 10 格等宽进度条（委托 core 模板引擎共享实现）。
      * 示例：`700 -> "[███████░░░] 70%"`。
      */
-    fun renderProgressBar(permille: Int): String {
-        val clamped = permille.coerceIn(0, 1_000)
-        val pct = clamped / 10
-        val filled = (pct / 10).coerceIn(0, BAR_WIDTH)
-        val bar = buildString(BAR_WIDTH) {
-            repeat(filled) { append(BAR_FILLED) }
-            repeat(BAR_WIDTH - filled) { append(BAR_EMPTY) }
-        }
-        return "[$bar] $pct%"
-    }
+    fun renderProgressBar(permille: Int): String =
+        TaskNotificationTemplateEngine.renderProgressBar(permille)
 
     /** 将 [NotificationReport] 渲染为 QQ 原生 Markdown 卡片 + 精排纯文本降级卡片。 */
     fun formatReport(
@@ -138,7 +128,8 @@ object QqBotMessageFormatter {
         } else {
             cleanTitle
         }
-        blocks += "## ${report.status.badgeEmoji} ${escapeQqMarkdown(qqLabels.brandTitle)} \u00B7 ${escapeQqMarkdown(headerTitle)}"
+        val effectiveBrand = report.effectiveBrand().ifBlank { qqLabels.brandTitle }
+        blocks += "## ${report.status.badgeEmoji} ${escapeQqMarkdown(effectiveBrand)} \u00B7 ${escapeQqMarkdown(headerTitle)}"
 
         // 顶部摘要引用条：配置名 + 状态 + 耗时 + 一句话结论
         val quoteMeta = buildList {
@@ -240,7 +231,7 @@ object QqBotMessageFormatter {
 
         val top = buildList {
             val headerInner = buildString {
-                append(qqLabels.brandTitle).append(" \u00B7 ")
+                append(report.effectiveBrand().ifBlank { qqLabels.brandTitle }).append(" \u00B7 ")
                 if (report.datePrefix.isNotBlank()) {
                     append(NotificationTextSanitizer.sanitizeInline(report.datePrefix, 10)).append(' ')
                 }

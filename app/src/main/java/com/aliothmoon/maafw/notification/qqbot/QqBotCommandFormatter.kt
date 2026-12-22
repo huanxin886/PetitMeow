@@ -569,7 +569,7 @@ data class QqBotCommandLabels(
  */
 object QqBotCommandFormatter {
 
-    private const val PLAIN_DIVIDER: String = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+    private const val PLAIN_DIVIDER: String = QqBotMessageFormatter.PLAIN_DIVIDER
     private const val MAX_DISPLAY_TASKS: Int = 12
     private val DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
 

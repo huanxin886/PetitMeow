@@ -81,11 +81,30 @@ class StarOrderFishingFilterTest {
         assertEquals(800, quote.orders[0].baseReward)
         assertEquals(600, quote.orders[1].baseReward)
 
-        val text = StarOrderFilterEngine.formatQuoteText(quote)
-        assertTrue(text.contains("① 云果 · 海鲜粥"))
-        assertTrue(text.contains("✅"))
-        assertTrue(text.contains("② 鹤玉 · 未知料理"))
-        assertTrue(text.contains("❓"))
+        // 默认英文 StarOrderQuoteLabels 与显式中文 labels 均应正确渲染（i18n 无硬编码中文）
+        val defaultText = StarOrderFilterEngine.formatQuoteText(quote)
+        assertTrue(defaultText.contains("① 云果 · 海鲜粥"))
+        assertTrue(defaultText.contains("✅"))
+        assertTrue(defaultText.contains("② 鹤玉 · Unknown Dish"))
+        assertTrue(defaultText.contains("❓"))
+
+        val zhLabels = StarOrderQuoteLabels(
+            unknownPlanet = "未知星球",
+            unknownDish = "未知料理",
+            headerFormat = "可接剩余 %1\$d 次 · 符合条件 %2\$d 单",
+            baseRewardFormat = "🪙 基础 %1\$d",
+            bonusFeeFormat = "加急 +%1\$d",
+            minutesFormat = "⏱ %1\$d 分钟",
+            stockFormat = "库存 %1\$s",
+            partialNotice = "（仅扫描部分列表，可能仍有更多订单）",
+        )
+        val zhText = StarOrderFilterEngine.formatQuoteText(quote, labels = zhLabels)
+        assertTrue(zhText.contains("① 云果 · 海鲜粥"))
+        assertTrue(zhText.contains("② 鹤玉 · 未知料理"))
+
+        val section = StarOrderFilterEngine.toDomainSection(quote, labels = zhLabels)
+        assertEquals("star_order_quote", section.id)
+        assertEquals(3, section.items.size)
 
         // None qualify -> Quiet
         val quietOutcome = StarOrderFilterEngine.filterReport(
@@ -121,15 +140,13 @@ class StarOrderFishingFilterTest {
     }
 
     @Test
-    fun `scheduler suppresses DND hour and delivers filtered fishing patrol quote outside DND`() = runTest {
+    fun `scheduler suppresses DND hour and uses injected zoneId for datePrefix outside DND`() = runTest {
         val zone = ZoneId.of("Asia/Shanghai")
         val settingsFlow = MutableStateFlow(
             NotificationSettings(
                 starOrderReminderEnabled = "true",
                 starOrderReminderMuted = "false",
                 starOrderExternalNotifyEnabled = "true",
-                starOrderFishingAutoCheckEnabled = "true",
-                starOrderMinBaseReward = "600",
                 starOrderQuietEnabled = "true",
                 starOrderQuietPeriods = "23-8,12-14",
             ),
@@ -158,30 +175,18 @@ class StarOrderFishingFilterTest {
         assertEquals(0, chimeCount)
         verify(exactly = 0) { externalService.sendReport(any(), any(), any()) }
 
-        // 10:00 outside DND -> fishing patrol quote delivered
-        val activeTop = ZonedDateTime.of(2026, 12, 21, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
-        val activeHourEpoch = activeTop / StarOrderReminderScheduler.HOUR_MS
-        val quote = StarOrderQuote(
-            hourEpoch = activeHourEpoch,
-            remainingQuota = 2,
-            orders = listOf(
-                StarOrderEntry(baseReward = 750, senderName = "云果", dishName = "海鲜粥", stock = 0, bonusFee = 15, minutes = 50),
-            ),
-            partial = false,
-        )
-        assertTrue(scheduler.deliverFishingPatrolQuote(quote, nowMs = activeTop + 5_000L))
+        // 2026-12-22 00:00:05 Asia/Shanghai == 2026-12-21 16:00:05 UTC（跨日边界，验证 datePrefix 使用注入时区）
+        settingsFlow.value = settingsFlow.value.copy(starOrderQuietEnabled = "false")
+        val shanghaiMidnightMs = ZonedDateTime.of(2026, 12, 22, 0, 0, 5, 0, zone).toInstant().toEpochMilli()
+        assertTrue(scheduler.checkAndFireIfDue(shanghaiMidnightMs))
         assertEquals(1, chimeCount)
         verify(exactly = 1) {
             externalService.sendReport(
-                match { it.status == NotificationReportStatus.STAR_ORDER && it.summary.contains("云果 · 海鲜粥") && it.summary.contains("❌") },
+                match { it.status == NotificationReportStatus.STAR_ORDER && it.datePrefix == "12-22" },
                 isNull(),
                 isNull(),
             )
         }
-
-        // #1268 巡逻结果到达时间 >= 53s 时跳过推送
-        assertFalse(scheduler.deliverFishingPatrolQuote(quote, nowMs = activeTop + 53_000L))
-        assertTrue(scheduler.deliverFishingPatrolQuote(quote, nowMs = activeTop + 52_999L))
     }
 
     @Test
@@ -208,7 +213,17 @@ class StarOrderFishingFilterTest {
             ),
             partial = false,
         )
-        val localized = StarOrderFilterEngine.formatQuoteText(quote) { raw ->
+        val zhTwLabels = StarOrderQuoteLabels(
+            unknownPlanet = "未知星球",
+            unknownDish = "未知料理",
+            headerFormat = "可接剩餘 %1\$d 次 · 符合條件 %2\$d 單",
+            baseRewardFormat = "🪙 基礎 %1\$d",
+            bonusFeeFormat = "加急 +%1\$d",
+            minutesFormat = "⏱ %1\$d 分鐘",
+            stockFormat = "庫存 %1\$s",
+            partialNotice = "（僅掃描部分列表）",
+        )
+        val localized = StarOrderFilterEngine.formatQuoteText(quote, labels = zhTwLabels) { raw ->
             when (raw) {
                 "热贝尔" -> "熱貝爾"
                 "卡拉红汁炖肉" -> "卡拉紅醬燉肉"

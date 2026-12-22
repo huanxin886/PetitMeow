@@ -4,37 +4,34 @@ import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
 import com.aliothmoon.maafw.notification.NotificationRuntimeEventBus
-import com.aliothmoon.maafw.notification.ProgressNotifyInterval
+import com.aliothmoon.maafw.notification.NotificationScheduler
 import com.aliothmoon.maafw.notification.RunNotificationMeta
-import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.callWithTimeout
+import io.github.huanxin886.petitmeow.core.notification.TaskDomainResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * 整轮启动时冻结通知许可 + 运行期定时汇报进度 + 结束时播报结局
- *
- * 借 [RunEnvHook] 的形状而不是让 UI 观察终态：定时触发时 Activity 可能压根不在，
- * 挂在 ViewModel 上的观察者会整轮漏掉。
+ * 整轮启动时冻结通知许可 + 动态可重排统一周期调度 + 运行期事件接入 + 结束播报结局。
  *
  * engage 阶段按 Astra 05-05 原子冻结 [com.aliothmoon.maafw.notification.NotificationRunPermit]
  * 到 [RunContext.notificationPermit]（order=-5，早于 [CompletionScreenshotHook] order=35），
- * 并在开启周期进度通知时启动按分钟节流的轻量进度协程；release 时先撤协程再发送最终报告。
+ * 并启动单一动态可重排 [NotificationScheduler] 替代原先 3 条独立 `delay` 协程；
+ * 修改任意周期通知间隔或开关立即秒级重排生效，release 时先撤调度器并冲刷合并缓冲再发送最终报告。
  */
 class NotificationHook(
     private val center: NotificationCenter,
     private val runnerPort: RunnerPort? = null,
     private val scope: CoroutineScope? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val scheduler: NotificationScheduler? = null,
 ) : RunEnvHook {
 
     override val id: String = "notification"
@@ -47,6 +44,13 @@ class NotificationHook(
         val permit = center.createRunPermit(ctx.executionId, startedAtMs = startedAtMs)
         ctx.notificationPermit.set(permit)
 
+        val plannedRefs = ctx.plan.tasks.map { task ->
+            TaskDomainResolver.taskRefOf(
+                taskId = task.taskName,
+                taskInstanceId = task.taskInstanceId,
+                displayName = task.label.ifBlank { task.taskName },
+            )
+        }
         val runMeta = RunNotificationMeta(
             executionId = ctx.executionId,
             startedAtMs = startedAtMs,
@@ -54,11 +58,79 @@ class NotificationHook(
             plannedTaskCount = ctx.plan.tasks.size,
             taskLabels = ctx.plan.taskLabelMap(),
             taskInstanceLabels = ctx.plan.taskInstanceLabelMap(),
+            plannedTasks = plannedRefs,
         )
+
+        // Phase U3：可选 RUN_STARTED 通知（默认关闭，用户显式开启才外推）
+        try {
+            center.onRunStarted(permit = permit, runMeta = runMeta)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Timber.w(err, "run-started notification failed")
+        }
 
         val latestWoodcuttingCount = AtomicInteger(0)
 
-        // 订阅运行期事件流：#859 无渔获告警、#921/#960 璀璨鱼即时外推、#950 伐木累计计数快照
+        // 单一动态可重排调度器：统一管理通用进度 / 伐木 / 集市钓鱼 + 高频合并窗口到期冲刷
+        val effectiveScheduler = scheduler ?: NotificationScheduler(
+            settingsFlow = center.settingsFlow,
+            clock = clock,
+        )
+        val schedulerSession: NotificationScheduler.Session? = scope?.let { activeScope ->
+            effectiveScheduler.start(
+                scope = activeScope,
+                executionId = ctx.executionId,
+                startedAtMs = startedAtMs,
+                initialSettings = permit.initialSettings,
+                policyRevisions = center.policyRevisions,
+                runnerPort = runnerPort,
+                callbacks = NotificationScheduler.Callbacks(
+                    onProgressTick = { lastSentAtMs, expectedRev ->
+                        center.onProgressTick(
+                            permit = permit,
+                            runMeta = runMeta,
+                            activeExecution = runnerPort?.state?.value?.activeExecution,
+                            lastSentAtMs = lastSentAtMs,
+                            expectedPolicyRevision = expectedRev,
+                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
+                        )
+                    },
+                    onWoodcuttingTick = { lastSentAtMs, expectedRev ->
+                        center.onWoodcuttingProgressTick(
+                            permit = permit,
+                            runMeta = runMeta,
+                            confirmedCount = latestWoodcuttingCount.get(),
+                            activeExecution = runnerPort?.state?.value?.activeExecution,
+                            lastSentAtMs = lastSentAtMs,
+                            expectedPolicyRevision = expectedRev,
+                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
+                        )
+                    },
+                    onBazaarTick = { lastSentAtMs, expectedRev ->
+                        center.onBazaarFishingProgressTick(
+                            permit = permit,
+                            runMeta = runMeta,
+                            activeExecution = runnerPort?.state?.value?.activeExecution,
+                            lastSentAtMs = lastSentAtMs,
+                            expectedPolicyRevision = expectedRev,
+                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
+                        )
+                    },
+                    nextCoalesceFlushAtMs = { center.nextCoalesceFlushAtMs(ctx.executionId) },
+                    onFlushCoalesced = {
+                        center.flushCoalescedNotifications(
+                            permit = permit,
+                            runMeta = runMeta,
+                            forceAll = false,
+                            executionId = ctx.executionId,
+                        )
+                    },
+                ),
+            )
+        }
+
+        // 订阅运行期事件流：#859 无渔获告警、#921/#960 璀璨鱼即时外推/合并、#950 伐木累计计数快照
         val runtimeEventJob: Job? = scope?.launch {
             NotificationRuntimeEventBus.events.collect { event ->
                 val active = runnerPort?.state?.value?.activeExecution
@@ -66,27 +138,32 @@ class NotificationHook(
                     return@collect
                 }
                 when (event) {
-                    is NotificationRuntimeEvent.NoCatchAlert -> runCatching {
+                    is NotificationRuntimeEvent.NoCatchAlert -> try {
                         center.onNoCatchAlert(
                             permit = permit,
                             runMeta = runMeta,
                             event = event,
                             activeExecution = active,
                         )
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
                         Timber.w(err, "no-catch alert notification failed")
                     }
 
-                    is NotificationRuntimeEvent.RadiantCatch -> runCatching {
+                    is NotificationRuntimeEvent.RadiantCatch -> try {
                         center.onRadiantCatch(
                             permit = permit,
                             runMeta = runMeta,
                             event = event,
                             activeExecution = active,
                         )
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
+                        if (center.nextCoalesceFlushAtMs(ctx.executionId) != null) {
+                            schedulerSession?.wakeNow()
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
                         Timber.w(err, "radiant catch notification failed")
                     }
 
@@ -98,124 +175,21 @@ class NotificationHook(
             }
         }
 
-        val progressJob: Job? = if (
-            scope != null && permit.initialSettings.progressNotifyEnabled.toPrefBoolean()
-        ) {
-            val intervalMinutes = ProgressNotifyInterval.parse(
-                permit.initialSettings.progressNotifyIntervalMinutes,
-            )
-            scope.launch {
-                var lastSentAtMs = startedAtMs
-                while (isActive) {
-                    val expectedRev = center.policyRevisions.current.progressRev
-                    delay(intervalMinutes.minutes)
-                    // 本轮若已结束或被新轮次顶替，立即退出，避免串轮误报
-                    val active = runnerPort?.state?.value?.activeExecution
-                    if (runnerPort != null && active?.executionId != ctx.executionId) {
-                        if (runnerPort.state.value.phase == RunnerPhase.Idle) break
-                        continue
-                    }
-                    runCatching {
-                        center.onProgressTick(
-                            permit = permit,
-                            runMeta = runMeta,
-                            activeExecution = active,
-                            lastSentAtMs = lastSentAtMs,
-                            expectedPolicyRevision = expectedRev,
-                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
-                        )
-                    }.onSuccess { sentAt ->
-                        if (sentAt != null) lastSentAtMs = sentAt
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        Timber.w(err, "periodic progress notification failed")
-                    }
-                }
-            }
-        } else {
-            null
-        }
-
-        val woodcuttingJob: Job? = if (
-            scope != null && permit.initialSettings.woodcuttingIntervalNotifyEnabled.toPrefBoolean()
-        ) {
-            val intervalMinutes = ProgressNotifyInterval.parse(
-                permit.initialSettings.woodcuttingIntervalMinutes,
-            )
-            scope.launch {
-                var lastSentAtMs = startedAtMs
-                while (isActive) {
-                    val expectedRev = center.policyRevisions.current.woodcuttingRev
-                    delay(intervalMinutes.minutes)
-                    val active = runnerPort?.state?.value?.activeExecution
-                    if (runnerPort != null && active?.executionId != ctx.executionId) {
-                        if (runnerPort.state.value.phase == RunnerPhase.Idle) break
-                        continue
-                    }
-                    runCatching {
-                        center.onWoodcuttingProgressTick(
-                            permit = permit,
-                            runMeta = runMeta,
-                            confirmedCount = latestWoodcuttingCount.get(),
-                            activeExecution = active,
-                            lastSentAtMs = lastSentAtMs,
-                            expectedPolicyRevision = expectedRev,
-                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
-                        )
-                    }.onSuccess { sentAt ->
-                        if (sentAt != null) lastSentAtMs = sentAt
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        Timber.w(err, "woodcutting interval notification failed")
-                    }
-                }
-            }
-        } else {
-            null
-        }
-
-        val bazaarJob: Job? = if (
-            scope != null && permit.initialSettings.bazaarFishingIntervalNotifyEnabled.toPrefBoolean()
-        ) {
-            val intervalMinutes = ProgressNotifyInterval.parse(
-                permit.initialSettings.bazaarFishingIntervalMinutes,
-            )
-            scope.launch {
-                var lastSentAtMs = startedAtMs
-                while (isActive) {
-                    val expectedRev = center.policyRevisions.current.bazaarRev
-                    delay(intervalMinutes.minutes)
-                    val active = runnerPort?.state?.value?.activeExecution
-                    if (runnerPort != null && active?.executionId != ctx.executionId) {
-                        if (runnerPort.state.value.phase == RunnerPhase.Idle) break
-                        continue
-                    }
-                    runCatching {
-                        center.onBazaarFishingProgressTick(
-                            permit = permit,
-                            runMeta = runMeta,
-                            activeExecution = active,
-                            lastSentAtMs = lastSentAtMs,
-                            expectedPolicyRevision = expectedRev,
-                            activeExecutionProvider = { runnerPort?.state?.value?.activeExecution },
-                        )
-                    }.onSuccess { sentAt ->
-                        if (sentAt != null) lastSentAtMs = sentAt
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        Timber.w(err, "bazaar fishing interval notification failed")
-                    }
-                }
-            }
-        } else {
-            null
-        }
-
         return EngageResult.Engaged { reason ->
-            runtimeEventJob?.cancel()
-            progressJob?.cancel()
-            woodcuttingJob?.cancel()
-            bazaarJob?.cancel()
+            runtimeEventJob?.cancelAndJoin()
+            schedulerSession?.cancelAndJoin()
+            try {
+                center.flushCoalescedNotifications(
+                    permit = permit,
+                    runMeta = runMeta,
+                    forceAll = true,
+                    executionId = ctx.executionId,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                Timber.w(err, "flush coalesced notifications on release failed")
+            }
             center.onRunFinished(
                 reason = reason,
                 stoppedAtLimit = ctx.stoppedAtLimit.get(),

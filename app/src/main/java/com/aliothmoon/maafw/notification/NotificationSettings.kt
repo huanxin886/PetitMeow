@@ -121,4 +121,20 @@ data class NotificationSettings(
     @PrefKey(default = "false") val starOrderQuietEnabled: String = "false",
     /** 星订单多段免打扰时段（#1268）：逗号分隔的 `from-until` 小时段（支持跨午夜，如 `23-8,12-14`） */
     @PrefKey(default = "23-8") val starOrderQuietPeriods: String = "23-8",
+    /** Phase U3：统一通知策略 JSON（任务白/黑名单、节流/合并、全局免打扰、单渠道覆写与模板配置） */
+    @PrefKey(default = "") val unifiedPolicyJson: String = "",
+    /** Phase U3：一轮任务启动时是否推送 RUN_STARTED 通知（默认关闭，兼容旧行为） */
+    @PrefKey(default = "false") val sendOnStart: String = "false",
+    /** Phase U3：看门狗/风控/过热告警是否同步外推（默认关闭，仅系统通知，兼容旧行为） */
+    @PrefKey(default = "false") val externalAlertPushEnabled: String = "false",
+    /** Phase U3：达到运行时长上限停机时是否同步外推（默认关闭，仅系统通知，兼容旧行为） */
+    @PrefKey(default = "false") val externalTimeLimitPushEnabled: String = "false",
+    /** Phase U3：统一通知品牌前缀（默认 PetitMeow，可由用户自定义） */
+    @PrefKey(default = "PetitMeow") val brandPrefix: String = "PetitMeow",
+    /** Phase U3：通用通知模板预设（default / compact / detailed / custom） */
+    @PrefKey(default = "default") val templatePreset: String = "default",
+    /** Phase U3：自定义标题模板（仅 preset=custom 时生效） */
+    @PrefKey(default = "") val customTitleTemplate: String = "",
+    /** Phase U3：自定义正文模板（仅 preset=custom 时生效） */
+    @PrefKey(default = "") val customBodyTemplate: String = "",
 )

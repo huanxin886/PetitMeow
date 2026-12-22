@@ -50,6 +50,7 @@ import com.aliothmoon.maafw.ui.components.MaaFieldLabel
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.MaaSwitchRow
+import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePreset
 import org.koin.androidx.compose.koinViewModel
 
 /**
@@ -112,6 +113,10 @@ fun NotificationSettingsScreen(
             item(key = "internal") { InternalCard(state, viewModel::onIntent) }
             item(key = "star_order") { StarOrderReminderCard(state, viewModel::onIntent) }
             item(key = "triggers") { TriggerCard(state, viewModel::onIntent) }
+            item(key = "task_alerts") { TaskAlertsAndIntervalsCard(state, viewModel::onIntent) }
+            item(key = "task_filter") { TaskNotificationFilterCard(state, viewModel::onIntent) }
+            item(key = "schedule_quiet") { NotificationScheduleAndQuietCard(state, viewModel::onIntent) }
+            item(key = "template") { NotificationTemplateCard(state, viewModel::onIntent) }
             items(NOTIFICATION_PROVIDER_ORDER, key = { it }) { id ->
                 ProviderCard(id, state, viewModel::onIntent)
             }
@@ -168,6 +173,20 @@ private fun InternalCard(state: NotificationUiState, onIntent: (NotificationInte
 @Composable
 private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationIntent) -> Unit) {
     MaaCard(title = stringResource(R.string.notification_section_external)) {
+        Column {
+            MaaSwitchRow(
+                label = stringResource(R.string.notification_send_on_start),
+                checked = state.unifiedPolicy.sendOnStart,
+                onCheckedChange = { value ->
+                    onIntent(NotificationIntent.UpdateUnifiedPolicy { it.copy(sendOnStart = value) })
+                },
+            )
+            Text(
+                text = stringResource(R.string.notification_send_on_start_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         SettingSearchTarget(SettingAnchors.NOTIFY_ON_COMPLETE) {
             MaaSwitchRow(
                 label = stringResource(R.string.notification_send_on_complete),
@@ -203,6 +222,34 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
                 )
             }
         }
+        Column {
+            MaaSwitchRow(
+                label = stringResource(R.string.notification_external_alert_push),
+                checked = state.unifiedPolicy.externalAlertPushEnabled,
+                onCheckedChange = { value ->
+                    onIntent(NotificationIntent.UpdateUnifiedPolicy { it.copy(externalAlertPushEnabled = value) })
+                },
+            )
+            Text(
+                text = stringResource(R.string.notification_external_alert_push_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Column {
+            MaaSwitchRow(
+                label = stringResource(R.string.notification_external_time_limit_push),
+                checked = state.unifiedPolicy.externalTimeLimitPushEnabled,
+                onCheckedChange = { value ->
+                    onIntent(NotificationIntent.UpdateUnifiedPolicy { it.copy(externalTimeLimitPushEnabled = value) })
+                },
+            )
+            Text(
+                text = stringResource(R.string.notification_external_time_limit_push_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         SettingSearchTarget(SettingAnchors.NOTIFY_PROGRESS) {
             val progressEnabled = state.settings.progressNotifyEnabled.toPrefBoolean()
             val selectedInterval = ProgressNotifyInterval.parse(state.settings.progressNotifyIntervalMinutes)
@@ -229,9 +276,10 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
                             },
                             selected = selectedInterval,
                             onSelect = { mins ->
+                                val normalized = ProgressNotifyInterval.normalize(mins)
                                 onIntent(
-                                    NotificationIntent.UpdateSettings {
-                                        copy(progressNotifyIntervalMinutes = ProgressNotifyInterval.normalize(mins).toString())
+                                    NotificationIntent.UpdateUnifiedPolicy { policy ->
+                                        policy.copy(throttle = policy.throttle.copy(progressIntervalMin = normalized))
                                     },
                                 )
                             },
@@ -259,7 +307,19 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
                 MaaSwitchRow(
                     label = stringResource(R.string.notification_compact_report),
                     checked = state.settings.compactReport.toPrefBoolean(),
-                    onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(compactReport = value.toString()) }) },
+                    onCheckedChange = { value ->
+                        onIntent(
+                            NotificationIntent.UpdateUnifiedPolicy { policy ->
+                                val nextPreset = when {
+                                    value -> NotificationTemplatePreset.COMPACT
+                                    policy.template.preset == NotificationTemplatePreset.COMPACT ->
+                                        NotificationTemplatePreset.DEFAULT
+                                    else -> policy.template.preset
+                                }
+                                policy.copy(template = policy.template.copy(preset = nextPreset))
+                            },
+                        )
+                    },
                 )
                 Text(
                     text = stringResource(R.string.notification_compact_report_desc),
@@ -611,58 +671,6 @@ private fun ProviderConfig(
         "QQBot" -> QqBotConfigSection(state = state, onIntent = onIntent)
 
         "WeChatClawBot" -> WeChatClawBotConfigSection(state = state, onIntent = onIntent)
-    }
-}
-
-@Composable
-private fun StarOrderReminderCard(
-    state: NotificationUiState,
-    onIntent: (NotificationIntent) -> Unit,
-) {
-    val enabled = state.settings.starOrderReminderEnabled.toPrefBoolean()
-    val muted = state.settings.starOrderReminderMuted.toPrefBoolean()
-    val externalEnabled = state.settings.starOrderExternalNotifyEnabled.toPrefBoolean(default = true)
-    MaaCard(title = stringResource(R.string.star_order_section_title)) {
-        MaaSwitchRow(
-            label = stringResource(R.string.star_order_enable_label),
-            checked = enabled,
-            onCheckedChange = { v ->
-                onIntent(NotificationIntent.UpdateSettings { copy(starOrderReminderEnabled = v.toString()) })
-            },
-        )
-        Text(
-            text = stringResource(R.string.star_order_enable_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        AnimatedVisibility(visible = enabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
-                MaaSwitchRow(
-                    label = stringResource(R.string.star_order_mute_label),
-                    checked = muted,
-                    onCheckedChange = { v ->
-                        onIntent(NotificationIntent.UpdateSettings { copy(starOrderReminderMuted = v.toString()) })
-                    },
-                )
-                Text(
-                    text = stringResource(R.string.star_order_mute_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                MaaSwitchRow(
-                    label = stringResource(R.string.star_order_external_label),
-                    checked = externalEnabled,
-                    onCheckedChange = { v ->
-                        onIntent(NotificationIntent.UpdateSettings { copy(starOrderExternalNotifyEnabled = v.toString()) })
-                    },
-                )
-                Text(
-                    text = stringResource(R.string.star_order_external_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
     }
 }
 

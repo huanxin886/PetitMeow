@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationReportSeverity
 import com.aliothmoon.maafw.notification.NotificationReportStatus
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
 import java.time.ZoneId
 import java.util.Locale
 import kotlinx.serialization.json.buildJsonObject
@@ -21,7 +21,6 @@ import kotlinx.serialization.json.put
  */
 object NotificationChannelFormatters {
 
-    private const val PREFIX = ExternalNotificationService.TITLE_PREFIX
     private const val SERVERCHAN_TITLE_MAX_CHARS = 32
     private const val SERVERCHAN_DESP_MAX_BYTES = 24_000
     private const val TELEGRAM_HTML_MAX_CHARS = 3_900
@@ -34,7 +33,7 @@ object NotificationChannelFormatters {
     private const val GOTIFY_MAX_CHARS = 16_000
     private const val MAX_TASK_ITEMS = 12
     private const val TRUNCATED_LINE = "[...]"
-    private const val PLAIN_DIVIDER = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+    internal const val PLAIN_DIVIDER = TaskNotificationTemplateEngine.PLAIN_DIVIDER
 
     data class ServerChanPayload(val title: String, val desp: String)
     data class TelegramPayload(val text: String, val parseMode: String = "HTML")
@@ -88,10 +87,20 @@ object NotificationChannelFormatters {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): TelegramPayload {
         val e = NotificationTextSanitizer::escapeTelegramHtml
+        if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            val cleanTitle = NotificationTextSanitizer.sanitizeInline(report.customRenderedTitle, 200)
+            val safeTitle = NotificationTextSanitizer.escapeTelegramHtmlWithinBudget(cleanTitle, 240)
+            val header = "<b>$safeTitle</b>"
+            val cleanBody = NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, TELEGRAM_HTML_MAX_CHARS)
+            val bodyBudget = (TELEGRAM_HTML_MAX_CHARS - header.length - 2).coerceAtLeast(0)
+            val safeBody = NotificationTextSanitizer.escapeTelegramHtmlWithinBudget(cleanBody, bodyBudget)
+            val text = if (safeBody.isEmpty()) header else "$header\n\n$safeBody"
+            return TelegramPayload(text = text, parseMode = "HTML")
+        }
         val labels = report.labels
         val blocks = mutableListOf<String>()
 
-        val safeHeadline = NotificationTextSanitizer.safeTruncateChars("$PREFIX ${report.displayHeadline()}", 200)
+        val safeHeadline = NotificationTextSanitizer.safeTruncateChars("${report.effectiveBrandPrefix()} ${report.displayHeadline()}", 200)
         blocks += "<b>${e(safeHeadline)}</b>"
         blocks += e(NotificationTextSanitizer.sanitizeMultiline(report.summary, 500))
 
@@ -104,6 +113,9 @@ object NotificationChannelFormatters {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("${e(labels.fieldTime)}${e(labels.colonSeparator)}<code>${e(range)}</code> (${e(dur)})")
+            }
+            report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                add("${e(labels.fieldTimingBottlenecks)}${e(labels.colonSeparator)}<code>${e(NotificationTextSanitizer.sanitizeInline(perf, 180))}</code>")
             }
         }
         if (metaLines.isNotEmpty()) blocks += metaLines.joinToString("\n")
@@ -149,6 +161,10 @@ object NotificationChannelFormatters {
                 }
             }
             blocks += rendered.joinToString("\n")
+        }
+
+        report.domainSections.forEach { section ->
+            NotificationCardFormatters.formatDomainSectionTelegramHtml(section, labels, report.compact)?.let(blocks::add)
         }
 
         report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
@@ -199,16 +215,18 @@ object NotificationChannelFormatters {
     ): String = NotificationCardFormatters.formatKookKMarkdown(report, zoneId)
 
     // -------------------------------------------------------------------------
-    // 5. DingTalk (msgtype=markdown, double-space line breaks, [MaaFwApp], <= 15 KB)
+    // 5. DingTalk (msgtype=markdown, double-space line breaks, [PetitMeow], <= 15 KB)
     // -------------------------------------------------------------------------
 
     fun formatDingTalkMarkdown(
         report: NotificationReport,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): DingTalkPayload {
-        // 钉钉关键词校验常配置 [MaaFwApp]：标题与正文均显式保留前缀防拒收
+        // 钉钉关键词校验常配置品牌前缀（默认 [PetitMeow]）：标题与正文均显式保留前缀防拒收
+        val rawTitle = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${report.displayHeadline()}"
         val title = NotificationTextSanitizer.safeTruncateChars(
-            NotificationTextSanitizer.sanitizeHeaderLine("$PREFIX ${report.displayHeadline()}", 120),
+            NotificationTextSanitizer.sanitizeHeaderLine(rawTitle, 120),
             DINGTALK_TITLE_MAX_CHARS,
         )
         // 钉钉移动端/桌面端会把普通单换行折叠为同一行，必须使用 "  \n"（两空格+换行）
@@ -235,13 +253,15 @@ object NotificationChannelFormatters {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): BarkPayload {
         val labels = report.labels
-        val group = "MaaFwApp"
+        val group = report.effectiveBrand()
         val level = when (report.severity) {
             NotificationReportSeverity.ERROR, NotificationReportSeverity.WARNING -> "timeSensitive"
             NotificationReportSeverity.SUCCESS, NotificationReportSeverity.INFO -> "active"
         }
+        val rawTitle = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${buildConciseTitle(report, includePrefix = false)}"
         val title = NotificationTextSanitizer.safeTruncateUtf8(
-            NotificationTextSanitizer.sanitizeHeaderLine("$PREFIX ${buildConciseTitle(report, includePrefix = false)}", 120),
+            NotificationTextSanitizer.sanitizeHeaderLine(rawTitle, 120),
             BARK_TITLE_MAX_BYTES,
         )
         var subtitle = NotificationTextSanitizer.safeTruncateUtf8(
@@ -250,25 +270,38 @@ object NotificationChannelFormatters {
         )
 
         // Bark 走 APNs 整包 4096B 红线：正文仅保留精简要点，不塞 80 行全量日志
-        val bodyLines = buildList {
-            add(NotificationTextSanitizer.sanitizeMultiline(report.summary, 320))
-            report.timing?.let { t ->
-                add("${labels.fieldTime}${labels.colonSeparator}${NotificationReport.formatTimeRange(t, zoneId)} (${NotificationReport.formatDuration(t.durationSecs, labels)})")
-            }
-            report.tasks?.let { ts ->
-                add("${labels.sectionTasks}${labels.colonSeparator}${NotificationReport.formatTaskCountLine(ts, labels)}")
-                if (!report.compact) {
-                    ts.items.filterNot { it.success }.take(4).forEach { item ->
-                        val detail = item.detail?.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
-                        add("\u2717 ${NotificationTextSanitizer.sanitizeInline(item.name, 60)}$detail")
+        val bodyLines = if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            listOf(NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, BARK_BODY_MAX_BYTES))
+        } else {
+            buildList {
+                add(NotificationTextSanitizer.sanitizeMultiline(report.summary, 320))
+                report.timing?.let { t ->
+                    add("${labels.fieldTime}${labels.colonSeparator}${NotificationReport.formatTimeRange(t, zoneId)} (${NotificationReport.formatDuration(t.durationSecs, labels)})")
+                }
+                report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                    add("${labels.fieldTimingBottlenecks}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(perf, 140)}")
+                }
+                report.tasks?.let { ts ->
+                    add("${labels.sectionTasks}${labels.colonSeparator}${NotificationReport.formatTaskCountLine(ts, labels)}")
+                    if (!report.compact) {
+                        ts.items.filterNot { it.success }.take(4).forEach { item ->
+                            val detail = item.detail?.takeIf(String::isNotBlank)?.let {
+                                " (${NotificationTextSanitizer.sanitizeInline(it, 80)})"
+                            }.orEmpty()
+                            add("\u2717 ${NotificationTextSanitizer.sanitizeInline(item.name, 60)}$detail")
+                        }
                     }
                 }
-            }
-            report.fishingSummary?.let { fish ->
-                NotificationReport.formatFishingLines(fish, labels, compact = true).forEach { add("\u2022 $it") }
-            }
-            report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
-                add("${labels.sectionNotice}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(detail, 180)}")
+                report.fishingSummary?.let { fish ->
+                    NotificationReport.formatFishingLines(fish, labels, compact = true).forEach { add("\u2022 $it") }
+                }
+                if (report.domainSections.isNotEmpty()) {
+                    NotificationReport.formatDomainSectionLines(report.domainSections, labels, compact = true)
+                        .forEach { add(it) }
+                }
+                report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
+                    add("${labels.sectionNotice}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(detail, 180)}")
+                }
             }
         }
 
@@ -349,9 +382,17 @@ object NotificationChannelFormatters {
         report: NotificationReport,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
+        if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            val customCard = buildString {
+                appendLine(NotificationTextSanitizer.sanitizeHeaderLine(report.customRenderedTitle, 100))
+                appendLine(PLAIN_DIVIDER)
+                append(NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, QMSG_MAX_MSG_LENGTH))
+            }
+            return NotificationTextSanitizer.safeTruncateChars(customCard, QMSG_MAX_MSG_LENGTH)
+        }
         val labels = report.labels
         val headerInner = NotificationTextSanitizer.sanitizeInline(
-            "${labels.footerBrand} \u00B7 ${buildConciseTitle(report, includePrefix = false)}",
+            "${report.effectiveBrand()} \u00B7 ${buildConciseTitle(report, includePrefix = false)}",
             90,
         )
         val header = labels.formatQmsgHeader(headerInner)
@@ -369,6 +410,9 @@ object NotificationChannelFormatters {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("${labels.fieldTime}${labels.colonSeparator}$range ($dur)")
+            }
+            report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                add("${labels.fieldTimingBottlenecks}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(perf, 140)}")
             }
         }
         sections += topLines.joinToString("\n")
@@ -402,6 +446,11 @@ object NotificationChannelFormatters {
             sections += fishLines.joinToString("\n")
         }
 
+        if (report.domainSections.isNotEmpty()) {
+            NotificationReport.formatDomainSectionLines(report.domainSections, labels, report.compact)
+                .forEach { sections += it }
+        }
+
         report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
             sections += "${labels.sectionNotice}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeMultiline(detail, 300)}"
         }
@@ -432,8 +481,10 @@ object NotificationChannelFormatters {
         report: NotificationReport,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): GotifyPayload {
+        val rawTitle = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${report.displayHeadline()}"
         val title = NotificationTextSanitizer.sanitizeHeaderLine(
-            "$PREFIX ${report.displayHeadline()}",
+            rawTitle,
             140,
         )
         val priority = when (report.severity) {
@@ -493,12 +544,24 @@ object NotificationChannelFormatters {
         truncate: (String, Int) -> String,
         useGfmTables: Boolean = false,
     ): String {
+        if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedMarkdownBody != null) {
+            val prefix = report.effectiveBrandPrefix()
+            val header = if (includePrefix && !report.customRenderedTitle.contains(prefix)) {
+                "### $prefix ${escape(report.customRenderedTitle)}"
+            } else {
+                "### ${escape(report.customRenderedTitle)}"
+            }
+            val customBody = NotificationTextSanitizer.sanitizeMultiline(report.customRenderedMarkdownBody, maxSize)
+                .replace("\n", lineBreak)
+            return truncate("$header\n\n$customBody", maxSize)
+        }
         val labels = report.labels
+        val prefix = report.effectiveBrandPrefix()
         val blocks = mutableListOf<String>()
 
-        // 保留字面量 [MaaFwApp] 不转义，避免钉钉「关键词安全校验」因 \[MaaFwApp\] 拒收
+        // 保留字面量品牌前缀不转义，避免钉钉「关键词安全校验」因转义方括号拒收
         val escapedHeadline = escape(report.displayHeadline())
-        blocks += if (includePrefix) "### $PREFIX $escapedHeadline" else "### $escapedHeadline"
+        blocks += if (includePrefix) "### $prefix $escapedHeadline" else "### $escapedHeadline"
 
         val overviewLines = buildList {
             add("> ${escape(NotificationTextSanitizer.sanitizeInline(report.summary, 400))}")
@@ -510,6 +573,9 @@ object NotificationChannelFormatters {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("- **${escape(labels.fieldTime)}**${escape(labels.colonSeparator)}`$range` (${escape(dur)})")
+            }
+            report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                add("- **${escape(labels.fieldTimingBottlenecks)}**${escape(labels.colonSeparator)}`${NotificationTextSanitizer.sanitizeInlineCodeContent(NotificationTextSanitizer.sanitizeInline(perf, 180))}`")
             }
         }
         blocks += overviewLines.joinToString(lineBreak)
@@ -571,6 +637,10 @@ object NotificationChannelFormatters {
                 }
             }
             blocks += fishLines.joinToString(lineBreak)
+        }
+
+        report.domainSections.forEach { section ->
+            NotificationCardFormatters.formatDomainSectionMarkdown(section, labels, report.compact, escape, lineBreak)?.let(blocks::add)
         }
 
         report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
@@ -668,7 +738,7 @@ object NotificationChannelFormatters {
     }
 
     private fun buildConciseTitle(report: NotificationReport, includePrefix: Boolean): String = buildString {
-        if (includePrefix) append(PREFIX).append(' ')
+        if (includePrefix) append(report.effectiveBrandPrefix()).append(' ')
         if (report.datePrefix.isNotBlank()) {
             append(NotificationTextSanitizer.sanitizeInline(report.datePrefix, 10)).append(' ')
         }

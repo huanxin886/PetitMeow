@@ -107,6 +107,44 @@ object NotificationTextSanitizer {
         }
     }
 
+    /**
+     * 在严格遵守最终转义后字符上限 [maxEscapedChars] 的前提下执行 Telegram HTML 转义：
+     * 按完整码点/代理项对逐步累积，绝不从 `&amp;`/`&lt;`/`&gt;` 或 emoji 代理项对中间切断。
+     */
+    fun escapeTelegramHtmlWithinBudget(
+        rawText: String,
+        maxEscapedChars: Int,
+        suffix: String = "...",
+    ): String {
+        if (rawText.isEmpty() || maxEscapedChars <= 0) return ""
+        val full = escapeTelegramHtml(rawText)
+        if (full.length <= maxEscapedChars) return full
+        val effectiveSuffix = if (maxEscapedChars > suffix.length) suffix else ""
+        val contentLimit = maxEscapedChars - effectiveSuffix.length
+        val out = StringBuilder(maxEscapedChars)
+        var i = 0
+        while (i < rawText.length) {
+            val ch = rawText[i]
+            val unit = when {
+                ch == '&' -> "&amp;"
+                ch == '<' -> "&lt;"
+                ch == '>' -> "&gt;"
+                ch.isHighSurrogate() && i + 1 < rawText.length && rawText[i + 1].isLowSurrogate() -> {
+                    val pair = rawText.substring(i, i + 2)
+                    i++
+                    pair
+                }
+                ch.isHighSurrogate() -> ""
+                else -> ch.toString()
+            }
+            if (out.length + unit.length > contentLimit) break
+            out.append(unit)
+            i++
+        }
+        if (effectiveSuffix.isNotEmpty()) out.append(effectiveSuffix)
+        return out.toString()
+    }
+
     /** 通用 Markdown（Server 酱 / Gotify）动态值转义，防止鱼名/任务名里的特殊字符吃掉格式。 */
     fun escapeMarkdown(text: String): String = escapeChars(text, "\\*_`[]<>")
 
@@ -124,6 +162,9 @@ object NotificationTextSanitizer {
 
     /** 代码块内防逃逸：把连续三个反引号替换为单引号，避免日志内容提前闭合围栏。 */
     fun sanitizeCodeFenceContent(text: String): String = text.replace("```", "'''")
+
+    /** 行内代码反引号防逃逸：把单个反引号替换为单引号，避免内容提前闭合行内 code span。 */
+    fun sanitizeInlineCodeContent(text: String): String = text.replace('`', '\'')
 
     /** RFC-8259 合规 JSON 字符串内容转义（不含外层引号），用于 CustomWebhook 占位符替换。 */
     fun escapeJsonStringContent(text: String): String =

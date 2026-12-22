@@ -14,6 +14,8 @@ import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
+import com.aliothmoon.maafw.project.ProjectRepository
+import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,6 +48,7 @@ class NotificationSettingsViewModel(
     private val kookCommandListener: KookCommandListener,
     private val weChatSessionController: WeChatSessionController,
     private val starOrderReminderScheduler: StarOrderReminderScheduler,
+    private val projectRepository: ProjectRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NotificationUiState())
@@ -66,6 +69,7 @@ class NotificationSettingsViewModel(
                         settings = settings,
                         enabledProviders = settings.enabledProviderIds().toSet(),
                         pausedAutoProviders = settings.pausedAutoProviderIds(),
+                        unifiedPolicy = settings.resolvedUnifiedPolicy(),
                     )
                 }
             }
@@ -126,12 +130,26 @@ class NotificationSettingsViewModel(
                 _uiState.update { it.copy(starOrderState = st) }
             }
         }
+        viewModelScope.launch {
+            projectRepository.state.collect { projectState ->
+                if (projectState is ProjectState.Ready) {
+                    val labels = projectState.definition.tasks.associate { task ->
+                        task.name to task.label.ifBlank { task.name }
+                    }
+                    _uiState.update { it.copy(taskCatalogLabels = labels) }
+                }
+            }
+        }
     }
 
     fun onIntent(intent: NotificationIntent) {
         when (intent) {
             is NotificationIntent.UpdateSettings -> viewModelScope.launch {
                 settingsManager.update(intent.transform)
+            }
+
+            is NotificationIntent.UpdateUnifiedPolicy -> viewModelScope.launch {
+                settingsManager.update { current -> current.withUnifiedPolicy(intent.transform) }
             }
 
             is NotificationIntent.ToggleProvider -> viewModelScope.launch {
@@ -165,8 +183,9 @@ class NotificationSettingsViewModel(
             is NotificationIntent.SendInternalTest ->
                 eventNotifier.notifyTest(intent.title, intent.body)
 
-            is NotificationIntent.SendExternalTest ->
-                externalService.sendTestReport(notificationCenter.buildTestReport(intent.title, intent.body))
+            is NotificationIntent.SendExternalTest -> viewModelScope.launch {
+                externalService.sendTestReport(notificationCenter.buildTestReportAsync(intent.title, intent.body))
+            }
 
             is NotificationIntent.SetLiveBackend -> viewModelScope.launch {
                 appSettingsManager.setLiveBackend(intent.backend)

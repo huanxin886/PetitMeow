@@ -2,11 +2,14 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import timber.log.Timber
 
@@ -42,7 +45,24 @@ class DiscordWebhookProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val attachedImage = image?.takeIf { canAttachImage?.invoke() != false }
         if (attachedImage == null) {
@@ -53,6 +73,7 @@ class DiscordWebhookProvider(
             )
         }
         return sendPrimaryWithTextFallback(
+            deliveryGuard = deliveryGuard,
             sendWithImage = {
                 sendEmbedInternal(
                     payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(
@@ -81,16 +102,22 @@ class DiscordWebhookProvider(
         val webhookUrl = settings.discordWebhookUrl.takeIf { it.isNotBlank() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_webhook_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
-        return runCatching {
+        return try {
             if (image == null) {
                 httpClient.post(webhookUrl, payloadJson)
             } else {
                 httpClient.postMultipart(webhookUrl, discordEmbedMultipart(payloadJson, image))
             }.use(::handleResponse)
-        }.getOrElse {
-            Timber.e(it, "Discord Webhook send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Discord Webhook send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 
@@ -113,7 +140,7 @@ class DiscordWebhookProvider(
                 httpClient.postMultipart(webhookUrl, discordMultipart(text, image))
             }.use(::handleResponse)
         }.getOrElse {
-            Timber.e(it, "Discord Webhook send failed")
+            Timber.w("Discord Webhook send failed (%s)", it.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
     }
@@ -127,13 +154,21 @@ class DiscordWebhookProvider(
         val errorResponse = runCatching {
             providerJson.decodeFromString<DiscordWebhookErrorResponse>(responseBody)
         }.getOrNull()
-        if (errorResponse == null) {
-            Timber.w("Discord Webhook failed with non-JSON response: %s", responseBody)
-        } else {
-            Timber.w("Discord Webhook failed: %s (%s)", errorResponse.message, errorResponse.code)
+        Timber.w(
+            "Discord Webhook failed: HTTP %d (code=%s)",
+            response.code,
+            errorResponse?.code?.toString() ?: "non_json",
+        )
+        // 429 限流与 5xx 服务端异常属于瞬态未知结果，返回 Transient 避免触发降级纯文本重复发包
+        if (response.code == 429 || response.code in 500..599) {
+            return NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_http_status, response.code),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
         return NotificationSendResult.Failed(
             uiTextOf(R.string.notification_err_http_status, response.code),
+            evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
         )
     }
 

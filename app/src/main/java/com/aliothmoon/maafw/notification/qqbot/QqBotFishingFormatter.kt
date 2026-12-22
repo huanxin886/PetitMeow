@@ -60,7 +60,7 @@ data class QqBotFishingSummarySnapshot(
  */
 object QqBotFishingFormatter {
 
-    private const val PLAIN_DIVIDER: String = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+    private const val PLAIN_DIVIDER: String = QqBotMessageFormatter.PLAIN_DIVIDER
     private const val MAX_RARE_ITEMS: Int = 12
 
     fun formatFishingProgressReply(
