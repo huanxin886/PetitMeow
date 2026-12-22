@@ -20,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.resolve
+import com.aliothmoon.maafw.project.HotfixRejectionCode
+import com.aliothmoon.maafw.project.ModelHotfixRejectionCode
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.update.UpdateCheckFailure
@@ -63,6 +65,43 @@ internal fun formatHotfixCheckFailure(context: Context, reason: UiText, detail: 
 
 internal fun formatHotfixCheckFailure(context: Context, reason: UpdateCheckFailure, detail: UiText?): String =
     formatHotfixCheckFailure(context, reason.message, detail)
+
+/** 将配置热更校验拒绝码映射为面向用户的提示文案（签名拒绝优先输出三语本地化文案）。 */
+internal fun formatHotfixRejection(context: Context, code: HotfixRejectionCode, fallbackDetail: String): String = when (code) {
+    HotfixRejectionCode.SIGNATURE_MISSING -> context.getString(R.string.hotfix_err_signature_missing)
+    HotfixRejectionCode.SIGNATURE_INVALID -> context.getString(R.string.hotfix_err_signature_invalid)
+    HotfixRejectionCode.EMPTY_ARCHIVE,
+    HotfixRejectionCode.UNSAFE_ZIP_ENTRY,
+    HotfixRejectionCode.FORBIDDEN_FILE_TYPE,
+    HotfixRejectionCode.ARCHIVE_SHA256_MISSING,
+    HotfixRejectionCode.ARCHIVE_SHA256_MISMATCH,
+    HotfixRejectionCode.INVALID_MANIFEST,
+    HotfixRejectionCode.FILE_MISSING_OR_HASH_MISMATCH,
+    HotfixRejectionCode.AGENT_ABI_TOO_OLD,
+    HotfixRejectionCode.UNSUPPORTED_CUSTOM_CAPABILITY,
+    HotfixRejectionCode.INVALID_INTERFACE_JSON,
+    HotfixRejectionCode.DISALLOWED_INTERFACE_URL,
+    -> fallbackDetail.ifBlank { code.name }
+}
+
+/** 将模型热更校验拒绝码映射为面向用户的提示文案（签名拒绝优先输出三语本地化文案）。 */
+internal fun formatModelHotfixRejection(context: Context, code: ModelHotfixRejectionCode, fallbackDetail: String): String = when (code) {
+    ModelHotfixRejectionCode.SIGNATURE_MISSING -> context.getString(R.string.hotfix_err_signature_missing)
+    ModelHotfixRejectionCode.SIGNATURE_INVALID -> context.getString(R.string.hotfix_err_signature_invalid)
+    ModelHotfixRejectionCode.EMPTY_ARCHIVE,
+    ModelHotfixRejectionCode.UNSAFE_ZIP_ENTRY,
+    ModelHotfixRejectionCode.INVALID_RELATIVE_PATH,
+    ModelHotfixRejectionCode.FORBIDDEN_FILE_TYPE,
+    ModelHotfixRejectionCode.INVALID_ONNX_HEADER,
+    ModelHotfixRejectionCode.INVALID_KEYS_FILE,
+    ModelHotfixRejectionCode.SHA256_MISSING,
+    ModelHotfixRejectionCode.SHA256_MISMATCH,
+    ModelHotfixRejectionCode.AGENT_ABI_TOO_OLD,
+    ModelHotfixRejectionCode.INVALID_MANIFEST,
+    ModelHotfixRejectionCode.MODEL_FILE_MISSING,
+    ModelHotfixRejectionCode.IO_ERROR,
+    -> fallbackDetail.ifBlank { code.name }
+}
 
 /** 配置热更与 AI 模型热更共用的 Mirror酱 RID 输入保存行。 */
 @Composable

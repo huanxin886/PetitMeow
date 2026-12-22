@@ -82,6 +82,9 @@ on:
       PETIT_TELEMETRY_INGEST_KEY_BETA:
         description: 自建遥测预发布版（版本含 -）采集密钥（pmk_<32-hex>，可选）
         required: false
+      PETIT_HOTFIX_ED25519_PRIVATE_KEY:
+        description: 热更新清单 Ed25519 签名私钥（PEM 或 32 字节 Base64/Hex seed，可选）
+        required: false
     outputs:
       signing_mode:
         description: 实际签名模式（release / ephemeral / none）
@@ -512,6 +515,7 @@ jobs:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           RELEASE_ABI: ${{ inputs.release_abi }}
           BUNDLE_MODELS: ${{ inputs.bundle_models }}
+          PETIT_HOTFIX_ED25519_PUBLIC_KEYS: ${{ vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
@@ -550,6 +554,10 @@ jobs:
           APK_LABEL: ${{ inputs.apk_label }}
           BUNDLE_MODELS: ${{ inputs.bundle_models }}
           SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
+          ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_signing }}
+          PETIT_HOTFIX_ED25519_PUBLIC_KEYS: ${{ vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS }}
+          PETIT_HOTFIX_ED25519_KEY_ID: ${{ vars.PETIT_HOTFIX_ED25519_KEY_ID || 'v1' }}
+          PETIT_HOTFIX_ED25519_PRIVATE_KEY: ${{ secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           rm -rf ci-dist
@@ -630,6 +638,10 @@ jobs:
           fi
 
           if [[ "${BUILD_PACKS}" == "true" ]]; then
+            if [[ -n "${PETIT_HOTFIX_ED25519_PUBLIC_KEYS:-}" && -z "${PETIT_HOTFIX_ED25519_PRIVATE_KEY:-}" && "${ALLOW_EPHEMERAL}" != "true" ]]; then
+              echo "::error::已配置 vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS 启用正式验签，但缺少 secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY，拒绝产出无签名热更包。"
+              exit 1
+            fi
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -OutDir ci-dist
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -OutDir ci-dist
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -Hotfix -OutDir ci-dist

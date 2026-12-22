@@ -1,6 +1,7 @@
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.Locale
 import java.util.Properties
 
@@ -127,6 +128,62 @@ fun resolveMcpDebugDefaultToken(): Pair<String, String> {
     return generated to "local.properties(auto-generated)"
 }
 
+/**
+ * 构建期解析并严格校验热更新 Ed25519 公钥环（优先级 `-PpetitHotfixPublicKeys` > `PETIT_HOTFIX_ED25519_PUBLIC_KEYS`）。
+ * 按 `[,;\r\n]+` 拆分（禁止把换行替换为空导致多行密钥粘连），任一项格式非法立即抛 [GradleException] 阻断构建，
+ * 合法项规范化后以 `,` 拼接写入 `BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS`。
+ */
+fun resolveHotfixEd25519PublicKeys(): String {
+    val (raw, source) = providers.gradleProperty("petitHotfixPublicKeys").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { it to "gradleProperty(-PpetitHotfixPublicKeys)" }
+        ?: providers.environmentVariable("PETIT_HOTFIX_ED25519_PUBLIC_KEYS").orNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let { it to "env(PETIT_HOTFIX_ED25519_PUBLIC_KEYS)" }
+        ?: return ""
+
+    val keyIdRegex = Regex("""^[A-Za-z0-9._-]+$""")
+    val hex64Regex = Regex("""^[0-9a-fA-F]{64}$""")
+    val b64Regex = Regex("""^[A-Za-z0-9+/_-]+={0,2}$""")
+    val normalized = ArrayList<String>()
+
+    for (segment in raw.split(Regex("""[,;\r\n]+"""))) {
+        val token = segment.trim()
+        if (token.isEmpty()) continue
+        val colonIdx = token.indexOf(':')
+        if (colonIdx <= 0 || colonIdx >= token.lastIndex) {
+            throw GradleException("Invalid Ed25519 public key entry in $source: expected 'keyId:<base64OrHex>'")
+        }
+        val keyId = token.substring(0, colonIdx).trim()
+        val encoded = token.substring(colonIdx + 1).trim()
+        if (!keyIdRegex.matches(keyId)) {
+            throw GradleException("Invalid Ed25519 keyId '$keyId' in $source (must match ^[A-Za-z0-9._-]+$)")
+        }
+        val validKey = if (hex64Regex.matches(encoded)) {
+            true
+        } else if (b64Regex.matches(encoded)) {
+            val std = encoded.replace('-', '+').replace('_', '/')
+            val padded = when (std.length % 4) {
+                0 -> std
+                2 -> "$std=="
+                3 -> "$std="
+                else -> null
+            }
+            padded != null && runCatching { Base64.getDecoder().decode(padded).size == 32 }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!validKey) {
+            throw GradleException("Invalid 32-byte Ed25519 public key for keyId '$keyId' in $source")
+        }
+        normalized += "$keyId:$encoded"
+    }
+    if (normalized.isEmpty()) {
+        throw GradleException("Non-blank Ed25519 public key ring in $source contains no valid key entries")
+    }
+    return normalized.joinToString(",")
+}
+
 android {
     namespace = "com.aliothmoon.maafw"
 
@@ -148,6 +205,9 @@ android {
             .get()
             .replace("\"", "")
         buildConfigField("String", "TELEMETRY_TRUSTED_DOMAINS", "\"$telemetryTrustedDomains\"")
+        // 热更新清单 Ed25519 公钥环（格式 keyId:base64OrHex,...；留空时自动降级为 SHA-256 校验，非空非法直接阻断构建）
+        val hotfixPublicKeysNormalized = resolveHotfixEd25519PublicKeys()
+        buildConfigField("String", "HOTFIX_ED25519_PUBLIC_KEYS", "\"$hotfixPublicKeysNormalized\"")
     }
 
     buildTypes {

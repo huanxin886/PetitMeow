@@ -50,6 +50,8 @@ enum class ModelHotfixRejectionCode {
     INVALID_MANIFEST,
     MODEL_FILE_MISSING,
     IO_ERROR,
+    SIGNATURE_MISSING,
+    SIGNATURE_INVALID,
 }
 
 /** 模型热更校验异常。 */
@@ -126,14 +128,16 @@ data class ModelPackManifest(
     val minAgentAbiRev: Long = 0L,
     val scope: String = "",
     val models: List<ModelPackManifestEntry> = emptyList(),
+    val signature: ManifestSignatureDto? = null,
 )
 
-/** 模型安装前策略（可注入 ABI 版本用于离线单测）。 */
+/** 模型安装前策略（可注入 ABI 版本与 Ed25519 公钥环用于离线单测）。 */
 data class ModelHotfixInstallPolicy(
     val currentAgentAbiRev: Long = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
     val requireSha256: Boolean = false,
     val maxSingleModelBytes: Long = ModelHotfixConstants.MAX_SINGLE_MODEL_BYTES,
     val maxPackBytes: Long = ModelHotfixConstants.MAX_MODEL_PACK_BYTES,
+    val trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
 )
 
 /** 分批安装中单条失败明细（部分失败隔离：不影响同批已提交的其余模型）。 */

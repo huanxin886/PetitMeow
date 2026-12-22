@@ -3557,6 +3557,8 @@
     <string name="hotfix_toast_install_failed_fmt">Hotfix installation failed: %1$s</string>
     <string name="hotfix_toast_rollback_done">Rolled back to clean bundled resources</string>
     <string name="hotfix_toast_rid_saved">MirrorChyan hotfix RID saved</string>
+    <string name="hotfix_err_signature_missing">Remote hotfix manifest is missing an Ed25519 signature and was rejected by security policy</string>
+    <string name="hotfix_err_signature_invalid">Hotfix manifest Ed25519 signature verification failed; the package may be tampered or signed by an untrusted key</string>
     <!-- Phase H1 Independent ONNX Model Hotfix (Single & Group/Batch) -->
     <string name="model_hotfix_section_title">AI Model Hotfix</string>
     <string name="model_hotfix_summary_bundled">Using bundled models (no model hotfix overlay)</string>

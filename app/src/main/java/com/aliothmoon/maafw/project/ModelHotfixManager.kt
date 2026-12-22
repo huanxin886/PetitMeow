@@ -153,7 +153,7 @@ object ModelHotfixManager {
         }
     }
 
-    /** 安装单模型/分组模型热更 ZIP（支持全包或 `selectedModelIds` 子集，并实现逐模型原子提交与部分失败隔离）。 */
+    /** 安装单模型/分组模型热更 ZIP（支持全包或 `selectedModelIds` 子集、外层清单 SHA-256 与版本绑定及部分失败隔离）。 */
     @Throws(IOException::class)
     fun installModelPackZip(
         zipFile: File,
@@ -162,12 +162,18 @@ object ModelHotfixManager {
         source: HotfixSource = HotfixSource.LOCAL_ZIP,
         baseDir: File = AppPaths.ROOT,
         policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        expectedModelSha256ById: Map<String, String> = emptyMap(),
+        expectedVersion: String? = null,
     ): BatchModelInstallReport = synchronized(PiStorageLock) {
         if (!zipFile.isFile) {
             throw IOException("Model hotfix pack does not exist: ${zipFile.absolutePath}")
         }
         val (_, actualArchiveSha) = PiManifest.sha256OfFile(zipFile)
-        ModelHotfixSecurityGates.verifyOptionalArchiveSha256(actualArchiveSha, expectedArchiveSha256)
+        ModelHotfixSecurityGates.verifyOptionalArchiveSha256(
+            actualSha = actualArchiveSha,
+            expectedRaw = expectedArchiveSha256,
+            requireDigest = policy.requireSha256 || source != HotfixSource.LOCAL_ZIP,
+        )
         zipFile.inputStream().use { input ->
             installModelPackStreamLocked(
                 input = input,
@@ -176,6 +182,8 @@ object ModelHotfixManager {
                 source = source,
                 baseDir = baseDir,
                 policy = policy,
+                expectedModelSha256ById = expectedModelSha256ById,
+                expectedVersion = expectedVersion,
             )
         }
     }
@@ -188,6 +196,8 @@ object ModelHotfixManager {
         source: HotfixSource = HotfixSource.LOCAL_ZIP,
         baseDir: File = AppPaths.ROOT,
         policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        expectedModelSha256ById: Map<String, String> = emptyMap(),
+        expectedVersion: String? = null,
     ): BatchModelInstallReport = synchronized(PiStorageLock) {
         installModelPackStreamLocked(
             input = input,
@@ -196,6 +206,8 @@ object ModelHotfixManager {
             source = source,
             baseDir = baseDir,
             policy = policy,
+            expectedModelSha256ById = expectedModelSha256ById,
+            expectedVersion = expectedVersion,
         )
     }
 
@@ -407,16 +419,13 @@ object ModelHotfixManager {
         source: HotfixSource,
         baseDir: File,
         policy: ModelHotfixInstallPolicy,
+        expectedModelSha256ById: Map<String, String> = emptyMap(),
+        expectedVersion: String? = null,
     ): BatchModelInstallReport {
-        val normalizedExpected = if (!expectedArchiveSha256.isNullOrBlank()) {
-            HotfixSecurityGates.normalizeSha256(expectedArchiveSha256)
-                ?: throw ModelHotfixValidationException(
-                    ModelHotfixRejectionCode.SHA256_MISMATCH,
-                    "Expected archive SHA-256 is not a valid 64-hex digest",
-                )
-        } else {
-            null
-        }
+        val normalizedExpected = ModelHotfixSecurityGates.validateExpectedArchiveSha256(
+            expectedRaw = expectedArchiveSha256,
+            requireDigest = policy.requireSha256 || source != HotfixSource.LOCAL_ZIP,
+        )
 
         baseDir.mkdirs()
         val staging = File(baseDir, "pi.model-hotfix.staging.${ZipDigestExtractor.uniqueToken()}")
@@ -452,8 +461,23 @@ object ModelHotfixManager {
             val selectedLower = selectedModelIds?.map { it.trim().lowercase(Locale.US) }?.toSet()
 
             return if (manifestFile.isFile) {
-                installFromManifestLocked(payloadRoot, manifestFile, selectedLower, source, baseDir, policy)
+                installFromManifestLocked(
+                    payloadRoot = payloadRoot,
+                    manifestFile = manifestFile,
+                    selectedLower = selectedLower,
+                    source = source,
+                    baseDir = baseDir,
+                    policy = policy,
+                    expectedModelSha256ById = expectedModelSha256ById,
+                    expectedVersion = expectedVersion,
+                )
             } else {
+                // 在线来源缺失 model-pack.json 时禁止经裸模型 zip 路径绕过 Ed25519 验签
+                ModelHotfixSecurityGates.verifyManifestSignature(
+                    manifest = null,
+                    source = source,
+                    trustedPublicKeysSpec = policy.trustedPublicKeysSpec,
+                )
                 installFromRawModelZipLocked(payloadRoot, selectedLower, source, baseDir, policy)
             }
         } finally {
@@ -468,6 +492,8 @@ object ModelHotfixManager {
         source: HotfixSource,
         baseDir: File,
         policy: ModelHotfixInstallPolicy,
+        expectedModelSha256ById: Map<String, String> = emptyMap(),
+        expectedVersion: String? = null,
     ): BatchModelInstallReport {
         val manifest = try {
             AppJson.Lenient.decodeFromString(ModelPackManifest.serializer(), manifestFile.readText(Charsets.UTF_8))
@@ -478,17 +504,49 @@ object ModelHotfixManager {
                 e,
             )
         }
+        ModelHotfixSecurityGates.verifyManifestSignature(
+            manifest = manifest,
+            source = source,
+            trustedPublicKeysSpec = policy.trustedPublicKeysSpec,
+        )
         if (manifest.schemaVersion != ModelHotfixConstants.SCHEMA_VERSION) {
             throw ModelHotfixValidationException(
                 ModelHotfixRejectionCode.INVALID_MANIFEST,
                 "Unsupported model-pack schema_version: ${manifest.schemaVersion}",
             )
         }
+        ModelHotfixSecurityGates.verifyExpectedVersion(expectedVersion, manifest.version)
         if (manifest.minAgentAbiRev > policy.currentAgentAbiRev) {
             throw ModelHotfixValidationException(
                 ModelHotfixRejectionCode.AGENT_ABI_TOO_OLD,
                 "Model pack requires agent ABI rev ${manifest.minAgentAbiRev}, current APK provides ${policy.currentAgentAbiRev}",
             )
+        }
+
+        // 外层已验签清单声明了目标模型 SHA-256 时，写盘前整批预检防旧签分组包重放降级
+        if (expectedModelSha256ById.isNotEmpty()) {
+            val expectedByLower = expectedModelSha256ById.entries.associate { (rawId, rawSha) ->
+                val normalized = HotfixSecurityGates.normalizeSha256(rawSha)
+                    ?: throw ModelHotfixValidationException(
+                        ModelHotfixRejectionCode.SHA256_MISMATCH,
+                        "Invalid expected outer SHA-256 for model $rawId",
+                    )
+                rawId.trim().lowercase(Locale.US) to normalized
+            }
+            for (item in manifest.models) {
+                val id = item.id.trim().ifEmpty { BuiltInModelCatalog.inferModelId(item.path) }
+                val idLower = id.lowercase(Locale.US)
+                val roleLower = item.role.trim().lowercase(Locale.US)
+                if (selectedLower != null && idLower !in selectedLower && roleLower !in selectedLower) continue
+                val outerExpectedSha = expectedByLower[idLower] ?: expectedByLower[roleLower] ?: continue
+                val innerSha = HotfixSecurityGates.normalizeSha256(item.sha256)
+                if (innerSha != outerExpectedSha) {
+                    throw ModelHotfixValidationException(
+                        ModelHotfixRejectionCode.SHA256_MISMATCH,
+                        "Model $id SHA-256 in pack mismatches outer signed manifest (possible replay): expected=$outerExpectedSha actual=${innerSha.orEmpty()}",
+                    )
+                }
+            }
         }
 
         val succeeded = mutableListOf<InstalledHotfixModelEntry>()

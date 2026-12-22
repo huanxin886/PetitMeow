@@ -3543,6 +3543,8 @@
     <string name="hotfix_toast_install_failed_fmt">热更安装失败：%1$s</string>
     <string name="hotfix_toast_rollback_done">已一键回滚至纯净内置资源包</string>
     <string name="hotfix_toast_rid_saved">已保存 Mirror酱 热更 RID</string>
+    <string name="hotfix_err_signature_missing">远端热更清单缺少 Ed25519 数字签名，已按安全策略拒绝</string>
+    <string name="hotfix_err_signature_invalid">热更清单 Ed25519 数字签名校验失败，文件可能已被篡改或签名密钥不受信任</string>
     <!-- Phase H1 独立 ONNX 模型热更新（单模型与按组/多选分批） -->
     <string name="model_hotfix_section_title">AI 模型热更新</string>
     <string name="model_hotfix_summary_bundled">全部使用内置模型（未叠加外部模型热更）</string>

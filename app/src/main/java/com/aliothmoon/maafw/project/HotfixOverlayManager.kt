@@ -76,6 +76,7 @@ object HotfixOverlayManager {
         baseDir: File = AppPaths.ROOT,
         baseBundledManifestSha256: String? = null,
         policy: HotfixInstallPolicy = HotfixInstallPolicy(),
+        expectedVersion: String? = null,
     ): HotfixInstallResult = synchronized(PiStorageLock) {
         if (!zipFile.isFile) {
             throw IOException("Hotfix archive does not exist: ${zipFile.absolutePath}")
@@ -94,6 +95,7 @@ object HotfixOverlayManager {
                 baseDir = baseDir,
                 baseBundledManifestSha256 = baseBundledManifestSha256,
                 policy = policy,
+                expectedVersion = expectedVersion,
             )
         }
     }
@@ -107,6 +109,7 @@ object HotfixOverlayManager {
         baseDir: File = AppPaths.ROOT,
         baseBundledManifestSha256: String? = null,
         policy: HotfixInstallPolicy = HotfixInstallPolicy(),
+        expectedVersion: String? = null,
     ): HotfixInstallResult = synchronized(PiStorageLock) {
         installFromStreamLocked(
             input = input,
@@ -115,6 +118,7 @@ object HotfixOverlayManager {
             baseDir = baseDir,
             baseBundledManifestSha256 = baseBundledManifestSha256,
             policy = policy,
+            expectedVersion = expectedVersion,
         )
     }
 
@@ -128,6 +132,7 @@ object HotfixOverlayManager {
         baseDir: File = AppPaths.ROOT,
         baseBundledManifestSha256: String? = null,
         policy: HotfixInstallPolicy = HotfixInstallPolicy(),
+        expectedVersion: String? = null,
     ): HotfixInstallResult {
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open hotfix archive URI: $uri")
@@ -139,6 +144,7 @@ object HotfixOverlayManager {
                 baseDir = baseDir,
                 baseBundledManifestSha256 = baseBundledManifestSha256,
                 policy = policy,
+                expectedVersion = expectedVersion,
             )
         }
     }
@@ -225,6 +231,7 @@ object HotfixOverlayManager {
         baseDir: File,
         baseBundledManifestSha256: String?,
         policy: HotfixInstallPolicy = HotfixInstallPolicy(),
+        expectedVersion: String? = null,
     ): HotfixInstallResult {
         val requireDigest = policy.requireArchiveSha256 || source != HotfixSource.LOCAL_ZIP
         HotfixSecurityGates.verifyArchiveSha256(archiveSha256, expectedArchiveSha256, requireDigest)
@@ -256,6 +263,7 @@ object HotfixOverlayManager {
             baseDir = baseDir,
             baseBundledManifestSha256 = baseBundledManifestSha256,
             policy = policy,
+            expectedVersion = expectedVersion,
         )
     }
 
@@ -268,6 +276,7 @@ object HotfixOverlayManager {
         baseDir: File,
         baseBundledManifestSha256: String?,
         policy: HotfixInstallPolicy,
+        expectedVersion: String? = null,
     ): HotfixInstallResult {
         val requireDigest = policy.requireArchiveSha256 || source != HotfixSource.LOCAL_ZIP
         val normalizedExpected = HotfixSecurityGates.validateExpectedDigestSyntax(expectedArchiveSha256, requireDigest)
@@ -310,6 +319,7 @@ object HotfixOverlayManager {
                 baseDir = baseDir,
                 baseBundledManifestSha256 = baseBundledManifestSha256,
                 policy = policy,
+                expectedVersion = expectedVersion,
             )
         } finally {
             staging.deleteRecursively()
@@ -323,6 +333,7 @@ object HotfixOverlayManager {
         baseDir: File,
         baseBundledManifestSha256: String?,
         policy: HotfixInstallPolicy,
+        expectedVersion: String? = null,
     ): HotfixInstallResult {
         val diskFiles = HotfixSecurityGates.scanAndValidatePayloadFiles(payloadRoot)
         if (diskFiles.isEmpty()) {
@@ -332,7 +343,14 @@ object HotfixOverlayManager {
             )
         }
 
-        val manifest = HotfixSecurityGates.resolveAndVerifyManifest(payloadRoot, diskFiles, archiveSha256)
+        val manifest = HotfixSecurityGates.resolveAndVerifyManifest(
+            payloadRoot = payloadRoot,
+            diskFiles = diskFiles,
+            archiveSha256 = archiveSha256,
+            source = source,
+            trustedPublicKeysSpec = policy.trustedPublicKeysSpec,
+        )
+        HotfixSecurityGates.verifyExpectedVersion(expectedVersion, manifest.hotfixVersion)
         HotfixSecurityGates.verifyCapabilitiesAndAbi(manifest, policy)
 
         val interfaceFile = File(payloadRoot, INTERFACE_JSON)

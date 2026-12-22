@@ -92,8 +92,15 @@ jobs:
           HOTFIX_VER: ${{ steps.validate.outputs.hotfix_version }}
           INCLUDE_MODELS: ${{ inputs.include_model_hotfix }}
           MODEL_GROUP: ${{ inputs.model_group }}
+          PETIT_HOTFIX_ED25519_PUBLIC_KEYS: ${{ vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS }}
+          PETIT_HOTFIX_ED25519_KEY_ID: ${{ vars.PETIT_HOTFIX_ED25519_KEY_ID || 'v1' }}
+          PETIT_HOTFIX_ED25519_PRIVATE_KEY: ${{ secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          if [[ -n "${PETIT_HOTFIX_ED25519_PUBLIC_KEYS:-}" && -z "${PETIT_HOTFIX_ED25519_PRIVATE_KEY:-}" ]]; then
+            echo "::error::已配置 vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS 启用正式验签，但缺少 secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY，拒绝发布无签名热更包。"
+            exit 1
+          fi
           mkdir -p hotfix-dist
           pwsh -NoProfile -File scripts/build-resource-pack.ps1 -Hotfix -HotfixVersion "${HOTFIX_VER}" -OutDir hotfix-dist
           if [[ "${INCLUDE_MODELS}" == "true" ]]; then

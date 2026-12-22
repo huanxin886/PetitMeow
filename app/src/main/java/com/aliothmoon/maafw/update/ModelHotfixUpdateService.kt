@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.project.ModelHotfixGroup
 import com.aliothmoon.maafw.project.ModelHotfixInstallPolicy
 import com.aliothmoon.maafw.project.ModelHotfixManager
 import com.aliothmoon.maafw.project.ModelHotfixRejectionCode
+import com.aliothmoon.maafw.project.ModelHotfixSecurityGates
 import com.aliothmoon.maafw.project.ModelHotfixValidationException
 import com.aliothmoon.maafw.project.ModelPackManifest
 import com.aliothmoon.maafw.project.PiManifest
@@ -47,6 +48,7 @@ class ModelHotfixUpdateService internal constructor(
     private val githubApi: GitHubReleasesApi,
     private val mirrorApi: MirrorChyanLatestApi,
     private val downloader: OkHttpUpdateDownloader,
+    private val trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
 ) {
     /**
      * 手动检查远端模型更新：
@@ -90,7 +92,7 @@ class ModelHotfixUpdateService internal constructor(
         mirrorchyanCdk: String? = null,
         selectedModelIds: Set<String>? = null,
         baseDir: File = AppPaths.ROOT,
-        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(trustedPublicKeysSpec = trustedPublicKeysSpec),
         downloadCacheDir: File? = null,
         onDownloadProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         runUnderIdleGate: suspend (suspend () -> Unit) -> Unit = { block -> block() },
@@ -147,6 +149,7 @@ class ModelHotfixUpdateService internal constructor(
                             source = HotfixSource.MIRRORCHYAN,
                             baseDir = baseDir,
                             policy = policy.copy(requireSha256 = true),
+                            expectedVersion = candidate.version,
                         )
                     }
                     if (report.succeeded.isNotEmpty()) {
@@ -268,6 +271,13 @@ class ModelHotfixUpdateService internal constructor(
             Timber.tag(LOG_TAG).w(e, "Malformed remote models manifest %s", manifestAsset.name)
             return ModelUpdateCheckResult.Failed(UpdateCheckFailure.INVALID_RESPONSE)
         }
+        try {
+            ModelHotfixSecurityGates.verifyManifestSignature(manifest, HotfixSource.GITHUB, trustedPublicKeysSpec)
+        } catch (e: ModelHotfixValidationException) {
+            Timber.tag(LOG_TAG).w(e, "Remote models manifest signature rejected (%s)", e.code)
+            val failure = if (e.code == ModelHotfixRejectionCode.SIGNATURE_MISSING) UpdateCheckFailure.SIGNATURE_MISSING else UpdateCheckFailure.SIGNATURE_INVALID
+            return ModelUpdateCheckResult.Failed(failure)
+        }
 
         val piRoot = File(baseDir, AppFiles.PI_DIR)
         val companionShaCache = mutableMapOf<String, String?>()
@@ -290,8 +300,8 @@ class ModelHotfixUpdateService internal constructor(
                     else -> ModelUpdateStatus.UPDATE_AVAILABLE
                 }
 
-                val directUrl = resolveDirectModelUrl(entry, id, release.assets)
-                val packAsset = findPackAssetForModel(id, group, release.assets)
+                val directUrl = HotfixTransportHelper.resolveDirectModelUrl(entry, id, release.assets)
+                val packAsset = HotfixTransportHelper.findPackAssetForModel(id, group, release.assets)
                 val packSha = if (packAsset != null) {
                     companionShaCache.getOrPut(packAsset.name) {
                         HotfixTransportHelper.resolveGitHubAssetSha256(helper, release, packAsset, LOG_TAG)
@@ -345,7 +355,7 @@ class ModelHotfixUpdateService internal constructor(
     suspend fun updateSingleModel(
         item: RemoteModelUpdateItem,
         baseDir: File = AppPaths.ROOT,
-        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(trustedPublicKeysSpec = trustedPublicKeysSpec),
         downloadCacheDir: File? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         runUnderIdleGate: suspend (suspend () -> Unit) -> Unit = { block -> block() },
@@ -400,7 +410,7 @@ class ModelHotfixUpdateService internal constructor(
     suspend fun updateModelsBatch(
         items: List<RemoteModelUpdateItem>,
         baseDir: File = AppPaths.ROOT,
-        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(),
+        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(trustedPublicKeysSpec = trustedPublicKeysSpec),
         downloadCacheDir: File? = null,
         onItemProgress: (ModelBatchProgress) -> Unit = {},
         runUnderIdleGate: suspend (suspend () -> Unit) -> Unit = { block -> block() },
@@ -484,6 +494,7 @@ class ModelHotfixUpdateService internal constructor(
                                     source = HotfixSource.GITHUB,
                                     baseDir = baseDir,
                                     policy = policy.copy(requireSha256 = true),
+                                    expectedModelSha256ById = batchItems.associate { it.id to it.remoteSha256 },
                                 )
                             }
                         }
@@ -702,6 +713,7 @@ class ModelHotfixUpdateService internal constructor(
                             source = HotfixSource.GITHUB,
                             baseDir = baseDir,
                             policy = policy.copy(requireSha256 = true),
+                            expectedModelSha256ById = mapOf(item.id to item.remoteSha256),
                         )
                     }
                     if (installedReport.succeeded.isNotEmpty()) {
@@ -748,39 +760,6 @@ class ModelHotfixUpdateService internal constructor(
             if (sha != null) return sha to ModelLocalSource.BUNDLED
         }
         return null to ModelLocalSource.MISSING
-    }
-
-    private fun resolveDirectModelUrl(
-        entry: com.aliothmoon.maafw.project.ModelPackManifestEntry,
-        id: String,
-        assets: List<GitHubReleasesApi.Asset>,
-    ): String? {
-        entry.url?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { return it }
-        entry.assetName?.trim()?.takeIf(String::isNotEmpty)?.let { explicitName ->
-            assets.firstOrNull { it.name.equals(explicitName, ignoreCase = true) }?.let { return it.downloadUrl }
-        }
-        val prefix = "petitmeow-model-$id-v"
-        return assets.firstOrNull { asset ->
-            asset.name.startsWith(prefix, ignoreCase = true) &&
-                (asset.name.endsWith(".onnx", ignoreCase = true) || asset.name.endsWith(".txt", ignoreCase = true))
-        }?.downloadUrl
-    }
-
-    private fun findPackAssetForModel(
-        id: String,
-        group: ModelHotfixGroup,
-        assets: List<GitHubReleasesApi.Asset>,
-    ): GitHubReleasesApi.Asset? {
-        val groupPrefix = "petitmeow-model-pack-${group.wire}-v"
-        assets.firstOrNull { it.name.startsWith(groupPrefix, ignoreCase = true) && it.name.endsWith(".zip", ignoreCase = true) }
-            ?.let { return it }
-        val singlePrefix = "petitmeow-model-pack-single-$id-v"
-        assets.firstOrNull { it.name.startsWith(singlePrefix, ignoreCase = true) && it.name.endsWith(".zip", ignoreCase = true) }
-            ?.let { return it }
-        return assets.firstOrNull {
-            it.name.startsWith("petitmeow-model-pack-all-v", ignoreCase = true) &&
-                it.name.endsWith(".zip", ignoreCase = true)
-        }
     }
 
     private companion object {

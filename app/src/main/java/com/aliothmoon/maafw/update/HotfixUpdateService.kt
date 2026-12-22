@@ -107,6 +107,7 @@ class HotfixUpdateService internal constructor(
                             baseDir = baseDir,
                             baseBundledManifestSha256 = baseBundledManifestSha256,
                             policy = policy.copy(requireArchiveSha256 = true),
+                            expectedVersion = candidate.version,
                         )
                     }
                     onInstalledRefresh()

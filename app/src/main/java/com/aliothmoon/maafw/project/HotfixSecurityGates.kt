@@ -1,5 +1,10 @@
 package com.aliothmoon.maafw.project
 
+import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.update.UpdateVersion
+import io.github.huanxin886.petitmeow.core.crypto.HotfixCanonicalFileEntry
+import io.github.huanxin886.petitmeow.core.crypto.HotfixManifestSignature
+import io.github.huanxin886.petitmeow.core.crypto.ManifestSignatureOutcome
 import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
@@ -9,6 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import timber.log.Timber
 import java.io.File
 import java.nio.file.Files
 import java.util.Locale
@@ -98,11 +104,116 @@ internal object HotfixSecurityGates {
         return result.sortedBy { it.path }
     }
 
-    /** Gate 3：解析并校验 `hotfix.json`（含逐文件存在性与 SHA-256 校验）；无 `hotfix.json` 时向后兼容 `*-lite.zip`。 */
+    /**
+     * 语义比对预期热更版本与清单内声明版本（封堵旧签包重放降级）：
+     * 优先使用 [UpdateVersion.parse] 做 SemVer 相等与 buildMetadata 一致性比对；非 SemVer 时去前导 `v` 原文比对。
+     */
+    fun hotfixVersionsMatch(expected: String, actual: String): Boolean {
+        val expClean = expected.trim()
+        val actClean = actual.trim()
+        if (expClean.isEmpty() || actClean.isEmpty()) return false
+        val parsedExp = UpdateVersion.parse(expClean)
+        val parsedAct = UpdateVersion.parse(actClean)
+        if (parsedExp != null && parsedAct != null) {
+            return parsedExp == parsedAct && parsedExp.buildMetadata == parsedAct.buildMetadata
+        }
+        val stripV = { s: String -> if (s.startsWith("v", ignoreCase = true)) s.substring(1) else s }
+        return stripV(expClean) == stripV(actClean)
+    }
+
+    /** 校验内层清单版本与在线下载预期版本一致，不匹配则拒绝安装（防止攻击者重放旧版已签名补丁包）。 */
+    fun verifyExpectedVersion(expectedVersion: String?, actualVersion: String) {
+        val expected = expectedVersion?.trim()?.takeIf(String::isNotEmpty) ?: return
+        if (!hotfixVersionsMatch(expected, actualVersion)) {
+            throw HotfixValidationException(
+                HotfixRejectionCode.INVALID_MANIFEST,
+                "Hotfix manifest version mismatch (possible replay): expected=$expected actual=$actualVersion",
+            )
+        }
+    }
+
+    /**
+     * 校验 `hotfix.json` 的 Ed25519 非对称数字签名。
+     * - 仅当公钥环为空白时允许打印降级警告并回退至 SHA-256；非空但格式非法必须 fail-closed 拒收；
+     * - 在线来源（含缺失 `hotfix.json` 的 `*-lite.zip` 回退路径）必须携带可信签名，否则直接拒收；
+     * - 本地导入无签名块时放行兼容，但若携带签名块则严格验签，篡改必拒。
+     */
+    fun verifyManifestSignature(
+        manifest: HotfixPackageManifest?,
+        source: HotfixSource,
+        trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
+    ) {
+        if (trustedPublicKeysSpec.isBlank()) {
+            Timber.w("Hotfix Ed25519 trusted public keys not configured; falling back to SHA-256 verification only")
+            return
+        }
+        val parsedKeys = HotfixManifestSignature.parseTrustedPublicKeysStrict(trustedPublicKeysSpec)
+        if (parsedKeys.keys.isEmpty() || parsedKeys.hasErrors) {
+            Timber.e(
+                "Hotfix Ed25519 trusted public key ring is malformed (valid=%d, invalid=%d); failing closed",
+                parsedKeys.keys.size,
+                parsedKeys.invalidEntries.size,
+            )
+            throw HotfixValidationException(
+                HotfixRejectionCode.SIGNATURE_INVALID,
+                "Malformed Ed25519 trusted public key ring configuration",
+            )
+        }
+        val sig = manifest?.signature
+        val payload = manifest?.let {
+            HotfixManifestSignature.buildHotfixCanonicalPayload(
+                schemaVersion = it.schemaVersion,
+                hotfixVersion = it.hotfixVersion,
+                minAgentAbiRev = it.minAgentAbiRev,
+                requiredCustomActions = it.requiredCustomActions,
+                requiredCustomRecognitions = it.requiredCustomRecognitions,
+                files = it.files.map { f -> HotfixCanonicalFileEntry(f.path, f.size, f.sha256) },
+            )
+        }
+        val outcome = HotfixManifestSignature.verifySignedPayload(
+            payload = payload,
+            alg = sig?.alg,
+            keyId = sig?.keyId,
+            signatureValue = sig?.value,
+            hasSignatureBlock = sig != null,
+            isLocalSource = source == HotfixSource.LOCAL_ZIP,
+            trustedKeys = parsedKeys.keys,
+        )
+        when (outcome) {
+            ManifestSignatureOutcome.VERIFIED,
+            ManifestSignatureOutcome.SKIPPED_UNSIGNED_LOCAL,
+            ManifestSignatureOutcome.SKIPPED_NO_TRUSTED_KEYS,
+            -> Unit
+
+            ManifestSignatureOutcome.REJECTED_MISSING -> throw HotfixValidationException(
+                HotfixRejectionCode.SIGNATURE_MISSING,
+                "Online hotfix manifest is missing a required Ed25519 signature",
+            )
+
+            ManifestSignatureOutcome.REJECTED_UNSUPPORTED_ALG -> throw HotfixValidationException(
+                HotfixRejectionCode.SIGNATURE_INVALID,
+                "Unsupported hotfix manifest signature algorithm: ${sig?.alg.orEmpty()}",
+            )
+
+            ManifestSignatureOutcome.REJECTED_UNKNOWN_KEY_ID -> throw HotfixValidationException(
+                HotfixRejectionCode.SIGNATURE_INVALID,
+                "Hotfix manifest signed by untrusted key_id: ${sig?.keyId.orEmpty()}",
+            )
+
+            ManifestSignatureOutcome.REJECTED_INVALID -> throw HotfixValidationException(
+                HotfixRejectionCode.SIGNATURE_INVALID,
+                "Hotfix manifest Ed25519 signature verification failed",
+            )
+        }
+    }
+
+    /** Gate 3：解析并校验 `hotfix.json`（含 Ed25519 验签与逐文件存在性/SHA-256 校验）；无 `hotfix.json` 时向后兼容本地 `*-lite.zip`。 */
     fun resolveAndVerifyManifest(
         payloadRoot: File,
         diskFiles: List<HotfixFileEntry>,
         archiveSha256: String,
+        source: HotfixSource = HotfixSource.LOCAL_ZIP,
+        trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
     ): HotfixPackageManifest {
         val hotfixJsonFile = File(payloadRoot, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME)
         if (hotfixJsonFile.isFile) {
@@ -118,6 +229,11 @@ internal object HotfixSecurityGates {
                     e,
                 )
             }
+            verifyManifestSignature(
+                manifest = parsed,
+                source = source,
+                trustedPublicKeysSpec = trustedPublicKeysSpec,
+            )
             if (parsed.schemaVersion != HotfixConstants.HOTFIX_SCHEMA_VERSION) {
                 throw HotfixValidationException(
                     HotfixRejectionCode.INVALID_MANIFEST,
@@ -195,6 +311,12 @@ internal object HotfixSecurityGates {
             return parsed.copy(hotfixVersion = ver)
         }
 
+        // 在线来源缺失 hotfix.json 时严禁借 *-lite.zip 回退路径绕过 Ed25519 验签
+        verifyManifestSignature(
+            manifest = null,
+            source = source,
+            trustedPublicKeysSpec = trustedPublicKeysSpec,
+        )
         val derivedVersion = HotfixOverlayManager.readBundledVersionFromPiRoot(payloadRoot)
             ?: "lite-${archiveSha256.take(8)}"
         return HotfixPackageManifest(

@@ -9,11 +9,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from test_sign_manifest import SignManifestAndWorkflowGuardTests  # noqa: E402, F401
 REPO_ROOT = SCRIPTS_DIR.parent
 PWSH_BIN = shutil.which("pwsh")
 
@@ -72,6 +77,7 @@ class ScriptHygieneStaticTests(unittest.TestCase):
             SCRIPTS_DIR / "verify-all-gates.ps1",
             SCRIPTS_DIR / "check_arch_gates.py",
             SCRIPTS_DIR / "check_pipeline_graph.py",
+            SCRIPTS_DIR / "sign_manifest.py",
         ]
         bearer_hex_re = re.compile(r"Bearer\s+[0-9a-fA-F]{16,}")
         for path in targets:
@@ -520,6 +526,7 @@ class PowerShellGuardrailTests(unittest.TestCase):
                 "test-with-shots.ps1",
                 "fast-build.ps1",
                 "build-agent.ps1",
+                "build-resource-pack.ps1",
                 "build-slim-apk.ps1",
                 "verify-all-gates.ps1",
             )

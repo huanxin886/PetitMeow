@@ -67,6 +67,8 @@ enum class HotfixRejectionCode {
     UNSUPPORTED_CUSTOM_CAPABILITY,
     INVALID_INTERFACE_JSON,
     DISALLOWED_INTERFACE_URL,
+    SIGNATURE_MISSING,
+    SIGNATURE_INVALID,
 }
 
 /** 热更包未通过五重安全与兼容性门禁时抛出（继承 [IOException] 保持存储边界兼容）。 */
@@ -75,6 +77,15 @@ class HotfixValidationException(
     message: String,
     cause: Throwable? = null,
 ) : IOException(message, cause)
+
+/** 热更新清单 Ed25519 分离签名块（由 `scripts/sign_manifest.py` 生成，供配置与模型热更共享）。 */
+@Serializable
+data class ManifestSignatureDto(
+    val alg: String = "",
+    @SerialName("key_id")
+    val keyId: String = "",
+    val value: String = "",
+)
 
 /** 热更清单或已安装元数据中的单个文件校验记录。 */
 @Serializable
@@ -98,6 +109,7 @@ data class HotfixPackageManifest(
     @SerialName("required_custom_recognitions")
     val requiredCustomRecognitions: List<String> = emptyList(),
     val files: List<HotfixFileEntry> = emptyList(),
+    val signature: ManifestSignatureDto? = null,
 )
 
 /** 落盘于 `<piRoot>/hotfix/hotfix-meta.json` 的已安装热更元数据。 */
@@ -125,7 +137,7 @@ data class HotfixInstallResult(
     val hotfixDir: File,
 )
 
-/** 热更安装前 ABI 与自定义能力门禁策略（允许单测注入自定义能力白名单与 ABI 版本）。 */
+/** 热更安装前 ABI、签名与自定义能力门禁策略（允许单测注入公钥环、能力白名单与 ABI 版本）。 */
 data class HotfixInstallPolicy(
     val currentAgentAbiRev: Long = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
     val supportedCustomActions: Set<String> = HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS,
@@ -133,6 +145,7 @@ data class HotfixInstallPolicy(
     val requireArchiveSha256: Boolean = false,
     val maxEntries: Int = ZipSafety.DEFAULT_MAX_ENTRIES,
     val maxTotalBytes: Long = HotfixConstants.DEFAULT_MAX_HOTFIX_BYTES,
+    val trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
 )
 
 /**

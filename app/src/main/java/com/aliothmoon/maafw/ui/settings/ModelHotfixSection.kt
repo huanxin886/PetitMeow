@@ -35,6 +35,8 @@ import com.aliothmoon.maafw.update.resolveEffectiveModelHotfixVersionAndSource
 import com.aliothmoon.maafw.project.ModelHotfixGroup
 import com.aliothmoon.maafw.project.ModelHotfixInstalledMeta
 import com.aliothmoon.maafw.project.ModelHotfixManager
+import com.aliothmoon.maafw.project.ModelHotfixRejectionCode
+import com.aliothmoon.maafw.project.ModelHotfixValidationException
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.RunLauncher
@@ -101,6 +103,7 @@ internal fun ModelHotfixSection(
     var selectedGroup by remember { mutableStateOf<ModelHotfixGroup?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var failedRetryItems by remember { mutableStateOf<List<RemoteModelUpdateItem>>(emptyList()) }
+    var batchSecurityError by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var batchProgress by remember { mutableStateOf<ModelBatchProgress?>(null) }
     var mirrorDownloadProgress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
@@ -145,6 +148,7 @@ internal fun ModelHotfixSection(
 
     fun launchBatchUpdate(targets: List<RemoteModelUpdateItem>) {
         if (targets.isEmpty() || !tryBeginWrite()) return
+        batchSecurityError = null
         batchProgress = ModelBatchProgress(0, targets.size, targets.first().id, ModelBatchPhase.DOWNLOADING)
         scope.launch {
             var shouldRefreshRemote = false
@@ -158,15 +162,33 @@ internal fun ModelHotfixSection(
                         reloadInstalledMeta()
                     },
                 )
-                val failedIdSet = report.failed.map { it.modelId.lowercase(Locale.US) }.toSet()
-                failedRetryItems = targets.filter { it.id.lowercase(Locale.US) in failedIdSet }
+                val sigFailure = report.failed.firstOrNull {
+                    it.code == ModelHotfixRejectionCode.SIGNATURE_MISSING || it.code == ModelHotfixRejectionCode.SIGNATURE_INVALID
+                }
+                val retryableFailedIds = report.failed
+                    .filterNot {
+                        it.code == ModelHotfixRejectionCode.SIGNATURE_MISSING || it.code == ModelHotfixRejectionCode.SIGNATURE_INVALID
+                    }
+                    .map { it.modelId.lowercase(Locale.US) }
+                    .toSet()
+                failedRetryItems = targets.filter { it.id.lowercase(Locale.US) in retryableFailedIds }
                 selectedIds = selectedIds - report.succeeded.map { it.id }.toSet()
                 shouldRefreshRemote = report.succeeded.isNotEmpty()
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.model_hotfix_toast_batch_done_fmt, report.succeeded.size, report.failed.size),
-                    Toast.LENGTH_LONG,
-                ).show()
+                if (sigFailure != null) {
+                    val sigMsg = formatModelHotfixRejection(context, sigFailure.code, sigFailure.message)
+                    batchSecurityError = sigMsg
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.model_hotfix_toast_single_failed_fmt, sigMsg),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.model_hotfix_toast_batch_done_fmt, report.succeeded.size, report.failed.size),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             } finally {
                 batchProgress = null
                 endWrite()
@@ -210,9 +232,14 @@ internal fun ModelHotfixSection(
                         ).show()
                     },
                     onFailure = { err ->
+                        val msg = if (err is ModelHotfixValidationException) {
+                            formatModelHotfixRejection(context, err.code, err.message.orEmpty())
+                        } else {
+                            err.message.orEmpty()
+                        }
                         Toast.makeText(
                             context,
-                            context.getString(R.string.model_hotfix_toast_single_failed_fmt, err.message.orEmpty()),
+                            context.getString(R.string.model_hotfix_toast_single_failed_fmt, msg),
                             Toast.LENGTH_LONG,
                         ).show()
                     },
@@ -283,7 +310,8 @@ internal fun ModelHotfixSection(
                                 }
 
                                 is ModelBundleInstallOutcome.ValidationFailed -> {
-                                    Toast.makeText(context, context.getString(R.string.model_hotfix_toast_single_failed_fmt, outcome.detail), Toast.LENGTH_LONG).show()
+                                    val msg = formatModelHotfixRejection(context, outcome.code, outcome.detail)
+                                    Toast.makeText(context, context.getString(R.string.model_hotfix_toast_single_failed_fmt, msg), Toast.LENGTH_LONG).show()
                                 }
 
                                 is ModelBundleInstallOutcome.Failed -> {
@@ -305,6 +333,21 @@ internal fun ModelHotfixSection(
 
         batchProgress?.let { prog ->
             ModelBatchProgressCard(prog)
+        }
+
+        batchSecurityError?.takeIf { batchProgress == null }?.let { sigErr ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = sigErr,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
+                )
+            }
         }
 
         if (failedRetryItems.isNotEmpty() && batchProgress == null) {
@@ -366,6 +409,7 @@ internal fun ModelHotfixSection(
                             when (res) {
                                 is ModelUpdateCheckResult.Ready -> {
                                     failedRetryItems = emptyList()
+                                    batchSecurityError = null
                                     val bundle = res.report.mirrorBundle
                                     if (bundle != null) {
                                         checkReport = null
@@ -400,6 +444,7 @@ internal fun ModelHotfixSection(
                                     mirrorSnapshot = null
                                     checkReport = null
                                     selectedIds = emptySet()
+                                    batchSecurityError = null
                                     val msg = formatHotfixCheckFailure(context, res.reason, res.detail)
                                     Toast.makeText(
                                         context,
@@ -625,7 +670,7 @@ internal fun ModelHotfixSection(
                                     is SingleModelUpdateOutcome.Failed,
                                     -> {
                                         val errDetail = when (outcome) {
-                                            is SingleModelUpdateOutcome.ValidationFailed -> outcome.detail
+                                            is SingleModelUpdateOutcome.ValidationFailed -> formatModelHotfixRejection(context, outcome.code, outcome.detail)
                                             is SingleModelUpdateOutcome.DownloadFailed -> outcome.failure.message.resolve(context)
                                             is SingleModelUpdateOutcome.Failed -> outcome.message.resolve(context)
                                             is SingleModelUpdateOutcome.Installed -> ""

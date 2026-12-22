@@ -37,6 +37,8 @@ param(
     [switch]$ModelsFp32,
     [ValidateSet("all", "720p", "1080p")]
     [string]$Baseline = "all",
+    [string]$Ed25519PrivateKeyPath = "",
+    [string]$Ed25519KeyId = "",
     [switch]$VerifyOnly
 )
 
@@ -87,6 +89,28 @@ $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | Convert
 $version = [string]$manifest.version
 if ([string]::IsNullOrWhiteSpace($version)) {
     throw "manifest.json 缺少有效的 version 字段。"
+}
+
+function Invoke-SignHotfixManifest {
+    param([Parameter(Mandatory = $true)][ValidateSet("hotfix", "model")][string]$Kind, [Parameter(Mandatory = $true)][string]$ManifestPath)
+    $useKeyFile = -not [string]::IsNullOrWhiteSpace($Ed25519PrivateKeyPath)
+    $useKeyEnv = (-not $useKeyFile) -and (-not [string]::IsNullOrWhiteSpace($env:PETIT_HOTFIX_ED25519_PRIVATE_KEY))
+    if (-not $useKeyFile -and -not $useKeyEnv) { return }
+    $resolvedKeyId = if (-not [string]::IsNullOrWhiteSpace($Ed25519KeyId)) { $Ed25519KeyId.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:PETIT_HOTFIX_ED25519_KEY_ID)) { $env:PETIT_HOTFIX_ED25519_KEY_ID.Trim() } else { "v1" }
+    $signScript = Join-Path $PSScriptRoot "sign_manifest.py"
+    if (-not (Test-Path -LiteralPath $signScript -PathType Leaf)) { throw "缺少清单签名脚本：$signScript" }
+    $pyCmd = if ($IsWindows) { Get-Command python -ErrorAction SilentlyContinue } else { Get-Command python3 -ErrorAction SilentlyContinue }
+    if ($null -eq $pyCmd) { $pyCmd = if ($IsWindows) { Get-Command python3 -ErrorAction SilentlyContinue } else { Get-Command python -ErrorAction SilentlyContinue } }
+    if ($null -eq $pyCmd) { throw "需要 Python 3 运行 $signScript 以签名热更新清单。" }
+    $signArgs = @($signScript, "--kind", $Kind, "--manifest", $ManifestPath, "--key-id", $resolvedKeyId)
+    if ($useKeyFile) {
+        if (-not (Test-Path -LiteralPath $Ed25519PrivateKeyPath -PathType Leaf)) { throw "Ed25519 私钥文件不存在：$Ed25519PrivateKeyPath" }
+        $signArgs += @("--private-key-file", $Ed25519PrivateKeyPath)
+    } else {
+        $signArgs += @("--private-key-env", "PETIT_HOTFIX_ED25519_PRIVATE_KEY")
+    }
+    & $pyCmd.Source @signArgs
+    if ($LASTEXITCODE -ne 0) { throw "Ed25519 签名失败（kind=$Kind, exit=$LASTEXITCODE）。" }
 }
 
 # 独立模型热更打包模式（-ModelHotfix）：支持单模型（-ModelIds）与按组分批（-ModelGroup）生成
@@ -221,6 +245,8 @@ if ($ModelHotfix.IsPresent) {
     $manifestJson = (($manifestObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"
     $manifestOutPath = Join-Path $resolvedOutDir "petitmeow-models-manifest-v$verTag.json"
     [IO.File]::WriteAllText($manifestOutPath, $manifestJson, $utf8NoBom)
+    Invoke-SignHotfixManifest -Kind "model" -ManifestPath $manifestOutPath
+    $signedModelManifestBytes = [IO.File]::ReadAllBytes($manifestOutPath)
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -229,10 +255,9 @@ if ($ModelHotfix.IsPresent) {
     if (Test-Path -LiteralPath $packZipPath) { Remove-Item -LiteralPath $packZipPath -Force }
     $zipArchive = [System.IO.Compression.ZipFile]::Open($packZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $metaBytes = $utf8NoBom.GetBytes($manifestJson)
         $metaEntry = $zipArchive.CreateEntry("model-pack.json", [System.IO.Compression.CompressionLevel]::Optimal)
         $ms = $metaEntry.Open()
-        try { $ms.Write($metaBytes, 0, $metaBytes.Length) } finally { $ms.Dispose() }
+        try { $ms.Write($signedModelManifestBytes, 0, $signedModelManifestBytes.Length) } finally { $ms.Dispose() }
 
         foreach ($entry in $catalogEntries) {
             [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
@@ -679,6 +704,17 @@ if ($VerifyOnly.IsPresent) {
 
 $resolvedOutDir = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
 New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
+
+if ($null -ne $hotfixMetaBytes) {
+    $tmpHotfixPath = Join-Path $resolvedOutDir (".hotfix-sign-" + [Guid]::NewGuid().ToString("N") + ".json")
+    try {
+        [IO.File]::WriteAllBytes($tmpHotfixPath, $hotfixMetaBytes)
+        Invoke-SignHotfixManifest -Kind "hotfix" -ManifestPath $tmpHotfixPath
+        $hotfixMetaBytes = [IO.File]::ReadAllBytes($tmpHotfixPath)
+    } finally {
+        if (Test-Path -LiteralPath $tmpHotfixPath) { Remove-Item -LiteralPath $tmpHotfixPath -Force }
+    }
+}
 
 $zipName = if ($ModelsFp32.IsPresent) {
     "PetitMeow-models-fp32-v$version.zip"

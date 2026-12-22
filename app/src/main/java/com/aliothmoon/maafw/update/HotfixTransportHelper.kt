@@ -5,6 +5,8 @@ import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.MiscConstants
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.project.ModelHotfixGroup
+import com.aliothmoon.maafw.project.ModelPackManifestEntry
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
 import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
@@ -301,5 +303,40 @@ internal object HotfixTransportHelper {
         check(completed) { "Idle gate did not execute install block" }
         @Suppress("UNCHECKED_CAST")
         return result as T
+    }
+
+    /** 解析单模型直链下载端点（优先清单 `url`，次选 `asset_name` 精确匹配，最后按标准资产名前缀匹配）。 */
+    fun resolveDirectModelUrl(
+        entry: ModelPackManifestEntry,
+        id: String,
+        assets: List<GitHubReleasesApi.Asset>,
+    ): String? {
+        entry.url?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { return it }
+        entry.assetName?.trim()?.takeIf(String::isNotEmpty)?.let { explicitName ->
+            assets.firstOrNull { it.name.equals(explicitName, ignoreCase = true) }?.let { return it.downloadUrl }
+        }
+        val prefix = "petitmeow-model-$id-v"
+        return assets.firstOrNull { asset ->
+            asset.name.startsWith(prefix, ignoreCase = true) &&
+                (asset.name.endsWith(".onnx", ignoreCase = true) || asset.name.endsWith(".txt", ignoreCase = true))
+        }?.downloadUrl
+    }
+
+    /** 为指定模型与分组查找对应的 Release 打包 zip 资产（分组包 > 单模型包 > 全量兜底包）。 */
+    fun findPackAssetForModel(
+        id: String,
+        group: ModelHotfixGroup,
+        assets: List<GitHubReleasesApi.Asset>,
+    ): GitHubReleasesApi.Asset? {
+        val groupPrefix = "petitmeow-model-pack-${group.wire}-v"
+        assets.firstOrNull { it.name.startsWith(groupPrefix, ignoreCase = true) && it.name.endsWith(".zip", ignoreCase = true) }
+            ?.let { return it }
+        val singlePrefix = "petitmeow-model-pack-single-$id-v"
+        assets.firstOrNull { it.name.startsWith(singlePrefix, ignoreCase = true) && it.name.endsWith(".zip", ignoreCase = true) }
+            ?.let { return it }
+        return assets.firstOrNull {
+            it.name.startsWith("petitmeow-model-pack-all-v", ignoreCase = true) &&
+                it.name.endsWith(".zip", ignoreCase = true)
+        }
     }
 }

@@ -1,5 +1,10 @@
 package com.aliothmoon.maafw.project
 
+import com.aliothmoon.maafw.BuildConfig
+import io.github.huanxin886.petitmeow.core.crypto.HotfixManifestSignature
+import io.github.huanxin886.petitmeow.core.crypto.ManifestSignatureOutcome
+import io.github.huanxin886.petitmeow.core.crypto.ModelCanonicalEntry
+import timber.log.Timber
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -19,6 +24,121 @@ internal object ModelHotfixSecurityGates {
 
     /** `model/ocr/keys.txt` 独立体积上限（4 MiB），严禁复用 128 MiB 单模型上限导致整块解码 OOM。 */
     const val MAX_OCR_KEYS_BYTES = ModelHotfixConstants.MAX_OCR_KEYS_BYTES
+
+    /**
+     * 校验 `model-pack.json` 或远端 `petitmeow-models-manifest-v*.json` 的 Ed25519 非对称数字签名。
+     * - 仅当公钥环为空白时允许打印 `Timber.w` 降级日志并回退至 SHA-256；非空但格式非法必须 fail-closed 拒收；
+     * - 在线来源必须携带可信签名（含缺失 `model-pack.json` 的裸 zip 均拒收，防止删清单降级绕过）；
+     * - 本地来源无签名时向后兼容放行，但若携带签名块则严格验签。
+     */
+    fun verifyManifestSignature(
+        manifest: ModelPackManifest?,
+        source: HotfixSource,
+        trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
+    ) {
+        if (trustedPublicKeysSpec.isBlank()) {
+            Timber.w("Model hotfix Ed25519 trusted public keys not configured; falling back to SHA-256 verification only")
+            return
+        }
+        val parsedKeys = HotfixManifestSignature.parseTrustedPublicKeysStrict(trustedPublicKeysSpec)
+        if (parsedKeys.keys.isEmpty() || parsedKeys.hasErrors) {
+            Timber.e(
+                "Model hotfix Ed25519 trusted public key ring is malformed (valid=%d, invalid=%d); failing closed",
+                parsedKeys.keys.size,
+                parsedKeys.invalidEntries.size,
+            )
+            throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SIGNATURE_INVALID,
+                "Malformed Ed25519 trusted public key ring configuration",
+            )
+        }
+        val sig = manifest?.signature
+        val payload = manifest?.let {
+            HotfixManifestSignature.buildModelManifestCanonicalPayload(
+                schemaVersion = it.schemaVersion,
+                version = it.version,
+                minAgentAbiRev = it.minAgentAbiRev,
+                scope = it.scope,
+                models = it.models.map { m ->
+                    ModelCanonicalEntry(
+                        id = m.id,
+                        role = m.role,
+                        group = m.group,
+                        path = m.path,
+                        precision = m.precision,
+                        version = m.version,
+                        size = m.size,
+                        sha256 = m.sha256,
+                        minAgentAbiRev = m.minAgentAbiRev,
+                        assetName = m.assetName.orEmpty(),
+                    )
+                },
+            )
+        }
+        val outcome = HotfixManifestSignature.verifySignedPayload(
+            payload = payload,
+            alg = sig?.alg,
+            keyId = sig?.keyId,
+            signatureValue = sig?.value,
+            hasSignatureBlock = sig != null,
+            isLocalSource = source == HotfixSource.LOCAL_ZIP,
+            trustedKeys = parsedKeys.keys,
+        )
+        when (outcome) {
+            ManifestSignatureOutcome.VERIFIED,
+            ManifestSignatureOutcome.SKIPPED_UNSIGNED_LOCAL,
+            ManifestSignatureOutcome.SKIPPED_NO_TRUSTED_KEYS,
+            -> Unit
+
+            ManifestSignatureOutcome.REJECTED_MISSING -> throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SIGNATURE_MISSING,
+                "Online model hotfix manifest is missing a required Ed25519 signature",
+            )
+
+            ManifestSignatureOutcome.REJECTED_UNSUPPORTED_ALG -> throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SIGNATURE_INVALID,
+                "Unsupported model manifest signature algorithm: ${sig?.alg.orEmpty()}",
+            )
+
+            ManifestSignatureOutcome.REJECTED_UNKNOWN_KEY_ID -> throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SIGNATURE_INVALID,
+                "Model manifest signed by untrusted key_id: ${sig?.keyId.orEmpty()}",
+            )
+
+            ManifestSignatureOutcome.REJECTED_INVALID -> throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SIGNATURE_INVALID,
+                "Model manifest Ed25519 signature verification failed",
+            )
+        }
+    }
+
+    /** 校验模型包内层清单版本号与预期在线候选版本匹配，防止重放旧签包降级。 */
+    fun verifyExpectedVersion(expectedVersion: String?, actualVersion: String) {
+        val expected = expectedVersion?.trim()?.takeIf(String::isNotEmpty) ?: return
+        if (!HotfixSecurityGates.hotfixVersionsMatch(expected, actualVersion)) {
+            throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.INVALID_MANIFEST,
+                "Model pack manifest version mismatch (possible replay): expected=$expected actual=$actualVersion",
+            )
+        }
+    }
+
+    fun validateExpectedArchiveSha256(expectedRaw: String?, requireDigest: Boolean): String? {
+        if (expectedRaw.isNullOrBlank()) {
+            if (requireDigest) {
+                throw ModelHotfixValidationException(
+                    ModelHotfixRejectionCode.SHA256_MISSING,
+                    "Expected archive SHA-256 digest is required for online model pack installation",
+                )
+            }
+            return null
+        }
+        return HotfixSecurityGates.normalizeSha256(expectedRaw)
+            ?: throw ModelHotfixValidationException(
+                ModelHotfixRejectionCode.SHA256_MISMATCH,
+                "Expected archive SHA-256 is not valid 64-hex",
+            )
+    }
 
     fun sanitizeAllowedModelPath(rawPath: String): String {
         val clean = try {
@@ -119,13 +239,12 @@ internal object ModelHotfixSecurityGates {
         return payloadVarint <= remaining
     }
 
-    fun verifyOptionalArchiveSha256(actualSha: String, expectedRaw: String?) {
-        if (expectedRaw.isNullOrBlank()) return
-        val expected = HotfixSecurityGates.normalizeSha256(expectedRaw)
-            ?: throw ModelHotfixValidationException(
-                ModelHotfixRejectionCode.SHA256_MISMATCH,
-                "Expected archive SHA-256 is not valid 64-hex",
-            )
+    fun verifyOptionalArchiveSha256(
+        actualSha: String,
+        expectedRaw: String?,
+        requireDigest: Boolean = false,
+    ) {
+        val expected = validateExpectedArchiveSha256(expectedRaw, requireDigest) ?: return
         if (actualSha != expected) {
             throw ModelHotfixValidationException(
                 ModelHotfixRejectionCode.SHA256_MISMATCH,

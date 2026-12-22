@@ -32,6 +32,7 @@ import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersionAndSource
 import com.aliothmoon.maafw.project.HotfixInstalledMeta
 import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.HotfixSource
+import com.aliothmoon.maafw.project.HotfixValidationException
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.project.ResourceFileManager
@@ -153,9 +154,14 @@ internal fun HotfixUpdateSection(
                         ).show()
                     },
                     onFailure = { err ->
+                        val msg = if (err is HotfixValidationException) {
+                            formatHotfixRejection(context, err.code, err.message.orEmpty())
+                        } else {
+                            err.message.orEmpty()
+                        }
                         Toast.makeText(
                             context,
-                            context.getString(R.string.hotfix_toast_install_failed_fmt, err.message.orEmpty()),
+                            context.getString(R.string.hotfix_toast_install_failed_fmt, msg),
                             Toast.LENGTH_LONG,
                         ).show()
                     },
@@ -320,11 +326,12 @@ internal fun HotfixUpdateSection(
                                     }
 
                                     is HotfixInstallOutcome.ValidationFailed -> {
+                                        val msg = formatHotfixRejection(context, outcome.code, outcome.detail)
                                         Toast.makeText(
                                             context,
                                             context.getString(
                                                 R.string.hotfix_toast_install_failed_fmt,
-                                                outcome.detail,
+                                                msg,
                                             ),
                                             Toast.LENGTH_LONG,
                                         ).show()
