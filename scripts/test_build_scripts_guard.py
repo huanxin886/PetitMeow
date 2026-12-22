@@ -175,6 +175,103 @@ class ScriptHygieneStaticTests(unittest.TestCase):
             self.assertFalse(ok4)
             self.assertTrue(any("splits.abi" in e for e in errs4), msg=errs4)
 
+    def test_build_resource_pack_hotfix_mode_excludes_onnx_and_writes_valid_hotfix_json(self) -> None:
+        if not PWSH_BIN:
+            self.skipTest("pwsh not available")
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            proc = subprocess.run(
+                [
+                    PWSH_BIN,
+                    "-NoProfile",
+                    "-File",
+                    str(SCRIPTS_DIR / "build-resource-pack.ps1"),
+                    "-Hotfix",
+                    "-HotfixVersion",
+                    "0.3.11-beta.1+hf.test",
+                    "-OutDir",
+                    str(out_dir),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            zips = list(out_dir.glob("petitmeow-hotfix-*.zip"))
+            self.assertEqual(len(zips), 1, msg=f"Expected 1 hotfix zip, found {zips}")
+            zip_path = zips[0]
+            sha_path = Path(str(zip_path) + ".sha256")
+            self.assertTrue(sha_path.is_file())
+            actual_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            self.assertTrue(sha_path.read_text(encoding="utf-8").startswith(actual_sha))
+
+            with zipfile.ZipFile(zip_path) as zf:
+                names = set(zf.namelist())
+                self.assertIn("hotfix.json", names)
+                self.assertIn("interface.json", names)
+                self.assertFalse(any(n.lower().endswith(".onnx") for n in names))
+                meta = json.loads(zf.read("hotfix.json").decode("utf-8"))
+                self.assertEqual(meta["schema_version"], 1)
+                self.assertEqual(meta["hotfix_version"], "0.3.11-beta.1+hf.test")
+                self.assertGreaterEqual(int(meta["min_agent_abi_rev"]), 2026122208)
+                self.assertGreater(len(meta["files"]), 100)
+                # 抽验 3 个条目的字节大小与 SHA-256 精确一致
+                for entry in meta["files"][:3]:
+                    raw = zf.read(entry["path"])
+                    self.assertEqual(len(raw), entry["size"])
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(), entry["sha256"])
+
+    def test_build_resource_pack_model_hotfix_single_and_batch_pack(self) -> None:
+        if not PWSH_BIN:
+            self.skipTest("pwsh not available")
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 单模型热更打包（仅 reticle_cls_int8）
+            single_dir = Path(td) / "single"
+            p1 = subprocess.run(
+                [
+                    PWSH_BIN, "-NoProfile", "-File", str(SCRIPTS_DIR / "build-resource-pack.ps1"),
+                    "-ModelHotfix", "-ModelIds", "reticle_cls_int8",
+                    "-HotfixVersion", "0.3.11-beta.1+m1", "-OutDir", str(single_dir),
+                ],
+                cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(p1.returncode, 0, msg=p1.stderr + p1.stdout)
+            z1 = list(single_dir.glob("petitmeow-model-pack-single-reticle_cls_int8-*.zip"))
+            self.assertEqual(len(z1), 1)
+            with zipfile.ZipFile(z1[0]) as zf:
+                meta = json.loads(zf.read("model-pack.json").decode("utf-8"))
+                self.assertEqual(len(meta["models"]), 1)
+                m = meta["models"][0]
+                self.assertEqual(m["id"], "reticle_cls_int8")
+                self.assertEqual(m["group"], "fishing")
+                self.assertEqual(hashlib.sha256(zf.read(m["path"])).hexdigest(), m["sha256"])
+
+            # 2) 按组分批模型热更打包（woodcutting 组：chop_tile_seg_int8 + chop_viewgen_seg_int8）
+            batch_dir = Path(td) / "batch"
+            p2 = subprocess.run(
+                [
+                    PWSH_BIN, "-NoProfile", "-File", str(SCRIPTS_DIR / "build-resource-pack.ps1"),
+                    "-ModelHotfix", "-ModelGroup", "woodcutting", "-OutDir", str(batch_dir),
+                ],
+                cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(p2.returncode, 0, msg=p2.stderr + p2.stdout)
+            z2 = list(batch_dir.glob("petitmeow-model-pack-woodcutting-*.zip"))
+            self.assertEqual(len(z2), 1)
+            with zipfile.ZipFile(z2[0]) as zf:
+                meta2 = json.loads(zf.read("model-pack.json").decode("utf-8"))
+                ids = {item["id"] for item in meta2["models"]}
+                self.assertEqual(ids, {"chop_tile_seg_int8", "chop_viewgen_seg_int8"})
+                for item in meta2["models"]:
+                    self.assertEqual(hashlib.sha256(zf.read(item["path"])).hexdigest(), item["sha256"])
+
 
 @unittest.skipUnless(PWSH_BIN, "pwsh not available in PATH")
 class PowerShellGuardrailTests(unittest.TestCase):

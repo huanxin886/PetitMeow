@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.update.HotfixUpdateService
+import com.aliothmoon.maafw.update.ModelHotfixUpdateService
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.UpdateService
 import com.aliothmoon.maafw.util.HttpClientHelper
@@ -19,6 +21,8 @@ class UpdateModuleTest {
             koin.get<HttpClientHelper>()
             koin.get<UpdateService>()
             koin.get<OkHttpUpdateDownloader>()
+            koin.get<HotfixUpdateService>()
+            koin.get<ModelHotfixUpdateService>()
         } finally {
             koin.close()
         }

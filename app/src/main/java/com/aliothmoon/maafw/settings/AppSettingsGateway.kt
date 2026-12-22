@@ -249,6 +249,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW
     suspend fun setExperimentalTasksEnabled(enabled: Boolean) = Unit
 
+    /** 启动时自动检查轻量热更新；默认关闭（零静默联网）。 */
+    val autoCheckHotfix: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_CHECK_HOTFIX_FLOW
+    suspend fun setAutoCheckHotfix(enabled: Boolean) = Unit
+
+    /** Mirror酱 轻量热更新 RID（选填）；为空时走 GitHub 源。 */
+    val mirrorchyanHotfixRid: StateFlow<String>
+        get() = DEFAULT_MIRRORCHYAN_HOTFIX_RID_FLOW
+    suspend fun setMirrorchyanHotfixRid(rid: String) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -290,5 +300,7 @@ interface AppSettingsGateway {
         private val DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW =
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
         private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
+        private val DEFAULT_MIRRORCHYAN_HOTFIX_RID_FLOW = MutableStateFlow("")
     }
 }

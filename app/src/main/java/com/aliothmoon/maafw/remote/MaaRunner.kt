@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.AgentResultChannel
 import com.aliothmoon.maafw.runner.DispatchTaskSpec
 import com.aliothmoon.maafw.runner.MaaNativeHelpers
+import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.PrepareFailureCode
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
@@ -94,6 +95,9 @@ class MaaRunner(
 
     /** 已构建的 resource 对应的路径；变了就重建 */
     private var loadedResourcePaths: List<String> = emptyList()
+
+    /** 已构建的 resource 对应的热更包指纹（archiveSha256）；同路径热更从 v1 升 v2 时强制重建 */
+    private var loadedHotfixFingerprint: String? = null
 
     /**
      * 已建 controller 绑定的 display_id；变了必须重建
@@ -826,10 +830,19 @@ class MaaRunner(
             } ?: return PrepareFailure.of(PrepareFailureCode.DISPLAY_NOT_STARTED, "virtual display not started")
         }
 
-        val effectiveResourcePaths = projectRoot
-            ?.let { PetitAgentEnv.appendOverridesLayer(File(it), payload.resourcePaths) }
+        val piRootFile = projectRoot?.let(::File)
+        val effectiveResourcePaths = piRootFile
+            ?.let { PetitAgentEnv.appendOverridesLayer(it, payload.resourcePaths) }
             ?: payload.resourcePaths
-        if (resource == null || loadedResourcePaths != effectiveResourcePaths) {
+        val currentHotfixFingerprint = piRootFile?.let(HotfixOverlayManager::combinedOverlayFingerprint)
+        if (shouldRebuildMaaResource(
+                hasResource = resource != null,
+                loadedResourcePaths = loadedResourcePaths,
+                effectiveResourcePaths = effectiveResourcePaths,
+                loadedHotfixFingerprint = loadedHotfixFingerprint,
+                currentHotfixFingerprint = currentHotfixFingerprint,
+            )
+        ) {
             releaseResource(lib)
             val res = lib.MaaResourceCreate()
                 ?: return PrepareFailure.of(PrepareFailureCode.RESOURCE_CREATE, "MaaResourceCreate failed")
@@ -843,6 +856,7 @@ class MaaRunner(
             }
             resource = res
             loadedResourcePaths = effectiveResourcePaths
+            loadedHotfixFingerprint = currentHotfixFingerprint
         }
 
         prepareAgents(lib, payload)?.let { return it }
@@ -1311,6 +1325,7 @@ class MaaRunner(
         resource?.let(lib::MaaResourceDestroy)
         resource = null
         loadedResourcePaths = emptyList()
+        loadedHotfixFingerprint = null
     }
 
     private inline fun notify(block: IMaaRunnerCallback.() -> Unit) {
@@ -1407,6 +1422,21 @@ internal fun canReuseLoadedAgents(
         loadedPiEnv == requestedPiEnv &&
         activeCount == requestedAgents.size &&
         allAlive()
+
+/**
+ * 判定当前 [MaaRunner] 缓存的 `MaaResource` 是否必须销毁重建：
+ * 除资源句柄未就绪或路径列表变化外，当 `pi/hotfix` 的内容指纹（`archiveSha256`）从 v1 变更到 v2 或被回滚为 null 时，
+ * 即使 `effectiveResourcePaths` 字符串列表完全相同，也必须强制释放并重新加载 `MaaResource`。
+ */
+internal fun shouldRebuildMaaResource(
+    hasResource: Boolean,
+    loadedResourcePaths: List<String>,
+    effectiveResourcePaths: List<String>,
+    loadedHotfixFingerprint: String?,
+    currentHotfixFingerprint: String?,
+): Boolean = !hasResource ||
+    loadedResourcePaths != effectiveResourcePaths ||
+    loadedHotfixFingerprint != currentHotfixFingerprint
 
 /** 透传至 [MaaNativeHelpers.awaitAgentConnect]，保持特权端既有包级调用面与回归单测零变动。 */
 internal fun awaitAgentConnect(

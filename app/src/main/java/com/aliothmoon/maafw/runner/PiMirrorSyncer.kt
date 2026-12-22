@@ -173,20 +173,59 @@ internal fun resolveEffectiveResourcePaths(
     if (!mirrored) {
         return PetitAgentEnv.appendOverridesLayer(localPiRoot, basePaths)
     }
-    // 镜像目录在 /data/local/tmp 下主应用侧不可读，因此按本地可读的 localPiRoot 探测 overrides 层并映射至 effectivePiRoot
-    val localOverridesDir = PetitAgentEnv.findEffectiveOverridesResourceDir(localPiRoot) ?: return basePaths
+    // 镜像目录在 /data/local/tmp 下主应用侧不可读，因此按本地可读的 localPiRoot 探测叠加层并映射至 effectivePiRoot
     val localBase = runCatching { localPiRoot.canonicalFile }.getOrDefault(localPiRoot.absoluteFile)
-    val overridesCanon = runCatching { localOverridesDir.canonicalFile }.getOrDefault(localOverridesDir.absoluteFile)
-    val relOverrides = runCatching { overridesCanon.relativeTo(localBase).path }.getOrNull()
-        ?.takeIf { it.isNotBlank() && !it.startsWith("..") }
-        ?: return basePaths
-    val mappedOverrides = File(effectivePiRoot, relOverrides)
-    val mappedAbs = mappedOverrides.absolutePath
-    val mappedCanon = runCatching { mappedOverrides.canonicalPath }.getOrDefault(mappedAbs)
-    val alreadyPresent = basePaths.any { existing ->
-        existing == mappedAbs || runCatching { File(existing).canonicalPath }.getOrDefault(existing) == mappedCanon
+    val has1080p = PetitAgentEnv.has1080pBundleLayer(basePaths)
+    val localHotfixDirs = listOfNotNull(
+        PetitAgentEnv.hotfixResourceDir(localPiRoot).takeIf { it.isDirectory },
+        if (has1080p) PetitAgentEnv.hotfixResource1080pDir(localPiRoot).takeIf { it.isDirectory } else null,
+        PetitAgentEnv.modelHotfixDir(localPiRoot).takeIf { PetitAgentEnv.hasEffectiveModelHotfixFiles(localPiRoot) },
+    )
+    val localOverridesDir = PetitAgentEnv.findEffectiveOverridesResourceDir(localPiRoot)
+    if (localHotfixDirs.isEmpty() && localOverridesDir == null) return basePaths
+
+    fun mapLocalToEffective(localDir: File): File? {
+        val dirCanon = runCatching { localDir.canonicalFile }.getOrDefault(localDir.absoluteFile)
+        val relPath = runCatching { dirCanon.relativeTo(localBase).path }.getOrNull()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("..") }
+            ?: return null
+        return File(effectivePiRoot, relPath)
     }
-    return if (alreadyPresent) basePaths else basePaths + mappedAbs
+
+    val result = basePaths.toMutableList()
+    val mappedOverrides = localOverridesDir?.let(::mapLocalToEffective)
+    val overridesRoot = File(effectivePiRoot, PetitAgentEnv.OVERRIDES_DIR_NAME)
+    val overridesNested = File(overridesRoot, "resource")
+    // 先抽离 basePaths 中可能预存的 overrides 层，保证最终 6 层顺序严格自洽
+    val extractedOverrides = mutableListOf<String>()
+    val iter = result.iterator()
+    while (iter.hasNext()) {
+        val existing = iter.next()
+        val isOverridesLayer = (mappedOverrides != null && PetitAgentEnv.sameDirectoryPath(existing, mappedOverrides)) ||
+            PetitAgentEnv.sameDirectoryPath(existing, overridesRoot) ||
+            PetitAgentEnv.sameDirectoryPath(existing, overridesNested)
+        if (isOverridesLayer) {
+            extractedOverrides += existing
+            iter.remove()
+        }
+    }
+
+    for (localDir in localHotfixDirs) {
+        val mappedDir = mapLocalToEffective(localDir) ?: continue
+        if (result.none { PetitAgentEnv.sameDirectoryPath(it, mappedDir) }) {
+            result += mappedDir.absolutePath
+        }
+    }
+
+    for (overridePath in extractedOverrides) {
+        if (result.none { PetitAgentEnv.sameDirectoryPath(it, File(overridePath)) }) {
+            result += overridePath
+        }
+    }
+    if (mappedOverrides != null && result.none { PetitAgentEnv.sameDirectoryPath(it, mappedOverrides) }) {
+        result += mappedOverrides.absolutePath
+    }
+    return result
 }
 
 /**
@@ -234,6 +273,7 @@ internal fun resolveEffectivePiEnv(
         traceId = traceId,
         spanId = spanId,
         runId = runId,
+        probePiRoot = localPiRoot,
     )
     return buildMap {
         put(PiAgentEnv.USER_DATA_DIR_KEY, effectivePiRoot.absolutePath)

@@ -411,6 +411,8 @@ internal object PiMirror {
     private fun shouldHashContent(relativePath: String, size: Long): Boolean =
         relativePath == INTERFACE_JSON ||
             relativePath.startsWith("overrides/") ||
+            relativePath.startsWith("hotfix/") ||
+            (relativePath.startsWith("model-hotfix/") && relativePath.endsWith(".json")) ||
             size <= CONTENT_HASH_THRESHOLD_BYTES
 
     private fun resolveTargetNoSymlink(stagingCanon: File, stagingPrefix: String, cleanName: String): File {

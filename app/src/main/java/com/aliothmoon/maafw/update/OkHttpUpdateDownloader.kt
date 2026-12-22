@@ -44,12 +44,45 @@ class OkHttpUpdateDownloader(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): UpdateDownloadResult = mutex.withLock {
         withContext(MaaDispatchers.IO) {
-            downloadLocked(update, onProgress)
+            downloadLocked(
+                update = update,
+                targetDirProvider = { AppPaths.UPDATES_CACHE_DIR },
+                targetFileBuilder = { expectedDigest -> targetFile(update, expectedDigest) },
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    /** 下载已解析更新产物至指定目录与文件名（供轻量热更补丁包复用 HTTPS、系统代理、取消中断与 SHA-256 校验）。 */
+    suspend fun downloadToFile(
+        update: ResolvedUpdate,
+        targetDir: File,
+        fileName: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): UpdateDownloadResult = mutex.withLock {
+        val targetFile = File(targetDir, fileName)
+        try {
+            withContext(MaaDispatchers.IO) {
+                downloadLocked(
+                    update = update,
+                    targetDirProvider = { targetDir },
+                    targetFileBuilder = { targetFile },
+                    deleteTargetOnCancel = true,
+                    onProgress = onProgress,
+                )
+            }
+        } catch (e: CancellationException) {
+            // 若在 move(part, target) 之后、withContext 返回调用方前被取消，清理已落盘目标临时文件
+            runCatching { targetFile.delete() }
+            throw e
         }
     }
 
     private suspend fun downloadLocked(
         update: ResolvedUpdate,
+        targetDirProvider: () -> File,
+        targetFileBuilder: (expectedDigest: String) -> File,
+        deleteTargetOnCancel: Boolean = false,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): UpdateDownloadResult {
         val url = try {
@@ -63,14 +96,16 @@ class OkHttpUpdateDownloader(
 
         val expectedDigest = normalizeDigest(update.sha256)
             ?: return failed(UpdateDownloadFailure.INVALID_DIGEST)
-        val target = targetFile(update, expectedDigest)
+        val targetDir = targetDirProvider()
+        val target = targetFileBuilder(expectedDigest)
         val part = File(target.path + PART_EXTENSION)
         var call: Call? = null
+        var movedToTarget = false
         try {
             if (target.isFile && digestOf(target) == expectedDigest) {
                 return downloaded(update, target, expectedDigest)
             }
-            if (!prepareDirectory()) {
+            if (!prepareDirectory(targetDir)) {
                 return failed(UpdateDownloadFailure.STORAGE)
             }
             if (target.isFile && !target.delete()) {
@@ -158,7 +193,10 @@ class OkHttpUpdateDownloader(
                         if (downloadedBytes != lastProgressBytes) {
                             onProgress(downloadedBytes, totalLength)
                         }
+                        coroutineContext.ensureActive()
                         move(part, target)
+                        movedToTarget = true
+                        coroutineContext.ensureActive()
                         downloaded(update, target, actualDigest)
                     }
                 } finally {
@@ -168,6 +206,9 @@ class OkHttpUpdateDownloader(
             }
         } catch (e: CancellationException) {
             call?.cancel()
+            if (deleteTargetOnCancel && movedToTarget) {
+                runCatching { target.delete() }
+            }
             throw e
         } catch (e: UpdateDownloadException) {
             return failed(e.failure, e.detail, e.message)
@@ -193,8 +234,8 @@ class OkHttpUpdateDownloader(
             .get()
             .build()
 
-    private fun prepareDirectory(): Boolean = try {
-        with(AppPaths.UPDATES_CACHE_DIR) { mkdirs() || isDirectory }
+    private fun prepareDirectory(dir: File): Boolean = try {
+        with(dir) { mkdirs() || isDirectory }
     } catch (_: SecurityException) {
         false
     }

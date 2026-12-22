@@ -279,6 +279,11 @@ class ResourceFileManager(
         writePiMetadataAtomically(rootsFile, bundled.rootEntries.joinToString("\n"))
         writePiMetadataAtomically(sourceFile, PiInstaller.SOURCE_BUNDLED)
         writePiMetadataAtomically(markerFile, bundledMarker())
+        HotfixOverlayManager.retireIfSupersededByBundled(
+            baseDir = base,
+            currentBundledSha = bundled.manifestSha256,
+            currentBundledVersion = HotfixOverlayManager.readBundledVersionFromPiRoot(piRoot),
+        )
 
         ResourceOperationResult(
             action = ACTION_SYNC_BUNDLED,
@@ -770,6 +775,12 @@ class ResourceFileManager(
                 val name = child.name
                 name.startsWith("pi.staging.") ||
                     name.startsWith("pi.backup.") ||
+                    name.startsWith("pi.hotfix.staging.") ||
+                    name.startsWith("pi.hotfix.backup.") ||
+                    name.startsWith("pi.hotfix.retire.") ||
+                    name.startsWith("pi.model-hotfix.staging.") ||
+                    name.startsWith("pi.model-hotfix.backup.") ||
+                    name.startsWith("pi.model-hotfix.retire.") ||
                     name == LEGACY_FINGERPRINT_NAME ||
                     (name.startsWith("pi.") && name.endsWith(".tmp"))
             }

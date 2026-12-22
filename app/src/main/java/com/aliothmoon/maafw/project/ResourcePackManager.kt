@@ -4,14 +4,21 @@ import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * 本地 `petitmeow-resource.zip` 热导入与恢复内置包管理器。
@@ -27,14 +34,12 @@ object ResourcePackManager {
     data class ImportResult(
         val fileCount: Int,
         val rootEntries: Set<String>,
+        /** 为 true 表示识别为轻量热更/精简无模型包并自动叠加至 `pi/hotfix/`，未清空内置 ONNX 模型。 */
+        val installedAsHotfix: Boolean = false,
+        val hotfixVersion: String? = null,
     )
 
-    @OptIn(ExperimentalSerializationApi::class)
-    private val lenientJson = Json {
-        ignoreUnknownKeys = true
-        allowComments = true
-        allowTrailingComma = true
-    }
+    private val lenientJson = AppJson.Lenient
 
     fun isCustomPackInstalled(baseDir: File = AppPaths.ROOT): Boolean {
         val sourceFile = File(baseDir, PiInstaller.PI_SOURCE_NAME)
@@ -82,12 +87,33 @@ object ResourcePackManager {
         var committed = false
 
         try {
-            val extracted = ZipSafety.extractSafely(input, staging)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val digestInput = DigestInputStream(input, digest)
+            val extracted = ZipSafety.extractSafely(NonClosingInputStream(digestInput), staging)
+            drainStream(digestInput)
+            val archiveSha256 = digest.digest().toLowerHex()
             if (extracted.isEmpty()) {
                 throw PiUnpackException("Resource archive is empty")
             }
 
             val payloadRoot = resolvePayloadRoot(staging)
+            if (shouldRouteToHotfixOverlay(payloadRoot, target)) {
+                val installed = HotfixOverlayManager.installFromStagedLocked(
+                    payloadRoot = payloadRoot,
+                    archiveSha256 = archiveSha256,
+                    source = HotfixSource.LOCAL_ZIP,
+                    expectedArchiveSha256 = null,
+                    baseDir = baseDir,
+                    baseBundledManifestSha256 = fallbackBaseSha,
+                )
+                return ImportResult(
+                    fileCount = installed.meta.fileCount,
+                    rootEntries = setOf(HotfixConstants.HOTFIX_DIR_NAME),
+                    installedAsHotfix = true,
+                    hotfixVersion = installed.meta.hotfixVersion,
+                )
+            }
+
             validateInterfaceJson(File(payloadRoot, INTERFACE_JSON))
 
             // 收集待替换的非受保护根条目（忽略压缩包内可能误带的 overrides/）
@@ -183,14 +209,62 @@ object ResourcePackManager {
         }
     }
 
-    /** 若根下直接有 interface.json 则用根；否则若仅有一个子目录且含 interface.json 则剥离外层目录 */
+    /** 若根下直接有 interface.json 或 hotfix.json 则用根；否则若仅有一个子目录且含入口文件则剥离外层目录 */
     private fun resolvePayloadRoot(staging: File): File {
-        if (File(staging, INTERFACE_JSON).isFile) return staging
+        if (hasRootAnchor(staging)) return staging
         val top = staging.listFiles().orEmpty().filterNot { it.name == "__MACOSX" }
-        if (top.size == 1 && top[0].isDirectory && File(top[0], INTERFACE_JSON).isFile) {
+        if (top.size == 1 && top[0].isDirectory && hasRootAnchor(top[0])) {
             return top[0]
         }
         throw PiUnpackException("Resource archive is missing $INTERFACE_JSON")
+    }
+
+    private fun hasRootAnchor(dir: File): Boolean =
+        File(dir, INTERFACE_JSON).isFile || File(dir, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME).isFile
+
+    /**
+     * 轻量热更包自动路由判定：
+     * 1. 含 `hotfix.json` 时一律走 `HotfixOverlayManager` 叠加到 `pi/hotfix/`；
+     * 2. 不含任何 `*.onnx` 模型且（`manifest.json` 标记为 lite/hotfix 或排除了模型，或现有 `pi/` 已含 ONNX 模型）时，
+     *    自动路由至 `pi/hotfix/` 以保护 31 MiB 内置 ONNX 模型不被清空；
+     * 3. 全量含模型自定义资源包及既有精简全量单测夹具维持原全量替换语义零退化。
+     */
+    private fun shouldRouteToHotfixOverlay(payloadRoot: File, existingPiRoot: File): Boolean {
+        if (File(payloadRoot, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME).isFile) return true
+        if (containsOnnxFiles(payloadRoot)) return false
+        if (isLiteOrHotfixManifest(File(payloadRoot, MANIFEST_JSON))) return true
+        return containsOnnxFiles(existingPiRoot)
+    }
+
+    private fun containsOnnxFiles(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        return dir.walkTopDown().any { file ->
+            file.isFile &&
+                file.relativeTo(dir).invariantSeparatorsPath.substringBefore('/') !in PiInstaller.PROTECTED_ROOT_ENTRIES &&
+                file.name.lowercase(Locale.US).endsWith(".onnx")
+        }
+    }
+
+    private fun isLiteOrHotfixManifest(manifestFile: File): Boolean {
+        if (!manifestFile.isFile) return false
+        return runCatching {
+            val obj = lenientJson.parseToJsonElement(manifestFile.readText(Charsets.UTF_8)).jsonObject
+            val variant = obj["pack_variant"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US).orEmpty()
+            if (variant.contains("lite") || variant.contains("hotfix")) return@runCatching true
+            val excluded = obj["excluded_models"] as? JsonArray
+            excluded != null && excluded.isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    private fun drainStream(input: InputStream) {
+        val buf = ByteArray(64 * 1024)
+        while (input.read(buf) >= 0) {
+            // 排空尾部字节，确保整包 SHA-256 覆盖完整 ZIP 流
+        }
+    }
+
+    private class NonClosingInputStream(delegate: InputStream) : FilterInputStream(delegate) {
+        override fun close() = Unit
     }
 
     private fun validateInterfaceJson(file: File) {
@@ -212,4 +286,5 @@ object ResourcePackManager {
     }
 
     private const val INTERFACE_JSON = "interface.json"
+    private const val MANIFEST_JSON = "manifest.json"
 }

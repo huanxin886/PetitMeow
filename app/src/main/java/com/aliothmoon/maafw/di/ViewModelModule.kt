@@ -62,6 +62,7 @@ val viewModelModule = module {
             },
             isConfigurationLocked = { runnerPort.state.value.phase.isBusy },
             deviceConfigProbe = get(),
+            hotfixUpdateService = get(),
         )
     }
 }

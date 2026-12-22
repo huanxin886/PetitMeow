@@ -85,7 +85,7 @@ object ModelVariantScanner {
 
     private const val MIN_VALID_ONNX_BYTES = 8L
 
-    private val LAYER_ROOT_NAMES = listOf("overrides", "resource_1080p", "resource")
+    private val LAYER_ROOT_NAMES = listOf("overrides", "model-hotfix", "resource_1080p", "resource")
 
     /** 默认 AUTO / 回退顺位：优先主力 INT8 模型，缺失时依次回退 FP16 -> FP32。 */
     private val AUTO_PREFERENCE_ORDER: List<ModelPrecision> = listOf(

@@ -310,4 +310,16 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setExperimentalTasksEnabled(enabled: Boolean) {
         experimentalTasksEnabled.value = enabled
     }
+
+    override val autoCheckHotfix = MutableStateFlow(false)
+
+    override suspend fun setAutoCheckHotfix(enabled: Boolean) {
+        autoCheckHotfix.value = enabled
+    }
+
+    override val mirrorchyanHotfixRid = MutableStateFlow("")
+
+    override suspend fun setMirrorchyanHotfixRid(rid: String) {
+        mirrorchyanHotfixRid.value = rid.trim()
+    }
 }

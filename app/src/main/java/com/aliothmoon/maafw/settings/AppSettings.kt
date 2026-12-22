@@ -366,4 +366,12 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val experimentalTasksEnabled: String = "false",
+
+    /** 启动时自动检查轻量热更新；默认关闭（零静默联网，严禁加入 PORTABLE_SETTINGS）。 */
+    @PrefKey(default = "false")
+    val autoCheckHotfix: String = "false",
+
+    /** Mirror酱 轻量热更新资源 ID（选填）；为空时默认走 GitHub Release 源，严禁加入 PORTABLE_SETTINGS。 */
+    @PrefKey(default = "")
+    val mirrorchyanHotfixRid: String = "",
 )

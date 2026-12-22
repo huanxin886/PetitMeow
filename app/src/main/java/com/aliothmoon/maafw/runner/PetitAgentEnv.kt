@@ -27,6 +27,9 @@ object PetitAgentEnv {
     const val KEY_DISPLAY_DPI = "PETIT_DISPLAY_DPI"
     const val KEY_DISPLAY_SHORT_SIDE = "PETIT_DISPLAY_SHORT_SIDE"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
+    const val KEY_HOTFIX_DIR = "PETIT_HOTFIX_DIR"
+    const val KEY_HOTFIX_1080P_DIR = "PETIT_HOTFIX_1080P_DIR"
+    const val KEY_MODEL_HOTFIX_DIR = "PETIT_MODEL_HOTFIX_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
@@ -61,6 +64,8 @@ object PetitAgentEnv {
     private const val MAX_VALID_DISPLAY_SHORT_SIDE = 4320
 
     const val OVERRIDES_DIR_NAME = "overrides"
+    const val HOTFIX_DIR_NAME = "hotfix"
+    const val MODEL_HOTFIX_DIR_NAME = "model-hotfix"
     const val RUNTIME_DIR_NAME = "runtime"
     const val ACCOUNT_SALT_FILE_NAME = "account_salt.bin"
 
@@ -129,6 +134,19 @@ object PetitAgentEnv {
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
+    fun hotfixDir(piRoot: File): File = File(piRoot, HOTFIX_DIR_NAME)
+
+    fun hotfixResourceDir(piRoot: File): File = File(hotfixDir(piRoot), "resource")
+
+    fun hotfixResource1080pDir(piRoot: File): File = File(hotfixDir(piRoot), "resource_1080p")
+
+    fun modelHotfixDir(piRoot: File): File = File(piRoot, MODEL_HOTFIX_DIR_NAME)
+
+    fun hasEffectiveModelHotfixFiles(piRoot: File): Boolean {
+        val modelDir = File(modelHotfixDir(piRoot), "model")
+        return modelDir.isDirectory && modelDir.walkTopDown().any { it.isFile }
+    }
+
     fun accountSaltFile(piRoot: File): File = File(piRoot, ACCOUNT_SALT_FILE_NAME)
 
     /**
@@ -177,6 +195,7 @@ object PetitAgentEnv {
         traceId: String? = null,
         spanId: String? = null,
         runId: String? = null,
+        probePiRoot: File = piRoot,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -185,6 +204,15 @@ object PetitAgentEnv {
             put(KEY_DISPLAY_MODE, effectiveDisplay)
             put(KEY_SAFE_INSETS, insets.format())
             put(KEY_OVERRIDES_DIR, overridesDir(piRoot).absolutePath)
+            if (hotfixResourceDir(probePiRoot).isDirectory) {
+                put(KEY_HOTFIX_DIR, hotfixResourceDir(piRoot).absolutePath)
+            }
+            if (hotfixResource1080pDir(probePiRoot).isDirectory) {
+                put(KEY_HOTFIX_1080P_DIR, hotfixResource1080pDir(piRoot).absolutePath)
+            }
+            if (modelHotfixDir(probePiRoot).isDirectory) {
+                put(KEY_MODEL_HOTFIX_DIR, modelHotfixDir(piRoot).absolutePath)
+            }
             if (effectiveDisplay == "foreground" && insets.refShortSide > 0) {
                 put(KEY_SAFE_INSETS_REF_SHORT_SIDE, insets.refShortSide.toString())
             }
@@ -367,17 +395,55 @@ object PetitAgentEnv {
     }
 
     /**
-     * 解析资源包加载列表：若 `<piRoot>/overrides/resource` 或 `<piRoot>/overrides` 包含有效子目录，
-     * 追加为最后一层（MaaFramework 后加载层覆盖先加载层），并避免重复追加。
+     * 解析资源包加载列表，按严格低->高优先级依次叠加：
+     * `bundled -> [1080p] -> [hotfix/resource] -> [hotfix/resource_1080p（仅当 existingPaths 含 1080p 层）] -> [model-hotfix] -> [overrides]`。
+     * 幂等防重复追加，保证用户本地 `overrides/` 始终处于最高优先级。
      */
     fun appendOverridesLayer(piRoot: File, existingPaths: List<String>): List<String> {
-        val candidate = findEffectiveOverridesResourceDir(piRoot) ?: return existingPaths
-        val abs = candidate.absolutePath
-        val canon = runCatching { candidate.canonicalPath }.getOrDefault(abs)
-        val alreadyPresent = existingPaths.any { path ->
-            path == abs || runCatching { File(path).canonicalPath }.getOrDefault(path) == canon
+        val hotfixBase = hotfixResourceDir(piRoot).takeIf { it.isDirectory }
+        val has1080p = has1080pBundleLayer(existingPaths)
+        val hotfix1080p = if (has1080p) hotfixResource1080pDir(piRoot).takeIf { it.isDirectory } else null
+        val modelHotfix = modelHotfixDir(piRoot).takeIf { hasEffectiveModelHotfixFiles(piRoot) }
+        val overrides = findEffectiveOverridesResourceDir(piRoot)
+
+        val candidates = listOfNotNull(hotfixBase, hotfix1080p, modelHotfix, overrides)
+        if (candidates.isEmpty()) return existingPaths
+
+        val baseList = existingPaths.toMutableList()
+        var extractedOverrides: String? = null
+        if (overrides != null && (hotfixBase != null || hotfix1080p != null || modelHotfix != null)) {
+            val overridesIdx = baseList.indexOfFirst { sameDirectoryPath(it, overrides) }
+            if (overridesIdx >= 0) {
+                extractedOverrides = baseList.removeAt(overridesIdx)
+            }
         }
-        return if (alreadyPresent) existingPaths else existingPaths + abs
+
+        val layersToAppend = listOfNotNull(hotfixBase, hotfix1080p, modelHotfix)
+        for (layer in layersToAppend) {
+            if (baseList.none { sameDirectoryPath(it, layer) }) {
+                baseList += layer.absolutePath
+            }
+        }
+
+        if (overrides != null) {
+            val existingOverride = extractedOverrides ?: overrides.absolutePath
+            if (baseList.none { sameDirectoryPath(it, overrides) }) {
+                baseList += existingOverride
+            }
+        }
+
+        return if (baseList == existingPaths) existingPaths else baseList
+    }
+
+    internal fun has1080pBundleLayer(paths: List<String>): Boolean =
+        paths.any { raw -> File(raw).name.contains("1080", ignoreCase = true) }
+
+    internal fun sameDirectoryPath(rawPath: String, target: File): Boolean {
+        val abs = target.absolutePath
+        if (rawPath == abs) return true
+        val targetCanon = runCatching { target.canonicalPath }.getOrDefault(abs)
+        val rawCanon = runCatching { File(rawPath).canonicalPath }.getOrDefault(rawPath)
+        return rawCanon == targetCanon
     }
 
     fun findEffectiveOverridesResourceDir(piRoot: File): File? {

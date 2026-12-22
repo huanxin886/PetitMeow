@@ -27,6 +27,24 @@ private val FULL_APPLICATION_ID_PATTERN = Regex("""[a-z][a-z0-9_]*(\.[a-z][a-z0-
  * would otherwise wipe the configurations of the build the developer is actually using
  */
 internal const val BENCHMARK_APP_ID_SUFFIX = ".benchmark"
+private val AGENT_ABI_REV_REGEX = Regex("""PETIT_ABI_LAYOUT_REV=(\d+)""")
+
+/**
+ * 从 `agent/CMakeLists.txt` 解析唯一的 `PETIT_ABI_LAYOUT_REV` 注入 BuildConfig，供 H1 轻量热更新包校验
+ * `min_agent_abi_rev` 兼容性。若 `CMakeLists.txt` 存在但出现多个冲突值则立即阻断构建。
+ */
+internal fun resolveAgentAbiLayoutRev(cmakeListsFile: File): Long {
+    if (!cmakeListsFile.isFile) return 0L
+    val content = cmakeListsFile.readText(Charsets.UTF_8)
+    val values = AGENT_ABI_REV_REGEX.findAll(content).map { it.groupValues[1] }.toSet()
+    if (values.isEmpty()) {
+        throw org.gradle.api.GradleException("Missing PETIT_ABI_LAYOUT_REV definition in ${cmakeListsFile.absolutePath}")
+    }
+    if (values.size > 1) {
+        throw org.gradle.api.GradleException("Inconsistent PETIT_ABI_LAYOUT_REV values in ${cmakeListsFile.absolutePath}: $values")
+    }
+    return values.single().toLong()
+}
 
 /** What the app's updater matches release assets against, see AndroidAbi.fromPackageAbi */
 internal const val UNIVERSAL_PACKAGE_ABI = "universal"
@@ -93,6 +111,11 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     profile.resolutionPresets.map { it.encode() }.toJavaStringArray(),
                 )
                 buildConfigField("boolean", "MAFW_FOREGROUND_ALLOWED", profile.foregroundAllowed.toString())
+                buildConfigField(
+                    "long",
+                    "PETIT_AGENT_ABI_LAYOUT_REV",
+                    "${resolveAgentAbiLayoutRev(rootProject.file("agent/CMakeLists.txt"))}L",
+                )
 
                 // Placeholders rather than resValue: with no profile the value stays a resource
                 // reference and the checked-in label and icon keep working untouched

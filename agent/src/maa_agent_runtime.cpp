@@ -461,6 +461,12 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     }
     if (has_env_object) {
         resolver = petit::ResourceResolver::from_pi_resource_json(base_pi, pi_res_json, std::move(ov_root));
+        const auto hf_env = read_cfg("PETIT_HOTFIX_DIR", "");
+        const auto hf_hd_env = read_cfg("PETIT_HOTFIX_1080P_DIR", "");
+        const auto mhf_env = read_cfg("PETIT_MODEL_HOTFIX_DIR", "");
+        if (!hf_env.empty() || !hf_hd_env.empty() || !mhf_env.empty()) {
+            resolver.attach_hotfix_layers(base_pi, hf_env, hf_hd_env, mhf_env);
+        }
     } else {
         resolver = petit::ResourceResolver::from_environment(base_pi);
     }

@@ -87,6 +87,7 @@ void ResourceResolver::add_overlay_resource_root(std::filesystem::path root) {
         }
     }
     overlay_roots_.push_back(std::move(norm));
+    base_overlay_count_ = overlay_roots_.size();
 }
 
 double ResourceResolver::detect_bundle_ref_height(const std::filesystem::path& bundle_root) {
@@ -164,9 +165,12 @@ ResourceResolver ResourceResolver::from_pi_resource_json(const std::filesystem::
         for (std::size_t i = 1; i < declared_bundles.size(); ++i) {
             rr.add_overlay_resource_root(std::move(declared_bundles[i]));
         }
+        rr.attach_hotfix_layers(eff_pi);
         return rr;
     }
-    return ResourceResolver(std::move(res_root), std::move(overrides_root));
+    ResourceResolver rr(std::move(res_root), std::move(overrides_root));
+    rr.attach_hotfix_layers(eff_pi);
+    return rr;
 }
 
 ResourceResolver ResourceResolver::from_environment(const std::filesystem::path& pi_root) {
@@ -187,7 +191,76 @@ ResourceResolver ResourceResolver::from_environment(const std::filesystem::path&
     }
     const char* env_res = std::getenv("PI_RESOURCE");
     const std::string_view res_json = (env_res != nullptr) ? std::string_view(env_res) : std::string_view{};
-    return from_pi_resource_json(eff_pi, res_json, std::move(ov_root));
+    auto rr = from_pi_resource_json(eff_pi, res_json, std::move(ov_root));
+    const char* env_hf = std::getenv("PETIT_HOTFIX_DIR");
+    const char* env_hf_hd = std::getenv("PETIT_HOTFIX_1080P_DIR");
+    const char* env_mhf = std::getenv("PETIT_MODEL_HOTFIX_DIR");
+    if ((env_hf != nullptr && env_hf[0] != '\0') ||
+        (env_hf_hd != nullptr && env_hf_hd[0] != '\0') ||
+        (env_mhf != nullptr && env_mhf[0] != '\0')) {
+        rr.attach_hotfix_layers(
+            eff_pi,
+            env_hf != nullptr ? std::string_view(env_hf) : std::string_view{},
+            env_hf_hd != nullptr ? std::string_view(env_hf_hd) : std::string_view{},
+            env_mhf != nullptr ? std::string_view(env_mhf) : std::string_view{});
+    }
+    return rr;
+}
+
+void ResourceResolver::attach_hotfix_layers(const std::filesystem::path& pi_root,
+                                            std::string_view hotfix_dir_override,
+                                            std::string_view hotfix_1080p_dir_override,
+                                            std::string_view model_hotfix_dir_override) {
+    // 幂等重建热更叠加段：先截断上次挂载的热更层，避免默认层残留或自定义 PETIT_HOTFIX_DIR 反超 model-hotfix。
+    if (overlay_roots_.size() > base_overlay_count_) {
+        overlay_roots_.resize(base_overlay_count_);
+    }
+
+    const std::filesystem::path eff_pi = normalize_pi_root(pi_root);
+    bool has_1080p_bundle = (detect_bundle_ref_height(resource_root_) >= 1000.0);
+    if (!has_1080p_bundle) {
+        for (const auto& ov : overlay_roots_) {
+            if (detect_bundle_ref_height(ov) >= 1000.0) {
+                has_1080p_bundle = true;
+                break;
+            }
+        }
+    }
+
+    auto resolve_dir = [&](std::string_view explicit_dir, const std::filesystem::path& default_sub) -> std::filesystem::path {
+        if (!explicit_dir.empty()) {
+            std::filesystem::path p(explicit_dir);
+            if (!p.is_absolute()) {
+                if (!is_safe_relative(explicit_dir)) {
+                    return {};
+                }
+                p = eff_pi / p;
+            }
+            if (dir_exists(p)) {
+                return p.lexically_normal();
+            }
+            return {};
+        }
+        const auto fallback_dir = (eff_pi / default_sub).lexically_normal();
+        return dir_exists(fallback_dir) ? fallback_dir : std::filesystem::path{};
+    };
+
+    auto append_hotfix_overlay = [&](const std::filesystem::path& dir) {
+        if (dir.empty()) return;
+        const auto norm = dir.lexically_normal();
+        if (norm == resource_root_.lexically_normal()) return;
+        for (const auto& existing : overlay_roots_) {
+            if (existing.lexically_normal() == norm) return;
+        }
+        overlay_roots_.push_back(norm);
+    };
+
+    append_hotfix_overlay(resolve_dir(hotfix_dir_override, std::filesystem::path("hotfix") / "resource"));
+    if (has_1080p_bundle) {
+        append_hotfix_overlay(resolve_dir(hotfix_1080p_dir_override, std::filesystem::path("hotfix") / "resource_1080p"));
+    }
+    // 独立模型热更层（pi/model-hotfix/）：物理隔离于配置热更，始终位于最高 overlay 层（仅次于 overrides）。
+    append_hotfix_overlay(resolve_dir(model_hotfix_dir_override, std::filesystem::path("model-hotfix")));
 }
 
 bool ResourceResolver::is_safe_relative(std::string_view rel_path) {
@@ -348,6 +421,33 @@ std::vector<std::filesystem::path> ResourceResolver::profile_layer_paths(int wid
     if (!overrides_root_.empty()) {
         push_if_exists(overrides_root_ / "profiles" / "default.json");
         push_if_exists(overrides_root_ / "profiles" / res_name);
+    }
+    return layers;
+}
+
+std::vector<std::filesystem::path> ResourceResolver::data_layer_paths(std::string_view rel_path) const {
+    std::vector<std::filesystem::path> layers;
+    if (!is_safe_relative(rel_path)) {
+        return layers;
+    }
+    const std::filesystem::path rel(rel_path);
+    auto push_if_exists = [&](const std::filesystem::path& p) {
+        if (file_exists(p)) {
+            layers.push_back(p.lexically_normal());
+        }
+    };
+    if (!fallback_root_.empty()) {
+        push_if_exists(fallback_root_ / "data" / rel);
+    }
+    if (!resource_root_.empty()) {
+        push_if_exists(resource_root_ / "data" / rel);
+    }
+    for (const auto& ov_bundle : overlay_roots_) {
+        if (ov_bundle.empty()) continue;
+        push_if_exists(ov_bundle / "data" / rel);
+    }
+    if (!overrides_root_.empty()) {
+        push_if_exists(overrides_root_ / "data" / rel);
     }
     return layers;
 }

@@ -15,7 +15,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
 import okio.BufferedSource
@@ -268,6 +270,43 @@ class OkHttpUpdateDownloaderTest {
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
         assertTrue("Cancellation must unblock read promptly (took ${elapsedMs}ms)", elapsedMs < 3_000L)
         assertTrue("Cancelled download must propagate CancellationException rather than NETWORK error", sawCancellation.get())
+    }
+
+    @Test
+    fun `downloadToFile deletes finalized target file if cancelled after move completes`() = runTest {
+        every { MaaDispatchers.IO } returns Dispatchers.IO
+        val directory = temp.newFolder("hotfix-cancel-after-move")
+        val bytes = "hotfix-payload-bytes".toByteArray()
+        val fileName = "petit-hotfix-cancel.zip"
+        val targetFile = File(directory, fileName)
+        val downloader = downloader(bytes, directory = directory)
+
+        val callerDispatcher = StandardTestDispatcher(testScheduler)
+        val sawCancel = AtomicBoolean(false)
+        val job = launch(callerDispatcher) {
+            try {
+                downloader.downloadToFile(
+                    update = update(sha256 = sha256(bytes)),
+                    targetDir = directory,
+                    fileName = fileName,
+                )
+            } catch (_: CancellationException) {
+                sawCancel.set(true)
+            }
+        }
+        // 启动协程进入 Dispatchers.IO 完成 move(part, target)，但在恢复回 callerDispatcher 前取消
+        testScheduler.runCurrent()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!targetFile.isFile && System.nanoTime() < deadline) {
+            Thread.sleep(5)
+        }
+        assertTrue("Expected move(part, target) to complete on IO thread before cancellation", targetFile.isFile)
+        job.cancel()
+        advanceUntilIdle()
+
+        assertTrue("Expected CancellationException on caller", sawCancel.get())
+        assertTrue("Target file must be cleaned up after post-move cancellation", !targetFile.exists())
+        assertEquals(emptyList<String>(), directory.list()!!.toList())
     }
 
     private fun downloader(

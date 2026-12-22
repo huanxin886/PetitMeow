@@ -913,4 +913,10 @@ if (PETIT_BUILD_TESTS)
             tests/test_u8_op_span_standalone.cpp
         COST 35
     )
+    # Phase H1 独立热更叠加层（hotfix/resource & hotfix/resource_1080p）与 data_layer_paths 纯 L0 隔离单测
+    petit_add_host_test(test_h1_hotfix_resolver
+        SOURCES tests/test_h1_hotfix_resolver.cpp
+        LIBS petit_common
+        COST 15
+    )
 endif()

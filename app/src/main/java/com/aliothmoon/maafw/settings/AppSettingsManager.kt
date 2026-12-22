@@ -395,6 +395,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _experimentalTasksEnabled = MutableStateFlow(defaults.experimentalTasksEnabled.toBoolean())
     override val experimentalTasksEnabled: StateFlow<Boolean> = _experimentalTasksEnabled.asStateFlow()
 
+    private val _autoCheckHotfix = MutableStateFlow(defaults.autoCheckHotfix.toBoolean())
+    override val autoCheckHotfix: StateFlow<Boolean> = _autoCheckHotfix.asStateFlow()
+
+    private val _mirrorchyanHotfixRid = MutableStateFlow(defaults.mirrorchyanHotfixRid)
+    override val mirrorchyanHotfixRid: StateFlow<String> = _mirrorchyanHotfixRid.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -524,6 +530,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
                 _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
                 _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
+                _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
+                _mirrorchyanHotfixRid.value = s.mirrorchyanHotfixRid
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -916,6 +924,17 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override suspend fun setExperimentalTasksEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[experimentalTasksEnabled] = enabled.toString() }
         _experimentalTasksEnabled.value = enabled
+    }
+
+    override suspend fun setAutoCheckHotfix(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoCheckHotfix] = enabled.toString() }
+        _autoCheckHotfix.value = enabled
+    }
+
+    override suspend fun setMirrorchyanHotfixRid(rid: String): Unit = with(AppSettingsSchema) {
+        val cleaned = rid.trim()
+        context.dataStore.edit { it[mirrorchyanHotfixRid] = cleaned }
+        _mirrorchyanHotfixRid.value = cleaned
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

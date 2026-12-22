@@ -27,6 +27,13 @@ param(
     [string]$OutDir = "dist",
     [bool]$IncludeModels = $true,
     [switch]$NoModels,
+    [switch]$Hotfix,
+    [string]$HotfixVersion = "",
+    [switch]$ModelHotfix,
+    [ValidateSet("all", "fishing", "woodcutting", "explore", "ocr")]
+    [string]$ModelGroup = "all",
+    [string[]]$ModelIds = @(),
+    [switch]$IncludeFp32Models,
     [switch]$ModelsFp32,
     [ValidateSet("all", "720p", "1080p")]
     [string]$Baseline = "all",
@@ -41,8 +48,9 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     throw "请使用 PowerShell 7+ (pwsh) 运行本脚本，当前版本为 $($PSVersionTable.PSVersion)。"
 }
 
-if ($ModelsFp32.IsPresent -and $NoModels.IsPresent) {
-    throw "参数冲突：不能同时指定 -NoModels 与 -ModelsFp32。"
+$exclusiveModes = @(@($NoModels.IsPresent, $Hotfix.IsPresent, $ModelHotfix.IsPresent, $ModelsFp32.IsPresent) | Where-Object { $_ })
+if ($exclusiveModes.Count -gt 1) {
+    throw "参数冲突：-NoModels、-Hotfix、-ModelHotfix、-ModelsFp32 不能同时指定。"
 }
 
 # 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 9 份现役 INT8 视觉（内陆分割已收口为 v7 + 砍树点分割 + 低视角五类分割）+ 2 份 FP16-B OCR，
@@ -62,7 +70,7 @@ foreach ($m in @(
     [void]$fp32VisualModels.Add($m)
 }
 
-$withModels = $IncludeModels -and (-not $NoModels.IsPresent) -and (-not $ModelsFp32.IsPresent)
+$withModels = $IncludeModels -and (-not $NoModels.IsPresent) -and (-not $Hotfix.IsPresent) -and (-not $ModelHotfix.IsPresent) -and (-not $ModelsFp32.IsPresent)
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $piRoot = Join-Path $repoRoot "resource"
 $manifestPath = Join-Path $piRoot "manifest.json"
@@ -79,6 +87,171 @@ $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | Convert
 $version = [string]$manifest.version
 if ([string]::IsNullOrWhiteSpace($version)) {
     throw "manifest.json 缺少有效的 version 字段。"
+}
+
+# 独立模型热更打包模式（-ModelHotfix）：支持单模型（-ModelIds）与按组分批（-ModelGroup）生成
+# petitmeow-models-manifest-v<ver>.json 与 petitmeow-model-pack-<scope>-v<ver>.zip + .sha256
+if ($ModelHotfix.IsPresent) {
+    $cmakeListsPath = Join-Path $repoRoot "agent" "CMakeLists.txt"
+    $cmakeText = Get-Content -LiteralPath $cmakeListsPath -Raw -Encoding utf8
+    $abiMatches = [regex]::Matches($cmakeText, 'PETIT_ABI_LAYOUT_REV=(\d+)')
+    $abiSet = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($m in $abiMatches) { [void]$abiSet.Add($m.Groups[1].Value) }
+    if ($abiSet.Count -ne 1) {
+        throw "无法从 agent/CMakeLists.txt 解析唯一的 PETIT_ABI_LAYOUT_REV"
+    }
+    $minAbiRev = [long](@($abiSet)[0])
+    $resolvedModelVer = if ([string]::IsNullOrWhiteSpace($HotfixVersion)) { $version } else { $HotfixVersion.Trim() }
+
+    $requestedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($rawId in $ModelIds) {
+        foreach ($part in ($rawId -split ',')) {
+            $trimmed = $part.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trimmed)) { [void]$requestedIds.Add($trimmed) }
+        }
+    }
+
+    $catalogEntries = [System.Collections.Generic.List[object]]::new()
+    foreach ($m in $manifest.models) {
+        $relPath = ([string]$m.path).Replace('\', '/')
+        if (-not $relPath.StartsWith("resource/model/", [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $isFp32Opt = $fp32VisualModels.Contains($relPath)
+        if ($isFp32Opt -and (-not $IncludeFp32Models.IsPresent) -and $requestedIds.Count -eq 0) {
+            continue
+        }
+        $modelRel = $relPath.Substring("resource/model/".Length)
+        $modelId = [IO.Path]::GetFileNameWithoutExtension($modelRel)
+        if ($modelRel.StartsWith("ocr/", [StringComparison]::OrdinalIgnoreCase)) {
+            $modelId = "ocr_" + $modelId
+            $group = "ocr"
+        } elseif ($modelRel.StartsWith("tree/", [StringComparison]::OrdinalIgnoreCase)) {
+            $group = "woodcutting"
+        } elseif ($modelRel.StartsWith("detect/beachcombing/", [StringComparison]::OrdinalIgnoreCase)) {
+            $group = "explore"
+        } else {
+            $group = "fishing"
+        }
+        $precision = if ($modelRel.EndsWith("_int8.onnx", [StringComparison]::OrdinalIgnoreCase)) {
+            "int8"
+        } elseif ($modelRel.EndsWith(".txt", [StringComparison]::OrdinalIgnoreCase)) {
+            "dict"
+        } elseif ($group -eq "ocr") {
+            "fp16"
+        } else {
+            "fp32"
+        }
+
+        if ($requestedIds.Count -gt 0 -and (-not $requestedIds.Contains($modelId)) -and (-not $requestedIds.Contains([string]$m.role))) {
+            continue
+        }
+        if ($requestedIds.Count -eq 0 -and $ModelGroup -ne "all" -and $group -ne $ModelGroup) {
+            continue
+        }
+
+        $diskPath = Join-Path $piRoot ($relPath -replace '/', [IO.Path]::DirectorySeparatorChar)
+        if (-not (Test-Path -LiteralPath $diskPath -PathType Leaf)) {
+            throw "缺少模型文件：$relPath ($diskPath)"
+        }
+        $actualSha = (Get-FileHash -LiteralPath $diskPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedSha = ([string]$m.sha256).ToLowerInvariant()
+        if ($actualSha -ne $expectedSha) {
+            throw "模型 SHA-256 与 manifest.json 不一致 [$relPath]：期望 $expectedSha，实测 $actualSha"
+        }
+        $fi = Get-Item -LiteralPath $diskPath
+        $catalogEntries.Add([ordered]@{
+            id                = $modelId
+            role              = [string]$m.role
+            group             = $group
+            path              = "model/$modelRel"
+            precision         = $precision
+            version           = $resolvedModelVer
+            size              = $fi.Length
+            sha256            = $actualSha
+            min_agent_abi_rev = $minAbiRev
+            asset_name        = "petitmeow-model-$modelId-v$resolvedModelVer" + [IO.Path]::GetExtension($modelRel)
+            _diskPath         = $diskPath
+        })
+    }
+
+    if ($catalogEntries.Count -eq 0) {
+        throw "未匹配到任何可打包的模型条目（ModelGroup=$ModelGroup, ModelIds=$($ModelIds -join ',')）。"
+    }
+
+    $scopeTag = if ($requestedIds.Count -eq 1) {
+        "single-" + (@($catalogEntries)[0].id)
+    } elseif ($requestedIds.Count -gt 1) {
+        "batch-$($catalogEntries.Count)"
+    } else {
+        $ModelGroup
+    }
+
+    if ($VerifyOnly.IsPresent) {
+        Write-Host "[OK] 校验通过（模式：模型热更包[$scopeTag]，共 $($catalogEntries.Count) 个模型条目）。"
+        exit 0
+    }
+
+    $resolvedOutDir = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
+    New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $verTag = $resolvedModelVer -replace '[^0-9A-Za-z._+-]', '-'
+
+    $publicModels = @($catalogEntries | ForEach-Object {
+        [ordered]@{
+            id                = $_.id
+            role              = $_.role
+            group             = $_.group
+            path              = $_.path
+            precision         = $_.precision
+            version           = $_.version
+            size              = $_.size
+            sha256            = $_.sha256
+            min_agent_abi_rev = $_.min_agent_abi_rev
+            asset_name        = $_.asset_name
+        }
+    })
+    $manifestObj = [ordered]@{
+        schema_version    = 1
+        version           = $resolvedModelVer
+        min_agent_abi_rev = $minAbiRev
+        scope             = $scopeTag
+        models            = $publicModels
+    }
+    $manifestJson = (($manifestObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"
+    $manifestOutPath = Join-Path $resolvedOutDir "petitmeow-models-manifest-v$verTag.json"
+    [IO.File]::WriteAllText($manifestOutPath, $manifestJson, $utf8NoBom)
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $packZipName = "petitmeow-model-pack-$scopeTag-v$verTag.zip"
+    $packZipPath = Join-Path $resolvedOutDir $packZipName
+    if (Test-Path -LiteralPath $packZipPath) { Remove-Item -LiteralPath $packZipPath -Force }
+    $zipArchive = [System.IO.Compression.ZipFile]::Open($packZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $metaBytes = $utf8NoBom.GetBytes($manifestJson)
+        $metaEntry = $zipArchive.CreateEntry("model-pack.json", [System.IO.Compression.CompressionLevel]::Optimal)
+        $ms = $metaEntry.Open()
+        try { $ms.Write($metaBytes, 0, $metaBytes.Length) } finally { $ms.Dispose() }
+
+        foreach ($entry in $catalogEntries) {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zipArchive,
+                [string]$entry._diskPath,
+                [string]$entry.path,
+                [System.IO.Compression.CompressionLevel]::Optimal
+            )
+        }
+    } finally {
+        $zipArchive.Dispose()
+    }
+    $packSha = (Get-FileHash -LiteralPath $packZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $packShaPath = "$packZipPath.sha256"
+    [IO.File]::WriteAllText($packShaPath, "$packSha  $packZipName`n", $utf8NoBom)
+    $packMiB = [Math]::Round((Get-Item -LiteralPath $packZipPath).Length / 1MB, 2)
+    Write-Host "[OK] 已生成模型热更清单：$manifestOutPath（$($catalogEntries.Count) 项）"
+    Write-Host "[OK] 已生成模型热更包：$packZipPath ($packMiB MiB) SHA-256=$packSha"
+    exit 0
 }
 
 # 1. 双重防线：禁止 PC 键帽图与无效 1B empty.png 混入资源包（同时校验 720P 与 1080P 资源层）
@@ -422,7 +595,9 @@ if (-not $ModelsFp32.IsPresent) {
         }
     }
 
-    $packVariant = if ($Baseline -eq "all") {
+    $packVariant = if ($Hotfix.IsPresent) {
+        if ($Baseline -eq "all") { "hotfix" } else { "$Baseline-hotfix" }
+    } elseif ($Baseline -eq "all") {
         if ($withModels) { "standard" } else { "lite" }
     } else {
         if ($withModels) { $Baseline } else { "$Baseline-lite" }
@@ -440,7 +615,63 @@ if (-not $ModelsFp32.IsPresent) {
     $packManifestBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($packManifestJson)
 }
 
-$modeLabel = if ($ModelsFp32.IsPresent) { 'FP32高精度扩展包' } elseif ($withModels) { '标准主力版(INT8视觉+FP16-B OCR)' } else { '精简无模型版' }
+$hotfixMetaBytes = $null
+if ($Hotfix.IsPresent) {
+    $cmakeListsPath = Join-Path $repoRoot "agent" "CMakeLists.txt"
+    $cmakeText = Get-Content -LiteralPath $cmakeListsPath -Raw -Encoding utf8
+    $abiMatches = [regex]::Matches($cmakeText, 'PETIT_ABI_LAYOUT_REV=(\d+)')
+    $abiSet = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($m in $abiMatches) { [void]$abiSet.Add($m.Groups[1].Value) }
+    if ($abiSet.Count -ne 1) {
+        throw "无法从 agent/CMakeLists.txt 解析唯一的 PETIT_ABI_LAYOUT_REV（匹配数：$($abiSet.Count)）"
+    }
+    $minAbiRev = [long](@($abiSet)[0])
+    $resolvedHotfixVer = if ([string]::IsNullOrWhiteSpace($HotfixVersion)) { $version } else { $HotfixVersion.Trim() }
+
+    $forbiddenHotfixExts = @(".onnx", ".so", ".dex", ".jar", ".apk", ".exe", ".sh", ".bat", ".cmd", ".ps1")
+    $hotfixFiles = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $sortedEntries) {
+        $entryName = $item.EntryName.Replace('\', '/')
+        $entryExt = [IO.Path]::GetExtension($entryName).ToLowerInvariant()
+        if ($forbiddenHotfixExts -contains $entryExt) {
+            throw "热更补丁包严禁携带模型或可执行文件：$entryName"
+        }
+        if ($null -ne $packManifestBytes -and $entryName -eq "manifest.json") {
+            $shaObj = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $hHex = ([BitConverter]::ToString($shaObj.ComputeHash($packManifestBytes)) -replace '-', '').ToLowerInvariant()
+            } finally {
+                $shaObj.Dispose()
+            }
+            $hotfixFiles.Add([ordered]@{
+                path   = $entryName
+                size   = $packManifestBytes.Length
+                sha256 = $hHex
+            })
+        } else {
+            $fi = Get-Item -LiteralPath $item.SourcePath
+            $hHex = (Get-FileHash -LiteralPath $item.SourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hotfixFiles.Add([ordered]@{
+                path   = $entryName
+                size   = $fi.Length
+                sha256 = $hHex
+            })
+        }
+    }
+
+    $hotfixMetaObj = [ordered]@{
+        schema_version               = 1
+        hotfix_version               = $resolvedHotfixVer
+        min_agent_abi_rev            = $minAbiRev
+        required_custom_actions      = @()
+        required_custom_recognitions = @()
+        files                        = @($hotfixFiles)
+    }
+    $hotfixJson = (($hotfixMetaObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"
+    $hotfixMetaBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($hotfixJson)
+}
+
+$modeLabel = if ($ModelsFp32.IsPresent) { 'FP32高精度扩展包' } elseif ($Hotfix.IsPresent) { '轻量热更补丁包(无ONNX+hotfix.json)' } elseif ($withModels) { '标准主力版(INT8视觉+FP16-B OCR)' } else { '精简无模型版' }
 if ($VerifyOnly.IsPresent) {
     Write-Host "[OK] 校验通过（模式：$modeLabel，共 $($sortedEntries.Count) 个条目，排除 ONNX：$($excludedOnnxModels.Count) 个）。"
     exit 0
@@ -451,6 +682,10 @@ New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
 
 $zipName = if ($ModelsFp32.IsPresent) {
     "PetitMeow-models-fp32-v$version.zip"
+} elseif ($Hotfix.IsPresent) {
+    $baseTag = if ($Baseline -eq "all") { "" } else { "-$Baseline" }
+    $verTag = if ([string]::IsNullOrWhiteSpace($HotfixVersion)) { $version } else { ($HotfixVersion.Trim() -replace '[^0-9A-Za-z._+-]', '-') }
+    "petitmeow-hotfix-v$verTag$baseTag.zip"
 } else {
     $baseTag = if ($Baseline -eq "all") { "" } else { "-$Baseline" }
     $suffix = "$baseTag$(if ($withModels) { '' } else { '-lite' })"
@@ -495,6 +730,15 @@ try {
                 $entryName,
                 $compression
             )
+        }
+    }
+    if ($null -ne $hotfixMetaBytes) {
+        $hfEntry = $zipArchive.CreateEntry("hotfix.json", [System.IO.Compression.CompressionLevel]::Optimal)
+        $hfStream = $hfEntry.Open()
+        try {
+            $hfStream.Write($hotfixMetaBytes, 0, $hotfixMetaBytes.Length)
+        } finally {
+            $hfStream.Dispose()
         }
     }
 }

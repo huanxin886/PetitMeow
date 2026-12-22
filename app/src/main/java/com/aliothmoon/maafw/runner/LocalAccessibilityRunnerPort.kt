@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
+import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.remote.AgentLaunchException
 import com.aliothmoon.maafw.remote.AgentLaunchRequest
@@ -148,6 +149,13 @@ class LocalAccessibilityRunnerPort(
 
     @Volatile
     private var worker: ExecutorService = newWorker()
+
+    /** 最近一次加载的 MaaResource 路径列表与热更包指纹，便于感知热更版本变更并记录重建。 */
+    @Volatile
+    private var loadedResourcePaths: List<String> = emptyList()
+
+    @Volatile
+    private var loadedHotfixFingerprint: String? = null
 
     private val lifecycleLock = Any()
     private val activeRun = AtomicReference<RunState?>(null)
@@ -453,6 +461,15 @@ class LocalAccessibilityRunnerPort(
 
             val basePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
             val bundlePaths = PetitAgentEnv.appendOverridesLayer(piRoot, basePaths)
+            val currentHotfixFingerprint = HotfixOverlayManager.combinedOverlayFingerprint(piRoot)
+            if (loadedResourcePaths != bundlePaths || loadedHotfixFingerprint != currentHotfixFingerprint) {
+                Timber.i(
+                    "LocalAccessibilityRunnerPort: loading fresh MaaResource (hotfix=%s -> %s, bundles=%d)",
+                    loadedHotfixFingerprint?.take(12) ?: "none",
+                    currentHotfixFingerprint?.take(12) ?: "none",
+                    bundlePaths.size,
+                )
+            }
             for (path in bundlePaths) {
                 if (run.isTerminalOrStopped()) {
                     finalResult = if (run.failureStopRequested.get()) {
@@ -468,11 +485,15 @@ class LocalAccessibilityRunnerPort(
                 }
                 val id = lib.MaaResourcePostBundle(resource, path)
                 if (id == INVALID_ID || lib.MaaResourceWait(resource, id) != MaaStatus.SUCCEEDED) {
+                    loadedResourcePaths = emptyList()
+                    loadedHotfixFingerprint = null
                     Timber.e("LocalAccessibilityRunnerPort: resource load failed: %s", path)
                     finalResult = ExecutionResult.Failed(prepareFailureText(PrepareFailureCode.RESOURCE_LOAD))
                     return
                 }
             }
+            loadedResourcePaths = bundlePaths
+            loadedHotfixFingerprint = currentHotfixFingerprint
 
             if (plan.agents.isNotEmpty()) {
                 val inProcLib = PetitInProcAgentLoader.library

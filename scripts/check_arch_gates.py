@@ -198,6 +198,14 @@ def run_arch_gates(repo_root: Path) -> tuple[bool, list[str], str]:
             errors.append("AndroidApplicationConventionPlugin must validate both build.debugAbi and build.releaseAbi via abiSetting()")
         if _has_agp_splits_abi_block(app_plugin_src):
             errors.append("AGP splits.abi is forbidden in AndroidApplicationConventionPlugin (breaks BuildConfig.MAFW_PACKAGE_ABI)")
+        if "PETIT_AGENT_ABI_LAYOUT_REV" not in app_plugin_src:
+            errors.append("AndroidApplicationConventionPlugin must expose BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV from agent/CMakeLists.txt")
+
+        cmake_path = repo_root / "agent/CMakeLists.txt"
+        if cmake_path.is_file():
+            abi_revs = set(re.findall(r"PETIT_ABI_LAYOUT_REV=(\d+)", cmake_path.read_text(encoding="utf-8")))
+            if len(abi_revs) != 1:
+                errors.append(f"agent/CMakeLists.txt must declare exactly one consistent PETIT_ABI_LAYOUT_REV, found: {sorted(abi_revs)}")
 
         app_gradle_path = repo_root / "app/build.gradle.kts"
         if app_gradle_path.is_file():

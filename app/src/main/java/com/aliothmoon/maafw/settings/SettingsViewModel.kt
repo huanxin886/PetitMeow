@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScannedModelVariants
 import com.aliothmoon.maafw.update.AndroidAbi
+import com.aliothmoon.maafw.update.HotfixUpdateService
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.TransferRateMeter
 import com.aliothmoon.maafw.update.UpdateCheckFailure
@@ -86,6 +87,7 @@ class SettingsViewModel(
     private val isConfigurationLocked: () -> Boolean = { false },
     private val deviceConfigProbe: DeviceConfigProbe? = null,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
+    private val hotfixUpdateService: HotfixUpdateService? = null,
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
@@ -123,6 +125,24 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch { startupUpdateCheck() }
+        hotfixUpdateService?.let { service ->
+            viewModelScope.launch {
+                checkStartupHotfixIfEnabled(
+                    hotfixUpdateService = service,
+                    appSettings = appSettings,
+                    projectRepository = projectRepository,
+                    fallbackVersion = currentVersion,
+                    ioDispatcher = ioDispatcher,
+                ) { candidate ->
+                    updateOperation.update { it.copy(availableHotfix = candidate) }
+                    effectChannel.trySend(
+                        SettingsEffect.ShowMessage(
+                            uiTextOf(R.string.hotfix_available_fmt, candidate.version, candidate.assetName),
+                        ),
+                    )
+                }
+            }
+        }
         // 填完 CDK 停一会儿就验一次；进设置页那次由界面发 VerifyCdk
         viewModelScope.launch {
             appSettings.loaded.first { it }
