@@ -154,6 +154,9 @@ jobs:
           print(f'[OK] UTF-8 无 BOM 校验通过（已检查 {len(tracked)} 个已追踪文件）')
           PY
 
+      - name: 校验静态架构、跨端契约与隐私红线门禁
+        run: python3 scripts/check_arch_gates.py
+
       - name: 校验资源包清单、外链白名单与三副本许可一致性
         shell: pwsh
         run: |

@@ -68,6 +68,9 @@ class ScriptHygieneStaticTests(unittest.TestCase):
             SCRIPTS_DIR / "test-with-shots.ps1",
             SCRIPTS_DIR / "fast-build.ps1",
             SCRIPTS_DIR / "build-agent.ps1",
+            SCRIPTS_DIR / "build-slim-apk.ps1",
+            SCRIPTS_DIR / "verify-all-gates.ps1",
+            SCRIPTS_DIR / "check_arch_gates.py",
         ]
         bearer_hex_re = re.compile(r"Bearer\s+[0-9a-fA-F]{16,}")
         for path in targets:
@@ -79,6 +82,98 @@ class ScriptHygieneStaticTests(unittest.TestCase):
                 self.assertNotIn("C:\\Users\\", text)
                 self.assertNotIn("D:\\Work\\", text)
                 self.assertIsNone(bearer_hex_re.search(text))
+
+
+    def test_check_arch_gates_passes_on_repo_and_rejects_broken_contract(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("check_arch_gates", SCRIPTS_DIR / "check_arch_gates.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ok, errors, summary = mod.run_arch_gates(REPO_ROOT)
+        self.assertTrue(ok, msg=f"Unexpected arch gate errors: {errors}")
+        self.assertIn("notices=3/3_eq", summary)
+        self.assertIn("abi_contract=strict", summary)
+
+        def _make_valid_fixture(root: Path) -> None:
+            for rel in (
+                "resource/manifest.json",
+                "resource/interface.json",
+                "THIRD_PARTY_NOTICES.md",
+                "resource/THIRD_PARTY_NOTICES.md",
+                "app/src/main/assets/legal/THIRD_PARTY_NOTICES.md",
+                "agent/include/petit/common/runtime/op_span.hpp",
+                "core/src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/OpTimingModels.kt",
+                "app/src/main/java/com/aliothmoon/maafw/settings/AppSettings.kt",
+                "app/src/main/AndroidManifest.xml",
+                "build-logic/convention/src/main/kotlin/com/aliothmoon/maafw/gradle/AndroidApplicationConventionPlugin.kt",
+                "app/build.gradle.kts",
+            ):
+                src = REPO_ROOT / rel
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+
+        with tempfile.TemporaryDirectory() as td:
+            # 0) 空仓库触发多项失败
+            ok_empty, empty_errors, _ = mod.run_arch_gates(Path(td) / "empty")
+            self.assertFalse(ok_empty)
+            self.assertGreaterEqual(len(empty_errors), 4)
+
+            # 1) 变异 default: return "other" -> "misc" 必须被拦截（不再硬编码补 other）
+            r1 = Path(td) / "m1"
+            _make_valid_fixture(r1)
+            p_span = r1 / "agent/include/petit/common/runtime/op_span.hpp"
+            p_span.write_text(p_span.read_text(encoding="utf-8").replace('return "other";', 'return "misc";'), encoding="utf-8")
+            ok1, errs1, _ = mod.run_arch_gates(r1)
+            self.assertFalse(ok1)
+            self.assertTrue(any("OpCategory mismatch" in e for e in errs1), msg=errs1)
+
+            # 2) 清空 Kotlin OP_TIMING_ALLOWED_CATEGORIES 必须被拦截
+            r2 = Path(td) / "m2"
+            _make_valid_fixture(r2)
+            p_kt = r2 / "core/src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/OpTimingModels.kt"
+            p_kt.write_text(
+                re.sub(
+                    r"OP_TIMING_ALLOWED_CATEGORIES\s*:\s*Set<String>\s*=\s*setOf\(.*?\)",
+                    "OP_TIMING_ALLOWED_CATEGORIES: Set<String> = setOf()",
+                    p_kt.read_text(encoding="utf-8"),
+                    flags=re.S,
+                ),
+                encoding="utf-8",
+            )
+            ok2, errs2, _ = mod.run_arch_gates(r2)
+            self.assertFalse(ok2)
+            self.assertTrue(any("must not be empty" in e for e in errs2), msg=errs2)
+
+            # 3) AndroidManifest 重复声明 io.sentry.auto-init="true" 必须被拦截
+            r3 = Path(td) / "m3"
+            _make_valid_fixture(r3)
+            p_mf = r3 / "app/src/main/AndroidManifest.xml"
+            p_mf.write_text(
+                p_mf.read_text(encoding="utf-8").replace(
+                    "</application>",
+                    '<meta-data android:name="io.sentry.auto-init" android:value="true" /></application>',
+                ),
+                encoding="utf-8",
+            )
+            ok3, errs3, _ = mod.run_arch_gates(r3)
+            self.assertFalse(ok3)
+            self.assertTrue(any("io.sentry.auto-init" in e for e in errs3), msg=errs3)
+
+            # 4) 嵌套 splits { density { ... } abi { ... } } 必须被拦截
+            r4 = Path(td) / "m4"
+            _make_valid_fixture(r4)
+            p_gradle = r4 / "app/build.gradle.kts"
+            p_gradle.write_text(
+                p_gradle.read_text(encoding="utf-8") + "\nandroid { splits { density { enable = true } abi { enable = true } } }\n",
+                encoding="utf-8",
+            )
+            ok4, errs4, _ = mod.run_arch_gates(r4)
+            self.assertFalse(ok4)
+            self.assertTrue(any("splits.abi" in e for e in errs4), msg=errs4)
 
 
 @unittest.skipUnless(PWSH_BIN, "pwsh not available in PATH")
@@ -111,6 +206,8 @@ class PowerShellGuardrailTests(unittest.TestCase):
                 "test-with-shots.ps1",
                 "fast-build.ps1",
                 "build-agent.ps1",
+                "build-slim-apk.ps1",
+                "verify-all-gates.ps1",
             )
         )
         cmd = (

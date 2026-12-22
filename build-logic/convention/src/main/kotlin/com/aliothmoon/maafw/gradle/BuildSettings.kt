@@ -60,17 +60,32 @@ internal fun Project.listSetting(key: String): List<String> =
         .filter(String::isNotEmpty)
 
 /**
- * Resolve a build-type ABI setting, preserving the historical universal default while rejecting
- * values for which the shell does not ship native dependencies.
+ * Pure ABI resolver shared by debug/release build types: falls back to [fallback] then [SHIPPED_ABIS],
+ * deduplicates, and rejects unsupported ABIs early before packaging an incomplete APK.
  */
-internal fun Project.abiSetting(key: String): List<String> {
-    val configured = listSetting(key)
-    if (configured.isEmpty()) return SHIPPED_ABIS
+internal fun resolveTargetAbis(
+    configured: List<String>,
+    fallback: List<String> = emptyList(),
+    settingName: String,
+): List<String> {
+    val effective = configured.ifEmpty { fallback }
+    if (effective.isEmpty()) return SHIPPED_ABIS
 
-    val unsupported = configured.filterNot(SHIPPED_ABIS::contains).distinct()
+    val unsupported = effective.filterNot(SHIPPED_ABIS::contains).distinct()
     require(unsupported.isEmpty()) {
-        "$key contains unsupported ABI(s): ${unsupported.joinToString()}; " +
+        "$settingName contains unsupported ABI(s): ${unsupported.joinToString()}; " +
             "supported values are ${SHIPPED_ABIS.joinToString()}"
     }
-    return configured.distinct()
+    return effective.distinct()
+}
+
+/**
+ * Resolve a build-type ABI setting (falling back to optional [fallbackKey] such as `build.abi`),
+ * preserving the historical universal default while rejecting unsupported ABIs.
+ */
+internal fun Project.abiSetting(key: String, fallbackKey: String? = null): List<String> {
+    val configured = listSetting(key)
+    val fallback = if (configured.isEmpty() && fallbackKey != null) listSetting(fallbackKey) else emptyList()
+    val effectiveName = if (configured.isEmpty() && fallback.isNotEmpty() && fallbackKey != null) fallbackKey else key
+    return resolveTargetAbis(configured = configured, fallback = fallback, settingName = effectiveName)
 }

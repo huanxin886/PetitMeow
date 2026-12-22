@@ -178,8 +178,8 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 }
             }
 
-            val debugAbis = listSetting("build.debugAbi").ifEmpty { SHIPPED_ABIS }
-            val releaseAbis = abiSetting("build.releaseAbi")
+            val debugAbis = abiSetting("build.debugAbi", fallbackKey = "build.abi")
+            val releaseAbis = abiSetting("build.releaseAbi", fallbackKey = "build.abi")
             android.buildTypes {
                 getByName("debug") {
                     ndk {
