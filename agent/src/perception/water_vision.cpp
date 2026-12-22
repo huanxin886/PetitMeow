@@ -1816,38 +1816,19 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
     }
 }
 
-// O(W*H) 可分离矩形膨胀（radius=12 等价 25x25 核），供浅滩拓扑桥接使用，避免移动端 625 次/像素暴力卷积。
+// 委托 L0 可分离单调队列矩形膨胀（radius=12 等价 25x25 核），供浅滩拓扑桥接使用。
 Image dilate_box_fast(const ImageView& mask, int radius) {
     if (mask.empty() || mask.channels() != 1 || radius <= 0) {
         return Image::from_view(mask);
     }
-    const int w = mask.width();
-    const int h = mask.height();
-    Image tmp(w, h, 1, 0);
-    std::vector<int> prefix(static_cast<std::size_t>(std::max(w, h) + 1), 0);
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = mask.row(y);
-        std::uint8_t* dst = tmp.row(y);
-        prefix[0] = 0;
-        for (int x = 0; x < w; ++x) {
-            prefix[static_cast<std::size_t>(x + 1)] = prefix[static_cast<std::size_t>(x)] + (src[x] != 0 ? 1 : 0);
-        }
-        for (int x = 0; x < w; ++x) {
-            const int l = std::max(0, x - radius);
-            const int r = std::min(w, x + radius + 1);
-            dst[x] = (prefix[static_cast<std::size_t>(r)] - prefix[static_cast<std::size_t>(l)] > 0) ? 255 : 0;
-        }
-    }
-    Image out(w, h, 1, 0);
-    for (int x = 0; x < w; ++x) {
-        prefix[0] = 0;
-        for (int y = 0; y < h; ++y) {
-            prefix[static_cast<std::size_t>(y + 1)] = prefix[static_cast<std::size_t>(y)] + (tmp.row(y)[x] != 0 ? 1 : 0);
-        }
-        for (int y = 0; y < h; ++y) {
-            const int t = std::max(0, y - radius);
-            const int b = std::min(h, y + radius + 1);
-            out.row(y)[x] = (prefix[static_cast<std::size_t>(b)] - prefix[static_cast<std::size_t>(t)] > 0) ? 255 : 0;
+    const common::GrayBuffer buf = common::dilate_rect(
+        common::GrayView{mask.data(), mask.width(), mask.height(), mask.stride()}, radius);
+    Image out(buf.width, buf.height, 1, 0);
+    for (int y = 0; y < buf.height; ++y) {
+        const std::uint8_t* src = buf.row(y);
+        std::uint8_t* dst = out.row(y);
+        for (int x = 0; x < buf.width; ++x) {
+            dst[x] = (src[x] != 0) ? 255u : 0u;
         }
     }
     return out;

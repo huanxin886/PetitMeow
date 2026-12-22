@@ -15,12 +15,15 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/line_route.hpp"
+#include "petit/nav/camera_control.hpp"
+#include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/pond.hpp"
-#include "petit/pond_recheck_guard.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -53,11 +56,17 @@ constexpr double kLockRadius720 = 42.0;
 constexpr double kHeadingForward = -VirtualJoystick::kPi / 2.0;
 constexpr double kPondTopDownDegPerPx720 = 0.48;
 
-inline double pond_corner_yaw_dx(double turn_deg) noexcept {
-    if (std::abs(turn_deg) < 12.0) return 0.0;
-    const double sign = (turn_deg >= 0.0) ? 1.0 : -1.0;
-    const double abs_deg = std::abs(turn_deg);
-    return sign * std::clamp(105.0 + abs_deg * 1.89, 130.0, 275.0);
+inline nav::CornerTurnGateConfig make_pond_corner_turn_gate_config() noexcept {
+    nav::CornerTurnGateConfig cfg{};
+    cfg.cooldown_s = 0.90;
+    cfg.opposite_bounce_lock_s = 4.0;
+    cfg.opposite_bounce_min_steps = 0;
+    cfg.repeat_spot_min_steps = 0;
+    cfg.post_turn_exit_steps = 3;
+    cfg.burst_reset_window_s = 4.2;
+    cfg.max_burst_steps = 2;
+    cfg.max_burst_deg = 135.0;
+    return cfg;
 }
 
 struct V040FishLutGuard {
@@ -81,12 +90,6 @@ constexpr int kPondTurnHintDecayFrames = 10;
 constexpr int kPondStartupPitchPasses = 5;
 constexpr int kPondPostFishPitchPasses = 3;
 
-struct PondSprintState {
-    std::uint64_t last_hold_gen = 0;
-    double last_tap_s = -1e9;
-    int same_gen_dark_taps = 0;
-    bool last_visual_sprinting = false;
-};
 enum class StallHealStage { None, Reseated, Bypassing, Exhausted };
 enum class PondFlow { NextStep, ContinueTick, BreakLoop };
 
@@ -98,7 +101,7 @@ Point offset_point_along(Point origin, double angle_rad, double dist_720, double
 bool ray_hits_water(const ImageView& water, Size frame, Point origin, double angle_rad, double scale, bool include_far_probe = false);
 int select_dry_orthogonal_side(const ImageView& water, Size frame, Point origin, double heading_rad, double scale);
 std::optional<double> pick_dry_bypass_angle(const ImageView& water, Size frame, Point feet, double base_angle, int side, bool final_wrap_step, double scale);
-std::optional<PondCornerPoint> water_mask_centroid_720(const ImageView& water_mask, Size frame, double scale) noexcept;
+std::optional<CornerPoint> water_mask_centroid_720(const ImageView& water_mask, Size frame, double scale) noexcept;
 std::optional<double> pick_tangent_water_avoid_angle(const ImageView& water, Size frame, Point origin, double orig_angle_rad, double heading_rad, double scale);
 bool has_forward_route_continuation(const ImageView& line_mask, Point origin, double dir_rad, double scale);
 bool parse_sun_hours_hhmm(std::string_view text, int& out_sunrise, int& out_sunset);
@@ -110,7 +113,20 @@ const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx, bool use_
                                                std::string_view line_model = "v7",
                                                bool* out_is_v4 = nullptr, std::vector<std::string>* out_warnings = nullptr,
                                                std::string* out_active_model = nullptr, bool* out_fell_back = nullptr);
-bool try_mobile_safe_overlay_dismiss(TaskContext& ctx, VirtualJoystick& stick, const ImageView& frame, bool allow_corner_skip);
+bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
+                                     VirtualJoystick& stick,
+                                     const ImageView& frame,
+                                     bool allow_corner_skip,
+                                     services::OverlayGuard& ov_guard,
+                                     std::uint64_t frame_seq = 1);
+bool try_mobile_safe_overlay_dismiss_with_fp(TaskContext& ctx,
+                                             VirtualJoystick& stick,
+                                             const ImageView& frame,
+                                             bool allow_corner_skip,
+                                             services::ServiceContext& sctx,
+                                             perception::FramePerception& fp,
+                                             services::OverlayGuard& ov_guard,
+                                             const services::GuardPolicy& policy);
 double fish_score_pct(const FishShadow& fish) noexcept;
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
                     const ImageView& route = {}, double cast_dist_hyst_720 = 0.0);
@@ -224,8 +240,7 @@ struct PondPatrolSession {
     double running_mode_cum_yaw_deg = 0.0, running_mode_lap_yaw_deg = 0.0, running_mode_lap_start_s = 0.0;
     int running_mode_lap_move_steps = 0, running_mode_laps = 0, running_mode_slew_count = 0;
     int running_mode_backward_blocks = 0;
-    int last_corner_turn_sign = 0, corner_turn_burst_steps = 0, post_turn_forward_steps = 0;
-    double last_corner_turn_s = -1e9, corner_turn_burst_deg = 0.0, corner_turn_cooldown_until_s = -1e9;
+    nav::CornerTurnGate corner_gate{make_pond_corner_turn_gate_config()};
     detail::NoCatchAlertTracker pond_no_catch_alert{"PetitInlandLakeFishing", "pond"};
     bool moved = false, rod_select_attempted = false, rod_seen_once = false, has_prev_route = false;
     bool fishing_last_tick = false, skip_search_once = false, chain_fish_ready = false;
@@ -259,8 +274,9 @@ struct PondPatrolSession {
     double last_move_angle = kHeadingForward, last_move_mag = 1.0;
     RouteMotionSample last_motion_sample{};
 
-    PondSprintState sprint_state{};
     detail::PondPivotLockState pivot_lock{};
+    services::OverlayGuard overlay_guard{};
+    services::DialogueService dialogue_service{};
     PondPivotEscapeGuard pivot_escape_guard{};
     PondMissingLineResetGuard missing_line_guard{};
     bool pivot_turn_active = false, pond_startup_fp_checked = false, pond_network_fatal = false;

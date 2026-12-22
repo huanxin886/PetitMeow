@@ -1,4 +1,5 @@
 #include "petit/nav/woodcutting_vision.hpp"
+#include "petit/common/vision/connected_components.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,9 +13,6 @@
 namespace petit::nav {
 
 namespace {
-
-constexpr int kDx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-constexpr int kDy8[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
 
 double median_f32(std::vector<float>& vals) {
     if (vals.empty()) return 0.0;
@@ -84,49 +82,14 @@ void compute_sobel_abs(const ImageView& gray,
 }
 
 struct LabeledComponents {
-    std::vector<int> labels;
-    std::vector<ComponentStat> stats;
+    std::vector<std::int32_t> labels;
+    std::vector<common::ConnectedComponent> stats;
 };
 
 LabeledComponents label_components_8(const ImageView& mask) {
     LabeledComponents res;
-    const int w = mask.width();
-    const int h = mask.height();
-    res.labels.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
-    std::vector<Point> q;
-    q.reserve(256);
-    int cur_lbl = 0;
-
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const auto sidx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
-            if (mask.row(y)[x] == 0 || res.labels[sidx] != 0) continue;
-            ++cur_lbl;
-            res.labels[sidx] = cur_lbl;
-            q.clear();
-            q.push_back({x, y});
-            int min_x = x, max_x = x, min_y = y, max_y = y;
-            for (std::size_t head = 0; head < q.size(); ++head) {
-                const Point p = q[head];
-                min_x = std::min(min_x, p.x);
-                max_x = std::max(max_x, p.x);
-                min_y = std::min(min_y, p.y);
-                max_y = std::max(max_y, p.y);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = p.x + kDx8[d];
-                    const int ny = p.y + kDy8[d];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                    const auto nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
-                                      static_cast<std::size_t>(nx);
-                    if (res.labels[nidx] == 0 && mask.row(ny)[nx] != 0) {
-                        res.labels[nidx] = cur_lbl;
-                        q.push_back({nx, ny});
-                    }
-                }
-            }
-            res.stats.push_back({min_x, min_y, max_x - min_x + 1, max_y - min_y + 1, static_cast<int>(q.size())});
-        }
-    }
+    const common::GrayView gv{mask.data(), mask.width(), mask.height(), mask.stride()};
+    res.stats = common::find_connected_components(gv, common::Connectivity::Eight, &res.labels);
     return res;
 }
 
@@ -298,8 +261,8 @@ std::optional<TrunkCandidate> detect_3d_tree_trunk(const ImageView& frame,
         const LabeledComponents lc = label_components_8(morph.view());
 
         for (std::size_t ci = 0; ci < lc.stats.size(); ++ci) {
-            const int lbl_id = static_cast<int>(ci + 1u);
-            const ComponentStat& st = lc.stats[ci];
+            const std::int32_t lbl_id = static_cast<std::int32_t>(ci + 1u);
+            const common::ConnectedComponent& st = lc.stats[ci];
             if (st.w < min_w || st.w > max_w || st.h < min_h || st.area < min_area) continue;
             const double aspect = static_cast<double>(st.w) / static_cast<double>(std::max(1, st.h));
             const double fill = static_cast<double>(st.area) / static_cast<double>(std::max(1, st.w * st.h));

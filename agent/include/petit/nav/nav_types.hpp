@@ -15,7 +15,7 @@
 
 namespace petit::nav {
 
-inline constexpr double kNavPi = 3.14159265358979323846;
+inline constexpr double kNavPi = common::kPi;
 inline constexpr double kDegToRad = kNavPi / 180.0;
 inline constexpr double kRadToDeg = 180.0 / kNavPi;
 inline constexpr double kInfCost = std::numeric_limits<double>::infinity();

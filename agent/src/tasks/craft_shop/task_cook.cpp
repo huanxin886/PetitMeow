@@ -15,6 +15,7 @@
 #include "petit/network_recovery.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/radiant_screenshot.hpp"
+#include "craft_shop_internal.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
@@ -36,35 +37,9 @@ constexpr double kCookMenuArmWindowS = 8.0;
 constexpr int kMaxRewardPresses = 5;
 constexpr const char* kDefaultMiracleFeastDir = "overrides/cooking_screenshots/miracle_feast";
 
-bool parse_nonneg_int_string(std::string_view sv, int& out) {
-    const std::string s = common::to_lower_ascii(common::trim_ascii_view(sv));
-    if (s.empty()) return false;
-    if (s == "unlimited" || s == "inf" || s == "infinite") {
-        out = 0;
-        return true;
-    }
-    int val = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9') return false;
-        val = val * 10 + (c - '0');
-        if (val > 100000) return false;
-    }
-    out = val;
-    return true;
-}
-
-Image scale_tpl_xy(const Image& src, double sx, double sy, InterpMode mode) {
-    if (src.empty() || (std::abs(sx - 1.0) < 0.02 && std::abs(sy - 1.0) < 0.02)) {
-        return src;
-    }
-    const int w = std::max(2, static_cast<int>(std::lround(src.width() * sx)));
-    const int h = std::max(2, static_cast<int>(std::lround(src.height() * sy)));
-    return resize(src.view(), w, h, mode);
-}
-
-Image scale_tpl(const Image& src, double eff_scale, InterpMode mode) {
-    return scale_tpl_xy(src, eff_scale, eff_scale, mode);
-}
+using detail::craft_shop::parse_rounds_spec;
+using detail::craft_shop::scale_tpl;
+using detail::craft_shop::scale_tpl_xy;
 
 // #728: 非 16:9 窄屏（如 16:10 平板 vertical_scale=0.90）下纵向收窄并合并 ROI 覆盖范围。
 Rect map_cook_roi(const CoordMapper& mapper, const RoiSpec& spec, int pad_y = 6) {
@@ -792,7 +767,7 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
             cfg.custom_rounds = std::clamp(v->as_int(0), 0, 9999);
         } else if (v->is_string()) {
             int parsed_cr = 0;
-            if (parse_nonneg_int_string(v->as_string(), parsed_cr)) {
+            if (parse_rounds_spec(v->as_string(), parsed_cr)) {
                 cfg.custom_rounds = std::clamp(parsed_cr, 0, 9999);
             }
         }
@@ -806,7 +781,7 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
             cfg.has_explicit_max_rounds = true;
         } else if (v->is_string()) {
             int parsed_rounds = 0;
-            if (parse_nonneg_int_string(v->as_string(), parsed_rounds)) {
+            if (parse_rounds_spec(v->as_string(), parsed_rounds)) {
                 cfg.max_rounds = std::clamp(parsed_rounds, 0, 10000);
                 cfg.has_explicit_max_rounds = true;
             }
@@ -818,7 +793,7 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
             cfg.has_explicit_max_dishes = true;
         } else if (v->is_string()) {
             int parsed_dishes = 20;
-            if (parse_nonneg_int_string(v->as_string(), parsed_dishes)) {
+            if (parse_rounds_spec(v->as_string(), parsed_dishes)) {
                 cfg.max_dishes = std::clamp(parsed_dishes, 0, 500);
                 cfg.has_explicit_max_dishes = true;
             }
@@ -879,7 +854,7 @@ void MobileCookingVision::set_hq_confirm(const Image& img, double tpl_scale) {
     hq_confirm_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
 }
 
-void MobileCookingVision::set_skip_icon(const Image& bgra_or_bgr, double /*tpl_scale*/) {
+void MobileCookingVision::set_skip_icon(const Image& bgra_or_bgr) {
     stage_detector_.set_skip_icon(bgra_or_bgr);
     has_skip_tpl_ = !bgra_or_bgr.empty();
 }
@@ -896,7 +871,7 @@ void MobileCookingVision::set_reward_continue(const Image& img, double tpl_scale
     add_reward_continue_variant(img, tpl_scale);
 }
 
-void MobileCookingVision::set_showcase_leaves(const Image& img, double /*tpl_scale*/) {
+void MobileCookingVision::set_showcase_leaves(const Image& img) {
     stage_detector_.set_showcase_leaves(img);
     has_showcase_tpl_ = !img.empty();
 }

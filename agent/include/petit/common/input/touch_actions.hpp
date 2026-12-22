@@ -33,38 +33,6 @@ inline std::vector<SwipePoint> interpolate_swipe_points(int x1, int y1, int x2, 
     return pts;
 }
 
-// 统一 10 段式受控滑动：优先按步下发 down -> move... -> up，异常或提前退出时自动抬起触点。
-template <typename TouchLike, typename ClockLike>
-inline bool segmented_swipe(TouchLike& touch,
-                            ClockLike* clock,
-                            int x1,
-                            int y1,
-                            int x2,
-                            int y2,
-                            int duration_ms,
-                            int steps = 10,
-                            int contact = 0) {
-    const auto pts = interpolate_swipe_points(x1, y1, x2, y2, steps);
-    if (!touch.down(contact, x1, y1)) {
-        return false;
-    }
-    TouchReleaseGuard<TouchLike> guard(&touch);
-    const double step_s = (duration_ms > 0)
-                              ? (static_cast<double>(duration_ms) / 1000.0 / static_cast<double>(pts.size()))
-                              : 0.0;
-    for (const auto& pt : pts) {
-        if (clock != nullptr && step_s > 0.0) {
-            clock->sleep_s(step_s);
-        }
-        if (!touch.move(contact, pt.x, pt.y)) {
-            return false;
-        }
-    }
-    const bool up_ok = touch.up(contact);
-    guard.dismiss();
-    return up_ok;
-}
-
 // 命中视觉/OCR 候选点则点击候选，否则回退静态安全锚点。
 template <typename TouchLike, typename PointLike>
 inline bool click_hit_or(TouchLike* touch,

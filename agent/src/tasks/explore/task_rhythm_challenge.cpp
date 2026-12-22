@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/rhythm_audio.hpp"
@@ -507,8 +508,7 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
                     }
                     const SignMove move = sign_search.next_move(frame.view());
                     if (move.forward > 0.0) {
-                        constexpr double kRhythmPi = 3.14159265358979323846;
-                        stick.step_move(-kRhythmPi * 0.5, 1.0, move.forward, /*release_after=*/true);
+                        stick.step_move(-common::kPi * 0.5, 1.0, move.forward, /*release_after=*/true);
                     } else if (move.dx != 0) {
                         if (!stick.drag_camera(static_cast<double>(move.dx), 0.0, 8, 0.025, /*resume_move=*/false)) {
                             sign_search.reset();

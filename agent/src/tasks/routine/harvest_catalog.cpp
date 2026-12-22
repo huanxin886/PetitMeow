@@ -15,6 +15,14 @@ namespace petit {
 
 namespace {
 
+bool is_ascii_alnum(unsigned char c) noexcept {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+char to_lower_ascii_char(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+}
+
 bool is_ascii_only(std::string_view s) {
     for (unsigned char c : s) {
         if (c >= 0x80u) return false;
@@ -56,8 +64,8 @@ std::string HarvestCatalog::normalize_lookup_text(std::string_view raw) {
     for (std::size_t i = 0; i < n;) {
         const unsigned char b0 = bytes[i];
         if (b0 < 0x80u) {
-            if (std::isalnum(b0)) {
-                cleaned.push_back(static_cast<char>(std::tolower(b0)));
+            if (is_ascii_alnum(b0)) {
+                cleaned.push_back(to_lower_ascii_char(b0));
             }
             ++i;
             continue;
@@ -75,8 +83,8 @@ std::string HarvestCatalog::normalize_lookup_text(std::string_view raw) {
                 (static_cast<std::uint32_t>(bytes[i + 2]) & 0x3Fu);
             if (cp >= 0xFF01u && cp <= 0xFF5Eu) {
                 const unsigned char ascii = static_cast<unsigned char>(cp - 0xFEE0u);
-                if (std::isalnum(ascii)) {
-                    cleaned.push_back(static_cast<char>(std::tolower(ascii)));
+                if (is_ascii_alnum(ascii)) {
+                    cleaned.push_back(to_lower_ascii_char(ascii));
                 }
                 i += 3;
                 continue;

@@ -9,6 +9,7 @@
 
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/png_loader.hpp"
@@ -338,6 +339,12 @@ PETIT_TEST(craft_task_config_and_auto_max_batch_5x_loop) {
     EXPECT_FALSE(cfg_unlim.auto_max_batch);
     EXPECT_EQ(cfg_unlim.max_rounds, 0);
     EXPECT_TRUE(cfg_unlim.prefer_accept);
+
+    // Wave D3 盲审 P2 回归：超上限字符串（如 "600" / 溢出大数）必须钳位至 500，绝不静默退化为 0（无限制作）。
+    EXPECT_EQ(petit::AssistCraftingConfig::from_json(R"({"max_rounds":"600"})").max_rounds, 500);
+    EXPECT_EQ(petit::AssistCraftingConfig::from_json(R"({"max_rounds":"999999999999"})").max_rounds, 500);
+    EXPECT_EQ(petit::AssistCraftingConfig::from_json(R"({"max_rounds":""})").max_rounds, 0);
+    EXPECT_EQ(petit::AssistCraftingConfig::from_json(R"({"max_rounds":"-1"})").max_rounds, 0);
 
     // 端到端离线状态机：模拟每轮初始 qty=1，点击 '+' 4 次达到 5 次上限（第 5 次呈现禁用态），
     // 再点「确认制作」-> 跳过动画 -> 点击「继续制作」，完成 2 轮精准收尾。
@@ -1212,6 +1219,144 @@ PETIT_TEST(WaveD2IsoluminantCardShiftRejectsShopCardCache) {
     // 对照：未变色同帧在有效时间窗内仍正常命中单次缓存
     cache.store("土豆种子", hit, frame_a, 10.2);
     EXPECT_TRUE(cache.take("土豆种子", frame_a.view(), 10.3).has_value());
+}
+
+// Wave D3 盲审 P1 回归：exit_shop_safely 推进退店对白时遇取消信号、选项拦截、三圆点等待或禁词阻断，绝不盲点 (640, 580)
+PETIT_TEST(WaveD3ShopExitDialogueGuardNoBlindClick) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Point adv_pt = petit::ShopVision::dialogue_advance_point(mapper);
+    const petit::Point cont_pt = mapper.point("dialogue_continue");
+
+    auto make_cream_bubble_frame = [&]() {
+        petit::Image img = make_blank_720(62, 118, 66);
+        const petit::Rect bi = mapper.bottom_anchored_roi("bubble_interior");
+        img.fill_rect_bgr(bi, 212, 234, 236);
+        img.fill_rect_bgr({bi.x + 16, bi.y + 16, std::min(bi.w - 32, 180), 12}, 52, 52, 52);
+        return img;
+    };
+    auto count_adv_clicks = [&](const std::vector<TouchEvent>& evs) {
+        int n = 0;
+        for (const auto& e : evs) {
+            if (e.op != "click") continue;
+            const bool near_adv = std::abs(e.x1 - adv_pt.x) <= 20 && std::abs(e.y1 - adv_pt.y) <= 20;
+            const bool near_cont = std::abs(e.x1 - cont_pt.x) <= 20 && std::abs(e.y1 - cont_pt.y) <= 20;
+            if (near_adv || near_cont) ++n;
+        }
+        return n;
+    };
+
+    // 1. 选项胶囊拦截态（PausedOnChoice）：奶油气泡 + 炭黑选项胶囊 -> 严禁兜底盲点对白推进点。
+    {
+        petit::Image choice_frame = make_cream_bubble_frame();
+        choice_frame.fill_rect_bgr({820, 220, 180, 42}, 46, 50, 56);
+        choice_frame.fill_rect_bgr({840, 232, 90, 14}, 240, 244, 248);
+        EXPECT_TRUE(petit::DialogueDetector::has_cream_bubble_body(choice_frame.view(), mapper));
+        EXPECT_EQ(petit::DialogueDetector::find_choice_pills(choice_frame.view(), mapper).size(), std::size_t{1});
+
+        RecordingTouch tb;
+        petit::TouchGuard touch(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        FixedHudProbe hud;
+        FnFrameSource frames([&]() { return choice_frame; });
+        FnOcrProvider ocr([&](const petit::Rect&) { return std::vector<petit::OcrHit>{}; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const auto ex = petit::exit_shop_safely(ctx);
+        EXPECT_FALSE(ex.exited);
+        EXPECT_EQ(count_adv_clicks(tb.events), 0);
+    }
+
+    // 2. 三圆点等待态（WaitingDots）：奶油气泡 + 三圆点等待动画 -> 严禁兜底盲点对白推进点。
+    {
+        petit::Image dots_frame = make_cream_bubble_frame();
+        dots_frame.fill_rect_bgr({608, 662, 68, 28}, 212, 234, 236);
+        dots_frame.fill_rect_bgr({614, 672, 10, 10}, 60, 70, 85);
+        dots_frame.fill_rect_bgr({634, 672, 10, 10}, 60, 70, 85);
+        dots_frame.fill_rect_bgr({654, 672, 10, 10}, 60, 70, 85);
+        petit::DialogueDetector dd;
+        EXPECT_TRUE(dd.has_waiting_dots(dots_frame.view(), mapper));
+
+        RecordingTouch tb;
+        petit::TouchGuard touch(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        FixedHudProbe hud;
+        FnFrameSource frames([&]() { return dots_frame; });
+        FnOcrProvider ocr([&](const petit::Rect&) { return std::vector<petit::OcrHit>{}; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.dialogue = &dd;
+
+        const auto ex = petit::exit_shop_safely(ctx);
+        EXPECT_FALSE(ex.exited);
+        EXPECT_EQ(count_adv_clicks(tb.events), 0);
+    }
+
+    // 3. 停止信号在 Step 2 抓帧后触发 -> 立即以 stopped 退出，零对白推进盲点。
+    {
+        RecordingTouch tb;
+        petit::TouchGuard touch(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        FixedHudProbe hud;
+        int captures = 0;
+        bool stop_now = false;
+        FnFrameSource frames([&]() {
+            if (++captures >= 2) stop_now = true;
+            return make_blank_720(70, 80, 90);
+        });
+        FnOcrProvider ocr([&](const petit::Rect&) { return std::vector<petit::OcrHit>{}; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.is_stopping = [&]() { return stop_now; };
+
+        const auto ex = petit::exit_shop_safely(ctx);
+        EXPECT_FALSE(ex.exited);
+        EXPECT_EQ(ex.stop_reason, std::string("stopped"));
+        EXPECT_EQ(count_adv_clicks(tb.events), 0);
+    }
+
+    // 4. 奶油气泡命中付费禁词 -> 立即 forbid_blocked 中止，零对白推进盲点。
+    {
+        petit::Image forbid_frame = make_cream_bubble_frame();
+        RecordingTouch tb;
+        petit::TouchGuard touch(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        FixedHudProbe hud;
+        FnFrameSource frames([&]() { return forbid_frame; });
+        FnOcrProvider ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y >= 400) {
+                return {{"前往充值解锁", {500, 560, 180, 32}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const auto ex = petit::exit_shop_safely(ctx);
+        EXPECT_FALSE(ex.exited);
+        EXPECT_EQ(ex.stop_reason, std::string("forbid_blocked"));
+        EXPECT_EQ(count_adv_clicks(tb.events), 0);
+    }
 }
 
 int main() {

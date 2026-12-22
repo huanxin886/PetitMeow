@@ -425,27 +425,16 @@ SideWoodRun::SideWoodRun(TaskContext& c, const AutoWoodcuttingConfig& config)
     : ctx(c),
       cfg(config),
       joy(*c.touch, *c.mapper, *c.clock),
-      safe(c.mapper->safe_rect()),
-      width(c.mapper->frame_width()),
-      height(c.mapper->frame_height()),
-      scale(safe.h / 720.0),
-      deadline(now() + 60.0 * cfg.effective_max_total_minutes()),
+      ops_(c, config, "侧向平移"),
       state(config.tree_side == "right" ? -1 : +1) {
     joy.set_external_stop_probe([this] { return stopped(); });
 }
 
-double SideWoodRun::now() const { return ctx.clock->now_s(); }
+double SideWoodRun::now() const { return ops_.now(); }
 
-bool SideWoodRun::stopped() const {
-    return ctx.should_stop() || now() >= deadline || ctx.mapper->safe_rect() != safe ||
-           ctx.mapper->frame_width() != width || ctx.mapper->frame_height() != height;
-}
+bool SideWoodRun::stopped() const { return ops_.stopped(); }
 
-bool SideWoodRun::custom_deadline_reached() const {
-    return cfg.custom_stop && !ctx.should_stop() && now() >= deadline &&
-           ctx.mapper->safe_rect() == safe && ctx.mapper->frame_width() == width &&
-           ctx.mapper->frame_height() == height;
-}
+bool SideWoodRun::custom_deadline_reached() const { return ops_.custom_deadline_reached(); }
 
 bool SideWoodRun::finish_stop_if_deadline() {
     if (custom_deadline_reached()) {
@@ -454,21 +443,9 @@ bool SideWoodRun::finish_stop_if_deadline() {
     return false;
 }
 
-void SideWoodRun::wait(double s) {
-    if (s > 0.0 && !stopped()) {
-        ctx.clock->sleep_s(s);
-    }
-}
+void SideWoodRun::wait(double s) { ops_.wait(s); }
 
-Image SideWoodRun::capture() {
-    if (stopped()) return {};
-    auto f = ctx.frames->capture();
-    if (!f.ok() || stopped() || f.value.width() != width || f.value.height() != height ||
-        f.value.channels() < 3) {
-        return {};
-    }
-    return std::move(f.value);
-}
+Image SideWoodRun::capture() { return ops_.capture(); }
 
 bool SideWoodRun::fail(std::string_view what) {
     if (!ctx.should_stop() && !custom_deadline_reached()) {

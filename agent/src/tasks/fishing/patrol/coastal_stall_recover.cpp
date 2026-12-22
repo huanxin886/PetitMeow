@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "petit/nav/camera_control.hpp"
+
 namespace petit::patrol_internal {
 
 TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
@@ -192,12 +194,25 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
                 : (deep_right_angle ? -175.0 : -210.0);
         stick.release_camera(TouchReleaseReason::SharpTurn);
         stick.release_move(TouchReleaseReason::SharpTurn);
-        for (int ts_i = 0; ts_i < turn_segs && !ctx.should_stop(); ++ts_i) {
-            if (stick.drag_camera(turn_seg_px, 0.0, 4, 0.015, false)) {
-                if (nav.active()) nav_trk.pending_cam_dx += turn_seg_px;
-            }
-            if (ts_i + 1 < turn_segs) ctx.clock->sleep_s(0.03);
-        }
+        nav::SegmentedYawConfig yaw_cfg{};
+        yaw_cfg.max_seg_px = std::abs(turn_seg_px);
+        yaw_cfg.steps = 4;
+        yaw_cfg.step_dt_s = 0.015;
+        yaw_cfg.inter_seg_wait_s = 0.03;
+        yaw_cfg.wait_after_last = false;
+        yaw_cfg.release_before = false;
+        yaw_cfg.resume_move = false;
+        yaw_cfg.stop_on_drag_fail = false;
+        yaw_cfg.even_split = true;
+        yaw_cfg.min_segments = turn_segs;
+        yaw_cfg.max_segments = turn_segs;
+        (void)nav::drag_yaw_segmented(
+            stick, turn_seg_px * static_cast<double>(turn_segs), yaw_cfg,
+            [&]() { return ctx.should_stop(); },
+            [&](double w) { ctx.clock->sleep_s(w); },
+            [&](double seg_dx, bool ok) {
+                if (ok && nav.active()) nav_trk.pending_cam_dx += seg_dx;
+            });
         if (!ctx.should_stop()) {
             const double slide_ang = (side == OceanSide::Left)
                                          ? (-VirtualJoystick::kPi * 0.5 + 0.30)

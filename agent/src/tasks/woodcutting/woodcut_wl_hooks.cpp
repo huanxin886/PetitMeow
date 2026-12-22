@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <utility>
 
 #include "../task_internal.hpp"
@@ -14,8 +13,7 @@ namespace petit::nav {
 
 namespace {
 
-constexpr double kPi = std::numbers::pi;
-constexpr double kUpHeadingRad = -kPi * 0.5;
+constexpr double kUpHeadingRad = -common::kPi * 0.5;
 // 低纹理土路 VO 返回 Unknown 时，只要帧已真实刷新且白线连续可跟进，允许按白线位移与有界步数兜底 ([H-05])。
 constexpr int kMaxLowTextureFallbackSteps = 8;
 constexpr int kTurnHintDecayFrames = 10;
@@ -40,13 +38,6 @@ SegmentedYawConfig make_woodcut_startup_yaw_config() noexcept {
 
 } // namespace
 
-services::AutoEatServiceConfig WoodcutHooks::make_woodcut_eat_config() noexcept {
-    services::AutoEatServiceConfig ecfg{};
-    // 对齐白线砍树既有语义：挥斧动作期间 is_idle_hud 可能短暂为 false，不按空闲 HUD 强拒进食。
-    ecfg.require_idle_hud = false;
-    return ecfg;
-}
-
 WoodcutHooks::WoodcutHooks(TaskContext& ctx,
                            const AutoWoodcuttingConfig& cfg,
                            const InlandSegmenterAI* inland_ai,
@@ -55,75 +46,13 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
       cfg_(cfg),
       inland_ai_(inland_ai),
       chop_tile_ai_(chop_tile_ai),
-      safe_(ctx.mapper->safe_rect()),
-      width_(ctx.mapper->frame_width()),
-      height_(ctx.mapper->frame_height()),
-      scale_(safe_.h / 720.0),
-      deadline_(ctx.clock->now_s() + 60.0 * cfg.effective_max_total_minutes()),
+      ops_(ctx, cfg, "白线砍树"),
+      scale_(ops_.scale()),
       station_deadline_(ctx.clock->now_s() + cfg.nav_timeout_per_tree_s),
       eff_max_trees_(cfg.effective_max_trees()),
       eff_max_steps_(cfg.effective_max_steps()),
       step_budget_no_tree_(cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0) {
     tile_tracker_.reset();
-}
-
-double WoodcutHooks::now() const { return ctx_.clock->now_s(); }
-
-int WoodcutHooks::server_minute() const noexcept {
-    return cfg_.now_epoch_sec_override > 0
-               ? static_cast<int>(((cfg_.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
-               : -1;
-}
-
-bool WoodcutHooks::stopped() const {
-    return ctx_.should_stop() || now() >= deadline_ ||
-           ctx_.mapper->safe_rect() != safe_ ||
-           ctx_.mapper->frame_width() != width_ ||
-           ctx_.mapper->frame_height() != height_;
-}
-
-bool WoodcutHooks::custom_deadline_reached() const {
-    return cfg_.custom_stop && !ctx_.should_stop() && now() >= deadline_ &&
-           ctx_.mapper->safe_rect() == safe_ &&
-           ctx_.mapper->frame_width() == width_ &&
-           ctx_.mapper->frame_height() == height_;
-}
-
-void WoodcutHooks::wait(double duration) {
-    for (double left = duration; left > 1e-5 && !stopped(); left -= 0.05) {
-        ctx_.clock->sleep_s(std::min(0.05, left));
-    }
-}
-
-Image WoodcutHooks::capture() {
-    if (stopped()) return {};
-    auto f = ctx_.frames->capture();
-    if (!f.ok() || stopped() || f.value.width() != width_ || f.value.height() != height_ ||
-        f.value.channels() < 3) {
-        return {};
-    }
-    return std::move(f.value);
-}
-
-bool WoodcutHooks::capture_settled(Image& frame, double delay, bool require_change) {
-    wait(delay);
-    if (stopped()) return false;
-    if (!require_change) {
-        auto next = capture();
-        if (next.empty()) return false;
-        frame = std::move(next);
-        return true;
-    }
-    for (int i = 0; i < 3 && !stopped(); ++i) {
-        auto next = capture();
-        if (next.empty()) return false;
-        if (route_frame_changed(frame.view(), next.view())) {
-            frame = std::move(next);
-            return true;
-        }
-        wait(0.10);
-    }
-    return false;
 }
 
 WoodcutHooks::StepStopKind WoodcutHooks::advance_and_check_steps() noexcept {
@@ -150,7 +79,7 @@ WhiteLineHookResult WoodcutHooks::make_step_stop_result(StepStopKind kind) const
 
 WhiteLineHookResult WoodcutHooks::on_pitch_locked(VirtualJoystick& joy) {
     Image startup_frame = capture();
-    if (!startup_frame.empty() && !ensure_axe_equipped(startup_frame, joy)) {
+    if (!startup_frame.empty() && !ops_.ensure_axe_equipped(startup_frame, joy)) {
         return {HookDecision::Abort, "自动切换「镐斧」失败，请确认工具栏中包含镐斧后重试"};
     }
     return {};
@@ -216,7 +145,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
     if (out_has_opposite_pair != nullptr) *out_has_opposite_pair = false;
     if (out_has_unmasked_row_cand != nullptr) *out_has_unmasked_row_cand = false;
     // 绑定单帧 FramePerception 缓存：同帧 chop_tile_seg 与 inland_seg_v7 共享唯一一次 1280x720->480x288 缩放。
-    frame_perception_.reset_for_frame(frame, ++observe_frame_seq_);
+    frame_perception_.reset_for_frame(frame, ops_.next_frame_seq());
     perception::onnx::ScopedFramePerception frame_scope(frame_perception_);
 
     const int minute = server_minute();
@@ -403,7 +332,7 @@ std::optional<bool> WoodcutHooks::on_startup_align(const ImageView& frame,
         std::abs(common::wrap_rad_pi(snap.route.heading - kUpHeadingRad)) < 0.78) {
         return false;
     }
-    constexpr double kStartHeadings[4] = {-kPi * 0.5, kPi, 0.0, kPi * 0.5};
+    constexpr double kStartHeadings[4] = {-common::kPi * 0.5, common::kPi, 0.0, common::kPi * 0.5};
     const Image wl_probe =
         snap.fused_mask.empty()
             ? extract_soil_sandwich_white_line(frame, {}, ctx_.mapper)
@@ -454,7 +383,7 @@ std::optional<bool> WoodcutHooks::on_startup_align(const ImageView& frame,
     if (!found_alt) {
         return false;
     }
-    const double yaw_deg = common::wrap_rad_pi(best_h - kUpHeadingRad) * (180.0 / kPi);
+    const double yaw_deg = common::wrap_rad_pi(best_h - kUpHeadingRad) * (180.0 / common::kPi);
     if (std::abs(yaw_deg) < 25.0) {
         return false;
     }
@@ -480,12 +409,12 @@ std::optional<bool> WoodcutHooks::on_startup_flip_180(const ImageView& frame,
     if (snap.route.status != RouteStatus::End || done_ != 0) {
         return false;
     }
-    const double back_h = common::wrap_rad_pi(heading + kPi);
+    const double back_h = common::wrap_rad_pi(heading + common::kPi);
     const auto back_route = observe_internal(frame, back_h, /*returning=*/false, nullptr, /*include_tiles=*/false);
     if (back_route.status != RouteStatus::Follow) {
         return false;
     }
-    const double yaw_deg = common::wrap_rad_pi(back_route.heading - kUpHeadingRad) * (180.0 / kPi);
+    const double yaw_deg = common::wrap_rad_pi(back_route.heading - kUpHeadingRad) * (180.0 / common::kPi);
     const double turn_deg = (std::abs(yaw_deg) >= 25.0) ? yaw_deg : 180.0;
     const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
     (void)drag_yaw_degrees(
@@ -525,7 +454,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& /*frame*/,
     // 弯向记忆（TURN_HINT）与转正退出门限：为直角弯脱线重获提供优先弯向。
     if (route.status == RouteStatus::Follow) {
         const double turn_rad = common::wrap_rad_pi(route.angle - observed_heading_);
-        const double turn_deg = std::abs(turn_rad) * (180.0 / kPi);
+        const double turn_deg = std::abs(turn_rad) * (180.0 / common::kPi);
         if (route.bend || turn_deg >= 32.0) {
             turn_hint_sign_ = (turn_rad >= 0.0) ? 1 : -1;
             turn_hint_decay_ = kTurnHintDecayFrames;
@@ -553,7 +482,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& /*frame*/,
     if (behind_reveal_.found && !route.station_side && !leaving_ && forward_steps > 0 &&
         !backtrack_used_ && steps_since_last_harvest_ >= 6) {
         backtrack_used_ = true;
-        const double back_angle = common::wrap_rad_pi(observed_heading_ + kPi);
+        const double back_angle = common::wrap_rad_pi(observed_heading_ + common::kPi);
         const double back_s = std::clamp(
             behind_reveal_.back_dist_720 / 220.0, 0.22, ChopTileThresholds::kBehindRevealMaxBackS);
         if (!stopped() && joy.step_move(back_angle, 0.72, back_s, /*release_after=*/true)) {
@@ -627,7 +556,7 @@ WhiteLineHookResult WoodcutHooks::on_step_progress(int /*forward_steps*/,
     // 仅在真正向前跨步推进后累加有效航向变化（避开 State 1 两帧转角确认重算导致连转两个 90° 弯误报成环）。
     if (snap.route.status == RouteStatus::Follow) {
         total_turn_ += common::wrap_rad_pi(snap.route.heading - observed_heading_);
-        if (std::abs(total_turn_) > 1.96 * kPi) {
+        if (std::abs(total_turn_) > 1.96 * common::kPi) {
             return {HookDecision::Abort, "路线疑似成环，防止重复采集"};
         }
     }

@@ -244,17 +244,6 @@ public:
     ChopTileSegmenterAI* get_chop_tile_seg(double now_s = 0.0);
     ChopViewGenSegmenterAI* get_chop_viewgen_seg(double now_s = 0.0);
 
-    // 非懒加载只读裸指针访问（不触发加载）。
-    ReticleClassifierAI* raw_reticle() const noexcept { return slots_.reticle; }
-    CoastalSegmenterAI* raw_coastal_seg() const noexcept { return slots_.coastal_seg; }
-    FishDetectorOnnx* raw_fish_det() const noexcept { return slots_.fish_det; }
-    InlandSegmenterAI* raw_inland_seg() const noexcept { return slots_.inland_seg; }
-    BeachSegmenterAI* raw_beach_seg() const noexcept { return slots_.beach_seg; }
-    BeachDetectorAI* raw_beach_det() const noexcept { return slots_.beach_det; }
-    BeachDetectorAI* raw_beach_crop_det() const noexcept { return slots_.beach_crop_det; }
-    ChopTileSegmenterAI* raw_chop_tile_seg() const noexcept { return slots_.chop_tile_seg; }
-    ChopViewGenSegmenterAI* raw_chop_viewgen_seg() const noexcept { return slots_.chop_viewgen_seg; }
-
 private:
     struct OwnedModels;
 
@@ -286,5 +275,23 @@ private:
     NnapiProbeCache nnapi_cache_{};
     SingleWorkerExecutor worker_{};
 };
+
+// 共享 ORT 会话加载 helper：加载模型并自动探测第 0 输入张量名（缺失时回退 default_input_name）。
+[[nodiscard]] Result<void> load_ort_session_with_input_name(OrtSession& session,
+                                                            std::string& input_tensor_name,
+                                                            std::string_view default_input_name,
+                                                            const std::filesystem::path& model_path,
+                                                            int intra_threads,
+                                                            InferenceEp ep);
+
+// 共享单模型 Resolver 加载 helper：统一委托 ModelRegistry::ensure_loaded 走变体解析、EP 策略与回退链。
+[[nodiscard]] bool load_single_model_from_resolver(ModelId id,
+                                                   const ModelRegistry::BoundModels& bound,
+                                                   const ResourceResolver& resolver,
+                                                   std::string_view precision_pref,
+                                                   int intra_threads,
+                                                   std::vector<std::string>* diag_warnings,
+                                                   std::string* resolved_filename_out,
+                                                   InferenceEp ep);
 
 } // namespace petit::perception::onnx

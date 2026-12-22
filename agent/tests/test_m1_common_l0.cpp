@@ -21,8 +21,10 @@
 #include "petit/common/text/utf8.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/connected_components.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/common/vision/morphology.hpp"
 #include "petit/common/vision/resize_area.hpp"
+#include "petit/image.hpp"
 
 namespace {
 
@@ -96,12 +98,8 @@ void test_text_math_json() {
     expect_true(parse_double("3.25").has_value() && std::abs(*parse_double("3.25") - 3.25) < 1e-9, "parse_double");
     expect_true(!parse_double("nan").has_value(), "parse_double rejects nan");
     expect_true(parse_bool("TRUE") == true && parse_bool("off") == false, "parse_bool");
-    expect_true(sha256_hex_lower("abc") ==
-                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                "sha256_hex_lower abc");
 
     expect_true(std::abs(normalize_deg_180(190.0) - (-170.0)) < 1e-9, "normalize_deg_180");
-    expect_true(std::abs(normalize_deg_360(-30.0) - 330.0) < 1e-9, "normalize_deg_360");
     expect_true(std::abs(angle_diff_deg(10.0, 350.0) - 20.0) < 1e-9, "angle_diff_deg wrap");
 
     struct R { int x, y, w, h; };
@@ -120,9 +118,17 @@ void test_text_math_json() {
 void test_vision_l0() {
     using namespace petit::common;
     expect_true(std::abs(luma_rec601(0, 0, 255) - 76.245) < 0.01, "luma_rec601 red");
-    expect_true(std::abs(luma_rec709(0, 255, 0) - 182.376) < 0.01, "luma_rec709 green");
-    expect_true(bgr_saturation_u8(255, 255, 255) == 0u, "saturation white=0");
-    expect_true(classify_rarity_bgr(40, 190, 240) == RarityTier::Legendary, "rarity gold");
+    expect_true(luma_rec601_u8(255, 255, 255) == 255u, "luma_rec601_u8 white");
+
+    petit::Image white_splash(160, 90, petit::PixelFormat::BGR24, 245);
+    const SplashFrameStats ws = sample_splash_frame_stats(white_splash.view(), 90);
+    expect_true(ws.sampled_pixels > 0 && ws.white_ratio >= 0.99 && ws.black_ratio <= 0.01 &&
+                    ws.center_std < 0.01 && ws.is_black_or_white(),
+                "sample_splash_frame_stats white splash");
+    petit::Image dark_splash(160, 90, petit::PixelFormat::BGR24, 10);
+    const SplashFrameStats ds = sample_splash_frame_stats(dark_splash.view(), 60);
+    expect_true(ds.sampled_pixels > 0 && ds.black_ratio >= 0.99 && ds.is_black_or_white(),
+                "sample_splash_frame_stats dark splash");
 
     GrayBuffer img(9, 9, 0);
     img.row(4)[4] = 255;
@@ -167,22 +173,19 @@ void test_runtime_and_input_l0() {
     expect_true(!throttle.try_acquire(11.5), "throttle blocks inside interval");
     expect_true(throttle.try_acquire(12.0), "throttle allows at interval");
 
-    StreakCounter streak(3);
-    expect_true(!streak.update(true) && !streak.update(true) && streak.update(true), "streak hits at 3");
-    expect_true(!streak.update(false) && streak.count() == 0, "streak resets on false");
-
     MockTouch touch;
     MockClock swipe_clk;
     expect_true(kAndroidKeyBack == 4, "kAndroidKeyBack == 4");
-    expect_true(segmented_swipe(touch, &swipe_clk, 10, 20, 110, 20, 100, 10), "segmented_swipe");
-    expect_true(touch.downs == 1 && touch.moves == 10 && touch.ups == 1 && touch.last_x == 110, "segmented_swipe counts");
+    const auto swipe_pts = interpolate_swipe_points(10, 20, 110, 20, 10);
+    expect_true(swipe_pts.size() == 10u && swipe_pts.back().x == 110 && swipe_pts.back().y == 20,
+                "interpolate_swipe_points");
 
     struct Pt { int x; int y; };
     expect_true(click_hit_or(&touch, std::optional<Pt>{Pt{77, 88}}, Pt{1, 2}), "click_hit_or hit");
     expect_true(touch.last_x == 77 && touch.last_y == 88, "click_hit_or target");
 
     expect_true(hold_click_action(&touch, &swipe_clk, 50, 60, 0.2, []() { return false; }), "hold_click_action");
-    expect_true(touch.downs == 2 && touch.ups == 2, "hold_click_action down+up");
+    expect_true(touch.downs == 1 && touch.ups == 1, "hold_click_action down+up");
 
     std::vector<std::string> emitted;
     ProtocolEmitter emitter([&](std::string_view line) { emitted.emplace_back(line); });

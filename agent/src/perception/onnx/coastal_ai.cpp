@@ -26,20 +26,10 @@ using perception::onnx::ModelId;
 using perception::onnx::ModelRegistry;
 using perception::onnx::ModelRegistryConfig;
 using perception::onnx::ModelSlotStatus;
+using perception::onnx::OnnxScratch;
 using perception::onnx::ScopedFramePerception;
+using perception::onnx::tls_onnx_scratch;
 using perception::onnx::YoloBox;
-
-struct InferenceScratch {
-    Image resized_bgr;
-    std::vector<float> input_nchw;
-    std::vector<float> output_buf;
-    std::vector<int64_t> output_shape;
-};
-
-InferenceScratch& tls_scratch() {
-    thread_local InferenceScratch scratch;
-    return scratch;
-}
 
 bool validate_output_elements(const std::vector<float>& out_data,
                               const std::vector<int64_t>& out_shape) noexcept {
@@ -361,7 +351,7 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
     if (crop.empty()) {
         return Result<ReticleClassification>::failure(ErrorCode::PerceptionEmptyFrame, "empty reticle crop");
     }
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     if (!perception::onnx::resize_area_and_pack_nchw_into(crop.view(), kInputSize, kInputSize, sc.resized_bgr, sc.input_nchw)) {
         return Result<ReticleClassification>::failure(ErrorCode::PerceptionEmptyFrame, "reticle preprocess failed");
     }
@@ -495,7 +485,7 @@ Result<CoastalSegResult> CoastalSegmenterAI::segment_result(const ImageView& bgr
         return Result<CoastalSegResult>::failure(ErrorCode::PerceptionEmptyFrame, "invalid frame or output size");
     }
 
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     const auto cached = ScopedFramePerception::try_get_resized_area(bgr_frame, kInputW, kInputH);
     const bool packed = cached.has_value()
                             ? perception::onnx::pack_bgr_to_nchw_rgb_into(*cached, sc.input_nchw)
@@ -553,11 +543,7 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr
 // ============================================================================
 
 std::string normalize_inland_line_model(std::string_view raw) {
-    std::string norm;
-    norm.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (!std::isspace(ch)) norm.push_back(static_cast<char>(std::tolower(ch)));
-    }
+    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(raw));
     // 历史 v6/v4 配置键自动收口至现役唯一主力 v7，未知值返回空串触发配置校验拒绝。
     if (norm.empty() || norm == "v7" || norm == "v6" || norm == "v4") {
         return "v7";
@@ -701,7 +687,7 @@ Result<InlandSegResult> InlandSegmenterAI::segment_result(const ImageView& bgr_f
     const int target_w = (out_w > 0) ? out_w : bgr_frame.width();
     const int target_h = (out_h > 0) ? out_h : bgr_frame.height();
 
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     const auto cached = ScopedFramePerception::try_get_resized_area(bgr_frame, input_w_, input_h_);
     const bool packed = cached.has_value()
                             ? perception::onnx::pack_bgr_to_nchw_rgb_into(*cached, sc.input_nchw)
@@ -854,7 +840,7 @@ Result<BeachSegResult> BeachSegmenterAI::segment_result(const ImageView& bgr_fra
     const int target_w = (out_w > 0) ? out_w : kInputW;
     const int target_h = (out_h > 0) ? out_h : kInputH;
 
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     const auto cached = ScopedFramePerception::try_get_resized_area(bgr_frame, kInputW, kInputH);
     const bool packed = cached.has_value()
                             ? perception::onnx::pack_bgr_to_nchw_rgb_into(*cached, sc.input_nchw)
@@ -1057,7 +1043,7 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView&
         if (!lut_table.is_identity) lut_ptr = &lut_table;
     }
 
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
             bgr_frame, kInputW, kInputH, sc.input_nchw, &geom, nullptr, 0.0, lut_ptr)) {
@@ -1126,7 +1112,7 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
         mask_ptr = &mask_opts;
     }
 
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
             bgr_frame, kInputW, kInputH, sc.input_nchw, &geom, &roi_rect, max_scale, lut_ptr, mask_ptr)) {
@@ -1307,7 +1293,7 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_result(const ImageVi
     if (bgr_frame.empty() || bgr_frame.channels() < 3) {
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "empty input frame");
     }
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
             bgr_frame, input_w_, input_h_, sc.input_nchw, &geom, nullptr, 0.0, nullptr, nullptr,
@@ -1349,7 +1335,7 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_crop_result(const Im
     if (sub.empty()) {
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "empty crop rect");
     }
-    InferenceScratch& sc = tls_scratch();
+    OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
             sub, input_w_, input_h_, sc.input_nchw, &geom, nullptr, 0.0, nullptr, nullptr,

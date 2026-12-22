@@ -1,8 +1,6 @@
 #include "petit/fish_det_lut.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -10,6 +8,7 @@
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
+#include "petit/common/vision/color.hpp"
 
 namespace petit {
 
@@ -19,69 +18,36 @@ constexpr float kInv255 = 1.0f / 255.0f;
 constexpr int kMinWaterMaskSamples = 16;
 
 float compute_rec601_luma(float mean_r, float mean_g, float mean_b) noexcept {
-    return (0.299f * mean_r + 0.587f * mean_g + 0.114f * mean_b) * kInv255;
-}
-
-bool equals_ignore_case(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        const auto ca = static_cast<unsigned char>(a[i]);
-        const auto cb = static_cast<unsigned char>(b[i]);
-        if (std::tolower(ca) != std::tolower(cb)) {
-            return false;
-        }
-    }
-    return true;
+    return static_cast<float>(common::luma_rec601_f(mean_b, mean_g, mean_r)) * kInv255;
 }
 
 std::optional<float> parse_env_float(const char* raw) noexcept {
     if (raw == nullptr) {
         return std::nullopt;
     }
-    const std::string_view trimmed = common::trim_ascii_view(raw);
-    if (trimmed.empty() || trimmed.size() >= 64u) {
+    const auto parsed = common::parse_double(raw);
+    if (!parsed.has_value()) {
         return std::nullopt;
     }
-    char buf[64]{};
-    for (std::size_t i = 0; i < trimmed.size(); ++i) {
-        buf[i] = trimmed[i];
-    }
-    errno = 0;
-    char* end = nullptr;
-    const float val = std::strtof(buf, &end);
-    if (end == buf || *end != '\0' || errno == ERANGE || !std::isfinite(val)) {
-        return std::nullopt;
-    }
-    return val;
+    const float val = static_cast<float>(*parsed);
+    return std::isfinite(val) ? std::optional<float>(val) : std::nullopt;
 }
 
 std::optional<int> parse_env_int(const char* raw) noexcept {
     if (raw == nullptr) {
         return std::nullopt;
     }
-    const std::string_view trimmed = common::trim_ascii_view(raw);
-    if (trimmed.empty() || trimmed.size() >= 64u) {
+    const auto parsed = common::parse_int64(raw);
+    if (!parsed.has_value()) {
         return std::nullopt;
     }
-    char buf[64]{};
-    for (std::size_t i = 0; i < trimmed.size(); ++i) {
-        buf[i] = trimmed[i];
-    }
-    errno = 0;
-    char* end = nullptr;
-    const long val = std::strtol(buf, &end, 10);
-    if (end == buf || *end != '\0' || errno == ERANGE) {
-        return std::nullopt;
-    }
-    if (val < static_cast<long>(INT_MIN)) {
+    if (*parsed < static_cast<std::int64_t>(INT_MIN)) {
         return INT_MIN;
     }
-    if (val > static_cast<long>(INT_MAX)) {
+    if (*parsed > static_cast<std::int64_t>(INT_MAX)) {
         return INT_MAX;
     }
-    return static_cast<int>(val);
+    return static_cast<int>(*parsed);
 }
 
 }  // namespace
@@ -116,16 +82,16 @@ std::optional<FishDetLutPreset> parse_fish_det_lut_preset(std::string_view raw) 
     if (trimmed.empty()) {
         return std::nullopt;
     }
-    if (equals_ignore_case(trimmed, "night_gamma") || equals_ignore_case(trimmed, "default") ||
-        equals_ignore_case(trimmed, "safe")) {
+    if (common::ieq_ascii(trimmed, "night_gamma") || common::ieq_ascii(trimmed, "default") ||
+        common::ieq_ascii(trimmed, "safe")) {
         return FishDetLutPreset::NightGamma;
     }
-    if (equals_ignore_case(trimmed, "night_gamma_strong") ||
-        equals_ignore_case(trimmed, "strong")) {
+    if (common::ieq_ascii(trimmed, "night_gamma_strong") ||
+        common::ieq_ascii(trimmed, "strong")) {
         return FishDetLutPreset::NightGammaStrong;
     }
-    if (equals_ignore_case(trimmed, "wb_and_gamma") || equals_ignore_case(trimmed, "wb") ||
-        equals_ignore_case(trimmed, "legacy")) {
+    if (common::ieq_ascii(trimmed, "wb_and_gamma") || common::ieq_ascii(trimmed, "wb") ||
+        common::ieq_ascii(trimmed, "legacy")) {
         return FishDetLutPreset::WbAndGamma;
     }
     return std::nullopt;
@@ -157,7 +123,7 @@ FishDetLutConfig fish_det_lut_config_from_env() noexcept {
 
     if (const char* raw_mode = std::getenv("PETIT_FISH_DET_LUT_MODE"); raw_mode != nullptr) {
         const std::string_view trimmed = common::trim_ascii_view(raw_mode);
-        if (equals_ignore_case(trimmed, "custom")) {
+        if (common::ieq_ascii(trimmed, "custom")) {
             cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, cfg.enabled);
         } else if (const auto preset = parse_fish_det_lut_preset(trimmed); preset.has_value()) {
             cfg = make_fish_det_lut_preset(*preset, cfg.enabled);

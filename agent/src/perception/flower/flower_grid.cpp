@@ -1,3 +1,4 @@
+#include "petit/common/math/stats.hpp"
 #include "petit/flower_vision.hpp"
 #include "flower_internal.hpp"
 
@@ -15,7 +16,6 @@ namespace petit {
 
 namespace {
 
-using flower_detail::median_value;
 using flower_detail::solve_linear_system;
 
 std::vector<Point> detect_intersections(const ImageView& area) {
@@ -217,7 +217,7 @@ std::optional<std::pair<double, double>> lattice_step(const std::vector<Point>& 
         }
     }
     if (vx.size() < 4) return std::nullopt;
-    return std::make_pair(median_value(std::move(vx)), median_value(std::move(vy)));
+    return std::make_pair(common::median_small(vx), common::median_small(vy));
 }
 
 // DLT 估计平面单应矩阵 H（h22 = 1），返回 -H[2,1] 透视系数。

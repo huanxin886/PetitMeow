@@ -7,8 +7,11 @@
 #include <string_view>
 #include <vector>
 
-#include "petit/axe_probe.hpp"
 #include "petit/nav/island_cache.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/guard_policy.hpp"
+#include "petit/services/tool_service.hpp"
+#include "petit/tasks.hpp"
 
 namespace {
 using namespace petit;
@@ -63,7 +66,29 @@ public:
             }
         }
     }
-    bool ready() { return route_axe_ready(ctx, frame.view()); }
+    bool ready() {
+        services::ServiceContext sctx{};
+        sctx.mapper = ctx.mapper;
+        sctx.resolver = ctx.resolver;
+        if (ctx.hud_probe != nullptr) {
+            sctx.is_idle_hud = [this](const ImageView& v, const CoordMapper& m) {
+                return ctx.hud_probe->is_idle_hud(v, m);
+            };
+            sctx.is_rod_equipped = [this](const ImageView& v, const CoordMapper& m) {
+                return ctx.hud_probe->is_rod_equipped(v, m);
+            };
+        }
+        if (ctx.ocr != nullptr) {
+            sctx.ocr.recognize_fn = [this](const ImageView& v, const Rect& roi) {
+                return ctx.ocr->recognize(v, roi);
+            };
+        }
+        sctx.is_stopping = [this]() { return ctx.should_stop(); };
+        perception::FramePerception fp;
+        fp.reset_for_frame(frame.view(), ++seq);
+        services::ToolService svc;
+        return svc.probe_axe_ready(sctx, fp);
+    }
 
     CoordMapper mapper;
     Image frame;
@@ -71,6 +96,7 @@ public:
     Hud hud;
     OCR ocr;
     Point center;
+    std::uint64_t seq = 0;
 };
 
 PETIT_TEST(axe_exact_action_positive_and_rod_veto) {

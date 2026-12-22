@@ -1,4 +1,5 @@
 #include "side_internal.hpp"
+#include "petit/common/vision/color.hpp"
 
 #include <algorithm>
 #include <array>
@@ -174,7 +175,7 @@ std::vector<float> compute_texture(const ImageView& bgr) {
         double rs = 0.0;
         double rs2 = 0.0;
         for (int x = 0; x < w; ++x) {
-            const double g = 0.114 * row[x * 3 + 0] + 0.587 * row[x * 3 + 1] + 0.299 * row[x * 3 + 2];
+            const double g = common::luma_rec601(row[x * 3 + 0], row[x * 3 + 1], row[x * 3 + 2]);
             rs += g;
             rs2 += g * g;
             const std::size_t idx = static_cast<std::size_t>(ry + 1) * stride + (x + 1);

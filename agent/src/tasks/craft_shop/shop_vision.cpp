@@ -1,6 +1,11 @@
 #include "petit/shop_craft.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/common/vision/color.hpp"
+#include "petit/common/vision/mask_ops.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/zh_text.hpp"
+#include "../task_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -124,16 +129,8 @@ std::string canonical_grocery_alias(std::string_view norm) {
 
 bool contains_casefold(std::string_view hay, std::string_view needle) {
     if (needle.empty()) return false;
-    std::string h;
-    h.reserve(hay.size());
-    for (char c : hay) {
-        h.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
-    std::string n;
-    n.reserve(needle.size());
-    for (char c : needle) {
-        n.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
+    const std::string h = common::to_lower_ascii(hay);
+    const std::string n = common::to_lower_ascii(needle);
     return h.find(n) != std::string::npos;
 }
 
@@ -150,14 +147,6 @@ bool is_pure_stock_or_price_label(std::string_view norm) {
         }
     }
     return digits > 0;
-}
-
-Rect map_720(const CoordMapper& mapper, double x, double y, double w, double h) {
-    return mapper.map_roi({Anchor::TopLeft, x, y, w, h});
-}
-
-Point map_pt_720(const CoordMapper& mapper, double x, double y) {
-    return mapper.map_point({Anchor::TopLeft, x, y});
 }
 
 bool rect_contains(const Rect& r, const Point& p) {
@@ -307,11 +296,7 @@ std::optional<int> parse_shop_price_or_coin(std::string_view raw) {
     if (digits.empty() || digits.size() > 9) {
         return std::nullopt;
     }
-    try {
-        return std::stoi(digits);
-    } catch (...) {
-        return std::nullopt;
-    }
+    return common::parse_int(digits);
 }
 
 bool is_shop_sold_out_text(std::string_view raw) {
@@ -337,15 +322,19 @@ bool is_shop_insufficient_text(std::string_view raw) {
 }
 
 bool is_shop_forbidden_modal_text(std::string_view raw) {
-    static constexpr std::array<std::string_view, 23> kForbidden = {
-        "充值", "兑换", "前往", "支付", "续费", "付款", "星钻", "星石",
-        "点券", "结晶", "祈愿", "抽取", "解锁", "补足", "¥", "￥",
+    // 复用 L1 ui_lexicon 通用付费/充值/退出禁词单一真源，同时排除格连金币采购弹窗合法词「购买」「消耗」。
+    const std::string lower = common::to_lower_ascii(raw);
+    for (const auto& kw : perception::default_ui_lexicon().keywords(
+             perception::LexiconCategory::BlockingOverlayForbid)) {
+        if (kw == "购买" || kw == "消耗") continue;
+        if (!kw.empty() && lower.find(kw) != std::string::npos) return true;
+    }
+    // 商店场景专属付费货币/祈愿/英文充值词补充（与上方联合保持 23 项原始禁词零遗漏）。
+    static constexpr std::array<std::string_view, 16> kShopPaySupplement = {
+        "兑换", "星钻", "星石", "点券", "结晶", "祈愿", "抽取", "解锁", "补足",
         "top up", "top-up", "recharge", "exchange", "convert", "payment", "subscribe",
     };
-    for (auto kw : kForbidden) {
-        if (contains_casefold(raw, kw)) return true;
-    }
-    return false;
+    return common::contains_any(lower, kShopPaySupplement);
 }
 
 // ============================================================================
@@ -354,27 +343,27 @@ bool is_shop_forbidden_modal_text(std::string_view raw) {
 
 Rect ShopVision::tabs_bar_roi(const CoordMapper& mapper) {
     // 实机 720P 顶栏页签区 [470,84,760,66]，严格封顶 y<=152 避开 y=161 卡片顶边。
-    return map_720(mapper, 450.0, 76.0, 800.0, 76.0);
+    return detail::map_720(mapper, 450.0, 76.0, 800.0, 76.0);
 }
 
 Rect ShopVision::header_roi(const CoordMapper& mapper) {
     // 实机 720P「格连商店」[66,29,109,40]。
-    return map_720(mapper, 20.0, 15.0, 260.0, 68.0);
+    return detail::map_720(mapper, 20.0, 15.0, 260.0, 68.0);
 }
 
 Rect ShopVision::coin_balance_roi(const CoordMapper& mapper) {
     // 实机 720P 金币数字 [1059,30,61,35]。
-    return map_720(mapper, 980.0, 16.0, 200.0, 62.0);
+    return detail::map_720(mapper, 980.0, 16.0, 200.0, 62.0);
 }
 
 Rect ShopVision::grid_roi(const CoordMapper& mapper) {
     // 实机 720P 4 列货架视口 [485,138,735,580]。
-    return map_720(mapper, 485.0, 138.0, 735.0, 580.0);
+    return detail::map_720(mapper, 485.0, 138.0, 735.0, 580.0);
 }
 
 Rect ShopVision::goodbye_choices_roi(const CoordMapper& mapper) {
     // 实机 720P 格连 5 选项菜单（含「下次再来……」[898,359,182,55]）。
-    return map_720(mapper, 820.0, 95.0, 420.0, 425.0);
+    return detail::map_720(mapper, 820.0, 95.0, 420.0, 425.0);
 }
 
 Point ShopVision::shop_close_x_point(const CoordMapper& mapper) {
@@ -389,7 +378,7 @@ Point ShopVision::dialogue_advance_point(const CoordMapper& mapper) {
 
 Point ShopVision::goodbye_option_point(const CoordMapper& mapper) {
     // 实机 720P「下次再来……」中心 (985, 386)。
-    return map_pt_720(mapper, 985.0, 386.0);
+    return detail::map_pt_720(mapper, 985.0, 386.0);
 }
 
 Point ShopVision::reward_dismiss_point(const CoordMapper& mapper) {
@@ -432,7 +421,7 @@ bool ShopVision::is_tab_underlined(const ImageView& frame_bgr,
     const int pad_x = static_cast<int>(std::lround(16.0 * s));
     const int dy_min = std::max(1, static_cast<int>(std::lround(kUnderlineDyMin720 * s)));
     const int dy_max = std::max(dy_min + 4, static_cast<int>(std::lround(kUnderlineDyMax720 * s)));
-    const int y_cap = map_pt_720(mapper, 0.0, kUnderlineYCap720).y;
+    const int y_cap = detail::map_pt_720(mapper, 0.0, kUnderlineYCap720).y;
 
     const int ux0 = std::clamp(tab_box.x - pad_x, 0, frame_bgr.width() - 1);
     const int ux1 = std::clamp(tab_box.right() + pad_x, 0, frame_bgr.width());
@@ -509,7 +498,7 @@ bool ShopVision::is_card_visually_sold_out(const ImageView& frame_bgr,
         return false;
     }
     const double s = std::max(0.25, mapper.scale());
-    const int min_unclipped_y = map_pt_720(mapper, 0.0, 155.0).y;
+    const int min_unclipped_y = detail::map_pt_720(mapper, 0.0, 155.0).y;
     if (estimated_card_box.y < min_unclipped_y) {
         return false;
     }
@@ -616,7 +605,7 @@ bool ShopVision::is_same_grid_signature(const ImageView& a, const ImageView& b) 
     if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height()) {
         return false;
     }
-    return mean_absdiff_gray(a, b) < 3.5;
+    return common::mean_absdiff_roi_gray(a, b, {}, /*step=*/1, /*fallback=*/255.0) < 3.5;
 }
 
 std::optional<Rect> ShopVision::find_cream_dialog_bbox(const ImageView& frame_bgr,

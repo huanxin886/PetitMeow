@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 
+#include "petit/common/math/stats.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit {
@@ -24,10 +25,7 @@ constexpr std::size_t kBarReferenceLast = 5;
 namespace rhythm_detail {
 
 double median_vec(std::vector<double> v) {
-    if (v.empty()) return 0.0;
-    std::sort(v.begin(), v.end());
-    const std::size_t n = v.size();
-    return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+    return common::median_small(v);
 }
 
 std::string level_cn(std::string_view level) {

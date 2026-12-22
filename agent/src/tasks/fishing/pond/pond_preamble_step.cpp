@@ -92,7 +92,6 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             }
             last_motion_sample = motion;
             stick.set_sprinting_state(false);
-            sprint_state.last_visual_sprinting = false;
             low_texture_steps = 0;
             stall_progress_confirm = 0;
             if (reliable_still++ == 0) {
@@ -228,17 +227,18 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
 
     ts.frame_rod_equipped.reset();
     auto& frame_rod_equipped = ts.frame_rod_equipped;
-    const auto overlay_guard = detail::guard_pond_patrol_overlay(
-        ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/rod_seen_once, &frame_rod_equipped);
-    if (overlay_guard == detail::PondPopupGuardOutcome::Stopped) {
+    const auto guard_outcome = detail::guard_pond_patrol_overlay(
+        ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/rod_seen_once, &frame_rod_equipped,
+        &overlay_guard, &dialogue_service);
+    if (guard_outcome == detail::PondPopupGuardOutcome::Stopped) {
         return PondFlow::BreakLoop;
     }
-    if (overlay_guard == detail::PondPopupGuardOutcome::OverlayBlocked) {
+    if (guard_outcome == detail::PondPopupGuardOutcome::OverlayBlocked) {
         release_sprint_hold(TouchReleaseReason::Risk);
         fail("pond_overlay_blocked", "主世界界面被遮挡且安全恢复失败，已停止触控");
         return PondFlow::BreakLoop;
     }
-    if (overlay_guard == detail::PondPopupGuardOutcome::Continue) {
+    if (guard_outcome == detail::PondPopupGuardOutcome::Continue) {
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         reliable_still = 0;
@@ -256,13 +256,18 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         need_stall_reseat = false;
         need_stall_bypass_plan = false;
         ++ui_blocked_frames;
-        // 若因残留活动鱼线/黄波触发 pre_eat_hud_ready 失败，主动收竿自愈，避免 3 帧内误停整个鱼塘任务。
+        // 若因残留活动鱼线/黄波触发 pre_eat_hud_ready 失败，主动收竿自愈，避免 3 帧内误停整个鱼塘任务；
+        // 同帧结果缓存复用，杜绝重复扫描地图/来电/好友总结/咬钩信号。
+        const bool is_map = is_map_overlay_frame(frame);
+        const bool has_call = !is_map && detect_incoming_call_popup(frame, *ctx.mapper).has_value();
+        const bool has_friend = !is_map && !has_call && detect_friend_summary_popup(frame, *ctx.mapper).has_value();
+        const bool has_gold_ring =
+            !is_map && !has_call && !has_friend && BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper);
+        const bool has_bite = !is_map && !has_call && !has_friend && !has_gold_ring &&
+                              ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value();
         const bool active_line_signal =
-            !is_map_overlay_frame(frame) &&
-            !detect_incoming_call_popup(frame, *ctx.mapper).has_value() &&
-            !detect_friend_summary_popup(frame, *ctx.mapper).has_value() &&
-            (BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper) ||
-             (ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value()) ||
+            !is_map && !has_call && !has_friend &&
+            (has_gold_ring || has_bite ||
              (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)));
         if (active_line_signal && (ui_blocked_frames == 2 || ui_blocked_frames == 6)) {
             detail::emit_warn(ctx, "鱼塘巡逻检测到活动鱼线/黄波信号，执行自动收竿恢复");
@@ -276,13 +281,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             if (rc < 0) return PondFlow::BreakLoop;
             if (rc > 0) return PondFlow::ContinueTick;
             const std::string block_reason =
-                is_map_overlay_frame(frame) ? "map"
-                : detect_incoming_call_popup(frame, *ctx.mapper).has_value() ? "call"
-                : detect_friend_summary_popup(frame, *ctx.mapper).has_value() ? "friend"
+                is_map ? "map"
+                : has_call ? "call"
+                : has_friend ? "friend"
                 : (ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) ? "dialogue"
                 : DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper) ? "cream_bubble"
-                : BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper) ? "gold_ring"
-                : (ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value()) ? "bite"
+                : has_gold_ring ? "gold_ring"
+                : has_bite ? "bite"
                 : "other";
             detail::emit_warn(ctx, "鱼塘主世界 HUD 连续被遮挡（reason=" + block_reason + "）");
             fail("pond_ui_blocked", "主世界界面被遮挡或有活动鱼线，停止沿线移动");

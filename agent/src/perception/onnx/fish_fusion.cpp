@@ -53,27 +53,13 @@ std::vector<float> preprocess_fish_letterbox(const ImageView& bgr,
 }
 
 std::vector<int> nms_boxes(const std::vector<FishDetection>& boxes, double iou_threshold) {
-    std::vector<int> order(boxes.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        return boxes[static_cast<std::size_t>(a)].score > boxes[static_cast<std::size_t>(b)].score;
-    });
-    std::vector<int> keep;
-    std::vector<std::uint8_t> suppressed(boxes.size(), 0);
-    for (std::size_t i = 0; i < order.size(); ++i) {
-        const int idx = order[i];
-        if (suppressed[static_cast<std::size_t>(idx)] != 0) continue;
-        keep.push_back(idx);
-        for (std::size_t j = i + 1; j < order.size(); ++j) {
-            const int other = order[j];
-            if (suppressed[static_cast<std::size_t>(other)] != 0) continue;
-            if (common::box_iou(boxes[static_cast<std::size_t>(idx)],
-                                boxes[static_cast<std::size_t>(other)]) > iou_threshold) {
-                suppressed[static_cast<std::size_t>(other)] = 1;
-            }
-        }
-    }
-    return keep;
+    return perception::onnx::greedy_nms_indices<FishDetection>(
+        boxes,
+        iou_threshold,
+        /*class_aware=*/false,
+        [](const FishDetection& a, const FishDetection& b) noexcept {
+            return a.score > b.score;
+        });
 }
 
 std::vector<FishDetection> decode_yolo_fish_output(const RawYoloTensor& tensor,

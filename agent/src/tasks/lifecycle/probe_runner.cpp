@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -69,11 +70,7 @@ std::optional<ProbeResponse> validate_safe_path(std::string_view raw,
 }
 
 bool has_png_extension(const fs::path& p) {
-    std::string ext = p.extension().string();
-    for (char& ch : ext) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return ext == ".png";
+    return common::ieq_ascii(p.extension().string(), ".png");
 }
 
 Insets resolve_safe_insets(const ProbeOptions& opts) {

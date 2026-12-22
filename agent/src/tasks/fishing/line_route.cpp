@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/common/vision/morphology.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -387,44 +388,39 @@ WhiteLineScene extract_white_line_scene(const ImageView& frame, Rect roi, const 
         if (!changed) break;
     }
 
-    // 过滤极小孤立噪点，保留连续白线（兼容短合成白线与真机树冠间可见片段）。
+    // 过滤极小孤立噪点，保留连续白线（兼容短合成白线与真机树冠间可见片段），复用 L0 8-连通 BFS。
     scene.line_720 = Image(w720, h720, PixelFormat::Gray8, 0);
     scene.soil_720 = Image(w720, h720, PixelFormat::Gray8, 0);
+    for (int y = 0; y < h720; ++y) {
+        std::uint8_t* srow = scene.soil_720.row(y);
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w720);
+        for (int x = 0; x < w720; ++x) {
+            if (soil[off + static_cast<std::size_t>(x)]) srow[x] = 255;
+        }
+    }
     {
-        std::vector<std::uint8_t> visited(n, 0);
-        std::vector<Point> comp;
-        for (int y = 0; y < h720; ++y) {
-            for (int x = 0; x < w720; ++x) {
-                const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w720) + x;
-                if (soil[idx]) scene.soil_720.row(y)[x] = 255;
-                if (!seed.row(y)[x] || visited[idx]) continue;
-                comp.clear();
-                comp.push_back({x, y});
-                visited[idx] = 1;
-                int x0 = x, x1 = x, y0 = y, y1 = y;
-                for (std::size_t qi = 0; qi < comp.size(); ++qi) {
-                    const Point q = comp[qi];
-                    for (int dy = -1; dy <= 1; ++dy) {
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            if (dx == 0 && dy == 0) continue;
-                            const int nx = q.x + dx;
-                            const int ny = q.y + dy;
-                            if (nx < 0 || nx >= w720 || ny < 0 || ny >= h720) continue;
-                            const std::size_t ni = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w720) + nx;
-                            if (!seed.row(ny)[nx] || visited[ni]) continue;
-                            visited[ni] = 1;
-                            comp.push_back({nx, ny});
-                            x0 = std::min(x0, nx);
-                            x1 = std::max(x1, nx);
-                            y0 = std::min(y0, ny);
-                            y1 = std::max(y1, ny);
-                        }
-                    }
-                }
-                const int extent = std::max(x1 - x0 + 1, y1 - y0 + 1);
-                if (extent >= 24 && static_cast<int>(comp.size()) >= 48) {
-                    for (Point pt : comp) {
-                        scene.line_720.row(pt.y)[pt.x] = 255;
+        std::vector<std::int32_t> labels;
+        const auto comps = common::find_connected_components(
+            common::GrayView{seed.data(), w720, h720, seed.stride()}, common::Connectivity::Eight, &labels);
+        std::vector<std::uint8_t> keep(comps.size() + 1u, 0);
+        bool any_keep = false;
+        for (std::size_t i = 0; i < comps.size(); ++i) {
+            const auto& c = comps[i];
+            if (std::max(c.w, c.h) >= 24 && c.area >= 48) {
+                keep[i + 1u] = 1;
+                any_keep = true;
+            }
+        }
+        if (any_keep && static_cast<int>(labels.size()) == w720 * h720) {
+            for (int y = 0; y < h720; ++y) {
+                std::uint8_t* lrow = scene.line_720.row(y);
+                const std::int32_t* lb_row =
+                    labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w720);
+                for (int x = 0; x < w720; ++x) {
+                    const std::int32_t lb = lb_row[x];
+                    if (lb > 0 && static_cast<std::size_t>(lb) < keep.size() &&
+                        keep[static_cast<std::size_t>(lb)] != 0) {
+                        lrow[x] = 255;
                     }
                 }
             }

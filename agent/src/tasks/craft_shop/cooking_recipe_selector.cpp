@@ -11,20 +11,14 @@
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/zh_text.hpp"
+#include "craft_shop_internal.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
 
 namespace {
 
-Image scale_tpl_uniform(const Image& src, double eff_scale, InterpMode mode) {
-    if (src.empty() || std::abs(eff_scale - 1.0) < 0.02) {
-        return src;
-    }
-    const int w = std::max(2, static_cast<int>(std::lround(src.width() * eff_scale)));
-    const int h = std::max(2, static_cast<int>(std::lround(src.height() * eff_scale)));
-    return resize(src.view(), w, h, mode);
-}
+using detail::craft_shop::scale_tpl;
 
 std::string quality_short_label_cn(CookMaxQuality q) {
     switch (q) {
@@ -120,7 +114,7 @@ CookResultTitleKind MobileCookingVision::detect_result_title(const ImageView& fr
 
     for (const auto& v : miracle_marker_variants_) {
         const double eff_s = s * v.scale;
-        const Image tpl = scale_tpl_uniform(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid && mr.score >= kResultTitleCcThreshold) {
@@ -130,7 +124,7 @@ CookResultTitleKind MobileCookingVision::detect_result_title(const ImageView& fr
     }
     for (const auto& v : perfect_marker_variants_) {
         const double eff_s = s * v.scale;
-        const Image tpl = scale_tpl_uniform(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid && mr.score >= kResultTitleCcThreshold) {

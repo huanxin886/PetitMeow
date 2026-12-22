@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/math/stats.hpp"
 #include "petit/common/runtime/error.hpp"
 
 namespace petit {
@@ -105,7 +106,7 @@ inline double percentile(std::vector<double> values, double q) {
 }
 
 inline double median(std::vector<double> values) {
-    return percentile(std::move(values), 50.0);
+    return common::median_small(values);
 }
 
 // Result<T> 与 ErrorCode 已统一定义于 petit/common/runtime/error.hpp（由本头文件转导出）。

@@ -11,44 +11,6 @@
 
 namespace petit::pond_internal {
 
-namespace {
-
-// 双向同步 PondPatrolSession 拐角状态与共享 CornerTurnGate，确保与 pond_route_resolve 零漂移共享。
-struct PondCornerGateSync {
-    PondPatrolSession& s;
-    nav::CornerTurnGate gate;
-
-    explicit PondCornerGateSync(PondPatrolSession& session) noexcept : s(session) {
-        nav::CornerTurnGateConfig cfg{};
-        cfg.cooldown_s = 0.90;
-        cfg.opposite_bounce_lock_s = 4.0;
-        cfg.opposite_bounce_min_steps = 0;
-        cfg.repeat_spot_min_steps = 0;
-        cfg.post_turn_exit_steps = 3;
-        cfg.burst_reset_window_s = 4.2;
-        cfg.max_burst_steps = 2;
-        cfg.max_burst_deg = 135.0;
-        gate = nav::CornerTurnGate(cfg);
-        gate.last_turn_sign = s.last_corner_turn_sign;
-        gate.last_turn_s = s.last_corner_turn_s;
-        gate.post_turn_forward_steps = s.post_turn_forward_steps;
-        gate.cooldown_until_s = s.corner_turn_cooldown_until_s;
-        gate.burst_steps = s.corner_turn_burst_steps;
-        gate.burst_deg = s.corner_turn_burst_deg;
-    }
-
-    ~PondCornerGateSync() noexcept {
-        s.last_corner_turn_sign = gate.last_turn_sign;
-        s.last_corner_turn_s = gate.last_turn_s;
-        s.post_turn_forward_steps = gate.post_turn_forward_steps;
-        s.corner_turn_cooldown_until_s = gate.cooldown_until_s;
-        s.corner_turn_burst_steps = gate.burst_steps;
-        s.corner_turn_burst_deg = gate.burst_deg;
-    }
-};
-
-} // namespace
-
 PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     const ImageView frame = ts.frame;
     const auto& scene = ts.scene;
@@ -168,8 +130,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         locked_water_side != 0) {
         constexpr double kRadToDeg = 180.0 / std::numbers::pi;
         const double now_corner_s = ctx.clock->now_s();
-        PondCornerGateSync corner_sync(*this);
-        auto& gate = corner_sync.gate;
+        auto& gate = corner_gate;
         gate.expire_burst_if_stale(now_corner_s);
         const double heading_err_deg =
             petit::common::wrap_rad_pi(move_step.heading - kHeadingForward) * kRadToDeg;
@@ -205,7 +166,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 } else {
                     turn_deg = std::clamp(turn_deg, -95.0, 95.0);
                 }
-                const double yaw_dx = pond_corner_yaw_dx(turn_deg);
+                const double yaw_dx = nav::compute_linear_yaw_dx_720(turn_deg, 105.0, 1.89);
                 const int cand_turn_sign = (yaw_dx > 0.0) ? 1 : (yaw_dx < 0.0 ? -1 : 0);
                 if (std::abs(yaw_dx) >= 20.0 &&
                     !gate.is_bounce_blocked(cand_turn_sign, now_corner_s, /*current_step=*/0)) {
@@ -251,7 +212,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 upcoming_corner = detect_pond_upcoming_corner_720(
                     corner_mask, geometry, cur_scale, fx720, fy720, move_step.heading);
             }
-            if (upcoming_corner && (stick.last_visual_sprinting() || sprint_state.last_visual_sprinting)) {
+            if (upcoming_corner && stick.last_visual_sprinting()) {
                 release_sprint_hold(TouchReleaseReason::NormalHold);
             }
         }
@@ -290,7 +251,6 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         sprint_cfg.max_dark_taps_per_gen = kPondSprintMaxDarkTapsPerGen;
         sprint_cfg.resume_move_on_tap = true;
         (void)stick.maintain_sprint_hold(want_sprint, step_visual_sprinting, sprint_cfg);
-        sprint_state.last_visual_sprinting = stick.last_visual_sprinting();
         double slew_spent_s = 0.0;
         const bool forbid_moving_slew =
             (cfg.route_material == "white_line" && locked_water_side != 0);

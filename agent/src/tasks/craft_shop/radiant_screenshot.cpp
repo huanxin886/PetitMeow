@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -23,12 +22,19 @@ namespace {
 
 namespace fs = std::filesystem;
 
+bool is_ascii_alpha(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
 std::string sanitize_mode_tag(std::string_view raw) {
+    const std::string lower = common::to_lower_ascii(raw);
     std::string out;
-    out.reserve(std::min<std::size_t>(24, raw.size()));
-    for (unsigned char c : raw) {
-        if (std::isalnum(c) != 0 || c == '_' || c == '-') {
-            out.push_back(static_cast<char>(std::tolower(c)));
+    out.reserve(std::min<std::size_t>(24, lower.size()));
+    for (unsigned char c : lower) {
+        const bool is_digit = (c >= '0' && c <= '9');
+        const bool is_lower = (c >= 'a' && c <= 'z');
+        if (is_digit || is_lower || c == '_' || c == '-') {
+            out.push_back(static_cast<char>(c));
             if (out.size() >= 24) break;
         }
     }
@@ -123,7 +129,7 @@ bool is_safe_radiant_screenshot_dir_spec(std::string_view raw_dir) {
         if (c < 0x20 || c == 0x7F) return false;
         if (c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
         // 仅允许 Windows 盘符首位置 `X:` 冒号，其余位置禁止冒号
-        if (c == ':' && !(i == 1 && std::isalpha(static_cast<unsigned char>(trimmed[0])) != 0)) {
+        if (c == ':' && !(i == 1 && is_ascii_alpha(static_cast<unsigned char>(trimmed[0])))) {
             return false;
         }
     }

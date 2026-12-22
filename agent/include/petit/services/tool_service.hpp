@@ -65,7 +65,9 @@ struct ToolWheelSpec {
     int max_attempts = 2;                           // 最大展开尝试次数
     bool verify_after_equip = false;                // 装备后是否额外抓帧强复核
     bool verify_after_stow = true;                  // 收起后是否额外抓帧确认已脱手
-    std::vector<double> equip_debounce_delays_s;    // 装备前短间隔防抖复核延迟（钓竿默认 {0.16, 0.20}）
+    int post_click_verify_polls = 1;                // 点击后强复核最大抓帧轮次（斧头默认 2 次）
+    double post_click_verify_interval_s = 0.40;     // 点击后多次强复核之间的等待间隔
+    std::vector<double> equip_debounce_delays_s;    // 装备前短间隔防抖复核延迟（钓竿 {0.16, 0.20}，斧头 {0.15, 0.15}）
     // 可选只读装备状态探针（优先于内建探针，供 Custom 新工具完整参与已装备跳过与收起复核）。
     std::function<bool(const ServiceContext&, perception::FramePerception&)> custom_equipped_probe;
 };
@@ -168,10 +170,17 @@ public:
 
     // ---- 纯只读探测（同帧结果同步写入 FramePerception::ToolPerception 防止重算） ----
 
+    // 统一钓竿 HUD 模板匹配评分（0.5x 粗筛 + 边界带全分辨率精校 + ±32px 扩窗 + 6 尺度兜底，供 L3 fishing_hud_probe 复用）。
+    [[nodiscard]] static double match_rod_template_score(const ImageView& frame,
+                                                         const ImageView& rod_gray,
+                                                         double rod_tpl_scale,
+                                                         const CoordMapper& mapper);
+    [[nodiscard]] double match_rod_template_score(const ImageView& frame, const CoordMapper& mapper) const;
+
     // 探测当前帧是否已装备钓竿（优先使用 ctx.is_rod_equipped，否则回退内建 rod_action_icon 模板）。
     [[nodiscard]] bool probe_rod_equipped(const ServiceContext& ctx, perception::FramePerception& fp);
 
-    // 纯只读确认主动作钮是否已就绪斧头（收编 axe_probe 逻辑，绝不触控或开轮盘；OCR 走 FramePerception 缓存）。
+    // 纯只读确认主动作钮是否已就绪斧头（完整合并 axe_probe 能力含双段斧头与暗树冠圆环特征，绝不触控；OCR 走 FramePerception 缓存）。
     [[nodiscard]] bool probe_axe_ready(const ServiceContext& ctx, perception::FramePerception& fp);
 
     // 提取同帧共享半分辨率 HSV 黄色候选框（夹子与捕虫网单轨复用，同帧最多计算 1 次）。
@@ -211,13 +220,15 @@ public:
                                                      ToolKind kind,
                                                      bool want_equipped,
                                                      const GuardPolicy& policy,
-                                                     std::string_view custom_id = {});
+                                                     std::string_view custom_id = {},
+                                                     Image* out_final_frame = nullptr);
 
     [[nodiscard]] ToolSwitchResult set_tool_equipped(ServiceContext& ctx,
                                                      perception::FramePerception& fp,
                                                      const ToolWheelSpec& spec,
                                                      bool want_equipped,
-                                                     const GuardPolicy& policy);
+                                                     const GuardPolicy& policy,
+                                                     Image* out_final_frame = nullptr);
 
     // ---- 同帧缓存与诊断计数 ----
     void reset_cache() noexcept;
@@ -230,11 +241,7 @@ public:
 
 private:
     struct FrameToolCache {
-        std::uint64_t frame_id = 0;
-        const std::uint8_t* data_ptr = nullptr;
-        int width = 0;
-        int height = 0;
-        int stride = 0;
+        perception::FramePerception::FrameKey key{};
         bool valid = false;
 
         bool rod_computed = false;
@@ -261,7 +268,6 @@ private:
     void init_builtin_specs();
     void ensure_frame_cache(const perception::FramePerception& fp) noexcept;
     void sync_tool_perception_slot(perception::FramePerception& fp);
-    [[nodiscard]] double match_rod_template_score(const ImageView& frame, const CoordMapper& mapper) const;
     [[nodiscard]] bool evaluate_spec_equipped(const ServiceContext& ctx,
                                               perception::FramePerception& fp,
                                               const ToolWheelSpec& spec,

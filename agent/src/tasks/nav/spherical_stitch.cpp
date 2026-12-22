@@ -8,6 +8,8 @@
 #include <map>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+
 namespace petit::nav {
 
 namespace {
@@ -869,7 +871,7 @@ std::vector<float> compute_homomorphic_highpass(const ImageView& bgr,
         } else {
             for (int x = 0; x < w; ++x) {
                 const std::uint8_t* p = sr + static_cast<std::size_t>(x * sc);
-                gray[off + static_cast<std::size_t>(x)] = 0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+                gray[off + static_cast<std::size_t>(x)] = static_cast<float>(common::luma_rec601(p[0], p[1], p[2]));
             }
         }
     }

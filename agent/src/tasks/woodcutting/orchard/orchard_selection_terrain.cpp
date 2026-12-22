@@ -1,12 +1,9 @@
 #include "orchard_internal.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <queue>
@@ -17,7 +14,8 @@
 #include <vector>
 
 #include "petit/account_uid_reader.hpp"
-#include "petit/json_lite.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 
 namespace petit::nav {
 
@@ -33,24 +31,15 @@ bool parse_int_pair(std::string_view token, int& out_x, int& out_y) noexcept {
         return false;
     }
     auto parse_one = [](std::string_view sv, int& out) -> bool {
-        if (sv.empty() || sv.size() > 5) return false;
-        std::size_t i = 0;
-        bool neg = false;
-        if (sv[0] == '-') {
-            neg = true;
-            i = 1;
-            if (i >= sv.size()) return false;
+        if (sv.empty() || sv.size() > 5 || sv.front() == '+' ||
+            common::trim_ascii_view(sv).size() != sv.size()) {
+            return false;
         }
-        int digits = 0;
-        int val = 0;
-        for (; i < sv.size(); ++i) {
-            const char ch = sv[i];
-            if (ch < '0' || ch > '9') return false;
-            val = val * 10 + (ch - '0');
-            ++digits;
-            if (digits > 4) return false;
+        const auto parsed = common::parse_int(sv);
+        if (!parsed.has_value() || *parsed < -9999 || *parsed > 9999) {
+            return false;
         }
-        out = neg ? -val : val;
+        out = *parsed;
         return true;
     };
     return parse_one(token.substr(0, comma), out_x) && parse_one(token.substr(comma + 1), out_y);
@@ -58,21 +47,6 @@ bool parse_int_pair(std::string_view token, int& out_x, int& out_y) noexcept {
 
 bool in_atlas_bounds(int x, int y) noexcept {
     return x >= 0 && x < kOrchardAtlasW && y >= 0 && y < kOrchardAtlasH;
-}
-
-std::string trim_ascii(std::string_view sv) {
-    std::size_t b = 0;
-    while (b < sv.size() && std::isspace(static_cast<unsigned char>(sv[b]))) ++b;
-    std::size_t e = sv.size();
-    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
-    return std::string(sv.substr(b, e - b));
-}
-
-double median_value(std::vector<double> vals) {
-    if (vals.empty()) return 0.0;
-    std::sort(vals.begin(), vals.end());
-    const std::size_t n = vals.size();
-    return (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
 }
 
 } // namespace orchard_detail
@@ -160,7 +134,7 @@ std::optional<OrchardSelection> OrchardSelection::parse(std::string_view code,
         if (error_out) *error_out = msg;
         return std::nullopt;
     };
-    const std::string trimmed = orchard_detail::trim_ascii(code);
+    const std::string trimmed = common::trim_ascii(code);
     if (trimmed.empty()) return fail("选树码为空");
     if (trimmed.size() > kOrchardMaxCodeLen) return fail("选树码超过 3000 字符上限");
 
@@ -272,107 +246,6 @@ std::string OrchardSelection::compute_version(const ImageView& atlas_bgr) {
         }
     }
     return AccountUidReader::sha256_hex(payload).substr(0, 12);
-}
-
-bool OrchardSelection::save_candidates(const std::filesystem::path& folder,
-                                       std::string_view version_hex,
-                                       const std::vector<OrchardPoint>& candidate_points) {
-    if (version_hex.size() != 12) return false;
-    std::error_code ec;
-    std::filesystem::create_directories(folder, ec);
-    JsonValue root = JsonValue::object();
-    root.set("version", std::string(version_hex));
-    JsonValue pts = JsonValue::array();
-    for (const auto& p : candidate_points) {
-        JsonValue pair = JsonValue::array();
-        pair.push_back(static_cast<int>(std::llround(p.x)));
-        pair.push_back(static_cast<int>(std::llround(p.y)));
-        pts.push_back(std::move(pair));
-    }
-    root.set("points", std::move(pts));
-    const auto target = folder / "candidates.json";
-    std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << root.dump();
-    return ofs.good();
-}
-
-std::optional<std::vector<OrchardPoint>> OrchardSelection::load_obstacles(
-    const std::filesystem::path& folder,
-    std::string* error_out) const {
-    auto fail = [&](const char* msg) -> std::optional<std::vector<OrchardPoint>> {
-        if (error_out) *error_out = msg;
-        return std::nullopt;
-    };
-    const auto cand_path = folder / "candidates.json";
-    std::ifstream ifs(cand_path);
-    if (!ifs.is_open()) {
-        return fail("缺少当前地图的候选树位文件，请重新扫描");
-    }
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    const auto parsed = parse_json(oss.str());
-    if (!parsed.ok() || !parsed.value.is_object()) {
-        return fail("候选树位文件损坏，请重新扫描");
-    }
-    const auto* ver_f = parsed.value.find("version");
-    if (!ver_f || !ver_f->is_string() || ver_f->as_string() != version) {
-        return fail("候选树位版本与当前地图不匹配，请重新扫描");
-    }
-    const auto* pts_f = parsed.value.find("points");
-    if (!pts_f || !pts_f->is_array()) {
-        return fail("候选树位格式非法，请重新扫描");
-    }
-
-    auto same_foot_cell = [](const OrchardPoint& a, const OrchardPoint& b) -> bool {
-        const auto fa = a.tree_foot();
-        const auto fb = b.tree_foot();
-        const int ax = static_cast<int>(std::llround(fa.x / static_cast<double>(kOrchardStep)));
-        const int ay = static_cast<int>(std::llround(fa.y / static_cast<double>(kOrchardStep)));
-        const int bx = static_cast<int>(std::llround(fb.x / static_cast<double>(kOrchardStep)));
-        const int by = static_cast<int>(std::llround(fb.y / static_cast<double>(kOrchardStep)));
-        return ax == bx && ay == by;
-    };
-
-    std::vector<OrchardPoint> candidates;
-    candidates.reserve(pts_f->as_array().size());
-    for (const auto& item : pts_f->as_array()) {
-        if (!item.is_array() || item.as_array().size() != 2 ||
-            !item.as_array()[0].is_number() || !item.as_array()[1].is_number()) {
-            return fail("候选树位坐标非法，请重新扫描");
-        }
-        const int px = item.as_array()[0].as_int(-1);
-        const int py = item.as_array()[1].as_int(-1);
-        if (!orchard_detail::in_atlas_bounds(px, py)) {
-            return fail("候选树位坐标超出图幅范围，请重新扫描");
-        }
-        candidates.push_back({static_cast<double>(px), static_cast<double>(py)});
-    }
-
-    // 校验手动补标树位不会跨格紧贴候选导致无法区分两棵树（PR #1128）。
-    for (const auto& sel_p : trees) {
-        for (const auto& cand_p : candidates) {
-            if (same_foot_cell(sel_p, cand_p)) continue;
-            if (sel_p.dist(cand_p) < kOrchardMinTreeDist) {
-                return fail("手动补标树位与候选树干过近且跨格，请复核选树位置");
-            }
-        }
-    }
-
-    std::vector<OrchardPoint> obstacles;
-    for (const auto& cand_p : candidates) {
-        bool is_selected = false;
-        for (const auto& sel_p : trees) {
-            if (same_foot_cell(sel_p, cand_p)) {
-                is_selected = true;
-                break;
-            }
-        }
-        if (!is_selected) {
-            obstacles.push_back(cand_p);
-        }
-    }
-    return obstacles;
 }
 
 // ---------------------------------------------------------------------------

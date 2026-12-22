@@ -18,7 +18,7 @@ namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = common::kPi;
 constexpr double kDegToRad = kPi / 180.0;
 constexpr double kRadToDeg = 180.0 / kPi;
 constexpr float kEdtInf = 1e20f;
@@ -90,76 +90,58 @@ struct ContourChain {
 Image filter_ocean_border_components(const ImageView& oc_s, int min_area_px) {
     const int sw = oc_s.width();
     const int sh = oc_s.height();
-    Image border_s(sw, sh, 1, 0);
-    Image fallback_s(sw, sh, 1, 0);
-    std::vector<std::uint8_t> vis(static_cast<std::size_t>(sw * sh), 0);
-    std::vector<int> pts;
-    std::queue<int> q;
-    constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+    if (sw <= 0 || sh <= 0) {
+        return {};
+    }
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{oc_s.data(), sw, sh, oc_s.stride()},
+        common::Connectivity::Eight,
+        &labels);
+    if (comps.empty() || labels.size() != static_cast<std::size_t>(sw) * static_cast<std::size_t>(sh)) {
+        return {};
+    }
 
+    std::vector<std::uint8_t> keep_border(comps.size() + 1u, 0u);
+    std::vector<std::uint8_t> keep_fallback(comps.size() + 1u, 0u);
     int border_cnt = 0;
     int fallback_cnt = 0;
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const auto& c = comps[i];
+        if (c.area < min_area_px) {
+            continue;
+        }
+        keep_fallback[i + 1u] = 1u;
+        fallback_cnt += c.area;
+        const bool touches_border =
+            (c.x <= 1) || (c.y <= 1) || (c.x + c.w >= sw - 1) || (c.y + c.h >= sh - 1);
+        if (touches_border) {
+            keep_border[i + 1u] = 1u;
+            border_cnt += c.area;
+        }
+    }
+
+    const std::vector<std::uint8_t>* active = nullptr;
+    if (border_cnt >= min_area_px) {
+        active = &keep_border;
+    } else if (fallback_cnt >= min_area_px) {
+        active = &keep_fallback;
+    } else {
+        return {};
+    }
+
+    Image out(sw, sh, 1, 0);
     for (int y = 0; y < sh; ++y) {
+        std::uint8_t* dst = out.row(y);
+        const std::size_t row_base = static_cast<std::size_t>(y) * static_cast<std::size_t>(sw);
         for (int x = 0; x < sw; ++x) {
-            const int start = y * sw + x;
-            if (vis[static_cast<std::size_t>(start)] != 0 || oc_s.row(y)[x] == 0) {
-                continue;
-            }
-            pts.clear();
-            int x0 = x, x1 = x, y0 = y, y1 = y;
-            vis[static_cast<std::size_t>(start)] = 1;
-            q.push(start);
-            while (!q.empty()) {
-                const int idx = q.front();
-                q.pop();
-                pts.push_back(idx);
-                const int cx = idx % sw;
-                const int cy = idx / sw;
-                x0 = std::min(x0, cx);
-                x1 = std::max(x1, cx);
-                y0 = std::min(y0, cy);
-                y1 = std::max(y1, cy);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = cx + kDx[d];
-                    const int ny = cy + kDy[d];
-                    if (nx < 0 || nx >= sw || ny < 0 || ny >= sh) {
-                        continue;
-                    }
-                    const int nidx = ny * sw + nx;
-                    if (vis[static_cast<std::size_t>(nidx)] == 0 && oc_s.row(ny)[nx] != 0) {
-                        vis[static_cast<std::size_t>(nidx)] = 1;
-                        q.push(nidx);
-                    }
-                }
-            }
-            const int area = static_cast<int>(pts.size());
-            if (area < min_area_px) {
-                continue;
-            }
-            const int bw = x1 - x0 + 1;
-            const int bh = y1 - y0 + 1;
-            const bool touches_border =
-                (x0 <= 1) || (y0 <= 1) || (x0 + bw >= sw - 1) || (y0 + bh >= sh - 1);
-            for (int idx : pts) {
-                fallback_s.row(idx / sw)[idx % sw] = 255;
-            }
-            fallback_cnt += area;
-            if (touches_border) {
-                for (int idx : pts) {
-                    border_s.row(idx / sw)[idx % sw] = 255;
-                }
-                border_cnt += area;
+            const std::int32_t lb = labels[row_base + static_cast<std::size_t>(x)];
+            if (lb > 0 && (*active)[static_cast<std::size_t>(lb)] != 0u) {
+                dst[x] = 255u;
             }
         }
     }
-    if (border_cnt >= min_area_px) {
-        return border_s;
-    }
-    if (fallback_cnt >= min_area_px) {
-        return fallback_s;
-    }
-    return {};
+    return out;
 }
 
 // 有向格缝轮廓追踪（替代 OpenCV findContours RETR_LIST + CHAIN_APPROX_NONE）：

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/tasks.hpp"
@@ -13,7 +14,7 @@ namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 
 inline bool is_joystick_knob_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r) noexcept {
     std::uint8_t hh = 0, ss = 0, vv = 0;

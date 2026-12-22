@@ -63,11 +63,6 @@ constexpr std::array<ReasonMeta, 11> kReasonTable = {{
     {EatStopReason::MaxAttemptsReached, "eat_max_attempts", "体力恢复尝试次数已达上限"},
 }};
 
-perception::FoodPerception to_food_perception(const FoodStatus& st) noexcept {
-    return {st.hud_visible, st.hunger_zero, st.low_stamina_toast, st.food_configured,
-            st.food_slot_visible, st.food_bag_open, st.zero_score, st.toast_score};
-}
-
 bool region_diff_exceeds(const ImageView& before,
                          const ImageView& after,
                          const Rect& roi,

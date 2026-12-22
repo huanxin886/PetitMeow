@@ -262,7 +262,6 @@ void test_error_codes_and_result() {
     }};
     for (const auto& [code, name] : kCodes) {
         expect_eq_str(std::string(petit::error_code_to_string(code)), name, "error_code_to_string");
-        expect_true(petit::parse_error_code(name) == code, "parse_error_code round-trip");
     }
 
     const auto ok_r = petit::Result<int>::success(42);
@@ -327,15 +326,7 @@ void test_log_rate_limiter() {
     expect_true(emitted_total.load() + flushed_total == 800,
                 "LogRateLimiter concurrent check + flush preserves exact total count (800)");
 
-    // 补测 json_int64 / as_int64 有限超大浮点边界防 UB，以及 format_pi_config_ack_line 敏感字段脱敏。
-    const auto big_parsed = petit::parse_json(R"({"big":1e20,"neg":-1e20,"edge":9223372036854775808.0,"ok":1234567890123})");
-    expect_true(big_parsed.ok(), "parse_json big floats");
-    if (big_parsed.ok()) {
-        expect_true(petit::common::json_int64(big_parsed.value, "big", -7) == -7, "json_int64 rejects 1e20");
-        expect_true(petit::common::json_int64(big_parsed.value, "neg", -7) == -7, "json_int64 rejects -1e20");
-        expect_true(petit::common::json_int64(big_parsed.value, "edge", -7) == -7, "json_int64 rejects 2^63");
-        expect_true(petit::common::json_int64(big_parsed.value, "ok", -7) == 1234567890123LL, "json_int64 reads valid int64");
-    }
+    // 补测 format_pi_config_ack_line 敏感字段脱敏。
     const auto redacted_ack = petit::common::format_pi_config_ack_line(
         "PetitVisitStarCode",
         R"({"_petit_stamp":{"sessionId":"s1","taskName":"visit","configHash":"h1"},"star_code":"SECRET123","visit_star_code":"SECRET456"})");
@@ -345,7 +336,7 @@ void test_log_rate_limiter() {
                     redacted_ack->find("[REDACTED_SECRET]") != std::string::npos,
                 "format_pi_config_ack_line redacts star_code and visit_star_code");
 
-    // 补测 ThrottleTimer 时钟回拨恢复与 StreakCounter 饱和保护。
+    // 补测 ThrottleTimer 时钟回拨恢复。
     petit::common::ThrottleTimer tt(5.0);
     expect_true(tt.try_acquire(10.0) && !tt.ready(12.0) && tt.ready(8.0) && tt.try_acquire(8.0),
                 "ThrottleTimer recovers on clock rollback");
@@ -536,7 +527,7 @@ void test_frame_source_log_routing() {
 void test_all_37_actions_emit_task_result() {
     std::size_t action_count = 0;
     const auto* actions = petit::agent_rt::get_registered_actions(action_count);
-    expect_true(actions != nullptr && action_count == 47u, "All 47 actions are registered");
+    expect_true(actions != nullptr && action_count == 44u, "All 44 actions are registered");
 
     const petit::MaaApiTable api = make_mock_api();
     g_maa.return_controller = false;

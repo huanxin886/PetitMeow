@@ -286,7 +286,9 @@ void test_tool_axe_readonly_and_forbid_wheel_policy() {
                     denied.error_code == ErrorCode::TaskPreconditionFailed && env.backend.events.empty(),
                 "allow_tool_wheel=false strictly forbids opening wheel for axe");
 
-    const auto hr_denied = svc.set_tool_equipped(env.ctx, fp, ToolKind::FishingRod, true, GuardPolicy::casting_or_reeling());
+    GuardPolicy hr_policy{};
+    hr_policy.high_risk_no_touch = true; hr_policy.allow_tool_wheel = false;
+    const auto hr_denied = svc.set_tool_equipped(env.ctx, fp, ToolKind::FishingRod, true, hr_policy);
     expect_true(hr_denied.status == ToolSwitchStatus::PolicyDenied && env.backend.events.empty(),
                 "high_risk_no_touch denies tool wheel with zero touch");
 }
@@ -487,6 +489,24 @@ void test_eat_toast_single_latch_and_defer_while_casting() {
     fp.reset_for_frame(frame.view(), 205u);
     (void)eat.evaluate_stamina(env.ctx, fp, GuardPolicy::standard(), env.now_s);
     expect_true(!eat.toast_latch().consumed(), "clear idle HUD with faded toast unlocks latch");
+
+    // 3. StaminaToastLatch 边缘状态机断言（迁自 test_stamina_toast_latch.cpp）。
+    StaminaToastLatch latch{};
+    latch.on_eat_result(true, EatOutcome::AteRestored, false, 0);
+    expect_true(latch.consumed() && !latch.should_trigger(false, true) && latch.should_trigger(true, true),
+                "latch blocks pure toast while preserving hunger_zero bypass");
+    latch.on_eat_result(true, EatOutcome::CircuitBroken, true, 1);
+    expect_true(!latch.consumed(), "first bag misopen resets toast latch for quick retry");
+    latch.on_eat_result(true, EatOutcome::CircuitBroken, false, 0);
+    expect_true(!latch.consumed(), "non-restored circuit break does not consume latch");
+    latch.on_eat_result(true, EatOutcome::OvereatDismissed, false, 0);
+    expect_true(latch.consumed(), "OvereatDismissed consumes toast latch");
+    latch.observe(true, false, false, false);
+    expect_true(latch.consumed(), "observe with food_slot_visible=false keeps latch consumed");
+    latch.observe(true, true, false, false);
+    expect_true(!latch.consumed(), "observe unlocks latch after fade");
+    latch.on_eat_result(true, EatOutcome::NoFoodConfigured, false, 0);
+    expect_true(latch.consumed(), "NoFoodConfigured consumes toast latch");
 }
 
 void test_eat_3x_bag_misopen_backoff_circuit_break_and_diagnostics() {
@@ -688,7 +708,8 @@ void test_eat_shared_slots_workbench_parity_and_slot_hidden_wait() {
     cream.has_cream_bubble = true;
     fp.store_dialogue(cream);
     bool is_wb = false;
-    GuardPolicy wb_policy = GuardPolicy::workbench_craft();
+    GuardPolicy wb_policy{};
+    wb_policy.exclude_workbench_cream = true; wb_policy.allow_tool_wheel = false; wb_policy.allow_back_key = false;
     wb_policy.is_workbench_ui = [&](const ImageView&, const CoordMapper&) { return is_wb; };
 
     const auto pure_no_mapper = eat.evaluate_stamina(fp, wb_policy, env.now_s);
@@ -708,12 +729,9 @@ void test_eat_shared_slots_workbench_parity_and_slot_hidden_wait() {
 
     // 3. SlotHiddenDeferred 实际走槽位重现等待窗，超时零触控暂缓且不覆写既有 last_diagnostics_。
     AutoEatServiceConfig wcfg{};
-    wcfg.slot_reappear_timeout_s = 0.45;
-    wcfg.defer_when_slot_hidden = true;
+    wcfg.slot_reappear_timeout_s = 0.45; wcfg.defer_when_slot_hidden = true;
     AutoEatService eat_wait(wcfg);
-    bool slot_visible_now = false;
-    bool food_configured_now = false;
-    bool hunger_zero_now = false;
+    bool slot_visible_now = false, food_configured_now = false, hunger_zero_now = false;
     int wait_captures = 0;
     env.ctx.capture_frame = [&]() {
         ++wait_captures;

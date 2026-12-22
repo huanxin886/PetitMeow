@@ -69,7 +69,7 @@ void test_leg_slope_and_ahead_px() {
 void test_median_slope_smoothing_and_stall_tolerance() {
     // 验证单帧花丛拉歪时，计入 0.0 先验后中值斜率可减半误差，并在下一正常帧收敛至真值
     {
-        petit::WhiteLineCornerApproachState smooth{};
+        petit::CornerApproachGuard smooth{};
         const auto noisy = make_corner_obs(120.0, 0.0, 25.0);
         const auto raw = petit::white_line_corner_ahead_px(noisy);
         const auto smoothed = smooth.evaluate_step(noisy, true, false, false, 1.0, 0.15);
@@ -81,7 +81,7 @@ void test_median_slope_smoothing_and_stall_tolerance() {
         CHECK(std::abs(*converged - 120.0) <= 2.0);
     }
 
-    petit::WhiteLineCornerApproachState state{};
+    petit::CornerApproachGuard state{};
 
     // 第 1 帧：真实 120px
     const auto f1 = make_corner_obs(120.0, 0.0, 0.0);
@@ -118,10 +118,19 @@ void test_median_slope_smoothing_and_stall_tolerance() {
     CHECK(!a5.has_value());
     CHECK(state.corner_stalls == 2);
     CHECK(state.corner_skip);
+
+    // 持续推进但达到最大步数上限 (kMaxSteps=6) 也强制停止接近并置 corner_skip
+    state.reset();
+    for (int i = 0; i < petit::CornerApproachGuard::kMaxSteps - 1; ++i) {
+        CHECK(state.record_tap_progress(180.0 - i * 15.0, 165.0 - i * 15.0));
+    }
+    CHECK(!state.record_tap_progress(105.0, 90.0));
+    CHECK(state.skipped());
+    CHECK(state.steps() == petit::CornerApproachGuard::kMaxSteps);
 }
 
 void test_pause_and_reset_semantics() {
-    petit::WhiteLineCornerApproachState state{};
+    petit::CornerApproachGuard state{};
     const auto f1 = make_corner_obs(100.0, 0.25, 0.0);
     CHECK(state.evaluate_step(f1, true, false, false, 1.0, 0.15).has_value());
     CHECK(!state.corner_slopes.empty());

@@ -30,8 +30,6 @@ static_assert(petit::common::find_task_descriptor("PetitOpenMeteors")->domain ==
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDailyFish")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitStaminaResupply")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitRhythmChallenge")->domain == "explore");
-static_assert(petit::common::find_task_descriptor_for_action("maapetit.open_meteors") != nullptr);
-static_assert(petit::common::find_task_descriptor_for_action("maapetit.open_meteors")->name == "PetitOpenMeteors");
 static_assert(petit::common::find_task_descriptor("PetitUnknownTask") == nullptr);
 
 int g_failures = 0;
@@ -138,14 +136,12 @@ void test_descriptor_table_integrity_and_distribution() {
     }
     expect_true(petit::common::action_maturity("PetitStartGame") == TaskMaturity::Stable,
                 "PetitStartGame maturity agrees with PetitStartApp");
-    expect_true(petit::common::action_maturity("maapetit.open_meteors") == TaskMaturity::New,
-                "maapetit.open_meteors maturity agrees with PetitOpenMeteors");
 }
 
 void test_lookup_and_task_result_enrichment() {
     expect_true(petit::common::find_task_descriptor("") == nullptr, "empty lookup returns nullptr");
     expect_true(petit::common::find_task_descriptor("PetitNonExistent") == nullptr, "unknown returns nullptr");
-    expect_true(petit::common::find_task_descriptor("PetitCoastalMicroStep") == nullptr,
+    expect_true(petit::common::find_task_descriptor("PetitUnknownInternalAction") == nullptr,
                 "internal micro action is not in 42 user task table");
 
     const TaskDescriptor* flower_desc = petit::common::find_task_descriptor("PetitAutoFlowerPicking");
@@ -153,14 +149,6 @@ void test_lookup_and_task_result_enrichment() {
     if (flower_desc != nullptr) {
         expect_eq_sv(flower_desc->domain, "flower", "flower task domain");
         expect_true(flower_desc->maturity == TaskMaturity::New, "flower task maturity");
-    }
-
-    const TaskDescriptor* meteor_alias = petit::common::find_task_descriptor_for_action("maapetit.open_meteors");
-    expect_true(meteor_alias != nullptr, "maapetit.open_meteors resolves via action alias");
-    if (meteor_alias != nullptr) {
-        expect_eq_sv(meteor_alias->name, "PetitOpenMeteors", "meteor alias task name");
-        expect_eq_sv(meteor_alias->domain, "routine", "meteor alias domain");
-        expect_true(meteor_alias->maturity == TaskMaturity::New, "meteor alias maturity");
     }
 
     const TaskDescriptor* start_desc = petit::common::find_task_descriptor_for_action("PetitStartGame");
@@ -232,8 +220,8 @@ void test_lookup_and_task_result_enrichment() {
 
     // 未命中动作与非法 JSON 安全原样透传
     const std::string passthrough = petit::common::enrich_task_result_json_with_descriptor(
-        R"({"action":"PetitCoastalMicroStep","ok":true})", "PetitCoastalMicroStep");
-    expect_eq_sv(passthrough, R"({"action":"PetitCoastalMicroStep","ok":true})", "unknown action passthrough");
+        R"({"action":"PetitUnknownInternalAction","ok":true})", "PetitUnknownInternalAction");
+    expect_eq_sv(passthrough, R"({"action":"PetitUnknownInternalAction","ok":true})", "unknown action passthrough");
 
     const std::string malformed = petit::common::enrich_task_result_json_with_descriptor(
         "not-json", "PetitClaimMail");

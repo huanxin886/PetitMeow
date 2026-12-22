@@ -14,8 +14,11 @@
 
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
+#include "petit/common/json/json_extract.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
+#include "blueprint_internal.hpp"
 
 namespace petit::blueprint {
 
@@ -102,9 +105,7 @@ std::string canonical_path_key(const fs::path& p) {
     std::string s = norm.lexically_normal().generic_string();
     while (s.size() > 1 && s.back() == '/') s.pop_back();
 #ifdef _WIN32
-    for (char& ch : s) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
+    s = petit::common::to_lower_ascii(s);
 #endif
     return s;
 }
@@ -413,35 +414,22 @@ Result<ParsedManifest> parse_manifest_file(const fs::path& manifest_path) {
     }
     const auto& root = jres.value;
     ParsedManifest m{};
-    m.schema_version = root.find("schema_version") ? root.find("schema_version")->as_int(0) : 0;
+    m.schema_version = petit::common::json_int(root, "schema_version", 0);
     if (m.schema_version != kSnapshotManifestSchemaVersion) {
         return Result<ParsedManifest>::failure("unsupported manifest schema_version: " +
                                                std::to_string(m.schema_version));
     }
-    auto get_str = [&](std::string_view k) -> std::string {
-        const auto* v = root.find(k);
-        return (v && v->is_string()) ? v->as_string() : std::string{};
-    };
-    m.snapshot_id = get_str("snapshot_id");
-    m.account_key = get_str("account_key");
-    m.island_instance_id = get_str("island_instance_id");
-    m.template_map_key = get_str("template_map_key");
-    m.game_version = get_str("game_version");
-    m.coordinate_version = get_str("coordinate_version");
-    m.navmesh_rel_path = get_str("navmesh_rel_path");
-    m.navmesh_sha256 = get_str("navmesh_sha256");
+    m.snapshot_id = petit::common::json_string(root, "snapshot_id");
+    m.account_key = petit::common::json_string(root, "account_key");
+    m.island_instance_id = petit::common::json_string(root, "island_instance_id");
+    m.template_map_key = petit::common::json_string(root, "template_map_key");
+    m.game_version = petit::common::json_string(root, "game_version");
+    m.coordinate_version = petit::common::json_string(root, "coordinate_version");
+    m.navmesh_rel_path = petit::common::json_string(root, "navmesh_rel_path");
+    m.navmesh_sha256 = petit::common::json_string(root, "navmesh_sha256");
 
     if (const auto* wg = root.find("world_grid"); wg && wg->is_object()) {
-        m.world_grid.coordinate_version = m.coordinate_version;
-        if (const auto* v = wg->find("gx_min")) m.world_grid.gx_min = v->as_int(m.world_grid.gx_min);
-        if (const auto* v = wg->find("gz_min")) m.world_grid.gz_min = v->as_int(m.world_grid.gz_min);
-        if (const auto* v = wg->find("width")) m.world_grid.width = v->as_int(m.world_grid.width);
-        if (const auto* v = wg->find("height")) m.world_grid.height = v->as_int(m.world_grid.height);
-        if (const auto* v = wg->find("origin_gx")) m.world_grid.origin_gx = v->as_double(m.world_grid.origin_gx);
-        if (const auto* v = wg->find("origin_gz")) m.world_grid.origin_gz = v->as_double(m.world_grid.origin_gz);
-        if (const auto* v = wg->find("meters_per_cell")) {
-            m.world_grid.meters_per_cell = v->as_double(m.world_grid.meters_per_cell);
-        }
+        m.world_grid = detail::parse_world_grid_json(*wg, m.coordinate_version);
     } else {
         return Result<ParsedManifest>::failure("manifest missing world_grid object");
     }

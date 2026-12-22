@@ -46,10 +46,13 @@ StarCodeValidationResult validate_auto_recovery_star_code(std::string_view raw) 
     std::string upper;
     upper.reserve(trimmed.size());
     for (unsigned char ch : trimmed) {
-        if (std::isalpha(ch)) {
+        if (ch >= 'a' && ch <= 'z') {
             has_letter = true;
-            upper.push_back(static_cast<char>(std::toupper(ch)));
-        } else if (std::isdigit(ch)) {
+            upper.push_back(static_cast<char>(ch - 'a' + 'A'));
+        } else if (ch >= 'A' && ch <= 'Z') {
+            has_letter = true;
+            upper.push_back(static_cast<char>(ch));
+        } else if (ch >= '0' && ch <= '9') {
             upper.push_back(static_cast<char>(ch));
         } else {
             out.error_message = "星空码格式无效（仅允许英文字母与数字）";

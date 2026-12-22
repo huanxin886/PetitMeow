@@ -1,4 +1,5 @@
 #include "album_sync_internal.hpp"
+#include "routine_common.hpp"
 #include "../task_internal.hpp"
 
 #include <algorithm>
@@ -313,8 +314,9 @@ double sidebar_strip_delta(const ImageView& a, const ImageView& b, const Sidebar
     return cnt > 0 ? (sum / cnt) : 255.0;
 }
 
-void scan_extended_sub_grid(TaskContext& ctx,
+bool scan_extended_sub_grid(TaskContext& ctx,
                             const AlbumSyncConfig& cfg,
+                            NetworkReconnectGuard& net_guard,
                             std::string_view major,
                             const SubHeaderInfo& hdr,
                             int& current_speed,
@@ -333,6 +335,14 @@ void scan_extended_sub_grid(TaskContext& ctx,
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) break;
         const ImageView fv = cap.value.view();
+        if (const int net_rc = routine::check_network_result(
+                ctx, net_guard, fv, res, nullptr, /*throttled=*/true, /*require_visual_hint=*/true);
+            net_rc < 0) {
+            return false;
+        } else if (net_rc > 0) {
+            --page;
+            continue;
+        }
         const Rect grid_roi = album_grid_ocr_roi(*ctx.mapper);
         const auto hits = ctx.ocr->recognize(fv, grid_roi);
 
@@ -378,19 +388,30 @@ void scan_extended_sub_grid(TaskContext& ctx,
     const int reported_total = (hdr.total >= 0) ? hdr.total : reported_collected;
     emit_album_category_done(ctx, major, hdr.sub_name.empty() ? std::string(major) : hdr.sub_name,
                              reported_collected, reported_total, sub_unlocked, cfg.overwrite);
+    return true;
 }
 
-void scan_extended_major_category(TaskContext& ctx,
+bool scan_extended_major_category(TaskContext& ctx,
                                   const AlbumSyncConfig& cfg,
+                                  NetworkReconnectGuard& net_guard,
                                   std::string_view major,
                                   int& current_speed,
                                   AlbumSyncResult& res) {
     auto init_cap = ctx.frames->capture();
-    if (!init_cap.ok() || init_cap.value.empty()) return;
+    if (!init_cap.ok() || init_cap.value.empty()) return true;
+    if (const int net_rc = routine::check_network_result(
+            ctx, net_guard, init_cap.value.view(), res, nullptr, /*throttled=*/true, /*require_visual_hint=*/true);
+        net_rc < 0) {
+        return false;
+    } else if (net_rc > 0) {
+        init_cap = ctx.frames->capture();
+        if (!init_cap.ok() || init_cap.value.empty()) return true;
+    }
 
     const double s = ctx.mapper->scale();
     const SidebarCapsule sidebar = detect_left_sidebar_capsule(init_cap.value.view(), *ctx.mapper);
     std::unordered_set<std::string> visited_subs;
+    bool network_aborted = false;
 
     auto process_current_sub = [&](bool allow_unnamed_single) -> bool {
         auto fc = ctx.frames->capture();
@@ -412,13 +433,16 @@ void scan_extended_major_category(TaskContext& ctx,
             }
             return true;
         }
-        scan_extended_sub_grid(ctx, cfg, major, hdr, current_speed, res);
+        if (!scan_extended_sub_grid(ctx, cfg, net_guard, major, hdr, current_speed, res)) {
+            network_aborted = true;
+            return false;
+        }
         return true;
     };
 
     if (!sidebar.present) {
         (void)process_current_sub(/*allow_unnamed_single=*/true);
-        return;
+        return !network_aborted;
     }
 
     const int step_y = std::max(32, static_cast<int>(std::lround(48.0 * s)));
@@ -437,15 +461,15 @@ void scan_extended_major_category(TaskContext& ctx,
     };
 
     for (int y : build_slot_ys(first_y)) {
-        if (ctx.should_stop()) break;
+        if (ctx.should_stop() || network_aborted) break;
         (void)ctx.touch->click(sidebar.cx, y);
         ctx.clock->sleep_s(0.45);
         (void)process_current_sub(/*allow_unnamed_single=*/false);
     }
 
-    if (sidebar.scrollable && !ctx.should_stop()) {
+    if (sidebar.scrollable && !ctx.should_stop() && !network_aborted) {
         int sidebar_stuck = 0;
-        for (int scroll_i = 0; scroll_i < kMaxSidebarScrolls && !ctx.should_stop(); ++scroll_i) {
+        for (int scroll_i = 0; scroll_i < kMaxSidebarScrolls && !ctx.should_stop() && !network_aborted; ++scroll_i) {
             auto before = ctx.frames->capture();
             if (!before.ok() || before.value.empty()) break;
 
@@ -466,7 +490,7 @@ void scan_extended_major_category(TaskContext& ctx,
 
             bool found_new = false;
             for (int y : build_slot_ys(first_y)) {
-                if (ctx.should_stop()) break;
+                if (ctx.should_stop() || network_aborted) break;
                 (void)ctx.touch->click(sidebar.cx, y);
                 ctx.clock->sleep_s(0.45);
                 if (process_current_sub(/*allow_unnamed_single=*/false)) {
@@ -478,6 +502,7 @@ void scan_extended_major_category(TaskContext& ctx,
             }
         }
     }
+    return !network_aborted;
 }
 
 }  // namespace
@@ -505,6 +530,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
     bool skipping_resume = !cfg.resume_category.empty();
     std::string active_major;
     std::vector<std::string> scanned_creature_cats;
+    NetworkReconnectGuard net_guard{};
 
     for (const std::string& cat : cfg.categories) {
         if (ctx.should_stop()) {
@@ -539,7 +565,9 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (is_extended_major_category(cat)) {
             ++res.categories_scanned;
             res.scanned_categories.push_back(cat);
-            scan_extended_major_category(ctx, cfg, cat, current_speed, res);
+            if (!scan_extended_major_category(ctx, cfg, net_guard, cat, current_speed, res)) {
+                return res;
+            }
             continue;
         }
 
@@ -587,6 +615,14 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                 return res;
             }
             const ImageView fv = cap.value.view();
+            if (const int net_rc = routine::check_network_result(
+                    ctx, net_guard, fv, res, nullptr, /*throttled=*/true, /*require_visual_hint=*/true);
+                net_rc < 0) {
+                return res;
+            } else if (net_rc > 0) {
+                --page;
+                continue;
+            }
             const Rect grid_roi = album_grid_ocr_roi(*ctx.mapper);
             const auto hits = ctx.ocr->recognize(fv, grid_roi);
 

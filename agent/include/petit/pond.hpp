@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit {
@@ -180,6 +182,9 @@ struct PondPopupGuardState {
     bool hidden_hud_diag_logged = false;
     double last_call_check_s = -1e9;
     double next_popup_check_at = -1e9;
+    std::uint64_t frame_seq = 0;
+    services::OverlayGuard fallback_overlay_guard{};
+    services::DialogueService fallback_dialogue_service{};
 
     void reset_after_overlay() noexcept {
         consecutive_skip_ticks = 0;
@@ -198,13 +203,16 @@ enum class PondPopupGuardOutcome {
 };
 
 // #547 鱼塘巡逻遮挡/月卡/季卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘 M/Esc 依赖）。
-// out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用。
+// out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用；
+// overlay_guard / dialogue_service 应传入会话级实例，未传时自动复用 state 内置跨帧实例。
 PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
                                                 VirtualJoystick& stick,
                                                 const ImageView& frame,
                                                 PondPopupGuardState& state,
                                                 bool allow_blurred_rod_hint = true,
-                                                std::optional<bool>* out_rod_equipped = nullptr);
+                                                std::optional<bool>* out_rod_equipped = nullptr,
+                                                services::OverlayGuard* overlay_guard = nullptr,
+                                                services::DialogueService* dialogue_service = nullptr);
 
 // 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
 // land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。

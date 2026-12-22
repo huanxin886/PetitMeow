@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "petit/nav/camera_control.hpp"
+
 namespace petit::patrol_internal {
 
 TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
@@ -360,10 +362,25 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                     const double rem_dir = (pre_dock_side == OceanSide::Left) ? -1.0 : 1.0;
                     const double step_px = std::clamp(pier_tuning.uturn_fallback_yaw_px / 4.0, 150.0, 220.0);
                     detail::emit_info(ctx, "原地补齐 180° 转向以彻底背离码头……");
-                    for (int si = 0; si < 4 && !ctx.should_stop(); ++si) {
-                        (void)stick.drag_camera(rem_dir * step_px, 0.0, 5, 0.012, false);
-                        ctx.clock->sleep_s(0.05);
-                    }
+                    nav::SegmentedYawConfig yaw_cfg{};
+                    yaw_cfg.max_seg_px = step_px;
+                    yaw_cfg.steps = 5;
+                    yaw_cfg.step_dt_s = 0.012;
+                    yaw_cfg.inter_seg_wait_s = 0.05;
+                    yaw_cfg.wait_after_last = true;
+                    yaw_cfg.release_before = false;
+                    yaw_cfg.resume_move = false;
+                    yaw_cfg.stop_on_drag_fail = false;
+                    yaw_cfg.even_split = true;
+                    yaw_cfg.min_segments = 4;
+                    yaw_cfg.max_segments = 4;
+                    (void)nav::drag_yaw_segmented(
+                        stick, rem_dir * step_px * 4.0, yaw_cfg,
+                        [&]() { return ctx.should_stop(); },
+                        [&](double w) { ctx.clock->sleep_s(w); },
+                        [&](double seg_dx, bool ok) {
+                            if (ok && nav.active()) nav_trk.pending_cam_dx += seg_dx;
+                        });
                     apply_locked_side((pre_dock_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left);
                     turned_ok = true;
                 }

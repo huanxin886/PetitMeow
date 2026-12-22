@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -17,18 +18,10 @@ namespace petit {
 
 namespace {
 
-constexpr int kDefaultMaxSteps = 20;
 constexpr int kHardMaxStepsCap = 50;
 
 std::string normalize_token(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (!std::isspace(ch)) {
-            out.push_back(static_cast<char>(std::tolower(ch)));
-        }
-    }
-    return out;
+    return common::to_lower_ascii(common::compact_ascii_ws(raw));
 }
 
 bool parse_flow_value(const JsonValue& val, AutoRecoveryFlow& out_flow) {

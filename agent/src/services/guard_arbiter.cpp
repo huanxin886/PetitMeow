@@ -44,20 +44,10 @@ bool GuardArbiter::evaluate_eat_need(
         return opts.evaluate_eat(fp, ctx, policy, now_s);
     }
     const auto& food_slot = fp.get_or_compute_food([&](const ImageView& frame) -> perception::FoodPerception {
-        perception::FoodPerception out{};
         if (ctx.food == nullptr || ctx.mapper == nullptr || frame.empty()) {
-            return out;
+            return {};
         }
-        const FoodStatus st = ctx.food->inspect(frame, *ctx.mapper);
-        out.hud_visible = st.hud_visible;
-        out.hunger_zero = st.hunger_zero;
-        out.low_stamina_toast = st.low_stamina_toast;
-        out.food_configured = st.food_configured;
-        out.food_slot_visible = st.food_slot_visible;
-        out.food_bag_open = st.food_bag_open;
-        out.zero_score = st.zero_score;
-        out.toast_score = st.toast_score;
-        return out;
+        return to_food_perception(ctx.food->inspect(frame, *ctx.mapper));
     });
     return food_slot.hunger_zero || food_slot.low_stamina_toast;
 }

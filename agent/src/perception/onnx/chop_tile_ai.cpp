@@ -9,34 +9,12 @@
 #include "petit/perception/onnx/ops.hpp"
 
 namespace petit {
-namespace {
-
-struct ChopScratch {
-    Image resized_bgr;
-    std::vector<float> input_nchw;
-    std::vector<float> output_buf;
-    std::vector<int64_t> output_shape;
-};
-
-ChopScratch& tls_chop_scratch() {
-    thread_local ChopScratch scratch;
-    return scratch;
-}
-
-} // namespace
 
 Result<void> ChopTileSegmenterAI::load_result(const std::filesystem::path& model_path,
                                               int intra_threads,
                                               InferenceEp ep) {
-    auto res = session_.load_result(model_path, std::max(1, intra_threads), ep);
-    if (!res.ok()) {
-        return res;
-    }
-    input_tensor_name_ = "input";
-    if (const std::string detected = session_.input_name(0); !detected.empty()) {
-        input_tensor_name_ = detected;
-    }
-    return Result<void>::success();
+    return perception::onnx::load_ort_session_with_input_name(
+        session_, input_tensor_name_, "input", model_path, intra_threads, ep);
 }
 
 bool ChopTileSegmenterAI::load(const std::filesystem::path& model_path,
@@ -58,58 +36,17 @@ bool ChopTileSegmenterAI::load_from_resolver(const ResourceResolver& resolver,
                                              std::vector<std::string>* diag_warnings,
                                              std::string* resolved_filename_out,
                                              InferenceEp ep) {
-    const int safe_threads = std::max(1, intra_threads);
-    const ModelPrecision orig_req = parse_model_precision(precision_pref);
-    std::string_view effective_pref = precision_pref;
-    if (orig_req == ModelPrecision::Auto) {
-        const char* probe_pref = (safe_threads <= 1) ? "int8" : "fp32";
-        const ModelPrecision expected_prec = (safe_threads <= 1) ? ModelPrecision::Int8 : ModelPrecision::Fp32;
-        const ResolvedModelVariant probe = resolve_model_variant(resolver, "tree", {}, "chop_tile_seg", probe_pref);
-        if (!probe.path.empty() && probe.resolved == expected_prec && !probe.fell_back) {
-            effective_pref = probe_pref;
-        }
-    }
-
-    const ResolvedModelVariant primary = resolve_model_variant(resolver, "tree", {}, "chop_tile_seg", effective_pref);
-    if (primary.path.empty()) {
-        reset();
-        if (diag_warnings != nullptr) {
-            diag_warnings->push_back("chop_tile_seg 模型文件缺失，自动回退传统规则");
-        }
-        perception::onnx::ModelDiagnostics::instance().report_model_error(
-            "chop_tile_seg", ErrorCode::ModelFileMissing, "chop_tile_seg model file missing");
-        return false;
-    }
-
-    std::string load_err;
-    if (load(primary.path, safe_threads, &load_err, ep)) {
-        if (resolved_filename_out != nullptr) *resolved_filename_out = primary.filename;
-        return true;
-    }
-
-    constexpr const char* kFallbackPrefs[] = {"fp32", "fp16", "int8"};
-    for (const char* fb_pref : kFallbackPrefs) {
-        const ResolvedModelVariant fb = resolve_model_variant(resolver, "tree", {}, "chop_tile_seg", fb_pref);
-        if (fb.path.empty() || fb.path == primary.path) continue;
-        std::string fb_err;
-        if (load(fb.path, safe_threads, &fb_err, ep)) {
-            if (resolved_filename_out != nullptr) *resolved_filename_out = fb.filename;
-            if (diag_warnings != nullptr) {
-                diag_warnings->push_back("chop_tile_seg 变体 " + primary.filename +
-                                         " 加载失败(" + load_err + ")，已回退 " + fb.filename);
-            }
-            return true;
-        }
-        load_err += "; fallback(" + fb.filename + "): " + fb_err;
-    }
-
-    reset();
-    if (diag_warnings != nullptr) {
-        diag_warnings->push_back("chop_tile_seg 加载失败(" + primary.filename + "): " + load_err);
-    }
-    perception::onnx::ModelDiagnostics::instance().report_model_error(
-        "chop_tile_seg", ErrorCode::ModelLoadFailed, load_err);
-    return false;
+    perception::onnx::ModelRegistry::BoundModels bound{};
+    bound.chop_tile_seg = this;
+    return perception::onnx::load_single_model_from_resolver(
+        perception::onnx::ModelId::ChopTileSeg,
+        bound,
+        resolver,
+        precision_pref,
+        intra_threads,
+        diag_warnings,
+        resolved_filename_out,
+        ep);
 }
 
 std::vector<float> ChopTileSegmenterAI::preprocess_frame(const ImageView& bgr_frame,
@@ -187,7 +124,7 @@ Result<ChopTileSegResult> ChopTileSegmenterAI::segment_from_resized_result(
     const int target_w = (out_w > 0) ? out_w : std::max(1, src_w);
     const int target_h = (out_h > 0) ? out_h : std::max(1, src_h);
 
-    ChopScratch& scratch = tls_chop_scratch();
+    perception::onnx::OnnxScratch& scratch = perception::onnx::tls_onnx_scratch();
     const bool packed = (resized_bgr_480x288.width() == kInputW && resized_bgr_480x288.height() == kInputH)
                             ? perception::onnx::pack_bgr_to_nchw_rgb_into(resized_bgr_480x288, scratch.input_nchw)
                             : perception::onnx::resize_area_and_pack_nchw_into(

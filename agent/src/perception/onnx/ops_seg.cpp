@@ -61,23 +61,6 @@ inline bool test_softmax_5c(float lc,
     return (std::exp(lo1 - lc) + std::exp(lo2 - lc) + std::exp(lo3 - lc) + std::exp(lo4 - lc)) <= p.ratio_r;
 }
 
-void zero_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
-    if (mask.empty() || mask.channels() != 1) {
-        return;
-    }
-    const int cx0 = std::clamp(x0, 0, mask.width());
-    const int cy0 = std::clamp(y0, 0, mask.height());
-    const int cx1 = std::clamp(x1, cx0, mask.width());
-    const int cy1 = std::clamp(y1, cy0, mask.height());
-    if (cx1 <= cx0 || cy1 <= cy0) {
-        return;
-    }
-    const std::size_t span = static_cast<std::size_t>(cx1 - cx0);
-    for (int y = cy0; y < cy1; ++y) {
-        std::memset(mask.row(y) + cx0, 0, span);
-    }
-}
-
 } // namespace
 
 SoftmaxThresholdParam SoftmaxThresholdParam::make(double threshold, int num_classes) noexcept {
@@ -552,32 +535,71 @@ Image hysteresis_8conn_from_state_u8(const ImageView& state_grid) {
     return out;
 }
 
-void apply_chop_hud_and_player_mask_grid(Image& mask,
-                                         int target_ref_w,
-                                         int target_ref_h,
-                                         const CoordMapper* mapper) {
+Rect map_safe_rect_to_grid(int mask_w,
+                           int mask_h,
+                           int target_ref_w,
+                           int target_ref_h,
+                           const CoordMapper* mapper) noexcept {
+    if (mask_w <= 0 || mask_h <= 0) {
+        return {};
+    }
+    Rect safe{0, 0, mask_w, mask_h};
+    if (mapper != nullptr && !mapper->safe_rect().empty() &&
+        target_ref_w == mapper->frame_width() && target_ref_h == mapper->frame_height()) {
+        const Rect sr = mapper->safe_rect();
+        const double gx = static_cast<double>(mask_w) / static_cast<double>(std::max(1, target_ref_w));
+        const double gy = static_cast<double>(mask_h) / static_cast<double>(std::max(1, target_ref_h));
+        const int x0 = std::clamp(static_cast<int>(std::floor(sr.x * gx)), 0, mask_w);
+        const int y0 = std::clamp(static_cast<int>(std::floor(sr.y * gy)), 0, mask_h);
+        const int x1 = std::clamp(static_cast<int>(std::ceil(sr.right() * gx)), x0, mask_w);
+        const int y1 = std::clamp(static_cast<int>(std::ceil(sr.bottom() * gy)), y0, mask_h);
+        if (x1 > x0 && y1 > y0) {
+            safe = Rect{x0, y0, x1 - x0, y1 - y0};
+        }
+    }
+    return safe;
+}
+
+void zero_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
     if (mask.empty() || mask.channels() != 1) {
         return;
     }
-    const int mw = mask.width();
-    const int mh = mask.height();
-    Rect safe{0, 0, mw, mh};
-    if (mapper != nullptr && !mapper->safe_rect().empty()) {
-        const Rect sr = mapper->safe_rect();
-        const int ref_w = (target_ref_w > 0) ? target_ref_w : std::max(1, mapper->frame_width());
-        const int ref_h = (target_ref_h > 0) ? target_ref_h : std::max(1, mapper->frame_height());
-        const double gx = static_cast<double>(mw) / static_cast<double>(ref_w);
-        const double gy = static_cast<double>(mh) / static_cast<double>(ref_h);
-        const int x0 = static_cast<int>(std::floor(sr.x * gx));
-        const int y0 = static_cast<int>(std::floor(sr.y * gy));
-        const int x1 = static_cast<int>(std::ceil(sr.right() * gx));
-        const int y1 = static_cast<int>(std::ceil(sr.bottom() * gy));
-        safe = Rect{x0, y0, std::max(1, x1 - x0), std::max(1, y1 - y0)};
+    const int cx0 = std::clamp(x0, 0, mask.width());
+    const int cy0 = std::clamp(y0, 0, mask.height());
+    const int cx1 = std::clamp(x1, cx0, mask.width());
+    const int cy1 = std::clamp(y1, cy0, mask.height());
+    if (cx1 <= cx0 || cy1 <= cy0) {
+        return;
+    }
+    const std::size_t span = static_cast<std::size_t>(cx1 - cx0);
+    for (int y = cy0; y < cy1; ++y) {
+        std::memset(mask.row(y) + cx0, 0, span);
+    }
+}
+
+void keep_only_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
+    if (mask.empty() || mask.channels() != 1) {
+        return;
+    }
+    const int w = mask.width();
+    const int h = mask.height();
+    const int cx0 = std::clamp(x0, 0, w);
+    const int cy0 = std::clamp(y0, 0, h);
+    const int cx1 = std::clamp(x1, cx0, w);
+    const int cy1 = std::clamp(y1, cy0, h);
+    zero_rect_u8(mask, 0, 0, w, cy0);
+    zero_rect_u8(mask, 0, cy1, w, h);
+    zero_rect_u8(mask, 0, cy0, cx0, cy1);
+    zero_rect_u8(mask, cx1, cy0, w, cy1);
+}
+
+void apply_hud_corners_mask_grid(Image& mask, const Rect& safe) noexcept {
+    if (mask.empty() || mask.channels() != 1 || safe.empty()) {
+        return;
     }
     const double sx = static_cast<double>(safe.w) / 1280.0;
     const double sy = static_cast<double>(safe.h) / 720.0;
-
-    // 屏蔽四周 HUD（左上小地图、右上菜单、左下摇杆、右下动作键）与角色中心立绘。
+    // 屏蔽四周 HUD（左上小地图、右上菜单、左下摇杆、右下动作键）。
     zero_rect_u8(mask, safe.x, safe.y,
                  safe.x + static_cast<int>(std::lround(230.0 * sx)),
                  safe.y + static_cast<int>(std::lround(135.0 * sy)));
@@ -587,7 +609,20 @@ void apply_chop_hud_and_player_mask_grid(Image& mask,
                  safe.x + static_cast<int>(std::lround(260.0 * sx)), safe.bottom());
     zero_rect_u8(mask, safe.right() - static_cast<int>(std::lround(280.0 * sx)),
                  safe.bottom() - static_cast<int>(std::lround(240.0 * sy)), safe.right(), safe.bottom());
+}
 
+void apply_chop_hud_and_player_mask_grid(Image& mask,
+                                         int target_ref_w,
+                                         int target_ref_h,
+                                         const CoordMapper* mapper) {
+    if (mask.empty() || mask.channels() != 1) {
+        return;
+    }
+    const Rect safe = map_safe_rect_to_grid(mask.width(), mask.height(), target_ref_w, target_ref_h, mapper);
+    apply_hud_corners_mask_grid(mask, safe);
+
+    const double sx = static_cast<double>(safe.w) / 1280.0;
+    const double sy = static_cast<double>(safe.h) / 720.0;
     const int pcx = safe.x + safe.w / 2;
     const int pcy = safe.y + static_cast<int>(std::lround(safe.h * 0.48));
     const int half_w = std::max(1, static_cast<int>(std::lround(44.0 * sx)));

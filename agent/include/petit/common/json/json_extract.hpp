@@ -29,26 +29,6 @@ inline int json_int(const JsonValue& obj, std::string_view key, int fallback = 0
     return fallback;
 }
 
-inline std::int64_t json_int64(const JsonValue& obj, std::string_view key, std::int64_t fallback = 0) noexcept {
-    const JsonValue* v = obj.find(key);
-    if (!v) {
-        return fallback;
-    }
-    if (v->is_number()) {
-        const double d = v->as_double(static_cast<double>(fallback));
-        if (!std::isfinite(d) || d < -9223372036854775808.0 || d >= 9223372036854775808.0) {
-            return fallback;
-        }
-        return v->as_int64(fallback);
-    }
-    if (v->is_string()) {
-        if (const auto parsed = parse_int64(v->as_string()); parsed.has_value()) {
-            return *parsed;
-        }
-    }
-    return fallback;
-}
-
 // 安全提取有限浮点字段：自动拒绝 NaN / Inf，兼容字符串编码数值。
 inline double json_double(const JsonValue& obj, std::string_view key, double fallback = 0.0) noexcept {
     const JsonValue* v = obj.find(key);

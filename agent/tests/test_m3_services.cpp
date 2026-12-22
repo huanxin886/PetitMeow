@@ -338,7 +338,11 @@ void test_high_risk_policy_and_joystick_release_order() {
     // 4a. 蓄力/收线高危期：即使存在来电/低体力，绝不抢触控且不释放玩家蓄力触点。
     expect_true(touch.down(0, 1132, 526), "press casting contact 0");
     int joystick_releases = 0;
-    GuardPolicy high_risk = GuardPolicy::casting_or_reeling();
+    GuardPolicy high_risk{};
+    high_risk.high_risk_no_touch = true; high_risk.allow_tool_wheel = false;
+    high_risk.defer_eat_while_casting = true; high_risk.allow_dialogue_advance = false;
+    high_risk.allow_overlay_dismiss = false; high_risk.allow_incoming_call_hangup = false;
+    high_risk.allow_network_reconnect = false;
     high_risk.release_joystick = [&]() { ++joystick_releases; };
 
     perception::FramePerception fp1;
@@ -361,7 +365,8 @@ void test_high_risk_policy_and_joystick_release_order() {
 
     // 4b. 正常巡海策略允许行动：必须严格按「松摇杆钩子 -> 释放活跃触点 -> 点击挂断」顺序执行。
     backend.events.clear();
-    GuardPolicy patrol = GuardPolicy::coastal_patrol();
+    GuardPolicy patrol{};
+    patrol.exclude_beach_cream = true; patrol.release_joystick_before_act = true;
     patrol.release_joystick = [&]() {
         ++joystick_releases;
         backend.events.push_back("release_joystick_hook");
@@ -466,11 +471,13 @@ void test_dialogue_guards_and_exclusions() {
         ctx.mapper = &mapper;
         ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
 
-        const GuardPolicy wb = GuardPolicy::workbench_craft();
+        GuardPolicy wb{};
+        wb.exclude_workbench_cream = true; wb.allow_tool_wheel = false; wb.allow_back_key = false;
         const DialogueVerdict v_wb = svc.evaluate(fp, ctx, wb, 10.0);
         expect_true(!v_wb.has_dialogue() && v_wb.excluded_by_policy, "workbench cream exclusion suppresses false positive");
 
-        const GuardPolicy beach = GuardPolicy::coastal_patrol();
+        GuardPolicy beach{};
+        beach.exclude_beach_cream = true; beach.release_joystick_before_act = true;
         const DialogueVerdict v_beach = svc.evaluate(fp, ctx, beach, 10.0);
         expect_true(!v_beach.has_dialogue() && v_beach.excluded_by_policy, "beach cream exclusion suppresses false positive");
     }
@@ -754,12 +761,9 @@ void test_review_hardening_regressions() {
         FakeClockState clk{};
         int cap_step = 0;
         ServiceContext ctx{};
-        ctx.mapper = &mapper;
-        ctx.touch = &touch;
-        ctx.clock = clk.make_clock();
+        ctx.mapper = &mapper; ctx.touch = &touch; ctx.clock = clk.make_clock();
         ctx.capture_frame = [&]() { ++cap_step; return Result<Image>::success(make_blank_frame()); };
-        const Rect modal_roi = mapper.roi("blocking_modal");
-        const Rect tr_roi = mapper.roi("top_right_hud");
+        const Rect modal_roi = mapper.roi("blocking_modal"), tr_roi = mapper.roi("top_right_hud");
         ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
             if (cap_step == 1 && roi == modal_roi) return {make_hit("种星月卡每日福利", 520, 220)};
             if (cap_step >= 2 && roi == tr_roi) return {make_hit("活动中心", 950, 40)};

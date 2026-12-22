@@ -14,9 +14,11 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
+#include "blueprint_internal.hpp"
 
 namespace petit::blueprint {
 
@@ -48,10 +50,7 @@ bool contains_raw_uid_pattern(std::string_view s) noexcept {
         if (i > 0 && is_ascii_alnum(s[i - 1])) {
             continue;
         }
-        const auto c0 = static_cast<char>(std::tolower(static_cast<unsigned char>(s[i])));
-        const auto c1 = static_cast<char>(std::tolower(static_cast<unsigned char>(s[i + 1])));
-        const auto c2 = static_cast<char>(std::tolower(static_cast<unsigned char>(s[i + 2])));
-        if (c0 != 'u' || c1 != 'i' || c2 != 'd') {
+        if (!petit::common::ieq_ascii(s.substr(i, 3), "uid")) {
             continue;
         }
         std::size_t pos = i + 3;
@@ -83,8 +82,9 @@ std::string get_string_any(const JsonValue& obj,
                            std::string_view k1,
                            std::string_view k2 = {},
                            std::string_view fallback = {}) {
-    const auto* v = find_any(obj, k1, k2);
-    return (v != nullptr && v->is_string()) ? v->as_string() : std::string(fallback);
+    if (!obj.is_object()) return std::string(fallback);
+    return k2.empty() ? petit::common::json_string(obj, k1, fallback)
+                      : petit::common::json_string_any(obj, {k1, k2}, fallback);
 }
 
 std::optional<int> get_opt_int_any(const JsonValue& obj, std::string_view k1, std::string_view k2 = {}) {
@@ -615,16 +615,8 @@ std::optional<WorldGridSpec> pre_read_manifest_grid_spec(const fs::path& snap_di
     if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
     const auto* wg = parsed.value.find("world_grid");
     if (wg == nullptr || !wg->is_object()) return std::nullopt;
-    WorldGridSpec spec{};
-    spec.coordinate_version = get_string_any(parsed.value, "coordinate_version", "coordinateVersion", kCoordinateVersion);
-    if (const auto* v = wg->find("gx_min")) spec.gx_min = v->as_int(spec.gx_min);
-    if (const auto* v = wg->find("gz_min")) spec.gz_min = v->as_int(spec.gz_min);
-    if (const auto* v = wg->find("width")) spec.width = v->as_int(spec.width);
-    if (const auto* v = wg->find("height")) spec.height = v->as_int(spec.height);
-    if (const auto* v = wg->find("origin_gx")) spec.origin_gx = v->as_double(spec.origin_gx);
-    if (const auto* v = wg->find("origin_gz")) spec.origin_gz = v->as_double(spec.origin_gz);
-    if (const auto* v = wg->find("meters_per_cell")) spec.meters_per_cell = v->as_double(spec.meters_per_cell);
-    return spec;
+    return detail::parse_world_grid_json(
+        *wg, get_string_any(parsed.value, "coordinate_version", "coordinateVersion", kCoordinateVersion));
 }
 
 bool point_in_poly_xz(double x, double z, const std::vector<std::array<float, 3>>& pts) {

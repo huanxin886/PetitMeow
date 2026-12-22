@@ -12,6 +12,7 @@
 
 #include "petit/common/input/touch_actions.hpp"
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
@@ -19,65 +20,6 @@
 
 namespace petit {
 namespace {
-
-struct SplashFrameStats {
-    double white_ratio = 0.0;
-    double black_ratio = 0.0;
-    double center_std = 0.0;
-};
-
-// 低开销 8px 步进采样，识别 miHoYo 白屏 / 黑屏过场与纯色加载页，防止无文字图标误判进服。
-SplashFrameStats sample_splash_stats(const ImageView& fv) {
-    SplashFrameStats out{};
-    if (fv.empty() || fv.width() <= 0 || fv.height() <= 0) return out;
-    const int step = std::max(4, std::min(fv.width(), fv.height()) / 90);
-    const int ch = fv.channels();
-    int total = 0;
-    int white_cnt = 0;
-    int black_cnt = 0;
-    double sum = 0.0;
-    double sq = 0.0;
-    int center_cnt = 0;
-    const int cx0 = fv.width() / 5;
-    const int cx1 = fv.width() * 4 / 5;
-    const int cy0 = fv.height() / 5;
-    const int cy1 = fv.height() * 4 / 5;
-    for (int y = 0; y < fv.height(); y += step) {
-        const std::uint8_t* row = fv.row(y);
-        for (int x = 0; x < fv.width(); x += step) {
-            const std::uint8_t* p = row + x * ch;
-            double lum = 0.0;
-            if (ch >= 3) {
-                const int b = p[0];
-                const int g = p[1];
-                const int r = p[2];
-                if (b >= 238 && g >= 238 && r >= 238) ++white_cnt;
-                if (b <= 18 && g <= 18 && r <= 18) ++black_cnt;
-                lum = 0.114 * b + 0.587 * g + 0.299 * r;
-            } else {
-                const int v = p[0];
-                if (v >= 238) ++white_cnt;
-                if (v <= 18) ++black_cnt;
-                lum = static_cast<double>(v);
-            }
-            ++total;
-            if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
-                sum += lum;
-                sq += lum * lum;
-                ++center_cnt;
-            }
-        }
-    }
-    if (total > 0) {
-        out.white_ratio = static_cast<double>(white_cnt) / static_cast<double>(total);
-        out.black_ratio = static_cast<double>(black_cnt) / static_cast<double>(total);
-    }
-    if (center_cnt > 0) {
-        const double mean = sum / static_cast<double>(center_cnt);
-        out.center_std = std::sqrt(std::max(0.0, sq / static_cast<double>(center_cnt) - mean * mean));
-    }
-    return out;
-}
 
 std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView& fv) {
     if (ctx.should_stop()) {
@@ -129,60 +71,11 @@ std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView
 }
 
 struct StartBroadcastGuard {
-    int pure_visual_clicks = 0;
-    Image last_visual_gray;
+    services::DialogueService dlg_svc{};
+    std::uint64_t frame_seq = 0;
     bool tripped = false;
     bool reward_guard_tripped = false;
 };
-
-Image extract_start_broadcast_core_gray(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
-        return {};
-    }
-    const Rect base_core = mapper.map_roi({Anchor::BottomCenter, -250.0, -175.0, 505.0, 105.0});
-    const Rect core = CoordMapper::scale_bottom_anchored_roi(
-                          base_core, mapper.safe_rect().bottom(), frame_bgr.height(), mapper.vertical_scale(), 0)
-                          .clamped(frame_bgr.width(), frame_bgr.height());
-    if (core.empty()) {
-        return {};
-    }
-    const int sw = std::max(1, (core.w + 3) / 4);
-    const int sh = std::max(1, (core.h + 3) / 4);
-    Image gray(sw, sh, 1, 0);
-    const int sc = frame_bgr.channels();
-    for (int gy = 0; gy < sh; ++gy) {
-        const int sy = std::min(core.bottom() - 1, core.y + gy * 4);
-        const std::uint8_t* src_row = frame_bgr.row(sy);
-        std::uint8_t* dst_row = gray.row(gy);
-        for (int gx = 0; gx < sw; ++gx) {
-            const int sx = std::min(core.right() - 1, core.x + gx * 4);
-            const std::uint8_t* p = src_row + sx * sc;
-            dst_row[gx] = static_cast<std::uint8_t>(
-                (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8);
-        }
-    }
-    return gray;
-}
-
-double start_mean_absdiff_gray(const Image& a, const Image& b) noexcept {
-    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
-        a.channels() != 1 || b.channels() != 1) {
-        return 255.0;
-    }
-    const int total = a.width() * a.height();
-    if (total <= 0) {
-        return 255.0;
-    }
-    long long sum = 0;
-    for (int y = 0; y < a.height(); ++y) {
-        const std::uint8_t* ra = a.row(y);
-        const std::uint8_t* rb = b.row(y);
-        for (int x = 0; x < a.width(); ++x) {
-            sum += std::abs(static_cast<int>(ra[x]) - static_cast<int>(rb[x]));
-        }
-    }
-    return static_cast<double>(sum) / static_cast<double>(total);
-}
 
 // 进服完成前的遮挡/播报/对话守卫：
 // 若当前帧仍存在「每日星光播报」播报文本/暗色框、奶油对话气泡、选项胶囊或安全奖励弹窗，
@@ -191,7 +84,8 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                      const ImageView& fv,
                                      StartGameResult& res,
                                      double& last_action_at,
-                                     StartBroadcastGuard& bcast_guard) {
+                                     StartBroadcastGuard& bcast_guard,
+                                     std::optional<bool> known_idle_hud = std::nullopt) {
     if (!ctx.mapper || !ctx.touch || !ctx.clock || fv.empty() || ctx.should_stop()) {
         return false;
     }
@@ -223,8 +117,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     // 1. 优先用底部播报 OCR 关键词确认（「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」，已排除付费禁词）。
     if (has_broadcast_ocr_keyword(ctx, fv)) {
         if (ctx.should_stop()) return false;
-        bcast_guard.pure_visual_clicks = 0;
-        bcast_guard.last_visual_gray = {};
+        bcast_guard.dlg_svc.reset();
         bcast_guard.tripped = false;
         res.last_stage = StartGameStage::PostEntryPopup;
         if (!ctx.touch->click(advance_pt.x, advance_pt.y)) {
@@ -242,48 +135,54 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     if (ctx.should_stop()) return false;
 
     // 2. 纯视觉底部暗色半透明「每日星光播报」框 & 3. 常规对话气泡：
-    //    通过 FramePerception + DialogueService 单帧只算 1 次视觉特征，消灭同帧重复 detect/cream/pills/dark 检测。
+    //    复用会话级 DialogueService 与 FramePerception，跨帧保持防回弹与 3 次/无变化熔断状态。
     perception::FramePerception fp;
-    fp.reset_for_frame(fv, 1);
-    const services::ServiceContext sctx = detail::make_service_context(ctx);
-    services::DialogueService dlg_svc{};
-    const auto& dp = dlg_svc.perceive(fp, sctx);
+    if (++bcast_guard.frame_seq == 0u) bcast_guard.frame_seq = 1u;
+    fp.reset_for_frame(fv, bcast_guard.frame_seq);
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    const auto& dp = bcast_guard.dlg_svc.perceive(fp, sctx);
+    const bool has_dialogue =
+        dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u);
 
     //    - 若主世界空闲 HUD (is_idle_hud) 已可见但无上方 OCR 播报关键词佐证，不凭纯视觉阻断进服；
-    //    - 否则受连续 <= 3 次且帧差 >= 2.0 熔断保护，杜绝深色场景卡死进服至超时。
-    const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-    if (!bcast_guard.tripped && !idle_hud && dp.has_dark_broadcast) {
-        Image cur_gray = extract_start_broadcast_core_gray(fv, *ctx.mapper);
-        const bool unchanged = !bcast_guard.last_visual_gray.empty() &&
-                               start_mean_absdiff_gray(bcast_guard.last_visual_gray, cur_gray) < 2.0;
-        if (unchanged || bcast_guard.pure_visual_clicks >= 3) {
-            bcast_guard.tripped = true;
-            detail::emit_warn(ctx, "纯视觉暗色播报框点击无变化或达上限（" +
-                                       std::to_string(bcast_guard.pure_visual_clicks) +
-                                       " 次），停止阻断进服判定");
-        } else {
+    //    - 气泡/模板/多选项分支交由下方第 3 步统一恢复，避免误走暗色播报框推进与误打日志；
+    //    - 将本帧 idle_hud 写入 FramePerception 槽位，避免 DialogueService::evaluate 同帧重复探测。
+    if (!bcast_guard.tripped && !has_dialogue && dp.has_dark_broadcast) {
+        const bool idle_hud =
+            known_idle_hud.has_value()
+                ? *known_idle_hud
+                : (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+        fp.store_hud(perception::HudPerception{false, idle_hud, false, {}});
+        if (!idle_hud) {
             if (ctx.should_stop()) return false;
-            bcast_guard.last_visual_gray = std::move(cur_gray);
-            ++bcast_guard.pure_visual_clicks;
-            res.last_stage = StartGameStage::PostEntryPopup;
-            if (!ctx.touch->click(advance_pt.x, advance_pt.y)) {
-                return false;
+            services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+            dlg_policy.release_joystick_before_act = false;
+            dlg_policy.pause_on_dialogue_choice = false;
+            dlg_policy.tap_while_typing = true;
+            const auto adv = bcast_guard.dlg_svc.advance(sctx, fp, dlg_policy);
+            if (adv.verdict.status == services::DialogueStatus::DarkBroadcastTripped) {
+                bcast_guard.tripped = true;
+                detail::emit_warn(ctx, "纯视觉暗色播报框点击无变化或达上限（" +
+                                           std::to_string(adv.verdict.dark_broadcast_clicks) +
+                                           " 次），停止阻断进服判定");
+            } else if (adv.acted &&
+                       (adv.verdict.source == services::DialogueAdvanceSource::DarkBroadcastVisual ||
+                        adv.verdict.source == services::DialogueAdvanceSource::BroadcastOcr)) {
+                res.last_stage = StartGameStage::PostEntryPopup;
+                ++res.popups_dismissed;
+                detail::emit_info(ctx, "检测到主世界底部「每日星光播报」暗色框，已点击跳过（累计 " +
+                                           std::to_string(res.popups_dismissed) + " 个）");
+                if (!ctx.should_stop()) {
+                    ctx.clock->sleep_s(0.55);
+                }
+                last_action_at = ctx.clock->now_s();
+                return true;
             }
-            ++res.popups_dismissed;
-            detail::emit_info(ctx, "检测到主世界底部「每日星光播报」暗色框，已点击跳过（累计 " +
-                                       std::to_string(res.popups_dismissed) + " 个）");
-            if (!ctx.should_stop()) {
-                ctx.clock->sleep_s(0.55);
-            }
-            last_action_at = ctx.clock->now_s();
-            return true;
         }
     }
 
     // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，预算 15s 一次点完多段台词）。
     if (ctx.should_stop()) return false;
-    const bool has_dialogue =
-        dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u);
     if (has_dialogue) {
         const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
         if (rec.was_blocked) {
@@ -534,8 +433,8 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
     if (!ctx.mapper || fv.empty()) {
         return out;
     }
-    const SplashFrameStats stats = sample_splash_stats(fv);
-    const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
+    const common::SplashFrameStats stats = common::sample_splash_frame_stats(fv);
+    const bool is_blank_splash = stats.is_black_or_white(0.72);
     if (is_blank_splash) {
         out.verdict = WorldProbeVerdict::BlankSplash;
         out.detail = (stats.black_ratio >= 0.72) ? "black_splash" : "white_splash";
@@ -854,8 +753,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
 
-        const SplashFrameStats stats = sample_splash_stats(fv);
-        const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
+        const common::SplashFrameStats stats = common::sample_splash_frame_stats(fv);
+        const bool is_blank_splash = stats.is_black_or_white(0.72);
         const Rect dlg_roi = ctx.mapper->roi("center_dialog");
         const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
         if (abort_if_stopped()) {
@@ -1038,7 +937,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             if (abort_if_stopped()) {
                 return res;
             }
-            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            const bool dismissed =
+                try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard, /*known_idle_hud=*/true);
             if (abort_if_stopped()) {
                 return res;
             }

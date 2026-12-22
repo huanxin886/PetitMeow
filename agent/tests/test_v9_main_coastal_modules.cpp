@@ -470,7 +470,7 @@ PETIT_TEST(v9_pi_config_ack_and_short_cycle_micro_runner) {
     ctx.vision = &vision;
     ctx.log = [&](std::string_view line) { emitted_logs.emplace_back(line); };
 
-    EXPECT_TRUE(emit_pi_config_ack_if_present(ctx, "PetitCoastalMicroStep", param_json));
+    EXPECT_TRUE(emit_pi_config_ack_if_present(ctx, "PetitCoastalFishing", param_json));
     EXPECT_EQ(static_cast<int>(emitted_logs.size()), 1);
 
     const CoastalMicroConfig tongs_cfg = CoastalMicroConfig::from_json(

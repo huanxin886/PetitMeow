@@ -468,55 +468,6 @@ struct FrameBlockState {
     }
 };
 
-Image extract_broadcast_core_gray(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
-        return {};
-    }
-    const Rect base_core = mapper.map_roi({Anchor::BottomCenter, -250.0, -175.0, 505.0, 105.0});
-    const Rect core = CoordMapper::scale_bottom_anchored_roi(
-                          base_core, mapper.safe_rect().bottom(), frame_bgr.height(), mapper.vertical_scale(), 0)
-                          .clamped(frame_bgr.width(), frame_bgr.height());
-    if (core.empty()) {
-        return {};
-    }
-    const int sw = std::max(1, (core.w + 3) / 4);
-    const int sh = std::max(1, (core.h + 3) / 4);
-    Image gray(sw, sh, 1, 0);
-    const int sc = frame_bgr.channels();
-    for (int gy = 0; gy < sh; ++gy) {
-        const int sy = std::min(core.bottom() - 1, core.y + gy * 4);
-        const std::uint8_t* src_row = frame_bgr.row(sy);
-        std::uint8_t* dst_row = gray.row(gy);
-        for (int gx = 0; gx < sw; ++gx) {
-            const int sx = std::min(core.right() - 1, core.x + gx * 4);
-            const std::uint8_t* p = src_row + sx * sc;
-            dst_row[gx] = static_cast<std::uint8_t>(
-                (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8);
-        }
-    }
-    return gray;
-}
-
-double mean_absdiff_gray(const Image& a, const Image& b) noexcept {
-    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
-        a.channels() != 1 || b.channels() != 1) {
-        return 255.0;
-    }
-    const int total = a.width() * a.height();
-    if (total <= 0) {
-        return 255.0;
-    }
-    long long sum = 0;
-    for (int y = 0; y < a.height(); ++y) {
-        const std::uint8_t* ra = a.row(y);
-        const std::uint8_t* rb = b.row(y);
-        for (int x = 0; x < a.width(); ++x) {
-            sum += std::abs(static_cast<int>(ra[x]) - static_cast<int>(rb[x]));
-        }
-    }
-    return static_cast<double>(sum) / static_cast<double>(total);
-}
-
 // <0.05ms 快速像素预门控：判断当前帧是否具备手机应用菜单的视觉特征，
 // 仅在命中特征时才进入模板匹配 + phone_apps 大框 OCR 精检，保证正常 3D 行走热路径 0 模板匹配、0 OCR。
 // 满足以下任一线索即放行：
@@ -834,7 +785,13 @@ RightPanelCue scan_right_panel_cue(const ImageView& frame_bgr, const CoordMapper
     return cue;
 }
 
-FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
+FrameBlockState inspect_blocking_state(TaskContext& ctx,
+                                       const ImageView& fv,
+                                       const services::ServiceContext& sctx,
+                                       services::DialogueService& dlg_svc,
+                                       services::OverlayGuard& ov_guard,
+                                       perception::FramePerception& fp,
+                                       std::uint64_t frame_seq) {
     FrameBlockState st{};
     if (!ctx.mapper || fv.empty()) {
         return st;
@@ -849,17 +806,29 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
         return st;
     }
 
-    perception::FramePerception fp;
-    fp.reset_for_frame(fv, 1);
-    const services::ServiceContext sctx = detail::make_service_context(ctx);
+    fp.reset_for_frame(fv, frame_seq);
     const auto& lexicon = perception::default_ui_lexicon();
 
-    st.incoming_call = detect_incoming_call_popup(fv, *ctx.mapper);
-    if (const auto fhit = detect_friend_summary_popup(fv, *ctx.mapper); fhit.has_value() && ctx.ocr != nullptr) {
-        const auto title_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec));
-        const auto title_texts = title_res.ok() ? perception::extract_ocr_texts(title_res.value)
-                                                : std::vector<std::string>{};
-        if (!lexicon.has_exit_forbid(title_texts) && lexicon.is_friend_summary(title_texts)) {
+    // 统一收口来电胶囊与好友互动总结至 L2 OverlayGuard（同帧写入 FramePerception 缓存供后续复检零重算）。
+    services::OverlayEvalOptions social_opts{};
+    social_opts.check_network_modal = false;
+    social_opts.check_blocking_overlays = false;
+    social_opts.check_incoming_call = true;
+    social_opts.check_friend_summary = (ctx.ocr != nullptr);
+    const services::GuardPolicy social_policy = services::GuardPolicy::standard();
+    const double now_s = ctx.clock != nullptr ? ctx.clock->now_s() : 0.0;
+    const services::OverlayVerdict social_v = ov_guard.evaluate_overlay(fp, sctx, social_policy, now_s, social_opts);
+    if (const auto& ov = fp.cached_overlay(); ov.has_value()) {
+        if (ov->incoming_call_detected) {
+            IncomingCallHit call_hit{};
+            call_hit.hangup = ov->incoming_call_hangup;
+            call_hit.answer = ov->incoming_call_answer;
+            st.incoming_call = call_hit;
+        }
+        if (social_v.kind == services::OverlayKind::FriendSummary) {
+            FriendSummaryHit fhit{};
+            fhit.close_pt = social_v.action_pt;
+            fhit.score = ov->friend_summary_score;
             st.friend_summary = fhit;
         }
     }
@@ -867,8 +836,7 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
         st.has_phone_menu = detail::is_phone_menu_open(ctx, fv);
     }
 
-    // 通过 FramePerception + DialogueService 单帧只算 1 次对话视觉特征（消灭同帧重复 cream/detect/pills/dots/dark 检测）。
-    services::DialogueService dlg_svc{};
+    // 复用会话级 DialogueService 与共享 FramePerception 单帧只算 1 次对话视觉特征，保留跨帧防回弹/暗色播报熔断状态。
     const auto& dp = dlg_svc.perceive(fp, sctx);
     const bool raw_cream = dp.has_cream_bubble;
     st.dialogue_hit = dlg_svc.last_dialogue_hit();
@@ -1430,7 +1398,21 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
         first_view = owned_first.view();
     }
 
-    FrameBlockState st = inspect_blocking_state(ctx, first_view);
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::DialogueService dlg_svc{};
+    services::OverlayGuard ov_guard{};
+    services::GuardPolicy rec_policy = services::GuardPolicy::standard();
+    rec_policy.release_joystick_before_act = false;
+    rec_policy.pause_on_dialogue_choice = false;
+    rec_policy.tap_while_typing = true;
+    std::uint64_t frame_seq = 0;
+    auto next_frame_seq = [&]() -> std::uint64_t {
+        if (++frame_seq == 0u) frame_seq = 1u;
+        return frame_seq;
+    };
+
+    perception::FramePerception cur_fp;
+    FrameBlockState st = inspect_blocking_state(ctx, first_view, sctx, dlg_svc, ov_guard, cur_fp, next_frame_seq());
     if (!st.is_blocked()) {
         res.was_blocked = false;
         res.recovered = true;
@@ -1475,8 +1457,6 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
     int panel_close_clicks = 0;
     int modal_unrecognized_retries = 0;
     int pure_visual_cream_clicks = 0;
-    int pure_visual_broadcast_clicks = 0;
-    Image prev_broadcast_gray;
     bool used_initial = false;
 
     for (int iter = 0; iter < 40 && !ctx.should_stop() && ctx.clock->now_s() < deadline; ++iter) {
@@ -1492,7 +1472,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             }
             cur_buf = std::move(cap.value);
             fv = cur_buf.view();
-            st = inspect_blocking_state(ctx, fv);
+            st = inspect_blocking_state(ctx, fv, sctx, dlg_svc, ov_guard, cur_fp, next_frame_seq());
         }
 
         // 0) 最高优安全前置隔离：只要存在暖白居中模态框或中心弹窗视觉线索，先排除顶号/风控/支付/纯退出/断线弹窗，
@@ -1749,41 +1729,51 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             continue;
         }
 
-        // e) 底部暗色「每日星光播报」框 -> 点击安全底部居中推进点跳过；
-        //    无 OCR 佐证的纯视觉命中严格限制 <= 3 次且点击后若画面无变化立即熔断，绝不产生 12s 点击风暴。
+        // e) 底部暗色「每日星光播报」框 -> 委托会话级 DialogueService 统一推进与 <=3 次/帧差 >=2.0 熔断保护。
         if (st.has_broadcast) {
             absent_streak = 0;
             if (!st.broadcast_ocr_confirmed) {
-                Image cur_gray = extract_broadcast_core_gray(fv, *ctx.mapper);
-                const bool unchanged = !prev_broadcast_gray.empty() &&
-                                       mean_absdiff_gray(prev_broadcast_gray, cur_gray) < 2.0;
-                if (unchanged || pure_visual_broadcast_clicks >= 3) {
+                const auto adv = dlg_svc.advance(sctx, cur_fp, rec_policy);
+                if (adv.verdict.status == services::DialogueStatus::DarkBroadcastTripped) {
                     detail::emit_warn(ctx, "纯视觉暗色播报框点击无变化或达上限（" +
-                                               std::to_string(pure_visual_broadcast_clicks) +
+                                               std::to_string(adv.verdict.dark_broadcast_clicks) +
                                                " 次），触发防误报熔断退出");
                     break;
                 }
-                prev_broadcast_gray = std::move(cur_gray);
-                ++pure_visual_broadcast_clicks;
-            } else {
-                pure_visual_broadcast_clicks = 0;
-                prev_broadcast_gray = {};
+                if (adv.acted) {
+                    ++res.actions_taken;
+                    ctx.clock->sleep_s(0.35);
+                    continue;
+                }
+                break;
             }
+            dlg_svc.reset();
             (void)ctx.touch->click(advance_pt.x, advance_pt.y);
             ++res.actions_taken;
             ctx.clock->sleep_s(0.35);
             continue;
         }
 
-        // f) 确认已恢复正常态：空闲 HUD 恢复立即退出，否则连续 2 帧无任何对话/弹窗即退出。
+        // f) 确认已恢复正常态：空闲 HUD 恢复立即退出，否则复用会话级 OverlayGuard 清理遮挡，连续 2 帧清场即退出。
         if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
             res.recovered = true;
             break;
         }
-        if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-            absent_streak = 0;
-            ++res.actions_taken;
-            continue;
+        if (ctx.ocr != nullptr) {
+            services::OverlayEvalOptions ov_opts{};
+            ov_opts.check_network_modal = false;
+            ov_opts.check_incoming_call = false;
+            ov_opts.check_blocking_overlays = true;
+            ov_opts.check_friend_summary = true;
+            const auto ov_v = ov_guard.evaluate_overlay(cur_fp, sctx, rec_policy, ctx.clock->now_s(), ov_opts);
+            if (ov_v.detected() && ov_v.safe_to_act) {
+                const auto ov_h = ov_guard.handle_overlay(sctx, cur_fp, ov_v, rec_policy);
+                if (ov_h.handled && !ov_h.blocked_unsafe && (ov_h.cleared || ctx.should_stop())) {
+                    absent_streak = 0;
+                    ++res.actions_taken;
+                    continue;
+                }
+            }
         }
         if (++absent_streak >= 2) {
             res.recovered = true;

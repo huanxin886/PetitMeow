@@ -41,6 +41,19 @@ bool has_reward_popup_overlay(TaskContext& ctx, const ImageView& fv) {
     return ClaimVision::is_reward_popup_title(t_hits);
 }
 
+bool is_popup_texts_payment_or_exit_safe(const std::vector<std::string>& texts) {
+    if (texts.empty()) return true;
+    const auto& lexicon = perception::default_ui_lexicon();
+    const bool is_bp = lexicon.contains_any(texts, perception::LexiconCategory::BattlePassTitle);
+    // 保留每日福利卡低天数续期提醒过滤，避免安全每日领奖弹窗被误判付费阻断；战令弹窗保持全量严检。
+    const std::vector<std::string> pay_check =
+        is_bp ? texts : filter_daily_card_low_days_renewal_lines(texts);
+    return !has_blocking_overlay_forbid_texts(texts) &&
+           !lexicon.has_exit_forbid(texts) &&
+           !lexicon.has_payment_or_forbid_risk(pay_check) &&
+           !lexicon.contains_any(pay_check, perception::LexiconCategory::BattlePassPayForbid);
+}
+
 int dismiss_reward_popup(TaskContext& ctx, int max_taps, bool assume_clicked) {
     const RewardPopupGuardResult gd = assume_clicked
                                           ? guard_post_reward_click(ctx, max_taps, /*allow_back_fallback=*/true)

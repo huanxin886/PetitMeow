@@ -246,13 +246,6 @@ struct GuardPolicy {
         return GuardPolicy{};
     }
 
-    [[nodiscard]] static GuardPolicy coastal_patrol() {
-        GuardPolicy p{};
-        p.exclude_beach_cream = true;
-        p.release_joystick_before_act = true;
-        return p;
-    }
-
     [[nodiscard]] static GuardPolicy woodcutting() {
         GuardPolicy p{};
         p.allow_tool_wheel = false;
@@ -260,25 +253,27 @@ struct GuardPolicy {
         return p;
     }
 
-    [[nodiscard]] static GuardPolicy workbench_craft() {
-        GuardPolicy p{};
-        p.exclude_workbench_cream = true;
-        p.allow_tool_wheel = false;
-        p.allow_back_key = false;
-        return p;
-    }
-
-    [[nodiscard]] static GuardPolicy casting_or_reeling() {
-        GuardPolicy p{};
-        p.high_risk_no_touch = true;
-        p.allow_tool_wheel = false;
-        p.defer_eat_while_casting = true;
-        p.allow_dialogue_advance = false;
-        p.allow_overlay_dismiss = false;
-        p.allow_incoming_call_hangup = false;
-        p.allow_network_reconnect = false;
+    // 砍树开局切斧一次性授权策略：仅在开局确认/切斧阶段允许展开工具轮盘，
+    // 运行期砍树仍须使用 GuardPolicy::woodcutting() 锁死 allow_tool_wheel=false。
+    [[nodiscard]] static GuardPolicy woodcutting_startup() {
+        GuardPolicy p = woodcutting();
+        p.allow_tool_wheel = true;
         return p;
     }
 };
+
+// 将 L1 FoodStatus 映射为 FramePerception::FoodPerception 槽位（供 AutoEatService 与 GuardArbiter 共用）。
+[[nodiscard]] inline perception::FoodPerception to_food_perception(const FoodStatus& st) noexcept {
+    return perception::FoodPerception{
+        st.hud_visible,
+        st.hunger_zero,
+        st.low_stamina_toast,
+        st.food_configured,
+        st.food_slot_visible,
+        st.food_bag_open,
+        st.zero_score,
+        st.toast_score,
+    };
+}
 
 } // namespace petit::services

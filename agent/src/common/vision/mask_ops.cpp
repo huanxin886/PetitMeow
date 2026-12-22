@@ -188,4 +188,69 @@ double mean_absdiff_roi_bgr(const ImageView& a,
     return (samples > 0u) ? (sum / static_cast<double>(samples)) : fallback;
 }
 
+SplashFrameStats sample_splash_frame_stats(const ImageView& frame,
+                                           int step_divisor,
+                                           std::uint8_t dark_thresh,
+                                           std::uint8_t bright_thresh) noexcept {
+    SplashFrameStats out{};
+    if (frame.empty() || frame.width() <= 0 || frame.height() <= 0) {
+        return out;
+    }
+    const int div = std::max(1, step_divisor);
+    const int step = std::max(4, std::min(frame.width(), frame.height()) / div);
+    const int ch = frame.channels();
+    int total = 0;
+    int white_cnt = 0;
+    int black_cnt = 0;
+    double sum = 0.0;
+    double sq = 0.0;
+    int center_cnt = 0;
+    const int cx0 = frame.width() / 5;
+    const int cx1 = (frame.width() * 4) / 5;
+    const int cy0 = frame.height() / 5;
+    const int cy1 = (frame.height() * 4) / 5;
+
+    for (int y = 0; y < frame.height(); y += step) {
+        const std::uint8_t* row = frame.row(y);
+        for (int x = 0; x < frame.width(); x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            double lum = 0.0;
+            if (ch >= 3) {
+                if (p[0] >= bright_thresh && p[1] >= bright_thresh && p[2] >= bright_thresh) {
+                    ++white_cnt;
+                }
+                if (p[0] <= dark_thresh && p[1] <= dark_thresh && p[2] <= dark_thresh) {
+                    ++black_cnt;
+                }
+                lum = luma_rec601(p[0], p[1], p[2]);
+            } else {
+                const std::uint8_t v = p[0];
+                if (v >= bright_thresh) {
+                    ++white_cnt;
+                }
+                if (v <= dark_thresh) {
+                    ++black_cnt;
+                }
+                lum = static_cast<double>(v);
+            }
+            ++total;
+            if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+                sum += lum;
+                sq += lum * lum;
+                ++center_cnt;
+            }
+        }
+    }
+    out.sampled_pixels = total;
+    if (total > 0) {
+        out.white_ratio = static_cast<double>(white_cnt) / static_cast<double>(total);
+        out.black_ratio = static_cast<double>(black_cnt) / static_cast<double>(total);
+    }
+    if (center_cnt > 0) {
+        const double mean = sum / static_cast<double>(center_cnt);
+        out.center_std = std::sqrt(std::max(0.0, sq / static_cast<double>(center_cnt) - mean * mean));
+    }
+    return out;
+}
+
 } // namespace petit::common

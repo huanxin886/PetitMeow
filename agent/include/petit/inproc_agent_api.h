@@ -65,9 +65,23 @@ PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle);
 PETIT_INPROC_API void petit_agent_inproc_reset_stop(void* handle);
 
 /**
- * Returns the number of custom actions registered by this agent build (currently 35).
+ * Returns the number of custom actions registered by this agent build (currently 44; covering 42 user tasks).
  */
 PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void);
+
+/**
+ * Toggles the real-time host audio stream state forwarded to knock & rhythm detectors.
+ * Thread-safe; non-zero marks the audio stream active.
+ */
+PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active);
+
+/**
+ * Feeds mono 16-bit signed PCM audio samples into the in-process knock & rhythm detectors.
+ * Thread-safe; ignores invalid pointers, non-positive sample_count, or out-of-range sample rates.
+ */
+PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples,
+                                                          int32_t sample_count,
+                                                          int32_t sample_rate_hz);
 
 /**
  * Legacy CLI entrypoint used by the thin libpetit_agent.so executable stub

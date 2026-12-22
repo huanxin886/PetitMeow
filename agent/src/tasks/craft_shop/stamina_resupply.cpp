@@ -4,6 +4,9 @@
 #include <string>
 
 #include "petit/json_lite.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/eat_service.hpp"
+#include "petit/services/guard_policy.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
@@ -35,13 +38,24 @@ Result<bool> default_ensure_outdoors(TaskContext& /*ctx*/) {
 }
 
 Result<bool> default_quick_eat(TaskContext& ctx) {
-    AutoEatConfig eat_cfg{};
-    const AutoEatResult eat_res = run_auto_eat(ctx, eat_cfg, /*force_attempt=*/true);
-    if (eat_res.outcome == EatOutcome::AteRestored ||
-        eat_res.outcome == EatOutcome::OvereatDismissed) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
+        return Result<bool>::failure("快捷进食缺少必要运行依赖。");
+    }
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) {
+        return Result<bool>::failure("快捷进食截屏失败。");
+    }
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    perception::FramePerception fp;
+    fp.reset_for_frame(cap.value.view(), 1);
+    services::AutoEatService eat_svc{};
+    const services::GuardPolicy policy = services::GuardPolicy::standard();
+    const auto eat_res = eat_svc.execute_eat(sctx, fp, policy, ctx.clock->now_s(), /*force_attempt=*/true);
+    if (eat_res.outcome == services::EatOutcome::AteRestored ||
+        eat_res.outcome == services::EatOutcome::OvereatDismissed) {
         return Result<bool>::success(true);
     }
-    if (eat_res.outcome == EatOutcome::NotNeeded) {
+    if (eat_res.outcome == services::EatOutcome::NotNeeded) {
         return Result<bool>::success(false);
     }
     return Result<bool>::failure(eat_res.message.empty() ? "快捷进食失败。" : eat_res.message);

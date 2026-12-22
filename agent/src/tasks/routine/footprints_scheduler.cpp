@@ -8,22 +8,15 @@
 
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 
 namespace petit {
 
 namespace {
 
 std::string normalize_ascii_token(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (std::isspace(ch)) continue;
-        if (ch == '-') {
-            out.push_back('_');
-        } else {
-            out.push_back(static_cast<char>(std::tolower(ch)));
-        }
-    }
+    std::string out = common::to_lower_ascii(common::compact_ascii_ws(raw));
+    std::replace(out.begin(), out.end(), '-', '_');
     return out;
 }
 
@@ -57,11 +50,7 @@ int parse_int_or(const JsonValue* v, int fallback) {
     if (!v) return fallback;
     if (v->is_number()) return v->as_int(fallback);
     if (v->is_string() && !v->as_string().empty()) {
-        try {
-            return std::stoi(common::trim_ascii(v->as_string()));
-        } catch (...) {
-            return fallback;
-        }
+        return common::parse_int(common::trim_ascii_view(v->as_string())).value_or(fallback);
     }
     return fallback;
 }
@@ -124,7 +113,7 @@ bool parse_footprints_hhmm(std::string_view raw, int& out_hour, int& out_minute)
     cleaned.reserve(raw.size());
     for (std::size_t i = 0; i < raw.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
-        if (std::isspace(c)) continue;
+        if (common::is_ascii_space(c)) continue;
         if (i + 2 < raw.size() &&
             c == 0xEF &&
             static_cast<unsigned char>(raw[i + 1]) == 0xBC &&
@@ -145,20 +134,20 @@ bool parse_footprints_hhmm(std::string_view raw, int& out_hour, int& out_minute)
         cleaned.find(':', colon + 1) != std::string::npos) {
         return false;
     }
-    const std::string hs = cleaned.substr(0, colon);
-    const std::string ms = cleaned.substr(colon + 1);
+    const std::string_view hs(cleaned.data(), colon);
+    const std::string_view ms(cleaned.data() + colon + 1, cleaned.size() - colon - 1);
     if (hs.size() > 2 || ms.size() != 2) return false;
     for (char c : hs) {
-        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        if (c < '0' || c > '9') return false;
     }
     for (char c : ms) {
-        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        if (c < '0' || c > '9') return false;
     }
-    const int h = std::stoi(hs);
-    const int m = std::stoi(ms);
-    if (h < 0 || h > 23 || m < 0 || m > 59) return false;
-    out_hour = h;
-    out_minute = m;
+    const auto h = common::parse_int(hs);
+    const auto m = common::parse_int(ms);
+    if (!h.has_value() || !m.has_value() || *h < 0 || *h > 23 || *m < 0 || *m > 59) return false;
+    out_hour = *h;
+    out_minute = *m;
     return true;
 }
 

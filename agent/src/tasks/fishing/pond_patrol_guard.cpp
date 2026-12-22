@@ -3,27 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "petit/common/math/angle.hpp"
+
 namespace petit {
-
-int pond_progressive_search_sector_step(int tick_index) noexcept {
-    if (tick_index < 0 || tick_index >= kPondMaxNonProgressSearchTicks) {
-        return 0;
-    }
-    return kPondProgressiveSearchSweep[static_cast<std::size_t>(tick_index) %
-                                       kPondProgressiveSearchSweep.size()];
-}
-
-bool pond_calibration_jump_valid(double prev_dist_px,
-                                 double cur_dist_px,
-                                 double synth_bearing_deg) noexcept {
-    if (std::abs(synth_bearing_deg) > kPondCamCalibMaxSynthBearingDeg) {
-        return false;
-    }
-    if (std::abs(cur_dist_px - prev_dist_px) > kPondCamCalibMaxDistJumpPx) {
-        return false;
-    }
-    return true;
-}
 
 void PondPivotEscapeGuard::reset() noexcept {
     last_sign_ = 0;
@@ -134,7 +116,7 @@ double compute_pond_water_camera_yaw_dx720(double water_x_720,
     if (std::hypot(dx, dy_up) < 12.0) {
         return 0.0;
     }
-    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    constexpr double kRadToDeg = 180.0 / common::kPi;
     const double bearing_deg = std::atan2(dx, dy_up) * kRadToDeg;
     const double eff_target = std::isfinite(target_bearing_deg)
                                   ? std::clamp(target_bearing_deg, -90.0, 90.0)
@@ -214,7 +196,7 @@ double compute_pond_continuous_water_slew_dx720(double water_x_720,
     if (std::hypot(dx, dy_up) < 12.0) {
         return 0.0;
     }
-    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    constexpr double kRadToDeg = 180.0 / common::kPi;
     const double bearing_deg = std::atan2(dx, dy_up) * kRadToDeg;
     if (std::abs(bearing_deg) <= std::max(0.0, deadband_deg)) {
         return 0.0;
@@ -310,8 +292,7 @@ PondWaterSlewDecision PondWaterCameraTracker::evaluate_with_heading(double water
 
     missing_water_streak_ = 0;
 
-    constexpr double kPi = 3.14159265358979323846;
-    constexpr double kRadToDeg = 180.0 / kPi;
+    constexpr double kRadToDeg = 180.0 / common::kPi;
     const double bearing_deg = std::atan2(dx, dy_up) * kRadToDeg;
     const int side_sign = (locked_water_side < 0) ? -1 : ((locked_water_side > 0) ? 1 : 0);
     const double target_bearing_deg = static_cast<double>(side_sign) * kPondWaterSideTargetBearingDeg;
@@ -332,7 +313,7 @@ PondWaterSlewDecision PondWaterCameraTracker::evaluate_with_heading(double water
     if (side_sign != 0 && water_on_locked_side && route_heading_rad.has_value() &&
         std::isfinite(*route_heading_rad)) {
         double heading_err_deg =
-            std::remainder(*route_heading_rad - (-kPi * 0.5), 2.0 * kPi) * kRadToDeg;
+            std::remainder(*route_heading_rad - (-common::kPi * 0.5), common::kTwoPi) * kRadToDeg;
         const double abs_h_err = std::abs(heading_err_deg);
         constexpr double kHeadingDeadbandDeg = 10.0;
         if (abs_h_err <= kHeadingDeadbandDeg) {
@@ -457,12 +438,11 @@ PondWaterSlewDecision PondWaterCameraTracker::evaluate_with_heading(double water
 }
 
 double rotate_pond_angle_by_camera_yaw(double angle_rad, double yaw_deg) noexcept {
-    constexpr double kPi = 3.14159265358979323846;
     if (!std::isfinite(angle_rad)) {
         return angle_rad;
     }
     const double eff_yaw = std::isfinite(yaw_deg) ? yaw_deg : 0.0;
-    return std::remainder(angle_rad - eff_yaw * (kPi / 180.0), 2.0 * kPi);
+    return std::remainder(angle_rad - eff_yaw * (common::kPi / 180.0), common::kTwoPi);
 }
 
 std::optional<double> rotate_pond_optional_angle_by_camera_yaw(std::optional<double> angle_rad,
@@ -538,7 +518,6 @@ double enforce_pond_water_side_angle_720(const ImageView& water_mask,
         !std::isfinite(angle_rad) || locked_water_side == 0) {
         return angle_rad;
     }
-    constexpr double kPi = 3.14159265358979323846;
     const int side_sign = (locked_water_side < 0) ? -1 : 1;
     // 屏幕坐标系 (+X 向右, +Y 向下) 下，航向 θ 的右侧单位法向量为 (-sin θ, cos θ)。
     const double rx = -std::sin(angle_rad);
@@ -580,7 +559,7 @@ double enforce_pond_water_side_angle_720(const ImageView& water_mask,
         if (out_flipped != nullptr) {
             *out_flipped = true;
         }
-        return std::remainder(angle_rad + kPi, 2.0 * kPi);
+        return std::remainder(angle_rad + common::kPi, common::kTwoPi);
     }
     return angle_rad;
 }

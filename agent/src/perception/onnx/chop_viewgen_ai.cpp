@@ -13,43 +13,35 @@
 namespace petit {
 namespace {
 
-struct ViewgenScratch {
-    Image resized_bgr;
-    std::vector<float> input_nchw;
-    std::vector<float> output_buf;
-    std::vector<int64_t> output_shape;
-};
+void apply_low_angle_masks_grid(Image& white_line_mask,
+                                Image& soil_mask,
+                                Image& chop_tile_mask,
+                                int target_ref_w,
+                                int target_ref_h,
+                                const CoordMapper* mapper) {
+    auto mask_one = [&](Image& m, double y_min_frac, double x_min_frac, double x_max_frac) {
+        if (m.empty() || m.channels() != 1) return;
+        const Rect safe = perception::onnx::map_safe_rect_to_grid(
+            m.width(), m.height(), target_ref_w, target_ref_h, mapper);
+        perception::onnx::keep_only_rect_u8(
+            m,
+            safe.x + static_cast<int>(std::lround(safe.w * x_min_frac)),
+            safe.y + static_cast<int>(std::lround(safe.h * y_min_frac)),
+            safe.x + static_cast<int>(std::lround(safe.w * x_max_frac)),
+            safe.bottom());
+        perception::onnx::apply_hud_corners_mask_grid(m, safe);
+        // 低视角角色立绘屏蔽：x in [0.43, 0.57], y in [0.34, 0.808]（PR #787）。
+        perception::onnx::zero_rect_u8(
+            m,
+            safe.x + static_cast<int>(std::lround(safe.w * 0.43)),
+            safe.y + static_cast<int>(std::lround(safe.h * 0.34)),
+            safe.x + static_cast<int>(std::lround(safe.w * 0.57)),
+            safe.y + static_cast<int>(std::lround(safe.h * 0.808)));
+    };
 
-ViewgenScratch& tls_viewgen_scratch() {
-    thread_local ViewgenScratch scratch;
-    return scratch;
-}
-
-void zero_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
-    if (mask.empty() || mask.channels() != 1) return;
-    const int cx0 = std::clamp(x0, 0, mask.width());
-    const int cy0 = std::clamp(y0, 0, mask.height());
-    const int cx1 = std::clamp(x1, cx0, mask.width());
-    const int cy1 = std::clamp(y1, cy0, mask.height());
-    if (cx1 <= cx0 || cy1 <= cy0) return;
-    const std::size_t span = static_cast<std::size_t>(cx1 - cx0);
-    for (int y = cy0; y < cy1; ++y) {
-        std::memset(mask.row(y) + cx0, 0, span);
-    }
-}
-
-void keep_only_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
-    if (mask.empty() || mask.channels() != 1) return;
-    const int w = mask.width();
-    const int h = mask.height();
-    const int cx0 = std::clamp(x0, 0, w);
-    const int cy0 = std::clamp(y0, 0, h);
-    const int cx1 = std::clamp(x1, cx0, w);
-    const int cy1 = std::clamp(y1, cy0, h);
-    zero_rect_u8(mask, 0, 0, w, cy0);
-    zero_rect_u8(mask, 0, cy1, w, h);
-    zero_rect_u8(mask, 0, cy0, cx0, cy1);
-    zero_rect_u8(mask, cx1, cy0, w, cy1);
+    mask_one(white_line_mask, 0.694, 0.085, 0.915);
+    mask_one(soil_mask, 0.694, 0.085, 0.915);
+    mask_one(chop_tile_mask, 0.625, 0.105, 0.895);
 }
 
 } // namespace
@@ -57,15 +49,8 @@ void keep_only_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
 Result<void> ChopViewGenSegmenterAI::load_result(const std::filesystem::path& model_path,
                                                  int intra_threads,
                                                  InferenceEp ep) {
-    auto res = session_.load_result(model_path, std::max(1, intra_threads), ep);
-    if (!res.ok()) {
-        return res;
-    }
-    input_tensor_name_ = "input";
-    if (const std::string detected = session_.input_name(0); !detected.empty()) {
-        input_tensor_name_ = detected;
-    }
-    return Result<void>::success();
+    return perception::onnx::load_ort_session_with_input_name(
+        session_, input_tensor_name_, "input", model_path, intra_threads, ep);
 }
 
 bool ChopViewGenSegmenterAI::load(const std::filesystem::path& model_path,
@@ -88,25 +73,17 @@ bool ChopViewGenSegmenterAI::load_from_resolver(const ResourceResolver& resolver
                                                 std::string* resolved_filename_out,
                                                 InferenceEp ep) {
     // 统一经由 ModelRegistry 走变体解析、EP 策略、回退链与诊断上报，避免重复造轮子。
-    using namespace perception::onnx;
-    const int safe_threads = std::max(1, intra_threads);
-    ModelRegistry::BoundModels bound{};
+    perception::onnx::ModelRegistry::BoundModels bound{};
     bound.chop_viewgen_seg = this;
-    ModelRegistry reg(bound);
-    ModelRegistryConfig cfg{};
-    cfg.inference = InferenceConfig::from_cores(std::max(probe_real_cpu_cores(), safe_threads * 2), safe_threads);
-    cfg.inference_ep = ep;
-    cfg.precision_prefs[model_id_index(ModelId::ChopViewgenSeg)] = std::string(precision_pref);
-    reg.configure(resolver, cfg);
-    const auto res = reg.ensure_loaded(ModelId::ChopViewgenSeg, 0.0, safe_threads, diag_warnings);
-    if (!res.ok()) {
-        if (resolved_filename_out != nullptr) resolved_filename_out->clear();
-        return false;
-    }
-    if (resolved_filename_out != nullptr) {
-        *resolved_filename_out = reg.status(ModelId::ChopViewgenSeg).filename;
-    }
-    return true;
+    return perception::onnx::load_single_model_from_resolver(
+        perception::onnx::ModelId::ChopViewgenSeg,
+        bound,
+        resolver,
+        precision_pref,
+        intra_threads,
+        diag_warnings,
+        resolved_filename_out,
+        ep);
 }
 
 std::vector<float> ChopViewGenSegmenterAI::preprocess_frame(const ImageView& bgr_frame,
@@ -127,44 +104,11 @@ void ChopViewGenSegmenterAI::apply_low_angle_masks(Image& white_line_mask,
                                                    Image& soil_mask,
                                                    Image& chop_tile_mask,
                                                    const CoordMapper* mapper) {
-    auto mask_one = [&](Image& m, double y_min_frac, double x_min_frac, double x_max_frac) {
-        if (m.empty() || m.channels() != 1) return;
-        const int w = m.width();
-        const int h = m.height();
-        const Rect safe = (mapper != nullptr && !mapper->safe_rect().empty() &&
-                           mapper->frame_width() == w && mapper->frame_height() == h)
-                              ? mapper->safe_rect()
-                              : Rect{0, 0, w, h};
-        const double sx = static_cast<double>(safe.w) / 1280.0;
-        const double sy = static_cast<double>(safe.h) / 720.0;
-
-        keep_only_rect_u8(m,
-                          safe.x + static_cast<int>(std::lround(safe.w * x_min_frac)),
-                          safe.y + static_cast<int>(std::lround(safe.h * y_min_frac)),
-                          safe.x + static_cast<int>(std::lround(safe.w * x_max_frac)),
-                          safe.bottom());
-
-        // 四个 HUD 角落屏蔽。
-        zero_rect_u8(m, safe.x, safe.y, safe.x + static_cast<int>(std::lround(230.0 * sx)),
-                     safe.y + static_cast<int>(std::lround(135.0 * sy)));
-        zero_rect_u8(m, safe.right() - static_cast<int>(std::lround(260.0 * sx)), safe.y,
-                     safe.right(), safe.y + static_cast<int>(std::lround(120.0 * sy)));
-        zero_rect_u8(m, safe.x, safe.bottom() - static_cast<int>(std::lround(220.0 * sy)),
-                     safe.x + static_cast<int>(std::lround(260.0 * sx)), safe.bottom());
-        zero_rect_u8(m, safe.right() - static_cast<int>(std::lround(280.0 * sx)),
-                     safe.bottom() - static_cast<int>(std::lround(240.0 * sy)), safe.right(), safe.bottom());
-
-        // 低视角角色立绘屏蔽：x in [0.43, 0.57], y in [0.34, 0.808]（PR #787）。
-        zero_rect_u8(m,
-                     safe.x + static_cast<int>(std::lround(safe.w * 0.43)),
-                     safe.y + static_cast<int>(std::lround(safe.h * 0.34)),
-                     safe.x + static_cast<int>(std::lround(safe.w * 0.57)),
-                     safe.y + static_cast<int>(std::lround(safe.h * 0.808)));
-    };
-
-    mask_one(white_line_mask, 0.694, 0.085, 0.915);
-    mask_one(soil_mask, 0.694, 0.085, 0.915);
-    mask_one(chop_tile_mask, 0.625, 0.105, 0.895);
+    const int ref_w = !white_line_mask.empty() ? white_line_mask.width()
+                      : (!soil_mask.empty() ? soil_mask.width() : chop_tile_mask.width());
+    const int ref_h = !white_line_mask.empty() ? white_line_mask.height()
+                      : (!soil_mask.empty() ? soil_mask.height() : chop_tile_mask.height());
+    apply_low_angle_masks_grid(white_line_mask, soil_mask, chop_tile_mask, ref_w, ref_h, mapper);
 }
 
 std::optional<ChopViewGenSegResult> ChopViewGenSegmenterAI::postprocess_logits(
@@ -192,6 +136,11 @@ std::optional<ChopViewGenSegResult> ChopViewGenSegmenterAI::postprocess_logits(
         white_line_thr, water_thr, soil_thr, tile_thr,
         wl_small, water_small, soil_small, tile_small);
 
+    // 先在原生网格阶段执行 ROI/HUD/角色立绘屏蔽，再一次完成上采样与非零像素融合统计，消除全分辨率二次扫描。
+    if (apply_roi_and_hud) {
+        apply_low_angle_masks_grid(wl_small, soil_small, tile_small, out_w, out_h, mapper);
+    }
+
     auto upsample = [&](Image&& small, int* nz_out) -> Image {
         if (out_w == grid_w && out_h == grid_h) {
             if (nz_out != nullptr) *nz_out = count_nonzero(small.view());
@@ -201,17 +150,10 @@ std::optional<ChopViewGenSegResult> ChopViewGenSegmenterAI::postprocess_logits(
     };
 
     ChopViewGenSegResult res{};
-    res.white_line_mask = upsample(std::move(wl_small), apply_roi_and_hud ? nullptr : &res.white_line_px);
+    res.white_line_mask = upsample(std::move(wl_small), &res.white_line_px);
     res.water_mask = upsample(std::move(water_small), &res.water_px);
-    res.soil_mask = upsample(std::move(soil_small), apply_roi_and_hud ? nullptr : &res.soil_px);
-    res.chop_tile_mask = upsample(std::move(tile_small), apply_roi_and_hud ? nullptr : &res.chop_tile_px);
-
-    if (apply_roi_and_hud) {
-        apply_low_angle_masks(res.white_line_mask, res.soil_mask, res.chop_tile_mask, mapper);
-        res.white_line_px = count_nonzero(res.white_line_mask.view());
-        res.soil_px = count_nonzero(res.soil_mask.view());
-        res.chop_tile_px = count_nonzero(res.chop_tile_mask.view());
-    }
+    res.soil_mask = upsample(std::move(soil_small), &res.soil_px);
+    res.chop_tile_mask = upsample(std::move(tile_small), &res.chop_tile_px);
     res.grid_width = grid_w;
     res.grid_height = grid_h;
     res.from_onnx = true;
@@ -239,7 +181,7 @@ Result<ChopViewGenSegResult> ChopViewGenSegmenterAI::segment_from_resized_result
     const int target_w = (out_w > 0) ? out_w : std::max(1, src_w);
     const int target_h = (out_h > 0) ? out_h : std::max(1, src_h);
 
-    ViewgenScratch& scratch = tls_viewgen_scratch();
+    perception::onnx::OnnxScratch& scratch = perception::onnx::tls_onnx_scratch();
     const bool packed = (resized_bgr_480x288.width() == kInputW && resized_bgr_480x288.height() == kInputH)
                             ? perception::onnx::pack_bgr_to_nchw_rgb_into(resized_bgr_480x288, scratch.input_nchw)
                             : perception::onnx::resize_area_and_pack_nchw_into(

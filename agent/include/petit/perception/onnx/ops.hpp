@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <span>
 #include <vector>
 
+#include "petit/common/math/geometry.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/fish_det_lut.hpp"
 #include "petit/image.hpp"
@@ -15,6 +18,22 @@ namespace petit::perception::onnx {
 inline constexpr float kInv255 = 1.0f / 255.0f;
 inline constexpr std::uint8_t kLetterboxPadU8 = 114u;
 inline constexpr float kLetterboxPadFloat = 114.0f * kInv255;
+
+// ============================================================================
+// 0. 线程局部 ONNX 推理共享暂存缓冲（零每帧堆分配，供 coastal_ai / chop_tile_ai / chop_viewgen_ai 复用）
+// ============================================================================
+
+struct OnnxScratch {
+    Image resized_bgr;
+    std::vector<float> input_nchw;
+    std::vector<float> output_buf;
+    std::vector<int64_t> output_shape;
+};
+
+[[nodiscard]] inline OnnxScratch& tls_onnx_scratch() {
+    thread_local OnnxScratch scratch;
+    return scratch;
+}
 
 // ============================================================================
 // 1. 统一 BGR/BGRA -> NCHW RGB/255 打包与零分配复用缓冲（ARM64 NEON 向量化）
@@ -107,7 +126,50 @@ std::vector<YoloBox> decode_yolo_ultralytics(const float* raw_output,
                                              std::span<const float> per_class_conf = {},
                                              bool class_aware_nms = true);
 
-// 统一边界框 NMS（复用 common::box_iou，支持按类隔离或跨类抑制）。
+// 统一泛型贪心 NMS：按 order_less 排序后执行可选按类隔离抑制，返回保留的原始索引列表（供 ops 与 fish_fusion 共用）。
+template <typename BoxT, typename OrderLessFn>
+[[nodiscard]] std::vector<int> greedy_nms_indices(std::span<const BoxT> boxes,
+                                                  double iou_threshold,
+                                                  bool class_aware,
+                                                  OrderLessFn&& order_less) {
+    if (boxes.empty()) {
+        return {};
+    }
+    std::vector<int> order(boxes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return order_less(boxes[static_cast<std::size_t>(a)],
+                          boxes[static_cast<std::size_t>(b)]);
+    });
+
+    std::vector<int> kept;
+    kept.reserve(boxes.size());
+    std::vector<std::uint8_t> suppressed(boxes.size(), 0);
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const int idx = order[i];
+        if (suppressed[static_cast<std::size_t>(idx)] != 0) {
+            continue;
+        }
+        kept.push_back(idx);
+        const BoxT& keep_box = boxes[static_cast<std::size_t>(idx)];
+        for (std::size_t j = i + 1; j < order.size(); ++j) {
+            const int other = order[j];
+            if (suppressed[static_cast<std::size_t>(other)] != 0) {
+                continue;
+            }
+            const BoxT& cand_box = boxes[static_cast<std::size_t>(other)];
+            if (class_aware && keep_box.class_id != cand_box.class_id) {
+                continue;
+            }
+            if (common::box_iou(keep_box, cand_box) > iou_threshold) {
+                suppressed[static_cast<std::size_t>(other)] = 1;
+            }
+        }
+    }
+    return kept;
+}
+
+// 统一边界框 NMS（复用 greedy_nms_indices，支持按类隔离或跨类抑制）。
 std::vector<YoloBox> nms_yolo_boxes(std::vector<YoloBox> candidates,
                                     double iou_threshold,
                                     bool class_aware = true);
@@ -197,6 +259,17 @@ void build_nearest_repeat_weights(int src_w,
 
 // 原生网格 8-连通双阈值滞后补全（输入状态图 0=bg, 1=grow, 2=seed；输出 0/255 二值掩膜）。
 Image hysteresis_8conn_from_state_u8(const ImageView& state_grid);
+
+// 原生网格坐标安全区映射与矩形擦除原语（供 chop_tile_ai 与 chop_viewgen_ai 共享）。
+[[nodiscard]] Rect map_safe_rect_to_grid(int mask_w,
+                                         int mask_h,
+                                         int target_ref_w,
+                                         int target_ref_h,
+                                         const CoordMapper* mapper = nullptr) noexcept;
+void zero_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept;
+void keep_only_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept;
+// 在给定安全区内抹除左上/右上/左下/右下 4 个移动端标准 HUD 区域。
+void apply_hud_corners_mask_grid(Image& mask, const Rect& safe) noexcept;
 
 // 砍树 HUD 与角色中心立绘屏蔽（支持原生网格坐标自动映射，零全图拷贝）。
 void apply_chop_hud_and_player_mask_grid(Image& mask,

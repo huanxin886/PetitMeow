@@ -152,25 +152,28 @@ void swipe_controlled_no_inertia(TaskContext& ctx,
     release_guard.dismiss();
 }
 
-// 若当前停留在手机应用菜单页面，点击外侧关闭钮 (83,71) 最多 3 次并等待 0.60s 确认彻底回到主世界。
+// 若当前停留在手机应用菜单页面，在保留细粒度可中断等待语义前提下复用 L2 PhoneMenuService 关闭手机菜单。
 void dismiss_phone_menu_if_open(TaskContext& ctx, const ImageView* initial_fv = nullptr) {
     if (!ctx.touch || !ctx.mapper || !ctx.clock || ctx.should_stop()) return;
-    const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
-
-    auto check_open = [&](const ImageView* fv_opt) -> bool {
-        if (fv_opt != nullptr && !fv_opt->empty()) {
-            return petit::detail::is_phone_menu_open(ctx, *fv_opt);
+    services::ServiceContext sctx = petit::detail::make_service_context(ctx);
+    sctx.clock.sleep_fn = [&ctx](double s) { sleep_interruptible(ctx, s); };
+    perception::FramePerception fp;
+    if (initial_fv != nullptr && !initial_fv->empty()) {
+        fp.reset_for_frame(*initial_fv, 1);
+        if (!services::PhoneMenuService::is_phone_menu_open(sctx, fp)) {
+            return;
         }
-        if (!ctx.frames) return false;
-        auto cap = ctx.frames->capture();
-        return cap.ok() && !cap.value.empty() && petit::detail::is_phone_menu_open(ctx, cap.value.view());
-    };
-
-    if (!check_open(initial_fv)) return;
-    for (int attempt = 0; attempt < 3 && !ctx.should_stop(); ++attempt) {
+    }
+    if (ctx.frames != nullptr) {
+        services::GuardPolicy policy = services::GuardPolicy::standard();
+        policy.release_joystick_before_act = false;
+        (void)services::PhoneMenuService::close_phone_menu(sctx, fp, policy);
+        return;
+    }
+    if (initial_fv != nullptr && !initial_fv->empty()) {
+        const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
         (void)ctx.touch->click(close_phone.x, close_phone.y);
         sleep_interruptible(ctx, 0.60);
-        if (!check_open(nullptr)) break;
     }
 }
 

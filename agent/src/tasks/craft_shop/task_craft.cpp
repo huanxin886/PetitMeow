@@ -6,6 +6,7 @@
 
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
+#include "craft_shop_internal.hpp"
 
 namespace petit {
 
@@ -39,16 +40,11 @@ AssistCraftingConfig AssistCraftingConfig::from_json(std::string_view json_text)
         if (v->is_number()) {
             cfg.max_rounds = std::clamp(v->as_int(0), 0, 500);
         } else if (v->is_string()) {
-            const auto& s = v->as_string();
-            if (s == "unlimited" || s.empty()) {
-                cfg.max_rounds = 0;
-            } else {
-                try {
-                    cfg.max_rounds = std::clamp(std::stoi(s), 0, 500);
-                } catch (...) {
-                    cfg.max_rounds = 0;
-                }
-            }
+            int parsed_rounds = 0;
+            cfg.max_rounds = detail::craft_shop::parse_rounds_spec(
+                                 v->as_string(), parsed_rounds, 500, /*empty_means_unlimited=*/true)
+                                 ? std::clamp(parsed_rounds, 0, 500)
+                                 : 0;
         }
     }
     if (const auto* v = o.find("skip_animation"); v && v->is_bool()) {

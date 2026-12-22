@@ -358,6 +358,15 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
     }
     VisualOdometry2D local_vo;
     StallDetector local_stall(4, 1.2, 0.15);
+    services::ServiceContext dlg_sctx = petit::detail::make_service_context(ctx);
+    dlg_sctx.is_idle_hud = [&ctx](const ImageView& f, const CoordMapper& m) {
+        return (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(f, m)) ||
+               petit::detail::is_main_world_hud(ctx, f);
+    };
+    services::DialogueService dlg_svc{};
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.exclude_beach_cream = true;
+    std::uint64_t dlg_frame_seq = 0;
     double walked = 0.0;
     double last_jump_s = -1e9;
     while (walked < max_s && !ctx.should_stop()) {
@@ -397,19 +406,14 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
             }
         }
 
-        // 对话弹窗/奶油气泡在场时镜头会被抬起露夜空，严禁误判到位，立刻标卡滞交由外层自愈。
+        // 对话弹窗/奶油气泡在场时镜头会被抬起露夜空，严禁误判到位，经会话级 DialogueService::evaluate 统一判定并交外层自愈。
         if (ctx.mapper != nullptr) {
-            const ImageView cv = cap.value.view();
-            const bool dlg_hit = (ctx.dialogue != nullptr && ctx.dialogue->detect(cv, *ctx.mapper).has_value());
-            bool cream_hit = DialogueDetector::has_cream_bubble_body(cv, *ctx.mapper);
-            if (cream_hit && !dlg_hit) {
-                const bool on_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(cv, *ctx.mapper)) ||
-                                    petit::detail::is_main_world_hud(ctx, cv);
-                if (on_hud) {
-                    cream_hit = false;
-                }
-            }
-            if (cream_hit || dlg_hit) {
+            perception::FramePerception dlg_fp;
+            if (++dlg_frame_seq == 0u) dlg_frame_seq = 1u;
+            dlg_fp.reset_for_frame(cap.value.view(), dlg_frame_seq);
+            const double now_s = ctx.clock != nullptr ? ctx.clock->now_s() : 0.0;
+            const auto dlg_v = dlg_svc.evaluate(dlg_fp, dlg_sctx, dlg_policy, now_s);
+            if (dlg_v.bubble_active) {
                 out_stalled = true;
                 io_last_frame = std::move(cap.value);
                 return false;

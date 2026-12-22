@@ -167,7 +167,8 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                 }
             }
             const double min_wl_dist_720 = std::sqrt(min_d2) / std::max(0.25, cur_scale);
-            if (fwd_arm_px >= 15 || (post_turn_forward_steps > 0 && min_wl_dist_720 <= 160.0)) {
+            const double now_c = ctx.clock->now_s();
+            if (fwd_arm_px >= 15 || (corner_gate.post_turn_forward_steps > 0 && min_wl_dist_720 <= 160.0)) {
                 double steer_ang = kHeadingForward;
                 Point tgt_pt = cur_feet;
                 if (fwd_arm_px >= 15) {
@@ -193,24 +194,24 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                 route = std::move(fwd_obs);
                 dead_end_ticks = 0;
                 canopy_missing_ticks = 0;
-            } else if (min_wl_dist_720 <= 115.0 && post_turn_forward_steps == 0 &&
-                       ctx.clock->now_s() >= corner_turn_cooldown_until_s) {
+            } else if (min_wl_dist_720 <= 115.0 && !corner_gate.in_cooldown(now_c)) {
+                corner_gate.expire_burst_if_stale(now_c);
+                // 保持鱼塘 1.35x 优势选边与弱侧沿用 -locked_water_side 语义（避免退化为通用 60% 阈值）。
                 int turn_sign = -locked_water_side;
-                if (left_arm_px >= 10 && static_cast<double>(left_arm_px) >= static_cast<double>(right_arm_px) * 1.35) {
+                if (left_arm_px >= 10 &&
+                    static_cast<double>(left_arm_px) >= static_cast<double>(right_arm_px) * 1.35) {
                     turn_sign = -1;
-                } else if (right_arm_px >= 10 && static_cast<double>(right_arm_px) >= static_cast<double>(left_arm_px) * 1.35) {
+                } else if (right_arm_px >= 10 &&
+                           static_cast<double>(right_arm_px) >= static_cast<double>(left_arm_px) * 1.35) {
                     turn_sign = 1;
                 }
                 const double turn_deg = static_cast<double>(turn_sign) * 90.0;
-                const double yaw_dx = pond_corner_yaw_dx(turn_deg);
-                const double now_c = ctx.clock->now_s();
+                const double yaw_dx = nav::compute_linear_yaw_dx_720(turn_deg, 105.0, 1.89);
                 ++running_mode_backward_blocks;
                 release_sprint_hold(TouchReleaseReason::Interact);
-                last_corner_turn_sign = turn_sign;
-                last_corner_turn_s = now_c;
-                corner_turn_burst_steps = 1;
-                corner_turn_burst_deg = 90.0;
-                post_turn_forward_steps = 3;
+                corner_gate.burst_steps = 0;
+                corner_gate.burst_deg = 0.0;
+                corner_gate.record_turn(turn_sign, now_c, /*current_step=*/0, 90.0);
                 detail::emit_info(
                     ctx,
                     std::string("拐角顶点前方无白线，停步一次性转镜 90°（距线 ") +
@@ -219,12 +220,14 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                         " 左=" + std::to_string(left_arm_px) +
                         " 右=" + std::to_string(right_arm_px) +
                         "，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) + "）");
-                (void)stick.drag_camera(yaw_dx, 0.0, 8, 0.012, /*resume_move=*/false);
+                nav::drag_camera_yaw_calibrated(
+                    stick, turn_deg, 105.0, 1.89,
+                    [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
+                    [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
                 apply_camera_yaw_rotation(turn_deg);
                 fail_skip_zone.clear();
                 const double post_turn_now_s = ctx.clock->now_s();
-                last_corner_turn_s = post_turn_now_s;
-                corner_turn_cooldown_until_s = post_turn_now_s + 1.20;
+                corner_gate.refresh_cooldown(post_turn_now_s, /*override_cooldown_s=*/1.20);
                 last_water_cam_align_s = post_turn_now_s;
                 need_water_cam_realign = false;
                 water_cam_tracker.reset();
@@ -626,12 +629,27 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
             auto fresh = ctx.frames->capture();
             if (fresh.ok() && frame_geometry_ok(ctx, fresh.value.view(), geometry, safe)) {
                 const auto fv = fresh.value.view();
+                services::ServiceContext sctx = detail::make_service_context(ctx);
+                services::GuardPolicy policy = services::GuardPolicy::standard();
+                policy.release_joystick = [&]() { release_sprint_hold(TouchReleaseReason::Interact); };
+                perception::FramePerception fp;
+                if (++popup_state.frame_seq == 0u) popup_state.frame_seq = 1u;
+                fp.reset_for_frame(fv, popup_state.frame_seq);
+
+                services::OverlayEvalOptions friend_opts{};
+                friend_opts.check_network_modal = false;
+                friend_opts.check_blocking_overlays = false;
+                friend_opts.check_friend_summary = true;
+                friend_opts.check_incoming_call = false;
+                const auto friend_verdict =
+                    overlay_guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), friend_opts);
                 const bool had_popup =
-                    detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                    friend_verdict.detected() ||
                     detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
                     !ctx.hud_probe->is_idle_hud(fv, *ctx.mapper) ||
                     detail::is_blurred_rod_occluded(*ctx.hud_probe, fv, *ctx.mapper);
-                if (had_popup && try_mobile_safe_overlay_dismiss(ctx, stick, fv, /*allow_corner_skip=*/true)) {
+                if (had_popup && try_mobile_safe_overlay_dismiss_with_fp(
+                                     ctx, stick, fv, /*allow_corner_skip=*/true, sctx, fp, overlay_guard, policy)) {
                     ctx.clock->sleep_s(0.20);
                     auto v1 = ctx.frames->capture();
                     if (!ctx.should_stop() && v1.ok()) {
@@ -641,7 +659,12 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                     const auto hud_restored = [&](const Result<Image>& cap) {
                         if (!cap.ok() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) return false;
                         const auto v = cap.value.view();
-                        return !detect_friend_summary_popup(v, *ctx.mapper).has_value() &&
+                        perception::FramePerception vfp;
+                        if (++popup_state.frame_seq == 0u) popup_state.frame_seq = 1u;
+                        vfp.reset_for_frame(v, popup_state.frame_seq);
+                        const auto fv_ov =
+                            overlay_guard.evaluate_overlay(vfp, sctx, policy, ctx.clock->now_s(), friend_opts);
+                        return !fv_ov.detected() &&
                                !detail::has_center_guide_modal_cue(v, *ctx.mapper) &&
                                ctx.hud_probe->is_idle_hud(v, *ctx.mapper) &&
                                !detail::is_blurred_rod_occluded(*ctx.hud_probe, v, *ctx.mapper);
@@ -697,11 +720,14 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         // #547 半透明/模糊月卡/季卡遮挡复核：曾确认手持钓竿且工具栏仍可见却脱竿时，先尝试移动端安全关闭/跳过钮。
-        if (rod_seen_once &&
-            try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/true)) {
-            rod_select_attempted = false;
-            popup_state.reset_after_overlay();
-            return PondFlow::ContinueTick;
+        if (rod_seen_once) {
+            if (++popup_state.frame_seq == 0u) popup_state.frame_seq = 1u;
+            if (try_mobile_safe_overlay_dismiss(
+                    ctx, stick, frame, /*allow_corner_skip=*/true, overlay_guard, popup_state.frame_seq)) {
+                rod_select_attempted = false;
+                popup_state.reset_after_overlay();
+                return PondFlow::ContinueTick;
+            }
         }
         if (rod_select_attempted) {
             fail("pond_rod_unverified", "无法确认手持钓竿或处于空闲状态");

@@ -5,6 +5,8 @@
 #include <complex>
 #include <numbers>
 
+#include "petit/common/math/stats.hpp"
+#include "petit/perception/audio_dsp.hpp"
 #include "petit/perception/audio_resample.hpp"
 
 namespace petit {
@@ -12,63 +14,8 @@ namespace petit {
 namespace {
 
 using Complex = std::complex<double>;
-
-// 轻量原地基-2 Cooley-Tukey FFT（n 必须为 2 的幂）。
-void fft_inplace(std::vector<Complex>& a, bool inverse) {
-    const std::size_t n = a.size();
-    if (n <= 1) return;
-
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(a[i], a[j]);
-        }
-    }
-
-    const double sign = inverse ? 1.0 : -1.0;
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const double ang = sign * 2.0 * std::numbers::pi / static_cast<double>(len);
-        const Complex wlen(std::cos(ang), std::sin(ang));
-        const std::size_t half = len >> 1;
-        for (std::size_t i = 0; i < n; i += len) {
-            Complex w(1.0, 0.0);
-            for (std::size_t j = 0; j < half; ++j) {
-                const Complex u = a[i + j];
-                const Complex v = a[i + j + half] * w;
-                a[i + j] = u + v;
-                a[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-
-    if (inverse) {
-        const double inv_n = 1.0 / static_cast<double>(n);
-        for (auto& x : a) {
-            x *= inv_n;
-        }
-    }
-}
-
-std::size_t next_pow2(std::size_t v) noexcept {
-    std::size_t p = 1;
-    while (p < v) p <<= 1;
-    return p;
-}
-
-double compute_median(std::vector<double>& vals) {
-    const std::size_t n = vals.size();
-    if (n == 0) return 0.0;
-    std::sort(vals.begin(), vals.end());
-    if ((n & 1u) != 0u) {
-        return vals[n / 2];
-    }
-    return 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
-}
+using perception::fft_inplace;
+using perception::next_pow2;
 
 } // namespace
 
@@ -149,11 +96,11 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
     bool triggered = false;
     if (baseline_.size() >= kKnockBaselineMinFrames && high_fraction >= kKnockHighFractionMin) {
         std::vector<double> tmp(baseline_.begin(), baseline_.end());
-        const double med = compute_median(tmp);
+        const double med = common::median_small(tmp);
         for (double& v : tmp) {
             v = std::abs(v - med);
         }
-        const double mad = compute_median(tmp);
+        const double mad = common::median_small(tmp);
         const double sigma = 1.4826 * mad;
         if (sigma > 1e-12) {
             const double z = (energy - med) / sigma;

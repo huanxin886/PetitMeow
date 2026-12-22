@@ -6,6 +6,7 @@
 #include <numbers>
 #include <vector>
 
+#include "petit/common/math/stats.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/nav/camera_control.hpp"
@@ -84,9 +85,7 @@ double median_slope_with_zero_prior(const std::vector<double>& slopes) {
     }
     std::vector<double> values = slopes;
     values.push_back(0.0);
-    std::sort(values.begin(), values.end());
-    const std::size_t n = values.size();
-    return (n % 2 == 1) ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
+    return common::median_small(values);
 }
 
 } // namespace

@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
+
 namespace petit {
 
 namespace open_meteors_detail {
@@ -158,7 +161,7 @@ std::string normalize_ocr_text(std::string_view raw) {
     cleaned.reserve(out.size());
     for (std::size_t i = 0; i < out.size();) {
         const unsigned char c = static_cast<unsigned char>(out[i]);
-        if (std::isspace(c) || c == '[' || c == ']' || c == '(' || c == ')' ||
+        if (common::is_ascii_space(c) || c == '[' || c == ']' || c == '(' || c == ')' ||
             c == '<' || c == '>' || c == ':' || c == '.' || c == ',' || c == '-' ||
             c == '_' || c == '!' || c == '?' || c == '|') {
             ++i;
@@ -220,11 +223,7 @@ std::optional<OcrHit> find_action_button(
 }  // namespace open_meteors_detail
 
 MeteorFilter OpenMeteorsConfig::parse_meteor_types(std::string_view raw) {
-    std::string lower;
-    lower.reserve(raw.size());
-    for (unsigned char c : raw) {
-        if (!std::isspace(c)) lower.push_back(static_cast<char>(std::tolower(c)));
-    }
+    const std::string lower = common::to_lower_ascii(common::compact_ascii_ws(raw));
     if (lower == "flying" || lower == "fly" || raw == "飞流星") return MeteorFilter::Flying;
     if (lower == "drifting" || lower == "drift" || raw == "漂流星") return MeteorFilter::Drifting;
     return MeteorFilter::All;
@@ -245,11 +244,7 @@ OpenMeteorsConfig OpenMeteorsConfig::from_json(const JsonValue& p) {
         if (v->is_number()) {
             cfg.max_open = parse_max_open(static_cast<int>(v->as_double()));
         } else if (v->is_string()) {
-            try {
-                cfg.max_open = parse_max_open(std::stoi(v->as_string()));
-            } catch (...) {
-                cfg.max_open = 0;
-            }
+            cfg.max_open = parse_max_open(common::parse_int(common::trim_ascii_view(v->as_string())).value_or(0));
         }
     }
     return cfg;

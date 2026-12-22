@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/math/stats.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
@@ -77,15 +78,7 @@ double steady_now_seconds() noexcept {
 }
 
 double compute_median(std::vector<double> values) {
-    if (values.empty()) {
-        return 0.0;
-    }
-    std::sort(values.begin(), values.end());
-    const std::size_t n = values.size();
-    if ((n & 1u) != 0u) {
-        return values[n / 2u];
-    }
-    return 0.5 * (values[n / 2u - 1u] + values[n / 2u]);
+    return common::median_small(values);
 }
 
 double compute_mask_agreement(const std::vector<float>& ref,

@@ -29,6 +29,10 @@ bool click_target_checked(TaskContext& ctx, const std::optional<OcrHit>& hit, co
 // 检测当前帧是否被「获得物品 / 点击空白处关闭」领奖弹窗遮挡（供关键点击前预检）。
 bool has_reward_popup_overlay(TaskContext& ctx, const ImageView& fv);
 
+// 统一校验弹窗/交互区 OCR 文本是否命中付费/战令付费/退出风险词（返回 true 表示安全可交互）：
+// 非通行证弹窗保留 filter_daily_card_low_days_renewal_lines 防误判保护，严禁对付费/退出词放行。
+bool is_popup_texts_payment_or_exit_safe(const std::vector<std::string>& texts);
+
 // 薄委托 L2 PhoneMenuService 点击右上角关闭 ×（优先模板命中，回退 close_button）。
 inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, double thr = 0.78) {
     services::ServiceContext sctx = detail::make_service_context(ctx);
@@ -55,19 +59,38 @@ inline int check_network_result(TaskContext& ctx,
                                 bool throttled = false,
                                 bool require_visual_hint = false,
                                 bool* out_fatal = nullptr) {
-    if (fv.empty() || ctx.should_stop()) return 0;
+    if (fv.empty() || ctx.should_stop() || ctx.mapper == nullptr) return 0;
     const auto nr = throttled
                         ? guard.check_throttled(ctx, fv, joy, 2.0, require_visual_hint, 8.0)
                         : guard.check_and_recover(ctx, fv, joy, require_visual_hint);
     if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
     if (nr.recovered()) return 1;
-    res.ok = false;
-    res.error_code = nr.error_code;
-    if (nr.is_fatal()) {
-        res.interrupt_reason = "network_fatal";
-        if (out_fatal != nullptr) *out_fatal = true;
+    if constexpr (requires { res.ok = false; }) {
+        res.ok = false;
     }
-    res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+    if constexpr (requires { res.succeeded = false; }) {
+        res.succeeded = false;
+    }
+    if constexpr (requires { res.stopped = true; }) {
+        if (ctx.should_stop()) res.stopped = true;
+    }
+    if constexpr (requires { res.error_code = nr.error_code; }) {
+        res.error_code = nr.error_code;
+    }
+    if (nr.is_fatal()) {
+        if constexpr (requires { res.interrupt_reason = "network_fatal"; }) {
+            res.interrupt_reason = "network_fatal";
+        }
+        if constexpr (requires { res.stop_reason = "network_fatal"; }) {
+            res.stop_reason = "network_fatal";
+        }
+        if (out_fatal != nullptr) *out_fatal = true;
+    } else if constexpr (requires { res.stop_reason = "stopped"; }) {
+        res.stop_reason = "stopped";
+    }
+    if constexpr (requires { res.message = std::string{}; }) {
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+    }
     return -1;
 }
 

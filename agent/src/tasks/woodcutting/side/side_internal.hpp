@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "../woodcut_session_ops.hpp"
+#include "petit/common/math/angle.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/nav/woodcut_side.hpp"
@@ -17,7 +19,7 @@
 
 namespace petit::nav::side_detail {
 
-inline constexpr double kPi = 3.14159265358979323846;
+inline constexpr double kPi = common::kPi;
 
 inline constexpr int kLineHalf = 3;
 inline constexpr int kFlankGap = 6;
@@ -173,11 +175,7 @@ private:
     TaskContext& ctx;
     const AutoWoodcuttingConfig& cfg;
     VirtualJoystick joy;
-    Rect safe;
-    int width = 0;
-    int height = 0;
-    double scale = 1.0;
-    double deadline = 0.0;
+    WoodcutSessionOps ops_;
     NetworkReconnectGuard net_guard_{};
     SideRouteState state;
     double lat_speed_ = kSideLatSpeedInit;

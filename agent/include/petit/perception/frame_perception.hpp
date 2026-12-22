@@ -95,6 +95,22 @@ struct FramePerceptionStats {
 // - 使用 std::deque 保持同帧内多尺寸降采样 ImageView 与 OCR 视图地址稳定不悬空。
 class FramePerception {
 public:
+    // 统一单帧缓存校验键（含 frame_resets，供 L2 DialogueService / OverlayGuard / ToolService 共用）。
+    struct FrameKey {
+        std::uint64_t resets = 0;
+        std::uint64_t frame_id = 0;
+        const std::uint8_t* data_ptr = nullptr;
+        int width = 0;
+        int height = 0;
+        int stride = 0;
+
+        [[nodiscard]] bool valid() const noexcept {
+            return data_ptr != nullptr && width > 0 && height > 0;
+        }
+
+        bool operator==(const FrameKey&) const noexcept = default;
+    };
+
     FramePerception() = default;
     ~FramePerception() = default;
 
@@ -123,6 +139,16 @@ public:
     [[nodiscard]] std::uint64_t frame_id() const noexcept { return identity_.frame_id; }
     [[nodiscard]] const FrameStamp& frame_stamp() const noexcept { return identity_.stamp; }
     [[nodiscard]] const FramePerceptionStats& stats() const noexcept { return stats_; }
+    [[nodiscard]] FrameKey frame_key() const noexcept {
+        return FrameKey{
+            stats_.frame_resets,
+            identity_.frame_id,
+            frame_.data(),
+            frame_.width(),
+            frame_.height(),
+            frame_.stride(),
+        };
+    }
     void reset_stats() noexcept { stats_ = FramePerceptionStats{}; }
 
     // 槽位 A：单帧面积加权降采样缓存（复用 common::resize_area_u8 与内部字节缓冲）。

@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstring>
 
+#include "petit/common/vision/color.hpp"
+#include "petit/common/vision/connected_components.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/common/vision/resize_area.hpp"
 
 namespace petit {
@@ -327,7 +330,7 @@ Image to_gray8(const ImageView& src) {
         std::uint8_t* drow = out.row(y);
         for (int x = 0; x < src.width(); ++x) {
             const std::uint8_t* sp = srow + x * sc;
-            drow[x] = clamp_u8(0.114 * sp[0] + 0.587 * sp[1] + 0.299 * sp[2]);
+            drow[x] = clamp_u8(common::luma_rec601(sp[0], sp[1], sp[2]));
         }
     }
     return out;
@@ -480,21 +483,11 @@ Image dilate_binary(const ImageView& mask, const ImageView& kernel, int iteratio
 }
 
 int count_nonzero(const ImageView& mask) {
-    if (mask.empty() || mask.channels() != 1) {
-        return 0;
-    }
-    int count = 0;
-    for (int y = 0; y < mask.height(); ++y) {
-        const std::uint8_t* row = mask.row(y);
-        for (int x = 0; x < mask.width(); ++x) {
-            count += (row[x] != 0) ? 1 : 0;
-        }
-    }
-    return count;
+    return common::mask_count_nonzero(mask);
 }
 
 int count_nonzero(const ImageView& mask, const Rect& roi) {
-    return count_nonzero(mask.subview(roi));
+    return common::mask_count_nonzero(mask, 0, roi);
 }
 
 std::vector<ComponentStat> connected_components(const ImageView& binary_mask) {
@@ -502,54 +495,12 @@ std::vector<ComponentStat> connected_components(const ImageView& binary_mask) {
     if (binary_mask.empty() || binary_mask.channels() != 1) {
         return result;
     }
-    const int w = binary_mask.width();
-    const int h = binary_mask.height();
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
-    std::vector<Point> queue;
-    queue.reserve(256);
-
-    static constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    static constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
-
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = binary_mask.row(y);
-        for (int x = 0; x < w; ++x) {
-            const auto idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
-            if (row[x] == 0 || visited[idx] != 0) {
-                continue;
-            }
-            visited[idx] = 1;
-            queue.clear();
-            queue.push_back({x, y});
-            int min_x = x;
-            int max_x = x;
-            int min_y = y;
-            int max_y = y;
-            int area = 0;
-
-            for (std::size_t head = 0; head < queue.size(); ++head) {
-                const Point p = queue[head];
-                ++area;
-                min_x = std::min(min_x, p.x);
-                max_x = std::max(max_x, p.x);
-                min_y = std::min(min_y, p.y);
-                max_y = std::max(max_y, p.y);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = p.x + kDx[d];
-                    const int ny = p.y + kDy[d];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
-                        continue;
-                    }
-                    const auto nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
-                                      static_cast<std::size_t>(nx);
-                    if (visited[nidx] == 0 && binary_mask.row(ny)[nx] != 0) {
-                        visited[nidx] = 1;
-                        queue.push_back({nx, ny});
-                    }
-                }
-            }
-            result.push_back({min_x, min_y, max_x - min_x + 1, max_y - min_y + 1, area});
-        }
+    const auto comps = common::find_connected_components(
+        common::GrayView{binary_mask.data(), binary_mask.width(), binary_mask.height(), binary_mask.stride()},
+        common::Connectivity::Eight);
+    result.reserve(comps.size());
+    for (const auto& c : comps) {
+        result.push_back({c.x, c.y, c.w, c.h, c.area});
     }
     return result;
 }

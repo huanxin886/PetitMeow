@@ -8,6 +8,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/zh_text.hpp"
 
@@ -101,13 +103,12 @@ bool parse_ratio_token(std::string_view s, int& out_a, int& out_b) {
     std::size_t j = slash + 1;
     while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
     if (i == slash || j == slash + 1) return false;
-    try {
-        out_a = std::stoi(std::string(s.substr(i, slash - i)));
-        out_b = std::stoi(std::string(s.substr(slash + 1, j - (slash + 1))));
-        return out_b > 0 && out_a >= 0;
-    } catch (...) {
-        return false;
-    }
+    const auto a = common::parse_int(s.substr(i, slash - i));
+    const auto b = common::parse_int(s.substr(slash + 1, j - (slash + 1)));
+    if (!a.has_value() || !b.has_value()) return false;
+    out_a = *a;
+    out_b = *b;
+    return out_b > 0 && out_a >= 0;
 }
 
 std::string strip_ratio_and_trim(std::string_view raw) {
@@ -464,10 +465,7 @@ void emit_album_done(TaskContext& ctx,
 }  // namespace album_sync_detail
 
 std::string normalize_album_ocr_name(std::string_view raw, std::string_view category) {
-    std::string out(raw);
-    auto is_ws = [](unsigned char c) { return std::isspace(c) != 0; };
-    while (!out.empty() && is_ws(static_cast<unsigned char>(out.front()))) out.erase(out.begin());
-    while (!out.empty() && is_ws(static_cast<unsigned char>(out.back()))) out.pop_back();
+    std::string out = common::trim_ascii(raw);
     if (out.empty()) return out;
 
     out = album_sync_detail::fold_trad_to_simp_cjk(to_simplified(out));
@@ -509,10 +507,10 @@ bool album_header_matches_local_count(std::string_view header_text, const AlbumL
             ++j;
         }
         std::size_t k = j;
-        while (k < n && std::isspace(static_cast<unsigned char>(header_text[k]))) ++k;
+        while (k < n && common::is_ascii_space(static_cast<unsigned char>(header_text[k]))) ++k;
         if (k < n && header_text[k] == '/') {
             ++k;
-            while (k < n && std::isspace(static_cast<unsigned char>(header_text[k]))) ++k;
+            while (k < n && common::is_ascii_space(static_cast<unsigned char>(header_text[k]))) ++k;
             if (k < n && std::isdigit(static_cast<unsigned char>(header_text[k]))) {
                 int rhs = 0;
                 while (k < n && std::isdigit(static_cast<unsigned char>(header_text[k]))) {

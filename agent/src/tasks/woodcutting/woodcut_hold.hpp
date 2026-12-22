@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "petit/image.hpp"
+#include "petit/nav/task_nav_actions.hpp"
 #include "petit/tasks.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -21,8 +22,7 @@ inline constexpr double kWoodcutPickupRetryWaitS = 0.12;
 inline constexpr int kWoodcutAxeConfirmRechecks = 2;
 inline constexpr double kWoodcutAxeConfirmDelayS = 0.15;
 
-// #1113：校验暗色交互胶囊 OCR 文本是否为允许的砍树交互（拾取/摇树），
-// 显式排除「雪球」与友邻对话/社交胶囊（避免附近存在友邻时误触对话）。
+// #1113：校验暗色交互胶囊 OCR 文本是否为允许的砍树交互（拾取/摇树）。
 bool is_woodcut_interact_pill_allowed(const std::vector<OcrHit>& hits, bool shake) noexcept;
 
 enum class HoldChopStatus {

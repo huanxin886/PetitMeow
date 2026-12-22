@@ -132,25 +132,14 @@ public:
         perception::FramePerception& fp,
         const GuardPolicy& policy);
 
-    [[nodiscard]] const DialogueReboundGuard& rebound_guard() const noexcept { return rebound_guard_; }
     [[nodiscard]] const std::optional<DialogueHit>& last_dialogue_hit() const noexcept { return frame_cache_.hit; }
     [[nodiscard]] bool last_waiting_dots() const noexcept { return frame_cache_.has_waiting_dots; }
     [[nodiscard]] int dark_broadcast_clicks() const noexcept { return dark_broadcast_clicks_; }
-    [[nodiscard]] bool dark_broadcast_tripped() const noexcept { return dark_broadcast_tripped_; }
-    [[nodiscard]] int cream_fallback_clicks() const noexcept { return cream_fallback_clicks_; }
 
     void reset() noexcept;
 
 private:
-    struct FrameKey {
-        std::uint64_t resets = 0;
-        std::uint64_t frame_id = 0;
-        const std::uint8_t* data_ptr = nullptr;
-        int width = 0;
-        int height = 0;
-
-        bool operator==(const FrameKey&) const noexcept = default;
-    };
+    using FrameKey = perception::FramePerception::FrameKey;
 
     struct FrameDetailCache {
         bool valid = false;
@@ -162,10 +151,8 @@ private:
         Image dark_broadcast_gray{};
     };
 
-    [[nodiscard]] static FrameKey make_frame_key(const perception::FramePerception& fp) noexcept;
     [[nodiscard]] static Rect broadcast_ocr_roi(const CoordMapper& mapper);
     [[nodiscard]] static Image extract_broadcast_core_gray(const ImageView& frame, const CoordMapper& mapper);
-    [[nodiscard]] static double mean_absdiff_gray(const ImageView& a, const ImageView& b) noexcept;
 
     void ensure_frame_perceived(perception::FramePerception& fp, const ServiceContext& ctx);
 

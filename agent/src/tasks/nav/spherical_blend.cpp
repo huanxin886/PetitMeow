@@ -7,6 +7,8 @@
 #include <numeric>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+
 namespace petit::nav {
 
 namespace {
@@ -372,7 +374,8 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
                 for (int x = 0; x < tw; ++x) {
                     const std::uint8_t* p = sr + static_cast<std::size_t>(x * sc);
                     grays[k][static_cast<std::size_t>(y * tw + x)] =
-                        (sc >= 3) ? (0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2]) : static_cast<float>(p[0]);
+                        (sc >= 3) ? static_cast<float>(common::luma_rec601(p[0], p[1], p[2]))
+                                  : static_cast<float>(p[0]);
                 }
             }
         }

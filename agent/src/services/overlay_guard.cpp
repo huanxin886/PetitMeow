@@ -28,15 +28,6 @@ bool has_pure_exit_confirm(const std::vector<std::string>& texts) noexcept {
     return false;
 }
 
-std::string strip_ascii_ws(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char c : sv) {
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') out.push_back(static_cast<char>(c));
-    }
-    return out;
-}
-
 std::string join_texts(const std::vector<std::string>& texts) {
     std::string out;
     for (const auto& t : texts) {
@@ -44,6 +35,19 @@ std::string join_texts(const std::vector<std::string>& texts) {
         if (!trimmed.empty()) out.append(trimmed);
     }
     return out;
+}
+
+OverlayVerdict make_payment_blocked_verdict(std::string risk_category,
+                                            std::string matched_text,
+                                            std::string detail) {
+    OverlayVerdict v{};
+    v.kind = OverlayKind::PaymentRiskBlocked;
+    v.error_code = ErrorCode::GuardPaymentRiskBlocked;
+    v.safe_to_act = false;
+    v.risk_category = std::move(risk_category);
+    v.matched_text = std::move(matched_text);
+    v.detail = std::move(detail);
+    return v;
 }
 
 std::optional<OcrHit> find_safe_battle_pass_claim_hit(const std::vector<OcrHit>& hits,
@@ -81,7 +85,7 @@ bool is_reward_owned_detail_hit(const OcrHit& hit, const Rect& owned_roi) {
             return false;
         }
     }
-    const std::string compact = strip_ascii_ws(hit.text);
+    const std::string compact = common::compact_ascii_ws(hit.text);
     constexpr std::string_view kOwnedPrefix = "持有";
     if (compact.size() < kOwnedPrefix.size() ||
         compact.compare(0, kOwnedPrefix.size(), kOwnedPrefix) != 0) {
@@ -116,30 +120,13 @@ OverlayGuard::OverlayGuard(SessionNetworkQuota* shared_quota, OverlayDetectHooks
 
 OverlayGuard::FrameKey OverlayGuard::make_frame_key(const perception::FramePerception& fp,
                                                     const OverlayEvalOptions& opts) noexcept {
-    const ImageView& f = fp.frame();
     return FrameKey{
-        fp.stats().frame_resets,
-        fp.frame_id(),
-        f.data(),
-        f.width(),
-        f.height(),
+        fp.frame_key(),
         opts.check_network_modal,
         opts.require_network_visual_cue,
         opts.check_blocking_overlays,
         opts.check_friend_summary,
         opts.check_incoming_call,
-    };
-}
-
-OverlayGuard::VisualFrameKey OverlayGuard::make_visual_frame_key(
-    const perception::FramePerception& fp) noexcept {
-    const ImageView& f = fp.frame();
-    return VisualFrameKey{
-        fp.stats().frame_resets,
-        fp.frame_id(),
-        f.data(),
-        f.width(),
-        f.height(),
     };
 }
 
@@ -180,7 +167,7 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
     // - 同帧已测过的项绝不重复计算；
     // - 同帧后续变 opts 新开启某项预检时精准补算该项，绝不漏检；
     // - has_blocking_modal 仅反映居中弹窗预检/居中弹窗命中，不被来电或好友总结污染。
-    const VisualFrameKey vkey = make_visual_frame_key(fp);
+    const VisualFrameKey vkey = fp.frame_key();
     if (!visual_state_.valid || !(visual_state_.key == vkey)) {
         visual_state_ = VisualCheckState{};
         visual_state_.valid = true;
@@ -327,16 +314,12 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
         const bool has_strict_pay =
             lexicon.contains_any(pay_check_texts, perception::LexiconCategory::BattlePassPayForbid);
         if (has_pure_exit || has_strict_pay || (bp.is_battle_pass && bp.blocked_by_pay_forbid)) {
-            verdict.kind = OverlayKind::PaymentRiskBlocked;
-            verdict.error_code = ErrorCode::GuardPaymentRiskBlocked;
-            verdict.safe_to_act = false;
-            verdict.risk_category = has_pure_exit ? "pure_exit" : "payment_risk";
-            verdict.matched_text =
-                (bp.is_battle_pass && !bp.matched_forbid.empty()) ? bp.matched_forbid : join_texts(combined_texts);
-            verdict.detail = (bp.is_battle_pass && bp.blocked_by_pay_forbid)
-                                 ? "battle_pass_payment_risk_blocked"
-                                 : (has_pure_exit ? "pure_exit_blocked" : "payment_or_forbid_blocked");
-            return store_and_return(std::move(verdict));
+            return store_and_return(make_payment_blocked_verdict(
+                has_pure_exit ? "pure_exit" : "payment_risk",
+                (bp.is_battle_pass && !bp.matched_forbid.empty()) ? bp.matched_forbid : join_texts(combined_texts),
+                (bp.is_battle_pass && bp.blocked_by_pay_forbid)
+                    ? "battle_pass_payment_risk_blocked"
+                    : (has_pure_exit ? "pure_exit_blocked" : "payment_or_forbid_blocked")));
         }
 
         // 优先级 3：网络断线重连弹窗（内部严格避开左侧退出/取消与付费按钮）。
@@ -357,13 +340,10 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
             has_blocking_overlay_forbid_texts(combined_texts) ||
             lexicon.has_payment_or_forbid_risk(pay_check_texts);
         if (has_exit || has_overlay_forbid) {
-            verdict.kind = OverlayKind::PaymentRiskBlocked;
-            verdict.error_code = ErrorCode::GuardPaymentRiskBlocked;
-            verdict.safe_to_act = false;
-            verdict.risk_category = has_exit ? "pure_exit" : "payment_risk";
-            verdict.matched_text = join_texts(combined_texts);
-            verdict.detail = has_exit ? "pure_exit_blocked" : "payment_or_forbid_blocked";
-            return store_and_return(std::move(verdict));
+            return store_and_return(make_payment_blocked_verdict(
+                has_exit ? "pure_exit" : "payment_risk",
+                join_texts(combined_texts),
+                has_exit ? "pure_exit_blocked" : "payment_or_forbid_blocked"));
         }
 
         // 优先级 4：通行证 / 战令免费安全领取（已排除一切 pay_forbid 词）。

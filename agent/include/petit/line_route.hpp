@@ -79,7 +79,7 @@ std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
                                                  double min_run_px = 36.0,
                                                  double max_slope = 0.65);
 
-// 统一上游 #758 直角弯直行逼近守卫（合并原 WhiteLineCornerApproachState 与 PondCornerApproachGuard）：
+// 统一上游 #758 直角弯直行逼近守卫：
 // 1. 多帧斜率自带水平 0.0 先验中值平滑（median([*slopes, 0.0])），单帧沙地/花丛误读自动衰减、真实斜坡 2 帧收敛；
 // 2. 连续 >= 2 次无进展 (< min_progress) 或总步数达到上限才放弃逼近并交回常规转向；
 // 3. 同时提供逐帧自动评估接口 evaluate_step(...) 与鱼塘细粒度记账接口 observe_slope()/effective_slope()/record_tap_progress()。
@@ -130,8 +130,6 @@ struct CornerApproachGuard {
     [[nodiscard]] int steps() const noexcept { return corner_steps; }
     [[nodiscard]] std::size_t slope_count() const noexcept { return corner_slopes.size(); }
 };
-
-using WhiteLineCornerApproachState = CornerApproachGuard;
 
 Point route_feet(const CoordMapper& mapper);
 

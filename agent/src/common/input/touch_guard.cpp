@@ -1,20 +1,15 @@
 #include "petit/touch_guard.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <string>
+
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 
 BackendMode parse_backend_mode(std::string_view value) {
-    std::string lower;
-    lower.reserve(value.size());
-    for (unsigned char ch : value) {
-        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
-            lower.push_back(static_cast<char>(std::tolower(ch)));
-        }
-    }
+    const std::string lower = common::to_lower_ascii(common::compact_ascii_ws(value));
     if (lower == "root") {
         return BackendMode::Root;
     }

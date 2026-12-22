@@ -31,7 +31,6 @@ Image in_range_bgr(const ImageView& src,
 
 double mask_mean_u8(const ImageView& mask);
 std::vector<Rect> sorted_component_rects(const ImageView& mask);
-double median_value(std::vector<double> vals);
 
 // 求解小规模线性方程组 A x = b（高斯消元+列主元），失败返回 false。
 bool solve_linear_system(std::vector<std::vector<double>> a,

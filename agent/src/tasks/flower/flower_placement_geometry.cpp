@@ -396,7 +396,7 @@ std::optional<Point> FlowerPlacementRunner::measure_covered_corner(Point pt) {
 }
 
 FlowerStack FlowerPlacementRunner::check_recall(const FlowerStack& source) {
-    Image frame = park(true);
+    Image frame = park();
     check_bar(frame);
     check_camera(frame);
     for (const auto& st : vision_.stacks(frame.view())) {
@@ -421,7 +421,7 @@ std::vector<std::optional<Point>> FlowerPlacementRunner::find_site(
     int cols,
     const std::vector<bool>& obstacles,
     const std::set<std::string>& preferred_names) {
-    Image base = park(true);
+    Image base = park();
     check_bar(base);
     map_frame_ = base;
 

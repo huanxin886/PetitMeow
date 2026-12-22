@@ -1797,15 +1797,12 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
             if (!sf.committed) fs::remove(sf.tmp, rm_ec);
         }
     };
-    auto move_replace_sync = [](const fs::path& src_p, const fs::path& dst_p) -> Result<bool> {
-        return atomic_replace_file(src_p, dst_p);
-    };
     auto rollback_sync = [&]() {
         std::error_code rb_ec;
         for (const auto& sf : staged_sync) {
             if (sf.committed) {
                 if (sf.had_backup) {
-                    (void)move_replace_sync(sf.bak, sf.dst);
+                    (void)atomic_replace_file(sf.bak, sf.dst);
                 } else {
                     fs::remove(sf.dst, rb_ec);
                 }
@@ -1931,7 +1928,7 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
         }
     }
     for (auto& sf : staged_sync) {
-        auto rep = move_replace_sync(sf.tmp, sf.dst);
+        auto rep = atomic_replace_file(sf.tmp, sf.dst);
         if (!rep.ok()) {
             rollback_sync();
             return Result<CacheSnapshot>::failure(rep.error);

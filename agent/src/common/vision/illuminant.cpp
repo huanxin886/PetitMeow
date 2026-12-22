@@ -4,6 +4,8 @@
 #include <cmath>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+
 namespace petit {
 
 namespace {
@@ -33,7 +35,7 @@ void classify_cast(const Vec3f& mean_bgr,
                            ((mr - mb) >= 42.0) &&
                            (((mr - mg) >= 38.0) || (r_over_g >= 1.32));
 
-    const double mean_lum = 0.114 * mb + 0.587 * mg + 0.299 * mr;
+    const double mean_lum = common::luma_rec601_f(mb, mg, mr);
     if (out_is_strong_sunset || (pr / std::max(pb, 1.0) >= 1.32 && pr >= pg * 1.06)) {
         if (pb >= pg * 1.06 && pr >= pg * 1.15) {
             out_cast = IlluminantCast::PinkDusk;
@@ -149,7 +151,7 @@ IlluminantEstimate estimate_scene_illuminant(const ImageView& bgr, const ImageVi
         sum_b += px.b;
         sum_g += px.g;
         sum_r += px.r;
-        lum.push_back(0.114 * px.b + 0.587 * px.g + 0.299 * px.r);
+        lum.push_back(common::luma_rec601_f(px.b, px.g, px.r));
     }
     const double inv_n = 1.0 / static_cast<double>(pixels.size());
     est.mean_bgr = {sum_b * inv_n, sum_g * inv_n, sum_r * inv_n};

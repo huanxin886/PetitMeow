@@ -10,6 +10,7 @@
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/color.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
@@ -456,52 +457,9 @@ bool has_dark_right_pill(const ImageView& bgr, const CoordMapper& mapper, double
 }
 
 bool is_blank_or_flat_splash(const ImageView& fv, double* out_center_std = nullptr) {
-    if (fv.empty() || fv.width() <= 0 || fv.height() <= 0) return true;
-    const int step = std::max(4, std::min(fv.width(), fv.height()) / 90);
-    const int ch = fv.channels();
-    int total = 0;
-    int white_cnt = 0;
-    int black_cnt = 0;
-    double sum = 0.0;
-    double sq = 0.0;
-    int center_cnt = 0;
-    const int cx0 = fv.width() / 5;
-    const int cx1 = fv.width() * 4 / 5;
-    const int cy0 = fv.height() / 5;
-    const int cy1 = fv.height() * 4 / 5;
-    for (int y = 0; y < fv.height(); y += step) {
-        const std::uint8_t* row = fv.row(y);
-        for (int x = 0; x < fv.width(); x += step) {
-            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-            double lum = 0.0;
-            if (ch >= 3) {
-                const int b = p[0], g = p[1], r = p[2];
-                if (b >= 238 && g >= 238 && r >= 238) ++white_cnt;
-                if (b <= 18 && g <= 18 && r <= 18) ++black_cnt;
-                lum = common::luma_rec601(p[0], p[1], p[2]);
-            } else {
-                const int v = p[0];
-                if (v >= 238) ++white_cnt;
-                if (v <= 18) ++black_cnt;
-                lum = static_cast<double>(v);
-            }
-            ++total;
-            if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
-                sum += lum;
-                sq += lum * lum;
-                ++center_cnt;
-            }
-        }
-    }
-    const double white_ratio = (total > 0) ? (static_cast<double>(white_cnt) / static_cast<double>(total)) : 0.0;
-    const double black_ratio = (total > 0) ? (static_cast<double>(black_cnt) / static_cast<double>(total)) : 0.0;
-    double cstd = 0.0;
-    if (center_cnt > 0) {
-        const double mean = sum / static_cast<double>(center_cnt);
-        cstd = std::sqrt(std::max(0.0, sq / static_cast<double>(center_cnt) - mean * mean));
-    }
-    if (out_center_std != nullptr) *out_center_std = cstd;
-    return white_ratio >= 0.72 || black_ratio >= 0.72;
+    const common::SplashFrameStats stats = common::sample_splash_frame_stats(fv);
+    if (out_center_std != nullptr) *out_center_std = stats.center_std;
+    return stats.is_black_or_white(0.72);
 }
 
 struct HardBlockMatch {
@@ -598,46 +556,65 @@ PostReconnectOverlayResult try_dismiss_post_reconnect_overlay(TaskContext& ctx, 
     PostReconnectOverlayResult out{};
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock || fv.empty()) return out;
 
-    // 前置全量硬阻断预检：在调用 dismiss_blocking_overlay_if_safe 或任何点击之前，
-    // 先联合扫描 blocking_prompt / blocking_modal / popup_roi，命中三类硬阻断词立即零点击上报 Fatal。
+    // 共享单帧 FramePerception + L2 OverlayGuard：前置硬阻断预检与安全弹窗清理共享同一份 ROI OCR 缓存，零重复扫描。
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    perception::FramePerception fp;
+    fp.reset_for_frame(fv, 1);
+
     const Rect popup_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -260.0, -200.0, 520.0, 170.0});
-    const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_prompt"));
-    const auto modal_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"));
-    const auto popup_hits = detail::ocr_roi(ctx, fv, popup_roi);
+    const auto prompt_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("blocking_prompt"));
+    const auto modal_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("blocking_modal"));
+    const auto popup_res = fp.get_ocr_roi(sctx.ocr, popup_roi);
 
     std::string combined;
-    auto append_hits = [&](const std::vector<OcrHit>& hs) {
-        for (const auto& h : hs) {
+    auto append_hits = [&](const Result<std::vector<OcrHit>>& r) {
+        if (!r.ok()) return;
+        for (const auto& h : r.value) {
             if (!h.text.empty()) combined += h.text;
         }
     };
-    append_hits(prompt_hits);
-    append_hits(modal_hits);
-    append_hits(popup_hits);
+    append_hits(prompt_res);
+    append_hits(modal_res);
+    append_hits(popup_res);
 
     out.blocked = match_hard_block_keywords(combined);
     if (out.blocked.kind != NetworkModalKind::None) {
         return out;
     }
 
-    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-        out.dismissed = true;
-        return out;
-    }
-    for (const auto& h : popup_hits) {
-        if (common::contains_any(h.text, kContinuePopupKeywords)) {
-            const Point pt = reward_blank_point(*ctx.mapper);
-            (void)ctx.touch->click(pt.x, pt.y);
-            ctx.clock->sleep_s(0.45);
-            if (ctx.frames) {
-                const auto gd = guard_post_reward_click(ctx, /*max_taps=*/2, /*allow_back_fallback=*/true);
-                if (gd.blocked_unsafe || gd.limit_exceeded) {
-                    out.dismissed = false;
-                    return out;
-                }
-            }
+    services::OverlayGuard ov_guard{};
+    services::OverlayEvalOptions opts{};
+    opts.check_network_modal = false;
+    opts.check_incoming_call = false;
+    opts.check_blocking_overlays = true;
+    opts.check_friend_summary = true;
+    const services::OverlayVerdict v = ov_guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+    if (v.detected() && v.safe_to_act) {
+        const services::OverlayHandleResult h = ov_guard.handle_overlay(sctx, fp, v, policy);
+        if (h.handled && !h.blocked_unsafe && (h.cleared || ctx.should_stop())) {
             out.dismissed = true;
             return out;
+        }
+    }
+    if (popup_res.ok()) {
+        for (const auto& h : popup_res.value) {
+            if (common::contains_any(h.text, kContinuePopupKeywords)) {
+                const Point pt = services::reward_safe_blank_point(*ctx.mapper);
+                (void)ctx.touch->click(pt.x, pt.y);
+                ctx.clock->sleep_s(0.45);
+                if (ctx.frames) {
+                    const auto gd = ov_guard.dismiss_reward_popup_loop(
+                        sctx, fp, policy, /*max_taps=*/2, /*assume_already_clicked=*/true);
+                    if (gd.blocked_unsafe || (!gd.cleared && !ctx.should_stop())) {
+                        out.dismissed = false;
+                        return out;
+                    }
+                }
+                out.dismissed = true;
+                return out;
+            }
         }
     }
     return out;

@@ -9,6 +9,21 @@
 
 namespace petit::pond_internal {
 
+namespace {
+
+// 计算 PR #805/#884/#887 鱼塘原地连抛二次复核等待时长：
+// CenterRecheck/FlickCast/AdaptiveFlick/IndependentReticle 按扫描耗时动态压缩至 [0.036s, 0.075s]，其余策略维持 0.120s。
+double compute_pond_chain_recheck_delay_s(double scan_elapsed_s, CastStrategy strategy) noexcept {
+    if (strategy == CastStrategy::CenterRecheck || strategy == CastStrategy::FlickCast ||
+        strategy == CastStrategy::AdaptiveFlick || strategy == CastStrategy::IndependentReticle) {
+        const double clamped_scan = std::max(0.0, scan_elapsed_s);
+        return std::clamp(0.075 - clamped_scan, 0.036, 0.075);
+    }
+    return 0.120;
+}
+
+} // namespace
+
 PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) {
     const ImageView frame = ts.frame;
     const auto& scene = ts.scene;

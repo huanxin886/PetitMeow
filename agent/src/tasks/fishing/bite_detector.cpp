@@ -5,13 +5,14 @@
 #include <cmath>
 #include <tuple>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 constexpr int kRingOuterSamples = 32;
 constexpr int kWaveOuterSamples = 24;
 constexpr int kRingInnerSamples = 18;

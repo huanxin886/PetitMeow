@@ -55,7 +55,7 @@ private:
     void click_pt(Point pt, double post_delay = 0.55);
     void swipe_pts(Point from, Point to, int duration_ms, int contact = 0, double post_delay = 0.36);
     void move_held(Point pt, double delay = 0.18);
-    Image park(bool clear_grid = false);
+    Image park();
     std::optional<FlowerGrid> detect_grid(const Image& frame, Point cursor) const;
 
     Point wait_camera_icon(std::string_view name, const char* err);
@@ -65,7 +65,7 @@ private:
     Image open_flowers(Image frame, bool do_reset_heading = false);
     void check_bar(const Image& frame) const;
     void check_camera(const Image& frame) const;
-    void prepare_camera(int rows, int cols);
+    void prepare_camera();
 
     void skip_target(const FlowerTarget& target);
     bool place_one(const FlowerTarget& target, Point pos, FlowerStack source);

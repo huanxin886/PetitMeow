@@ -2106,6 +2106,97 @@ PETIT_TEST(PondOverlayGuardAllowsVisibleMainWorldToolbarWhenRodIconMisses) {
     EXPECT_EQ(final_oc, detail::PondPopupGuardOutcome::OverlayBlocked);
 }
 
+// 回归：guard_pond_patrol_overlay 必须复用跨帧会话级 DialogueService/OverlayGuard，
+// 连续 2 帧 Choice 对话在第 1 帧 ChoiceSettling 时不累加失败计数、第 2 帧稳定收敛点击选项，不得误报 OverlayBlocked。
+PETIT_TEST(PondOverlayGuardChoiceDialogueConvergesWithoutOverlayBlocked) {
+    PondFixture f;
+    VirtualJoystick stick(f.touch, f.mapper, f.clock);
+    Image frame(1280, 720, 3);
+    frame.fill_bgr(55, 168, 72);
+    f.hud.idle = false;
+    f.hud.rod = false;
+    DialogueDetector dummy_dialogue{};
+    f.ctx.dialogue = &dummy_dialogue;
+
+    const Rect choice_box{700, 400, 180, 48};
+    const Rect choice_box2{700, 460, 180, 48};
+    f.ocr.fn = [&](const Rect&) -> std::vector<OcrHit> {
+        return {OcrHit{"继续聊天", choice_box, 0.99}};
+    };
+
+    auto make_choice_hooks = [&]() {
+        services::DialogueDetectHooks hooks{};
+        hooks.detect = [&](const ImageView&, const CoordMapper&) -> std::optional<DialogueHit> {
+            DialogueHit hit{};
+            hit.kind = DialogueKind::Choice;
+            hit.box = choice_box;
+            hit.choice_boxes = {choice_box, choice_box2};
+            hit.cc_score = 0.95;
+            return hit;
+        };
+        hooks.compute_ink_signature = [](const ImageView&, const CoordMapper&) -> BubbleInkSignature {
+            BubbleInkSignature sig{};
+            sig.valid = true;
+            sig.grid.fill(1);
+            return sig;
+        };
+        return hooks;
+    };
+
+    // 1. 显式传入会话级 OverlayGuard + DialogueService：第 1 帧 ChoiceSettling 零点击不记失败，第 2 帧稳定收敛点击选项。
+    {
+        services::OverlayGuard ov_guard{};
+        services::DialogueService dlg_svc{make_choice_hooks()};
+        detail::PondPopupGuardState st{};
+
+        const auto oc1 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, /*allow_blurred_rod_hint=*/true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc1, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 0);
+        EXPECT_EQ(st.consecutive_skip_ticks, 0);
+        EXPECT_EQ(st.dialogue_recovery_failures, 0);
+
+        const auto oc2 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, /*allow_blurred_rod_hint=*/true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc2, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 1);
+        EXPECT_EQ(f.backend.click_points.back().x, choice_box.center().x);
+        EXPECT_EQ(f.backend.click_points.back().y, choice_box.center().y);
+        EXPECT_EQ(st.dialogue_recovery_failures, 0);
+
+        // 连续多轮 Choice 均稳定收敛，绝不因局部重建 DialogueService 而卡死触发 OverlayBlocked。
+        for (int round = 0; round < 7; ++round) {
+            const int clicks_before = f.backend.clicks;
+            const auto s1 = detail::guard_pond_patrol_overlay(
+                f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+            EXPECT_EQ(s1, detail::PondPopupGuardOutcome::Continue);
+            EXPECT_EQ(f.backend.clicks, clicks_before);
+            const auto s2 = detail::guard_pond_patrol_overlay(
+                f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+            EXPECT_EQ(s2, detail::PondPopupGuardOutcome::Continue);
+            EXPECT_EQ(f.backend.clicks, clicks_before + 1);
+        }
+    }
+
+    // 2. 即使已接近 12 帧遮挡阈值，ChoiceSettling 帧也不得累加失败计数或误报 OverlayBlocked。
+    {
+        f.backend.clicks = 0;
+        f.backend.click_points.clear();
+        services::OverlayGuard ov_guard{};
+        services::DialogueService dlg_svc{make_choice_hooks()};
+        detail::PondPopupGuardState st{};
+        st.consecutive_skip_ticks = 11;
+        st.dialogue_recovery_failures = 1;
+
+        const auto oc1 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc1, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 0);
+        EXPECT_EQ(st.consecutive_skip_ticks, 11);
+        EXPECT_EQ(st.dialogue_recovery_failures, 1);
+    }
+}
+
 // 回归：鱼塘沿线钓鱼默认开启 auto_lock_pitch，开局自动压俯视角，且钓完鱼返回主世界后自动恢复俯视角。
 PETIT_TEST(PondStartupAndPostFishingAutoLockTopDownPitch) {
     // 1. 配置默认值与类型校验

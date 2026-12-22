@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
 namespace petit::services {
@@ -35,17 +36,6 @@ bool has_broadcast_keyword(const std::vector<std::string>& texts) noexcept {
 
 DialogueService::DialogueService(DialogueDetectHooks hooks) : hooks_(std::move(hooks)) {}
 
-DialogueService::FrameKey DialogueService::make_frame_key(const perception::FramePerception& fp) noexcept {
-    const ImageView& f = fp.frame();
-    return FrameKey{
-        fp.stats().frame_resets,
-        fp.frame_id(),
-        f.data(),
-        f.width(),
-        f.height(),
-    };
-}
-
 Rect DialogueService::broadcast_ocr_roi(const CoordMapper& mapper) {
     return mapper.map_roi({Anchor::BottomCenter, -460.0, -210.0, 920.0, 200.0});
 }
@@ -68,26 +58,8 @@ Image DialogueService::extract_broadcast_core_gray(const ImageView& frame, const
     return resize(gray.view(), 64, 16, InterpMode::Area);
 }
 
-double DialogueService::mean_absdiff_gray(const ImageView& a, const ImageView& b) noexcept {
-    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height()) {
-        return 255.0;
-    }
-    double sum = 0.0;
-    const int w = a.width();
-    const int h = a.height();
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* ra = a.row(y);
-        const std::uint8_t* rb = b.row(y);
-        for (int x = 0; x < w; ++x) {
-            sum += std::abs(static_cast<int>(ra[x]) - static_cast<int>(rb[x]));
-        }
-    }
-    const double n = static_cast<double>(w) * static_cast<double>(h);
-    return (n > 0.0) ? (sum / n) : 255.0;
-}
-
 void DialogueService::ensure_frame_perceived(perception::FramePerception& fp, const ServiceContext& ctx) {
-    const FrameKey key = make_frame_key(fp);
+    const FrameKey key = fp.frame_key();
     if (frame_cache_.valid && frame_cache_.key == key && fp.cached_dialogue().has_value()) {
         return;
     }
@@ -210,7 +182,7 @@ DialogueVerdict DialogueService::evaluate(
         return verdict;
     }
 
-    const FrameKey key = make_frame_key(fp);
+    const FrameKey key = fp.frame_key();
     ensure_frame_perceived(fp, ctx);
 
     const bool is_new_frame = !last_state_frame_valid_ || !(last_state_frame_key_ == key);
@@ -506,8 +478,11 @@ DialogueVerdict DialogueService::evaluate(
                 frame_cache_.dark_gray_computed = true;
             }
             if (!last_dark_broadcast_gray_.empty() && !frame_cache_.dark_broadcast_gray.empty() &&
-                mean_absdiff_gray(last_dark_broadcast_gray_.view(), frame_cache_.dark_broadcast_gray.view()) <
-                    kDarkBroadcastMinDiff) {
+                common::mean_absdiff_roi_gray(last_dark_broadcast_gray_.view(),
+                                              frame_cache_.dark_broadcast_gray.view(),
+                                              {},
+                                              1,
+                                              255.0) < kDarkBroadcastMinDiff) {
                 dark_broadcast_tripped_ = true;
                 verdict.status = DialogueStatus::DarkBroadcastTripped;
                 verdict.dark_broadcast_clicks = dark_broadcast_clicks_;

@@ -111,13 +111,6 @@ struct OverlayVerdict {
     std::string detail;
 
     [[nodiscard]] bool detected() const noexcept { return kind != OverlayKind::None; }
-    [[nodiscard]] bool is_payment_blocked() const noexcept {
-        return kind == OverlayKind::PaymentRiskBlocked ||
-               error_code == ErrorCode::GuardPaymentRiskBlocked;
-    }
-    [[nodiscard]] bool is_network_circuit_open() const noexcept {
-        return error_code == ErrorCode::GuardNetworkCircuitOpen;
-    }
 };
 
 // 弹窗受控处置结果。
@@ -165,9 +158,6 @@ public:
     explicit OverlayGuard(SessionNetworkQuota* shared_quota = nullptr,
                           OverlayDetectHooks hooks = {});
 
-    void set_shared_quota(SessionNetworkQuota* quota) noexcept {
-        quota_ = (quota != nullptr) ? quota : &shared_session_network_quota();
-    }
     void set_hooks(OverlayDetectHooks hooks) { hooks_ = std::move(hooks); }
     [[nodiscard]] SessionNetworkQuota& quota() noexcept { return *quota_; }
     [[nodiscard]] const SessionNetworkQuota& quota() const noexcept { return *quota_; }
@@ -202,11 +192,7 @@ public:
 
 private:
     struct FrameKey {
-        std::uint64_t resets = 0;
-        std::uint64_t frame_id = 0;
-        const std::uint8_t* data_ptr = nullptr;
-        int width = 0;
-        int height = 0;
+        perception::FramePerception::FrameKey frame{};
         bool check_network = false;
         bool require_net_cue = false;
         bool check_blocking = false;
@@ -216,15 +202,7 @@ private:
         bool operator==(const FrameKey&) const noexcept = default;
     };
 
-    struct VisualFrameKey {
-        std::uint64_t resets = 0;
-        std::uint64_t frame_id = 0;
-        const std::uint8_t* data_ptr = nullptr;
-        int width = 0;
-        int height = 0;
-
-        bool operator==(const VisualFrameKey&) const noexcept = default;
-    };
+    using VisualFrameKey = perception::FramePerception::FrameKey;
 
     struct VisualCheckState {
         bool valid = false;
@@ -243,7 +221,6 @@ private:
 
     [[nodiscard]] static FrameKey make_frame_key(const perception::FramePerception& fp,
                                                  const OverlayEvalOptions& opts) noexcept;
-    [[nodiscard]] static VisualFrameKey make_visual_frame_key(const perception::FramePerception& fp) noexcept;
 
     [[nodiscard]] OverlayHandleResult handle_network_disconnect(
         ServiceContext& ctx,

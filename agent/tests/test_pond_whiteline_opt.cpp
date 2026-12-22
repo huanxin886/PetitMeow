@@ -105,86 +105,37 @@ PETIT_TEST(PondSkipAuditTracker_RateLimitsAndFlushesSuppressedCount) {
 }
 
 PETIT_TEST(PondCornerGeometry_SlopeAndAheadValidation) {
-    const PondCornerPoint player{640.0, 450.0};
+    const CornerPoint player{640.0, 450.0};
+    constexpr double kMinRun = 60.0;
+    constexpr double kMaxSlope = 0.45;
 
     // 水平前出腿：near=(700, 350), far=(820, 350) -> slope=0.0, ahead=100px。
-    const auto level_slope = pond_corner_leg_slope({700.0, 350.0}, {820.0, 350.0}, player, true, false);
+    const auto level_slope = corner_leg_slope({700.0, 350.0}, {820.0, 350.0}, player, kMinRun, kMaxSlope);
     EXPECT_TRUE(level_slope.has_value());
     EXPECT_NEAR(*level_slope, 0.0, 1e-6);
 
-    const auto level_ahead = pond_corner_ahead_px({700.0, 350.0}, {820.0, 350.0}, player, true, false);
+    const auto level_ahead = corner_ahead_px({700.0, 350.0}, {820.0, 350.0}, player, std::nullopt, kMinRun, kMaxSlope);
     EXPECT_TRUE(level_ahead.has_value());
     EXPECT_NEAR(*level_ahead, 100.0, 1e-6);
 
     // 倾斜前出腿（slope=0.25）及覆盖斜率（0.0）验证。
-    const auto tilted_slope = pond_corner_leg_slope({700.0, 350.0}, {820.0, 380.0}, player, true, false);
+    const auto tilted_slope = corner_leg_slope({700.0, 350.0}, {820.0, 380.0}, player, kMinRun, kMaxSlope);
     EXPECT_TRUE(tilted_slope.has_value());
     EXPECT_NEAR(*tilted_slope, 0.25, 1e-6);
 
-    const auto raw_ahead = pond_corner_ahead_px({700.0, 350.0}, {820.0, 380.0}, player, true, false);
+    const auto raw_ahead = corner_ahead_px({700.0, 350.0}, {820.0, 380.0}, player, std::nullopt, kMinRun, kMaxSlope);
     EXPECT_TRUE(raw_ahead.has_value());
     // player.y - (350 + (640 - 700) * 0.25) = 450 - (350 - 15) = 115.0
     EXPECT_NEAR(*raw_ahead, 115.0, 1e-6);
 
-    const auto overridden_ahead = pond_corner_ahead_px({700.0, 350.0}, {820.0, 380.0}, player, true, false, 0.0);
+    const auto overridden_ahead = corner_ahead_px({700.0, 350.0}, {820.0, 380.0}, player, 0.0, kMinRun, kMaxSlope);
     EXPECT_TRUE(overridden_ahead.has_value());
     EXPECT_NEAR(*overridden_ahead, 100.0, 1e-6);
 
-    // 异常几何拦截：丢线、死胡同、横跨 <60px、方向相背、斜率 >0.45。
-    EXPECT_FALSE(pond_corner_leg_slope({700.0, 350.0}, {820.0, 350.0}, player, false, false).has_value());
-    EXPECT_FALSE(pond_corner_leg_slope({700.0, 350.0}, {820.0, 350.0}, player, true, true).has_value());
-    EXPECT_FALSE(pond_corner_leg_slope({700.0, 350.0}, {750.0, 350.0}, player, true, false).has_value());
-    EXPECT_FALSE(pond_corner_leg_slope({700.0, 350.0}, {600.0, 350.0}, player, true, false).has_value());
-    EXPECT_FALSE(pond_corner_leg_slope({700.0, 350.0}, {800.0, 410.0}, player, true, false).has_value());
-}
-
-PETIT_TEST(PondCornerApproachGuard_MedianPriorAndReset) {
-    PondCornerApproachGuard guard;
-    EXPECT_NEAR(guard.effective_slope(), 0.0, 1e-6);
-
-    // 单帧浅色地面误读 0.40：与水平 0.0 先验取中位数，衰减至 0.20。
-    guard.observe_slope(0.40);
-    EXPECT_NEAR(guard.effective_slope(), 0.20, 1e-6);
-
-    // 下一帧恢复水平 0.0：median([0.0, 0.0, 0.40]) = 0.0，完全滤除单帧噪声。
-    guard.observe_slope(0.0);
-    EXPECT_NEAR(guard.effective_slope(), 0.0, 1e-6);
-
-    // 暂停/丢线 reset 后进入真实倾斜弯道（连续两帧 0.30）：median([0.0, 0.30, 0.30]) = 0.30。
-    guard.reset();
-    EXPECT_EQ(guard.slope_count(), 0u);
-    guard.observe_slope(0.30);
-    guard.observe_slope(0.30);
-    EXPECT_NEAR(guard.effective_slope(), 0.30, 1e-6);
-}
-
-PETIT_TEST(PondCornerApproachGuard_StallTapsAndMaxSteps) {
-    PondCornerApproachGuard guard;
-
-    // 仅 1 次未推进 (<8px) 不放弃，允许继续点按。
-    EXPECT_TRUE(guard.record_tap_progress(120.0, 116.0));
-    EXPECT_EQ(guard.stall_taps(), 1);
-    EXPECT_FALSE(guard.skipped());
-
-    // 有效推进 (>=8px) 清零停滞计数。
-    EXPECT_TRUE(guard.record_tap_progress(116.0, 96.0));
-    EXPECT_EQ(guard.stall_taps(), 0);
-    EXPECT_FALSE(guard.skipped());
-
-    // 连续 2 次未推进触发放弃回退。
-    EXPECT_TRUE(guard.record_tap_progress(96.0, 92.0));
-    EXPECT_FALSE(guard.record_tap_progress(92.0, 88.0));
-    EXPECT_TRUE(guard.skipped());
-    EXPECT_EQ(guard.stall_taps(), kPondCornerStallTaps);
-
-    // 持续推进但达到最大步数上限 (6) 也强制停止接近。
-    guard.reset();
-    for (int i = 0; i < kPondCornerMaxSteps - 1; ++i) {
-        EXPECT_TRUE(guard.record_tap_progress(180.0 - i * 15.0, 165.0 - i * 15.0));
-    }
-    EXPECT_FALSE(guard.record_tap_progress(105.0, 90.0));
-    EXPECT_TRUE(guard.skipped());
-    EXPECT_EQ(guard.steps(), kPondCornerMaxSteps);
+    // 异常几何拦截：横跨 <60px、方向相背、斜率 >0.45。
+    EXPECT_FALSE(corner_leg_slope({700.0, 350.0}, {750.0, 350.0}, player, kMinRun, kMaxSlope).has_value());
+    EXPECT_FALSE(corner_leg_slope({700.0, 350.0}, {600.0, 350.0}, player, kMinRun, kMaxSlope).has_value());
+    EXPECT_FALSE(corner_leg_slope({700.0, 350.0}, {800.0, 410.0}, player, kMinRun, kMaxSlope).has_value());
 }
 
 PETIT_TEST(PondFastAimWindow_ContractsOnFastHitsAndResetsOnTimeout) {

@@ -3,15 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "../task_internal.hpp"
-#include "petit/axe_probe.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/common/math/angle.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
@@ -19,18 +18,16 @@
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
-#include "petit/perception/lexicon/ui_lexicon.hpp"
-#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
-#include "petit/services/eat_service.hpp"
+#include "petit/pitch_control.hpp"
 #include "woodcut_hold.hpp"
+#include "woodcut_session_ops.hpp"
 
 namespace petit::nav {
 namespace {
 
 using Config = AutoWoodcuttingConfig;
-constexpr double kPi = std::numbers::pi;
 
 enum class LowAngleHarvestOutcome {
     Done,
@@ -43,12 +40,8 @@ public:
         : ctx(c),
           cfg(config),
           joy(*c.touch, *c.mapper, *c.clock),
-          safe(c.mapper->safe_rect()),
-          width(c.mapper->frame_width()),
-          height(c.mapper->frame_height()),
-          scale(safe.h / 720.0),
-          deadline(now() + 60.0 * cfg.effective_max_total_minutes()),
-          station_deadline(now() + cfg.nav_timeout_per_tree_s) {
+          ops_(c, config, "低俯角砍树"),
+          station_deadline(ops_.now() + cfg.nav_timeout_per_tree_s) {
         joy.set_external_stop_probe([this] { return stopped(); });
     }
 
@@ -76,15 +69,49 @@ public:
         petit::detail::emit_woodcutting_progress(ctx, 0, "confirmed");
 
         auto reset_pitch = [&](double target_pitch_u, double step_wait_s) {
-            constexpr int kPitchChunks = 3;
-            for (int i = 0; i < kPitchChunks && !stopped(); ++i) {
-                (void)joy.drag_camera(0.0, +180.0, 6, 0.020, /*resume_move=*/false);
-                wait(step_wait_s);
+            // 接入闭环 PitchController 控俯仰，确保单段垂直拖拽严格不超过 VirtualJoystick::kMaxCameraSegDy720 (130px)。
+            if (!pitch_ctrl_.has_value()) {
+                PitchControlConfig pcfg{};
+                pcfg.step_dy = 120.0;
+                pcfg.max_step_dy = VirtualJoystick::kMaxCameraSegDy720;
+                pcfg.step_settle_s = step_wait_s;
+                pcfg.down_drag_sign = +1;
+                pcfg.auto_detect_polarity = false;
+                PitchControlIO pio{};
+                pio.send_dy = [this](double dy_720) -> bool {
+                    if (stopped()) return false;
+                    const double clamped = std::clamp(
+                        dy_720, -VirtualJoystick::kMaxCameraSegDy720, VirtualJoystick::kMaxCameraSegDy720);
+                    return joy.drag_camera(0.0, clamped, 6, 0.020, /*resume_move=*/false);
+                };
+                pio.capture = [this]() -> std::optional<Image> {
+                    Image f = capture();
+                    if (f.empty()) return std::nullopt;
+                    return f;
+                };
+                pio.sleep_s = [this](double s) { wait(s); };
+                pio.now_s = [this]() { return now(); };
+                pio.is_stopped = [this]() { return stopped(); };
+                pitch_ctrl_.emplace(std::move(pio), pcfg);
             }
-            const double chunk_dy = (-target_pitch_u * 380.0) / static_cast<double>(kPitchChunks);
-            for (int i = 0; i < kPitchChunks && !stopped(); ++i) {
-                (void)joy.drag_camera(0.0, chunk_dy, 6, 0.020, /*resume_move=*/false);
-                wait(step_wait_s);
+            const PitchMoveResult pr = pitch_ctrl_->set_pitch(target_pitch_u, /*reanchor=*/true);
+            if (!pr.succeeded && !stopped()) {
+                // 低纹理/无光流场景回退分段压俯仰：每段严格遵守 |dy| <= 120px <= kMaxCameraSegDy720。
+                auto drag_pitch_clamped = [&](double total_dy) {
+                    const double abs_dy = std::abs(total_dy);
+                    if (abs_dy <= 1e-3) return;
+                    const int chunks = std::max(1, static_cast<int>(std::ceil(abs_dy / 120.0)));
+                    const double seg_dy = std::clamp(
+                        total_dy / static_cast<double>(chunks),
+                        -VirtualJoystick::kMaxCameraSegDy720,
+                        VirtualJoystick::kMaxCameraSegDy720);
+                    for (int i = 0; i < chunks && !stopped(); ++i) {
+                        (void)joy.drag_camera(0.0, seg_dy, 6, 0.020, /*resume_move=*/false);
+                        wait(step_wait_s);
+                    }
+                };
+                drag_pitch_clamped(+540.0);
+                drag_pitch_clamped(-target_pitch_u * 380.0);
             }
             wait(0.15);
         };
@@ -166,7 +193,7 @@ public:
                 if (centroid.valid && centroid.count >= 120) {
                     const double err_x = centroid.cx_px - 640.0;
                     if (std::abs(err_x) >= 65.0) {
-                        const double step_angle = (err_x > 0.0) ? 0.0 : kPi;
+                        const double step_angle = (err_x > 0.0) ? 0.0 : common::kPi;
                         for (int step = 0; step < 2 && !stopped(); ++step) {
                             (void)joy.step_move(step_angle, 0.78, 0.20, true);
                             joy.release_all(TouchReleaseReason::Interact);
@@ -301,7 +328,7 @@ public:
                         petit::detail::emit_info(
                             ctx, "白线砍树（低俯角倒走）：白线底部疑似被掉落物遮挡，短步倒退复核延续……");
                     }
-                    if (stopped() || !joy.step_move(kPi * 0.5, 0.85, kEndProbeStepS, true)) {
+                    if (stopped() || !joy.step_move(common::kPi * 0.5, 0.85, kEndProbeStepS, true)) {
                         if (custom_deadline_reached()) {
                             joy.release_all();
                             return complete("已达自定义最长时长");
@@ -323,21 +350,14 @@ public:
             }
             dead_end_hits = 0;
 
-            // 3. 90° 拐角分支检测 -> 平滑转动视角约 90°。
+            // 3. 90° 拐角分支检测 -> 统一走 drag_yaw_deg 平滑转动视角 90°。
             if (obs.branch_side != 0 && !obs.bottom_continues) {
                 lost_frames = 0;
                 end_probe_count = 0;
                 consec_recenters = 0;
                 consec_yaw_trims = 0;
                 joy.release_all(TouchReleaseReason::SharpTurn);
-                const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-                const double total_dx = (90.0 / deg_per_px) * static_cast<double>(obs.turn_sign);
-                constexpr int kTurnChunks = 4;
-                const double chunk_dx = total_dx / static_cast<double>(kTurnChunks);
-                for (int i = 0; i < kTurnChunks && !stopped(); ++i) {
-                    (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.020, /*resume_move=*/false);
-                    wait(0.05);
-                }
+                drag_yaw_deg(90.0 * static_cast<double>(obs.turn_sign));
                 wait(0.15);
                 continue;
             }
@@ -351,7 +371,7 @@ public:
                 consec_recoveries = 0;
                 const double lat_err = obs.rail_x_at_feet - 640.0;
                 if (std::abs(lat_err) > 56.0 && consec_recenters < 1) {
-                    const double recenter_angle = (lat_err > 0.0) ? 0.0 : kPi;
+                    const double recenter_angle = (lat_err > 0.0) ? 0.0 : common::kPi;
                     const double dur = (std::abs(lat_err) > 68.0) ? 0.16 : 0.11;
                     if (stopped() || !joy.step_move(recenter_angle, 0.72, dur, true)) {
                         return fail("低俯角横向回中触控未完成");
@@ -365,7 +385,13 @@ public:
                     std::abs(obs.rail_angle_deg) > 5.5 && consec_yaw_trims < 2) {
                     const double raw_dx = std::clamp(std::abs(obs.rail_angle_deg) * 3.5, 12.0, 90.0);
                     const double signed_dx = (obs.rail_angle_deg > 0.0) ? raw_dx : -raw_dx;
-                    (void)joy.drag_camera(signed_dx, 0.0, 6, 0.020, /*resume_move=*/false);
+                    SegmentedYawConfig trim_cfg{};
+                    trim_cfg.max_seg_px = 130.0;
+                    trim_cfg.min_rem_px = 1e-3;
+                    trim_cfg.steps = 6;
+                    trim_cfg.step_dt_s = 0.020;
+                    trim_cfg.stop_on_drag_fail = false;
+                    (void)nav::drag_yaw_segmented(joy, signed_dx, trim_cfg, [&]() { return stopped(); });
                     ++consec_yaw_trims;
                     consec_recenters = 0;
                     wait(0.08);
@@ -375,7 +401,7 @@ public:
                 // 倒退走（+PI/2 为摇杆向下）；前方存在待进站砍树砖时缩短步长确保落入 [530, 574]。
                 const bool approaching = obs.approach_tile.has_value();
                 const double step_s = approaching ? 0.13 : 0.20;
-                if (stopped() || !joy.step_move(kPi * 0.5, 0.85, step_s, true)) {
+                if (stopped() || !joy.step_move(common::kPi * 0.5, 0.85, step_s, true)) {
                     if (custom_deadline_reached()) {
                         joy.release_all();
                         return complete("已达自定义最长时长");
@@ -397,7 +423,7 @@ public:
             // 否则先尝试横移回线 + 左右扩角转镜扫描 + 俯仰复位找回白线，再判定失败。
             if (end_probe_count > 0 && end_probe_count < kMaxEndProbes) {
                 ++end_probe_count;
-                if (stopped() || !joy.step_move(kPi * 0.5, 0.85, kEndProbeStepS, true)) {
+                if (stopped() || !joy.step_move(common::kPi * 0.5, 0.85, kEndProbeStepS, true)) {
                     if (custom_deadline_reached()) {
                         joy.release_all();
                         return complete("已达自定义最长时长");
@@ -450,21 +476,9 @@ public:
     }
 
 private:
-    double now() const { return ctx.clock->now_s(); }
-    static services::AutoEatServiceConfig make_woodcut_eat_config() noexcept {
-        services::AutoEatServiceConfig ecfg{};
-        ecfg.require_idle_hud = false;
-        return ecfg;
-    }
-    bool stopped() const {
-        return ctx.should_stop() || now() >= deadline || ctx.mapper->safe_rect() != safe ||
-               ctx.mapper->frame_width() != width || ctx.mapper->frame_height() != height;
-    }
-    bool custom_deadline_reached() const {
-        return cfg.custom_stop && !ctx.should_stop() && now() >= deadline &&
-               ctx.mapper->safe_rect() == safe && ctx.mapper->frame_width() == width &&
-               ctx.mapper->frame_height() == height;
-    }
+    double now() const { return ops_.now(); }
+    bool stopped() const { return ops_.stopped(); }
+    bool custom_deadline_reached() const { return ops_.custom_deadline_reached(); }
     bool fail(std::string_view what) {
         if (!ctx.should_stop() && !custom_deadline_reached()) {
             petit::detail::emit_err(ctx, "白线砍树：" + std::string(what));
@@ -476,42 +490,13 @@ private:
         petit::detail::emit_ok(ctx, "白线砍树：" + reason + "，完成 " + std::to_string(done) + " 棵");
         return true;
     }
-    void wait(double duration) {
-        for (double left = duration; left > 1e-5 && !stopped(); left -= 0.05) {
-            ctx.clock->sleep_s(std::min(0.05, left));
-        }
-    }
-    Image capture() {
-        if (stopped()) return {};
-        auto f = ctx.frames->capture();
-        if (!f.ok() || stopped() || f.value.width() != width || f.value.height() != height ||
-            f.value.channels() < 3) {
-            return {};
-        }
-        return std::move(f.value);
-    }
+    void wait(double duration) { ops_.wait(duration); }
+    Image capture() { return ops_.capture(); }
     bool capture_settled(Image& frame, double delay, bool require_change) {
-        wait(delay);
-        if (stopped()) return false;
-        if (!require_change) {
-            auto next = capture();
-            if (next.empty()) return false;
-            frame = std::move(next);
-            return true;
-        }
-        for (int i = 0; i < 3 && !stopped(); ++i) {
-            auto next = capture();
-            if (next.empty()) return false;
-            if (route_frame_changed(frame.view(), next.view())) {
-                frame = std::move(next);
-                return true;
-            }
-            wait(0.10);
-        }
-        return false;
+        return ops_.capture_settled(frame, delay, require_change);
     }
     std::optional<ChopViewGenSegResult> segment_frame(const ImageView& view) {
-        frame_perception_.reset_for_frame(view, ++frame_seq_);
+        frame_perception_.reset_for_frame(view, ops_.next_frame_seq());
         perception::onnx::ScopedFramePerception frame_scope(frame_perception_);
         if (shared_vg_ != nullptr) {
             return shared_vg_->segment(
@@ -536,81 +521,8 @@ private:
         }
         return std::nullopt;
     }
-    bool ensure_axe(Image& frame) {
-        return ensure_woodcut_axe_equipped(
-            ctx,
-            joy,
-            frame,
-            [this]() { return stopped(); },
-            [this](double s) { wait(s); },
-            [this]() { return capture(); });
-    }
-    bool has_pickup_pill(const ImageView& frame) {
-        return has_woodcut_pickup_pill(ctx, frame, [this]() { return stopped(); });
-    }
-    bool is_bag_or_tool_stopped(const ImageView& view) const {
-        if (ctx.ocr == nullptr || ctx.mapper == nullptr || view.empty()) return false;
-        const auto hits = petit::detail::ocr_roi(ctx, view, ctx.mapper->roi("center_toast"));
-        return perception::default_ui_lexicon().is_bag_or_tool_stop(perception::extract_ocr_texts(hits));
-    }
-    services::ServiceContext make_service_context() {
-        services::ServiceContext sctx = petit::detail::make_service_context(ctx);
-        sctx.capture_frame = [this]() -> Result<Image> {
-            Image f = capture();
-            if (f.empty()) {
-                return Result<Image>::failure(ErrorCode::PerceptionEmptyFrame, "低俯角砍树抓帧失败");
-            }
-            return Result<Image>::success(std::move(f));
-        };
-        sctx.is_stopping = [this]() { return stopped(); };
-        return sctx;
-    }
-    services::GuardPolicy make_eat_policy(bool allow_eat_flag) {
-        services::GuardPolicy policy = services::GuardPolicy::woodcutting();
-        policy.allow_eat = allow_eat_flag;
-        policy.release_joystick = [this]() { joy.release_all(TouchReleaseReason::Interact); };
-        return policy;
-    }
-    bool is_low_stamina_now(const ImageView& view) {
-        if (!ctx.food || view.empty()) return false;
-        eat_service_.bag_backoff() = ctx.food->bag_backoff();
-        services::ServiceContext sctx = make_service_context();
-        perception::FramePerception fp;
-        fp.reset_for_frame(view, ++frame_seq_);
-        const auto v = eat_service_.evaluate_stamina(sctx, fp, make_eat_policy(true), now());
-        if (v.decision == services::StaminaDecision::LatchSuppressed ||
-            v.decision == services::StaminaDecision::CooldownActive) {
-            return false;
-        }
-        return v.hunger_zero || v.low_stamina_toast;
-    }
-    bool try_safe_eat(Image& cur) {
-        if (!ctx.food || cur.empty()) return false;
-        auto& backoff = ctx.food->bag_backoff();
-        eat_service_.bag_backoff() = backoff;
-        services::ServiceContext sctx = make_service_context();
-        perception::FramePerception fp;
-        fp.reset_for_frame(cur.view(), ++frame_seq_);
-        const auto er = eat_service_.execute_eat(sctx, fp, make_eat_policy(cfg.auto_eat), now(), false);
-        backoff = eat_service_.bag_backoff();
-        if (er.outcome == services::EatOutcome::AteRestored || er.outcome == services::EatOutcome::NotNeeded) {
-            return capture_settled(cur, 0.10, /*require_change=*/false);
-        }
-        if (er.outcome == services::EatOutcome::Deferred && !er.hud_pre_blocked) {
-            petit::detail::emit_info(ctx, "白线砍树暂缓本轮补食（" + er.message + "），继续挥斧流程");
-            return capture_settled(cur, 0.08, /*require_change=*/false);
-        }
-        return false;
-    }
-    bool interact(Image& frame, bool shake) {
-        return interact_woodcut_pill(
-            ctx,
-            joy,
-            frame,
-            shake,
-            [this]() { return stopped(); },
-            [this](Image& f, double d, bool req) { return capture_settled(f, d, req); });
-    }
+    bool ensure_axe(Image& frame) { return ops_.ensure_axe_equipped(frame, joy); }
+    bool interact(Image& frame, bool shake) { return ops_.interact_pill(frame, joy, shake); }
 
     LowAngleHarvestOutcome harvest_tile(const LowAngleTile& tile, Image& frame) {
         joy.release_all(TouchReleaseReason::Interact);
@@ -620,7 +532,7 @@ private:
         }
 
         // 1. 侧步进站踩砖（对齐 PR #787 _SIDE_STEP_ON_TILE_MIN_PX=95 / _SIDE_STEP_OVERSHOOT_PX=245）。
-        const double step_angle = (tile.side < 0) ? kPi : 0.0;
+        const double step_angle = (tile.side < 0) ? common::kPi : 0.0;
         const double target_px = std::clamp(std::abs(tile.dx_from_feet), 95.0, 245.0);
         const double side_dur_s = std::clamp(target_px / 440.0, 0.34, 0.48);
         if (stopped() || !joy.step_move(step_angle, 0.85, side_dur_s, true)) {
@@ -641,7 +553,7 @@ private:
         // 2. 执行挥斧（复用长按 / 计次双模式与体力/背包保护）。
         bool hit = false;
         if (cfg.chop_mode == "hold") {
-            if (!route_axe_ready(ctx, frame.view())) {
+            if (!ops_.probe_axe_ready(frame.view())) {
                 fail("进站后未复核斧头图标");
                 return LowAngleHarvestOutcome::Fatal;
             }
@@ -649,24 +561,12 @@ private:
             hold_opts.duration_s = cfg.hold_chop_seconds;
             hold_opts.auto_eat = cfg.auto_eat;
 
-            const Rect feedback_roi{
-                std::max(0, width / 2 - static_cast<int>(160.0 * scale)),
-                std::max(0, height / 2 - static_cast<int>(180.0 * scale)),
-                std::min(width, static_cast<int>(320.0 * scale)),
-                std::min(height, static_cast<int>(300.0 * scale)),
-            };
-            HoldChopCallbacks hold_cb{};
-            hold_cb.is_stopped = [this]() { return stopped(); };
-            hold_cb.capture_frame = [this]() { return capture(); };
-            hold_cb.has_trunk = [](const ImageView&) { return true; };
-            hold_cb.has_pickup_pill = [this](const ImageView& view) { return has_pickup_pill(view); };
-            hold_cb.is_axe_ready = [this](const ImageView& view) { return route_axe_ready(ctx, view); };
-            hold_cb.has_hit_feedback = [feedback_roi](const ImageView& before, const ImageView& after) {
-                return detect_chop_hit_feedback(before, after, feedback_roi, false).hit;
-            };
-            hold_cb.is_low_stamina = [this](const ImageView& view) { return is_low_stamina_now(view); };
-            hold_cb.try_auto_eat = [this](Image& cur) { return try_safe_eat(cur); };
-            hold_cb.is_bag_full = [this](const ImageView& view) { return is_bag_or_tool_stopped(view); };
+            const HoldChopCallbacks hold_cb = ops_.make_hold_chop_callbacks(
+                joy,
+                [](const ImageView&) { return true; },
+                ops_.default_feedback_roi(),
+                /*check_axe_ready=*/true,
+                /*log_unconfirmed_eat=*/false);
 
             const auto hr = run_woodcut_hold_chop(ctx, joy, frame, hold_opts, hold_cb);
             if (!hr.ok()) {
@@ -676,17 +576,17 @@ private:
             hit = hr.hit_confirmed;
         } else {
             for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
-                if (is_low_stamina_now(frame.view())) {
+                if (ops_.is_low_stamina_now(frame.view(), joy)) {
                     if (!cfg.auto_eat || stopped()) {
                         fail("体力不足，已停手");
                         return LowAngleHarvestOutcome::Fatal;
                     }
-                    if (!try_safe_eat(frame)) {
+                    if (!ops_.try_safe_eat(frame, joy, /*log_unconfirmed=*/false)) {
                         fail("补食未确认，已停手");
                         return LowAngleHarvestOutcome::Fatal;
                     }
                 }
-                if (!route_axe_ready(ctx, frame.view())) {
+                if (!ops_.probe_axe_ready(frame.view())) {
                     fail("未能复核斧头图标");
                     return LowAngleHarvestOutcome::Fatal;
                 }
@@ -698,7 +598,7 @@ private:
                     fail("挥斧后无法获取画面");
                     return LowAngleHarvestOutcome::Fatal;
                 }
-                if (is_bag_or_tool_stopped(frame.view())) {
+                if (ops_.is_bag_or_tool_stopped(frame.view())) {
                     fail("背包已满或工具耐久耗尽");
                     return LowAngleHarvestOutcome::Fatal;
                 }
@@ -722,7 +622,7 @@ private:
             return LowAngleHarvestOutcome::Fatal;
         }
 
-        const double return_angle = (tile.side < 0) ? 0.0 : kPi;
+        const double return_angle = (tile.side < 0) ? 0.0 : common::kPi;
         for (int attempt = 0; attempt < 4 && !stopped(); ++attempt) {
             const double dur = (attempt == 0) ? std::clamp(side_dur_s * 0.85, 0.20, 0.40) : 0.11;
             if (!joy.step_move(return_angle, 0.80, dur, true)) {
@@ -747,19 +647,14 @@ private:
     TaskContext& ctx;
     const Config& cfg;
     VirtualJoystick joy;
-    Rect safe;
-    int width;
-    int height;
-    double scale;
-    double deadline;
+    WoodcutSessionOps ops_;
     double station_deadline;
     int done = 0;
     const ChopViewGenSegmenterAI* shared_vg_ = nullptr;
     std::unique_ptr<ChopViewgenAI> fallback_vg_;
     perception::FramePerception frame_perception_{};
-    std::uint64_t frame_seq_ = 0;
     NetworkReconnectGuard net_guard_{};
-    services::AutoEatService eat_service_{make_woodcut_eat_config()};
+    std::optional<PitchController> pitch_ctrl_;
 };
 
 } // namespace

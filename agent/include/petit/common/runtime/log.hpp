@@ -21,17 +21,6 @@ enum class LogLevel : std::uint8_t {
     Ok,
 };
 
-constexpr std::string_view log_level_to_string(LogLevel lvl) noexcept {
-    switch (lvl) {
-    case LogLevel::Debug: return "DEBUG";
-    case LogLevel::Info: return "INFO";
-    case LogLevel::Warn: return "WARN";
-    case LogLevel::Error: return "ERR";
-    case LogLevel::Ok: return "OK";
-    }
-    return "INFO";
-}
-
 // 线程安全日志限流器：按 (module, error_code) 维度在固定窗口（默认 5 秒）内聚合重复错误。
 // 首次命中立即放行；窗口内重复命中被折叠计数；窗口到期或 flush 时携带 repeat_count 汇总放行，防止日志洪泛。
 class LogRateLimiter {

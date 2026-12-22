@@ -7,6 +7,7 @@
 #include <tuple>
 #include <utility>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 
 namespace petit {
@@ -533,7 +534,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                 static_cast<double>(active_bobber_center.y) - ts.cur_fy,
                 static_cast<double>(active_bobber_center.x) - ts.cur_fx);
             if (v040_has_prev_angle) {
-                const double d_ang = std::remainder(cur_ang - v040_prev_angle_rad, 2.0 * 3.14159265358979323846);
+                const double d_ang = common::wrap_rad_pi(cur_ang - v040_prev_angle_rad);
                 if (std::abs(d_ang) <= 2.2) {
                     v040_orbit_angle_rad += d_ang;
                 }
@@ -562,7 +563,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         prev_aim_ey = raw_ey_for_osc;
         has_prev_aim_err = true;
 
-        const double orbit_deg = std::abs(v040_orbit_angle_rad) * (180.0 / 3.14159265358979323846);
+        const double orbit_deg = std::abs(v040_orbit_angle_rad) * (180.0 / common::kPi);
         if (orbit_deg >= 165.0 || v040_dir_flips >= 4) {
             if (!v040_orbit_hold_used && d_body_720 <= 40.0) {
                 v040_orbit_hold_used = true;

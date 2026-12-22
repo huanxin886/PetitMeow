@@ -7,6 +7,7 @@
 #include <sstream>
 #include <system_error>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit {
@@ -104,8 +105,7 @@ double ResourceResolver::detect_bundle_ref_height(const std::filesystem::path& b
     if (leaf.empty() && bundle_root.has_parent_path()) {
         leaf = bundle_root.parent_path().filename().string();
     }
-    std::transform(leaf.begin(), leaf.end(), leaf.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    leaf = common::to_lower_ascii(leaf);
     if (leaf.find("1080") != std::string::npos) {
         return 1080.0;
     }

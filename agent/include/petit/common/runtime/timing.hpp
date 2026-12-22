@@ -112,41 +112,11 @@ public:
     }
 
     double interval_s() const noexcept { return interval_s_; }
-    void set_interval_s(double interval_s) noexcept {
-        interval_s_ = (std::isfinite(interval_s) && interval_s > 0.0) ? interval_s : 0.0;
-    }
 
 private:
     double interval_s_ = 1.0;
     double last_fire_s_ = 0.0;
     bool has_fired_ = false;
-};
-
-// 连续命中计数器：用于防抖确认（连续命中 >= threshold 帧触发，任意假帧清零）。
-class StreakCounter {
-public:
-    explicit StreakCounter(int threshold = 1) noexcept
-        : threshold_(threshold > 0 ? threshold : 1) {}
-
-    bool update(bool condition) noexcept {
-        if (condition) {
-            if (streak_ < std::numeric_limits<int>::max()) {
-                ++streak_;
-            }
-            return streak_ >= threshold_;
-        }
-        streak_ = 0;
-        return false;
-    }
-
-    void reset() noexcept { streak_ = 0; }
-    int count() const noexcept { return streak_; }
-    int threshold() const noexcept { return threshold_; }
-    bool reached() const noexcept { return streak_ >= threshold_; }
-
-private:
-    int threshold_ = 1;
-    int streak_ = 0;
 };
 
 } // namespace petit::common

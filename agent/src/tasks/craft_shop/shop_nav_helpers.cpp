@@ -9,8 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/guard_policy.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
 
@@ -93,23 +98,19 @@ std::optional<int> ShopVision::extract_modal_owned_stock(const std::vector<OcrHi
             continue;
         }
         // 去除首尾空白后必须严格匹配 [0-9]{1,7}，严禁携带文字/符号误采。
-        std::size_t a = 0;
-        std::size_t b = h.text.size();
-        while (a < b && static_cast<unsigned char>(h.text[a]) <= 0x20u) ++a;
-        while (b > a && static_cast<unsigned char>(h.text[b - 1]) <= 0x20u) --b;
-        const std::string_view sv = std::string_view(h.text).substr(a, b - a);
+        const std::string_view sv = common::trim_ascii_view(h.text);
         if (sv.empty() || sv.size() > 7) continue;
         bool all_digits = true;
-        int value = 0;
         for (char ch : sv) {
             if (ch < '0' || ch > '9') {
                 all_digits = false;
                 break;
             }
-            value = value * 10 + (ch - '0');
         }
         if (!all_digits) continue;
-        matched_values.push_back(value);
+        const auto parsed = common::parse_int(sv);
+        if (!parsed.has_value()) continue;
+        matched_values.push_back(*parsed);
     }
     if (matched_values.size() != 1) {
         return std::nullopt;
@@ -271,6 +272,13 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
         detail::emit_warn(ctx, "自动寻路前往「" + npc_name + "」未成功：" + nav_res.message);
     }
 
+    std::uint64_t dlg_seq = 0;
+    perception::FramePerception dlg_fp;
+    services::DialogueService dlg_svc{};
+    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.release_joystick_before_act = false;
+
     const double dlg_deadline = ctx.clock->now_s() + kAutoNavDialogueTimeoutS;
     while (!ctx.should_stop() && ctx.clock->now_s() < dlg_deadline) {
         auto cap = ctx.frames->capture();
@@ -319,12 +327,19 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
             continue;
         }
 
-        // 若处于对白气泡中，点击推进对白
-        if (DialogueDetector::has_cream_bubble_body(cur_frame.view(), *ctx.mapper) ||
-            (ctx.dialogue != nullptr && ctx.dialogue->detect(cur_frame.view(), *ctx.mapper).has_value())) {
-            const Point adv = ShopVision::dialogue_advance_point(*ctx.mapper);
-            (void)ctx.touch->click(adv.x, adv.y);
-            ctx.clock->sleep_s(0.45);
+        // 若处于对白气泡中，委托 L2 DialogueService 推进对白（带禁词与防回弹守卫）
+        dlg_fp.reset_for_frame(cur_frame.view(), ++dlg_seq);
+        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        if (dp.has_cream_bubble || dp.has_dialogue_hit) {
+            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+            if (adv.verdict.is_blocked_forbid()) {
+                res.ok = false;
+                fatal_abort = "forbid_blocked";
+                res.stop_reason = fatal_abort;
+                res.message = "商店引导对话命中付费或退出高风险禁词，已安全中止";
+                return false;
+            }
+            ctx.clock->sleep_s(adv.acted ? 0.45 : 0.25);
             continue;
         }
 

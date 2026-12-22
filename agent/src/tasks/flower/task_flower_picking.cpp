@@ -2,7 +2,6 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <numbers>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -11,10 +10,9 @@
 
 #include "../task_internal.hpp"
 #include "petit/common/math/angle.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
-#include "petit/nav/camera_control.hpp"
-#include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 
@@ -23,22 +21,16 @@ namespace nav {
 
 namespace {
 
-constexpr double kPi = std::numbers::pi;
-
 bool parse_sun_hours_pair(std::string_view raw, int& out_sunrise, int& out_sunset) {
     const std::size_t dash = raw.find('-');
     if (dash == std::string_view::npos) return false;
     auto parse_hm = [](std::string_view part) -> std::optional<int> {
         const std::size_t colon = part.find(':');
         if (colon == std::string_view::npos) return std::nullopt;
-        try {
-            const int h = std::stoi(std::string(part.substr(0, colon)));
-            const int m = std::stoi(std::string(part.substr(colon + 1)));
-            if (h < 0 || h > 23 || m < 0 || m > 59) return std::nullopt;
-            return h * 60 + m;
-        } catch (...) {
-            return std::nullopt;
-        }
+        const auto h = common::parse_int(part.substr(0, colon));
+        const auto m = common::parse_int(part.substr(colon + 1));
+        if (!h || !m || *h < 0 || *h > 23 || *m < 0 || *m > 59) return std::nullopt;
+        return *h * 60 + *m;
     };
     const auto s = parse_hm(raw.substr(0, dash));
     const auto e = parse_hm(raw.substr(dash + 1));
@@ -50,18 +42,31 @@ bool parse_sun_hours_pair(std::string_view raw, int& out_sunrise, int& out_sunse
 
 } // namespace
 
-double flower_corner_yaw_dx(double turn_deg) noexcept {
-    return compute_linear_yaw_dx_720(turn_deg, 145.0, 1.05, 12.0, 165.0, 260.0);
-}
-
 double flower_side_facing_angle(double heading_rad, int side_sign) noexcept {
     if (side_sign == 0) return petit::common::wrap_rad_pi(heading_rad);
-    const double delta = (side_sign < 0) ? (-kPi * 0.5) : (kPi * 0.5);
+    const double delta = (side_sign < 0) ? (-petit::common::kPi * 0.5) : (petit::common::kPi * 0.5);
     return petit::common::wrap_rad_pi(heading_rad + delta);
 }
 
-int flower_choose_corner_turn_sign(int left_arm_px, int right_arm_px, int min_arm_px) noexcept {
-    return choose_corner_turn_sign(left_arm_px, right_arm_px, min_arm_px, /*preferred_sign=*/0);
+WhiteLineNavConfig build_flower_picking_nav_config(const AutoFlowerPickingConfig& cfg) {
+    const bool patrol_only = cfg.patrol_only || cfg.harvest_sides == "none";
+    WhiteLineNavConfig nav_cfg{};
+    nav_cfg.task_label = patrol_only ? "白线自动采花（仅寻路）" : "白线自动采花";
+    nav_cfg.line_detector = cfg.line_detector;
+    nav_cfg.dead_end_mode = cfg.dead_end_mode;
+    nav_cfg.auto_lock_pitch = true;
+    nav_cfg.auto_jump = cfg.auto_jump;
+    nav_cfg.wood_stations = false;
+    nav_cfg.continuous_cruise = true;
+    nav_cfg.server_minute = cfg.now_epoch_sec_override > 0
+                                ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
+                                : -1;
+    nav_cfg.sunrise = cfg.sunrise;
+    nav_cfg.sunset = cfg.sunset;
+    nav_cfg.max_total_minutes = cfg.max_total_minutes;
+    nav_cfg.max_steps = cfg.max_steps;
+    nav_cfg.hot_reload_path = "/data/local/tmp/petit_flower_tuning.json";
+    return nav_cfg;
 }
 
 AutoFlowerPickingConfig AutoFlowerPickingConfig::from_json(std::string_view json_text) {
@@ -234,8 +239,7 @@ private:
         for (const Rect& box : PickupDetector::detect_dark_interact_pills(frame, *ctx.mapper)) {
             if (stopped()) return std::nullopt;
             const auto hits = detail::ocr_roi(ctx, frame, box);
-            if (detail::find_ocr_any(hits, {"雪球", "对话", "交谈"})) continue;
-            if (detail::find_ocr_any(hits, {"拾取"})) {
+            if (nav::is_safe_interact_pill(hits, "拾取")) {
                 return box;
             }
         }
@@ -383,17 +387,7 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
         }
     }
 
-    nav::WhiteLineNavConfig nav_cfg{};
-    nav_cfg.task_label = hooks.is_patrol_only() ? "白线自动采花（仅寻路）" : "白线自动采花";
-    nav_cfg.line_detector = cfg.line_detector;
-    nav_cfg.dead_end_mode = cfg.dead_end_mode;
-    nav_cfg.auto_lock_pitch = true;
-    nav_cfg.auto_jump = cfg.auto_jump;
-    nav_cfg.wood_stations = false;
-    nav_cfg.continuous_cruise = true;
-    nav_cfg.max_total_minutes = cfg.max_total_minutes;
-    nav_cfg.max_steps = cfg.max_steps;
-    nav_cfg.hot_reload_path = "/data/local/tmp/petit_flower_tuning.json";
+    const nav::WhiteLineNavConfig nav_cfg = nav::build_flower_picking_nav_config(cfg);
 
     detail::emit_info(
         ctx,

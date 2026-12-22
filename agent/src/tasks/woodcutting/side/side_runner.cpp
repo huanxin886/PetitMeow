@@ -70,58 +70,17 @@ SideWoodRun::StepOutcome SideWoodRun::chop_tile(SideTileRec* tile) {
         }
     }
     if (cfg.chop_mode == "hold") {
-        const int roi_x = std::clamp(width / 2 - static_cast<int>(160.0 * scale), 0, width);
-        const int roi_y = std::clamp(height / 2 - static_cast<int>(180.0 * scale), 0, height);
-        const Rect feedback_roi{
-            roi_x,
-            roi_y,
-            std::clamp(static_cast<int>(320.0 * scale), 0, width - roi_x),
-            std::clamp(static_cast<int>(300.0 * scale), 0, height - roi_y),
-        };
         HoldChopOptions hold_opts{};
         hold_opts.duration_s = cfg.hold_chop_seconds;
         hold_opts.auto_eat = cfg.auto_eat;
 
-        HoldChopCallbacks hold_cb{};
-        hold_cb.is_stopped = [this]() { return stopped(); };
-        hold_cb.capture_frame = [this]() { return capture(); };
-        hold_cb.has_trunk = [](const ImageView&) { return true; };
-        hold_cb.has_pickup_pill = [this](const ImageView& view) {
-            if (!ctx.ocr || stopped()) return false;
-            for (const Rect& box : PickupDetector::detect_dark_interact_pills(view, *ctx.mapper)) {
-                const auto hits = petit::detail::ocr_roi(ctx, view, box);
-                if (is_woodcut_interact_pill_allowed(hits, /*shake=*/false)) return true;
-            }
-            return false;
-        };
-        hold_cb.is_axe_ready = [](const ImageView&) { return true; };
-        hold_cb.has_hit_feedback = [feedback_roi](const ImageView& before, const ImageView& after) {
-            return detect_chop_hit_feedback(before, after, feedback_roi, false).hit;
-        };
-        hold_cb.is_low_stamina = [this](const ImageView& view) {
-            if (!ctx.food) return false;
-            const auto fs = ctx.food->inspect(view, *ctx.mapper);
-            return fs.hunger_zero || fs.low_stamina_toast;
-        };
-        hold_cb.try_auto_eat = [this](Image& cur) {
-            const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-            if (eat.outcome != EatOutcome::AteRestored && eat.outcome != EatOutcome::NotNeeded) {
-                return false;
-            }
-            wait(0.10);
-            Image next = capture();
-            if (next.empty()) return false;
-            cur = std::move(next);
-            return true;
-        };
-        hold_cb.is_bag_full = [this](const ImageView& view) -> bool {
-            return ctx.ocr != nullptr &&
-                   petit::detail::find_ocr_roi(ctx,
-                                               view,
-                                               ctx.mapper->roi("center_toast"),
-                                               {"背包已满", "背包空间不足", "行囊已满"})
-                       .has_value();
-        };
+        const HoldChopCallbacks hold_cb = ops_.make_hold_chop_callbacks(
+            joy,
+            [](const ImageView&) { return true; },
+            ops_.default_feedback_roi(),
+            /*check_axe_ready=*/false,
+            /*log_unconfirmed_eat=*/true);
+
         const auto hr = run_woodcut_hold_chop(ctx, joy, frame, hold_opts, hold_cb);
         if (!hr.ok()) {
             fail(hr.reason.empty() ? "长按挥斧中止" : hr.reason);
@@ -137,24 +96,8 @@ SideWoodRun::StepOutcome SideWoodRun::chop_tile(SideTileRec* tile) {
         }
     }
     if (cfg.auto_pickup && ctx.ocr && !stopped()) {
-        wait(0.12);
-        Image pf = capture();
-        if (!pf.empty()) {
-            for (int p = 0; p < 3 && !stopped(); ++p) {
-                bool clicked = false;
-                for (const Rect& box : PickupDetector::detect_dark_interact_pills(pf.view(), *ctx.mapper)) {
-                    const auto hits = petit::detail::ocr_roi(ctx, pf.view(), box);
-                    if (is_woodcut_interact_pill_allowed(hits, /*shake=*/false)) {
-                        (void)ctx.touch->click(box.x + box.w / 2, box.y + box.h / 2);
-                        clicked = true;
-                        wait(0.20);
-                        break;
-                    }
-                }
-                if (!clicked) break;
-                pf = capture();
-                if (pf.empty()) break;
-            }
+        if (ops_.capture_settled(frame, 0.12, /*require_change=*/false)) {
+            (void)ops_.interact_pill(frame, joy, /*shake=*/false);
         }
     }
 
@@ -282,23 +225,17 @@ SideWoodRun::StepOutcome SideWoodRun::step() {
         align_yaw(6);
         return StepOutcome::Continue;
     }
-    if (ctx.food) {
-        const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
-        if (fs.hunger_zero || fs.low_stamina_toast) {
-            if (!cfg.auto_eat) {
-                complete("体力不足且未开启自动补食，自动砍树停止");
-                return StepOutcome::Completed;
-            }
-            const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-            if (eat.outcome != EatOutcome::AteRestored && eat.outcome != EatOutcome::NotNeeded) {
-                complete("体力不足且没有可吃的食物，自动砍树停止");
-                return StepOutcome::Completed;
-            }
-            break_vo();
-            wait(0.10);
-            frame = capture();
-            if (frame.empty()) return StepOutcome::Failed;
+    if (ops_.is_low_stamina_now(frame.view(), joy)) {
+        if (!cfg.auto_eat) {
+            complete("体力不足且未开启自动补食，自动砍树停止");
+            return StepOutcome::Completed;
         }
+        if (!ops_.try_safe_eat(frame, joy, /*log_unconfirmed=*/true)) {
+            complete("体力不足且没有可吃的食物，自动砍树停止");
+            return StepOutcome::Completed;
+        }
+        break_vo();
+        if (frame.empty()) return StepOutcome::Failed;
     }
 
     state.steps += 1;

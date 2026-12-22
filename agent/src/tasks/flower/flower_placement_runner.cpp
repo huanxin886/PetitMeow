@@ -158,8 +158,7 @@ void FlowerPlacementRunner::move_held(Point pt, double delay) {
     sleep_s(delay);
 }
 
-Image FlowerPlacementRunner::park(bool clear_grid) {
-    (void)clear_grid;
+Image FlowerPlacementRunner::park() {
     sleep_s(0.12);
     return capture_norm();
 }
@@ -264,9 +263,7 @@ void FlowerPlacementRunner::check_camera(const Image& frame) const {
     }
 }
 
-void FlowerPlacementRunner::prepare_camera(int rows, int cols) {
-    (void)rows;
-    (void)cols;
+void FlowerPlacementRunner::prepare_camera() {
     log("正在检查镜头层数，请暂时松开操作。");
     Image frame = park();
     const auto selector = vision_.button(frame.view(), "selector");
@@ -351,7 +348,7 @@ bool FlowerPlacementRunner::place_one(const FlowerTarget& target, Point pos, Flo
     const Point center = preview->center;
     check_bar(capture_norm());
     const bool covered = preview_grid_.has_value() && !flower_clear_of_controls(center, preview_grid_->pitch());
-    Image after = park(true);
+    Image after = park();
 
     bool visible = false;
     int count_val = -1;
@@ -559,7 +556,7 @@ void FlowerPlacementRunner::run_impl(const JsonValue& params, FlowerPlacementRes
     drag_top_ = flower_drag_top_limit(client_h, false);
     drag_bottom_ = 720 - flower_drag_margin(client_h);
 
-    prepare_camera(rows, cols);
+    prepare_camera();
 
     std::vector<bool> obstacles;
     if (const auto* obs_v = params.find("obstacles"); obs_v && obs_v->is_array()) {
@@ -591,7 +588,7 @@ void FlowerPlacementRunner::run_impl(const JsonValue& params, FlowerPlacementRes
     }
 
     while (!pending.empty()) {
-        Image base = park(true);
+        Image base = park();
         check_camera(base);
         map_frame_ = base;
         const FlowerStack source = find_stack(pending, std::move(base));

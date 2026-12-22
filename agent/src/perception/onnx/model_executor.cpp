@@ -267,4 +267,56 @@ std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view 
     return {};
 }
 
+Result<void> load_ort_session_with_input_name(OrtSession& session,
+                                              std::string& input_tensor_name,
+                                              std::string_view default_input_name,
+                                              const std::filesystem::path& model_path,
+                                              int intra_threads,
+                                              InferenceEp ep) {
+    auto res = session.load_result(model_path, std::max(1, intra_threads), ep);
+    if (!res.ok()) {
+        return res;
+    }
+    input_tensor_name.assign(default_input_name.data(), default_input_name.size());
+    if (const std::string detected = session.input_name(0); !detected.empty()) {
+        input_tensor_name = detected;
+    }
+    return Result<void>::success();
+}
+
+bool load_single_model_from_resolver(ModelId id,
+                                     const ModelRegistry::BoundModels& bound,
+                                     const ResourceResolver& resolver,
+                                     std::string_view precision_pref,
+                                     int intra_threads,
+                                     std::vector<std::string>* diag_warnings,
+                                     std::string* resolved_filename_out,
+                                     InferenceEp ep) {
+    const int safe_threads = std::max(1, intra_threads);
+    ModelRegistry reg(bound);
+    ModelRegistryConfig cfg{};
+    cfg.inference = InferenceConfig::from_cores(std::max(probe_real_cpu_cores(), safe_threads * 2), safe_threads);
+    cfg.inference_ep = ep;
+    cfg.precision_prefs[model_id_index(id)] = std::string(precision_pref);
+    reg.configure(resolver, cfg);
+    const std::size_t before_warn_count = (diag_warnings != nullptr) ? diag_warnings->size() : 0u;
+    const auto res = reg.ensure_loaded(id, 0.0, safe_threads, diag_warnings);
+    if (!res.ok()) {
+        if (resolved_filename_out != nullptr) resolved_filename_out->clear();
+        if (diag_warnings != nullptr && diag_warnings->size() == before_warn_count) {
+            const auto& desc = model_descriptor(id);
+            if (res.code == ErrorCode::ModelFileMissing) {
+                diag_warnings->push_back(std::string(desc.name) + " 模型文件缺失，自动回退传统规则");
+            } else {
+                diag_warnings->push_back(std::string(desc.name) + " 加载失败: " + res.error);
+            }
+        }
+        return false;
+    }
+    if (resolved_filename_out != nullptr) {
+        *resolved_filename_out = reg.status(id).filename;
+    }
+    return true;
+}
+
 } // namespace petit::perception::onnx

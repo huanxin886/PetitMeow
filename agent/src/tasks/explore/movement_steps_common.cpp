@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
@@ -16,7 +17,7 @@ namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 
 // 严格解析秒数（支持数字或十进制数字串，拒绝布尔/空/非有限/负值/超两位小数），返回整数毫秒。
 bool parse_strict_seconds_to_ms(const JsonValue& val,

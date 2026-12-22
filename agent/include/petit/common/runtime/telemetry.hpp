@@ -50,7 +50,7 @@ private:
     SinkFn sink_;
 };
 
-// 37 项 Action 成熟度分级（严格对齐 docs/arch/REFACTOR_BLUEPRINT.md §5）。
+// 42 项对外任务（44 个注册动作）成熟度分级（严格对齐 docs/arch/REFACTOR_BLUEPRINT.md §5）。
 enum class TaskMaturity : std::uint8_t {
     Stable = 0,
     New,
@@ -68,7 +68,7 @@ constexpr std::string_view task_maturity_to_string(TaskMaturity maturity) noexce
 
 TaskMaturity action_maturity(std::string_view action_name) noexcept;
 
-// 全量 37 Action 通用 TASK_RESULT 载体（同时满足 Kotlin AgentTaskResultWire 与 M1 统一观测字段）。
+// 全量 44 个注册动作通用 TASK_RESULT 载体（同时满足 Kotlin AgentTaskResultWire 与 M1 统一观测字段）。
 struct TaskResultPayload {
     int schema_version = 1;
     std::string execution_id;
@@ -81,6 +81,7 @@ struct TaskResultPayload {
     ErrorCode error_code = ErrorCode::None;
     std::string error_code_override;
     std::string stage;
+    std::string domain; // 可选：非空时直出 "domain"，免去重复 parse/dump 往返
     TaskMaturity maturity = TaskMaturity::Stable;
     std::string detail;
     std::int64_t elapsed_ms = 0;

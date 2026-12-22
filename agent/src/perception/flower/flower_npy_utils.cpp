@@ -116,10 +116,6 @@ std::vector<Rect> sorted_component_rects(const ImageView& mask) {
     return rects;
 }
 
-double median_value(std::vector<double> vals) {
-    return common::median_small(vals);
-}
-
 bool solve_linear_system(std::vector<std::vector<double>> a,
                          std::vector<double> b,
                          std::vector<double>& out_x) {

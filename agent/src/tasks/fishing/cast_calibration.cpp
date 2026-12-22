@@ -25,10 +25,6 @@ double round4(double value) noexcept {
     return std::round(value * 10000.0) / 10000.0;
 }
 
-double compute_median(std::vector<double> values) {
-    return common::median_small(values);
-}
-
 bool parse_axis_field(const JsonValue& entry_obj,
                       std::string_view key,
                       std::optional<double>& out_value) {
@@ -107,10 +103,6 @@ std::map<std::string, CastGainPair, std::less<>> load_all_valid_entries(
     return out;
 }
 
-bool atomic_write_json_text(const std::filesystem::path& dst_path, std::string_view text) {
-    return common::write_file_atomic(dst_path, text, common::AtomicWriteMode::Fast);
-}
-
 } // namespace
 
 CastCalibrationKey CastCalibrationKey::make(CastStrategy strategy,
@@ -175,7 +167,7 @@ double RollingMedianGainFilter::accept(int axis, double sample, double current_s
     }
     // 已积累 >=4 个有效样本后收紧权重，且任何单次更新绝对不超过当前稳定倍率的 8%。
     const double weight = (window.size() >= 4u) ? 0.25 : 0.50;
-    const double med = compute_median(window);
+    const double med = common::median_small(std::vector<double>(window));
     const double raw_delta = (med - safe_current) * weight;
     const double limit = safe_current * kCastCalibMaxStepRatio;
     const double clamped_delta = std::clamp(raw_delta, -limit, limit);
@@ -305,7 +297,7 @@ bool CastCalibrationStore::save(const CastCalibrationKey& key,
     JsonValue root = JsonValue::object();
     root.set("schema_version", kCastCalibSchemaVersion);
     root.set("entries", std::move(entries_obj));
-    return atomic_write_json_text(file_path_, root.dump());
+    return common::write_file_atomic(file_path_, root.dump(), common::AtomicWriteMode::Fast);
 }
 
 void CastAdaptiveCalibrator::reset_for_test(double kx, double ky, int n) {

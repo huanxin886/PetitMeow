@@ -6,11 +6,13 @@
 #include <deque>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
+
 namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 
 inline bool is_red_pixel_hsv(std::uint8_t h,
                              std::uint8_t s,

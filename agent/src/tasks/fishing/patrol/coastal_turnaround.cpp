@@ -11,15 +11,6 @@
 namespace petit::patrol_internal {
 namespace {
 
-void compute_mask_centroid_norm(const ImageView& mask, double& out_cx, double& out_cy) noexcept {
-    out_cx = 0.5;
-    out_cy = 1.0;
-    if (mask.empty() || mask.width() <= 2 || mask.height() <= 2) return;
-    const auto c = common::mask_centroid_norm(mask, /*thresh=*/127, /*roi=*/{}, 0.5, 1.0);
-    out_cx = c.cx_norm;
-    out_cy = c.cy_norm;
-}
-
 double wrap_turn_yaw(double dx, double full_turn_px) noexcept {
     if (!std::isfinite(dx) || !std::isfinite(full_turn_px) || full_turn_px <= 1e-6) {
         return 0.0;
@@ -127,9 +118,12 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
                 if (cur_side == OceanSide::None) {
                     cur_side = detect_ocean_side(sc_s.ocean.mask_small.view());
                 }
-                double ocean_cx_norm = 0.5;
-                double ocean_cy_norm = 1.0;
-                compute_mask_centroid_norm(sm_v, ocean_cx_norm, ocean_cy_norm);
+                const auto sm_centroid =
+                    (sm_v.width() > 2 && sm_v.height() > 2)
+                        ? common::mask_centroid_norm(sm_v, /*thresh=*/127, /*roi=*/{}, 0.5, 1.0)
+                        : common::MaskCentroid{false, 0, 0.0, 0.0, 0.5, 1.0};
+                const double ocean_cx_norm = sm_centroid.cx_norm;
+                const double ocean_cy_norm = sm_centroid.cy_norm;
                 const double cur_oc = std::max(sc_s.ocean.ocean_ratio, sc_s.raw_deep_ocean_ratio);
                 const auto ca_s = analyze_coastline(sm_v, expected_stepped_side, coast_track_offset);
                 const double front_star_grass = detail::detect_front_star_grass_ratio(
@@ -573,8 +567,10 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
                     sn.cur_side = detect_ocean_side(fsc.ocean.mask_small.view());
                 }
                 // 计算海面质心横向归一化位置，区分角落微露海面与已摆正至期望侧的完整岸线。
-                double dummy_cy = 1.0;
-                compute_mask_centroid_norm(fmask, sn.ocean_cx_norm, dummy_cy);
+                sn.ocean_cx_norm =
+                    (fmask.width() > 2 && fmask.height() > 2)
+                        ? common::mask_centroid_norm(fmask, /*thresh=*/127, /*roi=*/{}, 0.5, 1.0).cx_norm
+                        : 0.5;
                 const auto fca = analyze_coastline(fmask, opp_side, coast_track_offset);
                 sn.has_ahead_coast = fca.has_ahead_coast;
                 sn.steer_err_x = fca.steer_err_x_720;

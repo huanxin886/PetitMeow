@@ -74,7 +74,6 @@ struct EatDiagnostics {
 
     [[nodiscard]] bool has_reason() const noexcept { return reason != EatStopReason::None; }
     [[nodiscard]] const char* code() const noexcept { return eat_stop_reason_code(reason); }
-    [[nodiscard]] const char* reason_cn() const noexcept { return eat_stop_reason_cn(reason); }
 };
 
 // 低体力吐司单次锁存器（对齐 #729，全任务统一启用）：
@@ -185,6 +184,26 @@ struct StaminaVerdict {
     }
 };
 
+// 进食前等待 HUD 就绪与前置清理选项（收编自 fishing_eat_rod 便携餐食包 3 步升级关包与过饱弹窗清理）。
+struct PreEatGuardOptions {
+    double timeout_s = 0.0;                    // >0 时轮询等待空闲 HUD 就绪
+    double settle_s = 0.0;                     // HUD 就绪后二次稳定确认时长
+    bool close_portable_bag_before_eat = true; // 发现便携餐食包/背包打开时执行 close_pt -> 高位 X -> BACK 3 步升级关闭
+    bool dismiss_overeat_before_eat = true;    // 发现过饱确认弹窗时立即安全取消并提前返回 OvereatDismissed
+};
+
+// 进食前等待与前置清理结果值对象。
+struct PreEatGuardResult {
+    bool hud_ready = false;
+    bool overeat_dismissed = false;
+    bool stopped = false;
+    bool capture_failed = false;
+    int bag_close_attempts = 0;
+    ErrorCode error_code = ErrorCode::None;
+    std::string message;
+    Image ready_frame;
+};
+
 // 受控进食执行结果值对象。
 struct AutoEatExecutionResult {
     EatOutcome outcome = EatOutcome::NotNeeded;
@@ -248,6 +267,25 @@ public:
                                                      double now_s,
                                                      bool force_attempt = false);
 
+    // 便携餐食包/背包单步升级关闭（第 1 步点 close_pt -> 第 2 步点高位 X (-66, 35) -> 第 3 步发 BACK 键兜底）。
+    [[nodiscard]] bool dismiss_portable_food_bag_step(ServiceContext& ctx,
+                                                      const GuardPolicy& policy,
+                                                      const FoodBagHit& bag_hit,
+                                                      int attempt_index) const;
+
+    // 进食前等待空闲 HUD 就绪（内置便携餐食包 3 步升级关闭 + 过饱确认弹窗清理，供 fishing_eat_rod 直接委托）。
+    [[nodiscard]] PreEatGuardResult wait_pre_eat_ready(ServiceContext& ctx,
+                                                       const GuardPolicy& policy,
+                                                       const PreEatGuardOptions& opts);
+
+    // 一站式前置守卫（等待就绪 + 关便携餐食包 3 步升级 + 过饱清理）+ 受控进食执行。
+    [[nodiscard]] AutoEatExecutionResult execute_eat_guarded(ServiceContext& ctx,
+                                                             perception::FramePerception& fp,
+                                                             const GuardPolicy& policy,
+                                                             double now_s,
+                                                             const PreEatGuardOptions& pre_opts,
+                                                             bool force_attempt = false);
+
     // 识别并自动确认「奇迹料理」使用确认弹窗（走 FramePerception 单帧 ROI OCR 缓存）。
     [[nodiscard]] bool try_confirm_miracle_modal(ServiceContext& ctx,
                                                  perception::FramePerception& fp) const;
@@ -262,11 +300,8 @@ public:
     [[nodiscard]] const StaminaToastLatch& toast_latch() const noexcept { return toast_latch_; }
     [[nodiscard]] const EatDiagnostics& last_diagnostics() const noexcept { return last_diagnostics_; }
     [[nodiscard]] double cooldown_until_s() const noexcept { return cooldown_until_s_; }
-    [[nodiscard]] double guard_until_s() const noexcept { return guard_until_s_; }
     [[nodiscard]] bool in_eat_guard(double now_s) const noexcept { return now_s < guard_until_s_; }
     [[nodiscard]] int no_gain_streak() const noexcept { return no_gain_streak_; }
-    [[nodiscard]] int total_eat_actions() const noexcept { return total_eat_actions_; }
-    [[nodiscard]] int total_bag_misopens() const noexcept { return total_bag_misopens_; }
     [[nodiscard]] std::uint64_t food_inspect_calls() const noexcept { return food_inspect_calls_; }
 
     void reset_session_state() noexcept;

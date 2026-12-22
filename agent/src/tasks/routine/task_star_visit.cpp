@@ -1,8 +1,8 @@
 #include "petit/task_star_visit.hpp"
 
 #include <algorithm>
-#include <cctype>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "../task_internal.hpp"
 
@@ -30,9 +30,12 @@ std::string normalize_star_code(std::string_view raw) {
     std::string out;
     out.reserve(raw.size());
     for (unsigned char ch : raw) {
-        if (std::isspace(ch) || ch == '-' || ch == '_') continue;
-        if (!std::isalnum(ch)) return {};
-        out.push_back(static_cast<char>(std::toupper(ch)));
+        if (common::is_ascii_space(ch) || ch == '-' || ch == '_') continue;
+        const bool is_digit = (ch >= '0' && ch <= '9');
+        const bool is_upper = (ch >= 'A' && ch <= 'Z');
+        const bool is_lower = (ch >= 'a' && ch <= 'z');
+        if (!is_digit && !is_upper && !is_lower) return {};
+        out.push_back(is_lower ? static_cast<char>(ch - 'a' + 'A') : static_cast<char>(ch));
     }
     if (out.size() < 4 || out.size() > 32) return {};
     return out;

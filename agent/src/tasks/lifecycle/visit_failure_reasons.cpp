@@ -83,11 +83,11 @@ std::string normalize_visit_failure_text(std::string_view raw) {
     while (i < raw.size()) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
         if (c < 0x80) {
-            if (std::isspace(c) || std::ispunct(c)) {
+            if (common::is_ascii_space(c) || std::ispunct(c)) {
                 ++i;
                 continue;
             }
-            out.push_back(static_cast<char>(std::tolower(c)));
+            out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
             ++i;
             continue;
         }

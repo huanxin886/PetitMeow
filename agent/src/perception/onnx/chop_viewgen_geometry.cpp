@@ -1,3 +1,6 @@
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 
 #include <algorithm>
@@ -193,19 +196,11 @@ std::optional<double> normalize_low_angle_pitch_u(double val) noexcept {
 }
 
 std::optional<double> parse_low_angle_pitch_u(std::string_view raw) noexcept {
-    std::string trimmed(raw);
-    const auto first = trimmed.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return 0.55;
-    const auto last = trimmed.find_last_not_of(" \t\r\n");
-    trimmed = trimmed.substr(first, last - first + 1);
-    try {
-        std::size_t pos = 0;
-        const double val = std::stod(trimmed, &pos);
-        if (pos != trimmed.size()) return std::nullopt;
-        return normalize_low_angle_pitch_u(val);
-    } catch (...) {
-        return std::nullopt;
-    }
+    const std::string_view trimmed = common::trim_ascii_view(raw);
+    if (trimmed.empty()) return 0.55;
+    const auto val = common::parse_double(trimmed);
+    if (!val.has_value()) return std::nullopt;
+    return normalize_low_angle_pitch_u(*val);
 }
 
 bool is_valid_low_angle_pitch_u(double val) noexcept {
@@ -408,75 +403,31 @@ LowAngleObs analyze_low_angle_masks(const ImageView& white_line_mask,
         const Image closed = morph_close_rect(chop_tile_mask, 19, 5);
         const int tw = closed.width();
         const int th = closed.height();
-        std::vector<std::uint8_t> visited(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th), 0);
-        std::vector<int> qx;
-        std::vector<int> qy;
-        qx.reserve(4096);
-        qy.reserve(4096);
+        const int y_start = std::clamp(static_cast<int>(kTileCyMin) - 60, 0, th);
+        // 仅在 [y_start, th) 下半区域执行连通域提取，既跳过上方无关行又防止 y < y_start 噪声与前景块粘连。
+        std::vector<common::ConnectedComponent> comps;
+        if (y_start < th) {
+            comps = common::find_connected_components(
+                common::GrayView{closed.row(y_start), tw, th - y_start, closed.stride()},
+                common::Connectivity::Eight);
+        }
 
         std::vector<LowAngleTile> raw_tiles;
-        const int y_start = std::clamp(static_cast<int>(kTileCyMin) - 60, 0, th);
-        for (int y = y_start; y < th; ++y) {
-            const std::uint8_t* row = closed.row(y);
-            const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw);
-            for (int x = 0; x < tw; ++x) {
-                if (row[x] == 0 || visited[roff + static_cast<std::size_t>(x)] != 0) continue;
-                qx.clear();
-                qy.clear();
-                qx.push_back(x);
-                qy.push_back(y);
-                visited[roff + static_cast<std::size_t>(x)] = 1;
-
-                int min_x = x, max_x = x, min_y = y, max_y = y;
-                double sum_x = 0.0, sum_y = 0.0;
-                int area = 0;
-
-                for (std::size_t head = 0; head < qx.size(); ++head) {
-                    const int cx = qx[head];
-                    const int cy = qy[head];
-                    ++area;
-                    sum_x += static_cast<double>(cx);
-                    sum_y += static_cast<double>(cy);
-                    if (cx < min_x) min_x = cx;
-                    if (cx > max_x) max_x = cx;
-                    if (cy < min_y) min_y = cy;
-                    if (cy > max_y) max_y = cy;
-
-                    for (int dy = -1; dy <= 1; ++dy) {
-                        const int ny = cy + dy;
-                        if (ny < 0 || ny >= th) continue;
-                        const std::uint8_t* nrow = closed.row(ny);
-                        const std::size_t noff = static_cast<std::size_t>(ny) * static_cast<std::size_t>(tw);
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            if (dx == 0 && dy == 0) continue;
-                            const int nx = cx + dx;
-                            if (nx < 0 || nx >= tw) continue;
-                            const std::size_t nidx = noff + static_cast<std::size_t>(nx);
-                            if (nrow[nx] != 0 && visited[nidx] == 0) {
-                                visited[nidx] = 1;
-                                qx.push_back(nx);
-                                qy.push_back(ny);
-                            }
-                        }
-                    }
-                }
-
-                if (area < kTileAreaMin || area > kTileAreaMax) continue;
-                const double cx = sum_x / static_cast<double>(area);
-                const double cy = sum_y / static_cast<double>(area);
-                const double dx_feet = cx - kFeetX;
-                if (cy < kTileCyMin || std::abs(dx_feet) < kTileAbsDxMin || std::abs(dx_feet) > kTileAbsDxMax) {
-                    continue;
-                }
-                LowAngleTile t{};
-                t.side = (dx_feet < 0.0) ? -1 : +1;
-                t.cx = cx;
-                t.cy = cy;
-                t.dx_from_feet = dx_feet;
-                t.area = area;
-                t.bbox = Rect{min_x, min_y, max_x - min_x + 1, max_y - min_y + 1};
-                raw_tiles.push_back(t);
+        for (const auto& c : comps) {
+            if (c.area < kTileAreaMin || c.area > kTileAreaMax) continue;
+            const double dx_feet = c.cx - kFeetX;
+            const double cy_full = c.cy + static_cast<double>(y_start);
+            if (cy_full < kTileCyMin || std::abs(dx_feet) < kTileAbsDxMin || std::abs(dx_feet) > kTileAbsDxMax) {
+                continue;
             }
+            LowAngleTile t{};
+            t.side = (dx_feet < 0.0) ? -1 : +1;
+            t.cx = c.cx;
+            t.cy = cy_full;
+            t.dx_from_feet = dx_feet;
+            t.area = c.area;
+            t.bbox = Rect{c.x, c.y + y_start, c.w, c.h};
+            raw_tiles.push_back(t);
         }
 
         std::sort(raw_tiles.begin(), raw_tiles.end(), [](const LowAngleTile& a, const LowAngleTile& b) {

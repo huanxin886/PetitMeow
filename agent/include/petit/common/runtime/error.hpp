@@ -81,44 +81,12 @@ constexpr std::string_view error_code_to_string(ErrorCode code) noexcept {
     return "TASK_INTERNAL_ERROR";
 }
 
-inline ErrorCode parse_error_code(std::string_view text) noexcept {
-    if (text.empty()) return ErrorCode::None;
-    if (text == "ENV_RESOURCE_MISSING") return ErrorCode::EnvResourceMissing;
-    if (text == "ENV_RUNTIME_UNAVAILABLE") return ErrorCode::EnvRuntimeUnavailable;
-    if (text == "MODEL_FILE_MISSING") return ErrorCode::ModelFileMissing;
-    if (text == "MODEL_LOAD_FAILED") return ErrorCode::ModelLoadFailed;
-    if (text == "MODEL_SHAPE_MISMATCH") return ErrorCode::ModelShapeMismatch;
-    if (text == "MODEL_INFER_FAILED") return ErrorCode::ModelInferFailed;
-    if (text == "MODEL_INFER_SLOW") return ErrorCode::ModelInferSlow;
-    if (text == "MODEL_EP_FALLBACK") return ErrorCode::ModelEpFallback;
-    if (text == "MODEL_EP_CIRCUIT_OPEN") return ErrorCode::ModelEpCircuitOpen;
-    if (text == "PERCEPTION_EMPTY_FRAME") return ErrorCode::PerceptionEmptyFrame;
-    if (text == "PERCEPTION_STALE_FRAME") return ErrorCode::PerceptionStaleFrame;
-    if (text == "PERCEPTION_OCR_FAILED") return ErrorCode::PerceptionOcrFailed;
-    if (text == "GUARD_NETWORK_CIRCUIT_OPEN") return ErrorCode::GuardNetworkCircuitOpen;
-    if (text == "GUARD_PAYMENT_RISK_BLOCKED") return ErrorCode::GuardPaymentRiskBlocked;
-    if (text == "GUARD_OVERLAY_TIMEOUT") return ErrorCode::GuardOverlayTimeout;
-    if (text == "GUARD_EAT_BLOCKED") return ErrorCode::GuardEatBlocked;
-    if (text == "GUARD_TOOL_BROKEN") return ErrorCode::GuardToolBroken;
-    if (text == "GUARD_BAIT_EXHAUSTED") return ErrorCode::GuardBaitExhausted;
-    if (text == "STORAGE_IO_FAILED") return ErrorCode::StorageIoFailed;
-    if (text == "STORAGE_DUAL_CORRUPTION") return ErrorCode::StorageDualCorruption;
-    if (text == "TASK_INVALID_CONFIG") return ErrorCode::TaskInvalidConfig;
-    if (text == "TASK_TIMEOUT") return ErrorCode::TaskTimeout;
-    if (text == "TASK_CANCELLED") return ErrorCode::TaskCancelled;
-    if (text == "TASK_PRECONDITION_FAILED") return ErrorCode::TaskPreconditionFailed;
-    if (text == "TASK_INTERNAL_ERROR") return ErrorCode::TaskInternalError;
-    return ErrorCode::TaskInternalError;
-}
-
 // 轻量结构化错误值对象：同时携带机器可读错误码与人类可读说明。
 struct Error {
     ErrorCode code = ErrorCode::None;
     std::string message;
 
     bool ok() const noexcept { return code == ErrorCode::None && message.empty(); }
-
-    std::string_view code_str() const noexcept { return error_code_to_string(code); }
 
     std::string format() const {
         const std::string_view cs = error_code_to_string(code);
@@ -145,7 +113,6 @@ struct Result {
     ErrorCode code = ErrorCode::None;
 
     bool ok() const noexcept { return code == ErrorCode::None && error.empty(); }
-    Error to_error() const { return Error{code, error}; }
 
     static Result success(T v) { return Result{std::move(v), {}, ErrorCode::None}; }
 
@@ -176,7 +143,6 @@ struct Result<void> {
     ErrorCode code = ErrorCode::None;
 
     bool ok() const noexcept { return code == ErrorCode::None && error.empty(); }
-    Error to_error() const { return Error{code, error}; }
 
     static Result success() { return Result{{}, ErrorCode::None}; }
 
@@ -206,7 +172,6 @@ using ::petit::Error;
 using ::petit::ErrorCode;
 using ::petit::Result;
 using ::petit::error_code_to_string;
-using ::petit::parse_error_code;
 } // namespace common
 
 } // namespace petit

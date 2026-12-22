@@ -1,3 +1,4 @@
+#include "petit/common/math/stats.hpp"
 #include "petit/flower_vision.hpp"
 #include "flower_internal.hpp"
 
@@ -13,8 +14,6 @@
 namespace petit {
 
 namespace {
-
-using flower_detail::median_value;
 
 std::optional<Point> preview_span(const Image& mask,
                                   double width,
@@ -230,8 +229,8 @@ bool flower_camera_moved(const ImageView& before, const ImageView& current) {
         }
     }
     if (dxs.size() < 3) return false;
-    const double mx = std::abs(median_value(std::move(dxs)));
-    const double my = std::abs(median_value(std::move(dys)));
+    const double mx = std::abs(common::median_small(dxs));
+    const double my = std::abs(common::median_small(dys));
     return std::max(mx, my) >= 4.0;
 }
 

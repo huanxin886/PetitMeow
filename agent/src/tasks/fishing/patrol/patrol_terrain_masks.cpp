@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
+#include "petit/common/vision/connected_components.hpp"
+
 namespace petit::patrol_internal {
 
 std::optional<double> compute_deep_sea_line_bearing_deg(const ImageView& raw_deep_mask,
@@ -76,7 +79,7 @@ std::optional<double> compute_deep_sea_line_bearing_deg(const ImageView& raw_dee
         return std::nullopt;
     }
     const double dx = fx - nx;
-    const double deg = std::atan2(dx, dy) * (180.0 / 3.14159265358979323846);
+    const double deg = std::atan2(dx, dy) * (180.0 / common::kPi);
     return std::clamp(deg, -85.0, 85.0);
 }
 
@@ -181,52 +184,51 @@ void filter_pier_mask_by_texture(const ImageView& frame_bgr,
     const double min_grad_ratio = std::clamp(tuning.texture_min_grad_ratio, 0.0, 0.80);
     const double min_area_720 = static_cast<double>(std::clamp(tuning.texture_min_comp_area_720, 500, 30000));
 
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(n), 0);
-    std::vector<int> queue;
-    std::vector<int> comp;
-    queue.reserve(1024);
-    comp.reserve(1024);
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{sc.pier_mask_small.data(), mw, mh, sc.pier_mask_small.stride()},
+        common::Connectivity::Four,
+        &labels);
+    if (comps.empty() || static_cast<int>(labels.size()) != mw * mh) {
+        return;
+    }
 
+    std::vector<int> high_grad_counts(comps.size() + 1u, 0);
     for (int y = 0; y < mh; ++y) {
+        const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(mw);
         for (int x = 0; x < mw; ++x) {
-            const int idx0 = y * mw + x;
-            if (visited[static_cast<std::size_t>(idx0)] != 0 || sc.pier_mask_small.row(y)[x] == 0) {
-                continue;
+            const std::int32_t lb = lrow[x];
+            if (lb <= 0) continue;
+            const int idx = y * mw + x;
+            const int g_val = static_cast<int>(gray[static_cast<std::size_t>(idx)]);
+            const int dx = (x > 0) ? std::abs(g_val - static_cast<int>(gray[static_cast<std::size_t>(idx - 1)])) : 0;
+            const int dy = (y > 0) ? std::abs(g_val - static_cast<int>(gray[static_cast<std::size_t>(idx - mw)])) : 0;
+            if (bad_dil[static_cast<std::size_t>(idx)] == 0 && (dx + dy >= grad_thr)) {
+                ++high_grad_counts[static_cast<std::size_t>(lb)];
             }
-            queue.clear();
-            comp.clear();
-            visited[static_cast<std::size_t>(idx0)] = 1;
-            queue.push_back(idx0);
-            int high_grad_px = 0;
-            for (std::size_t qi = 0; qi < queue.size(); ++qi) {
-                const int idx = queue[qi];
-                comp.push_back(idx);
-                const int cy = idx / mw;
-                const int cx = idx % mw;
-                const int g_val = static_cast<int>(gray[static_cast<std::size_t>(idx)]);
-                const int dx = (cx > 0) ? std::abs(g_val - static_cast<int>(gray[static_cast<std::size_t>(idx - 1)])) : 0;
-                const int dy = (cy > 0) ? std::abs(g_val - static_cast<int>(gray[static_cast<std::size_t>(idx - mw)])) : 0;
-                if (bad_dil[static_cast<std::size_t>(idx)] == 0 && (dx + dy >= grad_thr)) {
-                    ++high_grad_px;
-                }
-                constexpr int kDx[4] = {-1, 1, 0, 0};
-                constexpr int kDy[4] = {0, 0, -1, 1};
-                for (int d = 0; d < 4; ++d) {
-                    const int nx = cx + kDx[d];
-                    const int ny = cy + kDy[d];
-                    if (nx < 0 || nx >= mw || ny < 0 || ny >= mh) continue;
-                    const int nidx = ny * mw + nx;
-                    if (visited[static_cast<std::size_t>(nidx)] == 0 && sc.pier_mask_small.row(ny)[nx] != 0) {
-                        visited[static_cast<std::size_t>(nidx)] = 1;
-                        queue.push_back(nidx);
-                    }
-                }
-            }
-            const double comp_area_720 = static_cast<double>(comp.size()) * area_scale_720;
-            const double grad_ratio = comp.empty() ? 0.0 : (static_cast<double>(high_grad_px) / static_cast<double>(comp.size()));
-            if (comp_area_720 < min_area_720 || grad_ratio < min_grad_ratio) {
-                for (int idx : comp) {
-                    sc.pier_mask_small.row(idx / mw)[idx % mw] = 0;
+        }
+    }
+
+    std::vector<std::uint8_t> drop(comps.size() + 1u, 0);
+    bool any_drop = false;
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const int area = comps[i].area;
+        const double comp_area_720 = static_cast<double>(area) * area_scale_720;
+        const double grad_ratio =
+            (area <= 0) ? 0.0 : (static_cast<double>(high_grad_counts[i + 1u]) / static_cast<double>(area));
+        if (comp_area_720 < min_area_720 || grad_ratio < min_grad_ratio) {
+            drop[i + 1u] = 1;
+            any_drop = true;
+        }
+    }
+    if (any_drop) {
+        for (int y = 0; y < mh; ++y) {
+            std::uint8_t* prow = sc.pier_mask_small.row(y);
+            const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(mw);
+            for (int x = 0; x < mw; ++x) {
+                const std::int32_t lb = lrow[x];
+                if (lb > 0 && drop[static_cast<std::size_t>(lb)] != 0) {
+                    prow[x] = 0;
                 }
             }
         }

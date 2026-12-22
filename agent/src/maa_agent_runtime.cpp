@@ -15,6 +15,7 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/fishing_audio.hpp"
@@ -34,6 +35,24 @@ namespace petit::agent_rt {
 namespace {
 
 std::atomic<bool> g_signal_stop{false};
+
+double steady_now_s() noexcept {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void persist_and_emit_task_result(const std::filesystem::path& result_dir,
+                                  const AgentLogSink& log_sink,
+                                  const std::optional<petit::ActiveTaskContext>& active,
+                                  std::string_view json_payload) {
+    if (active.has_value()) {
+        (void)petit::write_task_result_atomic(result_dir, *active, std::string(json_payload));
+    }
+    const petit::common::ProtocolEmitter emitter(
+        [&log_sink](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_task_result(json_payload);
+}
 
 void handle_termination_signal(int /*sig*/) {
     g_signal_stop.store(true, std::memory_order_relaxed);
@@ -332,12 +351,7 @@ void AgentRuntime::log_diag(std::string_view msg) const {
 }
 
 void AgentRuntime::log_user(const char* level, std::string_view msg) const {
-    std::string clean;
-    clean.reserve(msg.size());
-    for (char c : msg) {
-        if (c == '\r') continue;
-        clean.push_back((c == '\n') ? ' ' : c);
-    }
+    const std::string clean = petit::common::sanitize_single_line(msg);
     if (clean.empty()) return;
     std::string line = "@@PETIT:";
     line += (level != nullptr ? level : "INFO");
@@ -366,19 +380,13 @@ void AgentRuntime::emit_structured_task_result(
     const std::string base_payload = petit::format_start_game_result_json(r, eff_ctx, action_name);
     const std::string json_payload = petit::common::enrich_task_result_json_with_descriptor(
         base_payload, action_name, eff_ctx.task_name);
-    if (active.has_value()) {
-        (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
-    }
-    const petit::common::ProtocolEmitter emitter(
-        [this](std::string_view line) { log_sink.emit_line(line, false); });
-    emitter.emit_task_result(json_payload);
+    persist_and_emit_task_result(result_dir, log_sink, active, json_payload);
 }
 
 void AgentRuntime::emit_generic_task_result(
     const petit::common::TaskResultPayload& payload,
     const std::optional<ActiveTaskContext>* active_snapshot) const {
     petit::common::TaskResultPayload enriched = payload;
-    enriched.maturity = petit::common::action_maturity(enriched.action);
     const auto active = (active_snapshot != nullptr)
                             ? *active_snapshot
                             : petit::read_active_task_context(result_dir);
@@ -388,17 +396,20 @@ void AgentRuntime::emit_generic_task_result(
         if (enriched.task_attempt == 0) enriched.task_attempt = active->task_attempt;
         if (enriched.display_generation == 0) enriched.display_generation = active->display_generation;
     }
-    const std::string base_payload = petit::common::format_task_result_json(enriched);
-    const std::string json_payload = petit::common::enrich_task_result_json_with_descriptor(
-        base_payload,
-        enriched.action,
-        active.has_value() ? std::string_view(active->task_name) : std::string_view{});
-    if (active.has_value()) {
-        (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
+    // 单次解析 TaskDescriptor，直接填充 domain/maturity 并一次 dump，消除重复查表与 JSON parse/dump 往返。
+    const petit::common::TaskDescriptor* desc =
+        petit::common::find_task_descriptor_for_action(enriched.action);
+    if (desc == nullptr && active.has_value() && !active->task_name.empty()) {
+        desc = petit::common::find_task_descriptor(active->task_name);
     }
-    const petit::common::ProtocolEmitter emitter(
-        [this](std::string_view line) { log_sink.emit_line(line, false); });
-    emitter.emit_task_result(json_payload);
+    if (desc != nullptr) {
+        enriched.domain.assign(desc->domain.data(), desc->domain.size());
+        enriched.maturity = desc->maturity;
+    } else {
+        enriched.maturity = petit::common::TaskMaturity::Experimental;
+    }
+    const std::string json_payload = petit::common::format_task_result_json(enriched);
+    persist_and_emit_task_result(result_dir, log_sink, active, json_payload);
 }
 
 void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
@@ -467,12 +478,11 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     safe_insets_ref_short_side = 0;
     const auto ref_short_str = read_cfg("PETIT_SAFE_INSETS_REF_SHORT_SIDE", "");
     if (!ref_short_str.empty()) {
-        try {
-            const int parsed_ref = std::stoi(ref_short_str);
-            if (parsed_ref > 0) {
-                safe_insets_ref_short_side = parsed_ref;
+        if (const auto parsed_ref = petit::common::parse_int(ref_short_str); parsed_ref.has_value()) {
+            if (*parsed_ref > 0) {
+                safe_insets_ref_short_side = *parsed_ref;
             }
-        } catch (...) {
+        } else {
             log_stderr("警告: PETIT_SAFE_INSETS_REF_SHORT_SIDE 非法: " + ref_short_str);
         }
     }
@@ -553,7 +563,6 @@ MaaBool run_guarded_action(MaaContext* context,
         res.error_code = err_code;
         res.error_code_override = std::move(err_override);
         res.stage = std::move(stage);
-        res.maturity = petit::common::action_maturity(action_name);
         res.detail = std::move(detail);
         res.elapsed_ms = elapsed_ms_now();
         res.stop_requested = stop_req;
@@ -606,22 +615,14 @@ MaaBool run_guarded_action(MaaContext* context,
         };
         // 按需准备本 Action 必需的最小模型集（自动卸载前序非必需模型，零常驻闲置占用）。
         {
-            const double now_s = std::chrono::duration<double>(
-                                     std::chrono::steady_clock::now().time_since_epoch())
-                                     .count();
             std::vector<std::string> model_warns;
-            rt->coastal_ai.prepare_for_action(action_name, now_s, &model_warns);
+            rt->coastal_ai.prepare_for_action(action_name, steady_now_s(), &model_warns);
             for (const auto& w : model_warns) {
                 rt->log_diag("AI模型回退提示: " + w);
             }
         }
         const bool ok = fn(session.task_ctx, param_sv);
-        {
-            const double end_now_s = std::chrono::duration<double>(
-                                         std::chrono::steady_clock::now().time_since_epoch())
-                                         .count();
-            (void)rt->coastal_ai.release_idle(end_now_s);
-        }
+        (void)rt->coastal_ai.release_idle(steady_now_s());
         if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
             return ok ? 1 : 0;
         }
@@ -848,9 +849,7 @@ PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
 
 PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active) {
     try {
-        using namespace std::chrono;
-        const double now_s =
-            duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+        const double now_s = petit::agent_rt::steady_now_s();
         petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
         petit::global_rhythm_audio_hub().set_stream_active(active != 0, now_s);
     } catch (...) {
@@ -862,9 +861,7 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
                                                           int32_t sample_rate_hz) {
     if (!samples || sample_count <= 0 || sample_rate_hz < 8000 || sample_rate_hz > 192000) return;
     try {
-        using namespace std::chrono;
-        const double now_s =
-            duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+        const double now_s = petit::agent_rt::steady_now_s();
         petit::global_knock_audio_gate().feed_pcm16(
             samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
         petit::global_rhythm_audio_hub().feed_pcm16(

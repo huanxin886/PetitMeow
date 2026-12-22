@@ -309,7 +309,6 @@ bool wait_dialogue_exit(TaskContext& ctx,
                         const Rect& choice_roi,
                         const Rect& modal_btns_roi,
                         const Rect& modal_title_roi,
-                        const Point& cont_pt,
                         std::string_view target_name,
                         std::optional<Rect> initial_exit_box,
                         double timeout_s,
@@ -321,15 +320,18 @@ bool wait_dialogue_exit(TaskContext& ctx,
     const double hard_deadline = start_at + std::max(base_timeout, std::min(10.0, base_timeout * 3.0));
     const int kMaxExitClicks = std::max(1, max_exit_clicks);
 
-    int absent_frames = 0, empty_pill_retries = 0, broadcast_clicks = 0;
+    int absent_frames = 0, empty_pill_retries = 0;
     int exit_clicks = initial_exit_box.has_value() ? 1 : 0;
     int same_click_streak = initial_exit_box.has_value() ? 1 : 0;
     int last_click_kind = initial_exit_box.has_value() ? 1 : 0;
     Rect last_click_box = initial_exit_box.value_or(Rect{});
     double last_click_t = initial_exit_box.has_value() ? start_at : -1e9;
+    std::uint64_t dlg_frame_seq = 0;
     perception::FramePerception dlg_fp;
     services::DialogueService dlg_svc{};
-    const services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.release_joystick_before_act = false;
 
     auto try_bounded_click = [&](int kind, const OcrHit& hit) -> int {
         const double click_now = ctx.clock->now_s();
@@ -355,26 +357,29 @@ bool wait_dialogue_exit(TaskContext& ctx,
         if (!cap.ok()) return false;
         const ImageView fv = cap.value.view();
 
-        dlg_fp.reset_for_frame(fv, 0);
-        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        dlg_fp.reset_for_frame(fv, ++dlg_frame_seq);
+        const auto dlg_v = dlg_svc.evaluate(dlg_fp, dlg_sctx, dlg_policy, now);
+        const auto& dp = *dlg_fp.cached_dialogue();
         const bool has_bubble = dp.has_cream_bubble;
         if (!has_bubble && dp.has_dark_broadcast) {
-            const bool broadcast_ocr = has_broadcast_ocr_keyword(ctx, fv);
-            const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-            if (ctx.should_stop()) return false;
-            if (broadcast_ocr || (!idle_hud && broadcast_clicks < 3)) {
+            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+            if (ctx.should_stop() || adv.verdict.is_blocked_forbid()) return false;
+            if (adv.acted) {
                 absent_frames = 0;
-                if (!broadcast_ocr) ++broadcast_clicks;
-                (void)ctx.touch->click(cont_pt.x, cont_pt.y);
                 ctx.clock->sleep_s(0.42);
                 continue;
             }
+            if (adv.verdict.status == services::DialogueStatus::ReboundBlocked) {
+                absent_frames = 0;
+                ctx.clock->sleep_s(0.22);
+                continue;
+            }
         }
-        if (ctx.should_stop()) return false;
+        if (ctx.should_stop() || dlg_v.is_blocked_forbid()) return false;
 
         const auto& pills = dp.choice_pills;
-        const bool waiting_dots = has_bubble && pills.empty() && dlg_svc.last_waiting_dots();
-        if (has_bubble && waiting_dots && pills.empty()) {
+        const bool waiting_dots = has_bubble && pills.empty() && dlg_v.waiting_dots;
+        if (waiting_dots) {
             absent_frames = 0;
             empty_pill_retries = 0;
             ctx.clock->sleep_s(0.25);
@@ -406,8 +411,9 @@ bool wait_dialogue_exit(TaskContext& ctx,
             }
             if (choice_ocr.empty() && pills.empty() && !waiting_dots && (has_bubble || dhit.has_value())) {
                 if (kMaxExitClicks <= 1) return false;
-                (void)ctx.touch->click(cont_pt.x, cont_pt.y);
-                ctx.clock->sleep_s(0.42);
+                const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+                if (ctx.should_stop() || adv.verdict.is_blocked_forbid()) return false;
+                ctx.clock->sleep_s(adv.acted ? 0.42 : 0.22);
                 continue;
             }
             ctx.clock->sleep_s(waiting_dots ? 0.25 : 0.22);

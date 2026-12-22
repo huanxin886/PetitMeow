@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/resource_resolver.hpp"
@@ -35,14 +36,13 @@ std::optional<int> parse_strict_positive_int(std::string_view raw) {
         t = common::trim_ascii(std::string_view(t).substr(2));
     }
     if (t.empty() || t.size() > 7) return std::nullopt;
-    int val = 0;
     for (char ch : t) {
         if (ch < '0' || ch > '9') {
             return std::nullopt;
         }
-        val = val * 10 + (ch - '0');
     }
-    return (val > 0) ? std::optional<int>(val) : std::nullopt;
+    const auto val = common::parse_int(t);
+    return (val.has_value() && *val > 0) ? val : std::nullopt;
 }
 
 // 严格解析滑块数量文案：支持 "selected/total"（如 "1/5"）或纯整数（如 "5"）。
@@ -68,11 +68,6 @@ std::optional<GlenSliderQty> parse_slider_fraction_text(std::string_view raw) {
 
 bool rect_contains_pt(const Rect& r, Point pt) noexcept {
     return pt.x >= r.x && pt.x < r.right() && pt.y >= r.y && pt.y < r.bottom();
-}
-
-Point map_pt_720(const CoordMapper& mapper, double x720, double y720) {
-    const Rect r = detail::map_720(mapper, x720, y720, 1.0, 1.0);
-    return {r.x, r.y};
 }
 
 } // namespace
@@ -107,15 +102,15 @@ Rect GlenSellVision::bubble_name_roi(const CoordMapper& mapper) {
 }
 
 Point GlenSellVision::slider_minus_point(const CoordMapper& mapper) {
-    return map_pt_720(mapper, 623.0, 455.0);
+    return detail::map_pt_720(mapper, 623.0, 455.0);
 }
 
 Point GlenSellVision::slider_plus_point(const CoordMapper& mapper) {
-    return map_pt_720(mapper, 845.0, 455.0);
+    return detail::map_pt_720(mapper, 845.0, 455.0);
 }
 
 Point GlenSellVision::slider_min_point(const CoordMapper& mapper) {
-    return map_pt_720(mapper, 658.0, 480.0);
+    return detail::map_pt_720(mapper, 658.0, 480.0);
 }
 
 std::vector<Rect> GlenSellVision::compute_grid_slot_rects(const CoordMapper& mapper) {
@@ -182,8 +177,7 @@ Image GlenSellVision::compute_bag_grid_signature(const ImageView& frame_bgr, con
         for (int sx = 0; sx < kSigW; ++sx) {
             const int x = r.x + (sx * r.w) / kSigW;
             const std::uint8_t* p = src_row + x * frame_bgr.channels();
-            const int luma = (29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8;
-            dst_row[sx] = static_cast<std::uint8_t>(std::clamp(luma, 0, 255));
+            dst_row[sx] = common::luma_rec601_u8(p[0], p[1], p[2]);
         }
     }
     return sig;

@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/corner_turn_gate.hpp"
@@ -342,7 +343,7 @@ private:
     int height_ = 0;
     double scale_ = 1.0;
     double deadline_ = 0.0;
-    double heading_ = -3.14159265358979323846 * 0.5;
+    double heading_ = -common::kPi * 0.5;
     int forward_steps_ = 0;
     int corner_turns_ = 0;
     int uturns_ = 0;

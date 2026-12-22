@@ -556,36 +556,75 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     if (res.outcome == EatOutcome::CircuitBroken && !res.food_bag_circuit_broken &&
         er.diagnostics.reason != services::EatStopReason::BagCloseUnconfirmed) {
         detail::EatFailureDiagContext diag{};
-        FoodStatus last_st{};
+        // 优先消费 FramePerception 已缓存槽位与 er.diagnostics，避免对同一末帧重跑全套感知。
+        bool has_food_snap = false;
+        bool slot_visible = false;
+        bool food_configured = false;
+        bool hunger_zero = false;
+        bool low_stamina_toast = false;
+        bool food_bag_open = false;
+        if (const auto& cached_food = fp.cached_food(); cached_food.has_value()) {
+            has_food_snap = true;
+            slot_visible = cached_food->food_slot_visible;
+            food_configured = cached_food->food_configured;
+            hunger_zero = cached_food->hunger_zero;
+            low_stamina_toast = cached_food->low_stamina_toast;
+            food_bag_open = cached_food->food_bag_open;
+        }
         if (!last_eat_frame.empty()) {
             const ImageView fv = last_eat_frame.view();
-            last_st = ctx.food->inspect(fv, *ctx.mapper);
-            if (const auto cue = blocking_popup_cue(fv, *ctx.mapper); cue.has_value()) {
-                diag.popup_cue = std::string(*cue);
+            if (!has_food_snap) {
+                const FoodStatus last_st = ctx.food->inspect(fv, *ctx.mapper);
+                slot_visible = last_st.food_slot_visible;
+                food_configured = last_st.food_configured;
+                hunger_zero = last_st.hunger_zero;
+                low_stamina_toast = last_st.low_stamina_toast;
+                food_bag_open = last_st.food_bag_open;
+            }
+            if (const auto& cached_ov = fp.cached_overlay(); cached_ov.has_value()) {
+                if (cached_ov->friend_summary_detected) {
+                    diag.popup_cue = "友邻摘要";
+                } else if (cached_ov->incoming_call_detected) {
+                    diag.popup_cue = "友邻来电";
+                }
+            }
+            if (!diag.popup_cue.has_value()) {
+                if (const auto cue = blocking_popup_cue(fv, *ctx.mapper); cue.has_value()) {
+                    diag.popup_cue = std::string(*cue);
+                }
             }
             diag.map_overlay = is_map_overlay_frame(fv);
-            diag.dialogue_active =
-                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
-                DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+            if (const auto& cached_dlg = fp.cached_dialogue(); cached_dlg.has_value()) {
+                diag.dialogue_active = cached_dlg->has_dialogue_hit || cached_dlg->has_cream_bubble;
+            } else {
+                diag.dialogue_active =
+                    (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                    DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+            }
             diag.cast_active =
                 BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
                 (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value());
             diag.has_hud_probe = (ctx.hud_probe != nullptr);
-            diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+            if (const auto& cached_hud = fp.cached_hud(); cached_hud.has_value()) {
+                diag.hud_idle = diag.has_hud_probe && cached_hud->is_idle_hud;
+            } else {
+                diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+            }
         }
-        diag.trigger_source = last_st.hunger_zero
+        diag.trigger_source = hunger_zero
                                   ? "体力归零"
-                                  : (last_st.low_stamina_toast
+                                  : (low_stamina_toast
                                          ? "力气不足提示"
                                          : (force_attempt ? "强制补食" : "体力归零/力气不足"));
         diag.eat_clicks_sent = res.attempts;
         diag.active_contacts = ctx.touch->active_count();
         diag.retry_count = res.attempts;
         diag.max_retries = ecfg.max_eat_attempts;
-        diag.slot_visible = last_st.food_slot_visible;
-        diag.food_configured = last_st.food_configured;
-        diag.hunger_zero = last_st.hunger_zero;
-        diag.food_bag_open = last_st.food_bag_open || res.food_bag_misopened;
+        diag.slot_visible = slot_visible;
+        diag.food_configured = food_configured;
+        diag.hunger_zero = hunger_zero;
+        diag.food_bag_open = food_bag_open || res.food_bag_misopened ||
+                             er.diagnostics.reason == services::EatStopReason::BagMisopened;
         res.message += "（" + detail::format_eat_failure_summary(diag, "安全停止") + "）";
     }
     if (res.outcome == EatOutcome::AteRestored) detail::emit_ok(ctx, res.message);

@@ -4,7 +4,9 @@
 #include <cmath>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/common/vision/connected_components.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/png_loader.hpp"
@@ -664,7 +666,6 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
     }
 
     constexpr int kSectors = 16;
-    constexpr double kPi = 3.14159265358979323846;
     double in_luma_sum[kSectors]{};
     double out_luma_sum[kSectors]{};
     double in_bgr_sum[kSectors][3]{};
@@ -689,9 +690,7 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
                 continue;
             }
             const std::uint8_t* p = row + x * sc;
-            const double luma = 0.114 * static_cast<double>(p[0]) +
-                                0.587 * static_cast<double>(p[1]) +
-                                0.299 * static_cast<double>(p[2]);
+            const double luma = common::luma_rec601(p[0], p[1], p[2]);
             if (d <= r_disc) {
                 ++disc_total;
                 if (luma < 115.0) {
@@ -704,7 +703,7 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
                 continue;
             }
             const double ang = std::atan2(dy, dx); // [-pi, pi]
-            int sec = static_cast<int>(std::floor((ang + kPi) / (2.0 * kPi) * kSectors));
+            int sec = static_cast<int>(std::floor((ang + common::kPi) / common::kTwoPi * kSectors));
             sec = std::clamp(sec, 0, kSectors - 1);
             if (is_in) {
                 in_luma_sum[sec] += luma;

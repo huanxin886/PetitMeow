@@ -8,10 +8,14 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/timing.hpp"
 #include "petit/food_vision.hpp"
-#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/tasks_v2.hpp"
+#include "routine_common.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
@@ -25,13 +29,11 @@ double clock_now_s(const TaskContext& ctx) {
 }
 
 void sleep_ctx(TaskContext& ctx, double seconds) {
-    if (seconds <= 0.0 || ctx.should_stop() || ctx.clock == nullptr) return;
-    double rem = seconds;
-    while (rem > 0.0 && !ctx.should_stop()) {
-        const double step = std::min(rem, 0.10);
-        ctx.clock->sleep_s(step);
-        rem -= step;
-    }
+    (void)common::sleep_interruptible(
+        ctx.clock,
+        seconds,
+        [&ctx]() { return ctx.should_stop(); },
+        0.10);
 }
 
 bool is_bag_open(TaskContext& ctx, const ImageView& frame, double sx, double sy) {
@@ -136,28 +138,29 @@ void close_bag_to_main_hud(TaskContext& ctx) {
     }
 }
 
-bool is_meteor_popup_texts_safe(const std::vector<std::string>& texts) {
-    if (texts.empty()) return true;
-    const auto& lexicon = perception::default_ui_lexicon();
-    const bool is_bp = lexicon.contains_any(texts, perception::LexiconCategory::BattlePassTitle);
-    const std::vector<std::string> pay_check =
-        is_bp ? texts : filter_daily_card_low_days_renewal_lines(texts);
-    return !has_blocking_overlay_forbid_texts(texts) &&
-           !lexicon.has_exit_forbid(texts) &&
-           !lexicon.has_payment_or_forbid_risk(pay_check) &&
-           !lexicon.contains_any(pay_check, perception::LexiconCategory::BattlePassPayForbid);
-}
-
 void dismiss_blocking_modal(TaskContext& ctx, const ImageView& frame, double sx, double sy) {
     if (!ctx.touch || !ctx.ocr || frame.empty()) return;
+    if (ctx.mapper != nullptr) {
+        services::ServiceContext sctx = detail::make_service_context(ctx);
+        services::GuardPolicy policy = services::GuardPolicy::standard();
+        policy.release_joystick_before_act = false;
+        perception::FramePerception fp;
+        fp.reset_for_frame(frame, 1);
+        services::OverlayEvalOptions opts{};
+        opts.check_network_modal = false;
+        opts.check_incoming_call = false;
+        opts.check_friend_summary = false;
+        services::OverlayGuard guard{};
+        const auto v = guard.evaluate_overlay(fp, sctx, policy, clock_now_s(ctx), opts);
+        if (v.kind == services::OverlayKind::PaymentRiskBlocked ||
+            v.kind == services::OverlayKind::NetworkFatalRisk) {
+            detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 自动打开流星弹窗命中付费/退出风险词，已零点击阻断");
+            return;
+        }
+    }
     const Rect confirm_roi = scale_rect_ref(kBlockingConfirmRoi, sx, sy, frame.width(), frame.height());
     const auto hits = ctx.ocr->recognize(frame, confirm_roi);
-    std::vector<std::string> modal_texts;
-    modal_texts.reserve(hits.size());
-    for (const auto& h : hits) {
-        if (!h.text.empty()) modal_texts.push_back(h.text);
-    }
-    if (!is_meteor_popup_texts_safe(modal_texts)) {
+    if (!routine::is_popup_texts_payment_or_exit_safe(perception::extract_ocr_texts(hits))) {
         detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 自动打开流星弹窗命中付费/退出风险词，已零点击阻断");
         return;
     }
@@ -268,33 +271,13 @@ PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, MeteorKind expected_ki
                 continue;
             }
         }
-        if (ctx.mapper != nullptr) {
-            const auto p_hits = ctx.ocr->recognize(fv, ctx.mapper->roi("reward_prompt"));
-            const auto t_hits = ctx.ocr->recognize(fv, ctx.mapper->roi("reward_title"));
-            if (ClaimVision::is_reward_popup_prompt(p_hits) || ClaimVision::is_reward_popup_title(t_hits)) {
-                std::vector<std::string> popup_texts;
-                popup_texts.reserve(p_hits.size() + t_hits.size() + 8);
-                for (const auto& h : p_hits) {
-                    if (!h.text.empty()) popup_texts.push_back(h.text);
-                }
-                for (const auto& h : t_hits) {
-                    if (!h.text.empty()) popup_texts.push_back(h.text);
-                }
-                if (ctx.mapper->has_roi("blocking_modal")) {
-                    const auto m_hits = ctx.ocr->recognize(fv, ctx.mapper->roi("blocking_modal"));
-                    for (const auto& h : m_hits) {
-                        if (!h.text.empty()) popup_texts.push_back(h.text);
-                    }
-                }
-                if (!is_meteor_popup_texts_safe(popup_texts)) {
-                    detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 自动打开流星领奖弹窗命中付费/退出风险词，已零点击阻断");
-                    return PostcardOutcome::BlockedFull;
-                }
-                const Point safe_pt = scale_point_ref(kSafeEmptyPt, sx, sy, fv.width(), fv.height());
-                ctx.touch->click(safe_pt.x, safe_pt.y);
-                sleep_ctx(ctx, 0.5);
-                continue;
+        if (ctx.mapper != nullptr && routine::has_reward_popup_overlay(ctx, fv)) {
+            if (routine::dismiss_reward_popup(ctx, /*max_taps=*/3, /*assume_clicked=*/true) < 0) {
+                detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 自动打开流星领奖弹窗命中付费/退出风险词或清窗异常，已安全阻断");
+                return PostcardOutcome::BlockedFull;
             }
+            sleep_ctx(ctx, 0.25);
+            continue;
         }
         if (clock_now_s(ctx) >= return_deadline) {
             return PostcardOutcome::Claimed;
@@ -386,6 +369,7 @@ OpenMeteorsResult run_open_meteors(
     int no_change_scrolls = 0;
     int consecutive_failures = 0;
     std::string stop_reason = "completed";
+    NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
         if (res.total_opened() >= effective_limit) {
@@ -397,6 +381,15 @@ OpenMeteorsResult run_open_meteors(
         if (!cap.ok() || cap.value.empty()) {
             stop_reason = "capture_failed";
             break;
+        }
+        if (const int net_rc = routine::check_network_result(
+                ctx, net_guard, cap.value.view(), res, nullptr,
+                /*throttled=*/true, /*require_visual_hint=*/true);
+            net_rc < 0) {
+            return res;
+        } else if (net_rc > 0) {
+            skipped_points.clear();
+            continue;
         }
 
         double sx = 1.0, sy = 1.0;

@@ -4,11 +4,11 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <string_view>
 
 #include "petit/coastal_ai.hpp"
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
@@ -125,15 +125,11 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
     }
     root.set("ocr", std::move(ocr_obj));
 
-    std::ofstream ofs(res.report_path, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) {
-        res.message = "无法写入诊断 JSON 报告: " + res.report_path.string();
-        return res;
-    }
     const std::string dumped = root.dump();
-    ofs.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
-    if (!ofs.good()) {
-        res.message = "写入诊断 JSON 失败";
+    std::string write_err;
+    if (!common::write_file_atomic(res.report_path, dumped, common::AtomicWriteMode::Fast, &write_err)) {
+        res.message = "无法写入诊断 JSON 报告: " + res.report_path.string() +
+                      (write_err.empty() ? "" : (" (" + write_err + ")"));
         return res;
     }
 

@@ -4,7 +4,9 @@
 #include <cmath>
 #include <string>
 
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/services/dialogue_service.hpp"
 
 namespace petit::patrol_internal {
 
@@ -20,6 +22,11 @@ bool verify_coastal_entry_main_world_hud(TaskContext& ctx,
     const double hud_deadline = ctx.clock->now_s() + 3.0;
     bool hud_ok = false;
     Image last_entry_frame;
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::DialogueService dlg_svc{};
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.pause_on_dialogue_choice = false;
+    dlg_policy.tap_while_typing = true;
     for (int i = 0; i < 2 && !hud_ok; ++i) {
         if (ctx.should_stop()) {
             res.ok = false;
@@ -45,9 +52,12 @@ bool verify_coastal_entry_main_world_hud(TaskContext& ctx,
                 hud_ok = true;
                 break;
             }
-            // 入口兼容每日播报（「鹊可」奶油气泡 / 每日星光播报）：若正好停在播报页，先点完再二次校验主世界 HUD。
-            if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
-                has_broadcast_ocr_keyword(ctx, fv)) {
+            // 入口兼容每日播报（「鹊可」奶油气泡 / 每日星光播报）：经会话级 DialogueService 统一评估，
+            // 命中时先点完再二次校验主世界 HUD。
+            perception::FramePerception fp;
+            fp.reset_for_frame(fv, static_cast<std::uint64_t>(i + 1));
+            const auto dlg_v = dlg_svc.evaluate(fp, sctx, dlg_policy, ctx.clock->now_s());
+            if (dlg_v.has_dialogue() || has_broadcast_ocr_keyword(ctx, fv)) {
                 detail::emit_info(ctx, "入口检测到每日播报/对话气泡，先自动点完退出后再校验主世界 HUD……");
                 (void)recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
                 if (auto post = ctx.frames->capture();
@@ -85,30 +95,7 @@ bool verify_coastal_entry_main_world_hud(TaskContext& ctx,
 }
 
 bool is_loading_transition_frame(const ImageView& fv) {
-    if (fv.empty() || fv.width() <= 0 || fv.height() <= 0) return true;
-    const int step = std::max(4, std::min(fv.width(), fv.height()) / 60);
-    const int ch = fv.channels();
-    int total = 0;
-    int black_cnt = 0;
-    int white_cnt = 0;
-    for (int y = 0; y < fv.height(); y += step) {
-        const std::uint8_t* row = fv.row(y);
-        for (int x = 0; x < fv.width(); x += step) {
-            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-            if (ch >= 3) {
-                if (p[0] <= 18 && p[1] <= 18 && p[2] <= 18) ++black_cnt;
-                if (p[0] >= 238 && p[1] >= 238 && p[2] >= 238) ++white_cnt;
-            } else {
-                if (p[0] <= 18) ++black_cnt;
-                if (p[0] >= 238) ++white_cnt;
-            }
-            ++total;
-        }
-    }
-    if (total <= 0) return true;
-    const double b_ratio = static_cast<double>(black_cnt) / static_cast<double>(total);
-    const double w_ratio = static_cast<double>(white_cnt) / static_cast<double>(total);
-    return b_ratio >= 0.72 || w_ratio >= 0.72;
+    return common::sample_splash_frame_stats(fv, /*step_divisor=*/60).is_black_or_white(0.72);
 }
 
 void CoastalPatrolSession::stop_cruise_timing(RouteResult outcome) {

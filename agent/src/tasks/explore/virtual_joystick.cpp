@@ -8,14 +8,13 @@
 #include <cstdlib>
 #include <utility>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit {
 
 namespace {
-
-constexpr double kSprintPi = 3.14159265358979323846;
 
 // 进程级线程安全在线转镜灵敏度缓存（<= 0.0 表示未标定）。
 std::atomic<double> g_online_deg_per_camera_px720{0.0};
@@ -87,7 +86,7 @@ bool eval_sprint_ring_at(const ImageView& frame_bgr, int cx, int cy, double scal
                 if (glow) ++ring_glow;
                 const double ang = std::atan2(dy, dx);
                 const int sec = std::clamp(
-                    static_cast<int>(std::floor((ang + kSprintPi) * (12.0 / (2.0 * kSprintPi)))),
+                    static_cast<int>(std::floor((ang + common::kPi) * (12.0 / common::kTwoPi))),
                     0,
                     11);
                 ++sec_total[static_cast<std::size_t>(sec)];

@@ -104,12 +104,15 @@ concept OcrCacheLike =
         max_extra_codepoints);
 }
 
-// 按关键词优先级查找首个匹配的 OCR 命中（exact=true 精确匹配，exact=false 子串匹配；空关键词自动跳过）。
-[[nodiscard]] inline std::optional<OcrHit> find_ocr_any(
+namespace detail {
+
+template <typename KeywordRange>
+[[nodiscard]] inline std::optional<OcrHit> find_ocr_any_impl(
     std::span<const OcrHit> hits,
-    std::span<const std::string_view> keywords,
-    bool exact = false) {
-    for (const std::string_view kw : keywords) {
+    const KeywordRange& keywords,
+    bool exact) {
+    for (const auto& kw_raw : keywords) {
+        const std::string_view kw(kw_raw);
         if (kw.empty()) {
             continue;
         }
@@ -122,11 +125,21 @@ concept OcrCacheLike =
     return std::nullopt;
 }
 
+} // namespace detail
+
+// 按关键词优先级查找首个匹配的 OCR 命中（exact=true 精确匹配，exact=false 子串匹配；空关键词自动跳过）。
+[[nodiscard]] inline std::optional<OcrHit> find_ocr_any(
+    std::span<const OcrHit> hits,
+    std::span<const std::string_view> keywords,
+    bool exact = false) {
+    return detail::find_ocr_any_impl(hits, keywords, exact);
+}
+
 [[nodiscard]] inline std::optional<OcrHit> find_ocr_any(
     std::span<const OcrHit> hits,
     std::initializer_list<std::string_view> keywords,
     bool exact = false) {
-    return find_ocr_any(
+    return detail::find_ocr_any_impl(
         hits,
         std::span<const std::string_view>(keywords.begin(), keywords.size()),
         exact);
@@ -136,17 +149,7 @@ concept OcrCacheLike =
     std::span<const OcrHit> hits,
     const std::vector<std::string>& keywords,
     bool exact = false) {
-    for (const auto& kw : keywords) {
-        if (kw.empty()) {
-            continue;
-        }
-        for (const auto& h : hits) {
-            if (exact ? (h.text == kw) : (h.text.find(kw) != std::string::npos)) {
-                return h;
-            }
-        }
-    }
-    return std::nullopt;
+    return detail::find_ocr_any_impl(hits, keywords, exact);
 }
 
 // 统一只读 ROI OCR（无缓存直调版）：边界显式返回 Result 错误码，绝不吞异常。

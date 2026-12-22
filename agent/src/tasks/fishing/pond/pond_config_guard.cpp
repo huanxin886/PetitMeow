@@ -11,6 +11,7 @@
 #include "petit/paving.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/services/dialogue_service.hpp"
 #include "petit/services/overlay_guard.hpp"
 #include "petit/task_recovery.hpp"
 
@@ -282,10 +283,14 @@ bool has_pond_main_world_toolbar_ocr(TaskContext& ctx,
 
 namespace pond_internal {
 
-bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
-                                     VirtualJoystick& stick,
-                                     const ImageView& frame,
-                                     bool allow_corner_skip) {
+bool try_mobile_safe_overlay_dismiss_with_fp(TaskContext& ctx,
+                                             VirtualJoystick& stick,
+                                             const ImageView& frame,
+                                             bool allow_corner_skip,
+                                             services::ServiceContext& sctx,
+                                             perception::FramePerception& fp,
+                                             services::OverlayGuard& ov_guard,
+                                             const services::GuardPolicy& policy) {
     if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
         return false;
     }
@@ -295,8 +300,35 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
     if (dismiss_photo_mode_if_open(ctx, frame, &stick)) {
         return true;
     }
-    if (detail::dismiss_blocking_overlay_if_safe(ctx, frame)) {
-        return true;
+    if (ctx.ocr != nullptr) {
+        services::OverlayEvalOptions opts{};
+        opts.check_network_modal = false;
+        opts.check_incoming_call = false;
+        opts.check_blocking_overlays = true;
+        opts.check_friend_summary = true;
+        const services::OverlayVerdict v = ov_guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+        if (v.detected() && v.safe_to_act) {
+            const services::OverlayHandleResult h = ov_guard.handle_overlay(sctx, fp, v, policy);
+            if (h.handled && !h.blocked_unsafe && (h.cleared || ctx.should_stop())) {
+                if (v.kind == services::OverlayKind::FriendSummary) {
+                    detail::emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击关闭按钮 (" +
+                                               std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+                } else if (v.kind == services::OverlayKind::GuideModal) {
+                    detail::emit_info(ctx, "检测到只读教学说明弹窗，已自动点击确认按钮 (" +
+                                               std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+                } else if (v.kind == services::OverlayKind::BlankCloseOverlay) {
+                    detail::emit_info(ctx, "检测到「点击空白处关闭」安全遮挡提示，已点击关闭 (" +
+                                               std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+                } else if (v.kind == services::OverlayKind::MonthlyCardReward) {
+                    detail::emit_info(ctx, "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击左侧空白领取");
+                } else if (v.kind == services::OverlayKind::BattlePassFreeClaim) {
+                    detail::emit_info(ctx, "检测到通行证免费安全领奖弹窗，已点击安全领取");
+                } else {
+                    detail::emit_info(ctx, "检测到安全奖励遮挡弹窗，已点击左侧空白关闭");
+                }
+                return true;
+            }
+        }
     }
     if (allow_corner_skip) {
         if (const auto skip_pt = find_corner_skip_button(ctx, frame); skip_pt.has_value()) {
@@ -309,6 +341,24 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
     return false;
 }
 
+bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
+                                     VirtualJoystick& stick,
+                                     const ImageView& frame,
+                                     bool allow_corner_skip,
+                                     services::OverlayGuard& ov_guard,
+                                     std::uint64_t frame_seq) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
+        return false;
+    }
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick = [&stick]() { stick.release_all(TouchReleaseReason::Interact); };
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, frame_seq == 0u ? 1u : frame_seq);
+    return try_mobile_safe_overlay_dismiss_with_fp(
+        ctx, stick, frame, allow_corner_skip, sctx, fp, ov_guard, policy);
+}
+
 } // namespace pond_internal
 
 detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx,
@@ -316,7 +366,9 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                                                                 const ImageView& frame,
                                                                 PondPopupGuardState& state,
                                                                 bool allow_blurred_rod_hint,
-                                                                std::optional<bool>* out_rod_equipped) {
+                                                                std::optional<bool>* out_rod_equipped,
+                                                                services::OverlayGuard* overlay_guard,
+                                                                services::DialogueService* dialogue_service) {
     if (out_rod_equipped != nullptr) {
         out_rod_equipped->reset();
     }
@@ -329,25 +381,28 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
 
     const double now = ctx.clock->now_s();
     perception::FramePerception fp;
-    fp.reset_for_frame(frame, 1);
+    if (++state.frame_seq == 0u) state.frame_seq = 1u;
+    fp.reset_for_frame(frame, state.frame_seq);
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick = [&stick]() { stick.release_all(TouchReleaseReason::Interact); };
+    services::OverlayGuard& ov_guard =
+        (overlay_guard != nullptr) ? *overlay_guard : state.fallback_overlay_guard;
+    services::DialogueService& dlg_svc =
+        (dialogue_service != nullptr) ? *dialogue_service : state.fallback_dialogue_service;
 
     // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断（经 FramePerception + OverlayGuard 单帧仅检测 1 次）。
     if ((now - state.last_call_check_s) >= 1.5) {
         state.last_call_check_s = now;
-        services::ServiceContext call_sctx = detail::make_service_context(ctx);
-        services::GuardPolicy call_policy = services::GuardPolicy::standard();
-        call_policy.release_joystick = [&stick]() { stick.release_all(TouchReleaseReason::Interact); };
-
         services::OverlayEvalOptions call_opts{};
         call_opts.check_network_modal = false;
         call_opts.check_blocking_overlays = false;
         call_opts.check_friend_summary = false;
         call_opts.check_incoming_call = true;
 
-        services::OverlayGuard call_guard;
-        const auto call_verdict = call_guard.evaluate_overlay(fp, call_sctx, call_policy, now, call_opts);
+        const auto call_verdict = ov_guard.evaluate_overlay(fp, sctx, policy, now, call_opts);
         if (call_verdict.kind == services::OverlayKind::IncomingCall && call_verdict.safe_to_act) {
-            const auto hr = call_guard.handle_overlay(call_sctx, fp, call_verdict, call_policy);
+            const auto hr = ov_guard.handle_overlay(sctx, fp, call_verdict, policy);
             if (hr.handled) {
                 stick.release_all(TouchReleaseReason::Interact);
                 state.reset_after_overlay();
@@ -364,20 +419,59 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     }
 
     // 3. 对话气泡误判逃生（对齐 #547：暖色月卡/季卡弹窗若连续 3 帧被误判为对话，每 3 帧节流走安全弹窗关闭，
-    //    连续 12 帧且 HUD 持续受阻时收敛为 OverlayBlocked，绝不死循环点推进）。
-    const auto d_hit = ctx.dialogue ? ctx.dialogue->detect(frame, *ctx.mapper) : std::optional<DialogueHit>{};
-    if (d_hit.has_value()) {
+    //    连续 12 帧且 HUD 持续受阻时收敛为 OverlayBlocked，绝不死循环点推进；对话推进统一收口至会话级 DialogueService）。
+    const bool has_dialogue_template =
+        (ctx.dialogue != nullptr) && dlg_svc.perceive(fp, sctx).has_dialogue_hit;
+    if (has_dialogue_template) {
         stick.release_all(TouchReleaseReason::Interact);
-        ++state.consecutive_skip_ticks;
-        if (state.consecutive_skip_ticks >= 3 && (state.consecutive_skip_ticks % 3) == 0) {
-            if (pond_internal::try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/true)) {
-                state.reset_after_overlay();
-                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        services::GuardPolicy dlg_policy = policy;
+        dlg_policy.exclude_beach_cream = true;
+        dlg_policy.pause_on_dialogue_choice = false;
+        dlg_policy.tap_while_typing = true;
+
+        const bool check_overlay_escape =
+            (state.consecutive_skip_ticks >= 2) && (((state.consecutive_skip_ticks + 1) % 3) == 0);
+        if (check_overlay_escape &&
+            pond_internal::try_mobile_safe_overlay_dismiss_with_fp(
+                ctx, stick, frame, /*allow_corner_skip=*/true, sctx, fp, ov_guard, policy)) {
+            state.reset_after_overlay();
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+        const bool hud_blocked =
+            check_overlay_escape &&
+            (!ctx.hud_probe->is_idle_hud(frame, *ctx.mapper) ||
+             (allow_blurred_rod_hint && is_blurred_rod_occluded(*ctx.hud_probe, frame, *ctx.mapper)));
+        if (check_overlay_escape && ((state.consecutive_skip_ticks + 1) >= 6) &&
+            (((state.consecutive_skip_ticks + 1) % 6) == 0) && hud_blocked &&
+            (state.dialogue_recovery_failures + 1) >= 2) {
+            const auto verdict = dlg_svc.evaluate(fp, sctx, dlg_policy, now);
+            if (verdict.is_blocked_forbid()) {
+                emit_warn(ctx, "鱼塘巡逻对话命中付费/退出禁词，停止触控");
+                return PondPopupGuardOutcome::OverlayBlocked;
             }
-            const bool hud_blocked =
-                !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper) ||
-                (allow_blurred_rod_hint && is_blurred_rod_occluded(*ctx.hud_probe, frame, *ctx.mapper));
-            if (state.consecutive_skip_ticks >= 6 && (state.consecutive_skip_ticks % 6) == 0 && hud_blocked) {
+            if (verdict.status != services::DialogueStatus::ChoiceSettling &&
+                verdict.status != services::DialogueStatus::WaitingDots) {
+                ++state.consecutive_skip_ticks;
+                ++state.dialogue_recovery_failures;
+                emit_warn(ctx, "鱼塘巡逻对话/遮挡弹窗连续恢复失败，收敛停止触控");
+                return PondPopupGuardOutcome::OverlayBlocked;
+            }
+            ctx.clock->sleep_s(0.35);
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+
+        const auto adv_res = dlg_svc.advance(sctx, fp, dlg_policy);
+        if (adv_res.verdict.is_blocked_forbid()) {
+            emit_warn(ctx, "鱼塘巡逻对话命中付费/退出禁词，停止触控");
+            return PondPopupGuardOutcome::OverlayBlocked;
+        }
+        const bool settling_or_waiting =
+            adv_res.verdict.status == services::DialogueStatus::ChoiceSettling ||
+            adv_res.verdict.status == services::DialogueStatus::WaitingDots;
+        if (!settling_or_waiting) {
+            ++state.consecutive_skip_ticks;
+            if (check_overlay_escape && state.consecutive_skip_ticks >= 6 &&
+                (state.consecutive_skip_ticks % 6) == 0 && hud_blocked) {
                 ++state.dialogue_recovery_failures;
                 if (state.dialogue_recovery_failures >= 2) {
                     emit_warn(ctx, "鱼塘巡逻对话/遮挡弹窗连续恢复失败，收敛停止触控");
@@ -385,8 +479,6 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                 }
             }
         }
-        const Point adv = ctx.mapper->point("dialogue_continue");
-        (void)ctx.touch->click(adv.x, adv.y);
         ctx.clock->sleep_s(0.35);
         return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
     }
@@ -417,9 +509,16 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     const bool blurred_modal_hint =
         (state.blurred_rod_occluded_streak >= kPondBlurredRodOccludedTicks) &&
         (now >= state.next_blurred_recovery_at);
-    const bool popup_cue = (now >= state.next_popup_check_at) &&
-                           (detect_friend_summary_popup(frame, *ctx.mapper).has_value() ||
-                            has_center_guide_modal_cue(frame, *ctx.mapper));
+    bool popup_cue = false;
+    if (now >= state.next_popup_check_at) {
+        services::OverlayEvalOptions friend_opts{};
+        friend_opts.check_network_modal = false;
+        friend_opts.check_blocking_overlays = false;
+        friend_opts.check_friend_summary = true;
+        friend_opts.check_incoming_call = false;
+        const bool has_friend_popup = ov_guard.evaluate_overlay(fp, sctx, policy, now, friend_opts).detected();
+        popup_cue = has_friend_popup || has_center_guide_modal_cue(frame, *ctx.mapper);
+    }
 
     if (!idle_now || popup_cue || blurred_modal_hint) {
         // 非默认钓竿皮肤或未切竿导致 is_idle_hud=false 但主世界右上工具栏（络米足迹/背包）清晰可见时，
@@ -438,7 +537,8 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
             ctx.clock->sleep_s(0.12);
             return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
         }
-        if (pond_internal::try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/blurred_modal_hint || !idle_now)) {
+        if (pond_internal::try_mobile_safe_overlay_dismiss_with_fp(
+                ctx, stick, frame, /*allow_corner_skip=*/blurred_modal_hint || !idle_now, sctx, fp, ov_guard, policy)) {
             state.reset_after_overlay();
             return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
         }

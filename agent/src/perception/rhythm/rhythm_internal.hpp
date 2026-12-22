@@ -7,9 +7,11 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
+
 namespace petit::rhythm_detail {
 
-inline constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 
 inline constexpr double kExtraScore = 0.50;
 inline constexpr double kConfidentScore = 0.55;

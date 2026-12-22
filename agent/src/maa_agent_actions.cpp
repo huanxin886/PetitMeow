@@ -384,19 +384,6 @@ DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
 DEFINE_ACTION(act_auto_flower_picking, "PetitAutoFlowerPicking", true, {
     return petit::run_auto_flower_picking(ctx, petit::nav::AutoFlowerPickingConfig::from_json(p));
 })
-DEFINE_ACTION(act_coastal_micro_step, "PetitCoastalMicroStep", true, {
-    const auto r = petit::coastal::run_coastal_micro_slice(
-        ctx, petit::coastal::CoastalMicroConfig::from_json(p));
-    const std::string line = std::string("海岸短周期步进 [") +
-                             petit::coastal::coastal_micro_outcome_to_string(r.outcome) + "]：" +
-                             r.message + "（ticks=" + std::to_string(r.ticks_executed) +
-                             "，钳子=" + std::to_string(r.tongs_caught) +
-                             "，抛竿=" + std::to_string(r.casts_released) +
-                             "，绕障=" + std::to_string(r.obstacle_bypasses) +
-                             "，掉头=" + std::to_string(r.turnarounds) + "）";
-    rt->log_user(r.ok ? "INFO" : (ctx.should_stop() ? "WARN" : "ERR"), line);
-    return r.ok;
-})
 DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
     // DEFINE_ACTION 已通过 run_guarded_action 自动执行 S1 通用配置回执，
     // 此处仅执行严格只读蓝图加载、BPP 快照差分预演与 B1/B3 实机标定门禁拦截（零盲点落指）。
@@ -459,7 +446,6 @@ const ActionReg kActions[] = {
     {"PetitVisitStarCode", act_visit_star_code},
     {"PetitRedeemCodes", act_redeem_codes},
     {"PetitOpenMeteors", act_open_meteors},
-    {"maapetit.open_meteors", act_open_meteors},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},
@@ -490,11 +476,9 @@ const ActionReg kActions[] = {
     {"PetitIslandMapUpdate", act_island_map_update},
     {"PetitAutoWoodcutting", act_auto_woodcutting},
     {"PetitAutoFlowerPicking", act_auto_flower_picking},
-    {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},
     {"maapetit.flower_placement", act_flower_placement},
-    {"PetitFlowerPlacement", act_flower_placement},
 };
 
 } // namespace

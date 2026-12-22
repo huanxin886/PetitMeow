@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -20,41 +19,12 @@ namespace petit {
 namespace {
 
 std::string strip_ws_lower_zh(std::string_view sv) {
-    const std::string simp = to_simplified(sv);
-    std::string out;
-    out.reserve(simp.size());
-    for (unsigned char c : simp) {
-        if (std::isspace(c) != 0) continue;
-        if (c < 128) {
-            out.push_back(static_cast<char>(std::tolower(c)));
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    return out;
-}
-
-Rect map_rect_720(const CoordMapper& mapper, const Rect& r) {
-    return mapper.map_roi(RoiSpec{Anchor::TopLeft, static_cast<double>(r.x),
-                                  static_cast<double>(r.y), static_cast<double>(r.w),
-                                  static_cast<double>(r.h)});
-}
-
-Point map_pt_720(const CoordMapper& mapper, const Point& p) {
-    return mapper.map_point(PointSpec{Anchor::TopLeft, static_cast<double>(p.x),
-                                      static_cast<double>(p.y)});
-}
-
-bool contains_any(std::string_view haystack, std::initializer_list<const char*> needles) {
-    for (const char* n : needles) {
-        if (haystack.find(n) != std::string_view::npos) return true;
-    }
-    return false;
+    return common::to_lower_ascii(common::compact_ascii_ws(to_simplified(sv)));
 }
 
 std::string ocr_roi_merged(TaskContext& ctx, const ImageView& frame, const Rect& roi720) {
     if (!ctx.ocr || !ctx.mapper || frame.empty()) return {};
-    const Rect roi = map_rect_720(*ctx.mapper, roi720);
+    const Rect roi = detail::map_720(*ctx.mapper, roi720.x, roi720.y, roi720.w, roi720.h);
     if (roi.empty()) return {};
     const auto hits = ctx.ocr->recognize(frame, roi);
     std::string merged;
@@ -65,13 +35,13 @@ std::string ocr_roi_merged(TaskContext& ctx, const ImageView& frame, const Rect&
 bool is_backpack_open_frame(TaskContext& ctx, const ImageView& frame) {
     const std::string header = ocr_roi_merged(ctx, frame, portable_appliance_rois::kBackpackHeaderRoi720);
     const std::string norm = strip_ws_lower_zh(header);
-    return contains_any(norm, {"背包", "家具", "储物", "bag", "backpack", "furniture"});
+    return common::contains_any(norm, {"背包", "家具", "储物", "bag", "backpack", "furniture"});
 }
 
 bool is_cook_interact_prompt(TaskContext& ctx, const ImageView& frame) {
     const std::string txt = ocr_roi_merged(ctx, frame, portable_appliance_rois::kInteractPromptRoi720);
     const std::string norm = strip_ws_lower_zh(txt);
-    return contains_any(norm, {"烹饪", "做菜", "煮", "烤", "榨汁", "cook", "cooking"});
+    return common::contains_any(norm, {"烹饪", "做菜", "煮", "烤", "榨汁", "cook", "cooking"});
 }
 
 void close_backpack_if_open(TaskContext& ctx) {
@@ -79,7 +49,9 @@ void close_backpack_if_open(TaskContext& ctx) {
     auto cap = ctx.frames->capture();
     if (!cap.ok() || cap.value.empty()) return;
     if (!is_backpack_open_frame(ctx, cap.value.view())) return;
-    const Point close_pt = map_pt_720(*ctx.mapper, portable_appliance_rois::kBackpackCloseBtn720);
+    const Point close_pt = detail::map_pt_720(*ctx.mapper,
+                                              portable_appliance_rois::kBackpackCloseBtn720.x,
+                                              portable_appliance_rois::kBackpackCloseBtn720.y);
     (void)ctx.touch->click(close_pt.x, close_pt.y);
     ctx.clock->sleep_s(0.4);
 }
@@ -146,7 +118,7 @@ PortableApplianceConfig PortableApplianceConfig::from_json(std::string_view json
 bool is_forbidden_drop_text(std::string_view text) {
     const std::string norm = strip_ws_lower_zh(text);
     if (norm.empty()) return false;
-    return contains_any(norm, {
+    return common::contains_any(norm, {
         "丢在地上", "丢弃", "销毁", "扔掉", "丢掉",
         "drop", "discard", "destroy", "throwaway",
     });
@@ -156,24 +128,24 @@ bool is_place_action_text(std::string_view text) {
     if (is_forbidden_drop_text(text)) return false;
     const std::string norm = strip_ws_lower_zh(text);
     if (norm.empty()) return false;
-    return contains_any(norm, {"放置", "摆放", "place"});
+    return common::contains_any(norm, {"放置", "摆放", "place"});
 }
 
 bool is_stow_action_text(std::string_view text) {
     if (is_forbidden_drop_text(text)) return false;
     const std::string norm = strip_ws_lower_zh(text);
     if (norm.empty()) return false;
-    return contains_any(norm, {"收起", "收回", "收纳", "stow", "pickup", "packup"});
+    return common::contains_any(norm, {"收起", "收回", "收纳", "stow", "pickup", "packup"});
 }
 
 bool matches_appliance_name(std::string_view title, ApplianceKind target) {
     const std::string norm = strip_ws_lower_zh(title);
     if (norm.empty()) return false;
 
-    const bool is_station = contains_any(norm, {"烹饪台", "料理台", "灶台", "便携灶", "cookingstation", "stove"});
-    const bool is_pot = contains_any(norm, {"锅", "pot", "cauldron"});
-    const bool is_oven = contains_any(norm, {"烤箱", "烤炉", "oven"});
-    const bool is_juicer = contains_any(norm, {"榨汁机", "juicer", "blender"});
+    const bool is_station = common::contains_any(norm, {"烹饪台", "料理台", "灶台", "便携灶", "cookingstation", "stove"});
+    const bool is_pot = common::contains_any(norm, {"锅", "pot", "cauldron"});
+    const bool is_oven = common::contains_any(norm, {"烤箱", "烤炉", "oven"});
+    const bool is_juicer = common::contains_any(norm, {"榨汁机", "juicer", "blender"});
 
     switch (target) {
     case ApplianceKind::CookingStation: return is_station;
@@ -193,7 +165,8 @@ bool is_safe_place_click_y720(int y720) {
 FootprintEval classify_preview_footprint(const ImageView& frame_bgr, const CoordMapper& mapper) {
     FootprintEval out{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
-    const Rect roi = map_rect_720(mapper, portable_appliance_rois::kPreviewFootprintRoi720)
+    const Rect& pf720 = portable_appliance_rois::kPreviewFootprintRoi720;
+    const Rect roi = detail::map_720(mapper, pf720.x, pf720.y, pf720.w, pf720.h)
                          .clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.empty()) return out;
 
@@ -243,7 +216,7 @@ bool is_backpack_slot_occupied(const ImageView& frame_bgr,
     }
     const int cx720 = portable_appliance_rois::kBackpackGridXs720[static_cast<std::size_t>(col)];
     const int cy720 = portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)];
-    const Rect cell = map_rect_720(mapper, Rect{cx720 - 20, cy720 - 20, 40, 40})
+    const Rect cell = detail::map_720(mapper, cx720 - 20, cy720 - 20, 40, 40)
                           .clamped(frame_bgr.width(), frame_bgr.height());
     if (cell.empty()) return false;
 
@@ -300,7 +273,9 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
 
     // 2. 打开背包并切至家具页签。
     if (!is_backpack_open_frame(ctx, cap0.value.view())) {
-        const Point bag_pt = map_pt_720(*ctx.mapper, portable_appliance_rois::kBackpackOpenBtn720);
+        const Point bag_pt = detail::map_pt_720(*ctx.mapper,
+                                                portable_appliance_rois::kBackpackOpenBtn720.x,
+                                                portable_appliance_rois::kBackpackOpenBtn720.y);
         (void)ctx.touch->click(bag_pt.x, bag_pt.y);
         ctx.clock->sleep_s(0.6);
     }
@@ -323,7 +298,9 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         return res;
     }
 
-    const Point furn_tab = map_pt_720(*ctx.mapper, portable_appliance_rois::kBackpackFurnitureTab720);
+    const Point furn_tab = detail::map_pt_720(*ctx.mapper,
+                                              portable_appliance_rois::kBackpackFurnitureTab720.x,
+                                              portable_appliance_rois::kBackpackFurnitureTab720.y);
     (void)ctx.touch->click(furn_tab.x, furn_tab.y);
     ctx.clock->sleep_s(0.45);
 
@@ -348,10 +325,10 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
                 if (!is_backpack_slot_occupied(cap_page.value.view(), *ctx.mapper, col, row)) {
                     continue;
                 }
-                const Point slot_pt = map_pt_720(*ctx.mapper, Point{
+                const Point slot_pt = detail::map_pt_720(
+                    *ctx.mapper,
                     portable_appliance_rois::kBackpackGridXs720[static_cast<std::size_t>(col)],
-                    portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)],
-                });
+                    portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)]);
                 (void)ctx.touch->click(slot_pt.x, slot_pt.y);
                 ctx.clock->sleep_s(0.30);
 
@@ -365,7 +342,8 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
 
                 // 二次硬校验：读取放置按钮 ROI，严禁命中「丢在地上/丢弃/Drop」，且仅在 y <= 502 安全区间点击。
                 if (!ctx.ocr) continue;
-                const Rect btn_roi = map_rect_720(*ctx.mapper, portable_appliance_rois::kPlaceBtnRoi720);
+                const Rect& pb720 = portable_appliance_rois::kPlaceBtnRoi720;
+                const Rect btn_roi = detail::map_720(*ctx.mapper, pb720.x, pb720.y, pb720.w, pb720.h);
                 const auto btn_hits = ctx.ocr->recognize(cap_det.value.view(), btn_roi);
                 for (const auto& h : btn_hits) {
                     if (is_forbidden_drop_text(h.text)) {
@@ -381,9 +359,9 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
                     const int cy_frame = h.box.y + h.box.h / 2;
                     const int bottom_frame = h.box.y + h.box.h;
                     const int min_safe_y_frame =
-                        map_pt_720(*ctx.mapper, Point{640, portable_appliance_rois::kPlaceMinSafeY720}).y;
+                        detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMinSafeY720).y;
                     const int max_safe_y_frame =
-                        map_pt_720(*ctx.mapper, Point{640, portable_appliance_rois::kPlaceMaxSafeY720}).y;
+                        detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMaxSafeY720).y;
                     if (cy_frame < min_safe_y_frame || cy_frame > max_safe_y_frame ||
                         bottom_frame > max_safe_y_frame) {
                         detail::emit_warn(ctx, "便携厨具放置按钮纵坐标越过安全红线（cy=" +
@@ -408,8 +386,8 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         }
 
         if (!found_and_clicked_place && page + 1 < cfg.max_scroll_pages) {
-            const Point p1 = map_pt_720(*ctx.mapper, Point{1040, 560});
-            const Point p2 = map_pt_720(*ctx.mapper, Point{1040, 180});
+            const Point p1 = detail::map_pt_720(*ctx.mapper, 1040, 560);
+            const Point p2 = detail::map_pt_720(*ctx.mapper, 1040, 180);
             (void)ctx.touch->swipe(p1.x, p1.y, p2.x, p2.y, 350);
             ctx.clock->sleep_s(0.45);
         }
@@ -443,7 +421,9 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
 
         const FootprintEval fp = classify_preview_footprint(cap_prev.value.view(), *ctx.mapper);
         if (fp.state == FootprintState::GreenValid) {
-            const Point confirm_pt = map_pt_720(*ctx.mapper, portable_appliance_rois::kPlaceConfirmBtn720);
+            const Point confirm_pt = detail::map_pt_720(*ctx.mapper,
+                                                        portable_appliance_rois::kPlaceConfirmBtn720.x,
+                                                        portable_appliance_rois::kPlaceConfirmBtn720.y);
             if (!ctx.touch->click(confirm_pt.x, confirm_pt.y)) {
                 detail::emit_warn(ctx, "便携厨具绿色落点点击「确认」失败，准备重试。");
                 confirm_click_failed = true;
@@ -455,15 +435,17 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
             break;
         }
         // 红框阻挡或尚未稳定：轻微滑动镜头转向空地后再测。
-        const Point drag_a = map_pt_720(*ctx.mapper, Point{640, 360});
-        const Point drag_b = map_pt_720(*ctx.mapper, Point{760, 360});
+        const Point drag_a = detail::map_pt_720(*ctx.mapper, 640, 360);
+        const Point drag_b = detail::map_pt_720(*ctx.mapper, 760, 360);
         (void)ctx.touch->swipe(drag_a.x, drag_a.y, drag_b.x, drag_b.y, 260);
         ctx.clock->sleep_s(0.45);
     }
 
     if (!placed) {
         if (!ctx.should_stop()) {
-            const Point cancel_pt = map_pt_720(*ctx.mapper, portable_appliance_rois::kBackpackCloseBtn720);
+            const Point cancel_pt = detail::map_pt_720(*ctx.mapper,
+                                                       portable_appliance_rois::kBackpackCloseBtn720.x,
+                                                       portable_appliance_rois::kBackpackCloseBtn720.y);
             (void)ctx.touch->click(cancel_pt.x, cancel_pt.y);
             ctx.clock->sleep_s(0.35);
         }
@@ -509,7 +491,8 @@ PortableApplianceResult stow_portable_appliance(TaskContext& ctx,
         if (!cap.ok() || cap.value.empty()) break;
         if (net_guard.check_and_recover(ctx, cap.value.view()).recovered()) continue;
 
-        const Rect stow_roi = map_rect_720(*ctx.mapper, portable_appliance_rois::kStowBtnRoi720);
+        const Rect& sr720 = portable_appliance_rois::kStowBtnRoi720;
+        const Rect stow_roi = detail::map_720(*ctx.mapper, sr720.x, sr720.y, sr720.w, sr720.h);
         const auto hits = ctx.ocr->recognize(cap.value.view(), stow_roi);
         for (const auto& h : hits) {
             if (is_forbidden_drop_text(h.text)) continue;

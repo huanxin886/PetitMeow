@@ -167,7 +167,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
     const Rect modal_btns_roi = ctx.mapper->map_roi({Anchor::Center, -260.0, 90.0, 520.0, 85.0});
     const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
-    const Point cont_pt = ctx.mapper->bottom_anchored_point("dialogue_continue");
     const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
     constexpr double kMenuReclickCooldownS = 1.6;
 
@@ -234,13 +233,16 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         if (mark_progressed) progressed_after_choice = true;
     };
 
+    std::uint64_t npc_dlg_seq = 0;
     perception::FramePerception npc_dlg_fp;
     services::DialogueService npc_dlg_svc{};
-    const services::ServiceContext npc_dlg_sctx = detail::make_service_context(ctx);
+    services::ServiceContext npc_dlg_sctx = detail::make_service_context(ctx);
+    services::GuardPolicy npc_dlg_policy = services::GuardPolicy::standard();
+    npc_dlg_policy.release_joystick_before_act = false;
     auto frame_has_dialogue_or_modal = [&](const ImageView& check_fv) -> bool {
         if (check_fv.empty()) return false;
         if (is_text_input_modal_open(check_fv, *ctx.mapper)) return true;
-        npc_dlg_fp.reset_for_frame(check_fv, 0);
+        npc_dlg_fp.reset_for_frame(check_fv, ++npc_dlg_seq);
         const auto& dp = npc_dlg_svc.perceive(npc_dlg_fp, npc_dlg_sctx);
         return dp.has_cream_bubble || dp.has_dialogue_hit;
     };
@@ -310,7 +312,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         if (const int net_rc = check_npc_net(fv); net_rc < 0) break;
         else if (net_rc > 0) { reset_round_deadlines(ctx.clock->now_s()); continue; }
 
-        npc_dlg_fp.reset_for_frame(fv, 0);
+        npc_dlg_fp.reset_for_frame(fv, ++npc_dlg_seq);
         auto ensure_npc_dp = [&]() -> const perception::DialoguePerception& {
             return npc_dlg_svc.perceive(npc_dlg_fp, npc_dlg_sctx);
         };
@@ -371,7 +373,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     detail::emit_warn(ctx, "检测到非目标友邻对话，尝试安全退出一次");
                     detail::click_hit_or(ctx, exit_pill, exit_pill->box.center());
                     ctx.clock->sleep_s(0.45);
-                    if (wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                    if (wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi,
                                            effective_target, exit_pill->box, 3.5, 1)) {
                         continue;
                     }
@@ -384,9 +386,17 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             }
         }
 
-        // 3. 三圆点等待波浪先于选项 OCR。
-        const bool waiting_dots = has_bubble && pills.empty() && npc_dlg_svc.last_waiting_dots();
-        if (has_bubble && waiting_dots && pills.empty()) {
+        // 3. 三圆点等待波浪先于选项 OCR（统一走 L2 DialogueService::evaluate）。
+        const auto dlg_v = npc_dlg_svc.evaluate(npc_dlg_fp, npc_dlg_sctx, npc_dlg_policy, now);
+        if (ctx.should_stop()) break;
+        if (dlg_v.is_blocked_forbid()) {
+            res.ok = false;
+            res.message = "对话区命中付费或退出高风险禁词，已安全中止";
+            detail::emit_warn(ctx, res.message);
+            break;
+        }
+        const bool waiting_dots = has_bubble && pills.empty() && dlg_v.waiting_dots;
+        if (waiting_dots) {
             no_dialogue_frames = empty_choice_streak = 0;
             if (in_chat_round) progressed_after_choice = true;
             ctx.clock->sleep_s(0.25);
@@ -473,7 +483,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                         if (exit_opt) {
                             detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                             ctx.clock->sleep_s(0.45);
-                            (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                            (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi,
                                                      effective_target, exit_opt->box);
                         }
                         break;
@@ -492,7 +502,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     if (!complete_current_round(now, "")) break;
                     detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                     ctx.clock->sleep_s(0.45);
-                    (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                    (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi,
                                              effective_target, exit_opt->box);
                     if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) break;
                     ctx.clock->sleep_s(0.48);
@@ -524,7 +534,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 submenu_clicked = submenu_entered = false;
                 detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                 ctx.clock->sleep_s(0.45);
-                (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi,
                                          effective_target, exit_opt->box);
                 if (no_chat_entry_streak >= 2) { res.message = "连续 2 轮菜单无聊天入口，结束"; break; }
             } else if (normal_opt) {
@@ -545,13 +555,23 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             continue;
         }
 
-        // 5. 无选项对白推进。
+        // 5. 无选项对白推进（统一走 L2 DialogueService::advance，带防回弹与禁词守卫）。
         if (in_dialogue_visual && pills.empty() && choice_ocr.empty() && !waiting_dots) {
             no_dialogue_frames = empty_choice_streak = 0;
-            (void)ctx.touch->click(cont_pt.x, cont_pt.y);
-            if (in_chat_round) progressed_after_choice = true;
-            submenu_clicked = false;
-            ctx.clock->sleep_s(0.42);
+            const auto adv = npc_dlg_svc.advance(npc_dlg_sctx, npc_dlg_fp, npc_dlg_policy);
+            if (adv.verdict.is_blocked_forbid()) {
+                res.ok = false;
+                res.message = "对话区命中付费或退出高风险禁词，已安全中止";
+                detail::emit_warn(ctx, res.message);
+                break;
+            }
+            if (adv.acted) {
+                if (in_chat_round) progressed_after_choice = true;
+                submenu_clicked = false;
+                ctx.clock->sleep_s(0.42);
+            } else {
+                ctx.clock->sleep_s(0.25);
+            }
             continue;
         }
 

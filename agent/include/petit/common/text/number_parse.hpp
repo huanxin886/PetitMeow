@@ -58,17 +58,19 @@ inline std::optional<std::int64_t> parse_int64(std::string_view raw, int base = 
     return value;
 }
 
-// 无异常有限浮点数解析（拒绝 NaN / Inf 与尾随垃圾字符）。
+// 无异常有限浮点数解析（拒绝 NaN / Inf 与尾随垃圾字符；栈缓冲零堆分配，严格 noexcept 安全）。
 inline std::optional<double> parse_double(std::string_view raw) noexcept {
     const std::string_view sv = trim_ascii_view(raw);
-    if (sv.empty()) {
+    if (sv.empty() || sv.size() >= 64u) {
         return std::nullopt;
     }
-    // 兼顾部分老旧 libc++ / Android NDK 对 floating-point from_chars 的支持差异，使用 strtod 兜底。
-    std::string buf(sv);
+    char buf[64]{};
+    for (std::size_t i = 0; i < sv.size(); ++i) {
+        buf[i] = sv[i];
+    }
     char* end_ptr = nullptr;
-    const double val = std::strtod(buf.c_str(), &end_ptr);
-    if (end_ptr != buf.c_str() + buf.size() || !std::isfinite(val)) {
+    const double val = std::strtod(buf, &end_ptr);
+    if (end_ptr != buf + sv.size() || !std::isfinite(val)) {
         return std::nullopt;
     }
     return val;

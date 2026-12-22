@@ -1,11 +1,7 @@
 #include "petit/services/tool_service.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
-#include <numbers>
 #include <span>
 #include <utility>
 
@@ -18,152 +14,6 @@
 namespace petit::services {
 
 namespace {
-
-bool rect_inside(const Rect& a, const Rect& b) noexcept {
-    return !a.empty() && !b.empty() && a.x >= b.x && a.y >= b.y &&
-           static_cast<std::int64_t>(a.x) + a.w <= static_cast<std::int64_t>(b.x) + b.w &&
-           static_cast<std::int64_t>(a.y) + a.h <= static_cast<std::int64_t>(b.y) + b.h;
-}
-
-Rect centered_rect(Point c, int r) noexcept { return {c.x - r, c.y - r, 2 * r + 1, 2 * r + 1}; }
-
-template <std::size_t N>
-bool is_one_of(std::string_view text, const std::array<std::string_view, N>& vals) noexcept {
-    return std::ranges::find(vals, text) != vals.end();
-}
-
-int luma_at_clamped(const ImageView& frame, int x, int y) noexcept {
-    const auto* p = frame.ptr(std::clamp(x, 0, frame.width() - 1), std::clamp(y, 0, frame.height() - 1));
-    return (static_cast<int>(p[0]) * 114 + static_cast<int>(p[1]) * 587 + static_cast<int>(p[2]) * 299) / 1000;
-}
-
-// 校验主动作钮中心亮白图标是否具有单连通且非对称的「斧柄 + 单侧宽刃」几何特征（收编自 axe_probe）。
-bool has_axe_geometry(const ImageView& glyph) {
-    constexpr int kGrid = 48;
-    const Image small = resize(glyph, kGrid, kGrid, InterpMode::Area);
-    if (small.empty()) return false;
-    Image mask(kGrid, kGrid, PixelFormat::Gray8, 0);
-    int total = 0;
-    for (int y = 2; y < kGrid - 2; ++y) {
-        for (int x = 2; x < kGrid - 2; ++x) {
-            const auto* p = small.ptr(x, y);
-            const int hi = std::max({p[0], p[1], p[2]}), lo = std::min({p[0], p[1], p[2]});
-            if (lo >= 188 && hi - lo <= 30) { mask.row(y)[x] = 255; ++total; }
-        }
-    }
-    if (total < 35 || total > 240) return false;
-
-    std::vector<Point> seen, comp;
-    for (int y = 2; y < kGrid - 2; ++y) {
-        for (int x = 2; x < kGrid - 2; ++x) {
-            if (!mask.row(y)[x]) continue;
-            seen = {{x, y}}; mask.row(y)[x] = 0;
-            for (std::size_t i = 0; i < seen.size(); ++i) {
-                for (Point d : std::array{Point{0, -1}, Point{0, 1}, Point{-1, 0}, Point{1, 0}}) {
-                    const Point p{seen[i].x + d.x, seen[i].y + d.y};
-                    if (!mask.row(p.y)[p.x]) continue;
-                    mask.row(p.y)[p.x] = 0; seen.push_back(p);
-                }
-            }
-            if (seen.size() > comp.size()) comp = seen;
-        }
-    }
-    if (comp.size() < 35u || comp.size() * 5u < static_cast<std::size_t>(total) * 4u) return false;
-
-    for (const double ang : {0.0, 0.40, 0.78, 1.18, 1.57, 1.97, 2.36, 2.75}) {
-        const double c = std::cos(ang), s = std::sin(ang);
-        for (const double flip : {-1.0, 1.0}) {
-            const auto proj = [c, s, flip](Point q) { return flip * (q.x * c + q.y * s); };
-            const auto perp = [c, s](Point q) { return -q.x * s + q.y * c; };
-            double begin = proj(comp.front()), end = begin;
-            for (Point q : comp) { begin = std::min(begin, proj(q)); end = std::max(end, proj(q)); }
-            if (end - begin < 16.0 || end - begin > 38.0) continue;
-            struct Span {
-                double lo = 1000.0, hi = -1000.0;
-                int count = 0;
-                void observe(double v) noexcept { lo = std::min(lo, v); hi = std::max(hi, v); ++count; }
-                [[nodiscard]] double w() const noexcept { return hi - lo; }
-            };
-            Span shaft{}, blade{}, tip{};
-            for (Point q : comp) {
-                const double t = (proj(q) - begin) / (end - begin), v = perp(q);
-                if (t <= 0.18) tip.observe(v);
-                if (t >= 0.18 && t <= 0.60) shaft.observe(v);
-                if (t >= 0.72) blade.observe(v);
-            }
-            if (shaft.count < 10 || blade.count < 12 || tip.count < 4 ||
-                shaft.w() > 5.5 || tip.w() > 6.5 || blade.w() < 9.0 || blade.w() < shaft.w() * 2.0) {
-                continue;
-            }
-            const double ol = shaft.lo - blade.lo, oright = blade.hi - shaft.hi;
-            if (std::max(ol, oright) >= 5.5 && std::min(ol, oright) < 3.5) return true;
-        }
-    }
-    return false;
-}
-
-// 移动端无文字纯图标圆形主动作钮外环轮廓与高光校验（拒绝纯平背景随机白斑）。
-bool has_action_button_ring_signature(const ImageView& frame, Point center, double scale) noexcept {
-    constexpr int kRays = 16;
-    const double r_in = 27.0 * scale, r_a = 37.0 * scale, r_b = 43.0 * scale, r_out = 52.0 * scale;
-    int ring_hits = 0, hi_hits = 0, in_sum = 0, in_min = 255, in_max = 0;
-    for (int i = 0; i < kRays; ++i) {
-        const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
-        const double cx = std::cos(ang), cy = std::sin(ang);
-        const auto sample = [&](double r) {
-            return luma_at_clamped(frame, center.x + static_cast<int>(std::lround(cx * r)),
-                                   center.y + static_cast<int>(std::lround(cy * r)));
-        };
-        const int li = sample(r_in), la = sample(r_a), lb = sample(r_b), lo = sample(r_out);
-        in_sum += li; in_min = std::min(in_min, li); in_max = std::max(in_max, li);
-        const int peak = std::max(la, lb);
-        const int edge = std::max({std::abs(la - li), std::abs(lb - li), std::abs(la - lo), std::abs(lb - lo)});
-        if (edge >= 18) ++ring_hits;
-        if (peak >= li + 18 && peak >= 120) ++hi_hits;
-    }
-    if (in_sum / kRays > 195 || in_max - in_min > 130) return false;
-    return ring_hits >= 11 || hi_hits >= 10;
-}
-
-enum class AxeCalibrationState : std::uint8_t { Absent = 0, Matched, MismatchOrInvalid };
-
-AxeCalibrationState match_calibrated_axe(const ServiceContext& ctx, const ImageView& glyph, double scale) {
-    if (ctx.resolver == nullptr || ctx.resolver->overrides_root().empty() || scale < 0.25 || scale > 4.0) {
-        return AxeCalibrationState::Absent;
-    }
-    const auto path = ctx.resolver->overrides_root() / "images" / "exploration" / "axe_action_mobile_720.png";
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return AxeCalibrationState::Absent;
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) return AxeCalibrationState::MismatchOrInvalid;
-    const auto sz = input.tellg();
-    if (sz < 33 || sz > 64 * 1024) return AxeCalibrationState::MismatchOrInvalid;
-    input.seekg(0);
-    std::vector<std::uint8_t> png(static_cast<std::size_t>(sz));
-    if (!input.read(reinterpret_cast<char*>(png.data()), sz) ||
-        std::string_view(reinterpret_cast<const char*>(png.data() + 12), 4) != "IHDR" ||
-        png[16] || png[17] || png[18] || png[20] || png[21] || png[22] ||
-        png[19] < 12 || png[19] > 50 || png[23] < 12 || png[23] > 50) {
-        return AxeCalibrationState::MismatchOrInvalid;
-    }
-    const auto decoded = decode_png_bytes(png.data(), png.size());
-    if (!decoded.ok()) return AxeCalibrationState::MismatchOrInvalid;
-    const Image gray = to_gray8(decoded.value.view());
-    if (patch_gray_std(gray.view()) < 22.0) return AxeCalibrationState::MismatchOrInvalid;
-    const Image capture = to_gray8(glyph);
-    for (const double adj : {1.0, 0.94, 1.06}) {
-        if (ctx.should_stop()) return AxeCalibrationState::MismatchOrInvalid;
-        const int w = static_cast<int>(std::lround(static_cast<double>(gray.width()) * scale * adj));
-        const int h = static_cast<int>(std::lround(static_cast<double>(gray.height()) * scale * adj));
-        if (w < 8 || h < 8 || w > capture.width() || h > capture.height()) continue;
-        const Image templ = resize(gray.view(), w, h, InterpMode::Bilinear);
-        const MatchResult mr = match_template_best(capture.view(), templ.view(), MatchMethod::CCoeffNormed);
-        const int dx = mr.location.x + w / 2 - capture.width() / 2;
-        const int dy = mr.location.y + h / 2 - capture.height() / 2;
-        if (mr.valid && mr.score >= 0.94 && std::hypot(dx, dy) <= 7.0 * scale) return AxeCalibrationState::Matched;
-    }
-    return AxeCalibrationState::MismatchOrInvalid;
-}
 
 std::optional<OcrHit> find_wheel_keyword_hit(std::span<const OcrHit> hits,
                                              const std::vector<std::string>& keywords) {
@@ -209,8 +59,23 @@ void ToolService::init_builtin_specs() {
     };
     add(ToolKind::FishingRod, "fishing_rod", "钓竿", {"钓竿", "鱼竿", "釣竿", "魚竿", "fishing rod"},
         "wheel_rod", "fishing/rod_action_icon.png", {0.16, 0.20});
-    add(ToolKind::Axe, "axe", "斧头", {"斧头", "斧頭", "矿斧", "axe"},
-        {}, "exploration/axe_action_mobile_720.png");
+    {
+        // 斧头支持砍树开局经 GuardPolicy::woodcutting_startup() 切斧：
+        // 优先 OCR 查「镐斧/斧头/斧」，展开帧差 >= 18.0 时回退点击右侧微弧槽位 (-260, 288) 并强复核 2 次。
+        ToolWheelSpec axe{};
+        axe.kind = ToolKind::Axe;
+        axe.id = "axe";
+        axe.display_name = "镐斧";
+        axe.ocr_keywords = {"镐斧", "鎬斧", "斧头", "斧頭", "矿斧", "axe", "斧"};
+        axe.fallback_point_spec = PointSpec{Anchor::TopRight, -260.0, 288.0};
+        axe.template_key = "exploration/axe_action_mobile_720.png";
+        axe.post_click_equip_settle_s = 0.80;
+        axe.verify_after_equip = true;
+        axe.post_click_verify_polls = 2;
+        axe.post_click_verify_interval_s = 0.40;
+        axe.equip_debounce_delays_s = {0.15, 0.15};
+        specs_.push_back(std::move(axe));
+    }
     add(ToolKind::BugNet, "bug_net", "捕虫网", {"捕虫网", "捕蟲網", "虫网", "bug net"},
         {}, "exploration/bug_catch_icon.png");
     add(ToolKind::Tongs, "tongs", "赶海钳", {"赶海钳", "趕海鉗", "夹子", "钳子", "tongs"},
@@ -276,15 +141,11 @@ void ToolService::ensure_frame_cache(const perception::FramePerception& fp) noex
         frame_cache_ = FrameToolCache{};
         return;
     }
-    const ImageView& f = fp.frame();
-    const bool same = frame_cache_.valid && fp.cached_tool().has_value() &&
-                      frame_cache_.frame_id == fp.frame_id() && frame_cache_.data_ptr == f.data() &&
-                      frame_cache_.width == f.width() && frame_cache_.height == f.height() &&
-                      frame_cache_.stride == f.stride();
+    const perception::FramePerception::FrameKey key = fp.frame_key();
+    const bool same = frame_cache_.valid && fp.cached_tool().has_value() && frame_cache_.key == key;
     if (!same) {
         frame_cache_ = FrameToolCache{};
-        frame_cache_.frame_id = fp.frame_id(); frame_cache_.data_ptr = f.data();
-        frame_cache_.width = f.width(); frame_cache_.height = f.height(); frame_cache_.stride = f.stride();
+        frame_cache_.key = key;
         frame_cache_.valid = true;
     }
 }
@@ -310,31 +171,6 @@ void ToolService::sync_tool_perception_slot(perception::FramePerception& fp) {
     }
 }
 
-double ToolService::match_rod_template_score(const ImageView& frame, const CoordMapper& mapper) const {
-    if (rod_gray_.empty() || frame.empty()) return 0.0;
-    const Rect roi = mapper.roi("rod_action").clamped(frame.width(), frame.height());
-    if (roi.empty()) return 0.0;
-    const Image crop = to_gray8(frame.subview(roi));
-    if (patch_gray_std(crop.view()) < 12.0) return 0.0;
-    const double s = std::max(0.25, mapper.scale() * rod_tpl_scale_);
-    double best = 0.0;
-    for (const double mult : {1.0, 1.15, 1.22, 1.08, 0.90}) {
-        const double eff = s * mult;
-        const int tw = std::max(6, static_cast<int>(std::lround(static_cast<double>(rod_gray_.width()) * eff)));
-        const int th = std::max(6, static_cast<int>(std::lround(static_cast<double>(rod_gray_.height()) * eff)));
-        if (crop.width() < tw || crop.height() < th) continue;
-        const Image tpl = (tw == rod_gray_.width() && th == rod_gray_.height())
-                              ? rod_gray_
-                              : resize(rod_gray_.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        const MatchResult mr = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed);
-        if (mr.valid && std::isfinite(mr.score) && mr.score > best) {
-            best = mr.score;
-            if (best >= kRodCcThreshold) return best;
-        }
-    }
-    return best;
-}
-
 bool ToolService::probe_rod_equipped(const ServiceContext& ctx, perception::FramePerception& fp) {
     if (!fp.has_frame() || ctx.mapper == nullptr) return false;
     ensure_frame_cache(fp);
@@ -357,86 +193,6 @@ bool ToolService::probe_rod_equipped(const ServiceContext& ctx, perception::Fram
     frame_cache_.rod_score = score;
     sync_tool_perception_slot(fp);
     return equipped;
-}
-
-bool ToolService::probe_axe_ready(const ServiceContext& ctx, perception::FramePerception& fp) {
-    using namespace std::literals;
-    if (!fp.has_frame() || ctx.mapper == nullptr || ctx.should_stop()) return false;
-    ensure_frame_cache(fp);
-    if (frame_cache_.valid && frame_cache_.axe_computed) {
-        (void)fp.get_or_compute_tool([]() { return perception::ToolPerception{}; });
-        return frame_cache_.axe_ready;
-    }
-    ++axe_probe_calls_;
-    const ImageView& frame = fp.frame();
-    const CoordMapper& mapper = *ctx.mapper;
-    auto finish = [&](bool ready) {
-        frame_cache_.axe_computed = true;
-        frame_cache_.axe_ready = ready;
-        sync_tool_perception_slot(fp);
-        return ready;
-    };
-    if ((frame.channels() != 3 && frame.channels() != 4) || frame.stride() / frame.channels() < frame.width() ||
-        mapper.frame_width() != frame.width() || mapper.frame_height() != frame.height()) {
-        return finish(false);
-    }
-    const Point action = mapper.point("cast_button"), wheel = mapper.point("tool_wheel");
-    const Rect safe = mapper.safe_rect();
-    const double scale = mapper.scale();
-    const Rect rod = mapper.roi("rod_action").clamped(frame.width(), frame.height());
-    const Rect wheel_c = centered_rect(wheel, std::max(3, static_cast<int>(std::lround(22.0 * scale))));
-    if (!rect_inside(centered_rect(action, 1), safe) || !rect_inside(centered_rect(wheel, 1), safe) ||
-        rod.empty() || !rect_inside(wheel_c, rod)) {
-        return finish(false);
-    }
-    if ((ctx.is_rod_equipped || !rod_gray_.empty()) && probe_rod_equipped(ctx, fp)) return finish(false);
-
-    const Rect action_roi = centered_rect(action, std::max(15, static_cast<int>(std::lround(62.0 * scale))));
-    const Rect centered_glyph = centered_rect(action, std::max(12, static_cast<int>(std::lround(35.0 * scale))));
-    if (!rect_inside(action_roi, safe) || !rect_inside(action_roi, Rect{0, 0, frame.width(), frame.height()})) {
-        return finish(false);
-    }
-
-    bool action_label = false, tool_label = false, any_other_text = false;
-    if (ctx.ocr.valid()) {
-        if (const auto ocr_res = fp.get_ocr_roi(ctx.ocr, action_roi); ocr_res.ok()) {
-            for (const OcrHit& hit : ocr_res.value) {
-                if (!std::isfinite(hit.score) || hit.score < 0.89 || !rect_inside(hit.box, action_roi) ||
-                    static_cast<double>(hit.box.w) < 6.0 * scale || static_cast<double>(hit.box.h) < 6.0 * scale ||
-                    static_cast<double>(hit.box.w) > 121.0 * scale || static_cast<double>(hit.box.h) > 44.0 * scale) {
-                    continue;
-                }
-                const std::string text = common::to_lower_ascii(common::trim_ascii_view(hit.text));
-                if (text.empty()) continue;
-                if (is_one_of(text, std::array{"钓竿"sv, "魚竿"sv, "鱼竿"sv, "釣竿"sv, "抛竿"sv, "拋竿"sv,
-                                               "铲子"sv, "鏟子"sv, "捕虫网"sv, "捕蟲網"sv,
-                                               "fishing rod"sv, "shovel"sv, "bug net"sv, "cast line"sv})) {
-                    return finish(false);
-                }
-                const bool is_act = is_one_of(
-                    text, std::array{"砍树"sv, "砍樹"sv, "挥斧"sv, "揮斧"sv, "伐木"sv, "chop tree"sv, "swing axe"sv});
-                const bool sep = hit.box.y >= centered_glyph.bottom() || hit.box.bottom() <= centered_glyph.y;
-                const bool is_tl = sep && is_one_of(text, std::array{"斧头"sv, "斧頭"sv, "axe"sv});
-                action_label = action_label || is_act;
-                tool_label = tool_label || is_tl;
-                if (!is_act && !is_tl) any_other_text = true;
-            }
-        }
-    }
-    if (ctx.should_stop()) return finish(false);
-    const ImageView glyph = frame.subview(centered_glyph);
-    if (action_label || (tool_label && has_axe_geometry(glyph))) return finish(true);
-
-    const AxeCalibrationState cal = match_calibrated_axe(ctx, glyph, scale);
-    if (cal != AxeCalibrationState::Absent) return finish(cal == AxeCalibrationState::Matched && !ctx.should_stop());
-    if (!any_other_text && !tool_label) {
-        const Image gray_glyph = to_gray8(glyph);
-        if (patch_gray_std(gray_glyph.view()) >= 18.0 &&
-            has_action_button_ring_signature(frame, action, scale) && has_axe_geometry(glyph)) {
-            return finish(!ctx.should_stop());
-        }
-    }
-    return finish(false);
 }
 
 const std::vector<Rect>& ToolService::extract_yellow_candidates(const ServiceContext& ctx,
@@ -580,21 +336,23 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
                                                 ToolKind kind,
                                                 bool want_equipped,
                                                 const GuardPolicy& policy,
-                                                std::string_view custom_id) {
+                                                std::string_view custom_id,
+                                                Image* out_final_frame) {
     const ToolWheelSpec* spec = find_spec(kind, custom_id);
     if (spec == nullptr) {
         return {kind, std::string(custom_id), want_equipped, false, ToolSwitchStatus::SpecNotFound,
                 ErrorCode::TaskInvalidConfig, 0, false, false, 0.0,
                 "未注册工具规格: " + std::string(tool_kind_to_string(kind))};
     }
-    return set_tool_equipped(ctx, fp, *spec, want_equipped, policy);
+    return set_tool_equipped(ctx, fp, *spec, want_equipped, policy, out_final_frame);
 }
 
 ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
                                                 perception::FramePerception& fp,
                                                 const ToolWheelSpec& spec,
                                                 bool want_equipped,
-                                                const GuardPolicy& policy) {
+                                                const GuardPolicy& policy,
+                                                Image* out_final_frame) {
     ToolSwitchResult res{};
     res.kind = spec.kind; res.spec_id = spec.id; res.want_equipped = want_equipped;
     auto finish = [&](ToolSwitchStatus st, ErrorCode ec, std::string msg, bool inv = false) {
@@ -619,13 +377,16 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
     bool has_probe = false;
     const bool init_eq = evaluate_spec_equipped(ctx, *active_fp, spec, has_probe);
     if (has_probe && init_eq == want_equipped) {
+        if (out_final_frame != nullptr && !owned_initial.empty()) {
+            *out_final_frame = std::move(owned_initial);
+        }
         res.equipped_after = want_equipped;
         return finish(ToolSwitchStatus::AlreadyInDesiredState, ErrorCode::None,
                       want_equipped ? ("已装备「" + spec.display_name + "」，无需展开轮盘")
                                     : ("当前未持有「" + spec.display_name + "」，无需收起"));
     }
 
-    // 严格策略门控：砍树（allow_tool_wheel=false）或高危期严禁展开工具轮盘。
+    // 严格策略门控：砍树运行期（allow_tool_wheel=false）或高危期严禁展开工具轮盘。
     if (!policy.can_open_tool_wheel()) {
         res.equipped_after = init_eq;
         ctx.emit_warn("策略禁止打开工具轮盘，拒绝切换「" + spec.display_name + "」");
@@ -637,9 +398,12 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
         return finish(ToolSwitchStatus::MissingDependency, ErrorCode::EnvRuntimeUnavailable, "缺少执行依赖");
     }
 
-    // 装备前短间隔防抖复核：避免钓获/收竿动画单帧误判而白开工具轮盘。
+    // 装备前短间隔防抖复核：避免停步模糊或收竿动画单帧误判而白开工具轮盘。
     Image debounced_img;
     if (want_equipped && has_probe && !spec.equip_debounce_delays_s.empty()) {
+        if (policy.release_joystick_before_act && policy.release_joystick) {
+            policy.release_joystick();
+        }
         for (const double delay_s : spec.equip_debounce_delays_s) {
             if (!common::sleep_interruptible(&ctx.clock, delay_s, [&ctx]() { return ctx.should_stop(); })) {
                 return finish(ToolSwitchStatus::Stopped, ErrorCode::TaskCancelled, "工具防抖复核中断");
@@ -657,6 +421,9 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
                     else if (spec.kind == ToolKind::Axe) slot.axe_ready = want_equipped;
                     fp.store_tool(std::move(slot));
                 }
+                if (out_final_frame != nullptr) {
+                    *out_final_frame = std::move(debounced_img);
+                }
                 res.equipped_after = want_equipped;
                 return finish(ToolSwitchStatus::AlreadyInDesiredState, ErrorCode::None,
                               "防抖复核确认已持有「" + spec.display_name + "」，跳过展开轮盘");
@@ -671,6 +438,10 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
     Image before_gray = to_gray8((!debounced_img.empty() ? debounced_img.view() : active_fp->frame()).subview(panel_roi));
 
     const int max_attempts = std::clamp(spec.max_attempts, 1, 4);
+    const int verify_polls = std::clamp(spec.post_click_verify_polls, 1, 5);
+    const double verify_interval_s =
+        (std::isfinite(spec.post_click_verify_interval_s) && spec.post_click_verify_interval_s >= 0.0)
+            ? spec.post_click_verify_interval_s : 0.40;
     const double diff_thr = (std::isfinite(spec.expand_diff_threshold) && spec.expand_diff_threshold > 0.0)
                                 ? spec.expand_diff_threshold : 18.0;
     std::optional<Point> fallback_pt;
@@ -690,6 +461,7 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
             if (auto bc = ctx.capture_into_perception(pre_fp); bc.ok()) {
                 bool dummy = false;
                 if (has_probe && evaluate_spec_equipped(ctx, pre_fp, spec, dummy) == want_equipped) {
+                    if (out_final_frame != nullptr) *out_final_frame = std::move(bc.value);
                     res.equipped_after = want_equipped;
                     return finish(ToolSwitchStatus::Switched, ErrorCode::None, "重试前已到达目标状态", true);
                 }
@@ -716,6 +488,7 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
         if (!wc.ok()) return finish(ToolSwitchStatus::CaptureFailed, wc.code, "打开工具栏后截屏失败", true);
         bool dummy = false;
         if (has_probe && evaluate_spec_equipped(ctx, wheel_fp, spec, dummy) == want_equipped) {
+            if (out_final_frame != nullptr) *out_final_frame = std::move(wc.value);
             res.equipped_after = want_equipped;
             return finish(ToolSwitchStatus::Switched, ErrorCode::None, "已到达目标工具状态", true);
         }
@@ -766,16 +539,25 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
             return finish(ToolSwitchStatus::Switched, ErrorCode::None,
                           (want_equipped ? "已完成装备「" : "已完成收起「") + spec.display_name + "」", true);
         }
-        perception::FramePerception post_fp;
-        if (auto after_cap = ctx.capture_into_perception(post_fp); after_cap.ok()) {
-            bool post_has_probe = false;
-            const bool post_eq = evaluate_spec_equipped(ctx, post_fp, spec, post_has_probe);
-            if (post_eq == want_equipped) {
-                res.equipped_after = want_equipped;
-                return finish(ToolSwitchStatus::Switched, ErrorCode::None,
-                              (want_equipped ? "已复核装备「" : "已复核收起「") + spec.display_name + "」", true);
+        for (int check = 0; check < verify_polls && !ctx.should_stop(); ++check) {
+            if (check > 0 && verify_interval_s > 0.0) {
+                if (!common::sleep_interruptible(&ctx.clock, verify_interval_s,
+                                                 [&ctx]() { return ctx.should_stop(); })) {
+                    return finish(ToolSwitchStatus::Stopped, ErrorCode::TaskCancelled, "工具复核等待中断", true);
+                }
             }
-            res.equipped_after = post_eq;
+            perception::FramePerception post_fp;
+            if (auto after_cap = ctx.capture_into_perception(post_fp); after_cap.ok()) {
+                bool post_has_probe = false;
+                const bool post_eq = evaluate_spec_equipped(ctx, post_fp, spec, post_has_probe);
+                if (post_eq == want_equipped) {
+                    if (out_final_frame != nullptr) *out_final_frame = std::move(after_cap.value);
+                    res.equipped_after = want_equipped;
+                    return finish(ToolSwitchStatus::Switched, ErrorCode::None,
+                                  (want_equipped ? "已复核装备「" : "已复核收起「") + spec.display_name + "」", true);
+                }
+                res.equipped_after = post_eq;
+            }
         }
     }
 

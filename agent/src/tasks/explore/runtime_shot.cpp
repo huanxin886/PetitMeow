@@ -6,6 +6,7 @@
 #include <string>
 
 #include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 namespace {
@@ -13,13 +14,7 @@ namespace {
 constexpr std::size_t kMaxFieldLen = 48;
 
 std::string normalize_ascii_lower(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (std::isspace(ch)) continue;
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
+    return common::to_lower_ascii(common::compact_ascii_ws(raw));
 }
 
 /// 清理阶段名与节流标签：仅保留安全 ASCII / 下划线 / 连字符，严禁换行符污染 stdout 机器协议行。

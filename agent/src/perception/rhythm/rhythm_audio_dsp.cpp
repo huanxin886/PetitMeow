@@ -9,46 +9,14 @@
 
 #include "petit/common/io/npy_reader.hpp"
 #include "petit/common/math/stats.hpp"
+#include "petit/perception/audio_dsp.hpp"
 
 namespace petit {
 
 namespace {
 
-std::size_t next_pow2(std::size_t n) {
-    std::size_t p = 1;
-    while (p < n) p <<= 1;
-    return p;
-}
-
-void fft_inplace(std::vector<std::complex<double>>& a, bool inverse) {
-    const std::size_t n = a.size();
-    if (n <= 1) return;
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(a[i], a[j]);
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const double ang = (inverse ? 2.0 : -2.0) * rhythm_detail::kPi / static_cast<double>(len);
-        const std::complex<double> wlen(std::cos(ang), std::sin(ang));
-        for (std::size_t i = 0; i < n; i += len) {
-            std::complex<double> w(1.0, 0.0);
-            const std::size_t half = len >> 1;
-            for (std::size_t j = 0; j < half; ++j) {
-                const auto u = a[i + j];
-                const auto v = a[i + j + half] * w;
-                a[i + j] = u + v;
-                a[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-    if (inverse) {
-        const double inv_n = 1.0 / static_cast<double>(n);
-        for (auto& x : a) x *= inv_n;
-    }
-}
+using perception::fft_inplace;
+using perception::next_pow2;
 
 struct ParsedNpy {
     std::vector<std::size_t> shape;

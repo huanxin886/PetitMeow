@@ -7,7 +7,10 @@
 #include <numbers>
 #include <vector>
 
+#include "petit/common/vision/color.hpp"
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/services/tool_service.hpp"
 
 namespace petit {
 
@@ -27,118 +30,7 @@ void TemplateHudProbe::set_rod_action_template(const Image& img) {
 }
 
 double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapper& mapper) const {
-    if (rod_gray_.empty() || frame.empty()) return 0.0;
-    const Rect roi = mapper.roi("rod_action").clamped(frame.width(), frame.height());
-    if (roi.empty()) return 0.0;
-    const double s = std::max(0.25, mapper.scale() * rod_tpl_scale_);
-    const int base_tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * s)));
-    const int base_th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * s)));
-    const Image tpl = (base_tw == rod_gray_.width() && base_th == rod_gray_.height())
-                          ? rod_gray_
-                          : resize(rod_gray_.view(), base_tw, base_th,
-                                   s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    const Image crop = to_gray8(frame.subview(roi));
-    if (crop.width() < tpl.width() || crop.height() < tpl.height()) return 0.0;
-
-    // 过场纯白/纯黑或极低对比度渐变块绝不视为钓竿 HUD 图标。
-    double sum = 0.0;
-    double sq = 0.0;
-    const int n_px = crop.width() * crop.height();
-    for (int y = 0; y < crop.height(); ++y) {
-        const std::uint8_t* row = crop.row(y);
-        for (int x = 0; x < crop.width(); ++x) {
-            const double v = static_cast<double>(row[x]);
-            sum += v;
-            sq += v * v;
-        }
-    }
-    const double mean = sum / static_cast<double>(std::max(1, n_px));
-    const double var = std::max(0.0, sq / static_cast<double>(std::max(1, n_px)) - mean * mean);
-    if (var < 144.0) { // std < 12.0
-        return 0.0;
-    }
-
-    // r112: 720p+ 下 rod_action ROI (114x112) 与 64x64 模板先在 0.5x 降采样做粗匹配（~8ms），
-    // 落入边界带 [0.48, 0.66) 时回退全分辨率精校；紧致 ROI 未命中时扩大 ROI（±32px）+ 宽尺度兜底适配异形屏/安全区偏移。
-    static constexpr double kMults[6] = {1.15, 1.22, 1.08, 0.90, 0.82, 1.30};
-    auto match_crop_fast = [&](const Image& c) -> double {
-        if (c.width() >= 80 && c.height() >= 80 && tpl.width() >= 36 && tpl.height() >= 36) {
-            const Image crop_h = resize(c.view(), c.width() / 2, c.height() / 2, InterpMode::Area);
-            auto match_half = [&](double mult) -> double {
-                const double eff = s * mult * 0.5;
-                const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
-                const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
-                if (crop_h.width() < tw || crop_h.height() < th) return 0.0;
-                const Image ft = resize(rod_gray_.view(), tw, th, InterpMode::Area);
-                const MatchResult mr = match_template_best(crop_h.view(), ft.view(), MatchMethod::CCoeffNormed);
-                return mr.valid ? std::max(0.0, mr.score) : 0.0;
-            };
-            double best_h = match_half(1.0);
-            double best_mult = 1.0;
-            if (best_h >= kRodCcThreshold + 0.04) {
-                return best_h;
-            }
-            for (double mult : kMults) {
-                const double sc = match_half(mult);
-                if (sc > best_h) {
-                    best_h = sc;
-                    best_mult = mult;
-                }
-                if (best_h >= kRodCcThreshold + 0.04) {
-                    return best_h;
-                }
-            }
-            if (best_h < kRodCcThreshold - 0.14) {
-                return best_h;
-            }
-            const double eff = s * best_mult;
-            const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
-            const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
-            if (c.width() >= tw && c.height() >= th) {
-                const Image ft = resize(rod_gray_.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-                const MatchResult mr = match_template_best(c.view(), ft.view(), MatchMethod::CCoeffNormed);
-                if (mr.valid) {
-                    return std::max(0.0, mr.score);
-                }
-            }
-            return best_h;
-        }
-        const MatchResult res = match_template_best(c.view(), tpl.view(), MatchMethod::CCoeffNormed);
-        double best = res.valid ? std::max(0.0, res.score) : 0.0;
-        if (best >= kRodCcThreshold) {
-            return best;
-        }
-        for (double mult : kMults) {
-            const double eff = s * mult;
-            const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
-            const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
-            if (c.width() < tw || c.height() < th) continue;
-            const Image ft = resize(rod_gray_.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-            const MatchResult mr = match_template_best(c.view(), ft.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid && mr.score > best) {
-                best = mr.score;
-                if (best >= kRodCcThreshold) {
-                    return best;
-                }
-            }
-        }
-        return best;
-    };
-
-    double best = match_crop_fast(crop);
-    if (best >= kRodCcThreshold) {
-        return best;
-    }
-    const int pad = std::max(12, static_cast<int>(std::lround(32.0 * mapper.scale())));
-    const Rect wide_roi = Rect{roi.x - pad, roi.y - pad, roi.w + 2 * pad, roi.h + 2 * pad}
-                              .clamped(frame.width(), frame.height());
-    if (wide_roi.w > roi.w || wide_roi.h > roi.h) {
-        const Image wide_crop = to_gray8(frame.subview(wide_roi));
-        if (wide_crop.width() >= tpl.width() && wide_crop.height() >= tpl.height()) {
-            best = std::max(best, match_crop_fast(wide_crop));
-        }
-    }
-    return best;
+    return services::ToolService::match_rod_template_score(frame, rod_gray_.view(), rod_tpl_scale_, mapper);
 }
 
 namespace {
@@ -147,7 +39,7 @@ int hud_luma_at(const ImageView& frame, int x, int y) {
     const int cx = std::clamp(x, 0, frame.width() - 1);
     const int cy = std::clamp(y, 0, frame.height() - 1);
     const auto* p = frame.ptr(cx, cy);
-    return (p[0] * 114 + p[1] * 587 + p[2] * 299) / 1000;
+    return static_cast<int>(common::luma_rec601(p[0], p[1], p[2]) + 1e-9);
 }
 
 int hud_sat_at(const ImageView& frame, int x, int y) {
@@ -249,7 +141,7 @@ bool has_mobile_rod_cast_glyph(const ImageView& frame, const CoordMapper& mapper
     for (int y = 0; y < n; ++y) {
         for (int x = 0; x < n; ++x) {
             const auto* p = small.ptr(x, y);
-            const int luma = (p[0] * 114 + p[1] * 587 + p[2] * 299) / 1000;
+            const int luma = static_cast<int>(common::luma_rec601(p[0], p[1], p[2]) + 1e-9);
             lumas[static_cast<std::size_t>(y * n + x)] = luma;
             if (y >= 2 && y < n - 2 && x >= 2 && x < n - 2) {
                 const int peak = std::max({p[0], p[1], p[2]});
@@ -269,29 +161,30 @@ bool has_mobile_rod_cast_glyph(const ImageView& frame, const CoordMapper& mapper
     int comp_count = 0;
     int total = 0;
     int bx0 = n, by0 = n, bx1 = 0, by1 = 0;
-    for (int y = 2; y < n - 2; ++y) {
-        for (int x = 2; x < n - 2; ++x) {
-            if (!mask.row(y)[x]) continue;
-            std::vector<Point> seen = {{x, y}};
-            mask.row(y)[x] = 0;
-            for (std::size_t i = 0; i < seen.size(); ++i) {
-                const Point q = seen[i];
-                for (Point d : std::array{Point{0, -1}, Point{0, 1}, Point{-1, 0}, Point{1, 0}}) {
-                    const Point p{q.x + d.x, q.y + d.y};
-                    if (!mask.row(p.y)[p.x]) continue;
-                    mask.row(p.y)[p.x] = 0;
-                    seen.push_back(p);
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{mask.data(), n, n, mask.stride()}, common::Connectivity::Four, &labels);
+    std::vector<std::uint8_t> keep(comps.size() + 1u, 0);
+    for (std::size_t idx = 0; idx < comps.size(); ++idx) {
+        const auto& c = comps[idx];
+        if (c.area < 4) continue;
+        keep[idx + 1u] = 1;
+        ++comp_count;
+        total += c.area;
+        bx0 = std::min(bx0, c.x);
+        by0 = std::min(by0, c.y);
+        bx1 = std::max(bx1, c.x + c.w);
+        by1 = std::max(by1, c.y + c.h);
+    }
+    if (comp_count > 0 && static_cast<int>(labels.size()) == n * n) {
+        for (int y = by0; y < by1; ++y) {
+            std::uint8_t* dst = fmask.row(y);
+            const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(n);
+            for (int x = bx0; x < bx1; ++x) {
+                const std::int32_t lb = lrow[x];
+                if (lb > 0 && static_cast<std::size_t>(lb) < keep.size() && keep[static_cast<std::size_t>(lb)] != 0) {
+                    dst[x] = 1;
                 }
-            }
-            if (seen.size() < 4) continue;
-            ++comp_count;
-            total += static_cast<int>(seen.size());
-            for (Point p : seen) {
-                fmask.row(p.y)[p.x] = 1;
-                bx0 = std::min(bx0, p.x);
-                by0 = std::min(by0, p.y);
-                bx1 = std::max(bx1, p.x + 1);
-                by1 = std::max(by1, p.y + 1);
             }
         }
     }

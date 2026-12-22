@@ -5,6 +5,8 @@
 #include <fstream>
 #include <system_error>
 
+#include "petit/common/io/binary_le.hpp"
+
 namespace petit {
 namespace {
 
@@ -36,11 +38,7 @@ bool is_canonical_bmp_header(const std::uint8_t* data,
     if (len < 10u || total_file_bytes < 14u || data[0] != 0x42u || data[1] != 0x4Du) {
         return false;
     }
-    const std::uint32_t bmp_size =
-        static_cast<std::uint32_t>(data[2]) |
-        (static_cast<std::uint32_t>(data[3]) << 8u) |
-        (static_cast<std::uint32_t>(data[4]) << 16u) |
-        (static_cast<std::uint32_t>(data[5]) << 24u);
+    const std::uint32_t bmp_size = common::read_le32(data + 2);
     const bool reserved_zero =
         (data[6] == 0u && data[7] == 0u && data[8] == 0u && data[9] == 0u);
     return reserved_zero && static_cast<std::uint64_t>(bmp_size) == total_file_bytes;

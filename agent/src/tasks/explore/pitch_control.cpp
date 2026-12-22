@@ -7,13 +7,14 @@
 #include <numeric>
 #include <utility>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using common::kPi;
 constexpr int kFlowWorkWidth = 320;
 
 double focal_length_720(double fov_y_deg) noexcept {

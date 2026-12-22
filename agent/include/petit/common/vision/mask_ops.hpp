@@ -52,4 +52,22 @@ bool mask_subtract_inplace(Image& dst, const ImageView& sub, std::uint8_t thresh
                                           int step = 1,
                                           double fallback = 0.0) noexcept;
 
+// 黑/白屏过场帧步进采样统计（供启动过场、断网重连加载页、巡海黑/白屏过渡三处共用）。
+struct SplashFrameStats {
+    double white_ratio = 0.0; // 亮像素（BGR 各通道 >= bright_thresh，默认 238）占比
+    double black_ratio = 0.0; // 暗像素（BGR 各通道 <= dark_thresh，默认 18）占比
+    double center_std = 0.0;  // 中心 [20%, 80%) 区域 Rec.601 亮度标准差
+    int sampled_pixels = 0;   // 实际采样像素数（空帧为 0）
+
+    [[nodiscard]] bool is_black_or_white(double ratio_threshold = 0.72) const noexcept {
+        return sampled_pixels <= 0 || white_ratio >= ratio_threshold || black_ratio >= ratio_threshold;
+    }
+};
+
+// 低开销步进采样黑/白屏过场统计（step = max(4, min(w, h) / step_divisor)），内部统一走 common::luma_rec601。
+[[nodiscard]] SplashFrameStats sample_splash_frame_stats(const ImageView& frame,
+                                                         int step_divisor = 90,
+                                                         std::uint8_t dark_thresh = 18,
+                                                         std::uint8_t bright_thresh = 238) noexcept;
+
 } // namespace petit::common

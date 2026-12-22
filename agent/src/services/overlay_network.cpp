@@ -11,6 +11,7 @@
 #include "overlay_network_internal.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/services/phone_menu.hpp"
 
 namespace petit::services {
 
@@ -139,22 +140,10 @@ bool is_main_world_after_reconnect(ServiceContext& ctx, perception::FramePercept
     if (!fp.has_frame() || ctx.mapper == nullptr) {
         return false;
     }
-    const ImageView& frame = fp.frame();
-    if (detect_center_modal_cue_fast(frame, *ctx.mapper)) {
+    if (detect_center_modal_cue_fast(fp.frame(), *ctx.mapper)) {
         return false;
     }
-    if (ctx.probe_idle_hud(frame)) {
-        return true;
-    }
-    if (!ctx.ocr.valid()) {
-        return false;
-    }
-    const auto tr = fp.get_ocr_roi(ctx.ocr, ctx.mapper->roi("top_right_hud"));
-    if (!tr.ok()) {
-        return false;
-    }
-    const auto texts = perception::extract_ocr_texts(tr.value);
-    return ctx.active_lexicon().is_top_right_hud(texts, /*reject_blocking=*/true);
+    return PhoneMenuService::is_main_world_hud(ctx, fp);
 }
 
 } // namespace

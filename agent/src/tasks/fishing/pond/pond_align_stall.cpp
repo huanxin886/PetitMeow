@@ -6,6 +6,7 @@
 #include <numbers>
 #include <string>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 
 namespace petit::pond_internal {
@@ -18,11 +19,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     auto& scene_water_view = ts.scene_water_view;
     auto& cur_scale = ts.cur_scale;
     auto& cur_feet = ts.cur_feet;
-    auto& guiding_back = ts.guiding_back;
-    auto& canopy_coasting = ts.canopy_coasting;
     auto& bypass_step_active = ts.bypass_step_active;
-    (void)guiding_back;
-    (void)canopy_coasting;
 
     // 在执行 ~350-500ms 重型 inland_seg 之前，先用上一帧水体掩膜跑 ~5-15ms 轻量水体鱼影算法：
     // 若正在正常巡航且水面已出现可达鱼影，立刻松杆刹停，避免边跑边分割导致 180-250px 过冲丢鱼；
@@ -106,9 +103,8 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 const double w_signed = w_bearing * static_cast<double>(locked_water_side);
                 const double h_err_deg =
                     std::isfinite(align_heading_rad)
-                        ? (std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
-                                          2.0 * std::numbers::pi) *
-                           (180.0 / std::numbers::pi))
+                        ? (common::wrap_rad_pi(align_heading_rad - (-common::kPi * 0.5)) *
+                           (180.0 / common::kPi))
                         : 180.0;
                 if (moved && locked_water_side != 0 && std::isfinite(align_heading_rad) &&
                     w_signed >= -20.0 && w_signed <= 165.0 && std::abs(h_err_deg) <= 135.0) {

@@ -185,7 +185,7 @@ void ProtocolEmitter::emit_risk(std::string_view category, std::string_view deta
 }
 
 TaskMaturity action_maturity(std::string_view action_name) noexcept {
-    // 单一权威源：直接复用 L0 kTaskDescriptors（含 PetitStartGame / maapetit.open_meteors 等别名），
+    // 单一权威源：直接复用 L0 kTaskDescriptors（含 PetitStartGame 别名），
     // 消除双表漂移；未入表的内部微动作默认保守回落 Experimental。
     if (const TaskDescriptor* desc = find_task_descriptor_for_action(action_name); desc != nullptr) {
         return desc->maturity;
@@ -229,6 +229,9 @@ std::string format_task_result_json(const TaskResultPayload& p) {
     const std::string stage = p.stage.empty() ? (p.ok ? std::string("completed") : std::string("failed")) : p.stage;
     obj.set("stage", stage);
     obj.set("lastStage", stage);
+    if (!p.domain.empty()) {
+        obj.set("domain", p.domain);
+    }
     obj.set("maturity", std::string(task_maturity_to_string(p.maturity)));
     const std::string clean_detail = sanitize_single_line(p.detail);
     obj.set("detail", clean_detail);

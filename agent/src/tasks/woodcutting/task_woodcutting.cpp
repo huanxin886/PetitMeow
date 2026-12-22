@@ -1,11 +1,9 @@
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <string>
 #include <vector>
 
 #include "../task_internal.hpp"
-#include "petit/axe_probe.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/common/math/angle.hpp"
 #include "petit/exploration_vision.hpp"
@@ -13,95 +11,11 @@
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/nav/woodcut_orchard.hpp"
 #include "petit/nav/woodcut_side.hpp"
-#include "petit/perception/lexicon/ui_lexicon.hpp"
-#include "petit/perception/ocr/ocr_utils.hpp"
 #include "woodcut_hold.hpp"
 #include "woodcut_low_angle.hpp"
 #include "woodcut_wl_hooks.hpp"
 
 namespace petit::nav {
-
-namespace {
-
-constexpr double kPi = std::numbers::pi;
-
-} // namespace
-
-bool WoodcutHooks::is_bag_or_tool_stopped(const ImageView& view) const {
-    if (ctx_.ocr == nullptr || ctx_.mapper == nullptr || view.empty()) return false;
-    const auto hits = petit::detail::ocr_roi(ctx_, view, ctx_.mapper->roi("center_toast"));
-    return perception::default_ui_lexicon().is_bag_or_tool_stop(perception::extract_ocr_texts(hits));
-}
-
-services::ServiceContext WoodcutHooks::make_service_context() {
-    services::ServiceContext sctx = petit::detail::make_service_context(ctx_);
-    sctx.capture_frame = [this]() -> Result<Image> {
-        Image f = capture();
-        if (f.empty()) {
-            return Result<Image>::failure(ErrorCode::PerceptionEmptyFrame, "白线砍树抓帧失败");
-        }
-        return Result<Image>::success(std::move(f));
-    };
-    sctx.is_stopping = [this]() { return stopped(); };
-    return sctx;
-}
-
-services::GuardPolicy WoodcutHooks::make_eat_policy(bool allow_eat_flag, VirtualJoystick& joy) {
-    // 砍树场景严格禁止打开工具轮盘（allow_tool_wheel=false），进食前由策略钩子安全松开摇杆。
-    services::GuardPolicy policy = services::GuardPolicy::woodcutting();
-    policy.allow_eat = allow_eat_flag;
-    policy.release_joystick = [&joy]() { joy.release_all(TouchReleaseReason::Interact); };
-    return policy;
-}
-
-bool WoodcutHooks::is_low_stamina_now(const ImageView& view, VirtualJoystick& joy) {
-    if (!ctx_.food || view.empty()) return false;
-    eat_service_.bag_backoff() = ctx_.food->bag_backoff();
-    services::ServiceContext sctx = make_service_context();
-    perception::FramePerception fp;
-    fp.reset_for_frame(view, ++observe_frame_seq_);
-    const auto v = eat_service_.evaluate_stamina(
-        sctx, fp, make_eat_policy(/*allow_eat_flag=*/true, joy), now());
-    if (v.decision == services::StaminaDecision::LatchSuppressed ||
-        v.decision == services::StaminaDecision::CooldownActive) {
-        return false;
-    }
-    return v.hunger_zero || v.low_stamina_toast;
-}
-
-bool WoodcutHooks::try_safe_woodcut_eat(Image& cur, VirtualJoystick& joy) {
-    if (!ctx_.food || cur.empty()) return false;
-    auto& backoff = ctx_.food->bag_backoff();
-    eat_service_.bag_backoff() = backoff;
-    services::ServiceContext sctx = make_service_context();
-    perception::FramePerception fp;
-    fp.reset_for_frame(cur.view(), ++observe_frame_seq_);
-    const services::GuardPolicy policy = make_eat_policy(cfg_.auto_eat, joy);
-    const auto er = eat_service_.execute_eat(sctx, fp, policy, now(), /*force_attempt=*/false);
-    backoff = eat_service_.bag_backoff();
-    if (er.outcome == services::EatOutcome::AteRestored || er.outcome == services::EatOutcome::NotNeeded) {
-        return capture_settled(cur, 0.10, /*require_change=*/false);
-    }
-    // 冷却退避或挥斧期间食物槽短暂隐藏超时（零错误、非 HUD 阻塞）：按暂缓续跑处理，严禁误判 Fatal 停机。
-    if (er.outcome == services::EatOutcome::Deferred && !er.hud_pre_blocked) {
-        petit::detail::emit_info(ctx_, "白线砍树暂缓本轮补食（" + er.message + "），继续挥斧流程");
-        return capture_settled(cur, 0.08, /*require_change=*/false);
-    }
-    const std::string_view diag_code = er.diagnostics.code();
-    std::string diag_msg = "白线砍树补食未确认";
-    if (!diag_code.empty()) {
-        diag_msg += " [" + std::string(diag_code) + "]";
-    }
-    if (!er.message.empty()) {
-        diag_msg += "：" + er.message;
-    }
-    petit::detail::emit_warn(ctx_, diag_msg);
-    return false;
-}
-
-bool WoodcutHooks::has_pickup_pill(const ImageView& frame) {
-    return has_woodcut_pickup_pill(ctx_, frame, [this]() { return stopped(); });
-}
 
 std::optional<TrunkCandidate> WoodcutHooks::detect_trunk(const ImageView& frame,
                                                          const LineObservation& route,
@@ -127,26 +41,6 @@ std::optional<TrunkCandidate> WoodcutHooks::detect_trunk(const ImageView& frame,
         return std::nullopt;
     }
     return t;
-}
-
-bool WoodcutHooks::interact_pill(Image& frame, VirtualJoystick& joy, bool shake) {
-    return interact_woodcut_pill(
-        ctx_,
-        joy,
-        frame,
-        shake,
-        [this]() { return stopped(); },
-        [this](Image& f, double d, bool req) { return capture_settled(f, d, req); });
-}
-
-bool WoodcutHooks::ensure_axe_equipped(Image& frame, VirtualJoystick& joy) {
-    return ensure_woodcut_axe_equipped(
-        ctx_,
-        joy,
-        frame,
-        [this]() { return stopped(); },
-        [this](double s) { wait(s); },
-        [this]() { return capture(); });
 }
 
 WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
@@ -175,7 +69,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         petit::detail::emit_info(ctx_, "白线砍树：站点外侧未见可砍树干，跳过该站点继续巡走");
         return HarvestOutcome::SkippedStation;
     }
-    if (!ensure_axe_equipped(frame, joy)) {
+    if (!ops_.ensure_axe_equipped(frame, joy)) {
         return fatal("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");
     }
 
@@ -188,43 +82,30 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
     if (!ok || !capture_settled(frame, 0.14, /*require_change=*/!ai_station_mode)) {
         return fatal("靠近树干后无画面回执");
     }
-    if (cfg_.species_mode == "shake_then_chop" && !interact_pill(frame, joy, true)) {
+    if (cfg_.species_mode == "shake_then_chop" && !ops_.interact_pill(frame, joy, true)) {
         return fatal("摇树操作未确认");
     }
 
     bool hit = false;
     if (cfg_.chop_mode == "hold") {
         const auto init_trunk = detect_trunk(frame.view(), check, true);
-        if ((!ai_station_mode && !init_trunk) || !route_axe_ready(ctx_, frame.view())) {
+        if ((!ai_station_mode && !init_trunk) || !ops_.probe_axe_ready(frame.view())) {
             return fatal("未能复核近处树干和斧头");
         }
-        const Rect feedback_roi = init_trunk
-                                      ? init_trunk->bbox
-                                      : Rect{
-                                            std::max(0, width_ / 2 - static_cast<int>(160.0 * scale_)),
-                                            std::max(0, height_ / 2 - static_cast<int>(180.0 * scale_)),
-                                            std::min(width_, static_cast<int>(320.0 * scale_)),
-                                            std::min(height_, static_cast<int>(300.0 * scale_)),
-                                        };
+        const Rect feedback_roi = init_trunk ? init_trunk->bbox : ops_.default_feedback_roi();
 
         HoldChopOptions hold_opts{};
         hold_opts.duration_s = cfg_.hold_chop_seconds;
         hold_opts.auto_eat = cfg_.auto_eat;
 
-        HoldChopCallbacks hold_cb{};
-        hold_cb.is_stopped = [this]() { return stopped(); };
-        hold_cb.capture_frame = [this]() { return capture(); };
-        hold_cb.has_trunk = [this, &check, ai_station_mode](const ImageView& view) {
-            return ai_station_mode ? true : detect_trunk(view, check, true).has_value();
-        };
-        hold_cb.has_pickup_pill = [this](const ImageView& view) { return has_pickup_pill(view); };
-        hold_cb.is_axe_ready = [this](const ImageView& view) { return route_axe_ready(ctx_, view); };
-        hold_cb.has_hit_feedback = [feedback_roi](const ImageView& before, const ImageView& after) {
-            return detect_chop_hit_feedback(before, after, feedback_roi, false).hit;
-        };
-        hold_cb.is_low_stamina = [this, &joy](const ImageView& view) { return is_low_stamina_now(view, joy); };
-        hold_cb.try_auto_eat = [this, &joy](Image& cur) { return try_safe_woodcut_eat(cur, joy); };
-        hold_cb.is_bag_full = [this](const ImageView& view) { return is_bag_or_tool_stopped(view); };
+        const HoldChopCallbacks hold_cb = ops_.make_hold_chop_callbacks(
+            joy,
+            [this, &check, ai_station_mode](const ImageView& view) {
+                return ai_station_mode ? true : detect_trunk(view, check, true).has_value();
+            },
+            feedback_roi,
+            /*check_axe_ready=*/true,
+            /*log_unconfirmed_eat=*/true);
 
         const auto hr = run_woodcut_hold_chop(ctx_, joy, frame, hold_opts, hold_cb);
         if (!hr.ok()) {
@@ -233,20 +114,20 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         hit = hr.hit_confirmed;
     } else {
         for (int i = 0; i < cfg_.hits_per_tree && !stopped(); ++i) {
-            if (is_low_stamina_now(frame.view(), joy)) {
+            if (ops_.is_low_stamina_now(frame.view(), joy)) {
                 if (!cfg_.auto_eat || stopped()) {
                     return fatal("体力不足，已停手");
                 }
-                if (!try_safe_woodcut_eat(frame, joy)) {
+                if (!ops_.try_safe_eat(frame, joy, /*log_unconfirmed=*/true)) {
                     return fatal("补食未确认，已停手");
                 }
             }
             const auto t = detect_trunk(frame.view(), check, true);
             if (!t && hit) break;
-            if (!t || !route_axe_ready(ctx_, frame.view())) {
+            if (!t || !ops_.probe_axe_ready(frame.view())) {
                 return fatal("未能复核近处树干和斧头");
             }
-            const bool had_pickup_before = has_pickup_pill(frame.view());
+            const bool had_pickup_before = ops_.has_pickup_pill(frame.view());
             if (stopped() || !joy.tap_slot("cast_button", 0.09, false)) {
                 return fatal("挥斧触控未受理");
             }
@@ -254,11 +135,11 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             if (!capture_settled(frame, 0.42, /*require_change=*/true)) {
                 return fatal("挥斧后画面无更新");
             }
-            if (is_bag_or_tool_stopped(frame.view())) {
+            if (ops_.is_bag_or_tool_stopped(frame.view())) {
                 return fatal("背包已满或工具耐久耗尽");
             }
             const auto feedback = detect_chop_hit_feedback(before.view(), frame.view(), t->bbox, false);
-            const bool new_pickup_appeared = !had_pickup_before && has_pickup_pill(frame.view());
+            const bool new_pickup_appeared = !had_pickup_before && ops_.has_pickup_pill(frame.view());
             if (!feedback.hit && !new_pickup_appeared) {
                 return fatal("树干未响应，停止补砍");
             }
@@ -278,7 +159,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
     }
 
     if (cfg_.auto_pickup) {
-        if (!interact_pill(frame, joy, false)) {
+        if (!ops_.interact_pill(frame, joy, false)) {
             return fatal("拾取未确认");
         }
         // 树干已倒下时向前轻迈一小步拾取散落前方的木头/果实，拾取后反向退回一小步贴近白线，避免单宽土路连续外移脱线。
@@ -289,11 +170,11 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             joy.release_all(TouchReleaseReason::Interact);
             if (step_ok) {
                 const bool settled = capture_settled(frame, 0.12, /*require_change=*/false);
-                if (settled && !interact_pill(frame, joy, false)) {
+                if (settled && !ops_.interact_pill(frame, joy, false)) {
                     return fatal("前移拾取未确认");
                 }
                 if (!stopped()) {
-                    const double retreat = common::wrap_rad_pi(approach + kPi);
+                    const double retreat = common::wrap_rad_pi(approach + common::kPi);
                     (void)joy.step_move(retreat, 0.55, pickup_step_s, /*release_after=*/true);
                     joy.release_all(TouchReleaseReason::Interact);
                     wait(0.08);
@@ -303,7 +184,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
     }
     // AI 模式下侧步进站踩砖挥斧后，主动反向退回白线中心，防止连续外移脱线。
     if (ai_station_mode && !stopped()) {
-        const double retreat = common::wrap_rad_pi(approach + kPi);
+        const double retreat = common::wrap_rad_pi(approach + common::kPi);
         (void)joy.step_move(retreat, 0.78, std::clamp(approach_dur * 0.90, 0.16, 0.28), /*release_after=*/true);
         joy.release_all(TouchReleaseReason::Interact);
         wait(0.10);

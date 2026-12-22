@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/math/stats.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 
@@ -936,9 +937,7 @@ bool refine_overlapping_tile_pair(const PreparedFlatTile& a,
 
 double median_double(std::vector<double> vals, double fallback) {
     if (vals.empty()) return fallback;
-    const std::size_t mid = vals.size() / 2u;
-    std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
-    return vals[mid];
+    return common::median_small(vals);
 }
 
 } // namespace

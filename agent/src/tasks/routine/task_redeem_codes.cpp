@@ -41,7 +41,9 @@ bool is_submit_ready_text(std::string_view text) {
 
 std::string normalize_redeem_key_upper(std::string_view sv) {
     std::string key(common::trim_ascii_view(sv));
-    for (char& c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (char& c : key) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
     return key;
 }
 
@@ -158,8 +160,7 @@ std::string hash_account_uid_for_storage(std::string_view raw_text) {
 }
 
 std::string mask_redeem_code_for_log(std::string_view code) {
-    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.front()))) code.remove_prefix(1);
-    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.back()))) code.remove_suffix(1);
+    code = common::trim_ascii_view(code);
     if (code.empty()) return {};
     if (code.size() <= 4) return "***";
     std::string out;

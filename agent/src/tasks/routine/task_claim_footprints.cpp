@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::routine {
@@ -47,16 +48,12 @@ bool close_footprints_to_world_hud(TaskContext& ctx,
         }
         if (is_world_hud(efv)) return true;
 
-        bool clicked_close = false;
-        if (ctx.vision != nullptr) {
+        if (in_fp(efv)) {
+            routine::click_close_x_or_fallback(ctx, efv, 0.78);
+        } else if (ctx.vision != nullptr) {
             if (const auto close_pt = ctx.vision->claim.find_close_x(efv, *ctx.mapper, 0.78); close_pt.has_value()) {
                 (void)ctx.touch->click(close_pt->x, close_pt->y);
-                clicked_close = true;
             }
-        }
-        if (!clicked_close && in_fp(efv)) {
-            const Point fb = ctx.mapper->point("close_button");
-            (void)ctx.touch->click(fb.x, fb.y);
         }
         ctx.clock->sleep_s(poll_s);
     }
@@ -538,8 +535,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                             const bool tab_cleared =
                                 had_daily_tab_badge && !has_orange_gift_cue(afv, daily_tab_badge_roi);
                             const bool roi_changed =
-                                mean_absdiff_gray(to_gray8(settled_frame.subview(reward_roi)).view(),
-                                                  to_gray8(after_c->subview(reward_roi)).view()) >= 6.0;
+                                common::mean_absdiff_roi_gray(settled_frame.view(), after_c->view(), reward_roi) >= 6.0;
                             if (cleared || tab_cleared ||
                                 (has_left_reward_toast(afv) && (!after_st.is_ready() || roi_changed)) ||
                                 (pop_now > 0 && !after_st.is_ready())) {

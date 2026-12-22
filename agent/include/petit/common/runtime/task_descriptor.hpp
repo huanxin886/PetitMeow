@@ -98,16 +98,13 @@ constexpr const TaskDescriptor* find_task_descriptor(std::string_view name) noex
 }
 
 // 按自定义动作名解析任务描述符：优先直接匹配 42 任务主表，
-// 仅对入口名与动作名不同的别名（PetitStartGame / maapetit.open_meteors）做映射。
+// 仅对入口名与动作名不同的别名（PetitStartGame）做映射。
 constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view action_name) noexcept {
     if (const auto* direct = find_task_descriptor(action_name); direct != nullptr) {
         return direct;
     }
     if (action_name == "PetitStartGame") {
         return find_task_descriptor("PetitStartApp");
-    }
-    if (action_name == "maapetit.open_meteors") {
-        return find_task_descriptor("PetitOpenMeteors");
     }
     return nullptr;
 }

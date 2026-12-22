@@ -13,6 +13,9 @@
 #include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/guard_policy.hpp"
 #include "shop_nav_internal.hpp"
 
 namespace petit {
@@ -473,6 +476,13 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         return false;
     };
 
+    std::uint64_t dlg_seq = 0;
+    perception::FramePerception dlg_fp;
+    services::DialogueService dlg_svc{};
+    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.release_joystick_before_act = false;
+
     auto is_back_in_world = [&](const ImageView& fv) -> bool {
         if (is_confirmed_overworld(fv)) {
             return true;
@@ -483,8 +493,9 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         if (has_shop_ui_visible(ctx, fv)) {
             return false;
         }
-        if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
-            (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value())) {
+        dlg_fp.reset_for_frame(fv, ++dlg_seq);
+        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        if (dp.has_cream_bubble || dp.has_dialogue_hit) {
             return false;
         }
         const auto farewell_choices = detail::ocr_roi(ctx, fv, ShopVision::goodbye_choices_roi(*ctx.mapper));
@@ -528,8 +539,45 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         return out;
     }
 
-    // Step 2: 推进格连告别对白 (640, 580)
+    // Step 2: 推进格连告别对白（优先走 L2 DialogueService 禁词/防回弹守卫，仅无活跃气泡且无拦截/错误时兜底点安全位 (640, 580)）
     const Point adv_pt = ShopVision::dialogue_advance_point(*ctx.mapper);
+    auto advance_exit_dialogue = [&](const ImageView& fv) -> bool {
+        if (ctx.should_stop()) {
+            out.stop_reason = "stopped";
+            return false;
+        }
+        bool clicked = false;
+        if (!fv.empty()) {
+            dlg_fp.reset_for_frame(fv, ++dlg_seq);
+            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+            if (ctx.should_stop() || adv.error_code == ErrorCode::TaskCancelled) {
+                out.stop_reason = "stopped";
+                return false;
+            }
+            if (adv.verdict.is_blocked_forbid()) {
+                out.stop_reason = "forbid_blocked";
+                return false;
+            }
+            if (adv.acted) {
+                clicked = true;
+            } else if (!adv.deferred_by_policy &&
+                       adv.error_code == ErrorCode::None &&
+                       !adv.verdict.bubble_active &&
+                       adv.verdict.status == services::DialogueStatus::None) {
+                (void)ctx.touch->click(adv_pt.x, adv_pt.y);
+                clicked = true;
+            }
+        } else {
+            (void)ctx.touch->click(adv_pt.x, adv_pt.y);
+            clicked = true;
+        }
+        if (clicked) {
+            ++out.steps_taken;
+        }
+        ctx.clock->sleep_s(clicked ? 0.45 : 0.25);
+        return true;
+    };
+
     if (auto cap = ctx.frames->capture(); cap.ok()) {
         if (is_confirmed_overworld(cap.value.view())) {
             out.exited = true;
@@ -544,10 +592,8 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
                 break;
             }
         }
-        if (!already_menu) {
-            (void)ctx.touch->click(adv_pt.x, adv_pt.y);
-            ++out.steps_taken;
-            ctx.clock->sleep_s(0.45);
+        if (!already_menu && !advance_exit_dialogue(cap.value.view())) {
+            return out;
         }
     }
     if (ctx.should_stop()) {
@@ -580,9 +626,18 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
 
     // Step 4: 关闭格连结语并确认回到大世界 HUD
     for (int k = 0; k < 2 && !ctx.should_stop(); ++k) {
-        (void)ctx.touch->click(adv_pt.x, adv_pt.y);
-        ++out.steps_taken;
-        ctx.clock->sleep_s(0.45);
+        auto pre_cap = ctx.frames->capture();
+        if (!pre_cap.ok()) {
+            out.stop_reason = "capture_failed";
+            return out;
+        }
+        if (is_back_in_world(pre_cap.value.view())) {
+            out.exited = true;
+            return out;
+        }
+        if (!advance_exit_dialogue(pre_cap.value.view())) {
+            return out;
+        }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             out.stop_reason = "capture_failed";

@@ -20,6 +20,7 @@ struct IslandMeta;
 struct MapObject;
 struct PlayerArrowHit;
 struct CalibrationData;
+struct WhiteLineNavConfig;
 
 namespace detail {
 
@@ -210,10 +211,13 @@ struct AutoFlowerPickingConfig {
     static AutoFlowerPickingConfig from_json(std::string_view json_text);
 };
 
-// 白线采花几何与转镜纯函数（供运行时与单测共享）
-double flower_corner_yaw_dx(double turn_deg) noexcept;
+// 白线采花几何与导航配置纯函数（供运行时与单测共享）
 double flower_side_facing_angle(double heading_rad, int side_sign) noexcept;
-int flower_choose_corner_turn_sign(int left_arm_px, int right_arm_px, int min_arm_px = 12) noexcept;
+WhiteLineNavConfig build_flower_picking_nav_config(const AutoFlowerPickingConfig& cfg);
+
+// 校验暗色交互胶囊 OCR 文本是否为允许的交互动作（拾取/摇树等），
+// 统一排除「雪球」与友邻对话/社交胶囊（避免砍树/采花附近存在友邻时误触社交交互）。
+bool is_safe_interact_pill(const std::vector<OcrHit>& hits, std::string_view action_keyword) noexcept;
 
 } // namespace nav
 

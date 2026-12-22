@@ -5,19 +5,13 @@
 #include <cstdint>
 
 #include "petit/png_loader.hpp"
+#include "craft_shop_internal.hpp"
 
 namespace petit {
 
 namespace {
 
-Image scale_image_if_needed(const Image& src, double ui_scale, InterpMode mode) {
-    if (src.empty() || std::abs(ui_scale - 1.0) < 0.02) {
-        return src;
-    }
-    const int w = std::max(2, static_cast<int>(std::lround(src.width() * ui_scale)));
-    const int h = std::max(2, static_cast<int>(std::lround(src.height() * ui_scale)));
-    return resize(src.view(), w, h, mode);
-}
+using detail::craft_shop::scale_tpl;
 
 } // namespace
 
@@ -251,7 +245,7 @@ std::optional<CraftingHit> CraftingVision::detect_confirm_button(const ImageView
     const ImageView crop_bgr = frame_bgr.subview(roi);
     const Image crop_gray = to_gray8(crop_bgr);
     const double s = std::max(0.25, mapper.scale() * confirm_tpl_scale_);
-    const Image tpl = scale_image_if_needed(confirm_gray_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+    const Image tpl = scale_tpl(confirm_gray_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) {
         return std::nullopt;
     }
@@ -313,7 +307,7 @@ std::optional<CraftingHit> CraftingVision::detect_complete(const ImageView& fram
     const ImageView title_bgr = frame_bgr.subview(t_roi);
     const Image title_gray = to_gray8(title_bgr);
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const Image title_tpl = scale_image_if_needed(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+    const Image title_tpl = scale_tpl(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (title_tpl.width() > title_gray.width() || title_tpl.height() > title_gray.height()) {
         return std::nullopt;
     }
@@ -330,7 +324,7 @@ std::optional<CraftingHit> CraftingVision::detect_complete(const ImageView& fram
     const ImageView cont_bgr = frame_bgr.subview(c_roi);
     const Image cont_gray = to_gray8(cont_bgr);
     const double cs = std::max(0.25, mapper.scale() * continue_tpl_scale_);
-    const Image cont_tpl = scale_image_if_needed(continue_gray_, cs, cs < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+    const Image cont_tpl = scale_tpl(continue_gray_, cs, cs < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (cont_tpl.width() > cont_gray.width() || cont_tpl.height() > cont_gray.height()) {
         return std::nullopt;
     }
@@ -366,7 +360,7 @@ std::optional<CraftingHit> CraftingVision::detect_done_accept_only(const ImageVi
     const ImageView title_bgr = frame_bgr.subview(t_roi);
     const Image title_gray = to_gray8(title_bgr);
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const Image title_tpl = scale_image_if_needed(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+    const Image title_tpl = scale_tpl(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (title_tpl.width() > title_gray.width() || title_tpl.height() > title_gray.height()) {
         return std::nullopt;
     }

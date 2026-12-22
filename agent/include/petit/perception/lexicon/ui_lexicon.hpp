@@ -170,30 +170,4 @@ private:
 // 解析逗号/顿号/分号/空白分隔的自定义对话黑名单词串（去重保序）。
 [[nodiscard]] std::vector<std::string> parse_custom_blacklist(std::string_view raw);
 
-// 便捷只读纯函数接口（委托 default_ui_lexicon()）。
-[[nodiscard]] inline const std::vector<std::string>& lexicon_words(LexiconCategory category) {
-    return default_ui_lexicon().keywords(category);
-}
-
-[[nodiscard]] inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
-    return default_ui_lexicon().is_monthly_card_overlay(texts);
-}
-
-[[nodiscard]] inline bool is_safe_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
-    return default_ui_lexicon().is_safe_monthly_card_overlay(texts);
-}
-
-[[nodiscard]] inline BattlePassVerdict evaluate_battle_pass_texts(const std::vector<std::string>& texts) {
-    return default_ui_lexicon().evaluate_battle_pass(texts);
-}
-
-[[nodiscard]] inline bool is_top_right_hud_texts(const std::vector<std::string>& texts,
-                                                 bool reject_blocking = true) {
-    return default_ui_lexicon().is_top_right_hud(texts, reject_blocking);
-}
-
-[[nodiscard]] inline bool is_bag_or_tool_stop_texts(const std::vector<std::string>& texts) {
-    return default_ui_lexicon().is_bag_or_tool_stop(texts);
-}
-
 } // namespace petit::perception

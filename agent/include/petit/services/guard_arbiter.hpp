@@ -25,20 +25,6 @@ enum class InterruptKind : std::uint8_t {
     EatNeeded,          // 体力耗尽 / 零饥饿需要补食
 };
 
-constexpr std::string_view interrupt_kind_to_string(InterruptKind kind) noexcept {
-    switch (kind) {
-    case InterruptKind::None: return "none";
-    case InterruptKind::NetworkFatal: return "network_fatal";
-    case InterruptKind::PaymentRiskBlocked: return "payment_risk_blocked";
-    case InterruptKind::NetworkDisconnect: return "network_disconnect";
-    case InterruptKind::BlockingOverlay: return "blocking_overlay";
-    case InterruptKind::SocialOverlay: return "social_overlay";
-    case InterruptKind::Dialogue: return "dialogue";
-    case InterruptKind::EatNeeded: return "eat_needed";
-    }
-    return "none";
-}
-
 // 仲裁器评估扩展选项（允许按场景开启/关闭进食评估或自定义进食探测钩子）。
 struct GuardEvalOptions {
     OverlayEvalOptions overlay{};

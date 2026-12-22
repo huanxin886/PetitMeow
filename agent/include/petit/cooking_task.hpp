@@ -257,10 +257,10 @@ public:
     void set_hq_title(const Image& img, double tpl_scale = 1.0);
     void set_hq_cancel(const Image& img, double tpl_scale = 1.0);
     void set_hq_confirm(const Image& img, double tpl_scale = 1.0);
-    void set_skip_icon(const Image& bgra_or_bgr, double tpl_scale = 1.0);
+    void set_skip_icon(const Image& bgra_or_bgr);
     void set_reward_title(const Image& img, double tpl_scale = 1.0);
     void set_reward_continue(const Image& img, double tpl_scale = 1.0);
-    void set_showcase_leaves(const Image& img, double tpl_scale = 1.0);
+    void set_showcase_leaves(const Image& img);
 
     // 多语言变体与结果标题图标追加接口（#759 英文模板与叉子图标支持）。
     void add_start_btn_variant(const Image& img, double tpl_scale = 1.0);

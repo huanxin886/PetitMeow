@@ -4,6 +4,8 @@
 #include <cmath>
 #include <utility>
 
+#include "petit/common/math/angle.hpp"
+
 namespace petit::coastal {
 
 SmoothYawCoalescer::SmoothYawCoalescer(CameraTurnTimingProfile profile) noexcept
@@ -491,11 +493,9 @@ std::vector<MobileCameraStroke> split_mobile_yaw_strokes(int total_yaw_dx_720,
 
 namespace {
 
-constexpr double kPiD = 3.14159265358979323846;
+constexpr double kForwardWalkRad = -petit::common::kPi * 0.5;
 
-constexpr double kForwardWalkRad = -kPiD * 0.5;
-
-inline double deg_to_rad(double d) noexcept { return d * kPiD / 180.0; }
+inline double deg_to_rad(double d) noexcept { return d * petit::common::kPi / 180.0; }
 
 // 海侧方向符号：左海向海为负转（左），右海向海为正转（右），未知侧返回 0 表示不叠加偏置。
 inline double seaward_sign(OceanSide side) noexcept {

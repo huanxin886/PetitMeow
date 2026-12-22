@@ -3,9 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <queue>
 #include <vector>
 
+#include "petit/common/vision/connected_components.hpp"
+#include "petit/common/vision/mask_ops.hpp"
 #include "petit/image.hpp"
 #include "petit/types.hpp"
 
@@ -44,46 +45,35 @@ inline Image filter_components_custom(const ImageView& mask, Pred&& pred) {
     const int w = mask.width();
     const int h = mask.height();
     Image out(w, h, 1, 0);
-    std::vector<std::uint8_t> vis(static_cast<std::size_t>(w * h), 0);
-    std::vector<int> pts;
-    std::queue<int> q;
-    constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{mask.data(), w, h, mask.stride()},
+        common::Connectivity::Eight,
+        &labels);
+    if (comps.empty() || labels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return out;
+    }
 
+    std::vector<std::vector<int>> comp_pts(comps.size());
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        comp_pts[i].reserve(static_cast<std::size_t>(comps[i].area));
+    }
     for (int y = 0; y < h; ++y) {
+        const int row_base = y * w;
         for (int x = 0; x < w; ++x) {
-            const int s = y * w + x;
-            if (vis[static_cast<std::size_t>(s)] != 0 || mask.row(y)[x] == 0) continue;
-            pts.clear();
-            int x0 = x, x1 = x, y0 = y, y1 = y;
-            vis[static_cast<std::size_t>(s)] = 1;
-            q.push(s);
-            while (!q.empty()) {
-                const int idx = q.front();
-                q.pop();
-                pts.push_back(idx);
-                const int cx = idx % w;
-                const int cy = idx / w;
-                x0 = std::min(x0, cx);
-                x1 = std::max(x1, cx);
-                y0 = std::min(y0, cy);
-                y1 = std::max(y1, cy);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = cx + kDx[d];
-                    const int ny = cy + kDy[d];
-                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-                    const int nidx = ny * w + nx;
-                    if (vis[static_cast<std::size_t>(nidx)] == 0 && mask.row(ny)[nx] != 0) {
-                        vis[static_cast<std::size_t>(nidx)] = 1;
-                        q.push(nidx);
-                    }
-                }
+            const std::int32_t lb = labels[static_cast<std::size_t>(row_base + x)];
+            if (lb > 0) {
+                comp_pts[static_cast<std::size_t>(lb - 1)].push_back(row_base + x);
             }
-            ComponentStat st{x0, y0, x1 - x0 + 1, y1 - y0 + 1, static_cast<int>(pts.size())};
-            if (pred(st, pts)) {
-                for (int idx : pts) {
-                    out.row(idx / w)[idx % w] = 255;
-                }
+        }
+    }
+
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const auto& c = comps[i];
+        ComponentStat st{c.x, c.y, c.w, c.h, c.area};
+        if (pred(st, comp_pts[i])) {
+            for (int idx : comp_pts[i]) {
+                out.row(idx / w)[idx % w] = 255;
             }
         }
     }
@@ -96,14 +86,9 @@ inline Image or_binary(const ImageView& a, const ImageView& b) {
     const int w = std::min(a.width(), b.width());
     const int h = std::min(a.height(), b.height());
     Image out(w, h, 1, 0);
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* ra = a.row(y);
-        const std::uint8_t* rb = b.row(y);
-        std::uint8_t* ro = out.row(y);
-        for (int x = 0; x < w; ++x) {
-            ro[x] = (ra[x] != 0 || rb[x] != 0) ? 255 : 0;
-        }
-    }
+    const Rect roi{0, 0, w, h};
+    (void)common::mask_or_inplace(out, a.subview(roi));
+    (void)common::mask_or_inplace(out, b.subview(roi));
     return out;
 }
 

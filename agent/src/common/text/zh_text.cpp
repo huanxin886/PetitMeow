@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <utility>
+
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 
@@ -331,15 +332,6 @@ void replace_all_in_place(std::string& target, std::string_view from, std::strin
     }
 }
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
-
 } // namespace
 
 std::uint32_t to_simplified_codepoint(std::uint32_t cp) noexcept {
@@ -391,8 +383,8 @@ bool zh_text_matches(std::string_view text,
     std::string norm_text = normalize_zh_ocr(text);
     std::string norm_pat = normalize_zh_ocr(pattern);
     if (ignore_case) {
-        norm_text = to_lower_ascii(norm_text);
-        norm_pat = to_lower_ascii(norm_pat);
+        norm_text = common::to_lower_ascii(norm_text);
+        norm_pat = common::to_lower_ascii(norm_pat);
     }
     if (exact) {
         return norm_text == norm_pat;

@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -235,43 +236,22 @@ std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
     const Image ker_ring = make_ellipse_kernel(2 * ring_r + 1, 2 * ring_r + 1);
 
     Image glyph_mask(w, h, PixelFormat::Gray8, 0);
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
-    std::vector<Point> pts;
-    pts.reserve(256);
-
-    for (int sy = 0; sy < h; ++sy) {
-        for (int sx = 0; sx < w; ++sx) {
-            const std::size_t sidx = static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) +
-                                     static_cast<std::size_t>(sx);
-            if (stroked_cream.row(sy)[sx] == 0 || visited[sidx] != 0) continue;
-            visited[sidx] = 1;
-            pts.clear();
-            pts.push_back({sx, sy});
-            int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
-            double lum_sum = 0.0;
-            for (std::size_t head = 0; head < pts.size(); ++head) {
-                const Point pt = pts[head];
-                x0 = std::min(x0, pt.x);
-                x1 = std::max(x1, pt.x);
-                y0 = std::min(y0, pt.y);
-                y1 = std::max(y1, pt.y);
-                lum_sum += static_cast<double>(lum_gray.row(pt.y)[pt.x]);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = pt.x + pl_detail::kDx8[d];
-                    const int ny = pt.y + pl_detail::kDy8[d];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                    const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
-                                             static_cast<std::size_t>(nx);
-                    if (visited[nidx] == 0 && stroked_cream.row(ny)[nx] != 0) {
-                        visited[nidx] = 1;
-                        pts.push_back({nx, ny});
-                    }
-                }
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{stroked_cream.data(), w, h, stroked_cream.stride()},
+        common::Connectivity::Eight,
+        &labels);
+    if (static_cast<int>(labels.size()) == w * h) {
+        for (std::size_t ci = 0; ci < comps.size(); ++ci) {
+            const auto& comp = comps[ci];
+            if (comp.area < min_area || comp.area > max_area || comp.w > max_gw || comp.h > max_gh) {
+                continue;
             }
-            const int area = static_cast<int>(pts.size());
-            const int bw = x1 - x0 + 1;
-            const int bh = y1 - y0 + 1;
-            if (area < min_area || area > max_area || bw > max_gw || bh > max_gh) continue;
+            const std::int32_t target_lb = static_cast<std::int32_t>(ci + 1u);
+            const int x0 = comp.x;
+            const int y0 = comp.y;
+            const int x1 = comp.x + comp.w - 1;
+            const int y1 = comp.y + comp.h - 1;
 
             const int pad = ring_r + 2;
             const int rx0 = std::max(0, x0 - pad);
@@ -281,13 +261,22 @@ std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
             const int rw = rx1 - rx0;
             const int rh = ry1 - ry0;
             Image sub_comp(rw, rh, PixelFormat::Gray8, 0);
-            for (const Point& pt : pts) {
-                sub_comp.row(pt.y - ry0)[pt.x - rx0] = 255;
+            double lum_sum = 0.0;
+            for (int y = y0; y <= y1; ++y) {
+                const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                const std::uint8_t* lum_row = lum_gray.row(y);
+                std::uint8_t* srow = sub_comp.row(y - ry0);
+                for (int x = x0; x <= x1; ++x) {
+                    if (lrow[x] == target_lb) {
+                        srow[x - rx0] = 255;
+                        lum_sum += static_cast<double>(lum_row[x]);
+                    }
+                }
             }
             const Image dilated = dilate_binary(sub_comp.view(), ker_ring.view(), 1);
             int ring_cnt = 0;
             int dark_cnt = 0;
-            const double fill_lum = lum_sum / static_cast<double>(area);
+            const double fill_lum = lum_sum / static_cast<double>(comp.area);
             const double max_allowed = std::min(172.0, fill_lum - 42.0);
             for (int yy = 0; yy < rh; ++yy) {
                 const std::uint8_t* sc = sub_comp.row(yy);
@@ -303,8 +292,14 @@ std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
             if (ring_cnt <= 0) continue;
             const double dark_ratio = static_cast<double>(dark_cnt) / static_cast<double>(ring_cnt);
             if (dark_ratio >= 0.40) {
-                for (const Point& pt : pts) {
-                    glyph_mask.row(pt.y)[pt.x] = 255;
+                for (int y = y0; y <= y1; ++y) {
+                    const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                    std::uint8_t* grow = glyph_mask.row(y);
+                    for (int x = x0; x <= x1; ++x) {
+                        if (lrow[x] == target_lb) {
+                            grow[x] = 255;
+                        }
+                    }
                 }
             }
         }

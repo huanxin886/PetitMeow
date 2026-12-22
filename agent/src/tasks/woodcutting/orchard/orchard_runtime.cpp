@@ -14,7 +14,10 @@
 #include <vector>
 
 #include "../../task_internal.hpp"
+#include "../woodcut_session_ops.hpp"
 #include "petit/account_uid_reader.hpp"
+#include "petit/common/math/stats.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -420,9 +423,9 @@ OrchardSceneDelta OrchardSceneTrack::update(const ImageView& cur_bgr) {
 
     if (!dxs.empty()) {
         out.valid = true;
-        out.dx = orchard_detail::median_value(std::move(dxs)) *
+        out.dx = common::median_small(dxs) *
                  (static_cast<double>(kOrchardNormW) / static_cast<double>(w_));
-        out.dy = orchard_detail::median_value(std::move(dys)) *
+        out.dy = common::median_small(dys) *
                  (static_cast<double>(kOrchardNormH) / static_cast<double>(h_));
         out.pitch_response = std::abs(out.dy);
     }
@@ -448,7 +451,7 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
     };
 
     // 空选树码：进入扫图取版本号模式，供用户选树生成选树码。
-    if (orchard_detail::trim_ascii(cfg.orchard_code).empty()) {
+    if (common::trim_ascii_view(cfg.orchard_code).empty()) {
         Image snap = capture_frame();
         const std::string ver = OrchardSelection::compute_version(snap.view());
         ::petit::detail::emit_info(
@@ -503,17 +506,26 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
 
     VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
     joy.set_external_stop_probe(stopped);
+    WoodcutSessionOps ops(ctx, cfg, "林区选树巡收");
     OrchardHarvestLog harvest_log;
     OrchardReceipts receipts;
 
     const Rect safe = ctx.mapper->safe_rect();
-    const Point chop_pt{
-        safe.x + static_cast<int>(std::lround(static_cast<double>(safe.w) * (1122.0 / 1280.0))),
-        safe.y + static_cast<int>(std::lround(static_cast<double>(safe.h) * (595.0 / 720.0))),
-    };
-    const double deadline = ctx.clock->now_s() + 60.0 * cfg.effective_max_total_minutes();
     const int max_trees = cfg.effective_max_trees();
     int visited = 0;
+
+    auto observe_wood_toast = [&](int& dst_wood) {
+        if (!ctx.ocr) return;
+        const Image post = capture_frame();
+        if (post.empty()) return;
+        const Rect toast_roi = HarvestToastOcr::toast_stack_roi(*ctx.mapper);
+        const auto hits = ctx.ocr->recognize(post.view(), toast_roi);
+        const auto rows = parse_wood_toast_rows(hits, safe.h / 720.0);
+        const auto added = receipts.observe(rows, post.view().subview(toast_roi));
+        for (const auto& r : added) {
+            dst_wood += r.count;
+        }
+    };
 
     // 按列分桶并沿 heading 方向排序（north: y 降序；south: y 升序）
     std::vector<std::size_t> order(route.trees.size());
@@ -530,7 +542,7 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
 
     std::vector<bool> done(route.trees.size(), false);
     for (const std::size_t i : order) {
-        if (stopped() || ctx.clock->now_s() >= deadline) break;
+        if (ops.stopped()) break;
         if (max_trees > 0 && visited >= max_trees) break;
 
         const OrchardTree& tree = route.trees[i];
@@ -548,24 +560,18 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
 
         const double chop_start = ctx.clock->now_s();
         for (int hit_i = 0; hit_i < reserved && !stopped(); ++hit_i) {
-            const Image pre = capture_frame();
+            Image pre = capture_frame();
             if (pre.empty()) break;
 
-            // 低体力检查与自动补食
-            if (ctx.food) {
-                const auto fs = ctx.food->inspect(pre.view(), *ctx.mapper);
-                if (fs.hunger_zero || fs.low_stamina_toast) {
-                    if (!cfg.auto_eat || stopped()) {
-                        ::petit::detail::emit_warn(ctx, "林区选树巡收：体力不足，已停手");
-                        return false;
-                    }
-                    const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-                    if (eat.outcome != EatOutcome::AteRestored &&
-                        eat.outcome != EatOutcome::NotNeeded) {
-                        ::petit::detail::emit_warn(ctx, "林区选树巡收：补食未确认，已停手");
-                        return false;
-                    }
-                    ctx.clock->sleep_s(0.15);
+            // 低体力检查与自动补食（统一委托 L2 AutoEatService + GuardPolicy::woodcutting()）
+            if (ops.is_low_stamina_now(pre.view(), joy)) {
+                if (!cfg.auto_eat || stopped()) {
+                    ::petit::detail::emit_warn(ctx, "林区选树巡收：体力不足，已停手");
+                    return false;
+                }
+                if (!ops.try_safe_eat(pre, joy, /*log_unconfirmed=*/true)) {
+                    ::petit::detail::emit_warn(ctx, "林区选树巡收：补食未确认，已停手");
+                    return false;
                 }
             }
 
@@ -573,47 +579,25 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
             bool visible = (orchard_visible_score(pre.view()) >= 0.02);
             for (int vis_try = 0; !visible && vis_try < 2 && !stopped(); ++vis_try) {
                 (void)joy.slew_camera(tree.side > 0 ? 45.0 : -45.0, 0.0, /*keep_contact_held=*/true);
-                ctx.clock->sleep_s(0.15);
+                ops.wait(0.15);
                 const Image recheck = capture_frame();
                 if (recheck.empty()) break;
                 visible = (orchard_visible_score(recheck.view()) >= 0.02);
             }
             if (!visible) break;
 
-            (void)ctx.touch->click(chop_pt.x, chop_pt.y);
-            ctx.clock->sleep_s(0.45);
+            (void)joy.tap_slot("cast_button", 0.05, false);
+            ops.wait(0.45);
             attempt.levels.push_back(std::max(0, reserved - (hit_i + 1)));
 
-            if (ctx.ocr) {
-                const Image post = capture_frame();
-                if (!post.empty()) {
-                    const Rect toast_roi = HarvestToastOcr::toast_stack_roi(*ctx.mapper);
-                    const auto hits = ctx.ocr->recognize(post.view(), toast_roi);
-                    const auto rows = parse_wood_toast_rows(hits, safe.h / 720.0);
-                    const auto added = receipts.observe(rows, post.view().subview(toast_roi));
-                    for (const auto& r : added) {
-                        attempt.direct_wood += r.count;
-                    }
-                }
-            }
+            observe_wood_toast(attempt.direct_wood);
         }
 
         // 等待结算帧（最多 5s）
         while (!stopped() && !receipts.settled(ctx.clock->now_s() - chop_start) &&
                (ctx.clock->now_s() - chop_start) < 5.0) {
-            ctx.clock->sleep_s(0.25);
-            if (ctx.ocr) {
-                const Image post = capture_frame();
-                if (!post.empty()) {
-                    const Rect toast_roi = HarvestToastOcr::toast_stack_roi(*ctx.mapper);
-                    const auto hits = ctx.ocr->recognize(post.view(), toast_roi);
-                    const auto rows = parse_wood_toast_rows(hits, safe.h / 720.0);
-                    const auto added = receipts.observe(rows, post.view().subview(toast_roi));
-                    for (const auto& r : added) {
-                        attempt.recovered_wood += r.count;
-                    }
-                }
-            }
+            ops.wait(0.25);
+            observe_wood_toast(attempt.recovered_wood);
         }
 
         // 收到停止信号时跳过未完成树的 done/账本落盘，避免中断树被误记为已采收。

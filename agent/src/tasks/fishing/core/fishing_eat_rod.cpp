@@ -91,6 +91,13 @@ std::optional<std::string> extract_descriptive_dialogue_name(std::string_view co
     return extract_catch_name({whole}, /*dialogue_only=*/false);
 }
 
+// 复用线程级 ToolService（免去每次切竿重复构建 7 项内建轮盘表），每次调用前清单帧缓存防止跨帧/跨单测污染。
+services::ToolService& session_rod_tool_service() {
+    thread_local services::ToolService svc;
+    svc.reset_cache();
+    return svc;
+}
+
 bool set_fishing_rod_equipped(TaskContext& ctx, const ImageView& frame, bool want_equipped) {
     if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr ||
         ctx.clock == nullptr || frame.empty()) {
@@ -102,8 +109,7 @@ bool set_fishing_rod_equipped(TaskContext& ctx, const ImageView& frame, bool wan
     services::ServiceContext sctx = detail::make_service_context(ctx);
     perception::FramePerception fp;
     fp.reset_for_frame(frame, 1);
-    services::ToolService tool_svc;
-    return tool_svc
+    return session_rod_tool_service()
         .set_tool_equipped(sctx, fp, services::ToolKind::FishingRod, want_equipped,
                            services::GuardPolicy::standard())
         .ok();
@@ -378,92 +384,52 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
         return res;
     }
 
-    // 进食前等待空闲主界面前先强制释放全部活跃触点，避免携带残指（如摇杆/视角手指）阻塞进食。
-    ctx.touch->release_all();
+    services::AutoEatServiceConfig ecfg{};
+    ecfg.max_eat_attempts = cfg.max_eat_attempts;
+    ecfg.settle_timeout_s = cfg.settle_timeout_s;
+    ecfg.poll_interval_s = cfg.poll_interval_s;
+    ecfg.food_bag_circuit_limit = std::clamp(cfg.food_bag_circuit_limit, 1, 10);
+    ecfg.slot_reappear_timeout_s = std::clamp(cfg.slot_reappear_timeout_s, 0.0, 5.0);
+    ecfg.defer_when_slot_hidden = cfg.defer_when_slot_hidden;
+    ecfg.require_idle_hud = true;
 
-    const double deadline = ctx.clock->now_s() + std::max(0.0, pre_eat_timeout_s);
-    const double poll_step = std::clamp(cfg.poll_interval_s, 0.10, 0.20);
-    bool hud_ready = false;
-    int pre_bag_close_attempts = 0;
-    double last_pre_bag_close_t = -1e9;
-
-    while (!ctx.should_stop()) {
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) {
-            res.outcome = EatOutcome::CaptureFailed;
-            res.message = cap.error;
-            return res;
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    // 组合地图遮挡、主按钮黄波与咬钩状态作为空闲 HUD 前置门槛，避免 L2 反向依赖 BiteDetector/地图检测。
+    sctx.is_idle_hud = [&ctx](const ImageView& f, const CoordMapper& m) {
+        if (is_map_overlay_frame(f) ||
+            BiteDetector::detect_cast_button_gold_ring(f, m) ||
+            (ctx.bite != nullptr && ctx.bite->detect(f, m).has_value())) {
+            return false;
         }
-        const ImageView fv = cap.value.view();
-        if (is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
-            if (pre_eat_settle_s > 0.0) {
-                ctx.clock->sleep_s(pre_eat_settle_s);
-                if (ctx.should_stop()) {
-                    res.outcome = EatOutcome::Stopped;
-                    res.message = "已手动停止补食";
-                    return res;
-                }
-                auto rechk = ctx.frames->capture();
-                if (!rechk.ok()) {
-                    res.outcome = EatOutcome::CaptureFailed;
-                    res.message = rechk.error;
-                    return res;
-                }
-                if (is_pre_eat_hud_ready(ctx, rechk.value.view(), /*require_idle_hud=*/true)) {
-                    hud_ready = true;
-                    break;
-                }
-            } else {
-                hud_ready = true;
-                break;
-            }
-        } else if (const FoodBagHit pre_bag = ctx.food->detect_food_bag_open(fv, *ctx.mapper);
-                   pre_bag.is_any_bag_open()) {
-            const double now_t = ctx.clock->now_s();
-            if (pre_bag_close_attempts < 3 && (now_t - last_pre_bag_close_t) >= 0.65) {
-                ++pre_bag_close_attempts;
-                last_pre_bag_close_t = now_t;
-                ctx.touch->release_all();
-                if (pre_bag_close_attempts == 1) {
-                    const Point close_pt = pre_bag.close_pt;
-                    const bool sent = ctx.touch->click(close_pt.x, close_pt.y);
-                    detail::emit_warn(ctx, "进食预检发现便携餐食包/背包处于打开状态，第 1 次点击 X (" +
-                                               std::to_string(close_pt.x) + "," +
-                                               std::to_string(close_pt.y) + ") " +
-                                               std::string(sent ? "已发送" : "失败"));
-                } else if (pre_bag_close_attempts == 2) {
-                    const Point alt_pt = ctx.mapper->map_point({Anchor::TopRight, -66.0, 35.0});
-                    const bool sent = ctx.touch->click(alt_pt.x, alt_pt.y);
-                    detail::emit_warn(ctx, "进食预检背包仍未关闭，第 2 次点击高位 X (" +
-                                               std::to_string(alt_pt.x) + "," +
-                                               std::to_string(alt_pt.y) + ") " +
-                                               std::string(sent ? "已发送" : "失败"));
-                } else {
-                    const bool back_sent = ctx.touch->click_key(common::kAndroidKeyBack);
-                    detail::emit_warn(ctx, "进食预检背包两次点击 X 仍未关闭，尝试 BACK 键兜底 " +
-                                               std::string(back_sent ? "已发送" : "未支持/失败"));
-                }
-            }
-        } else if (dismiss_overeat_confirm(ctx, fv)) {
-            res.outcome = EatOutcome::OvereatDismissed;
-            res.overeat_cancelled = true;
-            res.message = "进食前清理过饱确认弹窗";
-            return res;
-        }
+        return ctx.hud_probe != nullptr ? ctx.hud_probe->is_idle_hud(f, m) : true;
+    };
 
-        const double rem = deadline - ctx.clock->now_s();
-        if (rem <= 0.0) {
-            break;
-        }
-        ctx.clock->sleep_s(std::min(poll_step, rem));
-    }
+    services::PreEatGuardOptions pre_opts{};
+    pre_opts.timeout_s = std::max(0.0, pre_eat_timeout_s);
+    pre_opts.settle_s = std::max(0.0, pre_eat_settle_s);
+    pre_opts.close_portable_bag_before_eat = true;
+    pre_opts.dismiss_overeat_before_eat = true;
 
-    if (ctx.should_stop()) {
+    services::AutoEatService eat_svc(ecfg);
+    const services::PreEatGuardResult pre =
+        eat_svc.wait_pre_eat_ready(sctx, services::GuardPolicy::standard(), pre_opts);
+    if (pre.stopped || ctx.should_stop()) {
         res.outcome = EatOutcome::Stopped;
         res.message = "已手动停止补食";
         return res;
     }
-    if (!hud_ready) {
+    if (pre.capture_failed) {
+        res.outcome = EatOutcome::CaptureFailed;
+        res.message = pre.message;
+        return res;
+    }
+    if (pre.overeat_dismissed) {
+        res.outcome = EatOutcome::OvereatDismissed;
+        res.overeat_cancelled = true;
+        res.message = pre.message.empty() ? "进食前清理过饱确认弹窗" : pre.message;
+        return res;
+    }
+    if (!pre.hud_ready) {
         if (out_pre_check_blocked != nullptr) {
             *out_pre_check_blocked = true;
         }

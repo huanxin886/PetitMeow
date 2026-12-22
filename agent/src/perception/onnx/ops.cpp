@@ -495,35 +495,20 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
 std::vector<YoloBox> nms_yolo_boxes(std::vector<YoloBox> candidates,
                                     double iou_threshold,
                                     bool class_aware) {
-    if (candidates.empty()) {
-        return {};
-    }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const YoloBox& a, const YoloBox& b) {
-        if (a.score != b.score) return a.score > b.score;
-        if (a.class_id != b.class_id) return a.class_id < b.class_id;
-        if (a.x1 != b.x1) return a.x1 < b.x1;
-        return a.y1 < b.y1;
-    });
-
+    const std::vector<int> keep_indices = greedy_nms_indices<YoloBox>(
+        candidates,
+        iou_threshold,
+        class_aware,
+        [](const YoloBox& a, const YoloBox& b) noexcept {
+            if (a.score != b.score) return a.score > b.score;
+            if (a.class_id != b.class_id) return a.class_id < b.class_id;
+            if (a.x1 != b.x1) return a.x1 < b.x1;
+            return a.y1 < b.y1;
+        });
     std::vector<YoloBox> kept;
-    kept.reserve(candidates.size());
-    std::vector<std::uint8_t> suppressed(candidates.size(), 0);
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (suppressed[i] != 0) {
-            continue;
-        }
-        kept.push_back(candidates[i]);
-        for (std::size_t j = i + 1; j < candidates.size(); ++j) {
-            if (suppressed[j] != 0) {
-                continue;
-            }
-            if (class_aware && candidates[i].class_id != candidates[j].class_id) {
-                continue;
-            }
-            if (common::box_iou(candidates[i], candidates[j]) > iou_threshold) {
-                suppressed[j] = 1;
-            }
-        }
+    kept.reserve(keep_indices.size());
+    for (int idx : keep_indices) {
+        kept.push_back(candidates[static_cast<std::size_t>(idx)]);
     }
     return kept;
 }

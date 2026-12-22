@@ -11,53 +11,42 @@
 #include "petit/common/json/json_extract.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
-#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/services/overlay_guard.hpp"
+#include "routine_common.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
 
 namespace {
 
-bool hits_contain_any(const std::vector<OcrHit>& hits,
-                      std::initializer_list<std::string_view> keywords) {
-    for (const auto& h : hits) {
-        if (h.text.empty()) continue;
-        for (std::string_view kw : keywords) {
-            if (!kw.empty() && h.text.find(kw) != std::string::npos) {
-                return true;
-            }
+bool is_frame_or_hits_blocked_by_payment_or_exit(TaskContext& ctx,
+                                                 std::string_view subtask_id,
+                                                 const ImageView& frame,
+                                                 const std::vector<OcrHit>& hits) {
+    if (ctx.mapper != nullptr && !frame.empty()) {
+        services::ServiceContext sctx = detail::make_service_context(ctx);
+        services::GuardPolicy policy = services::GuardPolicy::standard();
+        policy.release_joystick_before_act = false;
+        perception::FramePerception fp;
+        fp.reset_for_frame(frame, 1);
+        services::OverlayEvalOptions opts{};
+        opts.check_network_modal = false;
+        opts.check_incoming_call = false;
+        opts.check_friend_summary = false;
+        services::OverlayGuard guard{};
+        const double now_s = ctx.clock ? ctx.clock->now_s() : 0.0;
+        const auto v = guard.evaluate_overlay(fp, sctx, policy, now_s, opts);
+        if (v.kind == services::OverlayKind::PaymentRiskBlocked ||
+            v.kind == services::OverlayKind::NetworkFatalRisk) {
+            detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 扩展日常[" + std::string(subtask_id) +
+                                       "]命中付费/战令/退出风险弹窗，已零点击阻断");
+            return true;
         }
     }
-    return false;
-}
-
-std::optional<OcrHit> find_hit_in_list(const std::vector<OcrHit>& hits,
-                                       std::initializer_list<std::string_view> keywords) {
-    for (std::string_view kw : keywords) {
-        if (kw.empty()) continue;
-        for (const auto& h : hits) {
-            if (!h.text.empty() && h.text.find(kw) != std::string::npos) {
-                return h;
-            }
-        }
-    }
-    return std::nullopt;
-}
-
-bool is_hits_blocked_by_payment_or_exit(TaskContext& ctx,
-                                        std::string_view subtask_id,
-                                        const std::vector<OcrHit>& hits) {
-    std::vector<std::string> texts;
-    texts.reserve(hits.size());
-    for (const auto& h : hits) {
-        if (!h.text.empty()) texts.push_back(h.text);
-    }
-    if (texts.empty()) return false;
-    const auto& lexicon = perception::default_ui_lexicon();
-    if (has_blocking_overlay_forbid_texts(texts) ||
-        lexicon.has_exit_forbid(texts) ||
-        lexicon.has_payment_or_forbid_risk(texts) ||
-        lexicon.contains_any(texts, perception::LexiconCategory::BattlePassPayForbid)) {
+    const auto texts = perception::extract_ocr_texts(hits);
+    if (!routine::is_popup_texts_payment_or_exit_safe(texts)) {
         detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 扩展日常[" + std::string(subtask_id) +
                                    "]命中付费/战令/退出风险弹窗，已零点击阻断");
         return true;
@@ -66,11 +55,15 @@ bool is_hits_blocked_by_payment_or_exit(TaskContext& ctx,
 }
 
 bool is_completed_today_hits(const std::vector<OcrHit>& hits) {
-    return hits_contain_any(hits, {"今日已完成", "今日已达上限", "已达上限", "Completed today"});
+    return perception::find_ocr_any(hits, {"今日已完成", "今日已达上限", "已达上限", "Completed today"})
+        .has_value();
 }
 
-/// 在全屏交互区识别并点击目标按钮，最多重复 max_clicks 次；点击前强制校验防付费护栏与可选页面上下文。
+/// 在全屏交互区识别并点击目标按钮，最多重复 max_clicks 次；点击前强制校验防付费护栏与断网守卫。
 int tap_ocr_action_loop(TaskContext& ctx,
+                        NetworkReconnectGuard& net_guard,
+                        ExtendedDailyResult& res,
+                        bool& out_network_aborted,
                         std::string_view subtask_id,
                         std::initializer_list<std::string_view> keywords,
                         int max_clicks,
@@ -82,12 +75,22 @@ int tap_ocr_action_loop(TaskContext& ctx,
         if (ctx.should_stop()) break;
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+        if (const int net_rc = routine::check_network_result(
+                ctx, net_guard, fv, res, nullptr, /*throttled=*/true, /*require_visual_hint=*/true);
+            net_rc < 0) {
+            out_network_aborted = true;
+            break;
+        } else if (net_rc > 0) {
+            --i;
+            continue;
+        }
 
-        const auto hits = detail::ocr_roi(ctx, cap.value.view(), action_roi);
-        if (is_hits_blocked_by_payment_or_exit(ctx, subtask_id, hits)) {
+        const auto hits = detail::ocr_roi(ctx, fv, action_roi);
+        if (is_frame_or_hits_blocked_by_payment_or_exit(ctx, subtask_id, fv, hits)) {
             break;
         }
-        if (required_context.size() > 0 && !hits_contain_any(hits, required_context)) {
+        if (required_context.size() > 0 && !perception::find_ocr_any(hits, required_context).has_value()) {
             break;
         }
         if (skip_completed_today && is_completed_today_hits(hits)) {
@@ -95,7 +98,7 @@ int tap_ocr_action_loop(TaskContext& ctx,
             break;
         }
 
-        const auto hit = find_hit_in_list(hits, keywords);
+        const auto hit = perception::find_ocr_any(hits, keywords);
         if (!hit.has_value() || hit->box.empty()) break;
 
         const Point pt = hit->box.center();
@@ -107,31 +110,46 @@ int tap_ocr_action_loop(TaskContext& ctx,
 }
 
 bool execute_single_subtask(TaskContext& ctx,
+                            NetworkReconnectGuard& net_guard,
+                            ExtendedDailyResult& res,
+                            bool& out_network_aborted,
                             const ExtendedDailyConfig& cfg,
                             const std::string& id) {
     if (id == "star_anchor_limit") {
         const int cap = clamp_star_anchor_buy_count(cfg.star_anchor_limit, 0, 10);
         if (cap <= 0) return false;
         // 严禁裸匹配「购买」「Buy」：必须先命中星锚页面上下文且通过完整防付费护栏。
-        return tap_ocr_action_loop(ctx, id, {"兑换星锚", "领取星锚", "星锚"}, cap,
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"兑换星锚", "领取星锚", "星锚"}, cap,
                                    cfg.skip_completed_today, {"星锚"}) > 0;
     }
     if (id == "yunguo_commission") {
-        return tap_ocr_action_loop(ctx, id, {"云果委托", "提交订单", "交付", "领取奖励"},
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"云果委托", "提交订单", "交付", "领取奖励"},
                                    cfg.yunguo_max_orders, cfg.skip_completed_today) > 0;
     }
     if (id == "crop_market_compare") {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return false;
+        const ImageView fv = cap.value.view();
+        if (const int net_rc = routine::check_network_result(
+                ctx, net_guard, fv, res, nullptr, /*throttled=*/true, /*require_visual_hint=*/true);
+            net_rc < 0) {
+            out_network_aborted = true;
+            return false;
+        } else if (net_rc > 0) {
+            cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) return false;
+        }
         const Rect market_roi = detail::map_720(*ctx.mapper, 120, 80, 1040, 560);
         const auto hits = detail::ocr_roi(ctx, cap.value.view(), market_roi);
-        if (is_hits_blocked_by_payment_or_exit(ctx, id, hits)) {
+        if (is_frame_or_hits_blocked_by_payment_or_exit(ctx, id, cap.value.view(), hits)) {
             return false;
         }
         if (cfg.skip_completed_today && is_completed_today_hits(hits)) {
             return false;
         }
-        const auto high_hit = find_hit_in_list(hits, {"高价收购", "溢价", "今日高价", "全部出售"});
+        const auto high_hit = perception::find_ocr_any(hits, {"高价收购", "溢价", "今日高价", "全部出售"});
         if (!high_hit.has_value() || high_hit->box.empty()) return false;
         const Point pt = high_hit->box.center();
         if (!ctx.touch->click(pt.x, pt.y)) return false;
@@ -139,19 +157,23 @@ bool execute_single_subtask(TaskContext& ctx,
         return true;
     }
     if (id == "photo_78") {
-        return tap_ocr_action_loop(ctx, id, {"七八照相", "小角落", "下一个", "浏览"},
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"七八照相", "小角落", "下一个", "浏览"},
                                    cfg.photo_78_browse_count, cfg.skip_completed_today) > 0;
     }
     if (id == "rebel_stone") {
-        return tap_ocr_action_loop(ctx, id, {"反叛石", "采集", "收集"}, 1,
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"反叛石", "采集", "收集"}, 1,
                                    cfg.skip_completed_today) > 0;
     }
     if (id == "npc_gift") {
-        return tap_ocr_action_loop(ctx, id, {"赠礼", "赠送", "送礼"}, 1,
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"赠礼", "赠送", "送礼"}, 1,
                                    cfg.skip_completed_today) > 0;
     }
     if (id == "luca_tree") {
-        return tap_ocr_action_loop(ctx, id, {"露卡树", "浇水", "收获", "互动"}, 1,
+        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
+                                   {"露卡树", "浇水", "收获", "互动"}, 1,
                                    cfg.skip_completed_today) > 0;
     }
     return false;
@@ -259,16 +281,20 @@ ExtendedDailyResult run_extended_daily(TaskContext& ctx, const ExtendedDailyConf
         return res;
     }
 
+    NetworkReconnectGuard net_guard{};
+    bool network_aborted = false;
     for (const auto& id : planned) {
         if (ctx.should_stop()) {
             res.ok = false;
             res.message = "已手动停止";
             return res;
         }
-        if (execute_single_subtask(ctx, cfg, id)) {
+        if (execute_single_subtask(ctx, net_guard, res, network_aborted, cfg, id)) {
             ++res.subtasks_executed;
             res.executed_ids.push_back(id);
             detail::emit_info(ctx, "扩展日常子项[" + id + "]已完成界面交互");
+        } else if (network_aborted) {
+            return res;
         } else {
             ++res.subtasks_skipped;
             detail::emit_info(ctx, "扩展日常子项[" + id + "]未命中界面入口或今日已完成，已跳过");

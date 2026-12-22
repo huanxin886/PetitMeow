@@ -154,9 +154,9 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water,
     return std::nullopt;
 }
 
-std::optional<PondCornerPoint> water_mask_centroid_720(const ImageView& water_mask,
-                                                       Size frame,
-                                                       double scale) noexcept {
+std::optional<CornerPoint> water_mask_centroid_720(const ImageView& water_mask,
+                                                   Size frame,
+                                                   double scale) noexcept {
     if (frame.empty() || scale <= 0.0) {
         return std::nullopt;
     }
@@ -167,7 +167,7 @@ std::optional<PondCornerPoint> water_mask_centroid_720(const ImageView& water_ma
     const double inv_s = 1.0 / std::max(0.25, scale);
     const double fx = (c.cx_px + 0.5) * (static_cast<double>(frame.width) / static_cast<double>(water_mask.width()));
     const double fy = (c.cy_px + 0.5) * (static_cast<double>(frame.height) / static_cast<double>(water_mask.height()));
-    return PondCornerPoint{fx * inv_s, fy * inv_s};
+    return CornerPoint{fx * inv_s, fy * inv_s};
 }
 
 // 遇前方水缘时的切线/干燥侧平滑微调：优先贴合路线切向，其次向干燥侧逐步偏转避开水缘，绝不直接致命停机。

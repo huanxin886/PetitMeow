@@ -340,17 +340,25 @@ void CoastalPatrolSession::update_continuous_sprint(const ImageView& frame,
         return;
     }
 
+    SprintHoldConfig sprint_cfg{};
+    sprint_cfg.mode = SprintControlMode::VisualTap;
+    sprint_cfg.full_hold_settle_s = kSprintFullHoldSettleS;
+    sprint_cfg.tap_debounce_s = kSprintTapDebounceS;
+    sprint_cfg.tap_hold_s = 0.055;
+    sprint_cfg.max_dark_taps_per_gen = kSprintMaxDarkTapsPerGen;
+    sprint_cfg.resume_move_on_tap = true;
+
     const bool visual_sprinting = detect_is_sprinting(frame, *ctx.mapper);
     out_vis_spr = visual_sprinting;
     if (visual_sprinting) {
-        // 已检测到黄色光波：确认处于疾跑中，绝不再点击 sprint_button 防止双击误关。
+        // 已检测到黄色光波：交由 VirtualJoystick::maintain_sprint_hold 同步视觉疾跑态，绝不再点击 sprint_button 防止双击误关。
+        (void)stick.maintain_sprint_hold(true, true, sprint_cfg);
         sprint_state.needs_rearm = false;
         sprint_state.last_visual_sprinting = true;
         sprint_state.fired_in_current_hold = false;
         sprint_state.same_gen_dark_taps = 0;
         sprint_state.consecutive_blind_reseats = 0;
         sprint_state.blind_reseat_cooldown_until = -1e9;
-        stick.set_sprinting_state(true);
         return;
     }
 
@@ -359,10 +367,10 @@ void CoastalPatrolSession::update_continuous_sprint(const ImageView& frame,
         sprint_state.needs_rearm = true;
     }
     sprint_state.last_visual_sprinting = false;
-    stick.set_sprinting_state(false);
 
     // 临桥早警期间严禁触发 blind_tap_recover 重按或补点疾跑，杜绝高速直冲木码头坡道。
     if (pier_early_warning_now) {
+        (void)stick.maintain_sprint_hold(false, false, sprint_cfg);
         return;
     }
 
@@ -371,84 +379,89 @@ void CoastalPatrolSession::update_continuous_sprint(const ImageView& frame,
     const double full_hold_s = (full_since >= 0.0) ? std::max(0.0, sprint_now - full_since) : 0.0;
     const double since_last_tap =
         (sprint_now >= sprint_state.last_tap_s) ? (sprint_now - sprint_state.last_tap_s) : kSprintTapDebounceS;
-    if (allow_sprint_now && full_hold_s >= kSprintFullHoldSettleS && since_last_tap >= kSprintTapDebounceS) {
-        if (sprint_state.same_gen_dark_taps >= kSprintMaxDarkTapsPerGen) {
-            // 同一持杆代次连续点按疾跑 >=2 次仍未见黄光：立即停止继续盲点；
-            // 若同时已连续 >=1.2s 未观测到有效前向位移（覆盖原地静止与相机偏航伪运动），
-            // 则高度怀疑游戏侧左摇杆已断触丢失，主动抬起镜头指与左摇杆并校准重按外圈自愈，
-            // 而角色正常前进且仅疾跑图标未亮时保持不断触左摇杆。
-            const double no_fwd_s = std::max(0.0, sprint_now - last_confirmed_fwd_progress_t);
-            if (no_fwd_s >= 2.0 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
-                detail::emit_warn(ctx, "同代次连续 " + std::to_string(sprint_state.same_gen_dark_taps) +
-                                           " 次点按疾跑仍未亮黄光（gen=" + std::to_string(cur_gen) +
-                                           "），停止盲点并主动松杆校准重按左摇杆自愈……");
-                const double resume_angle = stick.current_angle_rad();
-                stick.release_camera(TouchReleaseReason::Interact);
-                stick.release_move(TouchReleaseReason::Interact);
-                Image blind_reseat_frame;
-                if (ctx.frames && !ctx.should_stop()) {
-                    if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
-                        (void)dismiss_photo_mode_if_open(ctx, rc.value.view(), &stick);
-                        (void)stick.calibrate_from_frame(rc.value.view());
-                        blind_reseat_frame = std::move(rc.value);
-                    }
+    if (!allow_sprint_now || full_hold_s < kSprintFullHoldSettleS) {
+        stick.set_sprinting_state(false);
+        return;
+    }
+
+    if (since_last_tap >= kSprintTapDebounceS && sprint_state.same_gen_dark_taps >= kSprintMaxDarkTapsPerGen) {
+        // 同一持杆代次连续点按疾跑 >=4 次仍未见黄光：立即停止继续盲点；
+        // 若同时已连续 >=2.0s 未观测到有效前向位移，则高度怀疑游戏侧左摇杆已断触丢失，
+        // 主动抬起镜头指与左摇杆（VirtualJoystick::release_move 严格先抬 contact=0 再放 contact=2）并校准重按外圈自愈。
+        const double no_fwd_s = std::max(0.0, sprint_now - last_confirmed_fwd_progress_t);
+        if (no_fwd_s >= 2.0 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
+            detail::emit_warn(ctx, "同代次连续 " + std::to_string(sprint_state.same_gen_dark_taps) +
+                                       " 次点按疾跑仍未亮黄光（gen=" + std::to_string(cur_gen) +
+                                       "），停止盲点并主动松杆校准重按左摇杆自愈……");
+            const double resume_angle = stick.current_angle_rad();
+            stick.release_camera(TouchReleaseReason::Interact);
+            stick.release_move(TouchReleaseReason::Interact);
+            Image blind_reseat_frame;
+            if (ctx.frames && !ctx.should_stop()) {
+                if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                    (void)dismiss_photo_mode_if_open(ctx, rc.value.view(), &stick);
+                    (void)stick.calibrate_from_frame(rc.value.view());
+                    blind_reseat_frame = std::move(rc.value);
                 }
-                if (!ctx.should_stop()) {
-                    (void)stick.reseat(resume_angle, 1.0, 0.04);
-                }
-                // 02-03: 保存盲点重按后的新鲜基线帧并置本拍跳过标记，防止循环末被旧 cap 覆写或同拍穿入停滞判断。
-                prev_frame = blind_reseat_frame.empty() ? Image{} : std::move(blind_reseat_frame);
-                last_motion_t = ctx.clock->now_s();
-                walk_yaw_accum_dx = 0.0;
-                prev_frame_refreshed_this_tick = true;
-                sprint_state.last_hold_gen = stick.move_hold_generation();
-                sprint_state.same_gen_dark_taps = 0;
-                sprint_state.needs_rearm = true;
-                sprint_state.fired_in_current_hold = false;
-                sprint_state.last_tap_s = ctx.clock->now_s();
-                last_confirmed_fwd_progress_t = sprint_state.last_tap_s;
-                unconfirmed_walk_s = 0.0;
-                unconfirmed_post_reseat_s = 0.0;
-                unconfirmed_reseated = false;
-                idle_joy_streak = 0;
-                ++sprint_state.consecutive_blind_reseats;
-                if (sprint_state.consecutive_blind_reseats >= kSprintMaxConsecutiveBlindReseats) {
-                    sprint_state.blind_reseat_cooldown_until =
-                        ctx.clock->now_s() + kSprintBlindReseatCooldownS;
-                    sprint_state.consecutive_blind_reseats = 0;
-                }
-                PETIT_DBG_LOG(ctx, "[SPRINT] blind_tap_recover old_gen=" + std::to_string(cur_gen) +
-                                       " new_gen=" + std::to_string(sprint_state.last_hold_gen) +
-                                       " hold_ms=" +
-                                       std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))));
-                return;
             }
-            // 角色正在正常前向移动（no_fwd_s < 1.2s），说明左摇杆并未断触，只是此前补点被弯道/碰撞吞掉；
-            // 静默冷却满 1.4s 后解除本次同代次盲点锁，允许重新点按疾跑，避免整段长巡航一直慢走。
-            if (since_last_tap < 1.4) {
-                return;
+            if (!ctx.should_stop()) {
+                (void)stick.reseat(resume_angle, 1.0, 0.04);
             }
+            stick.reset_sprint_tracking();
+            // 02-03: 保存盲点重按后的新鲜基线帧并置本拍跳过标记，防止循环末被旧 cap 覆写或同拍穿入停滞判断。
+            prev_frame = blind_reseat_frame.empty() ? Image{} : std::move(blind_reseat_frame);
+            last_motion_t = ctx.clock->now_s();
+            walk_yaw_accum_dx = 0.0;
+            prev_frame_refreshed_this_tick = true;
+            sprint_state.last_hold_gen = stick.move_hold_generation();
             sprint_state.same_gen_dark_taps = 0;
+            sprint_state.needs_rearm = true;
+            sprint_state.fired_in_current_hold = false;
+            sprint_state.last_tap_s = ctx.clock->now_s();
+            last_confirmed_fwd_progress_t = sprint_state.last_tap_s;
+            unconfirmed_walk_s = 0.0;
+            unconfirmed_post_reseat_s = 0.0;
+            unconfirmed_reseated = false;
+            idle_joy_streak = 0;
+            ++sprint_state.consecutive_blind_reseats;
+            if (sprint_state.consecutive_blind_reseats >= kSprintMaxConsecutiveBlindReseats) {
+                sprint_state.blind_reseat_cooldown_until =
+                    ctx.clock->now_s() + kSprintBlindReseatCooldownS;
+                sprint_state.consecutive_blind_reseats = 0;
+            }
+            PETIT_DBG_LOG(ctx, "[SPRINT] blind_tap_recover old_gen=" + std::to_string(cur_gen) +
+                                   " new_gen=" + std::to_string(sprint_state.last_hold_gen) +
+                                   " hold_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))));
+            return;
         }
-        // 保持左指外圈满推不断触，用副触点（contact 2）点击一次右下角跑步按钮。
-        [[maybe_unused]] const bool rearm_before_tap = sprint_state.needs_rearm;
-        if (stick.tap_slot("sprint_button", 0.055, /*resume_move=*/true)) {
-            const double tapped_now = ctx.clock->now_s();
-            sprint_state.last_tap_s = tapped_now;
-            sprint_state.last_sprint_tap_s = tapped_now;
-            sprint_state.fired_in_current_hold = true;
-            ++sprint_state.tap_count;
-            ++sprint_state.same_gen_dark_taps;
-            out_fired = true;
-            stick.set_sprinting_state(true);
-            PETIT_DBG_LOG(ctx, "[SPRINT] cfg_spr=1 vis_spr=0 rearm=" +
-                                   std::to_string(rearm_before_tap ? 1 : 0) +
-                                   " fired=1 hold_ms=" +
-                                   std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))) +
-                                   " gen=" + std::to_string(cur_gen) +
-                                   " dark_taps=" + std::to_string(sprint_state.same_gen_dark_taps) +
-                                   " taps=" + std::to_string(sprint_state.tap_count));
+        // 角色正在正常前向移动，说明左摇杆并未断触，只是此前补点被弯道/碰撞吞掉；
+        // 静默冷却满 1.4s 后解除本次同代次盲点锁，允许重新点按疾跑，避免整段长巡航一直慢走。
+        if (since_last_tap < 1.4) {
+            stick.set_sprinting_state(false);
+            return;
         }
+        sprint_state.same_gen_dark_taps = 0;
+        stick.reset_sprint_tracking();
+    }
+
+    // 点按防抖、同代次暗点计数与副触点（contact 2）点击统一委托 VirtualJoystick::maintain_sprint_hold(VisualTap)。
+    [[maybe_unused]] const bool rearm_before_tap = sprint_state.needs_rearm;
+    if (stick.maintain_sprint_hold(true, false, sprint_cfg)) {
+        const double tapped_now = ctx.clock->now_s();
+        sprint_state.last_tap_s = tapped_now;
+        sprint_state.last_sprint_tap_s = tapped_now;
+        sprint_state.fired_in_current_hold = true;
+        ++sprint_state.tap_count;
+        ++sprint_state.same_gen_dark_taps;
+        out_fired = true;
+        PETIT_DBG_LOG(ctx, "[SPRINT] cfg_spr=1 vis_spr=0 rearm=" +
+                               std::to_string(rearm_before_tap ? 1 : 0) +
+                               " fired=1 hold_ms=" +
+                               std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))) +
+                               " gen=" + std::to_string(cur_gen) +
+                               " dark_taps=" + std::to_string(sprint_state.same_gen_dark_taps) +
+                               " taps=" + std::to_string(sprint_state.tap_count));
     }
 }
 

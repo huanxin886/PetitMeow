@@ -4,8 +4,9 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <queue>
 #include <vector>
+
+#include "petit/common/vision/connected_components.hpp"
 
 namespace petit {
 
@@ -178,46 +179,37 @@ Image fill_small_holes_binary(const ImageView& mask, int max_hole_area) {
     }
     const int w = out.width();
     const int h = out.height();
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(w * h), 0);
-    std::vector<int> comp;
-    std::queue<int> q;
-    constexpr int kDx[4] = {-1, 1, 0, 0};
-    constexpr int kDy[4] = {0, 0, -1, 1};
-
+    Image inverted(w, h, 1, 0);
     for (int y = 0; y < h; ++y) {
+        const std::uint8_t* src = out.row(y);
+        std::uint8_t* dst = inverted.row(y);
         for (int x = 0; x < w; ++x) {
-            const int start = y * w + x;
-            if (visited[static_cast<std::size_t>(start)] != 0 || out.row(y)[x] != 0) {
-                continue;
-            }
-            comp.clear();
-            bool touches_border = false;
-            visited[static_cast<std::size_t>(start)] = 1;
-            q.push(start);
-            while (!q.empty()) {
-                const int idx = q.front();
-                q.pop();
-                comp.push_back(idx);
-                const int cx = idx % w;
-                const int cy = idx / w;
-                if (cx == 0 || cy == 0 || cx == w - 1 || cy == h - 1) {
-                    touches_border = true;
-                }
-                for (int d = 0; d < 4; ++d) {
-                    const int nx = cx + kDx[d];
-                    const int ny = cy + kDy[d];
-                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-                    const int nidx = ny * w + nx;
-                    if (visited[static_cast<std::size_t>(nidx)] == 0 && out.row(ny)[nx] == 0) {
-                        visited[static_cast<std::size_t>(nidx)] = 1;
-                        q.push(nidx);
-                    }
-                }
-            }
-            if (!touches_border && static_cast<int>(comp.size()) <= max_hole_area) {
-                for (int idx : comp) {
-                    out.row(idx / w)[idx % w] = 255;
-                }
+            dst[x] = (src[x] == 0) ? 255u : 0u;
+        }
+    }
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{inverted.data(), w, h, inverted.stride()},
+        common::Connectivity::Four,
+        &labels);
+    if (comps.empty() || labels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return out;
+    }
+    std::vector<std::uint8_t> should_fill(comps.size() + 1u, 0u);
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const auto& c = comps[i];
+        const bool touches_border = (c.x == 0 || c.y == 0 || c.x + c.w == w || c.y + c.h == h);
+        if (!touches_border && c.area <= max_hole_area) {
+            should_fill[i + 1u] = 1u;
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* dst = out.row(y);
+        const std::size_t row_base = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            const std::int32_t lb = labels[row_base + static_cast<std::size_t>(x)];
+            if (lb > 0 && should_fill[static_cast<std::size_t>(lb)] != 0u) {
+                dst[x] = 255u;
             }
         }
     }
@@ -231,43 +223,28 @@ Image filter_components_by_area(const ImageView& mask, int min_area, int max_are
     const int w = mask.width();
     const int h = mask.height();
     Image out(w, h, 1, 0);
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(w * h), 0);
-    std::vector<int> comp;
-    std::queue<int> q;
-    constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
-
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{mask.data(), w, h, mask.stride()},
+        common::Connectivity::Eight,
+        &labels);
+    if (comps.empty() || labels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return out;
+    }
+    std::vector<std::uint8_t> keep(comps.size() + 1u, 0u);
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const int area = comps[i].area;
+        if (area >= min_area && (max_area <= 0 || area <= max_area)) {
+            keep[i + 1u] = 1u;
+        }
+    }
     for (int y = 0; y < h; ++y) {
+        std::uint8_t* dst = out.row(y);
+        const std::size_t row_base = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         for (int x = 0; x < w; ++x) {
-            const int start = y * w + x;
-            if (visited[static_cast<std::size_t>(start)] != 0 || mask.row(y)[x] == 0) {
-                continue;
-            }
-            comp.clear();
-            visited[static_cast<std::size_t>(start)] = 1;
-            q.push(start);
-            while (!q.empty()) {
-                const int idx = q.front();
-                q.pop();
-                comp.push_back(idx);
-                const int cx = idx % w;
-                const int cy = idx / w;
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = cx + kDx[d];
-                    const int ny = cy + kDy[d];
-                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-                    const int nidx = ny * w + nx;
-                    if (visited[static_cast<std::size_t>(nidx)] == 0 && mask.row(ny)[nx] != 0) {
-                        visited[static_cast<std::size_t>(nidx)] = 1;
-                        q.push(nidx);
-                    }
-                }
-            }
-            const int area = static_cast<int>(comp.size());
-            if (area >= min_area && (max_area <= 0 || area <= max_area)) {
-                for (int idx : comp) {
-                    out.row(idx / w)[idx % w] = 255;
-                }
+            const std::int32_t lb = labels[row_base + static_cast<std::size_t>(x)];
+            if (lb > 0 && keep[static_cast<std::size_t>(lb)] != 0u) {
+                dst[x] = 255u;
             }
         }
     }

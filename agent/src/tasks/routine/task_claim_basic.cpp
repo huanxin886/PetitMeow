@@ -381,7 +381,6 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
     const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 420, 260);
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
     const Rect interact_roi = ctx.mapper->roi("pickup_prompt");
-    const Point cont_pt = ctx.mapper->bottom_anchored_point("dialogue_continue");
     const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
     const Point top_choice_fb = detail::map_pt_720(*ctx.mapper, 980, 326);
 
@@ -399,11 +398,14 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
     auto find_aisashani_interact = [&](const ImageView& fv) {
         return detail::find_ocr_roi(ctx, fv, interact_roi, {"艾莎莎尼", "莎莎尼"});
     };
+    std::uint64_t dlg_seq = 0;
     perception::FramePerception dlg_fp;
     services::DialogueService dlg_svc{};
-    const services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
+    dlg_policy.release_joystick_before_act = false;
     auto has_dialogue_open = [&](const ImageView& fv) -> bool {
-        dlg_fp.reset_for_frame(fv, 0);
+        dlg_fp.reset_for_frame(fv, ++dlg_seq);
         const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
         return dp.has_cream_bubble || dp.has_dialogue_hit;
     };
@@ -481,8 +483,12 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
             continue;
         }
         if (has_dialogue_open(fv)) {
-            (void)ctx.touch->click(cont_pt.x, cont_pt.y);
-            ctx.clock->sleep_s(0.65);
+            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+            if (adv.verdict.is_blocked_forbid()) {
+                detail::emit_warn(ctx, "艾莎莎尼对话区命中高风险禁词，取消自动传送星空街市");
+                return false;
+            }
+            ctx.clock->sleep_s(adv.acted ? 0.65 : 0.30);
             continue;
         }
         if (selected_bazaar) {

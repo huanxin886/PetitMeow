@@ -1,5 +1,6 @@
 #pragma once
 
+#include "petit/services/eat_service.hpp"
 #include "petit/tasks.hpp"
 
 #include <optional>
@@ -9,23 +10,9 @@
 namespace petit::detail {
 
 /**
- * 自动进食停止原因细分枚举（对齐上游 #699，并扩展本仓全部钓鱼模式）。
- * 仅用于诊断归因与统计透传，不改变现有自动进食点击、重试与恢复策略。
+ * 自动进食停止原因细分枚举：直接复用 L2 petit::services::EatStopReason 单一真源，消除双轨枚举漂移。
  */
-enum class EatStopReason {
-    None,
-    Disabled,            // 未开启自动吃食物
-    FoodNotConfigured,   // 快捷栏未配置食物
-    FoodExhausted,       // 快捷栏已无食物
-    PreWaitTimeout,      // 进食前等待工具空闲或界面恢复超时
-    Unconfirmed,         // 进食后未能确认体力恢复
-    ClickFailed,         // 进食点击发送失败
-    StateBlocked,        // 当前状态无法进食
-    BagMisopened,        // 进食误开食物背包
-    BagCloseUnconfirmed, // 退出食物背包后未确认快捷栏恢复
-    BagCircuitBroken,    // 连续误开食物背包，自动进食已暂停
-    MaxAttemptsReached,  // 体力恢复尝试次数已达上限
-};
+using EatStopReason = services::EatStopReason;
 
 struct EatDiagnostics {
     EatStopReason reason = EatStopReason::None;
@@ -39,14 +26,14 @@ struct EatDiagnostics {
     bool has_reason() const { return reason != EatStopReason::None; }
 };
 
-/** 返回写入 `@@PETIT:METRIC@@` 的稳定英文原因码；None 返回空串。 */
-const char* eat_stop_reason_code(EatStopReason reason);
+/** 返回写入 `@@PETIT:METRIC@@` 的稳定英文原因码；None 返回空串（复用 L2 services 单一实现）。 */
+using services::eat_stop_reason_code;
 
-/** 返回面向中文运行日志的停止原因说明；None 返回空串。 */
-const char* eat_stop_reason_cn(EatStopReason reason);
+/** 返回面向中文运行日志的停止原因说明；None 返回空串（复用 L2 services 单一实现）。 */
+using services::eat_stop_reason_cn;
 
-/** 将稳定英文原因码解析为枚举；未知或空串返回 None。 */
-EatStopReason parse_eat_stop_reason(std::string_view code);
+/** 将稳定英文原因码解析为枚举；未知或空串返回 None（复用 L2 services 单一实现）。 */
+using services::parse_eat_stop_reason;
 
 /** 根据单次自动进食结果与外层上下文归类细分停止原因。 */
 EatStopReason classify_eat_stop_reason(const AutoEatResult& res,
