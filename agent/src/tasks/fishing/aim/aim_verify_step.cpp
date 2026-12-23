@@ -182,7 +182,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 /*d_solid_anchor_720=*/d_solid_anchor_720,
                 /*origin_fresh=*/v037_origin_fresh,
             });
+            // 仅浮漂死心贴原锚 (<=22px) 或现鱼远于圈缘 (>75px) 时防邻鱼覆写，防单鱼缩放平移误抹 nearby。
             if (use_v037_verify2 && nearby != nullptr &&
+                (d_bob_to_origin_v037_720 <= 22.0 || nearby_d_720 > 75.0) &&
                 should_block_relocate_overwrite(AimRelocateGuardInput{
                     /*is_hit_state=*/rbh.state == BobberState::Hit,
                     /*ai_confidence=*/rbh.ai_confidence,
@@ -320,12 +322,11 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const double core_release_r_720 = (telem.verify2_relocates > 0)
                     ? eff_v037_release_max_dist_720
                     : (dynamic_or_reloc ? 36.0 : 18.0);
+                const bool below_dy_ok = (static_cast<double>(rbh.center.y - nearby->cy) / s) <= hot.solid_zero_nudge_max_dy_720;
                 const bool high_conf_solid_fast_release =
-                    (v037_nudges >= 1 || remain_s < 0.85) &&
-                    (rbh.state == BobberState::Hit) &&
-                    is_verified_solid_reticle(rbh, d_body_720) &&
-                    (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
-                    (nearby_d_720 <= 46.0) &&
+                    (v037_nudges >= 1 || remain_s < 0.85) && (nudge_edge_saturated || remain_s < 0.65 || below_dy_ok) &&
+                    (rbh.state == BobberState::Hit) && is_verified_solid_reticle(rbh, d_body_720) &&
+                    (!rbh.ai_used || rbh.ai_confidence >= 0.84) && (nearby_d_720 <= 46.0) &&
                     (drift_720 <= eff_v037_release_max_drift_720);
                 const double nearby_dy_720 = std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s;
                 const bool inner_shore_edge_solid =
@@ -384,11 +385,11 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             inner_shore_edge_solid ||
                             (stick_pegged_or_sat && edge_sat_solid_geom_ok))
                          : (v037_nudges >= 1
-                                ? ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
-                                   (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
-                                   (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
-                                   (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                                   (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin))
+                                ? (below_dy_ok && ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
+                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
+                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
+                                    (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin)))
                                 : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
@@ -397,7 +398,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     v040_ai_solid_lock ||
                     (rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                      rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85 &&
-                     nearby_d_720 <= 32.0 && (v037_nudges >= 1 || zero_nudge_dy_ok)) ||
+                     nearby_d_720 <= 32.0 && ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
                     ((nearby_d_720 <= core_release_r_720) &&
                      (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) &&
                      (!rbh.ai_used || rbh.ai_confidence >= 0.65));
@@ -407,7 +408,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     : nearby_d_720;
                 const bool need_nudge = !solid_core_ready && (max_off_720 >= nudge_thresh_720);
                 const int max_v037_nudges =
-                    (nearby_d_720 > eff_v037_release_max_dist_720)
+                    (nearby_d_720 > eff_v037_release_max_dist_720 || !below_dy_ok)
                         ? 2
                         : (((prof.strategy == CastStrategy::V040Adaptive && rbh.ai_used && rbh.ai_label == ReticleClass::Solid) ||
                             (rbh.ai_used && dynamic_or_reloc && nearby_d_720 <= eff_v037_release_max_dist_720)) ? 1 : 2);
