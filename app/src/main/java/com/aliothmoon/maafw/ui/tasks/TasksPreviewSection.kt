@@ -24,6 +24,7 @@ import androidx.compose.animation.core.spring
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,10 +61,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,6 +94,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -394,6 +400,7 @@ private fun PreviewFpsBadgeLayer(
     val thermalTag = stringResource(R.string.preview_fps_tag_thermal)
     val degradedTag = stringResource(R.string.preview_fps_tag_degraded)
 
+    val fpsTopOffset = LocalPreviewFpsTopOffset.current
     fps()?.let { value ->
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -414,13 +421,16 @@ private fun PreviewFpsBadgeLayer(
                 color = Color.White.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier
-                    .padding(6.dp)
+                    .padding(start = 6.dp, top = 6.dp + fpsTopOffset, end = 6.dp, bottom = 6.dp)
                     .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             )
         }
     }
 }
+
+/** 内嵌预览卡左上角展示分辨率/模式胶囊时，向下错开 FPS 角标避免重叠；全屏宿主保持 0.dp。 */
+private val LocalPreviewFpsTopOffset = compositionLocalOf { 0.dp }
 
 /**
  * 虚拟屏实时预览的内嵌宿主；画面本身不进 RunnerState/RunnerEvent（docs/android-ui-contract.md §10）
@@ -438,8 +448,10 @@ internal fun LivePreview(
     modifier: Modifier = Modifier,
     /** 卡片在 window 中的位置，给画中画的进入动画用 */
     onBoundsChanged: ((Rect?) -> Unit)? = null,
-    /** 非空时在预览卡片右下角展示「收起预览」胶囊，交由外层收起预览区以释放任务列表高度 */
+    /** 非空时在预览卡片底部居中展示「收起预览」胶囊，交由外层收起预览区以释放任务列表高度 */
     onCollapse: (() -> Unit)? = null,
+    /** 运行模式（虚拟屏 / 前台），用于左上角分辨率与模式胶囊展示 */
+    runMode: RunMode = RunMode.BACKGROUND,
 ) {
     // 尺寸靠 aspectRatio 算而不是 BoxWithConstraints：后者是 SubcomposeLayout，
     // 测量期的首次组合撞上 movableContent 搬家会拿到已停用的节点（Apply is called on
@@ -457,17 +469,32 @@ internal fun LivePreview(
             MaaCardSurface(modifier = cardModifier.then(boundsReporting)) {
                 Box(Modifier.fillMaxSize()) {
                     LivePreviewIdleArt()
+                    PreviewTopOverlayRow(
+                        resolution = resolution,
+                        runMode = runMode,
+                        watchdogState = watchdogState,
+                        running = running,
+                        onEnterFullscreen = null,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
                     if (onCollapse != null) {
                         PreviewCollapsePill(
                             onClick = onCollapse,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(MaaDesignTokens.Spacing.sm),
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = MaaDesignTokens.Spacing.sm),
                         )
                     }
                 }
             }
             return@Box
+        }
+        val density = LocalDensity.current
+        var topBarHeightPx by remember { mutableIntStateOf(0) }
+        val fpsTopOffset = if (topBarHeightPx > 0) {
+            with(density) { topBarHeightPx.toDp() } + 4.dp
+        } else {
+            30.dp
         }
         // 点击挂在 Surface 外层，高亮不归它的圆角裁，得带上同一形状
         MaaCardSurface(
@@ -475,22 +502,133 @@ internal fun LivePreview(
                 .maaClickable(shape = MaterialTheme.shapes.medium, onClick = onEnterFullscreen),
         ) {
             Box(Modifier.fillMaxSize()) {
-                content()
-                WatchdogStatusBadge(
-                    status = resolvePreviewBadgeStatus(watchdogState, running),
+                CompositionLocalProvider(LocalPreviewFpsTopOffset provides fpsTopOffset) {
+                    content()
+                }
+                PreviewTopOverlayRow(
+                    resolution = resolution,
+                    runMode = runMode,
+                    watchdogState = watchdogState,
+                    running = running,
+                    onEnterFullscreen = onEnterFullscreen,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(MaaDesignTokens.Spacing.sm),
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { size ->
+                            if (size.height > 0) topBarHeightPx = size.height
+                        },
                 )
                 if (onCollapse != null) {
                     PreviewCollapsePill(
                         onClick = onCollapse,
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(MaaDesignTokens.Spacing.sm),
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = MaaDesignTokens.Spacing.sm),
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 预览卡顶部浮层行：将左分辨率/模式胶囊与右状态/全屏操作纳入同一行排布，
+ * 避免窄屏或大字号下两端胶囊重叠；外层通过 `onSizeChanged` 实测含 padding 高度动态错开 FPS 角标。
+ */
+@Composable
+private fun PreviewTopOverlayRow(
+    resolution: DisplayResolution?,
+    runMode: RunMode,
+    watchdogState: WatchdogState,
+    running: Boolean,
+    onEnterFullscreen: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = MaaDesignTokens.Spacing.sm,
+                top = MaaDesignTokens.Spacing.sm,
+                end = MaaDesignTokens.Spacing.sm,
+            ),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PreviewResolutionModeBadge(
+            resolution = resolution,
+            runMode = runMode,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = MaaDesignTokens.Spacing.xs),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            WatchdogStatusBadge(
+                status = resolvePreviewBadgeStatus(watchdogState, running),
+            )
+            if (onEnterFullscreen != null) {
+                PreviewFullscreenIconButton(onClick = onEnterFullscreen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewResolutionModeBadge(
+    resolution: DisplayResolution?,
+    runMode: RunMode,
+    modifier: Modifier = Modifier,
+) {
+    val modeLabel = stringResource(
+        if (runMode == RunMode.FOREGROUND) {
+            R.string.tasks_preview_mode_foreground
+        } else {
+            R.string.tasks_preview_mode_virtual
+        },
+    )
+    val text = if (resolution != null) {
+        "${resolution.width}×${resolution.height} · $modeLabel"
+    } else {
+        modeLabel
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xBD0C0E12),
+        border = BorderStroke(MaaDesignTokens.Separator.thickness, Color.White.copy(alpha = 0.14f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = Color(0xE0F5F5F7),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun PreviewFullscreenIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(26.dp),
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xD1121216),
+        border = BorderStroke(MaaDesignTokens.Separator.thickness, Color.White.copy(alpha = 0.14f)),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Outlined.OpenInFull,
+                contentDescription = stringResource(R.string.tasks_preview_enter_fullscreen),
+                tint = Color(0xFFF5F5F7),
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }
@@ -531,15 +669,25 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
         PreviewBadgeStatus.IDLE ->
             Color(0xFF9E9E9E) to stringResource(R.string.virtual_display_idle)
     }
-    Row(
-        modifier = modifier
-            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(MaaDesignTokens.CornerRadius.card))
-            .padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xD1121216),
+        border = BorderStroke(MaaDesignTokens.Separator.thickness, Color.White.copy(alpha = 0.14f)),
     ) {
-        Box(Modifier.size(MaaDesignTokens.IconSize.dotMd).clip(CircleShape).background(dotColor))
-        Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+        Row(
+            modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(MaaDesignTokens.IconSize.dotSm).clip(CircleShape).background(dotColor))
+            Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = Color(0xFFF5F5F7),
+                maxLines = 1,
+            )
+        }
     }
 }
 

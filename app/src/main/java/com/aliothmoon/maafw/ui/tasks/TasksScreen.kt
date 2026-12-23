@@ -1,19 +1,11 @@
 package com.aliothmoon.maafw.ui.tasks
 
-import androidx.compose.runtime.LaunchedEffect
-import com.aliothmoon.maafw.settings.search.SettingLocation
-import com.aliothmoon.maafw.ui.components.TourAnchor
-import com.aliothmoon.maafw.ui.components.tourAnchor
-import com.aliothmoon.maafw.ui.settings.search.pendingSearchLocation
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import android.graphics.Rect
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,58 +13,54 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.map.IslandMapUiState
-import com.aliothmoon.maafw.map.LiveMinimapCard
-import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.DisplayResolution
+import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
+import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.settings.search.SettingLocation
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.TourAnchor
+import com.aliothmoon.maafw.ui.components.tourAnchor
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import com.aliothmoon.maafw.ui.pip.PipController
 import com.aliothmoon.maafw.ui.pip.PipHost
 import com.aliothmoon.maafw.ui.pip.PipRequest
+import com.aliothmoon.maafw.ui.settings.search.pendingSearchLocation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -94,7 +82,7 @@ fun TasksScreen(
     pipOnHome: Boolean,
     /** 取值而不是值：日志面板没开时这一层不该跟着日志频率重组 */
     runLog: () -> RunLogSnapshot,
-    /** 变了就打开日志：手动启动被受理时由 Route 递增 */
+    /** 变了就切到日志页签：手动启动被受理时由 Route 递增 */
     runLogRequest: Int,
     onEnterFullscreen: () -> Unit,
     onExportLogs: () -> Unit,
@@ -106,6 +94,8 @@ fun TasksScreen(
     onOpenMapEditor: () -> Unit = {},
     onOpenBlueprintManager: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit = {},
+    onOpenFishingStats: () -> Unit = {},
+    onOpenFlowerWorkbench: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -156,6 +146,8 @@ fun TasksScreen(
                 onOpenMapEditor = onOpenMapEditor,
                 onOpenBlueprintManager = onOpenBlueprintManager,
                 onOpenRedeemCodes = onOpenRedeemCodes,
+                onOpenFishingStats = onOpenFishingStats,
+                onOpenFlowerWorkbench = onOpenFlowerWorkbench,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -182,12 +174,26 @@ private fun TasksContent(
     onOpenMapEditor: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
     onOpenRedeemCodes: () -> Unit,
+    onOpenFishingStats: () -> Unit,
+    onOpenFlowerWorkbench: () -> Unit,
     onToggleFloatingMinimap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }
     var previewExpanded by rememberSaveable { mutableStateOf(true) }
-    var minimapExpanded by rememberSaveable { mutableStateOf(false) }
+    var activeSubTab by rememberSaveable { mutableStateOf(TasksSubTab.QUEUE) }
+    var showLogsDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
+    val subTabStateHolder = rememberSaveableStateHolder()
+
+    // 记下已消费的请求号：首次组合与转屏重建不自动切页，用户手动开始任务递增时切到「日志」页签
+    var handledLogRequest by rememberSaveable { mutableIntStateOf(runLogRequest) }
+    LaunchedEffect(runLogRequest) {
+        if (runLogRequest != handledLogRequest) {
+            handledLogRequest = runLogRequest
+            activeSubTab = TasksSubTab.LOGS
+        }
+    }
+
     // 设置搜索点中的是快捷面板里的项：面板是本页的局部状态，只能由本页自己打开
     val searchLocation = pendingSearchLocation()
     LaunchedEffect(searchLocation) {
@@ -208,15 +214,15 @@ private fun TasksContent(
         if (!previewExpanded) previewBounds.value = null
     }
     val pipEligible = pipOnHome &&
-            isActivePage &&
-            previewExpanded &&
-            previewContent != null &&
-            previewResolution != null &&
-            state.runMode == RunMode.BACKGROUND &&
-            state.runner.phase.isBusy &&
-            previewSurfaceReady &&
-            pipHost != null &&
-            PipController.isSupported(context)
+        isActivePage &&
+        previewExpanded &&
+        previewContent != null &&
+        previewResolution != null &&
+        state.runMode == RunMode.BACKGROUND &&
+        state.runner.phase.isBusy &&
+        previewSurfaceReady &&
+        pipHost != null &&
+        PipController.isSupported(context)
     val currentEligible by rememberUpdatedState(pipEligible)
     val currentResolution by rememberUpdatedState(previewResolution)
     LaunchedEffect(pipHost) {
@@ -245,6 +251,10 @@ private fun TasksContent(
         }
     }
 
+    val enabledTaskCount = remember(state.activeConfiguration?.tasks) {
+        state.activeConfiguration?.tasks?.count { it.effectiveEnabled } ?: 0
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -262,7 +272,7 @@ private fun TasksContent(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = MaaDesignTokens.Spacing.md),
-                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                 ) {
                     if (previewExpanded) {
                         LivePreview(
@@ -274,6 +284,7 @@ private fun TasksContent(
                             onCollapse = if (pipActive) null else {
                                 { previewExpanded = false }
                             },
+                            runMode = state.runMode,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(3f)
@@ -286,38 +297,68 @@ private fun TasksContent(
                             running = state.runner.phase.isBusy,
                             watchdogState = state.watchdogState,
                             onExpand = { previewExpanded = true },
+                            onEnterFullscreen = onEnterFullscreen.takeIf { previewContent != null },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .tourAnchor(TourAnchor.TASKS_PREVIEW),
                         )
                     }
-                    if (!pipActive) {
-                        CompactMinimapShortcut(
-                            state = islandMapState,
-                            backendMode = backendMode,
-                            activeVirtualDisplayId = activeVirtualDisplayId,
-                            isFloatingActive = isFloatingMinimapActive,
-                            expanded = minimapExpanded,
-                            onToggleExpanded = { minimapExpanded = !minimapExpanded },
-                            onOpenEditor = onOpenMapEditor,
-                            onToggleFloating = onToggleFloatingMinimap,
-                        )
-                    }
-                    CompositionLocalProvider(LocalOpenRedeemCodes provides onOpenRedeemCodes) {
-                        TaskWorkspace(
-                            state = state,
-                            runLog = runLog,
-                            runLogRequest = runLogRequest,
-                            onExportLogs = onExportLogs,
-                            onIntent = onIntent,
-                            showLogToggle = true,
-                            backEnabled = backEnabled,
-                            onOpenMapEditor = onOpenMapEditor,
-                            onOpenBlueprintManager = onOpenBlueprintManager,
-                            modifier = Modifier
-                                .weight(if (previewExpanded) 7f else 1f)
-                                .tourAnchor(TourAnchor.TASKS_WORKSPACE),
-                        )
+
+                    TasksSubTabBar(
+                        selectedTab = activeSubTab,
+                        enabledTaskCount = enabledTaskCount,
+                        runLog = runLog,
+                        onSelectTab = { activeSubTab = it },
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(if (previewExpanded) 7f else 1f)
+                            .tourAnchor(TourAnchor.TASKS_WORKSPACE),
+                    ) {
+                        // 用 SaveableStateProvider 保活三页签内部 saveable 状态（日志筛选/暂停、队列滚动与成熟度筛选、快捷工具滚动）
+                        subTabStateHolder.SaveableStateProvider(activeSubTab) {
+                            when (activeSubTab) {
+                                TasksSubTab.QUEUE -> CompositionLocalProvider(LocalOpenRedeemCodes provides onOpenRedeemCodes) {
+                                    TaskWorkspace(
+                                        state = state,
+                                        runLog = runLog,
+                                        runLogRequest = runLogRequest,
+                                        onExportLogs = onExportLogs,
+                                        onIntent = onIntent,
+                                        showLogToggle = false,
+                                        backEnabled = backEnabled,
+                                        onOpenMapEditor = onOpenMapEditor,
+                                        onOpenBlueprintManager = onOpenBlueprintManager,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+
+                                TasksSubTab.TOOLS -> TasksQuickToolsTab(
+                                    islandMapState = islandMapState,
+                                    backendMode = backendMode,
+                                    activeVirtualDisplayId = activeVirtualDisplayId,
+                                    isFloatingMinimapActive = isFloatingMinimapActive,
+                                    onOpenMapEditor = onOpenMapEditor,
+                                    onToggleFloatingMinimap = onToggleFloatingMinimap,
+                                    onOpenFishingStats = onOpenFishingStats,
+                                    onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+                                    onOpenRedeemCodes = onOpenRedeemCodes,
+                                    onOpenBlueprintManager = onOpenBlueprintManager,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+
+                                TasksSubTab.LOGS -> RunLogPanel(
+                                    entries = runLog,
+                                    running = state.configurationLocked,
+                                    onExport = onExportLogs,
+                                    onClear = { onIntent(SessionIntent.ClearRunLog) },
+                                    onOpenDiagnostics = { showLogsDiagnosticsSheet = true },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(MaaDesignTokens.Spacing.xs))
@@ -332,6 +373,14 @@ private fun TasksContent(
                 )
             }
         }
+        BackHandler(
+            enabled = activeSubTab != TasksSubTab.QUEUE &&
+                backEnabled &&
+                !showQuickOptions &&
+                !showLogsDiagnosticsSheet,
+        ) {
+            activeSubTab = TasksSubTab.QUEUE
+        }
         BackHandler(enabled = showQuickOptions && backEnabled) { showQuickOptions = false }
         if (showQuickOptions) {
             TasksQuickOptionsPanel(
@@ -340,134 +389,42 @@ private fun TasksContent(
                 onDismiss = { showQuickOptions = false },
             )
         }
-    }
-}
-
-/** 默认收起成单行快捷条以避免挤压小屏任务列表；点击可就地展开 [LiveMinimapCard] 实时预览 */
-@Composable
-private fun CompactMinimapShortcut(
-    state: IslandMapUiState,
-    backendMode: String,
-    activeVirtualDisplayId: Int,
-    isFloatingActive: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onOpenEditor: () -> Unit,
-    onToggleFloating: (Boolean) -> Unit,
-) {
-    val canFloat = FloatingMinimapController.canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)
-    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-        Surface(
-            onClick = onToggleExpanded,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(MaaDesignTokens.Separator.thickness, MaterialTheme.colorScheme.outline),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Map,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                )
-                Text(
-                    text = state.meta?.displayName?.ifBlank { state.meta.islandId }
-                        ?: stringResource(R.string.map_live_card_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (state.meta != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.map_active_counter,
-                                state.evaluated.activeIds.size,
-                                state.evaluated.totalTrees,
-                            ),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Surface(
-                    onClick = { onToggleFloating(!isFloatingActive) },
-                    enabled = canFloat,
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isFloatingActive && canFloat) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val contentColor = when {
-                            isFloatingActive && canFloat -> MaterialTheme.colorScheme.onPrimary
-                            canFloat -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        }
-                        Icon(
-                            imageVector = if (canFloat) Icons.Outlined.PictureInPictureAlt else Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = contentColor,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(
-                                if (isFloatingActive && canFloat) R.string.map_floating_on else R.string.map_floating_off,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = contentColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                IconButton(onClick = onOpenEditor, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.OpenInFull,
-                        contentDescription = stringResource(R.string.map_action_open_editor),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = stringResource(
-                        if (expanded) R.string.tasks_group_collapse else R.string.tasks_group_expand,
-                    ),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        AnimatedVisibility(visible = expanded) {
-            LiveMinimapCard(
-                state = state,
-                backendMode = backendMode,
-                activeVirtualDisplayId = activeVirtualDisplayId,
-                isFloatingActive = isFloatingActive,
-                onOpenEditor = onOpenEditor,
-                onToggleFloating = onToggleFloating,
-                mapHeight = 132.dp,
+        if (showLogsDiagnosticsSheet) {
+            LogsDiagnosticsSheetHost(
+                latestResult = state.runner.latestResult,
+                running = state.configurationLocked,
+                runLog = runLog,
+                onExportLogs = onExportLogs,
+                onDismiss = { showLogsDiagnosticsSheet = false },
             )
         }
     }
+}
+
+/**
+ * 独立叶子宿主：隔离 [LiveRunMetricsBus] 与 [runLog] 订阅，避免诊断弹窗打开期间的高频更新牵连 [TasksContent] 整页重组。
+ */
+@Composable
+private fun LogsDiagnosticsSheetHost(
+    latestResult: ExecutionResult?,
+    running: Boolean,
+    runLog: () -> RunLogSnapshot,
+    onExportLogs: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val currentMetrics by LiveRunMetricsBus.state.collectAsState()
+    val snapshot = runLog()
+    val hasFailureResult = latestResult is ExecutionResult.CompletedWithFailures ||
+        latestResult is ExecutionResult.Failed ||
+        snapshot.all.any { it.kind == RunLogKind.Error || it.kind == RunLogKind.AgentError }
+    RunDiagnosticsSheet(
+        liveMetrics = currentMetrics,
+        runLog = snapshot,
+        running = running,
+        initialTab = if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY,
+        onExportLogs = onExportLogs,
+        onDismiss = onDismiss,
+    )
 }
 
 /** 主导航滑动时预览坐标逐帧在变；停稳这么久才把它设给系统 */

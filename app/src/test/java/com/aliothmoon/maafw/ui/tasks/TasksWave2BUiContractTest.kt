@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.ui.tasks
 
+import com.aliothmoon.maafw.domain.TaskMaturityCounts
+import com.aliothmoon.maafw.domain.TaskMaturityFilter
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,6 +77,75 @@ class TasksWave2BUiContractTest {
         assertTrue(appRootSrc.contains("PureBlackScreensaverManager.DIM_BRIGHTNESS"))
         assertTrue(appRootSrc.contains("WindowInsetsControllerCompat("))
         assertTrue(appRootSrc.contains("BackHandler(enabled = true)"))
+    }
+
+    @Test
+    fun `tasks redesign wires preview overlays, three subtabs, quick tools grid, and logs tab`() {
+        val tasksSrc = readSource("ui/tasks/TasksScreen.kt")
+        val quickToolsSrc = readSource("ui/tasks/TasksQuickToolsTab.kt")
+        val previewSrc = readSource("ui/tasks/TasksPreviewSection.kt")
+        val controlsSrc = readSource("ui/tasks/TasksPreviewCollapseControls.kt")
+
+        // 顶部 16:9 预览区：左上角分辨率与模式、右上角全屏按钮、底部居中收起胶囊、折叠态左全屏右展开
+        assertTrue(previewSrc.contains("runMode: RunMode = RunMode.BACKGROUND"))
+        assertTrue(previewSrc.contains("R.string.tasks_preview_mode_virtual"))
+        assertTrue(previewSrc.contains("R.string.tasks_preview_mode_foreground"))
+        assertTrue(previewSrc.contains("R.string.tasks_preview_enter_fullscreen"))
+        assertTrue(previewSrc.contains("Icons.Outlined.OpenInFull"))
+        assertTrue(previewSrc.contains("Alignment.BottomCenter"))
+        assertFalse(previewSrc.contains("Alignment.BottomEnd"))
+        assertTrue(controlsSrc.contains("onEnterFullscreen: (() -> Unit)? = null"))
+        assertTrue(controlsSrc.contains("R.string.tasks_preview_collapsed_prefix"))
+
+        // 三页签条 + TasksScreen 回调与外置日志页签（移除冗余内嵌日志按钮与折叠小地图条）
+        assertTrue(tasksSrc.contains("onOpenFishingStats: () -> Unit = {}"))
+        assertTrue(tasksSrc.contains("onOpenFlowerWorkbench: () -> Unit = {}"))
+        assertTrue(tasksSrc.contains("TasksSubTabBar("))
+        assertTrue(tasksSrc.contains("TasksQuickToolsTab("))
+        assertTrue(tasksSrc.contains("showLogToggle = false"))
+        assertTrue(tasksSrc.contains("RunLogPanel("))
+        assertTrue(tasksSrc.contains("RunDiagnosticsSheet("))
+        assertFalse(tasksSrc.contains("CompactMinimapShortcut"))
+
+        // 快捷工具页签：三语键齐全、实时小地图与 4 项星布谷地专用工具（无 AI 助手入口）
+        assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_queue"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_tools"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_logs"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_minimap_title"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_minimap_floating_toggle"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_open_map_editor"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_special_title"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_fishing_stats_title"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_flower_title"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_redeem_title"))
+        assertTrue(quickToolsSrc.contains("R.string.tasks_tools_blueprint_title"))
+        assertFalse("Quick tools tab must not expose foreground AI assistant entry", quickToolsSrc.contains("aiAssistant"))
+    }
+
+    @Test
+    fun `maturity filter bar hides zero experimental chip unless experimental enabled or selected`() {
+        val noExperimental = TaskMaturityCounts(total = 5, stable = 4, newCount = 1, experimental = 0)
+        assertEquals(
+            listOf(TaskMaturityFilter.ALL, TaskMaturityFilter.STABLE, TaskMaturityFilter.NEW),
+            visibleTaskMaturityFilters(noExperimental, experimentalTasksEnabled = false),
+        )
+        assertEquals(
+            TaskMaturityFilter.entries,
+            visibleTaskMaturityFilters(noExperimental, experimentalTasksEnabled = true),
+        )
+        assertEquals(
+            TaskMaturityFilter.entries,
+            visibleTaskMaturityFilters(
+                noExperimental,
+                experimentalTasksEnabled = false,
+                selected = TaskMaturityFilter.EXPERIMENTAL,
+            ),
+        )
+        val hasExperimental = TaskMaturityCounts(total = 6, stable = 4, newCount = 1, experimental = 1)
+        assertEquals(
+            TaskMaturityFilter.entries,
+            visibleTaskMaturityFilters(hasExperimental, experimentalTasksEnabled = false),
+        )
     }
 
     private fun readSource(relativePath: String): String {

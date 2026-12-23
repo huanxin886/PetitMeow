@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,19 +68,53 @@ internal fun TaskMaturityBadge(
     }
 }
 
-/** 紧凑横向成熟度筛选条（全部 / 稳定 / 新功能 / 实验），可与搜索词与分组视图自然组合。 */
+/**
+ * 向子层 [TaskMaturityFilterBar] 透传全局实验功能开关状态，
+ * 避免无意义地穿透所有中间列表/弹窗签名。
+ */
+internal val LocalExperimentalTasksEnabled = staticCompositionLocalOf { false }
+
+/**
+ * 计算成熟度筛选栏可见档位：
+ * 当既无实验任务（`counts.experimental == 0`）且实验功能未开启、当前又未选中实验筛选时，
+ * 隐藏「实验 (0)」胶囊，只展示有意义的「全部 / 稳定 / 新功能」。
+ */
+internal fun visibleTaskMaturityFilters(
+    counts: TaskMaturityCounts,
+    experimentalTasksEnabled: Boolean,
+    selected: TaskMaturityFilter = TaskMaturityFilter.ALL,
+): List<TaskMaturityFilter> {
+    val showExperimental = counts.experimental > 0 ||
+        experimentalTasksEnabled ||
+        selected == TaskMaturityFilter.EXPERIMENTAL
+    return if (showExperimental) {
+        TaskMaturityFilter.entries
+    } else {
+        TaskMaturityFilter.entries.filterNot { it == TaskMaturityFilter.EXPERIMENTAL }
+    }
+}
+
+/** 紧凑横向成熟度筛选条（全部 / 稳定 / 新功能 / 按需显示实验），可与搜索词与分组视图自然组合。 */
 @Composable
 internal fun TaskMaturityFilterBar(
     selected: TaskMaturityFilter,
     counts: TaskMaturityCounts,
     onSelect: (TaskMaturityFilter) -> Unit,
     modifier: Modifier = Modifier,
+    experimentalTasksEnabled: Boolean = LocalExperimentalTasksEnabled.current,
 ) {
+    val visibleFilters = remember(counts.experimental, experimentalTasksEnabled, selected) {
+        visibleTaskMaturityFilters(
+            counts = counts,
+            experimentalTasksEnabled = experimentalTasksEnabled,
+            selected = selected,
+        )
+    }
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
     ) {
-        items(TaskMaturityFilter.entries, key = { it.name }) { filter ->
+        items(visibleFilters, key = { it.name }) { filter ->
             val baseLabel = stringResource(filter.labelRes())
             val count = counts.countFor(filter)
             val chipLabel = if (counts.total > 0) {

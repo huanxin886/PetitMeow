@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -127,13 +128,15 @@ internal fun TaskWorkspace(
     }
 
     val logOpen = showLogToggle && showRunLog
-    // 记下处理过的那次：首次组合与转屏重建时请求号没变，不该自己打开
+    // 记下处理过的那次：首次组合与转屏重建时请求号没变，不该自己打开；外置 3 页签承载日志时交由外层切页
     var handledLogRequest by rememberSaveable { mutableIntStateOf(runLogRequest) }
-    LaunchedEffect(runLogRequest) {
+    LaunchedEffect(showLogToggle, runLogRequest) {
         if (runLogRequest != handledLogRequest) {
             handledLogRequest = runLogRequest
-            showRunLog = true
-            logExpandedFull = false
+            if (showLogToggle) {
+                showRunLog = true
+                logExpandedFull = false
+            }
         }
     }
 
@@ -153,122 +156,124 @@ internal fun TaskWorkspace(
         latestReport?.outcome == RunDiagnosticReport.OUTCOME_FAILED ||
         latestReport?.outcome == RunDiagnosticReport.OUTCOME_PARTIAL
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-    ) {
-        ConfigurationSelectorRow(
-            active = active,
-            locked = locked,
-            logOpen = logOpen,
-            onSelectConfig = { showConfigSheet = true },
-            onAddTasks = { showAddTasks = true },
-            onToggleLog = {
-                showRunLog = !showRunLog
-                if (!showRunLog) logExpandedFull = false
-            },
-            showLogToggle = showLogToggle,
-        )
-
-        SilentReadinessAndThermalStrip(
-            state = state,
-            onIntent = onIntent,
-        )
-
-        val taskStatusLookup = remember(
-            active?.tasks,
-            locked,
-            latestReport,
-            state.runner.activeExecution?.currentTaskName,
-            state.runner.latestResult,
+    CompositionLocalProvider(LocalExperimentalTasksEnabled provides state.experimentalTasksEnabled) {
+        Column(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
         ) {
-            deriveTaskLastRunMap(
-                tasks = active?.tasks.orEmpty(),
-                runLog = runLog(),
-                running = locked,
-                latestReport = latestReport,
-                activeTaskName = state.runner.activeExecution?.currentTaskName,
-            )
-        }
-
-        LiveProgressStrip(
-            metricsFlow = liveMetricsState,
-            running = locked,
-            activeTaskName = state.runner.activeExecution?.currentTaskName,
-            activeTaskLabel = state.runner.activeExecution?.currentTaskLabel,
-            completedCount = state.runner.activeExecution?.completedTaskCount ?: 0,
-            totalCount = state.runner.activeExecution?.totalTaskCount ?: 0,
-            latestResult = state.runner.latestResult,
-            latestReportOutcome = latestReport?.outcome,
-            taskStatusLookup = taskStatusLookup,
-            onOpenDiagnostics = { openErrorsTab ->
-                openDiagnostics(if (openErrorsTab) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
-            },
-        )
-
-        // 任务列表常驻上方，运行日志固定在下方分屏/抽屉区域（不再顶替任务列表）
-        if (!logOpen || !logExpandedFull) {
-            TaskWorkspaceBody(
-                logOpen = false,
+            ConfigurationSelectorRow(
                 active = active,
                 locked = locked,
-                runLog = runLog,
-                onExportLogs = onExportLogs,
-                onOpenDiagnostics = { openDiagnostics(DIAG_TAB_SUMMARY, null) },
-                onIntent = onIntent,
-                onRequestAddTasks = { showAddTasks = true },
-                onEditTask = { editingTaskInstanceId = it },
-                groupLookup = groupLookup,
-                taskStatusLookup = taskStatusLookup,
-                onInspectTaskError = { taskName -> openDiagnostics(DIAG_TAB_ERRORS, taskName) },
-                experimentalTasksEnabled = state.experimentalTasksEnabled,
-                acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
-                onAcknowledgeExperimentalTask = { taskName ->
-                    onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
+                logOpen = logOpen,
+                onSelectConfig = { showConfigSheet = true },
+                onAddTasks = { showAddTasks = true },
+                onToggleLog = {
+                    showRunLog = !showRunLog
+                    if (!showRunLog) logExpandedFull = false
                 },
-                modifier = Modifier.weight(if (logOpen) 0.44f else 1f),
+                showLogToggle = showLogToggle,
             )
-        }
 
-        if (showLogToggle) {
-            AnimatedVisibility(
-                visible = logOpen,
-                enter = fadeIn(tween(FadeInMillis)) + expandVertically(tween(FadeInMillis)),
-                exit = fadeOut(tween(FadeOutMillis)) + shrinkVertically(tween(FadeOutMillis)),
-                modifier = if (logOpen) Modifier.weight(if (logExpandedFull) 1f else 0.56f) else Modifier,
+            SilentReadinessAndThermalStrip(
+                state = state,
+                onIntent = onIntent,
+            )
+
+            val taskStatusLookup = remember(
+                active?.tasks,
+                locked,
+                latestReport,
+                state.runner.activeExecution?.currentTaskName,
+                state.runner.latestResult,
             ) {
-                BottomRunLogDock(
-                    runLog = runLog,
+                deriveTaskLastRunMap(
+                    tasks = active?.tasks.orEmpty(),
+                    runLog = runLog(),
                     running = locked,
-                    expandedFull = logExpandedFull,
-                    hasErrorHighlight = hasFailureResult,
-                    onToggleFull = { logExpandedFull = !logExpandedFull },
-                    onClose = {
-                        showRunLog = false
-                        logExpandedFull = false
-                    },
-                    onExport = onExportLogs,
-                    onOpenDiagnostics = {
-                        openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
-                    },
-                    onClear = { onIntent(SessionIntent.ClearRunLog) },
-                    modifier = Modifier.fillMaxSize(),
+                    latestReport = latestReport,
+                    activeTaskName = state.runner.activeExecution?.currentTaskName,
                 )
             }
-            if (!logOpen) {
-                CollapsedLogBar(
+
+            LiveProgressStrip(
+                metricsFlow = liveMetricsState,
+                running = locked,
+                activeTaskName = state.runner.activeExecution?.currentTaskName,
+                activeTaskLabel = state.runner.activeExecution?.currentTaskLabel,
+                completedCount = state.runner.activeExecution?.completedTaskCount ?: 0,
+                totalCount = state.runner.activeExecution?.totalTaskCount ?: 0,
+                latestResult = state.runner.latestResult,
+                latestReportOutcome = latestReport?.outcome,
+                taskStatusLookup = taskStatusLookup,
+                onOpenDiagnostics = { openErrorsTab ->
+                    openDiagnostics(if (openErrorsTab) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
+                },
+            )
+
+            // 任务列表常驻上方，运行日志仅在 showLogToggle = true 时停靠下方抽屉
+            if (!logOpen || !logExpandedFull) {
+                TaskWorkspaceBody(
+                    logOpen = false,
+                    active = active,
+                    locked = locked,
                     runLog = runLog,
-                    running = locked,
-                    hasDiagnosticsAvailable = latestReport != null || hasFailureResult,
-                    hasErrorHighlight = hasFailureResult,
-                    onOpen = {
-                        showRunLog = true
-                        logExpandedFull = false
+                    onExportLogs = onExportLogs,
+                    onOpenDiagnostics = { openDiagnostics(DIAG_TAB_SUMMARY, null) },
+                    onIntent = onIntent,
+                    onRequestAddTasks = { showAddTasks = true },
+                    onEditTask = { editingTaskInstanceId = it },
+                    groupLookup = groupLookup,
+                    taskStatusLookup = taskStatusLookup,
+                    onInspectTaskError = { taskName -> openDiagnostics(DIAG_TAB_ERRORS, taskName) },
+                    experimentalTasksEnabled = state.experimentalTasksEnabled,
+                    acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
+                    onAcknowledgeExperimentalTask = { taskName ->
+                        onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
                     },
-                    onOpenDiagnostics = {
-                        openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
-                    },
+                    modifier = Modifier.weight(if (logOpen) 0.44f else 1f),
                 )
+            }
+
+            if (showLogToggle) {
+                AnimatedVisibility(
+                    visible = logOpen,
+                    enter = fadeIn(tween(FadeInMillis)) + expandVertically(tween(FadeInMillis)),
+                    exit = fadeOut(tween(FadeOutMillis)) + shrinkVertically(tween(FadeOutMillis)),
+                    modifier = if (logOpen) Modifier.weight(if (logExpandedFull) 1f else 0.56f) else Modifier,
+                ) {
+                    BottomRunLogDock(
+                        runLog = runLog,
+                        running = locked,
+                        expandedFull = logExpandedFull,
+                        hasErrorHighlight = hasFailureResult,
+                        onToggleFull = { logExpandedFull = !logExpandedFull },
+                        onClose = {
+                            showRunLog = false
+                            logExpandedFull = false
+                        },
+                        onExport = onExportLogs,
+                        onOpenDiagnostics = {
+                            openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
+                        },
+                        onClear = { onIntent(SessionIntent.ClearRunLog) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (!logOpen) {
+                    CollapsedLogBar(
+                        runLog = runLog,
+                        running = locked,
+                        hasDiagnosticsAvailable = latestReport != null || hasFailureResult,
+                        hasErrorHighlight = hasFailureResult,
+                        onOpen = {
+                            showRunLog = true
+                            logExpandedFull = false
+                        },
+                        onOpenDiagnostics = {
+                            openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
+                        },
+                    )
+                }
             }
         }
     }
@@ -278,23 +283,25 @@ internal fun TaskWorkspace(
     }
 
     if (showAddTasks && active != null) {
-        AddTasksSheet(
-            catalog = state.taskCatalog,
-            locked = locked,
-            onConfirm = { orderedNames ->
-                onIntent(SessionIntent.ConfirmAddTasks(active.id, orderedNames))
-                showAddTasks = false
-            },
-            onDismiss = { showAddTasks = false },
-            experimentalTasksEnabled = state.experimentalTasksEnabled,
-            acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
-            onAcknowledgeExperimentalTask = { taskName ->
-                onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
-            },
-            onEnableExperimentalTasks = {
-                onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
-            },
-        )
+        CompositionLocalProvider(LocalExperimentalTasksEnabled provides state.experimentalTasksEnabled) {
+            AddTasksSheet(
+                catalog = state.taskCatalog,
+                locked = locked,
+                onConfirm = { orderedNames ->
+                    onIntent(SessionIntent.ConfirmAddTasks(active.id, orderedNames))
+                    showAddTasks = false
+                },
+                onDismiss = { showAddTasks = false },
+                experimentalTasksEnabled = state.experimentalTasksEnabled,
+                acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
+                onAcknowledgeExperimentalTask = { taskName ->
+                    onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
+                },
+                onEnableExperimentalTasks = {
+                    onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
+                },
+            )
+        }
     }
 
     val editingTask = editingTaskInstanceId?.let { id -> active?.tasks?.firstOrNull { it.instanceId == id } }
