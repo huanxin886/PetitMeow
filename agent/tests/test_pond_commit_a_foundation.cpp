@@ -137,11 +137,11 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.min_drag_y_720, 100.0) && near_eq(d.min_drag_y_720, 100.0));
 
     // 组 2：实线收心微调与松手距离门控（10 项）
-    EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dist_720, 44.0) && near_eq(d.solid_zero_nudge_max_dist_720, 44.0));
+    EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dist_720, 48.0) && near_eq(d.solid_zero_nudge_max_dist_720, 48.0));
     EXPECT_TRUE(near_eq(h.solid_zero_nudge_low_conf_dist_720, 32.0) &&
                 near_eq(d.solid_zero_nudge_low_conf_dist_720, 32.0));
     EXPECT_TRUE(near_eq(h.solid_one_nudge_max_dist_720, 54.0) && near_eq(d.solid_one_nudge_max_dist_720, 54.0));
-    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 72.0) && near_eq(d.solid_wide_max_dist_720, 72.0));
+    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 58.0) && near_eq(d.solid_wide_max_dist_720, 58.0));
     EXPECT_TRUE(near_eq(h.solid_edge_saturated_max_dist_720, 62.0) &&
                 near_eq(d.solid_edge_saturated_max_dist_720, 62.0));
     EXPECT_TRUE(near_eq(h.solid_inner_edge_max_dist_720, 98.0) && near_eq(d.solid_inner_edge_max_dist_720, 98.0));
@@ -187,15 +187,15 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     // 组 4：收线确认窗与普通鱼连点拍频（4 项）
     EXPECT_TRUE(near_eq(h.reel_confirm_min_s, 0.09) && near_eq(d.reel_confirm_min_s, 0.09));
     EXPECT_TRUE(near_eq(h.reel_confirm_fallback_s, 0.13) && near_eq(d.reel_confirm_fallback_s, 0.13));
-    EXPECT_TRUE(near_eq(h.reel_pulse_hold_ms, 34.0) && near_eq(d.reel_pulse_hold_ms, 34.0));
-    EXPECT_TRUE(near_eq(h.reel_pulse_gap_ms, 28.0) && near_eq(d.reel_pulse_gap_ms, 28.0));
+    EXPECT_TRUE(near_eq(h.reel_pulse_hold_ms, 30.0) && near_eq(d.reel_pulse_hold_ms, 30.0));
+    EXPECT_TRUE(near_eq(h.reel_pulse_gap_ms, 24.0) && near_eq(d.reel_pulse_gap_ms, 24.0));
 
     // PondTuningConfig 新增与更新的 5 项最优默认值同步核对
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_min_fish_cy_720, 195.0));
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_cy_720, 590.0));
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_dist_720, 450.0));
     EXPECT_TRUE(near_eq(prof->pond_tuning.cruise_step_s, 0.18));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.post_reel_wait_s, 0.65));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.post_reel_wait_s, 0.35));
 }
 
 PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
@@ -276,12 +276,12 @@ PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
     const fs::path base_file = pi_root / "resource/data/task_profiles/fishing.json";
     const fs::path hotfix_file = pi_root / "hotfix/resource/data/task_profiles/fishing.json";
     write_text_file(pi_root / "interface.json", R"({"interface_version":2})");
-    write_text_file(base_file, R"({"schema_version":1,"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":44.0}})");
+    write_text_file(base_file, R"({"schema_version":1,"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":48.0}})");
     write_text_file(hotfix_file, R"({"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":58.0}})");
     const ResourceResolver rr = ResourceResolver::from_pi_resource_json(pi_root, R"({"path":["./resource"]})");
 
     EXPECT_TRUE(!has_active_pond_hot_tuning());
-    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 44.0));
+    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 48.0));
     {
         ScopedPondHotTuningForTest scope(&rr);
         EXPECT_TRUE(has_active_pond_hot_tuning());
@@ -301,7 +301,7 @@ PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
         EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 51.0));
     }
     EXPECT_TRUE(!has_active_pond_hot_tuning());
-    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 44.0));
+    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 48.0));
 }
 
 PETIT_TEST(BgrToLabPixelLutMatchesExactMathWithin1e9) {

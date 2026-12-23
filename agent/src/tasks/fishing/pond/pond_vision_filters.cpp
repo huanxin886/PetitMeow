@@ -287,7 +287,7 @@ detail::PondPreCastShoreApproachPlan detail::plan_pond_pre_cast_shore_approach(
         plan.needs_step = true;
         plan.step_angle = best_ang;
         plan.step_mag = 0.74;
-        plan.step_dur_s = std::clamp(delta / 280.0 + 0.06, 0.14, 0.44);
+        plan.step_dur_s = std::clamp(delta / 280.0 + 0.06, 0.14, 0.54);
     }
     return plan;
 }

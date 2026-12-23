@@ -845,6 +845,78 @@ PETIT_TEST(Run88_VerticalDyExceeds24px_PerformsCenterNudgeBeforeRelease) {
     EXPECT_TRUE(std::abs(ar.final_bobber.y - fish_pt.y) <= 12);
 }
 
+PETIT_TEST(Run90_VerifyMissRelocate_CapsJumpResetsToPreventMultiFishPingPong) {
+    BobberHookResetGuard hook_guard;
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point fish_a{445, 270};
+    const Point fish_b{595, 285};
+    int cur_bob_x = 450;
+    int bob_calls = 0;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            ++bob_calls;
+            for (auto it = touch.events.rbegin(); it != touch.events.rend(); ++it) {
+                if (it->op == "move") {
+                    cur_bob_x = std::clamp(520 + (it->x - cast_pt.x), 420, 620);
+                    break;
+                }
+            }
+            // 奇数帧 Solid、偶数帧在 verify 内闪成 Miss，模拟双鱼交替遮挡诱发 verify-Miss 重锚。
+            if (bob_calls % 2 == 1) {
+                BobberHit h = make_solid_ai_bobber(Point{cur_bob_x, 280}, 0.78);
+                h.ai_probs = {0.10, 0.12, 0.78, 0.0};
+                return h;
+            }
+            return make_miss_ai_bobber(Point{cur_bob_x, 280});
+        });
+
+    auto full_fn = [&](const ImageView&) {
+        // 永远只暴露离当前浮漂更远的那条鱼（距离 ~145px），考验是否会被无限来回重锚 Ping-Pong。
+        FishShadow f{};
+        const Point far_fish = (std::abs(cur_bob_x - fish_a.x) < std::abs(cur_bob_x - fish_b.x)) ? fish_b : fish_a;
+        f.cx = far_fish.x;
+        f.cy = far_fish.y;
+        f.score = 80.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaHudProbe hud([]() { return true; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    int jump_logs = 0;
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+    ctx.log = [&](std::string_view line) {
+        if (line.find("0.3.7直达首跳") != std::string_view::npos) {
+            ++jump_logs;
+        }
+    };
+
+    (void)aim_and_cast_reticle_guarded(
+        ctx, fish_a, 0.20, 1.4, true, true, OceanSide::None, false, {},
+        full_fn, std::nullopt, CastStrategy::V040Adaptive);
+    // 初始至多 1 次首跳 + 跨鱼重锚至多允许 1 次首跳重置（<=2 次），绝不无限 Ping-Pong。
+    EXPECT_TRUE(jump_logs <= 2);
+}
+
 } // namespace
 
 int main() {

@@ -525,8 +525,11 @@ AimCastOutcome PondPatrolSession::invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
     auto authorize = [&](const ImageView& fv, Point bobber) {
         return authorize_pond_aim_release(ac, fv, bobber);
     };
+    const ImageView water_mask = pond_scene_water_valid(ac.cc.confirmed_scene)
+                                     ? ac.cc.confirmed_scene.water.mask_small.view()
+                                     : ImageView{};
     return aim_and_cast_reticle_guarded(
-        ctx, center(ac.tracked), 0.2, out_budget_s, true, true, OceanSide::None, false, {},
+        ctx, center(ac.tracked), 0.2, out_budget_s, true, true, OceanSide::None, false, water_mask,
         live, std::nullopt, cfg.fishing.cast_strategy, make_pond_local_fish_fn(ac), authorize,
         cfg.fishing.use_onnx,
         pass_player_feet ? std::optional<Point>(ac.cc.confirmed_route.feet) : std::nullopt);

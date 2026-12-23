@@ -294,8 +294,10 @@ AimSession::AimSession(TaskContext& ctx_in,
     const int max_drag_y0 = std::max(safe_y0, cast_pt.y - static_cast<int>(std::lround(120.0 * s)));
     drag_x0 = std::clamp(std::max(safe_x0, min_dx), safe_x0, max_drag_x0);
     drag_y0 = std::clamp(std::max(safe_y0, min_dy), safe_y0, max_drag_y0);
-    drag_x1 = safe_x1;
-    drag_y1 = safe_y1;
+    // 右/底屏缘留 12px@720p 安全余量，避免触控顶死 frame_w-1/frame_h-1 触发系统边缘手势或触点重置。
+    const int right_bottom_margin = static_cast<int>(std::lround(12.0 * s));
+    drag_x1 = std::max(drag_x0, safe_x1 - right_bottom_margin);
+    drag_y1 = std::max(drag_y0, safe_y1 - right_bottom_margin);
     reticle_ai = (use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready())
                      ? &ctx.coastal_ai->reticle
                      : nullptr;

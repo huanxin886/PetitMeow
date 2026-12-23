@@ -26,8 +26,8 @@ struct PondTuningConfig {
 
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
-    int water_watch_slice_ms = 40;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 38.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
+    int water_watch_slice_ms = 30;         // 巡航切片内水体抓帧间隔（ms）
+    double water_watch_min_score = 36.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
     double water_watch_false_brake_cooldown_s = 2.0;
     double water_watch_confirm_fail_cooldown_s = 1.2;
     bool water_watch_during_guide_back = true;
@@ -57,7 +57,7 @@ struct PondTuningConfig {
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
-    double post_reel_wait_s = 0.65;        // 收线后 OCR/视觉补等上限（秒；正常已出提示 0ms 退出，仅覆盖快收延迟弹出的渔获提示）
+    double post_reel_wait_s = 0.35;        // 收线后 OCR/视觉补等上限（秒；正常已出提示 0ms 退出，仅覆盖快收延迟弹出的渔获提示）
 
     // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
     bool running_mode = false;

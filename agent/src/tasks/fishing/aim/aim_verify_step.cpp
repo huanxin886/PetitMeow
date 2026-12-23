@@ -89,20 +89,22 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const auto full_fishes = live_fish_detect_fn(rfv);
                 const VerifyFishScan scan = scan_fishes_for_verify(full_fishes, ref_pt, /*split_nearby=*/false);
                 if (scan.relocated != nullptr) {
-                    apply_relocated_fish(ts, *scan.relocated, rnow,
-                                         /*allow_predictive_lead=*/use_v037_verify2,
-                                         /*strict_v040_jump=*/use_v037_verify2);
-                    if (use_v037_verify2) {
-                        if (scan.relocated_d_720 > 55.0) {
+                    const double d_reloc_prev_720 = std::hypot(
+                        static_cast<double>(scan.relocated->cx - res.final_fish.x),
+                        static_cast<double>(scan.relocated->cy - res.final_fish.y)) / s;
+                    if (!use_v037_verify2 || d_reloc_prev_720 <= 85.0 || v037_jump_resets < 1) {
+                        apply_relocated_fish(ts, *scan.relocated, rnow, use_v037_verify2, use_v037_verify2);
+                        if (use_v037_verify2 && scan.relocated_d_720 > 55.0 && v037_jump_resets < 1) {
+                            ++v037_jump_resets;
                             fast_jump_done = false;
                             fast_jump_ts = -1.0;
                             fast_jump_was_clipped = false;
                             clear_in_flight();
+                        } else if (!use_v037_verify2) {
+                            recheck_center_nudge_count = 0;
                         }
-                    } else {
-                        recheck_center_nudge_count = 0;
+                        relocated_target = true;
                     }
-                    relocated_target = true;
                 }
                 last_sent_dx = 0.0;
                 last_sent_dy = 0.0;

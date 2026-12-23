@@ -487,7 +487,7 @@ PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
     EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 450.0, 1e-6);
     EXPECT_NEAR(cfg.tuning.confirm_min_score, 30.0, 1e-6);
     EXPECT_TRUE(cfg.tuning.water_watch_during_guide_back);
-    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 38.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 36.0, 1e-6);
 
     // 校验收紧后的白线可达包络（250 <= cy <= 590, dist <= 280）放行近中岸可达鱼并过滤顶部远岸/底部遮挡鱼，
     // 跨陆桥目标必须继续被单岸校验拦截。

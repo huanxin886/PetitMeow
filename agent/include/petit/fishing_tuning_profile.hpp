@@ -214,11 +214,11 @@ struct PondHotTuningProfile {
     double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）
 
     // 2. 实线收心微调与松手距离门控（10 项）
-    double solid_zero_nudge_max_dist_720 = 44.0;
+    double solid_zero_nudge_max_dist_720 = 48.0;
     double solid_zero_nudge_low_conf_dist_720 = 32.0;
     double solid_zero_nudge_max_dy_720 = 24.0;       // 3/4 俯视角纵向透视压缩护栏：零微调放竿时 |dy|>24px 先纵向收心
     double solid_one_nudge_max_dist_720 = 54.0;
-    double solid_wide_max_dist_720 = 72.0;
+    double solid_wide_max_dist_720 = 58.0;
     double solid_edge_saturated_max_dist_720 = 62.0; // 顶边饱和高置信放行上限（贴合 123x90 椭圆白圈半宽）
     double solid_inner_edge_max_dist_720 = 98.0;     // 贴岸近脚鱼内限饱和高置信实线放行上限
     double solid_dead_center_min_conf = 0.50;        // 死心贴鱼实线最低置信，防误超时
@@ -237,8 +237,8 @@ struct PondHotTuningProfile {
     double pre_cast_turn_min_mag = 0.54;             // 抛竿前身体原地轻转幅值，防跨步前冲
     double pre_cast_turn_large_dur_s = 0.160;        // 大偏角 (>65°) 抛竿前原地转向脉冲时长（秒）
     double pre_cast_turn_settle_s = 0.040;           // 抛竿前转身后姿态稳定等待时长（秒）
-    double shore_approach_trigger_px_720 = 58.0;     // 抛竿前距最近水缘 >58px（停在内陆砖道）时先垂直迈步贴坎，0 禁用
-    double shore_approach_target_px_720 = 36.0;      // 抛竿前贴岸步进目标距水缘像素（落在最外侧临水石坎）
+    double shore_approach_trigger_px_720 = 52.0;     // 抛竿前距最近水缘 >52px（停在内陆砖道）时先垂直迈步贴坎，0 禁用
+    double shore_approach_target_px_720 = 28.0;      // 抛竿前贴岸步进目标距水缘像素（落在最外侧临水石坎）
     double sector_clamp_realign_min_deg = 22.0;      // 限幅后基于实测初始白圈判定扇区偏角错位重试的最小夹角（度）
     double inner_blind_zone_max_dist_720 = 168.0;    // 贴岸内盲环判定阈值（略低于 173px 最小抛距）
     bool enable_sector_clamp_realign = true;         // 限幅后闭环单次朝鱼转正自愈开关（每鱼至多 1 次）
@@ -254,8 +254,8 @@ struct PondHotTuningProfile {
     // 4. 收线确认窗与普通鱼连点拍频（4 项）
     double reel_confirm_min_s = 0.09;
     double reel_confirm_fallback_s = 0.13;
-    double reel_pulse_hold_ms = 34.0;
-    double reel_pulse_gap_ms = 28.0;
+    double reel_pulse_hold_ms = 30.0;
+    double reel_pulse_gap_ms = 24.0;
 };
 
 static_assert(std::is_trivially_copyable_v<PondHotTuningProfile>,

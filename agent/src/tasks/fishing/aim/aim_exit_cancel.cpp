@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace petit::aim_internal {
 
@@ -43,22 +44,49 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     Point cancel_pt = ctx.mapper->has_point("cast_cancel")
                           ? ctx.mapper->point("cast_cancel")
                           : ctx.mapper->map_pt_720(1136.0, 360.0);
+    std::optional<Point> secondary_cancel_pt;
     bool dynamic_dry_shore_cancel = false;
     if (player_feet.has_value() && (res.final_bobber.x != 0 || res.final_bobber.y != 0)) {
         const double raw_dx = static_cast<double>(player_feet->x - res.final_bobber.x);
         const double raw_dy = static_cast<double>(player_feet->y - res.final_bobber.y);
         const double raw_len = std::hypot(raw_dx, raw_dy);
         if (raw_len >= 12.0 * s) {
+            constexpr double kPi = 3.14159265358979323846;
             const double base_ang = std::atan2(raw_dy, raw_dx);
-            double best_ang = base_ang;
-            double best_pull_r720 = 240.0;
+            const double k_est = std::clamp(0.5 * (active_kx() + active_ky()), 0.85, 1.35);
+            auto make_clamped_pt = [&](double ux, double uy, double step_stick_720,
+                                       bool& out_clipped, double& out_achieved_720) -> Point {
+                double raw_sx = stick_x + ux * step_stick_720;
+                double raw_sy = stick_y + uy * step_stick_720;
+                const double r = std::hypot(raw_sx, raw_sy);
+                if (r > max_stick_radius_720 && r > 1e-6) {
+                    const double scale_r = max_stick_radius_720 / r;
+                    raw_sx *= scale_r;
+                    raw_sy *= scale_r;
+                }
+                const double raw_tx = cast_pt.x + raw_sx * s;
+                const double raw_ty = cast_pt.y + raw_sy * s;
+                const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
+                const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
+                out_achieved_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
+                out_clipped = (std::hypot(raw_tx - tx, raw_ty - ty) / s) > 28.0;
+                return Point{tx, ty};
+            };
+
+            struct CancelRayCand {
+                double score = 1e9;
+                double ang = 0.0;
+                Point pt{};
+            };
+            std::vector<CancelRayCand> cands;
             if (!canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0) {
                 const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
                 const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
                 auto is_dry_at = [&](double fx, double fy) -> bool {
+                    // 屏外点不可作为已验证陆地，避免系统性偏向右/底屏缘截断区。
                     if (fx < 0.0 || fx >= static_cast<double>(frame_w) ||
                         fy < 0.0 || fy >= static_cast<double>(frame_h)) {
-                        return true;
+                        return false;
                     }
                     const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)),
                                               0, canal_mask_small.width() - 1);
@@ -66,40 +94,67 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                                               0, canal_mask_small.height() - 1);
                     return *canal_mask_small.ptr(mx, my) == 0;
                 };
-                // 8 向扫描距当前浮漂最近的可达陆地/墙面（须连续 2 个采样点无水），并兼顾相对 cast_pt 拖拽方向余量。
-                double best_score = 1e9;
-                constexpr double kPi = 3.14159265358979323846;
+                // 8 向扫描距当前浮漂最近的可达陆地/墙面（连续 2 点无水），按相对摇杆实际有效拉回距离与屏缘截断评分。
                 for (int i = 0; i < 8; ++i) {
                     const double cand_ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
                     const double ux = std::cos(cand_ang);
                     const double uy = std::sin(cand_ang);
                     double dry_dist = -1.0;
-                    for (double d720 = 40.0; d720 <= 260.0; d720 += 28.0) {
+                    for (double d720 = 28.0; d720 <= 260.0; d720 += 24.0) {
                         const bool d1 = is_dry_at(res.final_bobber.x + ux * d720 * s,
                                                   res.final_bobber.y + uy * d720 * s);
-                        const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 36.0) * s,
-                                                  res.final_bobber.y + uy * (d720 + 36.0) * s);
+                        const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 32.0) * s,
+                                                  res.final_bobber.y + uy * (d720 + 32.0) * s);
                         if (d1 && d2) {
                             dry_dist = d720;
                             break;
                         }
                     }
                     if (dry_dist < 0.0) continue;
-                    // 估算沿该方向在安全拖拽框内可提供的有效拖动行程，过滤掉撞屏缘拖不动的方向。
-                    const int tx = std::clamp(static_cast<int>(std::lround(cast_pt.x + ux * 240.0 * s)), drag_x0, drag_x1);
-                    const int ty = std::clamp(static_cast<int>(std::lround(cast_pt.y + uy * 240.0 * s)), drag_y0, drag_y1);
-                    const double avail_r = std::hypot(static_cast<double>(tx - cur_ax), static_cast<double>(ty - cur_ay)) / s;
-                    if (avail_r < 85.0) continue;
-                    const double score = dry_dist + (i == 0 ? 0.0 : 25.0);
-                    if (score < best_score) {
-                        best_score = score;
-                        best_ang = cand_ang;
-                        best_pull_r720 = std::clamp(dry_dist + 90.0, 185.0, 280.0);
-                    }
+                    const double req_stick_step = std::clamp((dry_dist + 75.0) / k_est, 110.0, 260.0);
+                    bool clipped = false;
+                    double achieved_720 = 0.0;
+                    const Point pt = make_clamped_pt(ux, uy, req_stick_step, clipped, achieved_720);
+                    if (achieved_720 < 75.0) continue;
+                    const double reach_bob_720 = achieved_720 * k_est;
+                    const double clip_penalty =
+                        (reach_bob_720 < dry_dist * 0.90) ? 260.0 : (clipped ? 120.0 : 0.0);
+                    const double score = dry_dist + clip_penalty + (i == 0 ? 0.0 : 15.0);
+                    cands.push_back(CancelRayCand{score, cand_ang, pt});
                 }
             }
-            cancel_pt.x = static_cast<int>(std::lround(cast_pt.x + std::cos(best_ang) * best_pull_r720 * s));
-            cancel_pt.y = static_cast<int>(std::lround(cast_pt.y + std::sin(best_ang) * best_pull_r720 * s));
+            if (!cands.empty()) {
+                std::sort(cands.begin(), cands.end(),
+                          [](const CancelRayCand& a, const CancelRayCand& b) { return a.score < b.score; });
+                cancel_pt = cands.front().pt;
+                for (std::size_t idx = 1; idx < cands.size(); ++idx) {
+                    const double ang_diff =
+                        std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
+                    if (ang_diff >= 1.0 &&
+                        std::hypot(static_cast<double>(cands[idx].pt.x - cancel_pt.x),
+                                   static_cast<double>(cands[idx].pt.y - cancel_pt.y)) >= 75.0 * s) {
+                        secondary_cancel_pt = cands[idx].pt;
+                        break;
+                    }
+                }
+            } else {
+                bool clipped = false;
+                double achieved_720 = 0.0;
+                cancel_pt = make_clamped_pt(std::cos(base_ang), std::sin(base_ang), 240.0, clipped, achieved_720);
+            }
+            if (!secondary_cancel_pt.has_value()) {
+                const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
+                const Point alt_pt{
+                    std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 280.0 : 220.0) * s)),
+                               drag_x0, drag_x1),
+                    std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 140.0 : 200.0) * s)),
+                               drag_y0, drag_y1),
+                };
+                if (std::hypot(static_cast<double>(alt_pt.x - cancel_pt.x),
+                               static_cast<double>(alt_pt.y - cancel_pt.y)) >= 80.0 * s) {
+                    secondary_cancel_pt = alt_pt;
+                }
+            }
             dynamic_dry_shore_cancel = true;
         }
     }
@@ -107,6 +162,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     cancel_pt.y = std::clamp(cancel_pt.y, drag_y0, drag_y1);
 
     bool drag_ok = false;
+    bool fallback_drag_used = false;
     bool cancel_red_confirmed = false;
     int red_confirm_polls = 0;
 
@@ -123,30 +179,30 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         }
     }
 
-    if (!skip_drag_to_cancel) {
+    auto drag_and_confirm_red = [&](Point target_pt) -> bool {
         const int start_x = cur_ax;
         const int start_y = cur_ay;
         const double drag_dist = std::hypot(
-            static_cast<double>(cancel_pt.x - start_x),
-            static_cast<double>(cancel_pt.y - start_y));
-        const int drag_steps = (drag_dist >= 80.0 * s) ? 4 : 3;
-        drag_ok = true;
+            static_cast<double>(target_pt.x - start_x),
+            static_cast<double>(target_pt.y - start_y));
+        const int drag_steps = (drag_dist >= 180.0 * s) ? 5 : ((drag_dist >= 80.0 * s) ? 4 : 3);
+        bool moved_ok = true;
         for (int step = 1; step <= drag_steps; ++step) {
             if (ctx.should_stop()) {
-                drag_ok = false;
+                moved_ok = false;
                 break;
             }
             const double frac = static_cast<double>(step) / static_cast<double>(drag_steps);
             const int mx = std::clamp(
                 static_cast<int>(std::lround(static_cast<double>(start_x) +
-                                             static_cast<double>(cancel_pt.x - start_x) * frac)),
+                                             static_cast<double>(target_pt.x - start_x) * frac)),
                 drag_x0, drag_x1);
             const int my = std::clamp(
                 static_cast<int>(std::lround(static_cast<double>(start_y) +
-                                             static_cast<double>(cancel_pt.y - start_y) * frac)),
+                                             static_cast<double>(target_pt.y - start_y) * frac)),
                 drag_y0, drag_y1);
             if (!ctx.touch->move(0, mx, my)) {
-                drag_ok = false;
+                moved_ok = false;
                 break;
             }
             cur_ax = mx;
@@ -157,10 +213,10 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 ctx.clock->sleep_s(0.014);
             }
         }
-
-        // Step C：至多采 3 帧（~135ms）确认进入明确深红取消态再抬指。
-        // 视觉摇杆红球始终钳位在 cast_pt ± 120*s 环内，因此同时检测 cast_pt 与 cancel_pt（兼顾实机与离线桩件）。
-        if (drag_ok && !ctx.should_stop() && ctx.frames) {
+        if (!moved_ok) {
+            return false;
+        }
+        if (!ctx.should_stop() && ctx.frames) {
             constexpr int kCancelRedMaxPolls = 3;
             constexpr double kCancelRedPollSleepS = 0.045;
             for (int poll = 0; poll < kCancelRedMaxPolls && !ctx.should_stop(); ++poll) {
@@ -181,12 +237,23 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     break;
                 }
                 const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
-                    rcap.value.view(), *ctx.mapper, cancel_pt);
+                    rcap.value.view(), *ctx.mapper, target_pt);
                 if (cancel_chk.is_red_invalid) {
                     cancel_red_confirmed = true;
                     break;
                 }
             }
+        }
+        return true;
+    };
+
+    if (!skip_drag_to_cancel) {
+        drag_ok = drag_and_confirm_red(cancel_pt);
+        // 若鱼塘主方向拖完未变红（如仍停水区或受屏缘所限），立刻切往高余量次优干岸方向二次拉红，避免 3s 落水收竿罚时。
+        if (dynamic_dry_shore_cancel && drag_ok && !cancel_red_confirmed &&
+            !ctx.should_stop() && secondary_cancel_pt.has_value()) {
+            fallback_drag_used = true;
+            drag_ok = drag_and_confirm_red(*secondary_cancel_pt);
         }
     }
 
@@ -236,10 +303,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         (void)polls_used;
         (void)red_confirm_polls;
         (void)cancel_red_confirmed;
+        (void)fallback_drag_used;
         PETIT_DBG_LOG(
             ctx, "[AIM] cancel_cast already_invalid=" + std::to_string(already_invalid ? 1 : 0) +
                      " skip_drag=" + std::to_string(skip_drag_to_cancel ? 1 : 0) +
                      " drag_ok=" + std::to_string(drag_ok ? 1 : 0) +
+                     " fb_drag=" + std::to_string(fallback_drag_used ? 1 : 0) +
                      " red_ok=" + std::to_string(cancel_red_confirmed ? 1 : 0) +
                      " red_polls=" + std::to_string(red_confirm_polls) +
                      " polls=" + std::to_string(polls_used) +
