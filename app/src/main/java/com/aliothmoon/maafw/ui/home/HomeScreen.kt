@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -156,40 +157,47 @@ fun HomeScreen(
                     text = appLabel,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = if (style.isArcFlatLedger) null else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
             actions = {
                 if (announcementBodies.isNotEmpty()) {
                     val scheme = MaterialTheme.colorScheme
-                    val buttonShape = RoundedCornerShape(10.dp)
+                    val buttonShape = RoundedCornerShape(style.radii.button)
+                    // 高度下限 36.dp 与顶栏主标题视觉体量齐平，允许大字号下自适应撑开防裁切；
+                    // TopAppBar 自带 4.dp 水平内边距，减 4.dp 令右缘与下方卡片 pageHorizontalPadding 对齐
                     Surface(
                         shape = buttonShape,
                         color = cardContainerColorOf(scheme, style),
                         border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.85f)),
                         modifier = Modifier
                             .padding(end = (style.layout.pageHorizontalPadding - 4.dp).coerceAtLeast(8.dp))
+                            .heightIn(min = 36.dp)
                             .maaClickable(shape = buttonShape) { announcementVisible = true },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Notifications,
                                 contentDescription = null,
                                 tint = scheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = stringResource(R.string.home_announcement_button),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                             if (hasUnreadAnnouncement) {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(scheme.error),
                                 )

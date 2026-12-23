@@ -180,7 +180,6 @@ private fun TasksContent(
     modifier: Modifier = Modifier,
 ) {
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }
-    var previewExpanded by rememberSaveable { mutableStateOf(true) }
     var activeSubTab by rememberSaveable { mutableStateOf(TasksSubTab.QUEUE) }
     var showLogsDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     val subTabStateHolder = rememberSaveableStateHolder()
@@ -210,12 +209,8 @@ private fun TasksContent(
     val previewResolution = state.previewResolution
     // 坐标只在协程里读：预览随主导航滑动时它逐帧在变，进了组合就是逐帧整页重组 + 跨进程设参数
     val previewBounds = remember { mutableStateOf<Rect?>(null) }
-    LaunchedEffect(previewExpanded) {
-        if (!previewExpanded) previewBounds.value = null
-    }
     val pipEligible = pipOnHome &&
         isActivePage &&
-        previewExpanded &&
         previewContent != null &&
         previewResolution != null &&
         state.runMode == RunMode.BACKGROUND &&
@@ -274,35 +269,19 @@ private fun TasksContent(
                         .padding(top = MaaDesignTokens.Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                 ) {
-                    if (previewExpanded) {
-                        LivePreview(
-                            resolution = state.previewResolution,
-                            running = state.runner.phase.isBusy,
-                            watchdogState = state.watchdogState,
-                            content = previewContent.takeUnless { pipActive },
-                            onEnterFullscreen = onEnterFullscreen,
-                            onCollapse = if (pipActive) null else {
-                                { previewExpanded = false }
-                            },
-                            runMode = state.runMode,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(3f)
-                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
-                            // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
-                            onBoundsChanged = { if (!pipActive) previewBounds.value = it },
-                        )
-                    } else if (!pipActive) {
-                        CollapsedPreviewBar(
-                            running = state.runner.phase.isBusy,
-                            watchdogState = state.watchdogState,
-                            onExpand = { previewExpanded = true },
-                            onEnterFullscreen = onEnterFullscreen.takeIf { previewContent != null },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
-                        )
-                    }
+                    LivePreview(
+                        resolution = state.previewResolution,
+                        running = state.runner.phase.isBusy,
+                        watchdogState = state.watchdogState,
+                        content = previewContent.takeUnless { pipActive },
+                        onEnterFullscreen = onEnterFullscreen,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(3f)
+                            .tourAnchor(TourAnchor.TASKS_PREVIEW),
+                        // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
+                        onBoundsChanged = { if (!pipActive) previewBounds.value = it },
+                    )
 
                     TasksSubTabBar(
                         selectedTab = activeSubTab,
@@ -314,7 +293,7 @@ private fun TasksContent(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(if (previewExpanded) 7f else 1f)
+                            .weight(7f)
                             .tourAnchor(TourAnchor.TASKS_WORKSPACE),
                     ) {
                         // 用 SaveableStateProvider 保活三页签内部 saveable 状态（日志筛选/暂停、队列滚动与成熟度筛选、快捷工具滚动）
