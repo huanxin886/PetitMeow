@@ -592,6 +592,23 @@ PETIT_TEST(cast_anti_windup_strictly_caps_radius_at_95_percent_rmax) {
     EXPECT_TRUE(sat.radius_720 <= kLimit + 1e-6);
 }
 
+PETIT_TEST(cast_anti_windup_honors_fullscreen_max_radius_above_114px) {
+    // 复现 Run 94-98 倒拉空竿：首跳已在 (-27,-140) (r=142.6px > 114px)，传入全屏半径 420px 做向上微调，
+    // 必须沿误差继续向上推进（sy < -140），绝不得被旧 114px 硬限幅倒拉回 (-15,-113)。
+    const auto st = petit::compute_reticle_anti_windup_step(
+        -27.0, -140.0, +4.0, -24.0, 1.0, 1.0, 28.0, 420.0);
+    EXPECT_FALSE(st.saturated);
+    EXPECT_TRUE(st.next_sy < -150.0);
+    EXPECT_TRUE(st.radius_720 > 150.0);
+    EXPECT_TRUE(st.delta_sy < -15.0);
+
+    // 传入 420px 且超限时，应投影至 420px 而非坍缩回 114px。
+    const auto cap420 = petit::compute_reticle_anti_windup_step(
+        -200.0, -370.0, -40.0, -40.0, 1.0, 1.0, 40.0, 420.0);
+    EXPECT_TRUE(cap420.saturated);
+    EXPECT_NEAR(cap420.radius_720, 420.0, 1e-3);
+}
+
 PETIT_TEST(pre_cast_body_heading_alignment_gate_45_deg) {
     // 1. |θ_fish - ψ_body| = 15° <= 45°：不触发多余左摇杆移动。
     {
