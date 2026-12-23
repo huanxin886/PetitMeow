@@ -44,6 +44,7 @@ import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaStyleTokens
 import com.aliothmoon.maafw.theme.WallpaperBackdrop
+import com.aliothmoon.maafw.ui.announcement.AnnouncementCenterScreen
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
 import com.aliothmoon.maafw.ui.cooking.RecipeWorkbenchScreen
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
@@ -259,6 +260,9 @@ internal fun NavGraphBuilder.registerAppSubPages(
     }
     subPage(Routes.RECIPE_WORKBENCH) {
         RecipeWorkbenchScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.ANNOUNCEMENTS) {
+        AnnouncementCenterScreen(onBack = { navController.popBackStack() })
     }
     subPage(Routes.ISLAND_MAP_EDITOR) {
         val context = LocalContext.current

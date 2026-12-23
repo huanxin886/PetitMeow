@@ -78,4 +78,7 @@ object Routes {
 
     /** 兑换码中心（在线同步、自定义管理与批量兑换记录） */
     const val REDEEM_CODES = "redeem_codes"
+
+    /** 在线公告中心（两阶段增量同步、已读管理与安全外链） */
+    const val ANNOUNCEMENTS = "announcements"
 }

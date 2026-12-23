@@ -1210,7 +1210,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予屏幕录制权限（MediaProjection），请先点击授权</string>
 
     <string name="settings_about_independent_title">独立开源声明</string>
-    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于电脑版 MaaPetit 与 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游项目及游戏官方无任何隶属关系。默认关闭遥测与启动自动联网；仅在你主动开启主遥测开关后才匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 6 类场景采集右下角 UID 已涂黑的压缩截图并打 ZIP 上报，随时可关闭撤回。</string>
+    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于电脑版 MaaPetit 与 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游项目及游戏官方无任何隶属关系。默认关闭遥测与截图上传；启动时仅匿名只读拉取公开在线公告（不上传设备或账号信息，可在设置中关闭）；仅在你主动开启主遥测开关后才匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 6 类场景采集右下角 UID 已涂黑的压缩截图并打 ZIP 上报，随时可关闭撤回。</string>
 
     <string name="settings_petit_section">星布喵工具与安全</string>
     <string name="settings_calibration_mode">实机框选 / 采图校准模式</string>
@@ -3775,4 +3775,36 @@
     <string name="recipe_workbench_neighbor_tika">缇卡</string>
     <string name="recipe_workbench_neighbor_yunguo">云果</string>
     <string name="recipe_workbench_neighbor_manna">蛮蛮</string>
+
+    <!-- Online Announcement Center & Popup -->
+    <string name="settings_announcements_auto_fetch">自动拉取在线公告</string>
+    <string name="settings_announcements_auto_fetch_desc">启动时匿名只读检查公开在线公告（不上传设备或账号数据），关闭后仍可在公告中心手动刷新</string>
+    <string name="settings_about_latest_announcements">最新公告</string>
+    <string name="announcement_center_title">公告中心</string>
+    <string name="announcement_action_refresh">刷新</string>
+    <string name="announcement_action_mark_all_read">全部已读</string>
+    <string name="announcement_action_close">关闭</string>
+    <string name="announcement_action_open_link">查看详情</string>
+    <string name="announcement_popup_acknowledge">知道了</string>
+    <string name="announcement_popup_other_unread_fmt">另有 %1$d 条未读公告 · 查看全部</string>
+    <string name="announcement_badge_pinned">置顶</string>
+    <string name="announcement_severity_critical">紧急</string>
+    <string name="announcement_severity_warning">提醒</string>
+    <string name="announcement_severity_info">常规</string>
+    <string name="announcement_status_offline_cache">当前显示离线缓存</string>
+    <string name="announcement_status_syncing">正在同步最新公告…</string>
+    <string name="announcement_status_retry">重试</string>
+    <string name="announcement_last_sync_fmt">上次同步：%1$s</string>
+    <string name="announcement_published_at_fmt">发布于 %1$s</string>
+    <string name="announcement_empty_title">暂无在线公告</string>
+    <string name="announcement_empty_desc">当前没有面向本版本的生效公告，可点击下方按钮手动刷新。</string>
+    <string name="announcement_error_network">网络连接失败，请检查网络或代理设置后重试</string>
+    <string name="announcement_error_http">公告服务暂时不可用，请稍后重试</string>
+    <string name="announcement_error_too_large">服务端返回数据超出安全大小限制，已拒绝加载</string>
+    <string name="announcement_error_schema">公告数据格式异常，已保留本地缓存</string>
+    <string name="announcement_error_untrusted">公告接口地址未通过安全校验</string>
+    <string name="announcement_external_link_title">前往外部网站</string>
+    <string name="announcement_external_link_message_fmt">即将使用浏览器访问外部域名 %1$s，请确认链接安全后再继续。\n\n%2$s</string>
+    <string name="announcement_external_link_continue">继续打开</string>
+    <string name="announcement_unread_badge_desc">有未读公告</string>
 </resources>

@@ -370,6 +370,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         autoCheckHotfix.value = enabled
     }
 
+    override val autoFetchAnnouncements = MutableStateFlow(true)
+
+    override suspend fun setAutoFetchAnnouncements(enabled: Boolean) {
+        autoFetchAnnouncements.value = enabled
+    }
+
     var resetAllDefaultsCalls: Int = 0
         private set
 
@@ -434,5 +440,6 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         fishDetLutUpdateInterval.value = FishDetLutConfig.DEFAULT_UPDATE_INTERVAL
         experimentalTasksEnabled.value = false
         autoCheckHotfix.value = false
+        autoFetchAnnouncements.value = true
     }
 }

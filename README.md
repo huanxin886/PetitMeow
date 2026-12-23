@@ -61,67 +61,42 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 
 ## 功能概览
 
-- **多服启动与完整进服流程**：全局支持切换官服、B 服、国际服与自定义包名，自动拉起游戏、点击标题、处理热更新重拉、拦截白屏与协议弹窗，连续确认主世界界面后开始后续任务。
-- **日常领奖与友邻互动（7 项）**：覆盖飞件箱、活动中心签到领奖（严格避开付费/充值/抽卡/跳转项）、络米足迹、万象收藏图鉴、星空街市日常、内置与自定义礼包码批量兑换，以及自动找友邻聊天（支持 `1` 至 `150` 轮或无限轮直到手动停止）。
-- **五场景自动钓鱼**：支持定点自动钓鱼、海岸巡逻海钓、河道巡逻钓鱼、独立鱼塘沿线钓鱼与星空街市绕桥钓鱼。内置 4 套抛竿策略（默认经典策略，含身体预对准、防撞边限幅、红球早停及钓后保持持竿不再反复开工具栏）、恒速转镜与多分辨率 DPI 自适应、静态背景干扰扣除收线、海钓 3 档智能疾跑、焕彩渔获自动截图（默认遮黑右下角 UID）、友邻来电自动挂断、零饥饿自动补食与本地渔获统计账本。
-- **定时双道沙滩赶海**：沿双道沙滩防涉水巡逻，默认仅拾取贝壳与珊瑚枝、屏蔽雪球、联动钳子赶海，并支持缓存地图校准与二级脱离卡死。
-- **白线砍树、铺路识别与岛屿建图**：支持沿路面白色指引线直接摇果砍树（无需强制开图），识别 7 种昼夜路面材质支撑鱼塘与路线任务；提供岛屿全景建图、增量更新、应用内交互式小地图编辑器（白/黑名单框选、单点编辑、30 步撤销与 `.zip` 导入导出）、虚拟屏透明悬浮小地图与 3D 信标寻路。
-- **常驻探索辅助（11 级优先级调度）**：支持手动跑图伴随辅助或单项独立运行，涵盖自动拾取采集、自动烹饪、自动捕虫、自动钳子赶海、自动节拍演奏、手动抛竿自动收线、零饥饿自动吃食与自动对话推进。
-- **星球蓝图规划与离线预演（实验性 / 只读）**：内置蓝图包管理、三方差异对比、保护区校验与零触控 `dry_run` 拓扑分批预演；实机自动施工当前受标定门禁拦截，仅提供只读规划预演，不执行落指建造。
-- **多后端运行、内置预览与实机校准**：支持 Shizuku（推荐）、Root 与无障碍 + MediaProjection 三种后端；提权模式支持 720P / 1080P 后台虚拟屏及与主屏前台动态迁移，并提供实时预览与重构后的竖向滚动实机校准面板（51 个点位/区域槽位、单槽重置、图标大小预览、单帧四角自动校准与 `.zip` 备份导入导出）。
-- **本地 MCP 服务与独立 BYOK AI 助手**：二者默认关闭、彼此零耦合。本地 MCP 暴露 62 个工具与 6 个只读资源（三档热生效权限、回环 `adb forward` 代理与 Bearer 令牌鉴权）；BYOK AI 助手支持使用用户自有 OpenAI 兼容接口进行人工审批对话、脱敏日志诊断与公告兑换码提取。
-- **护机保护、性能优化与脱敏诊断**：内置退出自动抬手、双音量键 300ms 急停、默认开启的温控降载/暂停与风控弹窗熔断保护；设置页支持实时本机配置四档检测、启动前风险提示（可设永不提示并随时恢复）、按设备核心数限制资源占用（≤ 50%）以及可折叠列式识别精度切换；内置 S0.5 统一 6 件脱敏诊断包（未启动任务也可一键导出）与双开关默认关闭的可选匿名遥测及 6 类涂黑诊断抓图包。
+- **架构与视觉核心（MaaFramework `v6.0.0`）**：零 TCP 进程内 Agent、90 秒空闲 ORT 会话回收与 NNAPI 硬件加速；内置 **9 对双精度 ONNX 视觉模型（18 个文件）** 与 **PP-OCRv6 small**，覆盖简体中文、繁体中文与英文客户端词库；支持 **Ed25519 双层热更新** 与完整用户数据 `.zip` 一键备份。
+- **多服启动、日常领奖与商店补给（15 项）**：全局支持官服、B 服、国际服与自定义包名，覆盖飞件箱、活动中心签到（严避付费/抽卡）、络米足迹（支持定时领取）、万象收藏与全六大类图鉴同步、星空街市日常、星码拜访、礼包码在线同步与分 UID 记忆兑换、打开流星、17 友邻对话、格连商店批量采购/每日卖鱼勾选（硬锁不点出售）与体力食物自动补给。
+- **五场景自动钓鱼**：覆盖定点、海岸（r115–r142 连续 P/PD 巡航与码头脱困）、河道、鱼塘（`inland_seg_v7` 温泉水面与 7 种路面极速连钓）与星空街市绕桥钓鱼。内置 **5 套抛竿策略**（含 `4.0 全时段自适应`）、默认开启的**敲击音频上钩检测 + 动态游戏 UID 音频隔离（同机放歌不干扰）**、星订单巡逻联动、炫彩自动截图（默认遮黑 UID）与便携厨具自动补食。
+- **采集、砍树、采花与制作演奏**：双道沙滩定时赶海（联动钳子/屏蔽雪球）、白线低视角五类分割砍树（`chop_viewgen_seg` + 自动装斧 + 果园选树 + 100 步无树停机）、白线自动采花（`3×3`/`3×2`）、多菜规划自动烹饪（自由烹饪什锦菜/批量探索/榨汁机排鱼排肉/绝不耗炫彩食材）、手工 5 连制作与 24 首内置谱面音频节奏挑战。
+- **离线工作台与统一收获账本**：内置 **杂交花工作台**（多目标求解、产量预测与模拟退火排布）、**食谱工作台**、**图鉴手册** 与 **统一收获账本**（`06:00` 游戏日切分、多账号隔离、`loomix.fun` 直卖 vs 时鱼汤收益对比、自定义动作序列与定时排班）。
+- **多后端运行、实时预览与 5 大远程机器人**：支持 Shizuku（推荐）、Root（含云手机 `uid=0` 保权触控）与无障碍三种后端；提供 720P/1080P 后台虚拟屏、一键无损迁移回主屏、画中画 PiP、悬浮键盘、OLED 纯黑屏保、虚拟屏防 15 FPS 焦点增强与 4 套主题；支持 **QQ 官方机器人 v2 / 微信 ClawBot / Telegram / Discord / KOOK** 远程控制与 **14 个通知渠道**（R1–R5 防串扰）。
+- **本地 MCP、BYOK AI 与自建匿名遥测**：本地 MCP（62 工具 + 6 资源）与 BYOK AI 助手均默认关闭；遥测已全面迁移至自建 `telemetry.petitmeow.cn`（主开关与二级截图开关均严格默认关闭，单次抓图 `<= 250 KiB` 且遮黑 UID）。
 
 <details>
-<summary>查看全部 30 项任务与 8 套一键预设</summary>
+<summary>查看全部 48 项任务、8 大分组、8 套一键预设与 314 项选项</summary>
 
 ### 一键预设（8 套）
 
 | 预设标识 | 中文名称 | 默认编排内容 |
 | :--- | :--- | :--- |
-| `DailyClaims` | 日常领奖一条龙 | 飞件箱 + 活动中心 + 络米足迹 + 万象收藏图鉴 + 星空街市日常（附可选启动 / 兑换码 / 关游戏） |
-| `FixedFishing` | 定点自动钓鱼 | `PetitFixedFishing` 默认 20 竿，开启自动瞄准、`v034_classic` 抛竿、补食、渔获识别与红线温和脉冲 |
-| `CoastalFishing` | 海岸巡逻海钓 | `PetitCoastalFishing` 正常钓鱼预设（`PatrolOnly = off`），默认往返巡逻、`smart` 智能疾跑、`v034_classic` 抛竿、地图定位与缓存导航 |
-| `CoastalPatrolAcceptance` | 纯海岸巡逻验收（零开图不钓鱼） | 专用巡海回归预设（`PatrolOnly = on`、关闭开图与缓存图），用于独立验证海岸巡逻与栈桥绕行 |
-| `CoastalPickup` | 定时自动赶海 | `PetitCoastalPickup` 默认 5 分钟、仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海 |
-| `ExplorationFull` | 常驻探索全开 | `PetitExplorationAssist` 开启节拍演奏、对话、吃食、收线、拾取、跳跃、钳子、捕虫、烹饪 9 项伴随辅助 |
-| `AutoWoodcutting` | 白线砍树 | `PetitAutoWoodcutting` 默认 `shake_then_chop` 沿白线自动摇果与砍树（附可选启动 / 关游戏） |
-| `InlandLakeFishing` | 鱼塘沿线钓鱼 | `PetitInlandLakeFishing` 默认 `white_line` 路面材质与 `v034_classic` 抛竿策略沿鱼塘巡航钓鱼 |
+| `DailyClaims` | 日常领奖一条龙 | 飞件箱 + 活动中心 + 络米足迹 + 万象收藏图鉴 + 星空街市日常（可选附带启动 / 兑换码 / 关游戏） |
+| `FixedFishing` | 定点自动钓鱼 | 面向水面持竿即开（默认 20 竿）：自动瞄准、ONNX 鱼影、音频上钩、自动吃食与红线温和脉冲 |
+| `CoastalFishing` | 海岸巡逻海钓 | 岛上任意位置一键开钓（默认 20 条 / 15 分钟往返）：连续 P/PD 巡航、码头脱困与星订单联动 |
+| `CoastalPatrolAcceptance` | 纯海岸巡逻验收 | 零开图不钓鱼专用回归方案，用于验证海岸巡逻与栈桥绕行 |
+| `CoastalPickup` | 定时自动赶海 | 默认沿双道沙滩巡逻 5 分钟，仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海 |
+| `ExplorationFull` | 常驻探索全开 | 开启节拍、对话、吃食、收线、拾取、跳跃、钳子、捕虫、烹饪 9 项伴随辅助 |
+| `AutoWoodcutting` | 自动砍树 | 沿白线自动摇果与砍树并拾取，无需建图（支持自动装斧与果园选树） |
+| `InlandLakeFishing` | 鱼塘沿线钓鱼 | 沿白线或 7 种路面材质巡航鱼塘，默认 15 分钟或 20 条停止 |
 
-### 任务清单（30 项 · 6 大分组 · 184 个选项）
+### 8 大分组与 48 项任务总览（共 314 项选项）
 
-| 分组 | # | Task 名 | 中文名称 | 说明 |
-| :--- | ---: | :--- | :--- | :--- |
-| **游戏启停** (`game_control`) | 1 | `PetitStartApp` | 启动并进入星布谷地 | 按全局 `Game_ClientServer` 拉起官服 / B 服 / 国际服 / 自定义包名，串联进服状态机并确认主世界界面 |
-| | 2 | `PetitStopApp` | 关闭星布谷地 | 按白名单停止目标游戏进程（联动 `Game_ClientServer`） |
-| **日常领取** (`routine`) | 3 | `PetitClaimMail` | 领取飞件箱 | 依次领取日常飞件与系统飞件，可选删除已读 |
-| | 4 | `PetitClaimEvents` | 活动中心签到与领奖 | 遍历红点页签与七日七盏茶，严格排除购买 / 充值 / 前往 / 解锁 / 兑换 / 抽取 / 祈愿 |
-| | 5 | `PetitClaimFootprints` | 领取络米足迹 | 自动定位并循环领取常驻与每日足迹奖励 |
-| | 6 | `PetitClaimEncyclopedia` | 领取万象收藏图鉴 | 扫描礼物角标并领取已完成图鉴奖励 |
-| | 7 | `PetitClaimBazaarDaily` | 领取星空街市日常 | 自动领取星空街市日常面板奖励 |
-| | 8 | `PetitRedeemCodes` | 批量兑换礼包码 | 读取内置 11 个公测码 + 自定义码并汇总结果 |
-| | 9 | `PetitNpcChat` | 友邻 NPC 对话 | 17 位友邻预设、8 档轮次（`1`～`150` 或 `infinite` 无限手动停）与重锁等待 |
-| **钓鱼与赶海** (`periodic`) | 10 | `PetitFixedFishing` | 定点自动钓鱼 | 支持 4 套抛竿策略、品质筛选、背景差分收线、焕彩截图与自动补食 |
-| | 11 | `PetitCoastalFishing` | 海岸巡逻海钓 | 多光照海岸往返 / 单程寻鱼海钓，支持 4 套抛竿、3 档疾跑、二级脱卡与钓后保持持竿 |
-| | 12 | `PetitRiverFishing` | 河道巡逻钓鱼 | 内陆河道沿岸巡逻钓鱼，支持 4 套抛竿策略与焕彩截图 |
-| | 13 | `PetitInlandLakeFishing` | 鱼塘沿线钓鱼 | 独立鱼塘沿线巡航钓鱼，支持 7 种路面材质识别、浮漂落水确认、有界回线与 4 套抛竿策略 |
-| | 14 | `PetitBazaarBridgeFishing` | 星空街市绕桥钓鱼 | H 形路线四桥角巡航，支持 4 套抛竿策略与避让其他玩家 |
-| | 15 | `PetitCoastalPickup` | 定时自动赶海 | 双道沙滩防涉水拾取贝壳与珊瑚枝、屏蔽雪球、联动钳子、缓存地图校准与二级脱卡 |
-| **地图与采集** (`mapping`) | 16 | `PetitIslandMapInit` | 初始化岛屿地图 | 最大放大平面逐格拼接与地形融合（提权自动双指缩放，无障碍提示手动缩放） |
-| | 17 | `PetitIslandMapUpdate` | 增量更新岛屿地图 | 刚体配准重采样至既有全景帧，100% 保留 `user_overrides.json` |
-| | 18 | `PetitPlanetBlueprintBuild` | 星球蓝图自动建设（实验性） | **实验性 / 仅只读规划预演**：蓝图包管理、三方差异对比、保护区校验与零触控 `dry_run` 预演（自动施工受标定门禁拦截） |
-| **常驻探索辅助** (`assist`) | 19 | `PetitExplorationAssist` | 综合常驻探索辅助 | 11 级优先级并发调度，含互斥与冷却保护期 |
-| | 20 | `PetitAutoCooking` | 自动烹饪 | 跳过烹饪动画、蓝品放行并确认出锅奖励 |
-| | 21 | `PetitAutoPickup` | 自动拾取 / 采集 | 交互胶囊识别 + 本地文字门控、雪球屏蔽与黑白名单 |
-| | 22 | `PetitAutoBugCatch` | 自动捕虫 | 识别捕虫提示并 0.42s 蓄力松手捕获 |
-| | 23 | `PetitAutoTongs` | 自动钳子赶海 | 识别赶海钳提示并 0.42s 蓄力松手捕获 |
-| | 24 | `PetitAutoRhythm` | 自动节拍演奏 | 30 FPS 适配，听音记录姿态并三键回放 |
-| | 25 | `PetitAutoReel` | 手动抛竿自动收线 | 手动抛竿后自动监测咬钩并脉冲控线收竿 |
-| | 26 | `PetitAutoEat` | 零饥饿自动吃食 | 双轨检测 0 体力与低体力提示，过饱自动取消 |
-| | 27 | `PetitAutoDialogue` | 自动对话推进 | 识别对话气泡并推进，遇到分支选项默认暂停 |
-| | 28 | `PetitAutoNavigate` | 自动信标寻路 | 3D 靶心信标追踪、俯仰自适应、自动寻海与卡死绕行 |
-| | 29 | `PetitAutoWoodcutting` | 白线砍树 | 沿路面白色指引线直采（5 档树种模式），同时兼容岛屿全景缓存与框选名单 |
-| **开发与调试** (`developer`) | 30 | `PetitInspectUI` | 界面诊断快照 | 纯离线保存诊断图像与识别报告至本地 `debug/inspect/` |
+1. **游戏启停** (`game_control`, 2)：`PetitStartApp`、`PetitStopApp`
+2. **日常领取** (`routine`, 13)：`PetitClaimMail`、`PetitClaimEvents`、`PetitClaimFootprints`、`PetitClaimEncyclopedia`、`PetitAlbumSync`、`PetitClaimBazaarDaily`、`PetitVisitStarCode`、`PetitRedeemCodes`、`PetitOpenMeteors`、`PetitNpcChat`、`PetitShopBulkBuy`、`PetitGlenSellDailyFish`、`PetitStaminaResupply`
+3. **自动钓鱼** (`periodic`, 5)：`PetitFixedFishing`、`PetitCoastalFishing`、`PetitRiverFishing`、`PetitInlandLakeFishing`、`PetitBazaarBridgeFishing`
+4. **采集与赶海** (`gathering`, 6)：`PetitCoastalPickup`、`PetitAutoTongs`、`PetitAutoBugCatch`、`PetitAutoPickup`、`PetitAutoWoodcutting`、`PetitAutoFlowerPicking`
+5. **制作与演奏** (`crafting`, 4)：`PetitAutoCooking`、`PetitAssistCrafting`、`PetitAutoRhythm`、`PetitRhythmChallenge`
+6. **地图与实用工具** (`mapping`, 6)：`PetitIslandMapInit`、`PetitIslandMapUpdate`、`PetitPlanetBlueprintBuild`、`PetitAutoNavigate`、`PetitAutoRecovery`、`PetitCustomSequence`
+7. **常驻探索辅助** (`assist`, 4)：`PetitExplorationAssist`、`PetitAutoReel`、`PetitAutoEat`、`PetitAutoDialogue`
+8. **开发与调试** (`developer`, 8)：`PetitInspectUI` + 7 项实验性扩展日常（`PetitExtStarAnchor`、`PetitExtYunguoCommission`、`PetitExtCropMarket`、`PetitExtPhoto78`、`PetitExtRebelStone`、`PetitExtNpcGift`、`PetitExtLucaTree`）
+
+> 逐项详细参数与避坑提速技巧请查阅 [完整用户手册](docs/zh/user/manual.md)。
 
 </details>
 
@@ -157,7 +132,7 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 
 ## 文档导航
 
-- 用户文档：[完整用户手册](docs/zh/user/manual.md) · [后端配置指南](docs/zh/user/setup-backends.md) · [实机校准指南](docs/zh/user/calibration-guide.md) · [本地 MCP 使用指南](docs/zh/user/mcp-guide.md)
+- 用户文档：[完整用户手册](docs/zh/user/manual.md) · [后端配置指南](docs/zh/user/setup-backends.md) · [实机校准指南](docs/zh/user/calibration-guide.md) · [远程控制与通知指南](docs/zh/user/qqbot-guide.md) · [本地 MCP 使用指南](docs/zh/user/mcp-guide.md)
 - 开发参考：[构建指南](BUILDING.md) · [系统架构与目录导览](docs/zh/dev/architecture.md) · [CI / CD 工作流说明](docs/zh/dev/ci-workflows.md) · [移动端资产与寻路索引](docs/zh/dev/mobile-asset-and-nav-index.md) · [文档总目录](docs/README.md)
 
 ## 交流与参与开发
@@ -173,10 +148,10 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 - [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp)（`AGPL-3.0-only`）：Android 宿主客户端基础框架。
 - [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit)（`AGPL-3.0-only`）：核心视觉算法参考、通用无键帽模板与公测兑换码清单。
 - [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB)（`GPL-3.0-only`）：钓鱼咬钩图标（`bite_icon.png`）与红线张力防断线检测思路。
-- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework)（`LGPL-3.0-only`）：跨平台图像识别与自动化核心运行时。
+- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework)（`LGPL-3.0-only`）：跨平台图像识别与自动化核心运行时（`v6.0.0`）。
 - [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets)（`MIT`） / [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)（`Apache-2.0`）：离线文字识别组件与词典。
 - [RikkaApps/Shizuku](https://github.com/RikkaApps/Shizuku)：免 Root ADB 提权运行时。
-- [getsentry/sentry-java](https://github.com/getsentry/sentry-java)（`sentry-android-core`，`MIT`）：默认关闭的可选匿名崩溃与脱敏失败诊断 SDK。
+- 自建遥测端点 `telemetry.petitmeow.cn`：双开关严格默认关闭的可选匿名崩溃与脱敏失败诊断上报（自 `v0.3.7-beta.4` 起替代 Sentry Cloud）。
 
 ### 贡献者（本项目与上游源版）
 

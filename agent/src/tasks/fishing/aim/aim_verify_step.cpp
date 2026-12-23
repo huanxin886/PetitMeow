@@ -326,7 +326,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const bool high_conf_solid_fast_release =
                     (v037_nudges >= 1 || remain_s < 0.85) && (nudge_edge_saturated || remain_s < 0.65 || below_dy_ok) &&
                     (rbh.state == BobberState::Hit) && is_verified_solid_reticle(rbh, d_body_720) &&
-                    (!rbh.ai_used || rbh.ai_confidence >= 0.84) && (nearby_d_720 <= 46.0) &&
+                    (!rbh.ai_used || rbh.ai_confidence >= 0.84) && (nearby_d_720 <= hot.solid_zero_nudge_max_dist_720) &&
                     (drift_720 <= eff_v037_release_max_drift_720);
                 const double nearby_dy_720 = std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s;
                 const bool inner_shore_edge_solid =
@@ -355,8 +355,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     in_flight_moves.empty() ||
                     ((post_det_now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
                 if (!nudge_edge_saturated && first_nudge_bobber.has_value() && drift_720 < 2.0 &&
-                    total_nudge_move_720 < 4.0 &&
-                    (v037_nudges >= 2 || (v037_nudges >= 1 && nudge_settled_for_sat &&
+                    total_nudge_move_720 < 4.0 && nudge_settled_for_sat &&
+                    (v037_nudges >= 2 || (v037_nudges >= 1 &&
                      (is_stick_pinned_at_drag_edge() || std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85)))) {
                     nudge_edge_saturated = true;
                 }
@@ -401,8 +401,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                      rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85 &&
                      nearby_d_720 <= 32.0 && ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
                     ((nearby_d_720 <= core_release_r_720) &&
-                     (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) &&
-                     (!rbh.ai_used || rbh.ai_confidence >= 0.65));
+                     (nudge_edge_saturated || remain_s < 0.65 || (v037_nudges >= 1 ? below_dy_ok : zero_nudge_dy_ok)) &&
+                     (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) && (!rbh.ai_used || rbh.ai_confidence >= 0.65));
                 const double nudge_thresh_720 = (valid_lead_speed && v_sp_720 >= 18.0) ? 16.0 : 18.0;
                 const double max_off_720 = (valid_lead_speed && v_sp_720 >= 18.0)
                     ? std::max(nearby_d_720, pred_d_720)

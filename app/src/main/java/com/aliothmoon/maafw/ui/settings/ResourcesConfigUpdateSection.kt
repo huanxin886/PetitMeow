@@ -148,6 +148,16 @@ internal fun ResourcesConfigUpdateSection(
             }
         }
 
+        SettingSearchTarget(SettingAnchors.AUTO_FETCH_ANNOUNCEMENTS) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_announcements_auto_fetch),
+                icon = MaaIcons.Announcement,
+                info = stringResource(R.string.settings_announcements_auto_fetch_desc),
+                checked = settingsState.autoFetchAnnouncements,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoFetchAnnouncements(it)) },
+            )
+        }
+
         MaaExpandableSettingRow(
             title = stringResource(R.string.config_backup_drawer_title),
             expanded = backupExpanded,

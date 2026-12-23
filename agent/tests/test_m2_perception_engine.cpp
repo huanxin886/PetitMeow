@@ -600,13 +600,78 @@ PETIT_TEST(M2ProbeStrictNoSilentFallbackRollbackAndWorkerExceptions) {
         EXPECT_EQ(calls, 0);
     }
 
-    // 5. Shift Left：NNAPI 运行期安全门控单测（防止 Android 15 / x86_64 模拟器缺失同 ABI libneuralnetworks.so 触发 SIGSEGV）。
+    // 5. Shift Left：NNAPI 运行期安全门控、前置探测判定与惰性单次探针状态机单测。
     EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(false, true, true, 2u, false));
     EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 2u, true));
     EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, false, false, 0u, false));
     EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, false, 2u, false));
     EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 0u, false));
     EXPECT_TRUE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 1u, false));
+
+    EXPECT_FALSE(should_probe_android_nnapi(/*append_symbol_found=*/false, /*is_x86_abi=*/false, /*env_disabled=*/false));
+    EXPECT_FALSE(should_probe_android_nnapi(/*append_symbol_found=*/true, /*is_x86_abi=*/true, /*env_disabled=*/false));
+    EXPECT_FALSE(should_probe_android_nnapi(/*append_symbol_found=*/true, /*is_x86_abi=*/false, /*env_disabled=*/true));
+    EXPECT_FALSE(should_probe_android_nnapi(/*append_symbol_found=*/true, /*is_x86_abi=*/true, /*env_disabled=*/true));
+    EXPECT_TRUE(should_probe_android_nnapi(/*append_symbol_found=*/true, /*is_x86_abi=*/false, /*env_disabled=*/false));
+
+    EXPECT_TRUE(is_nnapi_disabled_env_value("1"));
+    EXPECT_TRUE(is_nnapi_disabled_env_value("true"));
+    EXPECT_TRUE(is_nnapi_disabled_env_value("TRUE"));
+    EXPECT_TRUE(is_nnapi_disabled_env_value("Yes"));
+    EXPECT_TRUE(is_nnapi_disabled_env_value("  yes \t"));
+    EXPECT_FALSE(is_nnapi_disabled_env_value(""));
+    EXPECT_FALSE(is_nnapi_disabled_env_value("0"));
+    EXPECT_FALSE(is_nnapi_disabled_env_value("false"));
+    EXPECT_FALSE(is_nnapi_disabled_env_value("no"));
+
+    // 惰性单次探针：构造期零探测；重复及并发调用仅触发一次并缓存真/假结果；无符号时恒零探测。
+    {
+        LazyOnceBool probe_ok;
+        std::atomic<int> ok_calls{0};
+        EXPECT_FALSE(probe_ok.evaluated());
+        EXPECT_EQ(ok_calls.load(), 0);
+        auto eval_ok = [&]() {
+            return probe_ok.evaluate([&]() noexcept {
+                ok_calls.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            });
+        };
+        std::thread t1([&]() { EXPECT_TRUE(eval_ok()); });
+        std::thread t2([&]() { EXPECT_TRUE(eval_ok()); });
+        EXPECT_TRUE(eval_ok());
+        t1.join();
+        t2.join();
+        EXPECT_TRUE(probe_ok.evaluated());
+        EXPECT_EQ(ok_calls.load(), 1);
+
+        LazyOnceBool probe_fail;
+        std::atomic<int> fail_calls{0};
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_FALSE(probe_fail.evaluate([&]() noexcept {
+                fail_calls.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }));
+        }
+        EXPECT_TRUE(probe_fail.evaluated());
+        EXPECT_EQ(fail_calls.load(), 1);
+
+        LazyOnceBool probe_gated;
+        std::atomic<int> gated_calls{0};
+        auto check_gated = [&](bool sym_present) {
+            return sym_present && probe_gated.evaluate([&]() noexcept {
+                gated_calls.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            });
+        };
+        EXPECT_FALSE(check_gated(false));
+        EXPECT_FALSE(check_gated(false));
+        EXPECT_FALSE(probe_gated.evaluated());
+        EXPECT_EQ(gated_calls.load(), 0);
+    }
+
+    if (!OrtRuntime::instance().nnapi_symbol_present()) {
+        EXPECT_FALSE(OrtRuntime::instance().nnapi_available());
+    }
 
     // 6. 宿主机真实 ORT：禁止 NNAPI 探针静默回退 + 重载失败保护既有会话不丢失。
     const fs::path repo_res = resolve_repo_res_dir();

@@ -552,11 +552,12 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     ai_load_opts.lazy_load = true;
     coastal_ai.configure_lazy(resolver, ai_load_opts);
 
-    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销。
+    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销；
+    // 启动日志仅检查符号存在性，避免在启动期/零模型任务中提前 dlopen libneuralnetworks.so 拉起 HwBinder 线程。
     const auto& ort_rt = petit::OrtRuntime::instance();
     const std::string ort_tag = ort_rt.available()
         ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()) +
-           (ort_rt.nnapi_available() ? "+nnapi" : ""))
+           (ort_rt.nnapi_symbol_present() ? "+nnapi(lazy)" : ""))
         : ("degraded:" + ort_rt.last_error());
 
     const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()

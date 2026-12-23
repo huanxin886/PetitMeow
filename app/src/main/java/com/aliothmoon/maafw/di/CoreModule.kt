@@ -8,6 +8,8 @@ import androidx.datastore.dataStoreFile
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.SystemApkInstaller
+import com.aliothmoon.maafw.announcement.AnnouncementRepository
+import com.aliothmoon.maafw.announcement.AnnouncementStore
 import com.aliothmoon.maafw.config.DataStoreUserConfigurationStore
 import com.aliothmoon.maafw.config.MirroringUserConfigurationSerializer
 import com.aliothmoon.maafw.config.UserConfigurationStore
@@ -77,4 +79,8 @@ val coreModule = module {
     single { LocalizedTextRenderer(androidContext()) }
     // 贡献者仓库单例化，便于主进程 onTrimMemory 统一回收内存头像缓存且避免设置页重复构造客户端
     single { ContributorsRepository(androidContext(), get()) }
+
+    // 在线公告持久化与两阶段增量同步仓库：进程级单例，供首页红点、启动弹窗与公告中心共享状态
+    single { AnnouncementStore(androidContext()) }
+    single { AnnouncementRepository(store = get(), httpClientHelper = get(), appSettings = get()) }
 }

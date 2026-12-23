@@ -416,6 +416,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _autoCheckHotfix = MutableStateFlow(defaults.autoCheckHotfix.toBoolean())
     override val autoCheckHotfix: StateFlow<Boolean> = _autoCheckHotfix.asStateFlow()
 
+    private val _autoFetchAnnouncements = MutableStateFlow(defaults.autoFetchAnnouncements.toBoolean())
+    override val autoFetchAnnouncements: StateFlow<Boolean> = _autoFetchAnnouncements.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -565,6 +568,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
         _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
         _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
+        _autoFetchAnnouncements.value = s.autoFetchAnnouncements.toBoolean()
     }
 
     suspend fun setStartupBackend(backend: RemoteBackend) = with(AppSettingsSchema) {
@@ -997,6 +1001,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override suspend fun setAutoCheckHotfix(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[autoCheckHotfix] = enabled.toString() }
         _autoCheckHotfix.value = enabled
+    }
+
+    override suspend fun setAutoFetchAnnouncements(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoFetchAnnouncements] = enabled.toString() }
+        _autoFetchAnnouncements.value = enabled
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

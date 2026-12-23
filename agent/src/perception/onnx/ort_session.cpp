@@ -290,26 +290,43 @@ bool is_xnnpack_disabled_by_env() noexcept {
     return v != nullptr && std::strcmp(v, "1") == 0;
 }
 
+bool is_nnapi_disabled_by_env() noexcept {
+    const char* v = std::getenv("PETIT_ORT_DISABLE_NNAPI");
+    return v != nullptr && is_nnapi_disabled_env_value(v);
+}
+
 #ifdef __ANDROID__
 bool probe_android_nnapi_runtime_ready() noexcept {
 #if defined(__x86_64__) || defined(__i386__)
-    return OrtRuntime::is_nnapi_runtime_safe_for_abi(
-        /*append_symbol_found=*/true, /*system_lib_loaded=*/false,
-        /*core_symbols_present=*/false, /*device_count=*/0u, /*is_x86_abi=*/true);
+    return should_probe_android_nnapi(
+        /*append_symbol_found=*/true, /*is_x86_abi=*/true, is_nnapi_disabled_by_env());
 #else
-    ::dlerror();
-    void* nn_handle = ::dlopen("libneuralnetworks.so", RTLD_LAZY | RTLD_LOCAL);
-    if (nn_handle == nullptr) {
+    if (!should_probe_android_nnapi(
+            /*append_symbol_found=*/true, /*is_x86_abi=*/false, is_nnapi_disabled_by_env())) {
+        return false;
+    }
+    int dlopen_flags = RTLD_LAZY | RTLD_LOCAL;
+#ifdef RTLD_NODELETE
+    dlopen_flags |= RTLD_NODELETE;
+#endif
+    // 句柄常驻进程生命周期，严禁 ::dlclose：ANeuralNetworks_getDeviceCount 会拉起 QTI/厂商 HIDL HwBinder 线程，
+    // 卸载 libneuralnetworks.so 会回收代码/只读页导致后台 HwBinder 线程触发 SIGSEGV (SEGV_ACCERR)。
+    // 使用函数局部静态 lambda 保证即使被并发直接调用也具备线程安全一次性初始化语义。
+    static void* const s_nn_handle = [dlopen_flags]() noexcept -> void* {
+        ::dlerror();
+        return ::dlopen("libneuralnetworks.so", dlopen_flags);
+    }();
+    if (s_nn_handle == nullptr) {
         return OrtRuntime::is_nnapi_runtime_safe_for_abi(
             /*append_symbol_found=*/true, /*system_lib_loaded=*/false,
             /*core_symbols_present=*/false, /*device_count=*/0u, /*is_x86_abi=*/false);
     }
-    void* sym_get_count = ::dlsym(nn_handle, "ANeuralNetworks_getDeviceCount");
-    void* sym_get_dev = ::dlsym(nn_handle, "ANeuralNetworks_getDevice");
-    void* sym_feat = ::dlsym(nn_handle, "ANeuralNetworksDevice_getFeatureLevel");
-    void* sym_model = ::dlsym(nn_handle, "ANeuralNetworksModel_create");
-    void* sym_comp = ::dlsym(nn_handle, "ANeuralNetworksCompilation_create");
-    void* sym_exec = ::dlsym(nn_handle, "ANeuralNetworksExecution_create");
+    void* sym_get_count = ::dlsym(s_nn_handle, "ANeuralNetworks_getDeviceCount");
+    void* sym_get_dev = ::dlsym(s_nn_handle, "ANeuralNetworks_getDevice");
+    void* sym_feat = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getFeatureLevel");
+    void* sym_model = ::dlsym(s_nn_handle, "ANeuralNetworksModel_create");
+    void* sym_comp = ::dlsym(s_nn_handle, "ANeuralNetworksCompilation_create");
+    void* sym_exec = ::dlsym(s_nn_handle, "ANeuralNetworksExecution_create");
     const bool core_syms_ok = (sym_get_count != nullptr && sym_get_dev != nullptr &&
                                sym_feat != nullptr && sym_model != nullptr &&
                                sym_comp != nullptr && sym_exec != nullptr);
@@ -323,7 +340,6 @@ bool probe_android_nnapi_runtime_ready() noexcept {
             device_count = 0u;
         }
     }
-    ::dlclose(nn_handle);
     return OrtRuntime::is_nnapi_runtime_safe_for_abi(
         /*append_symbol_found=*/true, /*system_lib_loaded=*/true,
         core_syms_ok, device_count, /*is_x86_abi=*/false);
@@ -372,6 +388,7 @@ struct OrtRuntime::Impl {
     bool owns_lib = false;
     const ::OrtApi* api = nullptr;
     OrtAppendNnapiFn append_nnapi = nullptr;
+    LazyOnceBool nnapi_runtime_probe;
     ::OrtEnv* env = nullptr;
     ::OrtMemoryInfo* cpu_mem_info = nullptr;
     std::uint32_t api_version = 0;
@@ -379,6 +396,17 @@ struct OrtRuntime::Impl {
     std::string last_error;
     bool available = false;
 };
+
+bool is_nnapi_disabled_env_value(std::string_view value) noexcept {
+    const std::string_view trimmed = common::trim_ascii_view(value);
+    return trimmed == "1" || common::ieq_ascii(trimmed, "true") || common::ieq_ascii(trimmed, "yes");
+}
+
+bool should_probe_android_nnapi(bool append_symbol_found,
+                                bool is_x86_abi,
+                                bool env_disabled) noexcept {
+    return append_symbol_found && !is_x86_abi && !env_disabled;
+}
 
 OrtRuntime& OrtRuntime::instance() {
     static OrtRuntime runtime;
@@ -397,15 +425,11 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (!loaded || get_api_base == nullptr) {
         return;
     }
-#ifdef __ANDROID__
-    if (impl_->append_nnapi != nullptr && !probe_android_nnapi_runtime_ready()) {
-        impl_->append_nnapi = nullptr;
-    }
-#endif
 
     const ::OrtApiBase* base = get_api_base();
     if (base == nullptr) {
         impl_->last_error = "OrtGetApiBase returned nullptr";
+        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -420,6 +444,7 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (api == nullptr) {
         impl_->last_error = "OrtApiBase::GetApi(17) returned nullptr (runtime version='" +
                             impl_->version_string + "')";
+        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -427,6 +452,7 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
 
     ::OrtEnv* env = nullptr;
     if (!consume_status(api, api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "petit_agent", &env), &impl_->last_error)) {
+        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -436,6 +462,7 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (!consume_status(api, api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem_info),
                         &impl_->last_error)) {
         api->ReleaseEnv(env);
+        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -461,11 +488,26 @@ OrtRuntime::~OrtRuntime() {
         impl_->api->ReleaseEnv(impl_->env);
         impl_->env = nullptr;
     }
+    impl_->append_nnapi = nullptr;
     impl_->available = false;
 }
 
 bool OrtRuntime::available() const noexcept { return impl_ && impl_->available; }
-bool OrtRuntime::nnapi_available() const noexcept { return impl_ && impl_->available && impl_->append_nnapi != nullptr; }
+bool OrtRuntime::nnapi_symbol_present() const noexcept {
+    return impl_ && impl_->available && impl_->append_nnapi != nullptr;
+}
+bool OrtRuntime::nnapi_available() const noexcept {
+    if (!nnapi_symbol_present()) {
+        return false;
+    }
+    return impl_->nnapi_runtime_probe.evaluate([]() noexcept {
+#ifdef __ANDROID__
+        return probe_android_nnapi_runtime_ready();
+#else
+        return !is_nnapi_disabled_by_env();
+#endif
+    });
+}
 bool OrtRuntime::is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
                                                bool system_lib_loaded,
                                                bool core_symbols_present,
@@ -707,8 +749,8 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
 
         ActiveExecutionProvider attached_ep = ActiveExecutionProvider::Cpu;
         if (target_ep == ActiveExecutionProvider::Nnapi) {
-            if (runtime.impl_->append_nnapi == nullptr) {
-                err = "NNAPI execution provider symbol unavailable";
+            if (!runtime.nnapi_available() || runtime.impl_->append_nnapi == nullptr) {
+                err = "NNAPI execution provider unavailable";
                 return nullptr;
             }
             if (!consume_status(api, runtime.impl_->append_nnapi(opts.get(), nnapi_flags), &err)) {
@@ -771,7 +813,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         if (!allow_ep_fallback) {
             if (!runtime.nnapi_available()) {
                 return Result<void>::failure(ErrorCode::ModelEpFallback,
-                                             "NNAPI execution provider symbol unavailable");
+                                             "NNAPI execution provider unavailable");
             }
             ep_chain = {ActiveExecutionProvider::Nnapi};
         } else {

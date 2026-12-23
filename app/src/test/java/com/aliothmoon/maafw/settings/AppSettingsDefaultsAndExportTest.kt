@@ -37,6 +37,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.experimentalTasksEnabled)
         assertEquals("true", defaults.volumeKeyEmergencyStop)
         assertEquals("false", defaults.blackScreensaverAutoEnabled)
+        assertEquals("true", defaults.autoFetchAnnouncements)
     }
 
     @Test
@@ -78,6 +79,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "experimentalTasksEnabled is a local safety guardrail toggle and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.experimentalTasksEnabled.name in portableKeys,
+        )
+        assertFalse(
+            "autoFetchAnnouncements is a local network/privacy preference and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.autoFetchAnnouncements.name in portableKeys,
         )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
@@ -196,8 +201,12 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
         gateway.setBlackScreensaverAutoEnabled(true)
         assertTrue(gateway.blackScreensaverAutoEnabled.value)
+        assertTrue(gateway.autoFetchAnnouncements.value)
+        gateway.setAutoFetchAnnouncements(false)
+        assertFalse(gateway.autoFetchAnnouncements.value)
         gateway.resetAllDefaults()
         assertTrue(gateway.volumeKeyEmergencyStop.value)
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
+        assertTrue(gateway.autoFetchAnnouncements.value)
     }
 }

@@ -49,6 +49,7 @@ data class SettingsUiState(
     val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
     val experimentalTasksEnabled: Boolean = false,
     val volumeKeyEmergencyStop: Boolean = true,
+    val autoFetchAnnouncements: Boolean = true,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -165,6 +166,7 @@ sealed interface SettingsIntent {
     data object VerifyCdk : SettingsIntent
     data class SetAutoCheckUpdate(val enabled: Boolean) : SettingsIntent
     data class SetAutoDownloadUpdate(val enabled: Boolean) : SettingsIntent
+    data class SetAutoFetchAnnouncements(val enabled: Boolean) : SettingsIntent
     data class SetPipOnHome(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitEnabled(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent

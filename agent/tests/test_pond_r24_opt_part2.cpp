@@ -378,6 +378,49 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
           "unready fish_det must not enable ONNX pre-seg check");
     check(!should_use_onnx_pre_seg_fish_check(true, true, true, false),
           "single-core low-end device (allow_parallel=false) must stay on lightweight CV");
+
+    // 11. Run 100 回归：局部裁窗检鱼同步主追踪守卫（85px 邻鱼拦截、金鱼锁、纵向包络与首帧 220px 重标定）
+    const Point tracked_pt{500, 320};
+    const Point feet_pt{640, 460};
+    const std::vector<PondLocalSyncCandidate> far_neighbor_only = {
+        {Point{600, 320}, false, true},   // 距原锚 100px > 85px 邻鱼
+        {Point{505, 610}, false, true},   // cy=610 > 580 纵向越界
+        {Point{510, 325}, false, false},  // 不可达
+    };
+    check(!select_pond_local_sync_fish_idx(
+               far_neighbor_only, tracked_pt, false, feet_pt, 1.0,
+               /*saw_live_fish=*/true, 250.0, "all")
+               .has_value(),
+          "saw_live=true must reject >85px neighbor, cy>580, and unreachable candidates");
+
+    const std::vector<PondLocalSyncCandidate> gold_vs_normal = {
+        {Point{508, 322}, false, true},
+        {Point{540, 320}, true, true},
+    };
+    const auto picked_gold = select_pond_local_sync_fish_idx(
+        gold_vs_normal, tracked_pt, /*tracked_is_gold=*/true, feet_pt, 1.0,
+        /*saw_live_fish=*/true, 250.0, "gold_first");
+    check(picked_gold.has_value() && *picked_gold == 1u,
+          "gold_first tracking a gold fish must prefer gold candidate over closer normal fish");
+
+    const std::vector<PondLocalSyncCandidate> normal_only = {{Point{508, 322}, false, true}};
+    check(!select_pond_local_sync_fish_idx(
+               normal_only, tracked_pt, /*tracked_is_gold=*/true, feet_pt, 1.0,
+               /*saw_live_fish=*/true, 250.0, "gold_first")
+               .has_value(),
+          "gold_first tracking a gold fish must not silently downgrade to normal fish");
+    check(!select_pond_local_sync_fish_idx(
+               normal_only, tracked_pt, false, feet_pt, 1.0,
+               /*saw_live_fish=*/true, 250.0, "golden")
+               .has_value(),
+          "golden quality alias must reject normal fish");
+
+    const std::vector<PondLocalSyncCandidate> first_zoom_shift = {{Point{660, 320}, false, true}};
+    const auto picked_zoom = select_pond_local_sync_fish_idx(
+        first_zoom_shift, tracked_pt, false, feet_pt, 1.0,
+        /*saw_live_fish=*/false, 250.0, "all");
+    check(picked_zoom.has_value() && *picked_zoom == 0u,
+          "saw_live=false must still permit <=220px first-frame zoom-shift sync");
 }
 
 }  // namespace

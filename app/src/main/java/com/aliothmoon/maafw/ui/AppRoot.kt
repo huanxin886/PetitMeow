@@ -44,6 +44,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.aliothmoon.maafw.announcement.AnnouncementRepository
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
@@ -116,11 +117,13 @@ fun AppRoot(
     pureBlackScreensaverManager: PureBlackScreensaverManager = koinInject(),
     searchNavigator: SettingSearchNavigator = koinInject(),
     wallpaperStore: WallpaperStore = koinInject(),
+    announcementRepository: AnnouncementRepository = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scheduleState by scheduleViewModel.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val islandMapState by islandMapViewModel.uiState.collectAsStateWithLifecycle()
+    val announcementState by announcementRepository.uiState.collectAsStateWithLifecycle()
     val isFloatingMinimapActive by floatingMinimapController.isShowing.collectAsStateWithLifecycle()
     val blackScreensaverFallback by pureBlackScreensaverManager.inAppFallbackActive.collectAsStateWithLifecycle()
     // 触点与运行日志各自单独一条流，不并进 SessionUiState（见 SessionViewModel）
@@ -233,6 +236,17 @@ fun AppRoot(
             }
         }
 
+        // 先无网加载本地公告缓存；开启自动拉取时轻微延后避开首帧竞争再触发受冷却保护的两阶段同步
+        LaunchedEffect(announcementRepository) {
+            announcementRepository.ensureOfflineLoaded()
+        }
+        LaunchedEffect(announcementRepository, settingsState.autoFetchAnnouncements) {
+            if (settingsState.autoFetchAnnouncements) {
+                delay(800L)
+                announcementRepository.syncOnStartupIfEnabled()
+            }
+        }
+
         // 跟踪后台虚拟屏 displayId 并实时执行浮窗隔离：无障碍或虚拟屏停止时立即撤窗
         LaunchedEffect(
             state.remoteAccess.configuredBackend,
@@ -299,6 +313,9 @@ fun AppRoot(
         }
         val openRedeemCodes: () -> Unit = {
             navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
+        }
+        val openAnnouncements: () -> Unit = {
+            navController.navigate(Routes.ANNOUNCEMENTS) { launchSingleTop = true }
         }
         val toggleFloatingMinimap: (Boolean) -> Unit = { enable ->
             toggleFloatingMinimapOverlay(
@@ -423,6 +440,8 @@ fun AppRoot(
                                     onIntent = viewModel::onIntent,
                                     update = settingsState.update,
                                     onSettingsIntent = settingsViewModel::onIntent,
+                                    announcementUnreadCount = announcementState.unreadCount,
+                                    onOpenAnnouncements = openAnnouncements,
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
                                     modifier = Modifier.fillMaxSize(),
@@ -495,6 +514,8 @@ fun AppRoot(
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
                                     onOpenRecipeWorkbench = openRecipeWorkbench,
                                     onOpenRedeemCodes = openRedeemCodes,
+                                    announcementUnreadCount = announcementState.unreadCount,
+                                    onOpenAnnouncements = openAnnouncements,
                                     onStartGuidedTour = {
                                         guidedTourStep = 0
                                         guidedTourVisible = true
@@ -699,8 +720,14 @@ fun AppRoot(
         AppRootDialogs(
             state = state,
             settingsState = settingsState,
+            announcementState = announcementState,
+            currentRoute = currentRoute,
             viewModel = viewModel,
             settingsViewModel = settingsViewModel,
+            onAcknowledgeAnnouncementPopup = { item ->
+                scope.launch { announcementRepository.acknowledgePopup(item.id, item.revision) }
+            },
+            onOpenAnnouncements = openAnnouncements,
             pendingExperimentalMapTask = pendingExperimentalMapTask,
             onDismissExperimentalMapTask = { pendingExperimentalMapTask = null },
             onLaunchMapTask = launchMapTask,

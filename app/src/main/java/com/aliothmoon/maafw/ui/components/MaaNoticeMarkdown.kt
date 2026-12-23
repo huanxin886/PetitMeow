@@ -26,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -42,6 +44,47 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/**
+ * 可复用的在线公告 Markdown 正文渲染器：直接复用 [parseNoticeMarkdownBlocks] 与 [NoticeMarkdownBlockView]，
+ * 强制关闭 `RichFallback`（绝不将远端不可信 Markdown 交给 `MaaMarkdown` / `HtmlPlugin` / `FileSchemeHandler`），
+ * 确保 100% 外链均经受控的 [onExternalUrl] 回调校验。
+ */
+@Composable
+fun AnnouncementMarkdownContent(
+    markdown: String,
+    modifier: Modifier = Modifier,
+    onExternalUrl: ((String) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val blocks = remember(markdown) { parseNoticeMarkdownBlocks(markdown, allowRichFallback = false) }
+    val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+    )
+    val bodyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
+    val urlHandler: (String) -> Unit = onExternalUrl ?: { url ->
+        com.aliothmoon.maafw.announcement.AnnouncementRules.canonicalizeHttpsUrl(url)?.let { safeUrl ->
+            context.openExternalUrlSafe(safeUrl)
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        blocks.forEach { block ->
+            NoticeMarkdownBlockView(
+                block = block,
+                bodyStyle = bodyStyle,
+                bodyColor = bodyColor,
+                highlightDates = true,
+                onExternalUrl = urlHandler,
+                allowRichFallback = false,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun NoticeMarkdownBlockView(
     block: NoticeBlock,
@@ -50,6 +93,7 @@ internal fun NoticeMarkdownBlockView(
     highlightDates: Boolean,
     onExternalUrl: (String) -> Unit,
     onInternalLink: ((String) -> Unit)? = null,
+    allowRichFallback: Boolean = true,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val primaryColor = colorScheme.primary
@@ -198,11 +242,30 @@ internal fun NoticeMarkdownBlockView(
                 .background(dividerColor),
         )
 
-        is NoticeBlock.RichFallback -> MaaMarkdown(
-            text = block.markdown,
-            style = bodyStyle,
-            color = bodyColor,
-        )
+        is NoticeBlock.RichFallback -> if (allowRichFallback) {
+            MaaMarkdown(
+                text = block.markdown,
+                style = bodyStyle,
+                color = bodyColor,
+            )
+        } else {
+            SelectionContainer {
+                Text(
+                    text = buildNoticeInlineText(
+                        text = block.markdown,
+                        primaryColor = primaryColor,
+                        codeBgColor = codeBg,
+                        boldColor = colorScheme.onSurface,
+                        highlightDates = highlightDates,
+                        onExternalUrl = onExternalUrl,
+                        onInternalLink = onInternalLink,
+                    ),
+                    style = bodyStyle,
+                    color = bodyColor,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 

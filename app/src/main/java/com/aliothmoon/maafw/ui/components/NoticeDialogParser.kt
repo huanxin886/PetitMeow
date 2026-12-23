@@ -168,8 +168,11 @@ private fun stripInlineMarkdown(text: String): String =
         .replace(Regex("""\*([^*]+)\*"""), "$1")
         .trim()
 
-/** 将 Markdown 文本拆成适合 Compose `LazyColumn` 逐块渲染的轻量块列表 */
-internal fun parseNoticeMarkdownBlocks(markdown: String): List<NoticeBlock> {
+/** 将 Markdown 文本拆成适合 Compose `LazyColumn` 逐块渲染的轻量块列表；远程不可信文本须置 `allowRichFallback = false`。 */
+internal fun parseNoticeMarkdownBlocks(
+    markdown: String,
+    allowRichFallback: Boolean = true,
+): List<NoticeBlock> {
     val normalized = normalizeLineEndings(markdown).trim()
     if (normalized.isEmpty()) return emptyList()
 
@@ -274,7 +277,7 @@ internal fun parseNoticeMarkdownBlocks(markdown: String): List<NoticeBlock> {
             i++
         }
         val paragraph = paraLines.joinToString("\n")
-        blocks += if (RAW_HTML_OR_IMAGE_RE.containsMatchIn(paragraph)) {
+        blocks += if (allowRichFallback && RAW_HTML_OR_IMAGE_RE.containsMatchIn(paragraph)) {
             NoticeBlock.RichFallback(paragraph)
         } else {
             NoticeBlock.Paragraph(paragraph)
