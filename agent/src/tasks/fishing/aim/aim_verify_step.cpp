@@ -356,7 +356,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     ((post_det_now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
                 if (!nudge_edge_saturated && first_nudge_bobber.has_value() && drift_720 < 2.0 &&
                     total_nudge_move_720 < 4.0 &&
-                    (v037_nudges >= 2 || (v037_nudges >= 1 && nudge_settled_for_sat))) {
+                    (v037_nudges >= 2 || (v037_nudges >= 1 && nudge_settled_for_sat &&
+                     (is_stick_pinned_at_drag_edge() || std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85)))) {
                     nudge_edge_saturated = true;
                 }
                 const bool nudge_unmoved_guard =

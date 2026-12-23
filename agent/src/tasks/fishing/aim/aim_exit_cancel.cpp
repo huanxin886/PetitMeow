@@ -236,9 +236,9 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             return false;
         }
         if (!ctx.should_stop() && ctx.frames) {
-            // 鱼塘干岸取消要求连续 2 帧确认红球（~90ms 驻留），杜绝 r=63 墙角单帧瞬红早抬导致游戏未锁存取消态而落水。
-            const int max_polls = dynamic_dry_shore_cancel ? 4 : 3;
-            const int req_red_streak = dynamic_dry_shore_cancel ? 2 : 1;
+            // 鱼塘干岸取消要求连续 3 帧确认红球（~135ms 稳定驻留），杜绝边界回弹或高延迟下游戏未锁存取消态而落水。
+            const int max_polls = dynamic_dry_shore_cancel ? 5 : 3;
+            const int req_red_streak = dynamic_dry_shore_cancel ? 3 : 1;
             constexpr double kCancelRedPollSleepS = 0.045;
             int red_streak = 0;
             for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {

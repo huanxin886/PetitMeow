@@ -1251,6 +1251,78 @@ PETIT_TEST(Run93_PondDryCancel_FullStrokePullFromCastOriginAvoidsShortStopAndCor
     EXPECT_TRUE(max_west_pull >= 280.0);
 }
 
+// Run 96 测试：鱼塘动态干岸取消需连续 3 帧红球才抬手；若第 1/2 帧短暂变红但第 3 帧回弹转白，绝不得早抬（防 r=55/r=38/r=29 落水）。
+PETIT_TEST(Run96_PondDryCancel_RequiresThreeConsecutiveRedFramesAgainstBounce) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    Image water_mask(320, 180, 1, 0);
+    for (int y = 0; y < 180; ++y) {
+        std::fill_n(water_mask.row(y) + 140, 180, std::uint8_t{255});
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{700, 360});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 700;
+        f.cy = 360;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    int post_west_polls = 0;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        bool dragged_west = false;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move" && ev.x <= cast_pt.x - 240) dragged_west = true;
+        }
+        if (dragged_west) {
+            ++post_west_polls;
+            // 第 1/2 帧变红、第 3 帧回弹转白，绝不得在第 2 帧早抬；第 4 帧起连红后才允许结束。
+            if (post_west_polls == 1 || post_west_polls == 2 || post_west_polls >= 4) {
+                draw_filled_circle(img, cast_pt.x - 95, cast_pt.y, 24, 25, 30, 235);
+            }
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{700, 360}, 0.20, 0.32, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{520, 360});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(post_west_polls >= 5);
+}
+
 } // namespace
 
 int main() {

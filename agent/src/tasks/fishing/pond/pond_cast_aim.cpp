@@ -491,30 +491,6 @@ bool PondPatrolSession::reacquire_fish_after_align(PondAimAttemptCtx& ac,
     return false;
 }
 
-LocalFishDetectFn PondPatrolSession::make_pond_local_fish_fn(const PondAimAttemptCtx& ac) const {
-    const FishDetectorOnnx* fish_ai =
-        cfg.fishing.use_onnx && ctx.coastal_ai && ctx.coastal_ai->fish.ready()
-            ? &ctx.coastal_ai->fish
-            : nullptr;
-    if (fish_ai == nullptr) return {};
-    const detail::PondSceneSegment& sc =
-        (ac.aim_live.has_live_aim_scene && pond_scene_water_valid(ac.live_aim_scene))
-            ? ac.live_aim_scene
-            : ac.cc.confirmed_scene;
-    if (!pond_scene_water_valid(sc)) return {};
-    LocalFishCropFilterOptions fopts{};
-    fopts.min_y_720 = (cfg.route_material == "white_line" && tuning.wl_min_fish_cy_720 > 0.0)
-                          ? std::max(0.0, std::min(tuning.wl_min_fish_cy_720, 195.0) - 15.0)
-                          : 0.0;
-    fopts.max_y_720 = 720.0;
-    fopts.conf_fish = 0.20;
-    fopts.conf_gold = 0.22;
-    fopts.pond_circular_joystick = true;
-    return make_water_mask_local_fish_detect_fn(
-        *ctx.mapper, sc.water.mask_small.view(), fish_ai,
-        cfg.fishing.target_quality, {}, 28.0, fopts);
-}
-
 AimCastOutcome PondPatrolSession::invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
                                                           double base_timeout_s,
                                                           double& out_budget_s,
@@ -525,12 +501,36 @@ AimCastOutcome PondPatrolSession::invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
     auto authorize = [&](const ImageView& fv, Point bobber) {
         return authorize_pond_aim_release(ac, fv, bobber);
     };
+    LocalFishDetectFn local_raw = make_pond_local_fish_fn(ac), local_synced{};
+    if (local_raw) {
+        local_synced = [&, raw = std::move(local_raw)](const ImageView& fv, const Rect& crop) {
+            auto fishes = raw(fv, crop);
+            const double s = std::max(0.25, ctx.mapper->scale());
+            const Point c_pt{crop.x + crop.w / 2, crop.y + crop.h / 2};
+            const FishShadow* best = nullptr;
+            double best_d = (ac.aim_live.saw_live_fish ? 140.0 : 220.0) * s, best_c = 95.0 * s;
+            for (const auto& f : fishes) {
+                if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+                if (const double d = distance(center(f), center(ac.tracked)); d <= best_d) { best_d = d; best = &f; }
+            }
+            if (!best) for (const auto& f : fishes) {
+                if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+                if (const double d = distance(center(f), c_pt); d <= best_c) { best_c = d; best = &f; }
+            }
+            if (best) {
+                const double now_s = ctx.clock->now_s();
+                ac.tracked = *best; ac.aim_live.saw_live_fish = true;
+                ac.aim_live.last_live_fish_t = now_s; ac.confirmed_fish_t = now_s;
+            }
+            return fishes;
+        };
+    }
     const ImageView water_mask = pond_scene_water_valid(ac.cc.confirmed_scene)
                                      ? ac.cc.confirmed_scene.water.mask_small.view()
                                      : ImageView{};
     return aim_and_cast_reticle_guarded(
         ctx, center(ac.tracked), 0.2, out_budget_s, true, true, OceanSide::None, false, water_mask,
-        live, std::nullopt, cfg.fishing.cast_strategy, make_pond_local_fish_fn(ac), authorize,
+        live, std::nullopt, cfg.fishing.cast_strategy, std::move(local_synced), authorize,
         cfg.fishing.use_onnx,
         pass_player_feet ? std::optional<Point>(ac.cc.confirmed_route.feet) : std::nullopt);
 }

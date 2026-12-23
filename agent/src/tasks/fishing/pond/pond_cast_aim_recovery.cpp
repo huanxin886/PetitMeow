@@ -536,4 +536,28 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
     }
 }
 
+LocalFishDetectFn PondPatrolSession::make_pond_local_fish_fn(const PondAimAttemptCtx& ac) const {
+    const FishDetectorOnnx* fish_ai =
+        cfg.fishing.use_onnx && ctx.coastal_ai && ctx.coastal_ai->fish.ready()
+            ? &ctx.coastal_ai->fish
+            : nullptr;
+    if (fish_ai == nullptr) return {};
+    const detail::PondSceneSegment& sc =
+        (ac.aim_live.has_live_aim_scene && pond_scene_water_valid(ac.live_aim_scene))
+            ? ac.live_aim_scene
+            : ac.cc.confirmed_scene;
+    if (!pond_scene_water_valid(sc)) return {};
+    LocalFishCropFilterOptions fopts{};
+    fopts.min_y_720 = (cfg.route_material == "white_line" && tuning.wl_min_fish_cy_720 > 0.0)
+                          ? std::max(0.0, std::min(tuning.wl_min_fish_cy_720, 195.0) - 15.0)
+                          : 0.0;
+    fopts.max_y_720 = 720.0;
+    fopts.conf_fish = 0.20;
+    fopts.conf_gold = 0.22;
+    fopts.pond_circular_joystick = true;
+    return make_water_mask_local_fish_detect_fn(
+        *ctx.mapper, sc.water.mask_small.view(), fish_ai,
+        cfg.fishing.target_quality, {}, 28.0, fopts);
+}
+
 } // namespace petit::pond_internal
