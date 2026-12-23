@@ -548,5 +548,189 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
     return StallCheckResult::Ok;
 }
 
+WhiteLineGeometryMetrics analyze_white_line_geometry(const ImageView& line_mask,
+                                                     Point feet,
+                                                     double scale) noexcept {
+    WhiteLineGeometryMetrics out{};
+    if (line_mask.empty() || line_mask.channels() != 1 || !std::isfinite(scale) || scale <= 0.1) {
+        return out;
+    }
+    const int w = line_mask.width();
+    const int h = line_mask.height();
+    const double inv_scale = 1.0 / scale;
+    const double inv_area = inv_scale * inv_scale;
+    const double max_leg_run_w = 96.0 * scale;
+    const double leg_band_x = 210.0 * scale;
+    const double branch_max_dy = 95.0 * scale;
+    const double branch_inner_off = 20.0 * scale;
+    const double branch_min_span = 55.0 * scale;
+
+    int nonzero_px = 0;
+    std::vector<std::pair<int, double>> row_pts;
+    row_pts.reserve(static_cast<std::size_t>(h));
+    std::vector<int> left_branch_ys;
+    std::vector<int> right_branch_ys;
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = line_mask.row(y);
+        const bool in_branch_y = (std::abs(static_cast<double>(y - feet.y)) <= branch_max_dy);
+        int x = 0;
+        while (x < w) {
+            if (row[x] == 0) {
+                ++x;
+                continue;
+            }
+            const int rx0 = x;
+            while (x < w && row[x] != 0) {
+                ++x;
+            }
+            const int rx1 = x - 1;
+            const int run_w = rx1 - rx0 + 1;
+            nonzero_px += run_w;
+
+            if (static_cast<double>(run_w) <= max_leg_run_w) {
+                const double cx = 0.5 * static_cast<double>(rx0 + rx1);
+                if (std::abs(cx - static_cast<double>(feet.x)) <= leg_band_x) {
+                    row_pts.emplace_back(y, cx);
+                }
+            }
+            if (in_branch_y) {
+                const double left_end = std::min<double>(rx1, static_cast<double>(feet.x) - branch_inner_off);
+                if (left_end - static_cast<double>(rx0) + 1.0 >= branch_min_span) {
+                    left_branch_ys.push_back(y);
+                }
+                const double right_start = std::max<double>(rx0, static_cast<double>(feet.x) + branch_inner_off);
+                if (static_cast<double>(rx1) - right_start + 1.0 >= branch_min_span) {
+                    right_branch_ys.push_back(y);
+                }
+            }
+        }
+    }
+
+    out.line_px_720 = static_cast<int>(std::lround(static_cast<double>(nonzero_px) * inv_area));
+
+    // 竖直主腿 RANSAC 拟合：斜率严格限制 |dx/dy| <= 0.40（约 22°），使 35° 斜线自然落入短桩 (leg_rows < 60)
+    // 从而触发任意角偏航回正；同时脚下 ±100px 本腿获得 +1000 加权防平行路抢锁，并兼容 70..170px 偏离起步。
+    const double inlier_tol = 7.0 * scale;
+    const double near_px = 100.0 * scale;
+    const double max_foot_off = 185.0 * scale;
+    const double dist_div = 20.0 * scale;
+    const std::size_t n = row_pts.size();
+    if (n >= 14u) {
+        const std::size_t step = std::max<std::size_t>(1u, n / 40u);
+        bool has_best = false;
+        double best_a = 0.0;
+        double best_b = 0.0;
+        double best_score = -1e18;
+        int best_rows_720 = 0;
+
+        for (std::size_t i = 0; i < n; i += step) {
+            const double y1 = static_cast<double>(row_pts[i].first);
+            const double x1 = row_pts[i].second;
+            for (std::size_t j = i + 1; j < n; j += step) {
+                const double y2 = static_cast<double>(row_pts[j].first);
+                const double dy = y2 - y1;
+                if (std::abs(dy) < 12.0 * scale) continue;
+                const double b = (row_pts[j].second - x1) / dy;
+                if (std::abs(b) > 0.40) continue;
+                const double a = x1 + b * (static_cast<double>(feet.y) - y1);
+                const double foot_dist = std::abs(a - static_cast<double>(feet.x));
+                if (foot_dist > max_foot_off) continue;
+
+                int uniq_rows = 0;
+                int last_y = -1;
+                for (const auto& pt : row_pts) {
+                    if (pt.first == last_y) continue;
+                    const double pred_x = a + b * (static_cast<double>(pt.first - feet.y));
+                    if (std::abs(pt.second - pred_x) <= inlier_tol) {
+                        ++uniq_rows;
+                        last_y = pt.first;
+                    }
+                }
+                const int rows_720 = static_cast<int>(std::lround(static_cast<double>(uniq_rows) * inv_scale));
+                if (rows_720 < 14) continue;
+                const double score = static_cast<double>(rows_720) - (foot_dist / dist_div) +
+                                     (foot_dist <= near_px ? 1000.0 : 0.0);
+                if (!has_best || score > best_score) {
+                    has_best = true;
+                    best_a = a;
+                    best_b = b;
+                    best_score = score;
+                    best_rows_720 = rows_720;
+                }
+            }
+        }
+
+        if (has_best) {
+            out.leg_rows_720 = best_rows_720;
+            out.rail_x_720 = best_a * inv_scale;
+            out.lateral_offset_720 = (best_a - static_cast<double>(feet.x)) * inv_scale;
+            int min_y = h;
+            int max_y = -1;
+            for (const auto& pt : row_pts) {
+                const double pred_x = best_a + best_b * (static_cast<double>(pt.first - feet.y));
+                if (std::abs(pt.second - pred_x) <= inlier_tol) {
+                    min_y = std::min(min_y, pt.first);
+                    max_y = std::max(max_y, pt.first);
+                }
+            }
+            if (min_y <= max_y) {
+                out.ahead_px_720 = std::max(0.0, static_cast<double>(feet.y - min_y) * inv_scale);
+                out.behind_px_720 = std::max(0.0, static_cast<double>(max_y - feet.y) * inv_scale);
+            }
+        }
+    }
+
+    auto pick_branch = [&](const std::vector<int>& ys, int side) {
+        if (ys.size() < 2u) return;
+        const int gap_px = std::max(4, static_cast<int>(std::lround(12.0 * scale)));
+        std::size_t start = 0;
+        while (start < ys.size()) {
+            std::size_t end = start + 1;
+            while (end < ys.size() && (ys[end] - ys[end - 1]) <= gap_px) {
+                ++end;
+            }
+            const std::size_t cnt = end - start;
+            if (cnt >= 2u) {
+                double sum_y = 0.0;
+                for (std::size_t k = start; k < end; ++k) sum_y += static_cast<double>(ys[k]);
+                const double dy_720 = ((sum_y / static_cast<double>(cnt)) - static_cast<double>(feet.y)) * inv_scale;
+                if (std::abs(dy_720) <= 95.0 &&
+                    (!out.has_near_branch || std::abs(dy_720) < std::abs(out.near_branch_dy_720))) {
+                    out.has_near_branch = true;
+                    out.near_branch_side = side;
+                    out.near_branch_dy_720 = dy_720;
+                }
+            }
+            start = end;
+        }
+    };
+    pick_branch(left_branch_ys, -1);
+    pick_branch(right_branch_ys, +1);
+    return out;
+}
+
+void populate_white_line_snapshot_arms(WhiteLineSnapshot& snap, double scale) {
+    const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
+    if (!pm.empty()) {
+        snap.up_px = count_arm_pixels(pm, snap.route.feet, scale, kUpHeadingRad);
+        snap.left_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad - kPi * 0.5));
+        snap.right_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi * 0.5));
+        snap.down_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi));
+        const WhiteLineGeometryMetrics geom = analyze_white_line_geometry(pm, snap.route.feet, scale);
+        snap.line_px = geom.line_px_720;
+        snap.leg_rows = geom.leg_rows_720;
+        snap.ahead_px_720 = geom.ahead_px_720;
+        snap.behind_px_720 = geom.behind_px_720;
+        snap.rail_x_720 = geom.rail_x_720;
+        snap.lateral_offset_720 = geom.lateral_offset_720;
+        snap.has_near_branch = geom.has_near_branch;
+        snap.near_branch_side = geom.near_branch_side;
+        snap.near_branch_dy_720 = geom.near_branch_dy_720;
+        if (snap.route.line_px <= 0) snap.route.line_px = geom.line_px_720;
+        if (snap.route.leg_rows <= 0) snap.route.leg_rows = geom.leg_rows_720;
+    }
+    snap.heading_err_deg = rad_to_deg(wrap_angle(snap.route.heading - kUpHeadingRad));
+}
 
 } // namespace petit::nav

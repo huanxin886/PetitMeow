@@ -243,8 +243,6 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
         using_ai ? cfg.task_ai_partial_min_side_px_720 : cfg.task_partial_min_side_px_720);
     const double min_partial_fill =
         using_ai ? cfg.task_ai_partial_min_fill : cfg.task_partial_min_fill;
-    const double trust_area = static_cast<double>(
-        using_ai ? cfg.task_ai_trust_area_px_720 : cfg.task_min_area_px_720);
 
     std::vector<std::uint8_t> visited(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 0);
     std::vector<Point> comp;
@@ -316,7 +314,9 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
                 abs_across > cfg.task_side_dx_max_720) {
                 continue;
             }
-            const bool is_partial = (area_720 < trust_area);
+            // 半块砖统一按 task_min_area_px_720 (1200) 界定：AI [650, 1200) 块体仍受 task_partial_max_dy_720 (80px)
+            // 脚下近距窗口门控，防身后亮砖误检，同时在 ChopTileTrustTracker 中按 task_ai_trust_area_px_720 单帧直信。
+            const bool is_partial = (area_720 < static_cast<double>(cfg.task_min_area_px_720));
             if (is_partial && std::abs(along_720) > cfg.task_partial_max_dy_720) {
                 continue;
             }
@@ -335,179 +335,6 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
         }
     }
     return out;
-}
-
-std::vector<ChopTileCandidate> ChopTileTrustTracker::update_and_filter(
-    const std::vector<ChopTileCandidate>& fresh,
-    double step_along_720,
-    double step_across_720,
-    int trust_min_area_px_720) {
-    const auto& cfg = active_chop_tile_profile();
-    const double match_tol_720 = cfg.track_match_tol_720;
-    const int max_misses = cfg.track_max_misses;
-    const int eff_trust_min_area =
-        (trust_min_area_px_720 > 0) ? trust_min_area_px_720 : cfg.task_min_area_px_720;
-
-    for (auto& s : seen_) {
-        s.pred_along_720 -= step_along_720;
-        s.pred_across_720 -= step_across_720;
-        ++s.misses;
-    }
-
-    std::vector<bool> track_matched(seen_.size(), false);
-    std::vector<ChopTileCandidate> trusted;
-    trusted.reserve(fresh.size());
-
-    for (const auto& t : fresh) {
-        int best_idx = -1;
-        double best_dist = match_tol_720;
-        for (std::size_t i = 0; i < seen_.size(); ++i) {
-            if (track_matched[i] || seen_[i].side != t.side) continue;
-            const double d = std::hypot(seen_[i].pred_along_720 - t.along_720,
-                                        seen_[i].pred_across_720 - t.across_720);
-            if (d <= best_dist) {
-                best_dist = d;
-                best_idx = static_cast<int>(i);
-            }
-        }
-        int hits = 1;
-        if (best_idx >= 0) {
-            auto& s = seen_[static_cast<std::size_t>(best_idx)];
-            track_matched[static_cast<std::size_t>(best_idx)] = true;
-            s.pred_along_720 = t.along_720;
-            s.pred_across_720 = t.across_720;
-            s.misses = 0;
-            ++s.hits;
-            hits = s.hits;
-        } else {
-            seen_.push_back(SeenTile{t.side, t.along_720, t.across_720, 1, 0});
-            track_matched.push_back(true);
-            hits = 1;
-        }
-
-        const bool single_frame_ok =
-            (!t.is_partial) || (t.area_px_720 >= static_cast<double>(eff_trust_min_area));
-        if (single_frame_ok || hits >= cfg.seen_tile_min_hits) {
-            trusted.push_back(t);
-        }
-    }
-
-    seen_.erase(std::remove_if(seen_.begin(), seen_.end(),
-                               [max_misses](const SeenTile& s) { return s.misses > max_misses; }),
-                seen_.end());
-    return trusted;
-}
-
-void ChopTileTrustTracker::rotate_quarter_turns(int quarter_turns) {
-    if (quarter_turns == 0) return;
-    constexpr double kForeshorten = 0.72;
-    std::vector<SeenTile> rotated;
-    rotated.reserve(seen_.size());
-    for (const auto& s : seen_) {
-        double gx = s.pred_across_720;
-        double gy = s.pred_along_720 / kForeshorten;
-        for (int k = 0; k < std::abs(quarter_turns); ++k) {
-            const double nx = (quarter_turns > 0) ? gy : -gy;
-            const double ny = (quarter_turns > 0) ? -gx : gx;
-            gx = nx;
-            gy = ny;
-        }
-        const double along = gy * kForeshorten;
-        if (std::abs(gx) <= 260.0 && along >= -80.0 && along <= 260.0) {
-            rotated.push_back(SeenTile{gx > 0.0 ? 1 : -1, along, gx, s.hits, s.misses});
-        }
-    }
-    seen_ = std::move(rotated);
-}
-
-ChopStationPick pick_trusted_chop_station(const std::vector<ChopTileCandidate>& trusted,
-                                          double max_abs_along_720,
-                                          bool allow_opposite_pair) {
-    bool has_left = false;
-    bool has_right = false;
-    double best_left_abs = std::numeric_limits<double>::infinity();
-    double best_right_abs = std::numeric_limits<double>::infinity();
-    double best_left_along = 0.0;
-    double best_right_along = 0.0;
-    Point left_pt{};
-    Point right_pt{};
-
-    for (const auto& t : trusted) {
-        const double abs_a = std::abs(t.along_720);
-        if (abs_a > max_abs_along_720) continue;
-        if (t.side < 0) {
-            if (!has_left || abs_a < best_left_abs) {
-                has_left = true;
-                best_left_abs = abs_a;
-                best_left_along = t.along_720;
-                left_pt = t.center;
-            }
-        } else if (t.side > 0) {
-            if (!has_right || abs_a < best_right_abs) {
-                has_right = true;
-                best_right_abs = abs_a;
-                best_right_along = t.along_720;
-                right_pt = t.center;
-            }
-        }
-    }
-
-    const auto& cfg = active_chop_tile_profile();
-    ChopStationPick pick{};
-    if (has_left && has_right) {
-        if (allow_opposite_pair &&
-            std::abs(best_left_along - best_right_along) <= cfg.opposite_pair_tol_720) {
-            pick.found = true;
-            pick.has_opposite_pair = true;
-            if (best_left_abs <= best_right_abs) {
-                pick.side = -1;
-                pick.station = left_pt;
-            } else {
-                pick.side = 1;
-                pick.station = right_pt;
-            }
-            return pick;
-        }
-        pick.ambiguous = true;
-        return pick;
-    }
-    if (has_left) {
-        pick.found = true;
-        pick.side = -1;
-        pick.station = left_pt;
-    } else if (has_right) {
-        pick.found = true;
-        pick.side = 1;
-        pick.station = right_pt;
-    }
-    return pick;
-}
-
-BehindRevealPick pick_behind_reveal_station(const std::vector<ChopTileCandidate>& trusted,
-                                            bool recently_chopped_behind) {
-    const auto& cfg = active_chop_tile_profile();
-    BehindRevealPick pick{};
-    double best_back = std::numeric_limits<double>::infinity();
-    for (const auto& t : trusted) {
-        if (t.area_px_720 < static_cast<double>(cfg.task_min_area_px_720)) continue;
-        // along_720 < 0 表示在角色脚下后方。
-        const double back_dist = -t.along_720;
-        if (back_dist < cfg.behind_reveal_min_dy_720 ||
-            back_dist > cfg.behind_reveal_max_dy_720) {
-            continue;
-        }
-        if (recently_chopped_behind && back_dist <= cfg.behind_reveal_memory_guard_dy_720) {
-            continue;
-        }
-        if (back_dist < best_back) {
-            best_back = back_dist;
-            pick.found = true;
-            pick.side = t.side;
-            pick.station = t.center;
-            pick.back_dist_720 = back_dist;
-        }
-    }
-    return pick;
 }
 
 std::optional<CornerLegFit> fit_corner_anchored_leg(const std::vector<std::pair<int, double>>& row_points,

@@ -124,6 +124,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         hit = hr.hit_confirmed;
     } else {
         for (int i = 0; i < cfg_.hits_per_tree && !stopped(); ++i) {
+            bool ate_this_hit = false;
             if (ops_.is_low_stamina_now(frame.view(), joy)) {
                 if (!cfg_.auto_eat || stopped()) {
                     return fatal("体力不足，已停手");
@@ -131,10 +132,22 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
                 if (!ops_.try_safe_eat(frame, joy, /*log_unconfirmed=*/true)) {
                     return fatal("补食未确认，已停手");
                 }
+                ate_this_hit = true;
+            }
+            bool axe_ok = ops_.probe_axe_ready(frame.view());
+            if (!axe_ok && ate_this_hit) {
+                // 进食结束瞬间右下工具图标可能短暂淡出，等待 0.25s（可中断）重抓复核后再判失败。
+                if (!common::sleep_interruptible(ctx_.clock, 0.25, [this]() { return stopped(); }, 0.05)) {
+                    return fatal("到达时限或显示区域改变");
+                }
+                if (Image recheck = capture(); !recheck.empty()) {
+                    frame = std::move(recheck);
+                }
+                axe_ok = ops_.probe_axe_ready(frame.view());
             }
             const auto t = detect_trunk(frame.view(), check, true);
             if (!t && hit) break;
-            if (!t || !ops_.probe_axe_ready(frame.view())) {
+            if (!t || !axe_ok) {
                 return fatal("未能复核近处树干和斧头");
             }
             const bool had_pickup_before = ops_.has_pickup_pill(frame.view());

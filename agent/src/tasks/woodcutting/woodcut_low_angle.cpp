@@ -578,6 +578,7 @@ private:
             hit = hr.hit_confirmed;
         } else {
             for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
+                bool ate_this_hit = false;
                 if (ops_.is_low_stamina_now(frame.view(), joy)) {
                     if (!cfg.auto_eat || stopped()) {
                         fail("体力不足，已停手");
@@ -587,8 +588,21 @@ private:
                         fail("补食未确认，已停手");
                         return LowAngleHarvestOutcome::Fatal;
                     }
+                    ate_this_hit = true;
                 }
-                if (!ops_.probe_axe_ready(frame.view())) {
+                bool axe_ok = ops_.probe_axe_ready(frame.view());
+                if (!axe_ok && ate_this_hit) {
+                    // 进食结束瞬间右下工具图标可能短暂淡出，等待 0.25s（可中断）重抓复核后再判失败。
+                    if (!common::sleep_interruptible(ctx.clock, 0.25, [this]() { return stopped(); }, 0.05)) {
+                        fail("到达时限或显示区域改变");
+                        return LowAngleHarvestOutcome::Fatal;
+                    }
+                    if (Image recheck = capture(); !recheck.empty()) {
+                        frame = std::move(recheck);
+                    }
+                    axe_ok = ops_.probe_axe_ready(frame.view());
+                }
+                if (!axe_ok) {
                     fail("未能复核斧头图标");
                     return LowAngleHarvestOutcome::Fatal;
                 }

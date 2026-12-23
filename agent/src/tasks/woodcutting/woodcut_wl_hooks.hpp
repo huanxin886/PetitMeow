@@ -39,6 +39,9 @@ public:
     void on_network_recovered() override;
     std::optional<WhiteLineSnapshot> custom_observe(const ImageView& frame,
                                                     double heading) override;
+    std::optional<WhiteLineSnapshot> custom_observe_line_only(const ImageView& frame,
+                                                              double heading) override;
+    bool has_distinct_line_only_observe() const noexcept override { return true; }
     std::optional<bool> on_startup_align(const ImageView& frame,
                                          const WhiteLineSnapshot& snap,
                                          VirtualJoystick& joy,
@@ -60,6 +63,7 @@ public:
     WhiteLineHookResult on_corner_before_turn(Image& frame,
                                               double heading,
                                               VirtualJoystick& joy) override;
+    void on_corner_turned(int quarter_turns) override;
     WhiteLineHookResult on_dead_end(int uturn_count,
                                     Image& frame,
                                     double heading,
@@ -97,7 +101,8 @@ private:
                                      BehindRevealPick* out_behind_reveal = nullptr,
                                      bool* out_tile_ahead = nullptr,
                                      bool* out_has_opposite_pair = nullptr,
-                                     bool* out_has_unmasked_row_cand = nullptr);
+                                     bool* out_has_unmasked_row_cand = nullptr,
+                                     std::optional<ChopTileCandidate>* out_untrusted_ready = nullptr);
 
     std::optional<TrunkCandidate> detect_trunk(const ImageView& frame,
                                                const LineObservation& route,
@@ -141,8 +146,11 @@ private:
     bool leaving_ = false;
     int clear_steps_ = 0;
     int steps_since_harvest_ = 0;
-    int steps_since_last_harvest_ = 100;
-    bool backtrack_used_ = false;
+    double leg_pos_px_720_ = 0.0;
+    double behind_cleared_720_[2] = {-1e9, -1e9};
+    double last_motion_progress_720_ = 0.0;
+    bool pending_odometry_step_ = false;
+    double pending_step_fallback_720_ = 55.0;
 
     int turn_hint_sign_ = 0;
     int turn_hint_decay_ = 0;
@@ -156,6 +164,9 @@ private:
     int chopped_row_side_mask_ = 0;
     int chopped_row_mask_step_ = -1;
     BehindRevealPick behind_reveal_{};
+    BehindRevealContext last_behind_ctx_{};
+    std::vector<ChopTileCandidate> last_fresh_tiles_;
+    std::optional<ChopTileCandidate> untrusted_ready_;
     bool tile_ahead_ = false;
     bool has_opposite_pair_ = false;
     LineObservation pending_harvest_route_{};
@@ -165,6 +176,7 @@ private:
     std::shared_ptr<const WoodcuttingTuningProfile> fallback_profile_;
     perception::FramePerception frame_perception_{};
     ChopTileTrustTracker tile_tracker_{};
+    ChopMemoryTracker chop_memory_{};
 };
 
 } // namespace petit::nav

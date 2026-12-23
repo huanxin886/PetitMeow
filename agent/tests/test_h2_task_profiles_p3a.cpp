@@ -151,9 +151,17 @@ PETIT_TEST(H2RepoWoodcuttingAndNavProfilesMatchDefaults) {
     EXPECT_EQ(ct.seen_tile_min_hits, ChopTileThresholds::kSeenTileMinHits);
     EXPECT_TRUE(near_eq(ct.opposite_pair_tol_720, ChopTileThresholds::kOppositePairTol720));
     EXPECT_TRUE(near_eq(ct.behind_reveal_min_dy_720, ChopTileThresholds::kBehindRevealMinDy720));
+    EXPECT_TRUE(near_eq(ct.behind_reveal_min_dy_720, 85.0));
     EXPECT_TRUE(near_eq(ct.behind_reveal_max_dy_720, ChopTileThresholds::kBehindRevealMaxDy720));
     EXPECT_TRUE(near_eq(ct.behind_reveal_memory_guard_dy_720, ChopTileThresholds::kBehindRevealMemoryGuardDy720));
+    EXPECT_TRUE(near_eq(ct.behind_reveal_line_margin_720, ChopTileThresholds::kBehindRevealLineMargin720));
+    EXPECT_TRUE(near_eq(ct.behind_reveal_turn_margin_720, ChopTileThresholds::kBehindRevealTurnMargin720));
+    EXPECT_TRUE(near_eq(ct.behind_reveal_clear_margin_720, ChopTileThresholds::kBehindRevealClearMargin720));
+    EXPECT_TRUE(near_eq(ct.behind_reveal_twin_row_tol_720, ChopTileThresholds::kBehindRevealTwinRowTol720));
     EXPECT_TRUE(near_eq(ct.behind_reveal_max_back_s, ChopTileThresholds::kBehindRevealMaxBackS));
+    EXPECT_TRUE(near_eq(ct.chop_memory_forget_ahead_dy_720, ChopTileThresholds::kChopMemoryForgetAheadDy720));
+    EXPECT_TRUE(near_eq(ct.chop_memory_forget_behind_dy_720, ChopTileThresholds::kChopMemoryForgetBehindDy720));
+    EXPECT_TRUE(near_eq(ct.chop_memory_match_px_720, ChopTileThresholds::kChopMemoryMatchPx720));
     EXPECT_TRUE(near_eq(ct.leg_near_px_720, ChopTileThresholds::kLegNearPx720));
     EXPECT_EQ(ct.leg_min_inlier_rows, ChopTileThresholds::kLegMinInlierRows);
     EXPECT_TRUE(near_eq(ct.leg_inlier_px_720, ChopTileThresholds::kLegInlierPx720));
@@ -317,7 +325,14 @@ PETIT_TEST(H2WoodcuttingProfileHotReloadClampingAndRuntimeHooks) {
             "task_side_dx_max_720": 90.0,
             "behind_reveal_min_dy_720": 170.0,
             "behind_reveal_max_dy_720": 100.0,
+            "behind_reveal_line_margin_720": -10.0,
+            "behind_reveal_turn_margin_720": 300.0,
+            "behind_reveal_clear_margin_720": -5.0,
+            "behind_reveal_twin_row_tol_720": 250.0,
             "behind_reveal_max_back_s": 99.0,
+            "chop_memory_forget_ahead_dy_720": 10.0,
+            "chop_memory_forget_behind_dy_720": 9999.0,
+            "chop_memory_match_px_720": 2.0,
             "track_max_misses": -5
         },
         "orchard": {
@@ -345,7 +360,14 @@ PETIT_TEST(H2WoodcuttingProfileHotReloadClampingAndRuntimeHooks) {
     EXPECT_TRUE(near_eq(clamped.chop_tile.task_side_dx_max_720, 160.0));
     EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_min_dy_720, 170.0));
     EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_max_dy_720, 190.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_line_margin_720, 0.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_turn_margin_720, 160.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_clear_margin_720, 0.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_twin_row_tol_720, 160.0));
     EXPECT_TRUE(near_eq(clamped.chop_tile.behind_reveal_max_back_s, 4.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.chop_memory_forget_ahead_dy_720, -60.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.chop_memory_forget_behind_dy_720, 1200.0));
+    EXPECT_TRUE(near_eq(clamped.chop_tile.chop_memory_match_px_720, 15.0));
     EXPECT_EQ(clamped.chop_tile.track_max_misses, 1);
 
     EXPECT_TRUE(near_eq(clamped.orchard.spacing_clamp_min, 18.0));

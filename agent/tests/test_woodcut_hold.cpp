@@ -659,6 +659,100 @@ void test_woodcut_two_same_dir_corners_and_lost_clears_still() {
     }
 }
 
+void test_post_eat_axe_double_check_and_stop_interrupt() {
+    // 1) 起按前补食后首帧斧头淡出 -> 等待 0.25s 重抓复核通过后正常完成
+    {
+        FakeClock clock;
+        MockTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+        ctx.clock = &clock;
+
+        petit::Image frame = make_dummy_frame();
+        petit::nav::HoldChopOptions opts{};
+        opts.duration_s = 1.0;
+        opts.poll_interval_s = 0.25;
+        opts.auto_eat = true;
+
+        int axe_checks = 0;
+        int captures = 0;
+        double eat_done_t = 0.0;
+        double second_axe_t = 0.0;
+        petit::nav::HoldChopCallbacks cb{};
+        cb.is_low_stamina = [&](const petit::ImageView&) { return eat_done_t == 0.0; };
+        cb.try_auto_eat = [&](petit::Image&) {
+            eat_done_t = clock.now_sec;
+            return true;
+        };
+        cb.capture_frame = [&]() {
+            ++captures;
+            return make_dummy_frame();
+        };
+        cb.is_axe_ready = [&](const petit::ImageView&) {
+            ++axe_checks;
+            if (axe_checks == 1) return false;
+            second_axe_t = clock.now_sec;
+            return true;
+        };
+        cb.has_trunk = [](const petit::ImageView&) { return true; };
+
+        const auto res = petit::nav::run_woodcut_hold_chop(ctx, joy, frame, opts, cb);
+        EXPECT_TRUE(res.ok());
+        EXPECT_EQ(axe_checks, 2);
+        EXPECT_TRUE(captures >= 1);
+        EXPECT_TRUE(second_axe_t - eat_done_t >= 0.24);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2) 长按中途补食恢复路径同样走 0.25s 斧头复核；若等待期间收到停机信号立即返回 Stopped
+    {
+        FakeClock clock;
+        MockTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+        ctx.clock = &clock;
+
+        petit::Image frame = make_dummy_frame();
+        petit::nav::HoldChopOptions opts{};
+        opts.duration_s = 1.5;
+        opts.poll_interval_s = 0.25;
+        opts.auto_eat = true;
+
+        int stamina_checks = 0;
+        int axe_checks = 0;
+        double resume_eat_t = -1.0;
+        petit::nav::HoldChopCallbacks cb{};
+        cb.is_stopped = [&]() {
+            return resume_eat_t > 0.0 && (clock.now_sec - resume_eat_t) >= 0.10;
+        };
+        cb.capture_frame = []() { return make_dummy_frame(); };
+        cb.has_trunk = [](const petit::ImageView&) { return true; };
+        cb.is_low_stamina = [&](const petit::ImageView&) { return (++stamina_checks) == 2; };
+        cb.try_auto_eat = [&](petit::Image&) {
+            resume_eat_t = clock.now_sec;
+            return true;
+        };
+        cb.is_axe_ready = [&](const petit::ImageView&) {
+            // 首次起按为 true，中途补食恢复后首检为 false 触发 0.25s 等待并在 0.10s 处被停机中断
+            return (++axe_checks) == 1;
+        };
+
+        const auto res = petit::nav::run_woodcut_hold_chop(ctx, joy, frame, opts, cb);
+        EXPECT_EQ(res.status, petit::nav::HoldChopStatus::Stopped);
+        EXPECT_EQ(axe_checks, 2); // 中断后严禁再次调用 is_axe_ready
+        EXPECT_TRUE(res.released_cleanly);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -674,6 +768,7 @@ int main() {
     test_low_angle_woodcutting_config_parsing();
     test_woodcut_wl_hooks_custom_max_steps_and_clean_release();
     test_woodcut_two_same_dir_corners_and_lost_clears_still();
+    test_post_eat_axe_double_check_and_stop_interrupt();
     if (g_failed == 0) {
         std::printf("[PASS] test_woodcut_hold: all tests passed.\n");
         return 0;

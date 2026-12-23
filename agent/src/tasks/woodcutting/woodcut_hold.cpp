@@ -128,6 +128,8 @@ HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
     const double start_s = ctx.clock->now_s();
     double remaining_s = opts.duration_s;
     bool ate_once = false;
+    bool recheck_axe_after_eat = false;
+    constexpr double kPostEatAxeRecheckWaitS = 0.25;
 
     while (remaining_s > 1e-6) {
         if (stopped()) {
@@ -157,15 +159,37 @@ HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
                 out.reason = "补食未确认，已停手";
                 return out;
             }
+            recheck_axe_after_eat = true;
         }
 
         if (!frame.empty() && cb.is_axe_ready && !cb.is_axe_ready(frame.view())) {
-            out.status = HoldChopStatus::AxeNotReady;
-            out.elapsed_s = std::max(0.0, ctx.clock->now_s() - start_s);
-            out.released_cleanly = !ctx.touch->is_pressed(contact);
-            out.reason = "未能复核斧头就绪";
-            return out;
+            bool axe_ok = false;
+            if (recheck_axe_after_eat) {
+                // 进食结束瞬间右下工具图标可能短暂淡出，等待 0.25s（可中断）后重抓一帧复核。
+                if (!sleep_interruptible(*ctx.clock, kPostEatAxeRecheckWaitS, stopped)) {
+                    joy.release_all(TouchReleaseReason::UserStop);
+                    out.status = HoldChopStatus::Stopped;
+                    out.elapsed_s = std::max(0.0, ctx.clock->now_s() - start_s);
+                    out.released_cleanly = !ctx.touch->is_pressed(contact);
+                    out.reason = "到达时限或任务已停止";
+                    return out;
+                }
+                if (cb.capture_frame) {
+                    if (Image recheck = cb.capture_frame(); !recheck.empty()) {
+                        frame = std::move(recheck);
+                    }
+                }
+                axe_ok = !frame.empty() && cb.is_axe_ready(frame.view());
+            }
+            if (!axe_ok) {
+                out.status = HoldChopStatus::AxeNotReady;
+                out.elapsed_s = std::max(0.0, ctx.clock->now_s() - start_s);
+                out.released_cleanly = !ctx.touch->is_pressed(contact);
+                out.reason = "未能复核斧头就绪";
+                return out;
+            }
         }
+        recheck_axe_after_eat = false;
 
         const bool had_pickup_before =
             (!frame.empty() && cb.has_pickup_pill) ? cb.has_pickup_pill(frame.view()) : false;
@@ -247,6 +271,7 @@ HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
                     out.reason = "补食未确认，已停手";
                     return out;
                 }
+                recheck_axe_after_eat = true;
                 need_resume_after_eat = (remaining_s > 0.05);
                 break;
             }

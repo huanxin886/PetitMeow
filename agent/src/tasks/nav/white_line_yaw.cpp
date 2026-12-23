@@ -74,20 +74,11 @@ Image WhiteLineNavigator::capture() {
     return std::move(f.value);
 }
 
-void populate_white_line_snapshot_arms(WhiteLineSnapshot& snap, double scale) {
-    const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
-    if (!pm.empty()) {
-        snap.up_px = count_arm_pixels(pm, snap.route.feet, scale, kUpHeadingRad);
-        snap.left_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad - kPi * 0.5));
-        snap.right_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi * 0.5));
-        snap.down_px = count_arm_pixels(pm, snap.route.feet, scale, wrap_angle(kUpHeadingRad + kPi));
-    }
-    snap.heading_err_deg = rad_to_deg(wrap_angle(snap.route.heading - kUpHeadingRad));
-}
-
-WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
+WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame, bool line_only) {
     if (hooks_ != nullptr) {
-        if (auto custom = hooks_->custom_observe(frame, heading_)) {
+        auto custom = line_only ? hooks_->custom_observe_line_only(frame, heading_)
+                                : hooks_->custom_observe(frame, heading_);
+        if (custom.has_value()) {
             return std::move(*custom);
         }
     }
@@ -116,6 +107,7 @@ WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
     // 这样 observe_route 复用统一的骨架追踪、躯干自遮挡桥接、弯道判定；
     // 同时以画面实时亮度（而非系统时钟）驱动 observe_route 内部沙土站点光照分支，彻底消除对系统时间的依赖。
     const int pixel_light_minute = (snap.illum.mean_luma >= 95.0) ? 720 : 1320;
+    const bool detect_wood_stations = cfg_.wood_stations && !line_only;
     auto obs = observe_route(frame,
                              *ctx_.mapper,
                              heading_,
@@ -124,7 +116,7 @@ WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
                              /*server_minute=*/pixel_light_minute,
                              420,
                              960,
-                             cfg_.wood_stations,
+                             detect_wood_stations,
                              /*returning=*/false,
                              snap.fused_mask.view(),
                              snap.water_mask.view(),
@@ -139,7 +131,7 @@ WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame) {
                                             /*server_minute=*/pixel_light_minute,
                                             420,
                                             960,
-                                            cfg_.wood_stations,
+                                            detect_wood_stations,
                                             /*returning=*/true,
                                             snap.fused_mask.view(),
                                             snap.water_mask.view(),
@@ -245,7 +237,7 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
 
         Image f = capture();
         if (f.empty()) break;
-        const auto snap = observe_snapshot(f.view());
+        const auto snap = observe_snapshot(f.view(), /*line_only=*/true);
         final_up_px = snap.up_px;
         final_status = static_cast<int>(snap.route.status);
         const ImageView pm = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
@@ -364,6 +356,251 @@ void WhiteLineNavigator::rotate_camera_180() {
     heading_ = kUpHeadingRad;
     ++uturns_;
     stall_guard_.mark_non_cruise_event();
+    if (hooks_ != nullptr) {
+        hooks_->on_corner_turned(2);
+    }
+}
+
+namespace {
+
+constexpr double kStartRailMaxPx720 = 70.0;
+constexpr double kStartRecenterMaxPx720 = 170.0;
+constexpr double kStartBranchMaxDyPx720 = 95.0;
+constexpr int kStartOrthoProbeMinPx720 = 600;
+constexpr double kLegGoesOnPx720 = 40.0;
+constexpr double kLineYawFallbackDeg = 10.0;
+constexpr int kLineSkewMinRows = 60;
+constexpr int kLineYawRecoveryMinPx = 600;
+constexpr int kLineYawRecoveryMaxIters = 4;
+constexpr int kLineYawRecoveryMaxAttempts = 2;
+
+bool has_aligned_startup_leg(const WhiteLineSnapshot& snap, int dead_end_up_max_px) noexcept {
+    const bool on_leg =
+        snap.rail_x_720.has_value() && std::abs(snap.lateral_offset_720) <= kStartRailMaxPx720;
+    const bool goes_on =
+        snap.ahead_px_720 >= kLegGoesOnPx720 || snap.up_px >= dead_end_up_max_px;
+    if (snap.route.status == RouteStatus::Follow && std::abs(snap.heading_err_deg) < 38.0) {
+        return !snap.rail_x_720.has_value() || std::abs(snap.lateral_offset_720) <= kStartRailMaxPx720;
+    }
+    return on_leg && goes_on;
+}
+
+} // namespace
+
+bool WhiteLineNavigator::try_startup_recenter_off_line(Image& frame,
+                                                       WhiteLineSnapshot& snap,
+                                                       std::string_view log_tag,
+                                                       bool log_offset) {
+    const bool visible_leg =
+        snap.ahead_px_720 >= kLegGoesOnPx720 ||
+        snap.behind_px_720 >= kLegGoesOnPx720 ||
+        snap.up_px >= cfg_.dead_end_up_max_px;
+    if (!snap.rail_x_720.has_value() || !visible_leg) {
+        return false;
+    }
+    const double abs_off = std::abs(snap.lateral_offset_720);
+    if (abs_off <= kStartRailMaxPx720 || abs_off > kStartRecenterMaxPx720) {
+        return false;
+    }
+    if (log_offset) {
+        detail::emit_info(
+            ctx_,
+            cfg_.task_label + "：启动位置偏离白线 " +
+                std::to_string(static_cast<int>(std::lround(snap.lateral_offset_720))) +
+                "px，先横移回到线上。");
+    }
+    bool pulsed = false;
+    for (int pulse = 0; pulse < 2 && !stopped(); ++pulse) {
+        if (!snap.rail_x_720.has_value()) break;
+        const double lat = snap.lateral_offset_720;
+        if (std::abs(lat) <= kStartRailMaxPx720 || std::abs(lat) > kStartRecenterMaxPx720) {
+            break;
+        }
+        const double move_ang = (lat > 0.0) ? 0.0 : kPi;
+        const double dur = std::clamp((std::abs(lat) - 20.0) / 260.0, 0.14, 0.42);
+        joy_.release_all();
+        if (!joy_.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
+            break;
+        }
+        pulsed = true;
+        wait(0.10);
+        if (Image next = capture(); !next.empty()) {
+            frame = std::move(next);
+            snap = observe_snapshot(frame.view(), /*line_only=*/true);
+        } else {
+            break;
+        }
+    }
+    if (pulsed && !log_tag.empty()) {
+        detail::emit_info(
+            ctx_,
+            cfg_.task_label + "：" + std::string(log_tag) + "横移回线完成（残余偏移=" +
+                std::to_string(static_cast<int>(std::lround(snap.lateral_offset_720))) + "px）");
+    }
+    return pulsed;
+}
+
+bool WhiteLineNavigator::run_startup_align(Image& frame, WhiteLineSnapshot& snap) {
+    // 1. 优先尝试业务自定义起步对齐（如砍树四向主白线探测）；转镜后自动复查是否偏离白线 70..170px。
+    const auto custom_align =
+        hooks_ ? hooks_->on_startup_align(frame.view(), snap, joy_, heading_) : std::nullopt;
+    if (custom_align.has_value() && *custom_align) {
+        if (Image post = capture(); !post.empty()) {
+            frame = std::move(post);
+            snap = observe_snapshot(frame.view(), /*line_only=*/true);
+            (void)try_startup_recenter_off_line(frame, snap, "启动转角后", /*log_offset=*/false);
+        }
+        stall_guard_.mark_non_cruise_event();
+        return true;
+    }
+
+    // 2. 起步恢复 1：人物站在白线旁侧 70..170px（例如站在砍树沙土砖上）-> 最多 2 次横移脉冲回到线上。
+    if (!has_aligned_startup_leg(snap, cfg_.dead_end_up_max_px)) {
+        if (try_startup_recenter_off_line(frame, snap, "启动", /*log_offset=*/true)) {
+            stall_guard_.mark_non_cruise_event();
+            return true;
+        }
+    }
+
+    // 3. 起步恢复 2：前方无直腿时，先检查 |dy| <= 95px 水平近分支并转向；
+    //    若无竖直主腿且总白线像素 >= 600，则正交试探 +90°（试探后可横移回线，未找到前向主腿则回滚 -90°）。
+    if (!has_aligned_startup_leg(snap, cfg_.dead_end_up_max_px) && cfg_.allow_corner_turns) {
+        if (snap.has_near_branch && snap.near_branch_side != 0 &&
+            std::abs(snap.near_branch_dy_720) <= kStartBranchMaxDyPx720) {
+            const double turn_deg = static_cast<double>(snap.near_branch_side) * 90.0;
+            detail::emit_info(
+                ctx_,
+                cfg_.task_label + "：起步前方无直腿但在脚下 " +
+                    std::to_string(static_cast<int>(std::lround(snap.near_branch_dy_720))) +
+                    "px 处检测到水平分支，转镜 " + (snap.near_branch_side < 0 ? "左转 90°" : "右转 90°"));
+            rotate_camera_to_vertical(turn_deg);
+            if (Image post = capture(); !post.empty()) {
+                frame = std::move(post);
+                snap = observe_snapshot(frame.view(), /*line_only=*/true);
+                (void)try_startup_recenter_off_line(frame, snap, "启动转角后", /*log_offset=*/false);
+            }
+            stall_guard_.mark_non_cruise_event();
+            return true;
+        }
+        const int eff_line_px = std::max(snap.line_px, snap.route.line_px);
+        if (!snap.rail_x_720.has_value() && eff_line_px >= kStartOrthoProbeMinPx720) {
+            joy_.release_all();
+            drag_yaw_calibrated(90.0);
+            heading_ = kUpHeadingRad;
+            wait(0.16);
+            Image probe_frame = capture();
+            WhiteLineSnapshot probe_snap{};
+            bool found_leg = false;
+            if (!probe_frame.empty()) {
+                probe_snap = observe_snapshot(probe_frame.view(), /*line_only=*/true);
+                if (!has_aligned_startup_leg(probe_snap, cfg_.dead_end_up_max_px)) {
+                    (void)try_startup_recenter_off_line(
+                        probe_frame, probe_snap, "启动转角后", /*log_offset=*/false);
+                }
+                found_leg = has_aligned_startup_leg(probe_snap, cfg_.dead_end_up_max_px);
+            }
+            if (found_leg) {
+                frame = std::move(probe_frame);
+                snap = std::move(probe_snap);
+                ++corner_turns_;
+                stall_guard_.mark_non_cruise_event();
+                detail::emit_info(ctx_, cfg_.task_label + "：起步正交试探 +90° 已锁定前向白线");
+                return true;
+            }
+            // 未找到有效前向主腿，立即回转 -90° 恢复原视角避免把镜头甩偏。
+            drag_yaw_calibrated(-90.0);
+            heading_ = kUpHeadingRad;
+            wait(0.16);
+            detail::emit_info(ctx_, cfg_.task_label + "：起步正交试探 +90° 未见前向白线，已回转 -90° 复原");
+        }
+    }
+
+    // 4. 默认 12 扇区罗盘对齐兜底（仅当业务钩子未接管 custom_align 时启用）。
+    if (!custom_align.has_value() && cfg_.allow_corner_turns) {
+        const int pref = hooks_ ? hooks_->preferred_turn_sign() : 0;
+        const ImageView am = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
+        const auto [best_deg, best_px] =
+            find_best_arm_deg(am, snap.route.feet, scale_, kDominantCompassAnglesDeg, pref);
+        if (best_px >= 12 && std::abs(best_deg) >= 25.0) {
+            detail::emit_info(
+                ctx_,
+                cfg_.task_label + "：起步白线偏离正上方 " +
+                    std::to_string(static_cast<int>(std::lround(best_deg))) +
+                    "°，主动转镜对齐……");
+            rotate_camera_to_vertical(best_deg);
+            if (Image post = capture(); !post.empty()) {
+                frame = std::move(post);
+                snap = observe_snapshot(frame.view(), /*line_only=*/true);
+                (void)try_startup_recenter_off_line(frame, snap, "启动转角后", /*log_offset=*/false);
+            }
+            stall_guard_.mark_non_cruise_event();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WhiteLineNavigator::try_diagonal_yaw_recovery(Image& frame, WhiteLineSnapshot& snap) {
+    if (!cfg_.allow_corner_turns || stopped() || frame.empty() ||
+        diag_yaw_recoveries_ >= kLineYawRecoveryMaxAttempts) {
+        return false;
+    }
+    const int eff_line_px = std::max(snap.line_px, snap.route.line_px);
+    const int eff_leg_rows = std::max(snap.leg_rows, snap.route.leg_rows);
+    const bool branches_visible =
+        snap.has_near_branch ||
+        snap.left_px >= cfg_.corner_arm_min_px ||
+        snap.right_px >= cfg_.corner_arm_min_px;
+    const bool lost_leg =
+        (snap.route.status == RouteStatus::Lost) || !snap.rail_x_720.has_value();
+    if (branches_visible || eff_line_px < kLineYawRecoveryMinPx ||
+        (!lost_leg && eff_leg_rows >= kLineSkewMinRows)) {
+        return false;
+    }
+
+    const auto est = estimate_route_yaw_deg(frame.view(), ctx_.mapper, /*clock_free=*/true);
+    if (!est.has_value() || !std::isfinite(*est) || std::abs(*est) <= kLineYawFallbackDeg) {
+        return false;
+    }
+
+    ++diag_yaw_recoveries_;
+    detail::emit_info(
+        ctx_,
+        cfg_.task_label + "：白线大幅偏斜（" +
+            std::to_string(static_cast<int>(std::lround(*est))) +
+            "°），按任意角估算闭环回正镜头（第 " +
+            std::to_string(diag_yaw_recoveries_) + "/" +
+            std::to_string(kLineYawRecoveryMaxAttempts) + " 次）……");
+    joy_.release_all();
+    auto skew_fn = [this](const ImageView& fv) -> std::optional<double> {
+        const auto probe_snap = observe_snapshot(fv, /*line_only=*/true);
+        const int p_rows = std::max(probe_snap.leg_rows, probe_snap.route.leg_rows);
+        if (probe_snap.route.status == RouteStatus::Follow && p_rows >= kLineSkewMinRows) {
+            return probe_snap.heading_err_deg;
+        }
+        return estimate_route_yaw_deg(fv, ctx_.mapper, /*clock_free=*/true);
+    };
+    (void)align_camera_to_line_closed_loop(
+        ctx_, joy_, yaw_cal_, skew_fn, kLineYawRecoveryMaxIters, kYawAlignTolDeg, {}, /*pitch_restore=*/false);
+    heading_ = kUpHeadingRad;
+    stall_guard_.mark_non_cruise_event();
+
+    bool converged = false;
+    if (Image refreshed = capture(); !refreshed.empty()) {
+        frame = std::move(refreshed);
+        snap = observe_snapshot(frame.view(), /*line_only=*/false);
+        const int post_leg_rows = std::max(snap.leg_rows, snap.route.leg_rows);
+        if (snap.route.status == RouteStatus::Follow && post_leg_rows >= kLineSkewMinRows) {
+            converged = true;
+        } else {
+            const auto post_est = estimate_route_yaw_deg(frame.view(), ctx_.mapper, /*clock_free=*/true);
+            if (post_est.has_value() && std::isfinite(*post_est) &&
+                std::abs(*post_est) <= kLineYawFallbackDeg) {
+                converged = true;
+            }
+        }
+    }
+    return converged;
 }
 
 bool WhiteLineNavigator::advance_step_or_cruise(const LineObservation& step_route, bool force_step) {

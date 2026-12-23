@@ -114,6 +114,23 @@ private:
     int recovery_attempts_ = 0;
 };
 
+// 单帧白线掩膜几何统计（720p 归一化），供起步偏离回线、近分支/正交试探、大角偏斜回正与身后晚露守卫共用。
+struct WhiteLineGeometryMetrics {
+    int line_px_720 = 0;
+    int leg_rows_720 = 0;
+    std::optional<double> rail_x_720;
+    double lateral_offset_720 = 0.0;
+    double ahead_px_720 = 0.0;
+    double behind_px_720 = 0.0;
+    bool has_near_branch = false;
+    int near_branch_side = 0;         // -1 西/左，+1 东/右
+    double near_branch_dy_720 = 0.0;
+};
+
+[[nodiscard]] WhiteLineGeometryMetrics analyze_white_line_geometry(const ImageView& line_mask,
+                                                                   Point feet,
+                                                                   double scale) noexcept;
+
 // 单帧标准化白线感知快照
 struct WhiteLineSnapshot {
     LineObservation route;
@@ -126,6 +143,15 @@ struct WhiteLineSnapshot {
     int right_px = 0;
     int down_px = 0;
     double heading_err_deg = 0.0; // 相对正上方 (-PI/2) 的偏角 [-180, 180]
+    int line_px = 0;              // 720p 归一化白线像素总数
+    int leg_rows = 0;             // 720p 归一化竖直主腿有效行数
+    double ahead_px_720 = 0.0;    // 沿主腿向前可见延伸距离（720p px）
+    double behind_px_720 = 0.0;   // 沿主腿向后可见延伸距离（720p px）
+    std::optional<double> rail_x_720;
+    double lateral_offset_720 = 0.0;
+    bool has_near_branch = false;
+    int near_branch_side = 0;
+    double near_branch_dy_720 = 0.0;
 };
 
 // 填充白线快照的四向臂长（up/left/right/down）与相对正上方偏角，供默认感知与自定义业务感知共用。
@@ -220,6 +246,16 @@ public:
         return std::nullopt;
     }
 
+    // 可选控制帧纯白线感知（跳过砍树点等业务模型推理以降低 CPU 耗时）；默认委托 custom_observe 保持兼容。
+    virtual std::optional<WhiteLineSnapshot> custom_observe_line_only(const ImageView& frame,
+                                                                      double heading) {
+        return custom_observe(frame, heading);
+    }
+
+    // 声明本钩子是否提供了轻量化 custom_observe_line_only（与 custom_observe 语义不同），
+    // 为 false 时内核绝不对同一帧先后调用 line_only 与完整 observe，避免有状态钩子被同帧双调。
+    virtual bool has_distinct_line_only_observe() const noexcept { return false; }
+
     // 可选自定义起步对齐：返回 std::nullopt 走默认 12 扇区罗盘；返回 true 表示已转镜需重抓下一帧；返回 false 表示已探测且无需转镜。
     virtual std::optional<bool> on_startup_align(const ImageView& /*frame*/,
                                                  const WhiteLineSnapshot& /*snap*/,
@@ -283,6 +319,9 @@ public:
         return {};
     }
 
+    // 拐角/掉头转镜完成后回调（quarter_turns: +1 右转 90°、-1 左转 90°、±2 掉头 180°），供业务旋转记忆与复位里程。
+    virtual void on_corner_turned(int /*quarter_turns*/) {}
+
     // 可选方向偏好：-1 偏左，+1 偏右，0 自动（供鱼塘 locked_water_side 消歧）
     virtual int preferred_turn_sign() const { return 0; }
 
@@ -315,7 +354,13 @@ private:
     bool stopped() const;
     void wait(double s);
     Image capture();
-    WhiteLineSnapshot observe_snapshot(const ImageView& frame);
+    WhiteLineSnapshot observe_snapshot(const ImageView& frame, bool line_only = false);
+    bool try_startup_recenter_off_line(Image& frame,
+                                       WhiteLineSnapshot& snap,
+                                       std::string_view log_tag,
+                                       bool log_offset);
+    bool run_startup_align(Image& frame, WhiteLineSnapshot& snap);
+    bool try_diagonal_yaw_recovery(Image& frame, WhiteLineSnapshot& snap);
     void rotate_camera_to_vertical(double initial_turn_deg);
     void rotate_camera_180();
     bool advance_step_or_cruise(const LineObservation& step_route, bool force_step = false);
@@ -357,9 +402,11 @@ private:
     double adaptive_yaw_deadzone_px_ = 182.0;
     double adaptive_yaw_px_per_deg_ = 1.05;
     int adaptive_yaw_samples_ = 0;
+    int diag_yaw_recoveries_ = 0;
     WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
     CornerTurnGate corner_gate_{};
     SlidingWindowStallGuard stall_guard_;
+    YawSensitivity yaw_cal_{};
     const InlandSegmenterAI* inland_ai_ = nullptr;
     NetworkReconnectGuard net_guard_{};
 };

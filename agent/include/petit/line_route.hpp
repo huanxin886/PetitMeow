@@ -40,6 +40,8 @@ struct LineObservation {
     double heading = 0.0;   // 路线切向，独立于纠偏摇杆角
     std::optional<Point> target_xy;   // 近端前瞻点（near arm），供拐点斜率估计使用
     std::optional<Point> preview_xy;  // 远端前瞻点（far arm），供拐点斜率估计使用
+    int leg_rows = 0;                 // 竖直主腿拟合有效行数（720p 归一化，供大角偏斜回正判据）
+    int line_px = 0;                  // 掩膜白线像素总数（720p 归一化，供正交试探与偏斜回正判据）
 };
 
 // 直角弯前出腿浮点坐标点（供鱼塘与通用白线拐角几何共用）。

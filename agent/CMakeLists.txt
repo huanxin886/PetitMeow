@@ -452,11 +452,13 @@ add_library(petit_tasks STATIC
     # Domain 6: woodcutting（白线砍树/低视角倒走/侧向平移/果园选树/长按挥斧/斧头探针）
     src/tasks/woodcutting/task_woodcutting.cpp
     src/tasks/woodcutting/woodcut_wl_hooks.cpp
+    src/tasks/woodcutting/woodcut_wl_startup.cpp
     src/tasks/woodcutting/woodcut_low_angle.cpp
     src/tasks/woodcutting/woodcut_hold.cpp
     src/tasks/woodcutting/woodcutting_vision.cpp
     src/tasks/woodcutting/woodcutting_tuning_profile.cpp
     src/tasks/woodcutting/chop_tile_ai_logic.cpp
+    src/tasks/woodcutting/chop_tile_tracker.cpp
     src/tasks/woodcutting/side/side_vision.cpp
     src/tasks/woodcutting/side/side_tiles_motion.cpp
     src/tasks/woodcutting/side/side_track_actions.cpp
@@ -842,6 +844,8 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_unit7_cast_and_pond)
     # Wave P2 全时段通用白线寻路与滑窗受阻守卫离线单测
     petit_add_host_test(test_white_line_navigator)
+    # PR #777 控制帧纯白线跳模、起步偏离/近分支/正交试探及 35° 大角偏斜闭环回正离线单测
+    petit_add_host_test(test_white_line_pr777)
     # M0 宿主机全现役 8 个非 OCR ONNX 模型分阶段耗时与确定性输出黄金基线测试
     petit_add_host_test(test_m0_model_baseline COST 60)
     # M1 L0 独立静态库纯链接与接口回归（仅链接 petit_common，物理保证零向上依赖 petit_core）

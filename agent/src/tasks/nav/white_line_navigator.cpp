@@ -39,6 +39,10 @@ std::optional<WhiteLineRunStats> WhiteLineNavigator::execute_corner_turn(
     detail::emit_info(ctx_, std::string(log_msg));
     rotate_camera_to_vertical(turn_deg);
     corner_gate_.record_turn(turn_sign, now(), forward_steps_, std::abs(turn_deg));
+    if (hooks_ != nullptr && turn_sign != 0) {
+        const int q_turns = (std::abs(turn_deg) >= 135.0) ? (turn_sign * 2) : turn_sign;
+        hooks_->on_corner_turned(q_turns);
+    }
     state_ = WhiteLineNavState::CornerExit;
     return std::nullopt;
 }
@@ -216,48 +220,55 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             prev_frame = {};
         }
 
-        // 在本帧只读感知与起步四向对齐期间绑定单帧缓存，进入可能修改 Image& frame 的业务钩子前显式解绑防串帧。
+        // 在本帧只读感知期间绑定单帧缓存；启动探测与丢线/回退复核控制帧走 line_only 跳过 chop_tile_seg。
+        const bool startup_probe = (!moved && live_runtime && !startup_aligned);
+        const bool control_probe = (lost > 0 || overshoot_back_steps > 0);
+        const bool can_upgrade_line_only =
+            (hooks_ != nullptr) ? hooks_->has_distinct_line_only_observe() : cfg_.wood_stations;
+        const bool use_line_only = can_upgrade_line_only && (startup_probe || control_probe);
         wl_fp.reset_for_frame(frame.view(), ++wl_frame_seq);
         std::optional<perception::onnx::ScopedFramePerception> wl_fp_scope;
         wl_fp_scope.emplace(wl_fp);
-        auto snap = observe_snapshot(frame.view());
-        const auto& route = snap.route;
+        auto snap = observe_snapshot(frame.view(), /*line_only=*/use_line_only);
 
-        // 状态 0：AlignStart —— 起步自动对齐白线朝正上方 (-PI/2)
-        if (!moved && live_runtime && !startup_aligned &&
-            (route.status == RouteStatus::Lost || route.status == RouteStatus::End ||
-             (route.status == RouteStatus::Follow && std::abs(snap.heading_err_deg) >= 38.0))) {
+        // 状态 0：AlignStart —— 起步自动对齐、70..170px 横移回线、|dy|<=95px 近分支与 +90° 正交试探
+        const bool off_line_start =
+            snap.rail_x_720.has_value() &&
+            std::abs(snap.lateral_offset_720) > 70.0 &&
+            std::abs(snap.lateral_offset_720) <= 170.0;
+        if (startup_probe &&
+            (snap.route.status == RouteStatus::Lost || snap.route.status == RouteStatus::End ||
+             off_line_start ||
+             (snap.route.status == RouteStatus::Follow && std::abs(snap.heading_err_deg) >= 38.0))) {
             state_ = WhiteLineNavState::AlignStart;
             startup_aligned = true;
-            const auto custom_align =
-                hooks_ ? hooks_->on_startup_align(frame.view(), snap, joy_, heading_) : std::nullopt;
-            if (custom_align.has_value()) {
-                if (*custom_align) {
-                    prev_frame = {};
-                    lost = 0;
-                    stall_guard_.mark_non_cruise_event();
-                    continue;
-                }
-            } else if (cfg_.allow_corner_turns) {
-                const int pref = hooks_ ? hooks_->preferred_turn_sign() : 0;
-                const ImageView am = snap.fused_mask.empty() ? route.mask.view() : snap.fused_mask.view();
-                const auto [best_deg, best_px] =
-                    find_best_arm_deg(am, route.feet, scale_, kDominantCompassAnglesDeg, pref);
-                if (best_px >= 12 && std::abs(best_deg) >= 25.0) {
-                    detail::emit_info(
-                        ctx_,
-                        cfg_.task_label + "：起步白线偏离正上方 " +
-                            std::to_string(static_cast<int>(std::lround(best_deg))) +
-                            "°，主动转镜对齐……");
-                    rotate_camera_to_vertical(best_deg);
-                    prev_frame = {};
-                    continue;
-                }
+            wl_fp_scope.reset();
+            if (run_startup_align(frame, snap)) {
+                prev_frame = {};
+                lost = 0;
+                continue;
             }
+            wl_fp.reset_for_frame(frame.view(), ++wl_frame_seq);
+            wl_fp_scope.emplace(wl_fp);
         }
 
-        // 起步首次跟线成功回调（例如采花起点先采一次）
+        // 若此前走了轻量化 line_only 探测且当前已进入可搜索态（Follow 或可能含末站砍树点的 End），
+        // 升级一次完整感知（共享同帧 wl_fp 缓存），避免丢线/回退恢复落到终点行时漏检末站。
+        if (use_line_only &&
+            (startup_probe || snap.route.status == RouteStatus::Follow ||
+             snap.route.status == RouteStatus::End)) {
+            snap = observe_snapshot(frame.view(), /*line_only=*/false);
+        }
+
+        // 镜头大角度偏斜回正兜底（!branches && line_px >= 600 && (lost || leg_rows < 60) && |est| > 10°）。
         wl_fp_scope.reset();
+        if (try_diagonal_yaw_recovery(frame, snap)) {
+            prev_frame = {};
+            lost = 0;
+        }
+        const auto& route = snap.route;
+
+        // 起步首次跟线成功回调（例如采花起点先采一次）
         if (!start_hook_done && route.status == RouteStatus::Follow && hooks_ != nullptr) {
             start_hook_done = true;
             joy_.release_all();
@@ -437,6 +448,9 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             }
             moved = true;
             overshoot_back_steps = 0;
+            if (std::max(snap.leg_rows, snap.route.leg_rows) >= 60) {
+                diag_yaw_recoveries_ = 0;
+            }
             if (corner_gate_.post_turn_forward_steps > 0) {
                 corner_gate_.consume_post_turn_step();
                 heading_ = kUpHeadingRad;
@@ -714,6 +728,10 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         }
 
         joy_.release_all();
+        if (diag_yaw_recoveries_ >= 2) {
+            return finish_err("白线大角偏斜回正连续未收敛（已前进 " + std::to_string(forward_steps_) +
+                              " 步），已停止以避免误判完成");
+        }
         if (route.status != RouteStatus::End) {
             return finish_err("巡线途中连续丢线（已前进 " + std::to_string(forward_steps_) +
                               " 步，状态=" + std::to_string(static_cast<int>(route.status)) +

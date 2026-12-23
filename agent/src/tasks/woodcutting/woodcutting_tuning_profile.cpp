@@ -79,8 +79,22 @@ void parse_chop_tile(TaskProfileView sec, ChopTileTuningProfile& dst) noexcept {
         sec.read_double("behind_reveal_max_dy_720", dst.behind_reveal_max_dy_720, 80.0, 480.0));
     dst.behind_reveal_memory_guard_dy_720 = sec.read_double(
         "behind_reveal_memory_guard_dy_720", dst.behind_reveal_memory_guard_dy_720, 20.0, 300.0);
+    dst.behind_reveal_line_margin_720 = sec.read_double(
+        "behind_reveal_line_margin_720", dst.behind_reveal_line_margin_720, 0.0, 160.0);
+    dst.behind_reveal_turn_margin_720 = sec.read_double(
+        "behind_reveal_turn_margin_720", dst.behind_reveal_turn_margin_720, 0.0, 160.0);
+    dst.behind_reveal_clear_margin_720 = sec.read_double(
+        "behind_reveal_clear_margin_720", dst.behind_reveal_clear_margin_720, 0.0, 160.0);
+    dst.behind_reveal_twin_row_tol_720 = sec.read_double(
+        "behind_reveal_twin_row_tol_720", dst.behind_reveal_twin_row_tol_720, 10.0, 160.0);
     dst.behind_reveal_max_back_s =
         sec.read_double("behind_reveal_max_back_s", dst.behind_reveal_max_back_s, 0.25, 4.00);
+    dst.chop_memory_forget_ahead_dy_720 = sec.read_double(
+        "chop_memory_forget_ahead_dy_720", dst.chop_memory_forget_ahead_dy_720, -800.0, -60.0);
+    dst.chop_memory_forget_behind_dy_720 = sec.read_double(
+        "chop_memory_forget_behind_dy_720", dst.chop_memory_forget_behind_dy_720, 120.0, 1200.0);
+    dst.chop_memory_match_px_720 = sec.read_double(
+        "chop_memory_match_px_720", dst.chop_memory_match_px_720, 15.0, 140.0);
     dst.leg_near_px_720 = sec.read_double("leg_near_px_720", dst.leg_near_px_720, 20.0, 260.0);
     dst.leg_min_inlier_rows = sec.read_int("leg_min_inlier_rows", dst.leg_min_inlier_rows, 4, 60);
     dst.leg_inlier_px_720 = sec.read_double("leg_inlier_px_720", dst.leg_inlier_px_720, 2.0, 25.0);
