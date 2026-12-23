@@ -67,6 +67,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
     }
 
     fishing_core::ReelModeState mode_state{};
+    fishing_core::ReelToastPauseState toast_pause_state{};
     [[maybe_unused]] double reel_cap_ms_sum = 0.0;
     [[maybe_unused]] int reel_frames = 0;
     [[maybe_unused]] auto reel_outcome_str = [](ReelOutcome oc) noexcept -> const char* {
@@ -131,14 +132,13 @@ ReelResult run_reel_loop(TaskContext& ctx,
         const Rect r = snap_roi_full.clamped(frame.width(), frame.height());
         return r.empty() ? Image{} : frame.crop(r);
     };
-    auto check_toast_visual_pop_in = [&](const Image& frame, double ts) {
-        if (saw_toast_visual_pop_in || ts <= 0.0) return;
+    auto eval_toast_visual_pop_in = [&](const Image& frame, double ts) -> bool {
+        if (ts <= 0.0) return false;
         const Rect r = toast_primary_roi.clamped(frame.width(), frame.height());
-        if (r.empty()) return;
+        if (r.empty()) return false;
         const Image cur_crop = frame.crop(r);
-        if (fishing_core::is_new_catch_toast_pop_in(ts, cur_crop.view(), baseline_toast_score, baseline_toast_crop.view(), &rp)) {
-            saw_toast_visual_pop_in = true;
-        }
+        return fishing_core::is_new_catch_toast_pop_in(
+            ts, cur_crop.view(), baseline_toast_score, baseline_toast_crop.view(), &rp);
     };
     auto make_toast_frame = [&](const Image& frame) {
         const Rect crop = catch_toast_capture_roi(ctx.mapper->roi("catch_toast"), frame.width(), frame.height());
@@ -238,9 +238,18 @@ ReelResult run_reel_loop(TaskContext& ctx,
             toast_baseline_captured = true;
         }
 
+        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper, calm_button_baseline);
+        // 当帧右下角仍可见渔轮或普通鱼黄波时，说明战斗明确未结束：既禁止暂止拉线/连点，也避免把海浪/好友吐司误锁为本竿弹出证据。
+        const bool active_fight_btn_now =
+            btn_vis.has_reel_spool || (!mode_state.line_pull_confirmed && btn_vis.has_yellow_ripple);
+        bool toast_pop_this_frame = false;
+
         if (post_elapsed >= 0.35 || cfg.idle_confirm_min_s <= 0.01) {
             const double ts = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
-            check_toast_visual_pop_in(cap.value, ts);
+            toast_pop_this_frame = eval_toast_visual_pop_in(cap.value, ts);
+            if (toast_pop_this_frame && !active_fight_btn_now) {
+                saw_toast_visual_pop_in = true;
+            }
             if (track_catch_toasts) {
                 if ((post_cap_s - last_recent_reel_t) >= 0.35) {
                     last_recent_reel_t = post_cap_s;
@@ -310,6 +319,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_release();
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;
+                    toast_pause_state = {};
                     pulser.reset();
                     line_lock.reset();
                     bg_model.reset();
@@ -327,7 +337,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
             ++idle_streak;
             const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
-            check_toast_visual_pop_in(cap.value, ts_idle);
+            if (eval_toast_visual_pop_in(cap.value, ts_idle)) {
+                toast_pop_this_frame = true;
+                saw_toast_visual_pop_in = true;
+            }
             if (idle_streak == 1) {
                 first_idle_snap_crop = make_snap_crop(cap.value);
             } else if (idle_streak >= 2) {
@@ -360,7 +373,6 @@ ReelResult run_reel_loop(TaskContext& ctx,
         // 优先级 2.5：区分普通鱼黄色波动连点 vs 拉线鱼渔轮常按+红线放拉（含首击防 9ms 护栏、2 帧确认窗与普通鱼单向锁）。
         const bool in_first_hold_guard = fishing_core::is_in_reel_first_hold_guard(
             cast_prof.reel_immediate_hold_on_bite, first_hold_down_s, post_cap_s);
-        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper, calm_button_baseline);
         const fishing_core::EffectiveReelHotParams hot_reel =
             fishing_core::resolve_effective_reel_hot_params(*fishing_prof);
         const auto mode_ev = fishing_core::step_reel_mode_state(
@@ -372,7 +384,21 @@ ReelResult run_reel_loop(TaskContext& ctx,
             detail::emit_info(ctx, "识别到普通鱼按钮黄色波动，切换高频连续点击收竿");
         }
 
-        if (idle_streak > 0 || saw_toast_visual_pop_in) {
+        // 仅允许空闲确认过渡帧（idle_streak > 0）或经多帧确认且可逆的普通鱼吐司暂止松手；
+        // 拉线鱼严禁受左栏 catch_toast 弱视觉信号阻断，避免海浪/好友吐司/背景白字触发永久松手脱钩。
+        const auto pause_ev = fishing_core::step_reel_toast_pause_state(
+            toast_pause_state, btn_vis, mode_state.ordinary_ripple_mode,
+            mode_state.line_pull_confirmed, toast_pop_this_frame,
+            post_elapsed, post_cap_s, cfg.idle_confirm_min_s);
+        if (pause_ev == fishing_core::ReelToastPauseEvent::EnteredPause) {
+            PETIT_DBG_LOG(ctx, "[REEL] 普通鱼战斗按钮消失且左栏吐司连续确认，暂止连点等待结算");
+        } else if (pause_ev == fishing_core::ReelToastPauseEvent::ResumedByFightButton) {
+            detail::emit_info(ctx, "检测到渔轮/黄波战斗按钮活跃，已取消吐司暂止并恢复收线");
+        } else if (pause_ev == fishing_core::ReelToastPauseEvent::ResumedByTimeout) {
+            detail::emit_info(ctx, "吐司暂止超限仍未返回空闲界面，已自动解除暂止恢复收线");
+        }
+
+        if (idle_streak > 0 || toast_pause_state.paused) {
             ensure_release();
             ctx.clock->sleep_s(fishing_core::kReelIdlePopSleepS);
             continue;
@@ -426,11 +452,6 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
             ensure_hold();
         } else if (cfg.gentle_redline && post_elapsed >= eff_initial_lift_hold_s) {
-            if (idle_streak > 0) {
-                const double interval = base_frame_interval_s(ActivityPhase::Reel);
-                if (interval > 0.0) ctx.clock->sleep_s(interval);
-                continue;
-            }
             const auto& illum = illum_cache.get(fv, post_cap_s);
             const auto pre_lock = line_lock.region();
             auto red_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, &line_lock, &bg_model);

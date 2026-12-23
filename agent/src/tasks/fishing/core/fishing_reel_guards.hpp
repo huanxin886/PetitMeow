@@ -11,6 +11,11 @@ namespace petit::fishing_core {
 inline constexpr double kReelFirstHoldGuardS = 0.065;
 // 退出空闲过渡或鱼获弹出期间的松手轮询步长。
 inline constexpr double kReelIdlePopSleepS = 0.028;
+// 普通鱼左侧鱼获吐司暂止连点的防误触参数（多帧确认 + 有界自愈上限，杜绝单帧误触永久松手）。
+inline constexpr int kReelToastPauseConfirmFrames = 3;
+inline constexpr int kReelToastPauseNoFightBtnFrames = 3;
+inline constexpr double kReelToastPauseMaxDurationS = 3.2;
+inline constexpr double kReelToastPauseRecoveryCooldownS = 2.0;
 
 // 收线确认窗与普通鱼连点拍频有效参数（热调参作用域优先，兼顾 fishing.json 覆写兼容）。
 struct EffectiveReelHotParams {
@@ -110,6 +115,75 @@ enum class ReelModeLogEvent {
     }
     st.ordinary_ripple_streak = 0;
     return ReelModeLogEvent::None;
+}
+
+struct ReelToastPauseState {
+    bool paused = false;
+    int toast_pop_streak = 0;
+    int no_fight_btn_streak = 0;
+    double pause_started_s = -1e9;
+    double cooldown_until_s = -1e9;
+};
+
+enum class ReelToastPauseEvent {
+    None,
+    EnteredPause,
+    ResumedByFightButton,
+    ResumedByTimeout,
+};
+
+// 推进「普通鱼连点期鱼获吐司暂止」保护状态机（与结算期 saw_toast_visual_pop_in 证据严格解耦）：
+// 1) 拉线鱼（line_pull_confirmed）及未确认模式严禁受左栏 catch_toast 阻断，避免海浪/好友吐司/背景白字导致永久不拉线脱钩；
+// 2) 只要右下角仍检出活跃战斗按钮（渔轮或非拉线态黄波），硬否决暂止并立即解除已进入的暂止状态；
+// 3) 仅在普通鱼连点模式、达到空闲确认门槛且连续 3 帧无战斗按钮 + 连续 3 帧新吐司弹出时才暂止连点；
+// 4) 进入暂止后若超 3.2s 仍未回空闲 HUD，强制解除暂止并冷却 2.0s，彻底杜绝不可逆松手死锁。
+[[nodiscard]] inline ReelToastPauseEvent step_reel_toast_pause_state(
+    ReelToastPauseState& st,
+    const ReelButtonVisual& btn_vis,
+    bool ordinary_ripple_mode,
+    bool line_pull_confirmed,
+    bool toast_pop_this_frame,
+    double post_elapsed,
+    double post_cap_s,
+    double idle_confirm_min_s) noexcept {
+    const bool active_fight_btn =
+        btn_vis.has_reel_spool || (!line_pull_confirmed && btn_vis.has_yellow_ripple);
+    if (line_pull_confirmed || !ordinary_ripple_mode || active_fight_btn) {
+        st.no_fight_btn_streak = 0;
+        st.toast_pop_streak = 0;
+        if (st.paused) {
+            st.paused = false;
+            return ReelToastPauseEvent::ResumedByFightButton;
+        }
+        return ReelToastPauseEvent::None;
+    }
+
+    ++st.no_fight_btn_streak;
+    if (st.paused) {
+        if ((post_cap_s - st.pause_started_s) >= kReelToastPauseMaxDurationS) {
+            st.paused = false;
+            st.no_fight_btn_streak = 0;
+            st.toast_pop_streak = 0;
+            st.cooldown_until_s = post_cap_s + kReelToastPauseRecoveryCooldownS;
+            return ReelToastPauseEvent::ResumedByTimeout;
+        }
+        return ReelToastPauseEvent::None;
+    }
+
+    if (toast_pop_this_frame) {
+        ++st.toast_pop_streak;
+    } else {
+        st.toast_pop_streak = 0;
+    }
+    if (post_elapsed >= idle_confirm_min_s &&
+        post_cap_s >= st.cooldown_until_s &&
+        st.toast_pop_streak >= kReelToastPauseConfirmFrames &&
+        st.no_fight_btn_streak >= kReelToastPauseNoFightBtnFrames) {
+        st.paused = true;
+        st.pause_started_s = post_cap_s;
+        return ReelToastPauseEvent::EnteredPause;
+    }
+    return ReelToastPauseEvent::None;
 }
 
 } // namespace petit::fishing_core

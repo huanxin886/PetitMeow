@@ -1155,6 +1155,129 @@ PETIT_TEST(CalmButtonBaseline_PreventsSunsetFalseOrdinaryTapInAutoReelAssistAndP
     }
 }
 
+PETIT_TEST(PullFishIgnoresFalseCatchToastAndOrdinaryToastPauseRecovers) {
+    // 1. 复现 012844 真机日志根因：拉线鱼 (has_reel_spool=true) 期间左栏 catch_toast ROI 反复出现白字暗底干扰（海浪/好友吐司/角色名），
+    //    绝不可触发永久松手死锁，必须持续按压拉线直至真实返回空闲 HUD，且不把战斗中伪吐司误锁为 saw_toast_visual_pop_in。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        Image calm(1280, 720, 3);
+        calm.fill_bgr(110, 95, 75);
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 3.20; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.035);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed < 3.20) {
+                draw_white_reel_spool(img);
+                // 0.60s 起持续注入左栏白字暗底伪吐司（覆盖单帧与多帧两种场景）
+                if (elapsed >= 0.60) {
+                    draw_catch_toast_for_resilience(img, mapper);
+                }
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.reel_timeout_s = 10.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_FALSE(rr.saw_toast_visual_pop_in);
+        EXPECT_EQ(rr.pulse_taps, 0);
+
+        // 首次松手必须发生在 3.20s 进入空闲 HUD 之后，绝不能在 0.60s 伪吐司出现时提前松手！
+        double first_up = -1.0;
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "up") {
+                first_up = ev.ts;
+                break;
+            }
+        }
+        EXPECT_TRUE(first_up >= t0 + 3.15);
+    }
+
+    // 2. 普通鱼连点模式：
+    //    - 活跃黄波期间出现伪吐司不中断连点；
+    //    - 战斗按钮消失且伪吐司持续 >= 3 帧进入暂止后，若黄波重现或暂止超 3.2s 仍未回空闲 HUD，必须自动恢复连点（杜绝永久锁死）。
+    {
+        fishing_core::ReelToastPauseState st{};
+        ReelButtonVisual active_yellow{};
+        active_yellow.has_yellow_ripple = true;
+        ReelButtonVisual no_btn{};
+        ReelButtonVisual active_spool{};
+        active_spool.has_reel_spool = true;
+
+        // 活跃黄波硬否决暂止
+        for (int i = 0; i < 5; ++i) {
+            const auto ev = fishing_core::step_reel_toast_pause_state(
+                st, active_yellow, /*ordinary_ripple_mode=*/true, /*line_pull_confirmed=*/false,
+                /*toast_pop_this_frame=*/true, 1.0 + i * 0.04, 10.0 + i * 0.04, 0.80);
+            EXPECT_EQ(ev, fishing_core::ReelToastPauseEvent::None);
+            EXPECT_FALSE(st.paused);
+        }
+
+        // 无战斗按钮 + 连续 3 帧吐司才进入暂止（第 1、2 帧单/双帧抖动不触发）
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, no_btn, true, false, true, 1.30, 11.00, 0.80),
+                  fishing_core::ReelToastPauseEvent::None);
+        EXPECT_FALSE(st.paused);
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, no_btn, true, false, true, 1.34, 11.04, 0.80),
+                  fishing_core::ReelToastPauseEvent::None);
+        EXPECT_FALSE(st.paused);
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, no_btn, true, false, true, 1.38, 11.08, 0.80),
+                  fishing_core::ReelToastPauseEvent::EnteredPause);
+        EXPECT_TRUE(st.paused);
+
+        // 战斗按钮重现（黄波或渔轮）立即解除暂止
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, active_yellow, true, false, true, 1.42, 11.12, 0.80),
+                  fishing_core::ReelToastPauseEvent::ResumedByFightButton);
+        EXPECT_FALSE(st.paused);
+
+        // 再次进入暂止后，若超 3.2s 仍未回空闲 HUD，自动超时解除并冷却
+        for (int i = 0; i < 3; ++i) {
+            (void)fishing_core::step_reel_toast_pause_state(
+                st, no_btn, true, false, true, 2.0 + i * 0.04, 12.0 + i * 0.04, 0.80);
+        }
+        EXPECT_TRUE(st.paused);
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, no_btn, true, false, true, 5.5, 15.30, 0.80),
+                  fishing_core::ReelToastPauseEvent::ResumedByTimeout);
+        EXPECT_FALSE(st.paused);
+
+        // 拉线鱼模式哪怕无渔轮按钮且吐司持续弹出，也绝不进入吐司暂止
+        for (int i = 0; i < 6; ++i) {
+            const auto ev = fishing_core::step_reel_toast_pause_state(
+                st, no_btn, /*ordinary_ripple_mode=*/false, /*line_pull_confirmed=*/true,
+                /*toast_pop_this_frame=*/true, 6.0 + i * 0.04, 20.0 + i * 0.04, 0.80);
+            EXPECT_EQ(ev, fishing_core::ReelToastPauseEvent::None);
+            EXPECT_FALSE(st.paused);
+        }
+        EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, active_spool, false, true, true, 6.3, 20.3, 0.80),
+                  fishing_core::ReelToastPauseEvent::None);
+        EXPECT_FALSE(st.paused);
+    }
+}
+
 } // namespace
 
 int main() {
