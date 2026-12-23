@@ -706,6 +706,54 @@ PETIT_TEST(CommitB_ReelHotTuningPulseAndRetractFastPoll) {
     }
 }
 
+PETIT_TEST(Run85_ZeroKnockRetract_WaitsForIdleHudNoPhantomCast) {
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    ScriptedKnockGate knock;
+    knock.clock = &clock;
+    knock.knock_offsets_s = {};
+
+    const double t0 = clock.now_s();
+    // 0.9s 屏蔽 + 7.5s 静默 = 8.40s 触发单拍收竿，模拟 0.70s 后在 t0+9.10s 恢复空闲 HUD
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 9.10; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(110, 95, 75);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.knock_gate = &knock;
+
+    fishing_core::WaitBiteOptions wopts{};
+    wopts.timeout_s = 10.5;
+    wopts.use_knock_audio = true;
+    wopts.retract_with_wait_on_knock_silence = false;
+    double last_call = 0.0;
+    const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+    EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::CastCancelled);
+    const double elapsed = clock.now_s() - t0;
+    EXPECT_TRUE(elapsed >= 9.10);
+    EXPECT_TRUE(elapsed < 9.45);
+
+    int click_count = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.contact == 0 && ev.op == "click") ++click_count;
+    }
+    EXPECT_EQ(click_count, 1);
+}
+
 } // namespace
 
 int main() {

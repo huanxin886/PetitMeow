@@ -474,55 +474,66 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             const FishShadow& matched_fish = *match_res.matched;
             const double mx = static_cast<double>(matched_fish.cx);
             const double my = static_cast<double>(matched_fish.cy);
-            const double obs_jump = std::hypot(mx - pred_now_x, my - pred_now_y);
-            if (was_first_live_snap) {
-                if (prof.fast_damped_first_jump) {
-                    // 首帧静态重标定直接重置位置基准，避免把进瞄前转身/镜头缩放的位移误算成鱼影初速。
-                    tracker.reset(now, mx, my, s);
-                    if (prof.predictive_lead && initial_fish_velocity.has_value()) {
-                        tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
-                    }
-                } else if (prof.predictive_lead && initial_fish_velocity.has_value()) {
-                    if (obs_jump <= 140.0 * s && (now - started) >= 0.05) {
+            const double d_match_to_bob_720 =
+                std::hypot(mx - static_cast<double>(bh.center.x), my - static_cast<double>(bh.center.y)) / s;
+            const double d_match_to_prev_720 =
+                std::hypot(mx - static_cast<double>(res.final_fish.x), my - static_cast<double>(res.final_fish.y)) / s;
+            // 多鱼群防劫持护栏：准星已处于高置信实线态（>=85%）时，白圈遮挡正下方真鱼极易让 YOLO 只检出百像素外邻鱼；
+            // 严禁把 body 瞬移到 >85px 外邻鱼并注入假速度把已锁定实线拖飞。
+            const bool block_solid_neighbor_hijack =
+                !was_first_live_snap &&
+                (bh.state == BobberState::Hit) && bh.ai_used &&
+                (bh.ai_label == ReticleClass::Solid) && (bh.ai_confidence >= 0.85) &&
+                (d_match_to_bob_720 > 85.0) && (d_match_to_prev_720 > 85.0);
+            if (!block_solid_neighbor_hijack) {
+                const double obs_jump = std::hypot(mx - pred_now_x, my - pred_now_y);
+                if (was_first_live_snap) {
+                    if (prof.fast_damped_first_jump) {
+                        // 首帧静态重标定直接重置位置基准，避免把进瞄前转身/镜头缩放的位移误算成鱼影初速。
+                        tracker.reset(now, mx, my, s);
+                        if (prof.predictive_lead && initial_fish_velocity.has_value()) {
+                            tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
+                        }
+                    } else if (prof.predictive_lead && initial_fish_velocity.has_value()) {
+                        if (obs_jump <= 140.0 * s && (now - started) >= 0.05) {
+                            tracker.observe(now, mx, my, s);
+                        } else {
+                            tracker.reset(now, mx, my, s);
+                            tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
+                        }
+                    } else if (prof.predictive_lead && obs_jump <= 110.0 * s && (now - started) >= 0.04) {
                         tracker.observe(now, mx, my, s);
                     } else {
                         tracker.reset(now, mx, my, s);
-                        tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
                     }
-                } else if (prof.predictive_lead && obs_jump <= 110.0 * s && (now - started) >= 0.04) {
+                } else if (prof.predictive_lead && obs_jump <= 72.0 * s) {
                     tracker.observe(now, mx, my, s);
                 } else {
                     tracker.reset(now, mx, my, s);
                 }
-            } else if (prof.predictive_lead && obs_jump <= 72.0 * s) {
-                tracker.observe(now, mx, my, s);
-            } else {
-                tracker.reset(now, mx, my, s);
-            }
-            if (prof.predictive_lead) {
-                (void)kalman_tracker.update(now, {matched_fish}, s);
-                if (!was_first_live_snap) {
-                    if (const auto kf = kalman_tracker.match_near({matched_fish.cx, matched_fish.cy}, 90.0, s, false);
-                        kf.has_value() && kf->confirm_streak >= 3 && kf->has_reliable_velocity()) {
-                        tracker.blend_velocity(kf->vx, kf->vy, 0.35, s);
+                if (prof.predictive_lead) {
+                    (void)kalman_tracker.update(now, {matched_fish}, s);
+                    if (!was_first_live_snap) {
+                        if (const auto kf = kalman_tracker.match_near({matched_fish.cx, matched_fish.cy}, 90.0, s, false);
+                            kf.has_value() && kf->confirm_streak >= 3 && kf->has_reliable_velocity()) {
+                            tracker.blend_velocity(kf->vx, kf->vy, 0.35, s);
+                        }
                     }
                 }
-            }
-            const double moved_from_prev_720 =
-                std::hypot(static_cast<double>(matched_fish.cx - res.final_fish.x),
-                           static_cast<double>(matched_fish.cy - res.final_fish.y)) / s;
-            if (moved_from_prev_720 > 16.0) {
-                v037_occluded_sweep_steps = 0;
-            }
-            res.final_fish = Point{matched_fish.cx, matched_fish.cy};
-            if (was_first_live_snap) {
-                origin_guard.reset(res.final_fish);
-                if (!res.initial_fish.has_value() && std::hypot(stick_x, stick_y) < 1.0 &&
-                    res.final_fish.x > 0 && res.final_fish.y > 0) {
-                    res.initial_fish = res.final_fish;
+                const double moved_from_prev_720 = d_match_to_prev_720;
+                if (moved_from_prev_720 > 16.0) {
+                    v037_occluded_sweep_steps = 0;
                 }
-            } else {
-                origin_guard.try_follow(res.final_fish, s);
+                res.final_fish = Point{matched_fish.cx, matched_fish.cy};
+                if (was_first_live_snap) {
+                    origin_guard.reset(res.final_fish);
+                    if (!res.initial_fish.has_value() && std::hypot(stick_x, stick_y) < 1.0 &&
+                        res.final_fish.x > 0 && res.final_fish.y > 0) {
+                        res.initial_fish = res.final_fish;
+                    }
+                } else {
+                    origin_guard.try_follow(res.final_fish, s);
+                }
             }
             fish_miss_ticks = 0;
             last_sync_saw_fish = true;

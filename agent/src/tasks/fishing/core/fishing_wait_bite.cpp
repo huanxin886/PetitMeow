@@ -172,7 +172,26 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                     } else {
                         const Point cp = ctx.mapper->point("cast_button");
                         (void)ctx.touch->click(cp.x, cp.y);
-                        ctx.clock->sleep_s(0.45);
+                        if (ctx.frames != nullptr && ctx.hud_probe != nullptr) {
+                            // 单拍收竿动画实测约 1.25-1.80s；本处先有界轮询空闲 HUD（上限 0.95s，
+                            // 配合 pond_preamble 非空闲宽限覆盖完整收竿动画，首帧空闲即早退），
+                            // 杜绝 pond_preamble 紧接误判残留鱼线补点抛竿钮甩出 1.3s 空钩。
+                            const double retract_deadline = ctx.clock->now_s() + 0.95;
+                            ctx.clock->sleep_s(0.35);
+                            while (!ctx.should_stop() && ctx.clock->now_s() < retract_deadline) {
+                                auto rcap = ctx.frames->capture();
+                                if (rcap.ok() && !rcap.value.empty() &&
+                                    is_idle_hud(ctx, rcap.value.view())) {
+                                    break;
+                                }
+                                if (ctx.clock->now_s() + 0.06 >= retract_deadline) {
+                                    break;
+                                }
+                                ctx.clock->sleep_s(0.06);
+                            }
+                        } else {
+                            ctx.clock->sleep_s(0.45);
+                        }
                     }
                     return finish(WaitBiteOutcome::CastCancelled);
                 }

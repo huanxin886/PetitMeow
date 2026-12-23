@@ -49,41 +49,57 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         const double raw_dy = static_cast<double>(player_feet->y - res.final_bobber.y);
         const double raw_len = std::hypot(raw_dx, raw_dy);
         if (raw_len >= 12.0 * s) {
-            double best_ang = std::atan2(raw_dy, raw_dx);
+            const double base_ang = std::atan2(raw_dy, raw_dx);
+            double best_ang = base_ang;
+            double best_pull_r720 = 240.0;
             if (!canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0) {
                 const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
                 const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
-                auto ray_water_hits = [&](double ang) -> int {
-                    int hits = 0;
-                    const double ux = std::cos(ang);
-                    const double uy = std::sin(ang);
-                    for (double d720 : {40.0, 75.0, 110.0, 145.0}) {
-                        const int fx = static_cast<int>(std::lround(player_feet->x + ux * d720 * s));
-                        const int fy = static_cast<int>(std::lround(player_feet->y + uy * d720 * s));
-                        if (fx < 0 || fx >= frame_w || fy < 0 || fy >= frame_h) continue;
-                        const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)),
-                                                  0, canal_mask_small.width() - 1);
-                        const int my = std::clamp(static_cast<int>(std::lround(fy * sy_m)),
-                                                  0, canal_mask_small.height() - 1);
-                        if (*canal_mask_small.ptr(mx, my) > 0) ++hits;
+                auto is_dry_at = [&](double fx, double fy) -> bool {
+                    if (fx < 0.0 || fx >= static_cast<double>(frame_w) ||
+                        fy < 0.0 || fy >= static_cast<double>(frame_h)) {
+                        return true;
                     }
-                    return hits;
+                    const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)),
+                                              0, canal_mask_small.width() - 1);
+                    const int my = std::clamp(static_cast<int>(std::lround(fy * sy_m)),
+                                              0, canal_mask_small.height() - 1);
+                    return *canal_mask_small.ptr(mx, my) == 0;
                 };
-                constexpr double kCandDeltaRad[3] = {0.0, 0.4363323, -0.4363323}; // 0°, +25°, -25°
-                int best_hits = 99;
-                const double base_ang = best_ang;
-                for (double da : kCandDeltaRad) {
-                    const double cand_ang = base_ang + da;
-                    const int h = ray_water_hits(cand_ang);
-                    if (h < best_hits) {
-                        best_hits = h;
+                // 8 向扫描距当前浮漂最近的可达陆地/墙面（须连续 2 个采样点无水），并兼顾相对 cast_pt 拖拽方向余量。
+                double best_score = 1e9;
+                constexpr double kPi = 3.14159265358979323846;
+                for (int i = 0; i < 8; ++i) {
+                    const double cand_ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
+                    const double ux = std::cos(cand_ang);
+                    const double uy = std::sin(cand_ang);
+                    double dry_dist = -1.0;
+                    for (double d720 = 40.0; d720 <= 260.0; d720 += 28.0) {
+                        const bool d1 = is_dry_at(res.final_bobber.x + ux * d720 * s,
+                                                  res.final_bobber.y + uy * d720 * s);
+                        const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 36.0) * s,
+                                                  res.final_bobber.y + uy * (d720 + 36.0) * s);
+                        if (d1 && d2) {
+                            dry_dist = d720;
+                            break;
+                        }
+                    }
+                    if (dry_dist < 0.0) continue;
+                    // 估算沿该方向在安全拖拽框内可提供的有效拖动行程，过滤掉撞屏缘拖不动的方向。
+                    const int tx = std::clamp(static_cast<int>(std::lround(cast_pt.x + ux * 240.0 * s)), drag_x0, drag_x1);
+                    const int ty = std::clamp(static_cast<int>(std::lround(cast_pt.y + uy * 240.0 * s)), drag_y0, drag_y1);
+                    const double avail_r = std::hypot(static_cast<double>(tx - cur_ax), static_cast<double>(ty - cur_ay)) / s;
+                    if (avail_r < 85.0) continue;
+                    const double score = dry_dist + (i == 0 ? 0.0 : 25.0);
+                    if (score < best_score) {
+                        best_score = score;
                         best_ang = cand_ang;
+                        best_pull_r720 = std::clamp(dry_dist + 90.0, 185.0, 280.0);
                     }
                 }
             }
-            constexpr double kDryShoreCancelStickR720 = 185.0;
-            cancel_pt.x = static_cast<int>(std::lround(cast_pt.x + std::cos(best_ang) * kDryShoreCancelStickR720 * s));
-            cancel_pt.y = static_cast<int>(std::lround(cast_pt.y + std::sin(best_ang) * kDryShoreCancelStickR720 * s));
+            cancel_pt.x = static_cast<int>(std::lround(cast_pt.x + std::cos(best_ang) * best_pull_r720 * s));
+            cancel_pt.y = static_cast<int>(std::lround(cast_pt.y + std::sin(best_ang) * best_pull_r720 * s));
             dynamic_dry_shore_cancel = true;
         }
     }

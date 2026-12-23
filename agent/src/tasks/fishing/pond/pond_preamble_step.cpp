@@ -314,9 +314,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         reliable_still = 0;
-        if (++non_idle_hud_ticks >= 2) {
+        if (++non_idle_hud_ticks >= 5) {
             non_idle_hud_ticks = 0;
-            // Run 34：收竿前先抓一帧新鲜画面二次确认仍为非空闲 HUD，避免旧线刚收回瞬间误点抛竿钮反甩空竿。
+            // Run 34/85：单拍收竿动画最长约 1.80s；连续 5 拍（~0.9s+）仍非空闲再二次确认补收竿，
+            // 避免零碰钩单拍收竿刚收尾时误点抛竿钮反甩 1.3s 空钩。
             auto fresh_cap = ctx.frames->capture();
             if (fresh_cap.ok() && !fresh_cap.value.empty() &&
                 ctx.hud_probe->is_idle_hud(fresh_cap.value.view(), *ctx.mapper)) {

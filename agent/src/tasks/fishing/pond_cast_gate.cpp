@@ -28,7 +28,7 @@ double pond_cast_reach_limit_px_720(double dy_720, bool opposite_side) noexcept 
         return (dy_720 < 0.0) ? 330.0 : 360.0;
     }
     if (dy_720 < -50.0) {
-        return std::max(220.0, 365.0 - (-dy_720 - 50.0) * 0.35);
+        return std::max(360.0, 480.0 - (-dy_720 - 50.0) * 0.35);
     }
     if (dy_720 < 0.0) {
         return 480.0;

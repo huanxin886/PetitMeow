@@ -708,6 +708,85 @@ PETIT_TEST(ShiftLeft_OuterSolidSeed_RequiresDistinctRenderFrameAndSolidLabel) {
     EXPECT_TRUE((clock.now_s() - t0) >= 0.20 + 0.036);
 }
 
+PETIT_TEST(Run85_MultiFishSchool_HighConfSolidOccludedReleasesWithoutHijack) {
+    BobberHookResetGuard hook_guard;
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point target_a{640, 320};
+    const Point neighbor_b{770, 310};
+    bool jumped = false;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "move" && ev.x < mapper.cast_stick_center().x - 15) {
+                    jumped = true;
+                }
+            }
+            if (!jumped) {
+                return make_miss_ai_bobber(Point{720, 420});
+            }
+            // 落点压中真鱼 A 亮 92% 实线（p_miss=0.04），真鱼 A 被亮圈遮挡
+            BobberHit h = make_solid_ai_bobber(Point{642, 322}, 0.92);
+            h.ai_probs = {0.04, 0.04, 0.92, 0.0};
+            return h;
+        });
+
+    auto detect_fish = [&](const ImageView&) {
+        std::vector<FishShadow> out;
+        if (!jumped) {
+            FishShadow fa{};
+            fa.cx = target_a.x;
+            fa.cy = target_a.y;
+            fa.score = 76.0;
+            out.push_back(fa);
+        }
+        // 落点后仅邻鱼 B（距落点 128px）仍可见，绝不得劫持目标拖飞实线落点
+        FishShadow fb{};
+        fb.cx = neighbor_b.x;
+        fb.cy = neighbor_b.y;
+        fb.score = 74.0;
+        out.push_back(fb);
+        return out;
+    };
+    LocalFishDetectFn local_fn = [&](const ImageView& img, const Rect& roi) {
+        std::vector<FishShadow> out;
+        for (const auto& f : detect_fish(img)) {
+            if (f.cx >= roi.x && f.cx < roi.right() && f.cy >= roi.y && f.cy < roi.bottom()) {
+                out.push_back(f);
+            }
+        }
+        return out;
+    };
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, target_a, 0.20, 3.0, true, true, OceanSide::None, false, {},
+        detect_fish, std::nullopt, CastStrategy::V040Adaptive, local_fn);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+    EXPECT_TRUE(std::abs(ar.final_bobber.x - 642) <= 10);
+}
+
 } // namespace
 
 int main() {

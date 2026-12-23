@@ -202,6 +202,7 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
     }
 
     const bool use_already_invalid =
+        !dragged_red_pullback_tried &&
         !(dragged_into_red && knob_red.red_pixels_720 < kAimR82StrongKnobRedExemptPx720);
     detail::emit_info(ctx, "t=" +
                                std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +

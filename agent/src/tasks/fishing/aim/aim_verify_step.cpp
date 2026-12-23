@@ -667,8 +667,19 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             }
 
             if (relocated != nullptr) {
+                const bool high_conf_school_occluded_hit =
+                    inflight_done && !nudge_edge_saturated &&
+                    rbh.state == BobberState::Hit && rbh.ai_used &&
+                    is_verified_solid_reticle(rbh, d_body_720) &&
+                    (rbh.ai_label == ReticleClass::Solid) &&
+                    (rbh.ai_confidence >= 0.87) &&
+                    (rbh.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)] <= 0.10) &&
+                    (drift_720 <= eff_v037_release_max_drift_720) &&
+                    (relocated_d_720 <= 210.0) &&
+                    (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.2));
                 const bool solid_locked_on_school =
                     (inflight_done && !nudge_edge_saturated && solid_protected_on_origin) ||
+                    high_conf_school_occluded_hit ||
                     (rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh, d_body_720) &&
                      (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
                      (d_bob_to_pred_v037_720 <= 62.0) &&
@@ -710,7 +721,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     apply_relocated_fish(ts, *relocated, rnow, /*allow_predictive_lead=*/true);
                     last_sent_dx = 0.0;
                     last_sent_dy = 0.0;
-                    if (relocated_d_720 > 90.0 && v037_jump_resets < 1) {
+                    if (relocated_d_720 > 90.0 && v037_jump_resets < 1 &&
+                        !(rbh.ai_used && rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85)) {
                         ++v037_jump_resets;
                         fast_jump_done = false;
                         fast_jump_ts = -1.0;
