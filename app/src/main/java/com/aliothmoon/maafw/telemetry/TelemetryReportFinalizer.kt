@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.runner.ExecutionResult
@@ -60,6 +61,7 @@ internal class TelemetryReportFinalizer(
     private val resolveTaskGroup: (String) -> String,
     private val runsReporter: RunsTelemetryReporter?,
     private val consentSnapshotLocked: () -> TelemetryConsentSnapshot,
+    private val knownPresetsProvider: () -> Set<String> = { emptySet() },
 ) {
     private val pendingPlans = mutableMapOf<String, RunPlan>()
     private var localRun: LocalRunState? = null
@@ -101,6 +103,11 @@ internal class TelemetryReportFinalizer(
         val activeTask = run?.activeTask
         val fallbackBackend = PetitAgentEnv.backendModeValue(backendProvider())
         val fallbackDisplayMode = PetitAgentEnv.displayModeValue(settings.runMode.value, backendProvider())
+        val effectiveRunMode = EffectiveRunModeResolver.resolve(settings.runMode.value, backendProvider())
+        val fallbackResolution = TelemetryRunTags.resolveResolutionTag(
+            effectiveRunMode,
+            settings.resolutionPreset.value,
+        ) ?: "unknown"
         return RunTelemetryMetrics(
             fpsAvg = snap.fps.avg,
             fpsP50 = snap.fps.p50,
@@ -108,8 +115,13 @@ internal class TelemetryReportFinalizer(
             fpsSamples = snap.fps.sampleCount,
             backend = run?.backend?.takeIf(String::isNotBlank) ?: fallbackBackend,
             displayMode = run?.displayMode?.takeIf(String::isNotBlank) ?: fallbackDisplayMode,
-            resolution = run?.resolution ?: settings.resolutionPreset.value.id,
+            resolution = run?.cachedRunTags?.get("resolution")?.takeIf(String::isNotBlank)
+                ?: run?.resolution
+                ?: fallbackResolution,
             safeInsets = run?.safeInsets ?: "0,0,0,0",
+            inferenceEp = RunsTelemetryReporter.normalizeInferenceEp(
+                run?.inferenceEp ?: settings.aiInferenceEp.value.wire,
+            ),
             taskGroup = activeTask?.group.orEmpty(),
             stepCount = maxOf(snap.stepCount, activeTask?.stepCount ?: 0),
             errorCode = activeTask?.errorCode ?: snap.errorCode,
@@ -281,7 +293,7 @@ internal class TelemetryReportFinalizer(
                 runId = RunsTelemetryReporter.buildTaskRunId(task.executionId, task.index, task.attempt),
                 task = RunsTelemetryReporter.sanitizeTaskName(task.taskId),
                 taskGroup = RunsTelemetryReporter.normalizeTaskGroup(task.group),
-                preset = "",
+                preset = RunsTelemetryReporter.sanitizePresetName(task.preset, knownPresetsProvider()),
                 outcome = RunsTelemetryReporter.normalizeOutcome(task.outcome),
                 startedAtMs = task.startedAtMs,
                 durationMs = task.durationMs.coerceAtLeast(0L),
@@ -293,6 +305,7 @@ internal class TelemetryReportFinalizer(
                 backend = task.backend.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
                 displayMode = task.displayMode.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
                 resolution = task.resolution.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
+                inferenceEp = RunsTelemetryReporter.normalizeInferenceEp(task.inferenceEp),
                 fpsAvg = task.fps.avg.takeIf { task.fps.hasSamples },
                 fpsP50 = task.fps.p50.takeIf { task.fps.hasSamples },
                 fpsP95 = task.fps.p95.takeIf { task.fps.hasSamples },
@@ -438,6 +451,11 @@ internal class TelemetryReportFinalizer(
     private fun createLocalRunState(executionId: String, plan: RunPlan?): LocalRunState {
         val env = plan?.piEnv.orEmpty()
         val backendMode = backendProvider()
+        val effectiveRunMode = EffectiveRunModeResolver.resolve(settings.runMode.value, backendMode)
+        val initialResolution = TelemetryRunTags.resolveResolutionTag(
+            effectiveRunMode,
+            settings.resolutionPreset.value,
+        ) ?: "unknown"
         return LocalRunState(
             runId = executionId,
             startedAtMs = clock(),
@@ -445,10 +463,11 @@ internal class TelemetryReportFinalizer(
                 ?: PetitAgentEnv.backendModeValue(backendMode),
             displayMode = env[PetitAgentEnv.KEY_DISPLAY_MODE]?.takeIf(String::isNotBlank)
                 ?: PetitAgentEnv.displayModeValue(settings.runMode.value, backendMode),
-            resolution = settings.resolutionPreset.value.id,
+            resolution = initialResolution,
             safeInsets = env[PetitAgentEnv.KEY_SAFE_INSETS] ?: "0,0,0,0",
             inferenceEp = env[PetitAgentEnv.KEY_INFERENCE_EP]?.takeIf(String::isNotBlank)
                 ?: settings.aiInferenceEp.value.wire,
+            preset = RunsTelemetryReporter.sanitizePresetName(plan?.presetName, knownPresetsProvider()),
             traceId = TraceContext.sanitizeTraceId(plan?.traceId)
                 ?: TraceContext.sanitizeTraceId(env[PetitAgentEnv.KEY_TRACE_ID]),
             spanId = TraceContext.sanitizeSpanId(plan?.spanId)
@@ -559,6 +578,7 @@ internal class TelemetryReportFinalizer(
             displayMode = run.displayMode,
             resolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution,
             safeInsets = run.safeInsets,
+            inferenceEp = RunsTelemetryReporter.normalizeInferenceEp(run.inferenceEp),
             taskGroup = task.group,
             stepCount = maxOf(task.stepCount, snap.stepCount),
             errorCode = task.errorCode ?: eventErrorCode?.takeIf(String::isNotBlank) ?: snap.errorCode,
@@ -597,6 +617,8 @@ internal class TelemetryReportFinalizer(
             resolution = resolvedResolution,
             fps = task.fpsTracker.snapshot(),
             timingSummary = task.opTimingAggregator.toSafeTelemetrySummary(dynamicSecrets = cachedSecretsProvider()),
+            preset = run.preset,
+            inferenceEp = RunsTelemetryReporter.normalizeInferenceEp(run.inferenceEp),
         )
     }
 

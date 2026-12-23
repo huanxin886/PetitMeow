@@ -36,6 +36,7 @@ internal data class RunTelemetryMetrics(
     val displayMode: String = "",
     val resolution: String = "",
     val safeInsets: String = "0,0,0,0",
+    val inferenceEp: String? = null,
     val taskGroup: String = "",
     val stepCount: Int = 0,
     val errorCode: String? = null,
@@ -140,6 +141,7 @@ internal fun SentryEvent.setRunMetricsContext(
         if (metrics.displayMode.isNotBlank()) put("display_mode", metrics.displayMode)
         if (metrics.resolution.isNotBlank()) put("resolution", metrics.resolution)
         if (metrics.safeInsets.isNotBlank()) put("safe_insets", metrics.safeInsets)
+        RunsTelemetryReporter.normalizeInferenceEp(metrics.inferenceEp)?.let { put("inference_ep", it) }
         if (group.isNotBlank()) put("task_group", group)
         durationMs?.let { put("duration_ms", it) }
         put("step_count", steps)

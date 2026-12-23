@@ -223,6 +223,7 @@ object ConfigurationResolver {
         return RunConfiguration(
             id = newConfigurationId(),
             name = configurationName?.takeIf { it.isNotBlank() } ?: template.label,
+            presetName = template.name,
             tasks = template.distinctTasks
                 .filter { included == null || it.taskName in included }
                 .map {

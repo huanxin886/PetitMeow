@@ -29,6 +29,8 @@ data class RunPlan(
     val traceId: String? = null,
     /** 本轮跨端关联 Span ID（16 位小写 hex，纯本地生成，零联网）。 */
     val spanId: String? = null,
+    /** 来源内置预设 ID（仅匹配 `interface.json` `preset[].name`，严禁透传自定义中文方案名）。 */
+    val presetName: String? = null,
 )
 
 data class SkippedTask(val label: String, val reason: UiText)

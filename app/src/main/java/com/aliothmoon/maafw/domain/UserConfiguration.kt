@@ -38,6 +38,8 @@ data class RunConfiguration(
     val id: RunConfigurationId,
     val name: String,
     val tasks: List<ConfiguredTask> = emptyList(),
+    /** 来源内置预设 ID（`interface.json` `preset[].name`，纯 ASCII）；手动创建或旧配置缺省 null。 */
+    val presetName: String? = null,
 )
 
 /** 保留任务设置，配置与任务实例换新身份 */
@@ -48,6 +50,7 @@ fun RunConfiguration.duplicate(
     id = id,
     name = name,
     tasks = tasks.map { it.copy(instanceId = newTaskInstanceId()) },
+    presetName = presetName,
 )
 /**
  * 复制任务实例：新 instanceId，继承 taskName/启用/选项；customLabel 由调用方算好（含去重）传入，插在源后

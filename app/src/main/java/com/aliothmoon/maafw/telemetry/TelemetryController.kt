@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -119,7 +120,12 @@ class TelemetryController internal constructor(
             )
         },
         crashDir = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
-        collectRunTags = buildRunTagsCollector(context.applicationContext, settings, servicePort),
+        collectRunTags = buildRunTagsCollector(
+            appContext = context.applicationContext,
+            settings = settings,
+            servicePort = servicePort,
+            backendProvider = { settings.startupBackend.value },
+        ),
         attachScreenshotsFlow = settings.telemetryAttachScreenshots,
         metricsAccumulator = LiveRunMetricsBus.default,
         diagnosticsStoreProvider = { RunDiagnosticsStore.defaultOrNull() },
@@ -163,6 +169,8 @@ class TelemetryController internal constructor(
                     channel = RunsTelemetryReporter.resolveChannel(current.appVersion, current.updateChannel),
                     hardware = runCatching { hardwareMetaProvider() }.getOrElse { TelemetryHardware.collectMeta(null) },
                     dynamicSecrets = cachedSecrets,
+                    clientVersion = clientAppVersion,
+                    resourceVersion = resolveResourceVersion(),
                 )
             },
             baseUrlOverride = ingestBaseUrlOverride,
@@ -210,6 +218,7 @@ class TelemetryController internal constructor(
                 workerParent = agentExitSnapshotWorkers,
             )
         },
+        knownPresetsProvider = ::resolveKnownPresetNames,
     )
 
     private val tracer = RunTracer(
@@ -399,6 +408,18 @@ class TelemetryController internal constructor(
 
     internal fun hasActiveRunsFlush(): Boolean = runsReporter?.hasActiveFlush() == true
 
+    private fun resolveKnownPresetNames(): Set<String> {
+        val ready = projectState.value as? ProjectState.Ready ?: return emptySet()
+        return ready.definition.templates.map { it.name }.toSet()
+    }
+
+    private fun resolveResourceVersion(): String? =
+        (projectState.value as? ProjectState.Ready)
+            ?.definition
+            ?.version
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+
     private fun resolveTaskGroup(taskName: String): String {
         val ready = projectState.value as? ProjectState.Ready ?: return ""
         return ready.definition.tasks
@@ -545,13 +566,18 @@ class TelemetryController internal constructor(
             appContext: Context,
             settings: AppSettingsGateway,
             servicePort: PrivilegedServicePort,
+            backendProvider: () -> RemoteBackend = { RemoteBackend.SHIZUKU },
         ): suspend () -> Map<String, String> = {
             val target = runCatching { servicePort.serviceOrNull()?.watchdogTargetPackage() }
                 .getOrNull()
                 ?.takeIf(String::isNotBlank)
+            val effectiveRunMode = EffectiveRunModeResolver.resolve(
+                requested = settings.runMode.value,
+                backend = backendProvider(),
+            )
             TelemetryRunTags.collect(
                 context = appContext,
-                runMode = settings.runMode.value,
+                runMode = effectiveRunMode,
                 preset = settings.resolutionPreset.value,
                 targetPackage = target,
             )

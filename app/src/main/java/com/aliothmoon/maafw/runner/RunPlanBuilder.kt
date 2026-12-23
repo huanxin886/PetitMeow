@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.PipelineType
 import com.aliothmoon.maafw.domain.ProjectDefinition
+import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.UnavailableReasons
@@ -414,8 +415,23 @@ object RunPlanBuilder {
                 ),
                 traceId = TraceContext.sanitizeTraceId(traceId) ?: TraceContext.generateTraceId(),
                 spanId = TraceContext.sanitizeSpanId(spanId) ?: TraceContext.generateSpanId(),
+                presetName = resolveBuiltinPresetName(definition, runConfiguration),
             ),
         )
+    }
+
+    /** 仅解析 `interface.json` 中声明的内置预设 ID；自定义名称绝不透传给遥测。 */
+    private fun resolveBuiltinPresetName(
+        definition: ProjectDefinition,
+        runConfiguration: RunConfiguration,
+    ): String? {
+        val explicit = runConfiguration.presetName?.trim()?.takeIf(String::isNotEmpty)
+        if (explicit != null) {
+            return definition.templates.firstOrNull { it.name == explicit }?.name
+        }
+        return definition.templates.firstOrNull {
+            it.name == runConfiguration.name || it.label == runConfiguration.name
+        }?.name
     }
 
     /** 从冻结后的 [RunPlan] 生成纯巡逻/海钓任务的运行摘要列表，供运行状态展示与会话日志统一消费。 */

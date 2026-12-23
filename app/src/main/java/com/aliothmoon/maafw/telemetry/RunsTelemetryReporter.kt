@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.telemetry
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.util.HttpClientHelper
@@ -39,6 +40,8 @@ internal data class RunsIngestPayloadDto(
 internal data class ClientMetaDto(
     @SerialName("anon_id") val anonId: String,
     @SerialName("app_version") val appVersion: String,
+    @SerialName("client_version") val clientVersion: String? = null,
+    @SerialName("resource_version") val resourceVersion: String? = null,
     @SerialName("build_type") val buildType: String,
     @SerialName("channel") val channel: String,
     @SerialName("os_api") val osApi: Int,
@@ -68,6 +71,7 @@ internal data class RunItemDto(
     @SerialName("backend") val backend: String,
     @SerialName("display_mode") val displayMode: String,
     @SerialName("resolution") val resolution: String,
+    @SerialName("inference_ep") val inferenceEp: String? = null,
     @SerialName("fps_avg") val fpsAvg: Double? = null,
     @SerialName("fps_p50") val fpsP50: Double? = null,
     @SerialName("fps_p95") val fpsP95: Double? = null,
@@ -345,10 +349,35 @@ internal class RunsTelemetryReporter(
         private val VALID_FISHING_MODES = setOf(
             "coastal",
             "river",
+            "inland_lake",
             "bazaar_bridge",
             "pond",
             "spot",
+            "fixed",
             "assist",
+        )
+        private val VALID_INFERENCE_EPS = InferenceEp.entries.map { it.wire }.toSet()
+        private val PRESET_ID_ALLOWED_RE = Regex("""^[A-Za-z0-9._-]{1,64}$""")
+        private val FISHING_TASK_NAMES = setOf(
+            "petitfixedfishing",
+            "petitcoastalfishing",
+            "petitriverfishing",
+            "petitinlandlakefishing",
+            "petitbazaarbridgefishing",
+            "petitpondfishing",
+            "petitspotfishing",
+            "petitfishingassist",
+            "petitautoreel",
+            "petitexplorationassist",
+            "fixed_fishing",
+            "coastal_fishing",
+            "river_fishing",
+            "inland_lake_fishing",
+            "bazaar_bridge_fishing",
+            "pond_fishing",
+            "spot_fishing",
+            "fishing_assist",
+            "auto_reel",
         )
 
         @OptIn(ExperimentalSerializationApi::class)
@@ -410,7 +439,27 @@ internal class RunsTelemetryReporter(
 
         fun isFishingTask(taskName: String): Boolean {
             val lower = taskName.trim().lowercase(Locale.ROOT)
-            return lower.contains("fish") || lower == "petitexplorationassist" || lower.contains("autoreel")
+            if (lower.isEmpty()) return false
+            // 排除格连每日售鱼等非钓鱼售卖类日常任务，避免误挂钓鱼会话统计。
+            if (lower == "petitglenselldailyfish" || lower.contains("sell")) return false
+            return lower in FISHING_TASK_NAMES || lower.contains("fishing")
+        }
+
+        /** 仅规范化白名单内的推理后端标识，非法值或自由文本一律丢弃。 */
+        fun normalizeInferenceEp(raw: String?): String? {
+            val lower = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: return null
+            return lower.takeIf { it in VALID_INFERENCE_EPS }
+        }
+
+        /** 仅保留匹配的 ASCII 内置预设 ID；含中文、白名单为空或未命中内置白名单的名称一律置空（fail-closed 防隐私泄露）。 */
+        fun sanitizePresetName(
+            raw: String?,
+            knownPresets: Set<String> = emptySet(),
+        ): String {
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return ""
+            if (!PRESET_ID_ALLOWED_RE.matches(trimmed)) return ""
+            if (knownPresets.isEmpty() || trimmed !in knownPresets) return ""
+            return trimmed
         }
 
         fun scrubField(
@@ -437,9 +486,13 @@ internal class RunsTelemetryReporter(
             channel: String,
             hardware: TelemetryHardware.HardwareMeta,
             dynamicSecrets: Collection<String> = emptyList(),
+            clientVersion: String? = null,
+            resourceVersion: String? = null,
         ): ClientMetaDto = ClientMetaDto(
             anonId = anonId.trim(),
             appVersion = appVersion.trim().take(64).ifEmpty { "0.0.0" },
+            clientVersion = clientVersion?.trim()?.take(64)?.ifEmpty { null },
+            resourceVersion = resourceVersion?.trim()?.take(64)?.ifEmpty { null },
             buildType = if (buildType.equals("debug", ignoreCase = true)) "debug" else "release",
             channel = when (channel.trim().lowercase(Locale.ROOT)) {
                 "beta", "nightly", "stable" -> channel.trim().lowercase(Locale.ROOT)
@@ -456,7 +509,7 @@ internal class RunsTelemetryReporter(
 
         /**
          * 将时间窗内匹配到的钓鱼会话归并为匿名 `FishingStatsDto`（严格剥离 `fishCounts` 与个人文本）。
-         * 仅在匹配到有效记录且 mode 命中 6 白名单之一时返回非空对象。
+         * 仅在匹配到有效记录且 mode 命中后端 8 项白名单之一时返回非空对象。
          */
         fun buildFishingStats(
             sessions: List<FishingSessionRecord>,

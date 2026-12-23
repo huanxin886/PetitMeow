@@ -102,6 +102,7 @@ internal class LocalRunState(
     val resolution: String,
     val safeInsets: String,
     val inferenceEp: String,
+    val preset: String = "",
     var traceId: String? = null,
     var spanId: String? = null,
 ) {
@@ -135,6 +136,8 @@ internal data class FinalizedTaskSnapshot(
     val resolution: String,
     val fps: FpsStats,
     val timingSummary: SafeTelemetryTimingSummary? = null,
+    val preset: String = "",
+    val inferenceEp: String? = null,
 )
 
 /** 单条运行事件经本地诊断处理后的输出（报告落盘、已终结任务、透传 tracer 的指标快照）。 */

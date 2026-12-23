@@ -126,7 +126,10 @@ data class SafeFishingFunnelMetric(
     @SerialName("aim_cancels") val aimCancels: Int = 0,
 )
 
-/** Opt-in 远端遥测外发用耗时摘要（随 `POST /ingest/v1/runs` 可选附加，默认关闭零外发）。 */
+/**
+ * 远端遥测外发用耗时摘要（随 `POST /ingest/v1/runs` 匿名汇总一并附带）。
+ * 受主遥测开关门控（默认关闭零外发），无独立第三开关。
+ */
 @Serializable
 data class SafeTelemetryTimingSummary(
     @SerialName("schema_version") val schemaVersion: Int = OP_TIMING_SCHEMA_VERSION,

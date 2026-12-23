@@ -1,21 +1,30 @@
 package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.domain.ConfigurationTemplate
+import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.ResourceDefinition
+import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TelemetryDefinition
 import com.aliothmoon.maafw.maa.MaaMsg
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import com.aliothmoon.maafw.runner.PetitAgentEnv
+import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.RunErrorCode
+import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.StopOrigin
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
+import com.aliothmoon.maafw.stats.FishingMode
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsStore
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -1068,5 +1077,289 @@ class RunsTelemetryReporterTest {
             releaseJob1Exit.countDown()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `isFishingTask excludes sell daily task and accepts real fishing tasks`() {
+        val nonFishing = listOf(
+            "PetitGlenSellDailyFish",
+            "petitglenselldailyfish",
+            "PetitSellFish",
+            "PetitAutoWoodcutting",
+            "PetitClaimMail",
+            "",
+            "   ",
+        )
+        nonFishing.forEach { task ->
+            assertFalse("Expected non-fishing task: $task", RunsTelemetryReporter.isFishingTask(task))
+        }
+
+        val fishingTasks = listOf(
+            "PetitFixedFishing",
+            "PetitCoastalFishing",
+            "PetitRiverFishing",
+            "PetitInlandLakeFishing",
+            "PetitBazaarBridgeFishing",
+            "PetitPondFishing",
+            "PetitSpotFishing",
+            "PetitFishingAssist",
+            "PetitAutoReel",
+            "PetitExplorationAssist",
+            "fixed_fishing",
+            "coastal_fishing",
+            "river_fishing",
+            "inland_lake_fishing",
+            "bazaar_bridge_fishing",
+            "pond_fishing",
+            "spot_fishing",
+            "fishing_assist",
+            "auto_reel",
+        )
+        fishingTasks.forEach { task ->
+            assertTrue("Expected fishing task: $task", RunsTelemetryReporter.isFishingTask(task))
+        }
+    }
+
+    @Test
+    fun `fishing mode allowlist matches all 8 backend modes and maps inland_lake to pond`() {
+        val allModes = listOf(
+            "coastal",
+            "river",
+            "inland_lake",
+            "bazaar_bridge",
+            "pond",
+            "spot",
+            "fixed",
+            "assist",
+        )
+        for (mode in allModes) {
+            val dto = RunsTelemetryReporter.buildFishingStats(
+                listOf(
+                    FishingSessionRecord(
+                        sessionId = "s-$mode",
+                        dayKey = "2026-12-23",
+                        mode = mode,
+                        startedAtMs = 1_000L,
+                        updatedAtMs = 2_000L,
+                        endedAtMs = 2_000L,
+                        durationSecs = 10L,
+                        casts = 2,
+                        catches = 1,
+                    ),
+                ),
+            )
+            assertNotNull("Expected mode '$mode' to be accepted", dto)
+            assertEquals(mode, dto!!.mode)
+        }
+        assertNull(
+            RunsTelemetryReporter.buildFishingStats(
+                listOf(
+                    FishingSessionRecord(
+                        sessionId = "s-bad",
+                        dayKey = "2026-12-23",
+                        mode = "invalid_mode",
+                        startedAtMs = 1_000L,
+                        updatedAtMs = 2_000L,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(FishingMode.POND, FishingMode.fromWire("inland_lake"))
+        assertEquals(FishingMode.POND, FishingMode.fromWire("PetitInlandLakeFishing"))
+        assertEquals(FishingMode.SPOT, FishingMode.fromWire("fixed"))
+        assertEquals(FishingMode.SPOT, FishingMode.fromWire("fixed_fishing"))
+    }
+
+    @Test
+    fun `normalizeInferenceEp and sanitizePresetName enforce strict allowlists`() {
+        assertEquals("auto", RunsTelemetryReporter.normalizeInferenceEp("AUTO"))
+        assertEquals("nnapi", RunsTelemetryReporter.normalizeInferenceEp(" nnapi "))
+        assertEquals("xnnpack", RunsTelemetryReporter.normalizeInferenceEp("xnnpack"))
+        assertEquals("cpu", RunsTelemetryReporter.normalizeInferenceEp("CPU"))
+        assertEquals("ncnn", RunsTelemetryReporter.normalizeInferenceEp("ncnn"))
+        assertNull(RunsTelemetryReporter.normalizeInferenceEp("vulkan"))
+        assertNull(RunsTelemetryReporter.normalizeInferenceEp(""))
+        assertNull(RunsTelemetryReporter.normalizeInferenceEp(null))
+
+        val known = setOf("DailyClaims", "CoastalFishing", "InlandLakeFishing")
+        assertEquals("CoastalFishing", RunsTelemetryReporter.sanitizePresetName("CoastalFishing", known))
+        assertEquals("", RunsTelemetryReporter.sanitizePresetName("CoastalFishing", emptySet()))
+        assertEquals("", RunsTelemetryReporter.sanitizePresetName("我的私密方案", known))
+        assertEquals("", RunsTelemetryReporter.sanitizePresetName("UnknownPreset", known))
+        assertEquals("", RunsTelemetryReporter.sanitizePresetName("Coastal Fishing", known))
+        assertEquals("", RunsTelemetryReporter.sanitizePresetName("   ", known))
+    }
+
+    @Test
+    fun `end to end telemetry serializes client_version, resource_version, inference_ep and preset`() = runBlocking {
+        val server = LoopbackServer { _, _ -> 202 to """{"ok":true,"accepted":1,"duplicates":0}""" }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val tempDir = createTempDirectory("runs-telemetry-align").toFile()
+        try {
+            val baseProject = sampleProject()
+            val projectWithTemplates = baseProject.copy(
+                definition = baseProject.definition.copy(
+                    version = "0.4.0",
+                    templates = listOf(
+                        ConfigurationTemplate(
+                            name = "CoastalFishing",
+                            label = "海岸巡逻海钓",
+                            description = null,
+                            tasks = emptyList(),
+                        ),
+                    ),
+                ),
+            )
+            val events = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = true
+                runMode.value = RunMode.BACKGROUND
+                updateChannel.value = UpdateChannel.STABLE
+            }
+            val controller = TelemetryController(
+                projectState = MutableStateFlow<ProjectState>(projectWithTemplates),
+                settings = settings,
+                runnerEvents = events,
+                scope = scope,
+                secrets = { emptyList() },
+                runtime = NoOpRuntime(),
+                logSources = { emptyList() },
+                crashDir = { tempDir },
+                collectRunTags = { mapOf("resolution" to "720p") },
+                buildProjectVersion = "0.3.7-beta.3",
+                clientAppVersion = "0.3.9-client",
+                clientBuildType = "release",
+                metricsAccumulator = LiveRunMetricsAccumulator(clock = { 10_000L }),
+                clock = { 10_000L },
+                ioDispatcher = Dispatchers.IO,
+                httpClient = newHttpClient(),
+                backendProvider = { RemoteBackend.SHIZUKU },
+                anonIdProvider = { fakeAnonId },
+                hardwareMetaProvider = {
+                    TelemetryHardware.HardwareMeta(
+                        soc = "Tensor",
+                        cpuCores = 8,
+                        memoryTotalMb = 12288L,
+                        osApi = 35,
+                        osVersion = "15",
+                        abi = "arm64-v8a",
+                        supportedAbis = "arm64-v8a",
+                        deviceModel = "Pixel",
+                    )
+                },
+                ingestBaseUrlOverride = server.baseUrl,
+                runsRetryDelayMs = 10L,
+            )
+            controller.setup()
+            assertTrue(awaitCondition { controller.currentActive() != null })
+
+            val stubController = ControllerDefinition(
+                name = "petit_android",
+                type = "Adb",
+                label = "Android",
+            )
+            val stubResource = ResourceDefinition(
+                name = "default",
+                paths = emptyList(),
+                label = "Default",
+            )
+            controller.begin(
+                "align-1",
+                RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.4.0",
+                    controller = stubController,
+                    resource = stubResource,
+                    runConfigurationId = RunConfigurationId("cfg-1"),
+                    tasks = emptyList(),
+                    piEnv = mapOf(PetitAgentEnv.KEY_INFERENCE_EP to "xnnpack"),
+                    presetName = "CoastalFishing",
+                ),
+            )
+            events.emit(RunnerEventEnvelope("align-1", "Coastal", RunnerEvent.Progress("PetitCoastalFishing", 0, 1, "i0", 1)))
+            events.emit(RunnerEventEnvelope("align-1", "Coastal", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "i0", taskAttempt = 1)))
+            events.emit(RunnerEventEnvelope("align-1", "Coastal", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+
+            controller.begin(
+                "align-2",
+                RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.4.0",
+                    controller = stubController,
+                    resource = stubResource,
+                    runConfigurationId = RunConfigurationId("cfg-2"),
+                    tasks = emptyList(),
+                    piEnv = mapOf(PetitAgentEnv.KEY_INFERENCE_EP to "invalid_ep"),
+                    presetName = "张三自定义方案",
+                ),
+            )
+            events.emit(RunnerEventEnvelope("align-2", "Wood", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1, "i1", 1)))
+            events.emit(RunnerEventEnvelope("align-2", "Wood", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "i1", taskAttempt = 1)))
+            events.emit(RunnerEventEnvelope("align-2", "Wood", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+
+            assertTrue(
+                awaitCondition(timeoutMs = 5_000L) {
+                    val count = server.requests.sumOf { req ->
+                        Json.parseToJsonElement(gunzipUtf8(req.rawBody)).jsonObject["runs"]!!.jsonArray.size
+                    }
+                    count >= 2
+                },
+            )
+
+            val allRuns = mutableMapOf<String, JsonObject>()
+            for (req in server.requests) {
+                val payload = Json.parseToJsonElement(gunzipUtf8(req.rawBody)).jsonObject
+                val client = payload["client"]!!.jsonObject
+                assertEquals("0.3.7-beta.3", client["app_version"]!!.jsonPrimitive.content)
+                assertEquals("0.3.9-client", client["client_version"]!!.jsonPrimitive.content)
+                assertEquals("0.4.0", client["resource_version"]!!.jsonPrimitive.content)
+                payload["runs"]!!.jsonArray.forEach { el ->
+                    val obj = el.jsonObject
+                    allRuns[obj["run_id"]!!.jsonPrimitive.content] = obj
+                }
+            }
+            val r1 = allRuns["align-1#0"]!!
+            assertEquals("CoastalFishing", r1["preset"]!!.jsonPrimitive.content)
+            assertEquals("xnnpack", r1["inference_ep"]!!.jsonPrimitive.content)
+
+            val r2 = allRuns["align-2#0"]!!
+            assertEquals("", r2["preset"]!!.jsonPrimitive.content)
+            assertEquals("null", r2["inference_ep"].toString())
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `sentry run_metrics includes valid inference_ep and TelemetryRunTags limits resolution to background`() {
+        val validFailure = TaskFailure(
+            runId = "run-ep-1",
+            task = "PetitCoastalFishing",
+            taskId = 1L,
+            startedAtMs = 1_000L,
+            durationMs = 500L,
+            failedNodes = 1,
+            root = null,
+            terminal = null,
+            options = emptyMap(),
+            tags = emptyMap(),
+            span = NoOpSpan.getInstance(),
+            metrics = RunTelemetryMetrics(inferenceEp = "NNAPI"),
+        )
+        @Suppress("UNCHECKED_CAST")
+        val validCtx = validFailure.toSentryEvent("PetitMeow").contexts["run_metrics"] as Map<String, Any>
+        assertEquals("nnapi", validCtx["inference_ep"])
+
+        val invalidFailure = validFailure.copy(metrics = RunTelemetryMetrics(inferenceEp = "bad_ep"))
+        @Suppress("UNCHECKED_CAST")
+        val invalidCtx = invalidFailure.toSentryEvent("PetitMeow").contexts["run_metrics"] as Map<String, Any>
+        assertFalse(invalidCtx.containsKey("inference_ep"))
+
+        val preset = ResolutionPreset("720p", DisplayResolution(1280, 720), 240)
+        assertEquals("1280x720@240", TelemetryRunTags.resolveResolutionTag(RunMode.BACKGROUND, preset))
+        assertNull(TelemetryRunTags.resolveResolutionTag(RunMode.FOREGROUND, preset))
     }
 }
