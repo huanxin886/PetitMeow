@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.remote.internal
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -41,10 +41,7 @@ internal object PathDiagnosis {
 
     private val setupAttemptSeq = AtomicLong(0L)
     private val longDigitsRegex = Regex("""\b\d{6,12}\b""")
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = AppJson.DefaultEncoded
 
     /** 脱敏后的进程身份，避免把原始数字 UID 暴露到导出日志 */
     @Serializable

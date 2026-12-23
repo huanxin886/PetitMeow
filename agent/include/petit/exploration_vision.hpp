@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/resource_resolver.hpp"
@@ -365,7 +366,11 @@ public:
     // 检测两帧主体画面是否处于淡入/滑入过渡动画中（对齐上游 #322/#409）。
     static bool is_frame_animating(const ImageView& prev_bgr, const ImageView& curr_bgr);
 
-    // 严排 购买/充值/前往/去完成/解锁/兑换/抽取/祈愿。
+    // 按 l2_guards.json 的 claim_vision 分节覆写领奖/兑换词表（允许热更自由覆盖，缺省回退内置默认词表）。
+    static void configure_from_profile(const common::TaskProfile& profile);
+    static void reset_profile_defaults();
+
+    // 严排 购买/充值/前往/去完成/解锁/兑换/抽取/祈愿（支持 l2_guards.json 自由覆写）。
     static bool is_forbidden_claim_text(std::string_view text);
     static bool is_safe_claim_text(std::string_view text);
     static bool is_reward_popup_prompt(const std::vector<OcrHit>& hits);
@@ -448,7 +453,7 @@ struct RhythmSample {
     RhythmPose pose = RhythmPose::Idle;
     double score = 0.0;
     double margin = 0.0;
-    double motion = 0.0;        // 与 ~33.3ms 参考帧的 absdiff 均值
+    double motion = 0.0;         // 与 ~33.3ms 参考帧的 absdiff 均值
     double primary_score = -1.0; // 主模板得分（<0 时回退至 score）
     double local_motion = -1.0;  // 局部 p90 运动量（<0 时回退至 motion）
     bool is_duplicate = false;   // 与上一帧近乎完全重复（画面卡顿帧）

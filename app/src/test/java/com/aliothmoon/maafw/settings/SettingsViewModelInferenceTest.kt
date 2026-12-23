@@ -122,7 +122,7 @@ class SettingsViewModelInferenceTest {
         assertEquals(4, inf.maxAllowedThreads)
         assertTrue(inf.supportsParallelDualModel)
 
-        assertEquals(7, inf.models.size)
+        assertEquals(9, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
         assertTrue(fish.isInstalled)
         assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
@@ -242,8 +242,8 @@ class SettingsViewModelInferenceTest {
     }
 
     @Test
-    fun `all 7 models with fp32 and int8 variants expose switches and persist precision changes`() = runTest {
-        val piRoot = temp.newFolder("pi_all_7_vm")
+    fun `all 9 models with fp32 and int8 variants expose switches and persist precision changes`() = runTest {
+        val piRoot = temp.newFolder("pi_all_9_vm")
         val pairs = listOf(
             "resource/model/coastal/coastal_seg",
             "resource/model/detect/fishing/fish_det",
@@ -252,6 +252,8 @@ class SettingsViewModelInferenceTest {
             "resource/model/coastal/beach_seg",
             "resource/model/detect/beachcombing/beachcombing_det",
             "resource/model/detect/beachcombing/beachcombing_det_crop",
+            "resource/model/tree/chop_tile_seg",
+            "resource/model/tree/chop_viewgen_seg",
         )
         for (base in pairs) {
             writeModel(File(piRoot, "$base.onnx"))
@@ -264,7 +266,7 @@ class SettingsViewModelInferenceTest {
         advanceUntilIdle()
 
         val initial = vm.uiState.value.inferenceSettings.models
-        assertEquals(7, initial.size)
+        assertEquals(9, initial.size)
         assertTrue(initial.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
         assertTrue(initial.all { it.availablePrecisions == listOf(ModelPrecision.FP32, ModelPrecision.INT8) })
 
@@ -276,6 +278,8 @@ class SettingsViewModelInferenceTest {
             AiModelIds.BEACH_SEG,
             AiModelIds.BEACHCOMBING_DET,
             AiModelIds.BEACHCOMBING_DET_CROP,
+            AiModelIds.CHOP_TILE_SEG,
+            AiModelIds.CHOP_VIEWGEN_SEG,
         )) {
             vm.onIntent(SettingsIntent.SetModelPrecision(modelId, ModelPrecision.INT8))
         }
@@ -283,14 +287,16 @@ class SettingsViewModelInferenceTest {
 
         val updated = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
         val snap = settings.aiModelPrecisionsSnapshot()
-        assertEquals(7, snap.size)
+        assertEquals(9, snap.size)
         for ((modelId, pref) in snap) {
             assertEquals("$modelId persisted precision", ModelPrecision.INT8, pref)
             assertEquals("$modelId effective precision", ModelPrecision.INT8, updated.getValue(modelId).effectivePrecision)
         }
+        assertEquals(ModelPrecision.INT8, settings.aiPrecisionChopTileSeg.value)
+        assertEquals(ModelPrecision.INT8, settings.aiPrecisionChopViewgenSeg.value)
 
         val envMap = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, snap)
-        assertEquals(7, envMap.size)
+        assertEquals(9, envMap.size)
         assertTrue(envMap.values.all { it == "int8" })
 
         collectJob.cancel()

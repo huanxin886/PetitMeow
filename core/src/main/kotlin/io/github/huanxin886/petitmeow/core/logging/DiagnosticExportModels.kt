@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.logging
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.security.MessageDigest
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -123,11 +124,7 @@ data class FallbackDisplayDiagnosticsJson(
  * - 旧日志回放如实输出 `post_timeout_inputs_detected=<n>`；未知则输出 `unknown`。
  */
 object DiagnosticExportFormatter {
-    private val prettyJson = Json {
-        prettyPrint = true
-        encodeDefaults = true
-        explicitNulls = true
-    }
+    private val prettyJson = AppJson.Pretty
     private val lineJson = Json {
         encodeDefaults = true
         explicitNulls = false
@@ -183,6 +180,10 @@ object DiagnosticExportFormatter {
         return sb.toString()
     }
 
+    /** 高频热路径聚合次数后缀：`repeatCount > 1` 时渲染为 `" (xN)"`，否则为空字符串。 */
+    fun formatRepeatSuffix(repeatCount: Int?): String =
+        if (repeatCount != null && repeatCount > 1) " (x$repeatCount)" else ""
+
     /**
      * 渲染纯英文/键控、已脱敏的 `summary.txt`（不含敏感字段，供开发者与工具快速定位首因与证据）。
      */
@@ -216,10 +217,12 @@ object DiagnosticExportFormatter {
 
         val pf = snapshot.primaryFailure
         if (pf != null) {
+            val pfRepeat = pf.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+                ?: events.firstOrNull { it.eventId == pf.eventId }?.effectiveRepeatCount()
             sb.append("\n[Primary Failure]\n")
             sb.append("event_id: ").append(pf.eventId).append('\n')
             sb.append("stage: ").append(pf.stage).append('\n')
-            sb.append("error_code: ").append(pf.errorCode).append('\n')
+            sb.append("error_code: ").append(pf.errorCode).append(formatRepeatSuffix(pfRepeat)).append('\n')
             sb.append("module: ").append(pf.module).append('\n')
             sb.append("hint_key: ").append(pf.userHintKey).append('\n')
             sb.append("next_action: ").append(pf.nextActionKey).append('\n')
@@ -287,7 +290,12 @@ object DiagnosticExportFormatter {
                     .append(" status=").append(t.status.name)
                     .append(" attempt=").append(t.currentAttempt)
                     .append(" retries=").append(t.retryCount)
-                t.errorCode?.let { sb.append(" error_code=").append(it) }
+                val taskRepeat = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+                if (t.errorCode != null) {
+                    sb.append(" error_code=").append(t.errorCode).append(formatRepeatSuffix(taskRepeat))
+                } else if (taskRepeat != null) {
+                    sb.append(" repeat=").append(formatRepeatSuffix(taskRepeat).trim())
+                }
                 t.causeEventId?.let { sb.append(" cause_event_id=").append(it) }
                 if (t.lateCallbacks.isNotEmpty()) {
                     sb.append(" late_callbacks=").append(t.lateCallbacks.size)
@@ -296,6 +304,125 @@ object DiagnosticExportFormatter {
             }
         }
 
+        val aggregatedRepeats = events.mapNotNull { ev ->
+            val count = ev.effectiveRepeatCount() ?: return@mapNotNull null
+            ev to count
+        }
+        if (aggregatedRepeats.isNotEmpty()) {
+            sb.append("\n[Aggregated Errors]\n")
+            for ((ev, count) in aggregatedRepeats) {
+                sb.append("- [").append(ev.stage).append("] ").append(ev.event)
+                ev.errorCode?.takeIf(String::isNotBlank)?.let { sb.append(" error_code=").append(it) }
+                sb.append(formatRepeatSuffix(count))
+                ev.evidence["detail"]
+                    ?.let(::sanitizeSingleLine)
+                    ?.let { sb.append(" detail=").append(it) }
+                sb.append('\n')
+            }
+        }
+
+        val epLines = collectModelEpSummaryLines(snapshot, events)
+        if (epLines.isNotEmpty()) {
+            sb.append("\n[Model Execution Provider]\n")
+            for (line in epLines) {
+                sb.append("- ").append(line).append('\n')
+            }
+        }
+
         return ObservabilityRedactor.redactText(sb.toString(), dynamicSecrets)
+    }
+
+    private fun sanitizeSingleLine(raw: String): String? =
+        raw.replace("\r\n", " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .trim()
+            .takeIf(String::isNotBlank)
+
+    private fun collectModelEpSummaryLines(
+        snapshot: AuthoritativeRunSnapshot,
+        events: List<StructuredLogEvent>,
+    ): List<String> {
+        val lines = LinkedHashSet<String>()
+        val coveredTaskEpCodes = HashSet<Pair<String, String>>()
+        val coveredTaskStatusOnly = HashSet<String>()
+        for (ev in events) {
+            val epCode = resolveEpErrorCode(ev.errorCode, ev.evidence)
+            val actualEp = ev.evidence["actual_ep"]?.takeIf(String::isNotBlank)
+                ?: ev.evidence["active_ep"]?.takeIf(String::isNotBlank)
+                ?: ev.evidence["ep"]?.takeIf(String::isNotBlank)
+            val requestedEp = ev.evidence["requested_ep"]?.takeIf(String::isNotBlank)
+            if (epCode == null && actualEp == null) continue
+            val instanceId = ev.taskInstanceId?.takeIf(String::isNotBlank)
+            if (instanceId != null) {
+                if (epCode != null) {
+                    coveredTaskEpCodes.add(instanceId to epCode)
+                } else {
+                    coveredTaskStatusOnly.add(instanceId)
+                }
+            }
+            lines += formatModelEpLine(
+                scope = ev.stage,
+                code = epCode,
+                model = ev.evidence["model"]?.takeIf(String::isNotBlank),
+                requestedEp = requestedEp,
+                actualEp = actualEp,
+                repeatCount = ev.effectiveRepeatCount(),
+                detail = ev.evidence["fallback_reason"] ?: ev.evidence["detail"],
+            )
+        }
+        for (t in snapshot.tasks) {
+            val epCode = resolveEpErrorCode(t.errorCode, t.evidence)
+            val actualEp = t.evidence["actual_ep"]?.takeIf(String::isNotBlank)
+                ?: t.evidence["active_ep"]?.takeIf(String::isNotBlank)
+                ?: t.evidence["ep"]?.takeIf(String::isNotBlank)
+            val requestedEp = t.evidence["requested_ep"]?.takeIf(String::isNotBlank)
+            if (epCode == null && actualEp == null) continue
+            if (epCode != null && (t.taskInstanceId to epCode) in coveredTaskEpCodes) continue
+            if (epCode == null && t.taskInstanceId in coveredTaskStatusOnly) continue
+            lines += formatModelEpLine(
+                scope = t.taskName,
+                code = epCode,
+                model = t.evidence["model"]?.takeIf(String::isNotBlank),
+                requestedEp = requestedEp,
+                actualEp = actualEp,
+                repeatCount = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 },
+                detail = t.evidence["fallback_reason"] ?: t.evidence["detail"],
+            )
+        }
+        return lines.toList()
+    }
+
+    private fun resolveEpErrorCode(errorCode: String?, evidence: Map<String, String>): String? {
+        val candidate = when {
+            errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN -> errorCode
+            else -> evidence["degradedErrorCode"]?.takeIf {
+                it == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                    it == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+            }
+        }
+        return candidate
+    }
+
+    private fun formatModelEpLine(
+        scope: String,
+        code: String?,
+        model: String?,
+        requestedEp: String?,
+        actualEp: String?,
+        repeatCount: Int?,
+        detail: String?,
+    ): String {
+        val sb = StringBuilder()
+        sb.append('[').append(scope.ifBlank { "model" }).append(']')
+        if (code != null) {
+            sb.append(' ').append(code).append(formatRepeatSuffix(repeatCount))
+        }
+        model?.let(::sanitizeSingleLine)?.let { sb.append(" model=").append(it) }
+        requestedEp?.let(::sanitizeSingleLine)?.let { sb.append(" requested_ep=").append(it) }
+        actualEp?.let(::sanitizeSingleLine)?.let { sb.append(" actual_ep=").append(it) }
+        detail?.let(::sanitizeSingleLine)?.let { sb.append(" detail=").append(it) }
+        return sb.toString()
     }
 }

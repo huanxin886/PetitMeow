@@ -168,7 +168,7 @@ void test_dwell_prevents_micro_adjustments_and_cooldown_limits_taps() {
     EXPECT_FALSE(d7.should_tap_sprint);
     EXPECT_EQ(d7.reason, AutoSprintSuppressReason::AlreadySprinting);
 
-    // t=3.65: #1048 首次检测到非疾跑 -> 等待连续第二帧确认步行，不立刻切换（防单帧漏检反把疾跑关掉）
+    // t=3.65: #1048 首次检测到非疾跑 -> 等待连续第二帧确认步行，不立刻切换
     obs.now_s = 3.65;
     obs.is_sprinting = false;
     auto d8 = ctrl.evaluate(obs);
@@ -609,24 +609,20 @@ void test_consecutive_walking_confirm_guards_transient_sprint_miss() {
     obs.now_s = 10.30;
     EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::AlreadySprinting);
 
-    // 单帧瞬时漏检疾跑光环 -> 必须暂缓，不得点击
     obs.now_s = 10.55;
     obs.is_sprinting = false;
     auto d_miss = ctrl.evaluate(obs);
     EXPECT_FALSE(d_miss.should_tap_sprint);
     EXPECT_EQ(d_miss.reason, AutoSprintSuppressReason::WalkingConfirmPending);
 
-    // 下一帧恢复疾跑光环 -> 步行连续计数清零
     obs.now_s = 10.80;
     obs.is_sprinting = true;
     EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::AlreadySprinting);
 
-    // 再次单帧漏检 -> 仍暂缓
     obs.now_s = 11.05;
     obs.is_sprinting = false;
     EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::WalkingConfirmPending);
 
-    // 连续第 2 帧确认步行 -> 触发补点
     obs.now_s = 11.30;
     obs.is_sprinting = false;
     auto d_confirm = ctrl.evaluate(obs);
@@ -637,7 +633,6 @@ void test_consecutive_walking_confirm_guards_transient_sprint_miss() {
 void test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled() {
     CoordMapper mapper(1280, 720, Insets{});
     Image frame = make_dark_720p();
-    // 绘制有效的跳跃提示按钮 + 底部奶油对话气泡
     frame.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240);
     draw_cream_dialogue_bubble(frame, mapper);
 
@@ -654,7 +649,7 @@ void test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled(
 
     ExplorationAssistConfig cfg{};
     cfg.enable_rhythm = false;
-    cfg.enable_dialogue = false; // #871：关闭自动对话时仍需拦截对话期间误跳
+    cfg.enable_dialogue = false;
     cfg.enable_auto_eat = false;
     cfg.enable_auto_reel = false;
     cfg.enable_pickup = false;
@@ -677,7 +672,6 @@ void test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled(
 Image make_jump_prompt_frame(const CoordMapper& mapper, bool with_prompt) {
     Image img = make_dark_720p();
     if (!with_prompt) return img;
-    // 在 jump_prompt ROI (924,343,136,136) 中央填充 ~35% 亮黄色像素（落入 [0.15, 0.72] 检测区间）。
     const Rect roi = mapper.roi("jump_prompt");
     const int x0 = roi.x + roi.w / 5;
     const int y0 = roi.y + roi.h / 5;
@@ -686,9 +680,9 @@ Image make_jump_prompt_frame(const CoordMapper& mapper, bool with_prompt) {
     for (int y = y0; y < y1; ++y) {
         auto* row = img.row(y);
         for (int x = x0; x < x1; ++x) {
-            row[x * 3 + 0] = 20;  // B
-            row[x * 3 + 1] = 225; // G
-            row[x * 3 + 2] = 250; // R
+            row[x * 3 + 0] = 20;
+            row[x * 3 + 1] = 225;
+            row[x * 3 + 2] = 250;
         }
     }
     return img;
@@ -713,7 +707,6 @@ void test_resident_auto_jump_latch_pr816() {
     EXPECT_TRUE(JumpPromptDetector::is_visible(with_jump.view(), mapper));
     EXPECT_FALSE(JumpPromptDetector::is_visible(no_jump.view(), mapper));
 
-    // 1. 持续显示跳跃提示（模拟聊天框打开未真正起跳）：多轮冷却后仍严格只触发 1 次。
     {
         MockClock clock{};
         clock.now = 10.0;
@@ -740,23 +733,17 @@ void test_resident_auto_jump_latch_pr816() {
         EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
     }
 
-    // 2. 单帧闪烁丢失不解锁；连续 2 帧消失后再出现才重新武装并触发第 2 次。
     {
         MockClock clock{};
         clock.now = 10.0;
         MockTouch touch_be{};
         TouchGuard guard(touch_be, BackendCapability{});
         ScriptedFrameSource frames{};
-        // tick 0: True (press #1, t=10.0); ticks 1..5: 冷却中 (t=10.1..10.5)
         for (int i = 0; i < 6; ++i) frames.frames.push_back(with_jump.clone());
-        // tick 6 (t=10.6): 单次 False -> missing_streak=1（不可解锁）
         frames.frames.push_back(no_jump.clone());
-        // tick 7 (t=10.7): True -> 仍锁存，不按
         frames.frames.push_back(with_jump.clone());
-        // tick 8, 9 (t=10.8, 10.9): 连续 2 次 False -> 解锁
         frames.frames.push_back(no_jump.clone());
         frames.frames.push_back(no_jump.clone());
-        // tick 10..12: True -> 重新触发 press #2，后续继续锁存
         frames.frames.push_back(with_jump.clone());
         frames.frames.push_back(with_jump.clone());
         frames.frames.push_back(with_jump.clone());
@@ -780,7 +767,6 @@ void test_resident_auto_jump_latch_pr816() {
         EXPECT_EQ(touch_be.clicks.size(), std::size_t{2});
     }
 
-    // 3. 对话气泡中断会清零 missing_streak（中断前 1 次 False + 中断后 1 次 False 不可拼凑解锁）。
     {
         Image cream_dlg = make_dark_720p();
         draw_cream_dialogue_bubble(cream_dlg, mapper);
@@ -790,17 +776,11 @@ void test_resident_auto_jump_latch_pr816() {
         TouchGuard guard(touch_be, BackendCapability{});
         DialogueDetector dlg{};
         ScriptedFrameSource frames{};
-        // tick 0: True (press #1); ticks 1..5: 冷却
         for (int i = 0; i < 6; ++i) frames.frames.push_back(with_jump.clone());
-        // tick 6: False (miss #1 pre-interruption)
         frames.frames.push_back(no_jump.clone());
-        // tick 7: 对话气泡中断 -> 重置 missing_streak
         frames.frames.push_back(cream_dlg.clone());
-        // ticks 8..13: 退出对话后的 0.55s 保护期（仍应保持 missing_streak=0）
         for (int i = 0; i < 6; ++i) frames.frames.push_back(no_jump.clone());
-        // tick 14: 保护期结束后的第 1 次有效 False -> 只能算 miss #1，不可与 tick 6 拼凑
         frames.frames.push_back(no_jump.clone());
-        // tick 15: True -> 必须仍处于锁存态，不得再次触发跳跃
         frames.frames.push_back(with_jump.clone());
 
         TaskContext ctx{};

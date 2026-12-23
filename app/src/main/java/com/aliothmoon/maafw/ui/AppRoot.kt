@@ -1,69 +1,23 @@
 package com.aliothmoon.maafw.ui
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
-import timber.log.Timber
-import com.aliothmoon.maafw.settings.search.SettingLocation
-import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.StringRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.LocalIndication
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,193 +27,78 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NamedNavArgument
-import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavGraphBuilder
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.aliothmoon.maafw.R
-import com.aliothmoon.maafw.ai.AiAssistantScreen
-import com.aliothmoon.maafw.ai.AiSettingsScreen
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.ThemeMode
-import com.aliothmoon.maafw.i18n.asString
-import com.aliothmoon.maafw.i18n.resolve
-import com.aliothmoon.maafw.map.IslandMapEditorScreen
 import com.aliothmoon.maafw.map.IslandMapViewModel
-import com.aliothmoon.maafw.mcp.McpSettingsScreen
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverContent
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
-import com.aliothmoon.maafw.privileged.ShizukuInstallHelper
-import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.isBusy
-import com.aliothmoon.maafw.MaaDispatchers
-import com.aliothmoon.maafw.privileged.SystemPermission
-import com.aliothmoon.maafw.schedule.AutoStartHelper
-import com.aliothmoon.maafw.privileged.SystemPermissionRequester
-import com.aliothmoon.maafw.schedule.ExactAlarmSettings
-import com.aliothmoon.maafw.schedule.ScheduleEffect
-import com.aliothmoon.maafw.schedule.ScheduleFixAction
 import com.aliothmoon.maafw.schedule.ScheduleHealthIssue
-import com.aliothmoon.maafw.schedule.ScheduleIntent
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
-import com.aliothmoon.maafw.session.SessionEffect
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionViewModel
-import com.aliothmoon.maafw.session.TaskSurface
-import com.aliothmoon.maafw.settings.SettingsIntent
-import com.aliothmoon.maafw.settings.SettingsEffect
 import com.aliothmoon.maafw.settings.SettingsViewModel
+import com.aliothmoon.maafw.settings.search.SettingLocation
+import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
 import com.aliothmoon.maafw.theme.LocalReduceMotion
-import com.aliothmoon.maafw.theme.LocalWallpaperBackdrop
-import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaFwTheme
-import com.aliothmoon.maafw.theme.MaaIcons
-import com.aliothmoon.maafw.theme.MaaMotion
-import com.aliothmoon.maafw.theme.MaaNavBarStyle
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.theme.WallpaperBackdrop
 import com.aliothmoon.maafw.theme.WallpaperHost
-import com.aliothmoon.maafw.theme.isPureBlackSurface
-import com.aliothmoon.maafw.wallpaper.WallpaperStore
 import com.aliothmoon.maafw.ui.blueprint.BlueprintPackManagerSheet
-import com.aliothmoon.maafw.ui.wallpaper.WallpaperScreen
 import com.aliothmoon.maafw.ui.components.DefaultGuidedTourSteps
 import com.aliothmoon.maafw.ui.components.GuidedTourOverlay
 import com.aliothmoon.maafw.ui.components.LocalActiveTourAnchor
 import com.aliothmoon.maafw.ui.components.LocalTourAnchorRegistry
-import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
-import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
-import com.aliothmoon.maafw.ui.components.MaaPressIndication
-import com.aliothmoon.maafw.ui.components.MaaPromptDialog
-import com.aliothmoon.maafw.ui.components.PiInstallDialog
-import com.aliothmoon.maafw.ui.components.ShizukuReadinessDialog
 import com.aliothmoon.maafw.ui.components.TourAnchorRegistry
-import com.aliothmoon.maafw.ui.components.UpdatePromptDialog
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
-import com.aliothmoon.maafw.ui.components.maaPressScale
 import com.aliothmoon.maafw.ui.home.HomeScreen
-import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
-import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.LogExportController
-import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
-import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
-import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.navigation.Routes
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
-import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
-import com.aliothmoon.maafw.ui.notification.NotificationSettingsScreen
-import com.aliothmoon.maafw.ui.schedule.ScheduleEditScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleScreen
-import com.aliothmoon.maafw.ui.schedule.ScheduleTriggerLogScreen
-import com.aliothmoon.maafw.ui.schedule.ScheduleWakeUnlockScreen
-import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
 import com.aliothmoon.maafw.ui.settings.ConfigBackupController
-import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
+import com.aliothmoon.maafw.ui.settings.RedeemCodesScreen
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
-import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
-import com.aliothmoon.maafw.ui.tasks.PreviewInteractiveState
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
-import com.aliothmoon.maafw.ui.tasks.resolveInactivePreviewHintRes
-import com.aliothmoon.maafw.ui.tasks.resolvePreviewInteractiveState
-import com.aliothmoon.maafw.util.AbiCompatibility
-import com.aliothmoon.maafw.util.Misc
+import com.aliothmoon.maafw.wallpaper.WallpaperStore
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.seconds
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
-
-/** Compose 的 LocalContext 在对话框等场景下会是 ContextWrapper，逐层剥到 Activity */
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-private enum class TopDestination(@param:StringRes val labelRes: Int) {
-    Home(R.string.nav_home),
-    Tasks(R.string.nav_tasks),
-    Schedule(R.string.nav_schedule),
-    Settings(R.string.nav_settings);
-
-    @Composable
-    fun icon(selected: Boolean): ImageVector = when (this) {
-        Home -> if (selected) MaaIcons.HomeFilled else MaaIcons.Home
-        Tasks -> if (selected) MaaIcons.ChecklistFilled else MaaIcons.Checklist
-        Schedule -> if (selected) MaaIcons.ScheduleFilled else MaaIcons.Schedule
-        Settings -> if (selected) MaaIcons.SettingsFilled else MaaIcons.Settings
-    }
-}
-
-/** 二级页面：有自定义背景时自带一层同样的背景，随转场一起滑，盖住下面的主 tab */
-private fun NavGraphBuilder.subPage(
-    route: String,
-    arguments: List<NamedNavArgument> = emptyList(),
-    content: @Composable (NavBackStackEntry) -> Unit,
-) = composable(route = route, arguments = arguments) { entry -> WallpaperBackdrop { content(entry) } }
-
-/** M3 NavigationBar 固定 80dp 且 padding 不可调，底栏自建成这个高度 */
-private val BottomBarHeight = 56.dp
-
-/**
- * 二级页面盖在主 tab 之上时这层的输入处理
- *
- * 主 tab 那层还活着只是被盖住，不截断命中测试就能隔着二级页横滑切页、点到底栏；
- * 截断之后根部那层空白失焦也够不着了，两者必须成对出现
- *
- * 截断靠的是这里有个指针节点、占住命中测试（重叠的兄弟节点里只有最上面命中的那个收事件），
- * 不能靠消费：拖动在越过 touch slop 之前每个事件都会在 Final pass 回看父节点消费了没有，
- * 消费了就当父节点接手、整次放弃。之前这里在 Main pass 全量消费，起手慢、首个事件没过 slop
- * 的拖动一律被掐掉，二级页的列表看着像偶发拖不动
- */
-@Composable
-private fun Modifier.subPageOverlayInput(): Modifier = this
-    .pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) awaitPointerEvent()
-        }
-    }
-    // 排在截断内侧，先于它拿到 Press
-    .clearFocusOnBlankTap()
 
 /** Route：收集 state、消费 Effect、承载四个主 tab 与二级页面的 NavHost；Session VM 是进程级单例 */
 @Composable
@@ -274,6 +113,7 @@ fun AppRoot(
     floatingMinimapNavigator: FloatingMinimapNavigator = koinInject(),
     servicePort: PrivilegedServicePort = koinInject(),
     screenSaverManager: ScreenSaverOverlayManager = koinInject(),
+    pureBlackScreensaverManager: PureBlackScreensaverManager = koinInject(),
     searchNavigator: SettingSearchNavigator = koinInject(),
     wallpaperStore: WallpaperStore = koinInject(),
 ) {
@@ -282,6 +122,7 @@ fun AppRoot(
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val islandMapState by islandMapViewModel.uiState.collectAsStateWithLifecycle()
     val isFloatingMinimapActive by floatingMinimapController.isShowing.collectAsStateWithLifecycle()
+    val blackScreensaverFallback by pureBlackScreensaverManager.inAppFallbackActive.collectAsStateWithLifecycle()
     // 触点与运行日志各自单独一条流，不并进 SessionUiState（见 SessionViewModel）
     // 刻意不用 by 解构：在这一层读就等于让整棵树跟着触摸与日志频率重组，
     // 往下传取值函数，读推迟到真正显示它们的叶子
@@ -356,53 +197,29 @@ fun AppRoot(
         val pagerState = rememberPagerState(pageCount = { TopDestination.entries.size })
         val scope = rememberCoroutineScope()
         var diagnosticsDialog by remember { mutableStateOf<List<Diagnostic>?>(null) }
-        var confirmStartDialog by remember { mutableStateOf<SessionEffect.ConfirmStart?>(null) }
-    // 确认请求是状态：转屏/重组空窗期也不会丢，重新订阅后仍能弹出
-    val pendingConfirm by viewModel.pendingConfirm.collectAsState()
-    LaunchedEffect(pendingConfirm) {
-        if (pendingConfirm != null) confirmStartDialog = pendingConfirm
-    }
         var confirmCloseTargetApp by remember { mutableStateOf(false) }
         // 递增即「打开任务页日志」；Saveable 免得转屏后 TaskWorkspace 把同一次当成新的
         var runLogRequest by rememberSaveable { mutableIntStateOf(0) }
         var exportSheetVisible by remember { mutableStateOf(false) }
         var showBlueprintPackSheet by rememberSaveable { mutableStateOf(false) }
         var configBackupAction by remember { mutableStateOf<ConfigBackupAction?>(null) }
+        var pendingExperimentalMapTask by remember { mutableStateOf<TaskCatalogItem?>(null) }
 
         // 从触发日志过来时栈上已有日志页，再推一层；单顶避免连点叠两页
         val openWakeUnlock: () -> Unit = {
             navController.navigate(Routes.SCHEDULE_WAKE_UNLOCK) { launchSingleTop = true }
         }
-        // 健康卡与保存后引导的修复入口：授权动作仍走 Session 那条路（先代授、不成再跳系统页）
         val fixScheduleIssue: (ScheduleHealthIssue) -> Unit = { issue ->
-            when (issue) {
-                // Shizuku 没在跑只能去它自己的界面启动；Root 不可用多半是 su 还没给，代授一次
-                ScheduleHealthIssue.BACKEND_DOWN -> viewModel.onIntent(
-                    when (scheduleState.backend) {
-                        RemoteBackend.SHIZUKU -> SessionIntent.OpenShizuku
-                        RemoteBackend.ACCESSIBILITY -> SessionIntent.RequestSystemPermission(SystemPermission.Accessibility)
-                        RemoteBackend.ROOT -> SessionIntent.RequestRemoteAccess
-                    },
-                )
-                ScheduleHealthIssue.BACKEND -> viewModel.onIntent(SessionIntent.RequestRemoteAccess)
-                ScheduleHealthIssue.BATTERY -> viewModel.onIntent(
-                    SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist),
-                )
-                ScheduleHealthIssue.NOTIFICATION -> viewModel.onIntent(
-                    SessionIntent.RequestSystemPermission(SystemPermission.Notification),
-                )
-                ScheduleHealthIssue.OVERLAY -> viewModel.onIntent(
-                    SessionIntent.RequestSystemPermission(SystemPermission.Overlay),
-                )
-                ScheduleHealthIssue.EXACT_ALARM ->
-                    scheduleViewModel.onIntent(ScheduleIntent.RequestExactAlarmPermission)
-                ScheduleHealthIssue.WAKE_CREDENTIAL -> openWakeUnlock()
-            }
+            dispatchScheduleIssueFix(
+                issue = issue,
+                backend = scheduleState.backend,
+                onSessionIntent = viewModel::onIntent,
+                onScheduleIntent = scheduleViewModel::onIntent,
+                onOpenWakeUnlock = openWakeUnlock,
+            )
         }
 
         val context = LocalContext.current
-        val abiMismatch = remember(context) { AbiCompatibility.detectMissingX8664ForIoApp(context) }
-        var abiWarningDismissed by rememberSaveable { mutableStateOf(false) }
         val backendMode = PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend)
         var activeVirtualDisplayId by remember { mutableIntStateOf(DefaultDisplayConfig.DISPLAY_NONE) }
         var hadActiveVirtualDisplay by remember { mutableStateOf(false) }
@@ -474,225 +291,60 @@ fun AppRoot(
         val openFishingStats: () -> Unit = {
             navController.navigate(Routes.FISHING_STATS) { launchSingleTop = true }
         }
+        val openFlowerWorkbench: () -> Unit = {
+            navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true }
+        }
+        val openRecipeWorkbench: () -> Unit = {
+            navController.navigate(Routes.RECIPE_WORKBENCH) { launchSingleTop = true }
+        }
+        val openRedeemCodes: () -> Unit = {
+            navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
+        }
         val toggleFloatingMinimap: (Boolean) -> Unit = { enable ->
-            if (!enable) {
-                floatingMinimapController.dismiss()
-            } else {
-                val targetId = islandMapState.selectedIslandId
-                    ?: islandMapState.islands.firstOrNull()?.islandId
-                val shown = floatingMinimapController.show(targetId, backendMode, activeVirtualDisplayId)
-                if (!shown) {
-                    when {
-                        state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY ->
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.map_floating_disabled_accessibility),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        !FloatingMinimapController.canEnableFloatingMinimap(backendMode, activeVirtualDisplayId) ->
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.map_floating_disabled_no_vd),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        !android.provider.Settings.canDrawOverlays(context) ->
-                            viewModel.onIntent(SessionIntent.RequestSystemPermission(SystemPermission.Overlay))
-                        else ->
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.map_empty_title),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                    }
-                }
-            }
+            toggleFloatingMinimapOverlay(
+                enable = enable,
+                context = context,
+                viewModel = viewModel,
+                islandMapViewModel = islandMapViewModel,
+                floatingMinimapController = floatingMinimapController,
+                activeVirtualDisplayId = activeVirtualDisplayId,
+            )
         }
-        // 通过既有 SessionViewModel / RunLauncher 流程拉起单次建图或增量更新任务，完整保留前置检查与确认弹窗
+        val launchMapTask: (String) -> Unit = { taskName ->
+            launchIslandMapTask(
+                taskName = taskName,
+                context = context,
+                scope = scope,
+                viewModel = viewModel,
+                navController = navController,
+                pagerState = pagerState,
+            )
+        }
         val runMapTask: (String) -> Unit = { taskName ->
-            val latest = viewModel.uiState.value
-            val active = latest.activeConfiguration
-            val supported = latest.taskCatalog.any { group ->
-                group.tasks.any { it.taskName == taskName }
-            }
-            when {
-                latest.configurationLocked ->
-                    Toast.makeText(context, context.getString(R.string.msg_locked_while_running), Toast.LENGTH_SHORT).show()
-                active == null ->
-                    Toast.makeText(context, context.getString(R.string.msg_project_not_loaded), Toast.LENGTH_SHORT).show()
-                !supported ->
-                    Toast.makeText(context, context.getString(R.string.msg_no_executable_tasks), Toast.LENGTH_SHORT).show()
-                else -> {
-                    scope.launch {
-                        val tail = active.tasks.lastOrNull()
-                        val targetInstanceId = if (tail?.taskName == taskName) {
-                            if (!tail.enabled) {
-                                viewModel.onIntent(SessionIntent.ToggleTask(active.id, tail.instanceId, true))
-                                withTimeoutOrNull(2_000L) {
-                                    viewModel.uiState.first { s ->
-                                        s.activeConfiguration?.tasks?.any {
-                                            it.instanceId == tail.instanceId && it.enabled
-                                        } == true
-                                    }
-                                }
-                            }
-                            tail.instanceId
-                        } else {
-                            val existingIds = active.tasks.mapTo(HashSet(active.tasks.size)) { it.instanceId }
-                            viewModel.onIntent(SessionIntent.ConfirmAddTasks(active.id, listOf(taskName)))
-                            val updated = withTimeoutOrNull(2_000L) {
-                                viewModel.uiState.first { s ->
-                                    s.activeConfiguration?.tasks?.any {
-                                        it.taskName == taskName && it.instanceId !in existingIds
-                                    } == true
-                                }
-                            }
-                            updated?.activeConfiguration?.tasks
-                                ?.lastOrNull { it.taskName == taskName && it.instanceId !in existingIds }
-                                ?.instanceId
-                        }
-                        if (targetInstanceId != null) {
-                            navController.popBackStack(Routes.ISLAND_MAP_EDITOR, inclusive = true)
-                            pagerState.animateScrollToPage(TopDestination.Tasks.ordinal)
-                            viewModel.onIntent(SessionIntent.Start(startFromInstanceId = targetInstanceId))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 悬浮窗面板的「导出」：先把应用拉到前面，再由这条流打开 Activity 里的导出 sheet
-        LaunchedEffect(overlayController) {
-            overlayController.exportLogRequests.collect { exportSheetVisible = true }
-        }
-        // 透明小地图浮窗的「展开全屏编辑器」：同步选中岛屿并导航至编辑器路由
-        LaunchedEffect(floatingMinimapNavigator) {
-            floatingMinimapNavigator.expandRequests.collect { islandId ->
-                if (!islandId.isNullOrBlank()) {
-                    islandMapViewModel.selectIsland(islandId)
-                }
-                openMapEditor()
-            }
-        }
-        LaunchedEffect(Unit) {
-            viewModel.effects.collect { effect ->
-                when (effect) {
-                    // ShowMessage 由进程级 SessionMessagePresenter 打 Toast
-                    is SessionEffect.ShowMessage -> Unit
-
-                    is SessionEffect.ShowDiagnostics -> diagnosticsDialog = effect.diagnostics
-
-                    is SessionEffect.ConfirmStart -> Unit // 走 pendingConfirm 状态，不经一次性 effect
-                    SessionEffect.ConfirmCloseTargetApp -> confirmCloseTargetApp = true
-                    // 悬浮窗那份由 OverlayController 自己收
-                    is SessionEffect.ShowRunLog -> if (effect.surface == TaskSurface.InApp) runLogRequest++
-
-                    // 拉起外部 Activity 要 Context，只能落在 Route 层
-                    SessionEffect.InstallShizuku -> ShizukuInstallHelper.installShizuku(context)
-                    SessionEffect.OpenShizuku -> ShizukuInstallHelper.openShizuku(context)
-
-
-                    // 控制层挂在 WindowManager 上、跨 Activity 存活，由 Application 级单例持有
-                    SessionEffect.ShowOverlay -> overlayController.show()
-                    SessionEffect.ShowScreenSaver -> screenSaverManager.show()
-
-                    SessionEffect.RestartApp -> Misc.restartApp(context)
-
-                    is SessionEffect.RequestSystemPermission -> {
-                        // 系统权限页以调用方 Activity 为宿主；拿不到就只能放弃这次请求
-                        val activity = context.findActivity()
-                        if (activity != null) {
-                            SystemPermissionRequester.request(activity, effect.permission)
-                            viewModel.onIntent(SessionIntent.RefreshPermissions)
-                        }
-                    }
-                }
-            }
-        }
-
-        LaunchedEffect(Unit) {
-            settingsViewModel.effects.collect { effect ->
-                when (effect) {
-                    is SettingsEffect.ShowMessage ->
-                        Toast.makeText(context, effect.message.resolve(context), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        LaunchedEffect(Unit) {
-            scheduleViewModel.effects.collect { effect ->
-                when (effect) {
-                    // 系统页还在启动，此刻重读仍是改动前的值
-                    ScheduleEffect.RequestExactAlarmPermission -> ExactAlarmSettings.open(context)
-                }
-            }
-        }
-
-        // Activity 进出都会走这里；系统精确闹钟页没有结果回调
-        val scheduleLifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(scheduleLifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    scheduleViewModel.onIntent(ScheduleIntent.RefreshEnvironment)
-                }
-            }
-            scheduleLifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { scheduleLifecycleOwner.lifecycle.removeObserver(observer) }
-        }
-
-        // 未装/未启动/未授权时的引导；needsGuidance 为 false 时自身不渲染
-        ShizukuReadinessDialog(
-            readiness = state.shizukuReadiness,
-            onInstall = { viewModel.onIntent(SessionIntent.InstallShizuku) },
-            onOpenApp = { viewModel.onIntent(SessionIntent.OpenShizuku) },
-            onRequestAuth = { viewModel.onIntent(SessionIntent.RequestRemoteAccess) },
-            onDismiss = { viewModel.onIntent(SessionIntent.SkipShizukuCheck) },
-            onSwitchToRoot = { settingsViewModel.onIntent(SettingsIntent.SetBackend(RemoteBackend.ROOT)) },
-            isRequesting = state.remoteAccessGranting,
-        )
-
-        // 排在 Shizuku 引导之后才盖得住它：PI 没铺好之前，授不授权都无事可做
-        PiInstallDialog(
-            state = state.piInstallState,
-            onRetry = { viewModel.onIntent(SessionIntent.ReinstallPi) },
-        )
-
-        // 首启未读公告：勾选「下次公告更新前不再显示」后才持久化 welcomeFingerprint，否则仅本次会话收起
-        var dismissedWelcomeForSession by remember { mutableStateOf<List<String>?>(null) }
-        LaunchedEffect(state.welcomePrompt) {
-            if (state.welcomePrompt.isEmpty()) dismissedWelcomeForSession = null
-        }
-        if (state.welcomePrompt.isNotEmpty() && dismissedWelcomeForSession != state.welcomePrompt) {
-            MaaAnnouncementDialog(
-                title = stringResource(R.string.notice_dialog_announcement_title),
-                bodies = state.welcomePrompt,
-                showDontShowAgain = true,
-                onDismiss = { dismissedWelcomeForSession = state.welcomePrompt },
-                onDontShowAgain = {
-                    dismissedWelcomeForSession = state.welcomePrompt
-                    viewModel.onIntent(SessionIntent.DismissWelcome)
-                },
+            handleRunIslandMapTask(
+                taskName = taskName,
+                context = context,
+                viewModel = viewModel,
+                onRequireExperimentalConfirm = { pendingExperimentalMapTask = it },
+                onLaunch = launchMapTask,
             )
         }
 
-        UpdatePromptDialog(
-            update = settingsState.update,
-            onDownload = { settingsViewModel.onIntent(SettingsIntent.DownloadUpdate) },
-            onDismiss = { settingsViewModel.onIntent(SettingsIntent.DismissUpdatePrompt) },
+        AppRootEffectListeners(
+            viewModel = viewModel,
+            scheduleViewModel = scheduleViewModel,
+            settingsViewModel = settingsViewModel,
+            islandMapViewModel = islandMapViewModel,
+            overlayController = overlayController,
+            floatingMinimapNavigator = floatingMinimapNavigator,
+            screenSaverManager = screenSaverManager,
+            pureBlackScreensaverManager = pureBlackScreensaverManager,
+            onShowExportSheet = { exportSheetVisible = true },
+            onOpenMapEditor = openMapEditor,
+            onShowDiagnostics = { diagnosticsDialog = it },
+            onConfirmCloseTargetApp = { confirmCloseTargetApp = true },
+            onRequestRunLog = { runLogRequest++ },
         )
-
-        // 检查/更新失败与「发现新版本」同级同形态，都走弹窗
-        settingsState.update.errorPrompt?.let { error ->
-            MaaPromptDialog(
-                title = error.title.asString(),
-                message = error.message.asString(),
-                icon = Icons.Outlined.ErrorOutline,
-                iconTint = MaterialTheme.colorScheme.error,
-                titleColor = MaterialTheme.colorScheme.error,
-                confirmText = stringResource(R.string.dialog_confirm),
-                onConfirm = { settingsViewModel.onIntent(SettingsIntent.DismissUpdateError) },
-                onDismissRequest = { settingsViewModel.onIntent(SettingsIntent.DismissUpdateError) },
-            )
-        }
 
         // 刻意不进快照：只在测量里读写，做成 State 就是测量期写入引发的重组
         val fullWindow = remember { intArrayOf(0, 0) }
@@ -719,458 +371,214 @@ fun AppRoot(
                 if (guidedTourVisible) DefaultGuidedTourSteps.getOrNull(guidedTourStep)?.anchor else null
                 ),
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clearFocusOnBlankTap()
-                // 小窗期间钉在进小窗前的窗口尺寸下测量：按巴掌大重排会让任务列表丢掉视口外的行
-                .layout { measurable, constraints ->
-                    val pinned = isInPip && fullWindow[0] > 0
-                    if (!pinned) {
-                        fullWindow[0] = constraints.maxWidth
-                        fullWindow[1] = constraints.maxHeight
-                    }
-                    val placeable = measurable.measure(
-                        if (pinned) Constraints.fixed(fullWindow[0], fullWindow[1]) else constraints,
-                    )
-                    layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
-                },
-        ) {
-        // 主 tab 与二级页面共用一张背景；弹窗另开窗口，在这层之外，配色仍是不透明的
-        WallpaperHost(image = wallpaperImage, settings = wallpaperSettings, parallax = wallpaperParallax) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                MaaBottomNavBar(
-                    currentPage = pagerState.currentPage,
-                    onSelectPage = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
-                )
-            },
-        ) { padding ->
-            // 首帧保持 1 不拖慢冷启动；350ms 后常驻全部 4 个主 tab，消除跨页（如首页↔设置）切页现组合掉帧
-            var beyondPageCount by remember { mutableIntStateOf(1) }
-            LaunchedEffect(Unit) {
-                delay(350L)
-                beyondPageCount = (TopDestination.entries.size - 1).coerceAtLeast(1)
-            }
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = beyondPageCount,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    // 页内 imePadding 量的是到窗口底边的距离，而这里的底边已经被底栏顶高了一截；
-                    // 不声明这份已让位的 inset，页内就会多减一个底栏，正文与键盘之间空出一条
-                    // 键盘让位交给具体页去挂：挂在这里等于每帧重测四个 tab
-                    .consumeWindowInsets(padding),
-            ) { page ->
-                when (TopDestination.entries[page]) {
-                    TopDestination.Home -> HomeScreen(
-                        state = state,
-                        onIntent = viewModel::onIntent,
-                        update = settingsState.update,
-                        onSettingsIntent = settingsViewModel::onIntent,
-                        onOpenFishingStats = openFishingStats,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    TopDestination.Tasks -> TasksScreen(
-                        state = state,
-                        previewSurfaceReady = previewSurfaceReady,
-                        // 全屏时这里让位，同一份 previewContent 搬到下面的全屏宿主
-                        previewContent = previewContent.takeUnless { previewFullscreen },
-                        // settledPage 只在滑动落定后翻页，手势中途弹回去仍是旧页——组合≠可见
-                        isActivePage = pagerState.settledPage == page,
-                        backEnabled = pagerState.settledPage == page && !onSubPage,
-                        pipOnHome = settingsState.pipOnHome,
-                        runLog = { runLogState.value },
-                        runLogRequest = runLogRequest,
-                        onEnterFullscreen = {
-                            val currentInteractive = resolvePreviewInteractiveState(
-                                runMode = state.runMode,
-                                privilegedConnected = state.privilegedServiceConnected,
-                                activeVirtualDisplayId = activeVirtualDisplayId,
-                                watchdogState = state.watchdogState,
-                                running = state.runner.phase.isBusy,
-                                hadActiveVirtualDisplay = hadActiveVirtualDisplay,
-                            )
-                            if (currentInteractive == PreviewInteractiveState.INTERACTIVE) {
-                                previewFullscreen = true
-                            } else if (state.runMode == RunMode.BACKGROUND && state.privilegedServiceConnected) {
-                                // 进入全屏前即时回读一次虚拟屏 ID，消除 2s 轮询空窗；确认无活跃屏则明确提示而非静默无响应
-                                scope.launch {
-                                    val liveVdId = servicePort.callWithTimeout(1.seconds) { it.virtualDisplayId }
-                                        ?: DefaultDisplayConfig.DISPLAY_NONE
-                                    activeVirtualDisplayId = liveVdId
-                                    if (liveVdId > 0) {
-                                        hadActiveVirtualDisplay = true
-                                        previewFullscreen = true
-                                    } else {
-                                        val resolved = resolvePreviewInteractiveState(
-                                            runMode = state.runMode,
-                                            privilegedConnected = state.privilegedServiceConnected,
-                                            activeVirtualDisplayId = liveVdId,
-                                            watchdogState = state.watchdogState,
-                                            running = state.runner.phase.isBusy,
-                                            hadActiveVirtualDisplay = hadActiveVirtualDisplay,
-                                        )
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(resolveInactivePreviewHintRes(resolved)),
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                }
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(resolveInactivePreviewHintRes(currentInteractive)),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                        onExportLogs = { exportSheetVisible = true },
-                        onIntent = viewModel::onIntent,
-                        islandMapState = islandMapState,
-                        backendMode = backendMode,
-                        activeVirtualDisplayId = activeVirtualDisplayId,
-                        isFloatingMinimapActive = isFloatingMinimapActive,
-                        onOpenMapEditor = openMapEditor,
-                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
-                        onToggleFloatingMinimap = toggleFloatingMinimap,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    TopDestination.Schedule -> ScheduleScreen(
-                        state = scheduleState,
-                        onIntent = scheduleViewModel::onIntent,
-                        onEdit = { id ->
-                            navController.navigate(
-                                if (id == null) Routes.SCHEDULE_EDIT_NEW else Routes.scheduleEdit(id),
-                            )
-                        },
-                        onOpenLog = { navController.navigate(Routes.SCHEDULE_TRIGGER_LOG) },
-                        onFixIssue = fixScheduleIssue,
-                        onOpenWakeUnlock = openWakeUnlock,
-                        onOpenAppBlacklist = { navController.navigate(Routes.SCHEDULE_APP_BLACKLIST) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
-                    TopDestination.Settings -> SettingsScreen(
-                        state = state,
-                        onIntent = viewModel::onIntent,
-                        settingsState = settingsState,
-                        onSettingsIntent = settingsViewModel::onIntent,
-                        onOpenRunLogArchive = { navController.navigate(Routes.RUN_LOG_ARCHIVE) },
-                        onOpenAppLog = { navController.navigate(Routes.APP_LOG) },
-                        onOpenNotificationSettings = { navController.navigate(Routes.NOTIFICATION_SETTINGS) },
-                        onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
-                        onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
-                        onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
-                        onOpenFishingStats = openFishingStats,
-                        onOpenFlowerWorkbench = { navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true } },
-                        onStartGuidedTour = {
-                            guidedTourStep = 0
-                            guidedTourVisible = true
-                        },
-                        onExportLogs = { exportSheetVisible = true },
-                        onConfigBackup = { configBackupAction = it },
-                        onOpenSearchResult = { entry ->
-                            // 先发请求再切页：目标页一进组合就能读到它
-                            searchNavigator.request(entry)
-                            when (val location = entry.location) {
-                                // 就在本页：锚点自己滚过去，可折叠卡自己展开
-                                is SettingLocation.Section -> Unit
-                                is SettingLocation.Page ->
-                                    navController.navigate(location.route) { launchSingleTop = true }
-                                is SettingLocation.Home ->
-                                    scope.launch { pagerState.animateScrollToPage(TopDestination.Home.ordinal) }
-                                SettingLocation.TasksQuickOptions ->
-                                    scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        }
-
-        // 二级页面自成一层：留在 Scaffold 体内会被底栏从高度里扣掉一截，盖不住它；
-        // inset 也随之归各页自己吃
-        // imePadding 排在指针修饰符之后，命中区仍是整屏，只有内容被压
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (onSubPage) Modifier.subPageOverlayInput() else Modifier)
-                .imePadding(),
-        ) {
-            val navStyle = MaaTheme.style
-            val reduceMotion = LocalReduceMotion.current
-            NavHost(
-                navController = navController,
-                startDestination = Routes.HOME,
-                modifier = Modifier.fillMaxSize(),
-                enterTransition = {
-                    when {
-                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
-                        navStyle.isArcFlatLedger ->
-                            slideInHorizontally(tween(220, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
-                                fadeIn(MaaMotion.styleEnter(navStyle))
-                        else -> slideInHorizontally { it } + fadeIn()
-                    }
-                },
-                exitTransition = {
-                    when {
-                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
-                        navStyle.isArcFlatLedger -> fadeOut(MaaMotion.styleExit(navStyle))
-                        else -> slideOutHorizontally { -it } + fadeOut()
-                    }
-                },
-                popEnterTransition = {
-                    when {
-                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
-                        navStyle.isArcFlatLedger -> fadeIn(tween(180, easing = MaaMotion.ArcEaseOut))
-                        else -> slideInHorizontally { -it } + fadeIn()
-                    }
-                },
-                popExitTransition = {
-                    when {
-                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
-                        navStyle.isArcFlatLedger ->
-                            slideOutHorizontally(tween(180, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
-                                fadeOut(MaaMotion.styleExit(navStyle))
-                        else -> slideOutHorizontally { it } + fadeOut()
-                    }
-                },
+                    .clearFocusOnBlankTap()
+                    // 小窗期间钉在进小窗前的窗口尺寸下测量：按巴掌大重排会让任务列表丢掉视口外的行
+                    .layout { measurable, constraints ->
+                        val pinned = isInPip && fullWindow[0] > 0
+                        if (!pinned) {
+                            fullWindow[0] = constraints.maxWidth
+                            fullWindow[1] = constraints.maxHeight
+                        }
+                        val placeable = measurable.measure(
+                            if (pinned) Constraints.fixed(fullWindow[0], fullWindow[1]) else constraints,
+                        )
+                        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
+                    },
             ) {
-                // 主 tab 路由空占位：真实内容由上面的 HorizontalPager 渲染
-                composable(Routes.HOME) {}
-                composable(Routes.TASKS) {}
-                composable(Routes.SCHEDULE) {}
-                composable(Routes.SETTINGS) {}
-                subPage(
-                    route = Routes.SCHEDULE_EDIT,
-                    arguments = listOf(
-                        navArgument(Routes.SCHEDULE_EDIT_ARG) {
-                            type = NavType.StringType
-                            defaultValue = "new"
+                // 主 tab 与二级页面共用一张背景；弹窗另开窗口，在这层之外，配色仍是不透明的
+                WallpaperHost(image = wallpaperImage, settings = wallpaperSettings, parallax = wallpaperParallax) {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        containerColor = MaterialTheme.colorScheme.background,
+                        bottomBar = {
+                            MaaBottomNavBar(
+                                currentPage = pagerState.currentPage,
+                                onSelectPage = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+                            )
                         },
-                    ),
-                ) { entry ->
-                    ScheduleEditScreen(
-                        strategyId = entry.arguments?.getString(Routes.SCHEDULE_EDIT_ARG),
-                        onBack = { navController.popBackStack() },
-                        onSaved = { saved ->
-                            if (saved.enabled) {
-                                scheduleViewModel.onIntent(ScheduleIntent.RequestSetupWizard)
-                            }
-                        },
-                    )
-                }
-                subPage(Routes.SCHEDULE_TRIGGER_LOG) {
-                    ScheduleTriggerLogScreen(
-                        onBack = { navController.popBackStack() },
-                        onFix = { action, entry ->
-                            when (action) {
-                                ScheduleFixAction.WAKE_UNLOCK_SETTINGS -> openWakeUnlock()
-                                ScheduleFixAction.BATTERY ->
-                                    if (SystemPermissionRequester.isGranted(context, SystemPermission.BatteryWhitelist)) {
-                                        // 白名单已经在了还被拦，多半是厂商自己的后台管控，开关在应用详情页里
-                                        openAppDetails(context)
-                                    } else {
-                                        viewModel.onIntent(
-                                            SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist),
-                                        )
-                                    }
-                                ScheduleFixAction.EDIT_RULE ->
-                                    navController.navigate(Routes.scheduleEdit(entry.strategyId))
-                                ScheduleFixAction.BACKEND -> viewModel.onIntent(SessionIntent.RequestRemoteAccess)
-                                // 查不到厂商页（原生系统一类）就只剩电池白名单可给
-                                ScheduleFixAction.AUTO_START -> scope.launch {
-                                    val target = withContext(MaaDispatchers.IO) { AutoStartHelper.resolveTarget(context) }
-                                    if (target != null) {
-                                        AutoStartHelper.open(context, target)
-                                    } else {
-                                        viewModel.onIntent(
-                                            SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist),
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
-                subPage(Routes.RUN_LOG_ARCHIVE) {
-                    RunLogArchiveScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpen = { navController.navigate(Routes.runLogDetail(it)) },
-                    )
-                }
-                subPage(Routes.APP_LOG) {
-                    AppLogScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpen = { navController.navigate(Routes.appLogDetail(it)) },
-                    )
-                }
-                subPage(Routes.SCHEDULE_WAKE_UNLOCK) {
-                    ScheduleWakeUnlockScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.SCHEDULE_APP_BLACKLIST) {
-                    ScheduleAppBlacklistScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.NOTIFICATION_SETTINGS) {
-                    NotificationSettingsScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpenLiveStyle = { navController.navigate(Routes.LIVE_STYLE) },
-                    )
-                }
-                subPage(Routes.LIVE_STYLE) {
-                    LiveStyleScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.WALLPAPER) {
-                    WallpaperScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.MCP_SETTINGS) {
-                    McpSettingsScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.AI_SETTINGS) {
-                    AiSettingsScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpenAssistant = {
-                            navController.navigate(Routes.AI_ASSISTANT) { launchSingleTop = true }
-                        },
-                    )
-                }
-                subPage(Routes.AI_ASSISTANT) {
-                    AiAssistantScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpenSettings = {
-                            if (!navController.popBackStack(Routes.AI_SETTINGS, inclusive = false)) {
-                                navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true }
-                            }
-                        },
-                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
-                    )
-                }
-                subPage(Routes.FISHING_STATS) {
-                    FishingStatsScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.FLOWER_WORKBENCH) {
-                    FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
-                }
-                subPage(Routes.ISLAND_MAP_EDITOR) {
-                    // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
-                    var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
-                    val exportMapLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.CreateDocument("application/zip"),
-                    ) { uri ->
-                        val targetIslandId = pendingExportIslandId
-                        pendingExportIslandId = null
-                        if (uri == null) return@rememberLauncherForActivityResult
-                        if (targetIslandId.isNullOrBlank()) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.map_msg_export_failed),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            return@rememberLauncherForActivityResult
+                    ) { padding ->
+                        // 首帧保持 1 不拖慢冷启动；350ms 后常驻全部 4 个主 tab，消除跨页（如首页↔设置）切页现组合掉帧
+                        var beyondPageCount by remember { mutableIntStateOf(1) }
+                        LaunchedEffect(Unit) {
+                            delay(350L)
+                            beyondPageCount = (TopDestination.entries.size - 1).coerceAtLeast(1)
                         }
-                        val resolver = context.contentResolver
-                        islandMapViewModel.exportIslandZip(targetIslandId) {
-                            resolver.openOutputStream(uri, "wt")
-                                ?: throw java.io.IOException("ContentResolver returned null OutputStream")
-                        }
-                    }
-                    val importMapLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.OpenDocument(),
-                    ) { uri ->
-                        if (uri == null) return@rememberLauncherForActivityResult
-                        val resolver = context.contentResolver
-                        islandMapViewModel.importIslandZip {
-                            resolver.openInputStream(uri)
-                                ?: throw java.io.IOException("ContentResolver returned null InputStream")
-                        }
-                    }
-                    IslandMapEditorScreen(
-                        viewModel = islandMapViewModel,
-                        backendMode = backendMode,
-                        activeVirtualDisplayId = activeVirtualDisplayId,
-                        isFloatingMinimapActive = isFloatingMinimapActive,
-                        onToggleFloatingMinimap = toggleFloatingMinimap,
-                        onRunInitMap = { runMapTask(TASK_ISLAND_MAP_INIT) },
-                        onRunUpdateMap = { runMapTask(TASK_ISLAND_MAP_UPDATE) },
-                        onRequestExportZip = { islandId ->
-                            pendingExportIslandId = islandId
-                            try {
-                                exportMapLauncher.launch("petitmeow_island_${islandId}.zip")
-                            } catch (_: ActivityNotFoundException) {
-                                pendingExportIslandId = null
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.config_picker_unavailable),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                        onRequestImportZip = {
-                            try {
-                                importMapLauncher.launch(
-                                    arrayOf(
-                                        "application/zip",
-                                        "application/x-zip-compressed",
-                                        "application/octet-stream",
-                                    ),
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = beyondPageCount,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                                // 页内 imePadding 量的是到窗口底边的距离，而这里的底边已经被底栏顶高了一截；
+                                // 不声明这份已让位的 inset，页内就会多减一个底栏，正文与键盘之间空出一条
+                                // 键盘让位交给具体页去挂：挂在这里等于每帧重测四个 tab
+                                .consumeWindowInsets(padding),
+                        ) { page ->
+                            when (TopDestination.entries[page]) {
+                                TopDestination.Home -> HomeScreen(
+                                    state = state,
+                                    onIntent = viewModel::onIntent,
+                                    update = settingsState.update,
+                                    onSettingsIntent = settingsViewModel::onIntent,
+                                    onOpenFishingStats = openFishingStats,
+                                    onOpenFlowerWorkbench = openFlowerWorkbench,
+                                    modifier = Modifier.fillMaxSize(),
                                 )
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.config_picker_unavailable),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                TopDestination.Tasks -> TasksScreen(
+                                    state = state,
+                                    previewSurfaceReady = previewSurfaceReady,
+                                    // 全屏时这里让位，同一份 previewContent 搬到下面的全屏宿主
+                                    previewContent = previewContent.takeUnless { previewFullscreen },
+                                    // settledPage 只在滑动落定后翻页，手势中途弹回去仍是旧页——组合≠可见
+                                    isActivePage = pagerState.settledPage == page,
+                                    backEnabled = pagerState.settledPage == page && !onSubPage,
+                                    pipOnHome = settingsState.pipOnHome,
+                                    runLog = { runLogState.value },
+                                    runLogRequest = runLogRequest,
+                                    onEnterFullscreen = {
+                                        handleEnterFullscreenPreview(
+                                            context = context,
+                                            scope = scope,
+                                            servicePort = servicePort,
+                                            stateProvider = { state },
+                                            activeVirtualDisplayId = activeVirtualDisplayId,
+                                            hadActiveVirtualDisplay = { hadActiveVirtualDisplay },
+                                            onVirtualDisplayIdUpdated = { activeVirtualDisplayId = it },
+                                            onMarkHadActiveVirtualDisplay = { hadActiveVirtualDisplay = true },
+                                            onEnterFullscreen = { previewFullscreen = true },
+                                        )
+                                    },
+                                    onExportLogs = { exportSheetVisible = true },
+                                    onIntent = viewModel::onIntent,
+                                    islandMapState = islandMapState,
+                                    backendMode = backendMode,
+                                    activeVirtualDisplayId = activeVirtualDisplayId,
+                                    isFloatingMinimapActive = isFloatingMinimapActive,
+                                    onOpenMapEditor = openMapEditor,
+                                    onOpenBlueprintManager = { showBlueprintPackSheet = true },
+                                    onOpenRedeemCodes = openRedeemCodes,
+                                    onOpenFishingStats = openFishingStats,
+                                    onOpenFlowerWorkbench = openFlowerWorkbench,
+                                    onOpenRecipeWorkbench = openRecipeWorkbench,
+                                    onToggleFloatingMinimap = toggleFloatingMinimap,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                TopDestination.Schedule -> ScheduleScreen(
+                                    state = scheduleState,
+                                    onIntent = scheduleViewModel::onIntent,
+                                    onEdit = { id ->
+                                        navController.navigate(
+                                            if (id == null) Routes.SCHEDULE_EDIT_NEW else Routes.scheduleEdit(id),
+                                        )
+                                    },
+                                    onOpenLog = { navController.navigate(Routes.SCHEDULE_TRIGGER_LOG) },
+                                    onFixIssue = fixScheduleIssue,
+                                    onOpenWakeUnlock = openWakeUnlock,
+                                    onOpenAppBlacklist = { navController.navigate(Routes.SCHEDULE_APP_BLACKLIST) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                TopDestination.Settings -> SettingsScreen(
+                                    state = state,
+                                    onIntent = viewModel::onIntent,
+                                    settingsState = settingsState,
+                                    onSettingsIntent = settingsViewModel::onIntent,
+                                    onOpenRunLogArchive = { navController.navigate(Routes.RUN_LOG_ARCHIVE) },
+                                    onOpenAppLog = { navController.navigate(Routes.APP_LOG) },
+                                    onOpenNotificationSettings = { navController.navigate(Routes.NOTIFICATION_SETTINGS) },
+                                    onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
+                                    onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
+                                    onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
+                                    onOpenFishingStats = openFishingStats,
+                                    onOpenFlowerWorkbench = openFlowerWorkbench,
+                                    onOpenRecipeWorkbench = openRecipeWorkbench,
+                                    onOpenRedeemCodes = openRedeemCodes,
+                                    onStartGuidedTour = {
+                                        guidedTourStep = 0
+                                        guidedTourVisible = true
+                                    },
+                                    onExportLogs = { exportSheetVisible = true },
+                                    onConfigBackup = { configBackupAction = it },
+                                    onOpenSearchResult = { entry ->
+                                        // 先发请求再切页：目标页一进组合就能读到它
+                                        searchNavigator.request(entry)
+                                        when (val location = entry.location) {
+                                            // 就在本页：锚点自己滚过去，可折叠卡自己展开
+                                            is SettingLocation.Section -> Unit
+                                            is SettingLocation.Page ->
+                                                navController.navigate(location.route) { launchSingleTop = true }
+                                            is SettingLocation.Home ->
+                                                scope.launch { pagerState.animateScrollToPage(TopDestination.Home.ordinal) }
+                                            SettingLocation.TasksQuickOptions ->
+                                                scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
+                        }
+                    }
+
+                    // 二级页面自成一层：留在 Scaffold 体内会被底栏从高度里扣掉一截，盖不住它；
+                    // inset 也随之归各页自己吃
+                    // imePadding 排在指针修饰符之后，命中区仍是整屏，只有内容被压
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (onSubPage) Modifier.subPageOverlayInput() else Modifier)
+                            .imePadding(),
+                    ) {
+                        val navStyle = MaaTheme.style
+                        val reduceMotion = LocalReduceMotion.current
+                        NavHost(
+                            navController = navController,
+                            startDestination = Routes.HOME,
+                            modifier = Modifier.fillMaxSize(),
+                            enterTransition = { appSubPageEnterTransition(navStyle, reduceMotion) },
+                            exitTransition = { appSubPageExitTransition(navStyle, reduceMotion) },
+                            popEnterTransition = { appSubPagePopEnterTransition(navStyle, reduceMotion) },
+                            popExitTransition = { appSubPagePopExitTransition(navStyle, reduceMotion) },
+                        ) {
+                            // 主 tab 路由空占位：真实内容由上面的 HorizontalPager 渲染
+                            composable(Routes.HOME) {}
+                            composable(Routes.TASKS) {}
+                            composable(Routes.SCHEDULE) {}
+                            composable(Routes.SETTINGS) {}
+                            subPage(Routes.REDEEM_CODES) {
+                                RedeemCodesScreen(onBack = { navController.popBackStack() })
+                            }
+                            registerAppSubPages(
+                                navController = navController,
+                                scope = scope,
+                                viewModel = viewModel,
+                                scheduleViewModel = scheduleViewModel,
+                                islandMapViewModel = islandMapViewModel,
+                                openWakeUnlock = openWakeUnlock,
+                                onOpenBlueprintManager = { showBlueprintPackSheet = true },
+                                backendMode = { PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend) },
+                                activeVirtualDisplayId = { activeVirtualDisplayId },
+                                isFloatingMinimapActive = { isFloatingMinimapActive },
+                                onToggleFloatingMinimap = toggleFloatingMinimap,
+                                onRunMapTask = runMapTask,
+                            )
+                        }
+                    }
+                }
+                if (guidedTourVisible) {
+                    GuidedTourOverlay(
+                        steps = DefaultGuidedTourSteps,
+                        currentStepIndex = guidedTourStep,
+                        registry = tourRegistry,
+                        onNavigateToPage = { page ->
+                            scope.launch { pagerState.animateScrollToPage(page) }
                         },
-                        onNavigateBack = { navController.popBackStack() },
-                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
-                    )
-                }
-                subPage(
-                    route = Routes.APP_LOG_DETAIL,
-                    arguments = listOf(
-                        navArgument(Routes.APP_LOG_DETAIL_ARG) { type = NavType.StringType },
-                    ),
-                ) { entry ->
-                    AppLogDetailScreen(
-                        fileName = entry.arguments?.getString(Routes.APP_LOG_DETAIL_ARG).orEmpty(),
-                        onBack = { navController.popBackStack() },
-                    )
-                }
-                subPage(
-                    route = Routes.RUN_LOG_DETAIL,
-                    arguments = listOf(
-                        navArgument(Routes.RUN_LOG_DETAIL_ARG) { type = NavType.StringType },
-                    ),
-                ) { entry ->
-                    RunLogDetailScreen(
-                        fileName = entry.arguments?.getString(Routes.RUN_LOG_DETAIL_ARG).orEmpty(),
-                        onBack = { navController.popBackStack() },
+                        onStepChange = { guidedTourStep = it },
+                        onDismiss = { guidedTourVisible = false },
                     )
                 }
             }
-        }
-
-        }
-        if (guidedTourVisible) {
-            GuidedTourOverlay(
-                steps = DefaultGuidedTourSteps,
-                currentStepIndex = guidedTourStep,
-                registry = tourRegistry,
-                onNavigateToPage = { page ->
-                    scope.launch { pagerState.animateScrollToPage(page) }
-                },
-                onStepChange = { guidedTourStep = it },
-                onDismiss = { guidedTourVisible = false },
-            )
-        }
-        }
         }
 
         // 无条件挂在这一层：它注册的 SAF launcher 要活得比 sheet 的显隐久
@@ -1229,282 +637,77 @@ fun AppRoot(
             }
         }
 
-        // 与其它提示弹窗同形态：带标题与图标，正文 bodyLarge
-        confirmStartDialog?.let { confirm ->
-            MaaPromptDialog(
-                title = stringResource(R.string.precheck_confirm_title),
-                message = confirm.prompt.asString(),
-                icon = Icons.Outlined.WarningAmber,
-                confirmText = stringResource(R.string.precheck_start_anyway),
-                onConfirm = {
-                    confirmStartDialog = null
-                    viewModel.consumeConfirm()
-                    viewModel.onIntent(
-                        SessionIntent.Start(
-                            acknowledged = confirm.acknowledged,
-                            startFromInstanceId = confirm.startFromInstanceId,
-                            bypassDeviceConfigWarning = true,
-                        ),
-                    )
-                },
-                dismissText = stringResource(R.string.dialog_cancel),
-                onDismissRequest = {
-                    confirmStartDialog = null
-                    viewModel.consumeConfirm()
-                },
-                dismissOnOutsideClick = true,
-            )
-        }
-
-        state.pendingDeviceConfigWarning
-            ?.takeIf { it.surface == TaskSurface.InApp }
-            ?.let { warning ->
-                DeviceConfigWarningDialog(
-                    warning = warning,
-                    onConfirm = { suppress ->
-                        viewModel.onIntent(SessionIntent.ConfirmDeviceConfigWarning(suppress))
-                    },
-                    onDismiss = {
-                        viewModel.onIntent(SessionIntent.DismissDeviceConfigWarning)
-                    },
-                )
+        // 未授悬浮窗权限或系统拒挂 Overlay 时的应用内全屏纯黑 OLED 屏保兜底层
+        if (blackScreensaverFallback) {
+            val hostView = LocalView.current
+            val fallbackLifecycleOwner = LocalLifecycleOwner.current
+            BackHandler(enabled = true) {
+                scope.launch { pureBlackScreensaverManager.hide() }
             }
-
-        if (abiMismatch != null && !abiWarningDismissed) {
-            MaaPromptDialog(
-                title = stringResource(R.string.abi_mismatch_x86_64_title),
-                message = stringResource(
-                    R.string.abi_mismatch_x86_64_message,
-                    abiMismatch.packageName,
-                    abiMismatch.devicePrimaryAbi,
-                    abiMismatch.packageAbi,
-                ),
-                icon = Icons.Outlined.WarningAmber,
-                confirmText = stringResource(R.string.dialog_ok),
-                onConfirm = { abiWarningDismissed = true },
-                onDismissRequest = { abiWarningDismissed = true },
-                dismissOnOutsideClick = false,
-            )
-        }
-
-        if (confirmCloseTargetApp) {
-            MaaPromptDialog(
-                title = stringResource(R.string.close_target_confirm_title),
-                message = stringResource(R.string.close_target_confirm_message),
-                icon = Icons.Outlined.WarningAmber,
-                confirmText = stringResource(R.string.quick_action_close_app),
-                onConfirm = {
-                    confirmCloseTargetApp = false
-                    viewModel.onIntent(SessionIntent.CloseTargetAppConfirmed)
-                },
-                dismissText = stringResource(R.string.dialog_cancel),
-                onDismissRequest = { confirmCloseTargetApp = false },
-                dismissOnOutsideClick = true,
-                iconTint = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        diagnosticsDialog?.let { diagnostics ->
-            AlertDialog(
-                onDismissRequest = { diagnosticsDialog = null },
-                title = { Text(stringResource(R.string.dialog_cannot_start)) },
-                // 诊断条数不设上限，靠滚动兜住：AlertDialog 的 text 槽自己不滚，超高会被直接裁掉
-                text = {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        MaaDiagnosticList(diagnostics)
+            DisposableEffect(fallbackLifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    // 兜底层仅在 Activity 前台可见；切回桌面时立即释放，避免无可见遮罩仍长持 WakeLock
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        scope.launch { pureBlackScreensaverManager.hide() }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { diagnosticsDialog = null }) { Text(stringResource(R.string.dialog_ok)) }
-                },
-            )
-        }
-    }
-}
-
-private const val TASK_ISLAND_MAP_INIT = "PetitIslandMapInit"
-private const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
-
-private val ArcRailIndicatorWidth = 20.dp
-private val ArcRailIndicatorHeight = 2.dp
-
-/**
- * 随 [MaaTheme.style.navBarStyle] 切换的底部导航栏：
- * 所有模式均自带 `navigationBarsPadding()`，确保全面屏手势条与横屏下不遮挡内容
- */
-@Composable
-private fun MaaBottomNavBar(
-    currentPage: Int,
-    onSelectPage: (Int) -> Unit,
-) {
-    val style = MaaTheme.style
-    val scheme = MaterialTheme.colorScheme
-    val reduceMotion = LocalReduceMotion.current
-    val isPureBlack = scheme.isPureBlackSurface()
-    val isGlass = LocalWallpaperBackdrop.current != null
-
-    when (style.navBarStyle) {
-        MaaNavBarStyle.CLASSIC_FLAT -> {
-            Column {
-                HorizontalDivider(
-                    thickness = MaaDesignTokens.Separator.thickness,
-                    color = scheme.outline,
-                )
-                Surface(color = scheme.surface) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(BottomBarHeight)
-                            .selectableGroup(),
-                    ) {
-                        TopDestination.entries.forEachIndexed { index, destination ->
-                            val selected = currentPage == index
-                            val tint by animateColorAsState(
-                                targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "classicTabTint",
-                            )
-                            val label = stringResource(destination.labelRes)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = LocalIndication.current,
-                                        role = Role.Tab,
-                                        onClick = { onSelectPage(index) },
-                                    ),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = destination.icon(selected),
-                                    contentDescription = label,
-                                    tint = tint,
-                                )
-                                Spacer(Modifier.height(MaaDesignTokens.Spacing.xxs))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                }
+                fallbackLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { fallbackLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            DisposableEffect(Unit) {
+                val window = context.findActivity()?.window
+                val prevBrightness = window?.attributes?.screenBrightness
+                val hadKeepScreenOn = window != null &&
+                    (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                val insetsController = window?.let { WindowInsetsControllerCompat(it, hostView) }
+                if (window != null) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = PureBlackScreensaverManager.DIM_BRIGHTNESS
+                    }
+                    insetsController?.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    if (window != null) {
+                        if (!hadKeepScreenOn) {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        if (prevBrightness != null) {
+                            window.attributes = window.attributes.apply {
+                                screenBrightness = prevBrightness
                             }
+                        }
+                        if (!previewFullscreen) {
+                            insetsController?.show(WindowInsetsCompat.Type.systemBars())
                         }
                     }
                 }
             }
-        }
-
-        MaaNavBarStyle.ARC_RAIL -> {
-            // Arc 精密平铺底栏：0.5dp 极细顶线 + 激活项顶部 2dp×20dp 蓝条（纯 graphicsLayer 缩放零 relayout）
-            val barColor = when {
-                isGlass -> scheme.surface
-                isPureBlack -> Color.Black
-                else -> scheme.background
-            }
-            val dividerColor = if (isPureBlack) scheme.outline else scheme.outline.copy(alpha = 0.85f)
-            Column {
-                HorizontalDivider(
-                    thickness = style.layout.hairlineThickness,
-                    color = dividerColor,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(999f),
+            ) {
+                PureBlackScreensaverContent(
+                    onExit = { scope.launch { pureBlackScreensaverManager.hide() } },
                 )
-                Surface(color = barColor) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(BottomBarHeight)
-                            .selectableGroup(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TopDestination.entries.forEachIndexed { index, destination ->
-                            val selected = currentPage == index
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val indicatorProgress by animateFloatAsState(
-                                targetValue = if (selected) 1f else 0f,
-                                animationSpec = if (reduceMotion) {
-                                    MaaMotion.reduceMotionFade()
-                                } else {
-                                    tween(durationMillis = 180, easing = MaaMotion.ArcEaseOut)
-                                },
-                                label = "arcRailIndicator",
-                            )
-                            // onPrimaryContainer 在 ArcLight 为 #304CF0、ArcDark 为 #A6C9F5，均达 AA/AAA 对比度
-                            val tint by animateColorAsState(
-                                targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                                animationSpec = if (reduceMotion) {
-                                    MaaMotion.reduceMotionFade()
-                                } else {
-                                    tween(durationMillis = 150, easing = MaaMotion.ArcEaseOut)
-                                },
-                                label = "arcRailTabTint",
-                            )
-                            val label = stringResource(destination.labelRes)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .maaPressScale(interactionSource)
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = interactionSource,
-                                        indication = MaaPressIndication(RoundedCornerShape(style.radii.navPill)),
-                                        role = Role.Tab,
-                                        onClick = { onSelectPage(index) },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .width(ArcRailIndicatorWidth)
-                                        .height(ArcRailIndicatorHeight)
-                                        .graphicsLayer {
-                                            scaleX = if (reduceMotion) 1f else indicatorProgress
-                                            alpha = indicatorProgress
-                                        }
-                                        .background(scheme.primary),
-                                )
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = destination.icon(selected),
-                                        contentDescription = label,
-                                        tint = tint,
-                                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                                    )
-                                    Spacer(Modifier.height(MaaDesignTokens.Spacing.xxs))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                        ),
-                                        color = tint,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
-    }
-}
 
-private fun openAppDetails(context: Context) {
-    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-        .setData(Uri.fromParts("package", context.packageName, null))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }.onFailure { Timber.w(it, "open app details failed") }
+        AppRootDialogs(
+            state = state,
+            settingsState = settingsState,
+            viewModel = viewModel,
+            settingsViewModel = settingsViewModel,
+            pendingExperimentalMapTask = pendingExperimentalMapTask,
+            onDismissExperimentalMapTask = { pendingExperimentalMapTask = null },
+            onLaunchMapTask = launchMapTask,
+            confirmCloseTargetApp = confirmCloseTargetApp,
+            onDismissConfirmCloseTargetApp = { confirmCloseTargetApp = false },
+            diagnosticsDialog = diagnosticsDialog,
+            onDismissDiagnosticsDialog = { diagnosticsDialog = null },
+        )
+    }
 }

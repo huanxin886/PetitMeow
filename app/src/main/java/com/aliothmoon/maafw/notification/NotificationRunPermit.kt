@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw.notification
 
-import java.security.MessageDigest
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 
 /**
  * R3 (#1074): 显式收件人 ID 与旧版索引回退收件人 ID 严格分域，避免跨类型碰撞或重复投递。
@@ -133,13 +133,15 @@ data class NotificationRunPermit(
                 "ServerChan" -> listOf(providerId, settings.serverChanSendKey.trim())
                 "Telegram" -> listOf(
                     providerId,
-                    settings.telegramBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.telegramBotToken.trim(),
                     settings.telegramChatId.trim(),
                     settings.telegramTopicId.trim(),
                 )
                 "Discord" -> listOf(
                     providerId,
-                    settings.discordBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.discordBotToken.trim(),
                     settings.discordUserId.trim(),
                 )
                 "Discord Webhook" -> listOf(providerId, settings.discordWebhookUrl.trim())
@@ -150,7 +152,8 @@ data class NotificationRunPermit(
                 )
                 "KOOK" -> listOf(
                     providerId,
-                    settings.kookBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.kookBotToken.trim(),
                     settings.kookTargetId.trim(),
                     settings.kookDirectMessage.toPrefBoolean().toString(),
                 )
@@ -212,18 +215,5 @@ data class NotificationRunPermit(
             }
             return sha256Hex(parts.joinToString(FIELD_SEP))
         }
-
-        private fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            return buildString(digest.size * 2) {
-                for (b in digest) {
-                    val v = b.toInt() and 0xFF
-                    append(HEX_CHARS[v ushr 4])
-                    append(HEX_CHARS[v and 0x0F])
-                }
-            }
-        }
-
-        private const val HEX_CHARS = "0123456789abcdef"
     }
 }

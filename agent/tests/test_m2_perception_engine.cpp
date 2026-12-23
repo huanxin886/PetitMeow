@@ -1,0 +1,732 @@
+#include "test_framework.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "petit/coastal_ai.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/model_metrics.hpp"
+#include "petit/ort_session.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/chop_tile_segmenter.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
+#include "petit/perception/onnx/ops.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct ScopedTempDir {
+    fs::path path;
+    explicit ScopedTempDir(const std::string& tag) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() / ("petit_m2_engine_" + tag + "_" + std::to_string(stamp));
+        fs::create_directories(path);
+    }
+    ~ScopedTempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+petit::Image make_gradient_bgr(int w, int h) {
+    petit::Image img(w, h, petit::PixelFormat::BGR24);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = 0; x < w; ++x) {
+            row[x * 3 + 0] = static_cast<std::uint8_t>((x * 7 + y * 3) & 0xFF);
+            row[x * 3 + 1] = static_cast<std::uint8_t>((x * 5 + y * 11 + 40) & 0xFF);
+            row[x * 3 + 2] = static_cast<std::uint8_t>((x * 13 + y * 2 + 90) & 0xFF);
+        }
+    }
+    return img;
+}
+
+fs::path resolve_repo_res_dir() {
+    const std::string from_env = PETIT_REPO_RESOURCE_DIR;
+    if (!from_env.empty() && fs::is_directory(from_env)) {
+        return fs::path(from_env);
+    }
+    fs::path cur = fs::current_path();
+    for (int i = 0; i < 6; ++i) {
+        const fs::path cand = cur / "resource" / "resource";
+        if (fs::is_directory(cand / "model")) return cand;
+        if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+        cur = cur.parent_path();
+    }
+    return {};
+}
+
+} // namespace
+
+PETIT_TEST(M2InferenceEpParsingAndMaaMapping) {
+    using namespace petit;
+    EXPECT_EQ(parse_inference_ep("auto"), InferenceEp::Auto);
+    EXPECT_EQ(parse_inference_ep("  AUTO "), InferenceEp::Auto);
+    EXPECT_EQ(parse_inference_ep("nnapi"), InferenceEp::Nnapi);
+    EXPECT_EQ(parse_inference_ep("NNAPI"), InferenceEp::Nnapi);
+    EXPECT_EQ(parse_inference_ep("xnnpack"), InferenceEp::Xnnpack);
+    EXPECT_EQ(parse_inference_ep(" XnnPack "), InferenceEp::Xnnpack);
+    EXPECT_EQ(parse_inference_ep("cpu"), InferenceEp::Cpu);
+    EXPECT_EQ(parse_inference_ep("ncnn"), InferenceEp::Ncnn);
+    EXPECT_EQ(parse_inference_ep("bogus"), InferenceEp::Auto);
+
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Auto)), "auto");
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Nnapi)), "nnapi");
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Xnnpack)), "xnnpack");
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Cpu)), "cpu");
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Ncnn)), "ncnn");
+
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Auto), 0);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Nnapi), 0);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Xnnpack), 0);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Cpu), 1);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Ncnn), 6);
+}
+
+PETIT_TEST(M2UnifiedOpsNchwLetterboxAndBufferReuseEquivalence) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. NCHW BGR->RGB /255 精度等价 + 预分配缓冲零重分配复用。
+    const Image src = make_gradient_bgr(97, 53);
+    std::vector<float> buf;
+    EXPECT_TRUE(pack_bgr_to_nchw_rgb_into(src.view(), buf));
+    EXPECT_EQ(buf.size(), static_cast<std::size_t>(3 * 97 * 53));
+    const float* first_ptr = buf.data();
+    const std::size_t plane = static_cast<std::size_t>(97 * 53);
+    for (int y = 0; y < 53; ++y) {
+        const std::uint8_t* row = src.row(y);
+        for (int x = 0; x < 97; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y * 97 + x);
+            EXPECT_NEAR(buf[idx], static_cast<float>(row[x * 3 + 2]) / 255.0f, 1e-6);
+            EXPECT_NEAR(buf[plane + idx], static_cast<float>(row[x * 3 + 1]) / 255.0f, 1e-6);
+            EXPECT_NEAR(buf[2u * plane + idx], static_cast<float>(row[x * 3 + 0]) / 255.0f, 1e-6);
+        }
+    }
+    EXPECT_TRUE(pack_bgr_to_nchw_rgb_into(src.view(), buf));
+    EXPECT_EQ(buf.data(), first_ptr);
+
+    // 2. 融合 Q11 定点双线性 Letterbox 与参考双精度双线性误差 <= 1/255，且灰边严格等于 114/255。
+    const Image frame = make_gradient_bgr(640, 360);
+    std::vector<float> lb_buf;
+    LetterboxGeometry geom{};
+    EXPECT_TRUE(letterbox_bgr_to_nchw_into(frame.view(), 320, 192, lb_buf, &geom));
+    EXPECT_EQ(geom.resized_w, 320);
+    EXPECT_EQ(geom.resized_h, 180);
+    EXPECT_EQ(geom.pad_x, 0);
+    EXPECT_EQ(geom.pad_y, 6);
+    const float* lb_ptr = lb_buf.data();
+    EXPECT_TRUE(letterbox_bgr_to_nchw_into(frame.view(), 320, 192, lb_buf, &geom));
+    EXPECT_EQ(lb_buf.data(), lb_ptr);
+
+    const std::size_t lb_plane = static_cast<std::size_t>(320 * 192);
+    // 顶部/底部 6 行 padding 必须精确等于 114/255。
+    EXPECT_NEAR(lb_buf[0], 114.0f / 255.0f, 1e-6);
+    EXPECT_NEAR(lb_buf[lb_plane + 319], 114.0f / 255.0f, 1e-6);
+    EXPECT_NEAR(lb_buf[2u * lb_plane + static_cast<std::size_t>(191 * 320 + 160)], 114.0f / 255.0f, 1e-6);
+
+    const Image ref_resized = resize(frame.view(), 320, 180, InterpMode::Bilinear);
+    float max_diff = 0.0f;
+    for (int y = 0; y < 180; ++y) {
+        const std::uint8_t* rr = ref_resized.row(y);
+        const std::size_t dst_row = static_cast<std::size_t>(6 + y) * 320u;
+        for (int x = 0; x < 320; ++x) {
+            const float dr = std::fabs(lb_buf[dst_row + x] - static_cast<float>(rr[x * 3 + 2]) / 255.0f);
+            const float dg = std::fabs(lb_buf[lb_plane + dst_row + x] - static_cast<float>(rr[x * 3 + 1]) / 255.0f);
+            const float db = std::fabs(lb_buf[2u * lb_plane + dst_row + x] - static_cast<float>(rr[x * 3 + 0]) / 255.0f);
+            max_diff = std::max({max_diff, dr, dg, db});
+        }
+    }
+    EXPECT_TRUE(max_diff <= (1.0f / 255.0f) + 1e-5f);
+}
+
+PETIT_TEST(M2UnifiedOpsSoftmaxLogitGapAndYoloNmsEquivalence) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. 全区间扫描 4 类 logits，验证 logit-gap 零 exp 快路径与 double std::exp 100% 分类等价。
+    constexpr int gw = 64;
+    constexpr int gh = 48;
+    const std::size_t hw = static_cast<std::size_t>(gw * gh);
+    std::vector<float> logits(4u * hw, 0.0f);
+    for (std::size_t i = 0; i < hw; ++i) {
+        const float phase = static_cast<float>(i % 257u) * 0.07f - 8.5f;
+        logits[0u * hw + i] = std::sin(phase) * 4.0f;
+        logits[1u * hw + i] = std::cos(phase * 1.3f) * 4.0f;
+        logits[2u * hw + i] = std::sin(phase * 0.7f + 1.1f) * 4.0f;
+        logits[3u * hw + i] = std::cos(phase * 0.5f - 0.8f) * 4.0f;
+    }
+    // 注入 NaN/Inf 防御用例。
+    logits[10] = std::numeric_limits<float>::quiet_NaN();
+    logits[hw + 20] = std::numeric_limits<float>::infinity();
+
+    Image wl_fast, wa_fast, so_fast;
+    softmax_threshold_inland(logits.data(), gw, gh, 4, 0.42, 0.50, 0.45, wl_fast, wa_fast, so_fast);
+
+    int mismatches = 0;
+    for (int y = 0; y < gh; ++y) {
+        for (int x = 0; x < gw; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y * gw + x);
+            const double l0 = logits[0u * hw + idx];
+            const double l1 = logits[1u * hw + idx];
+            const double l2 = logits[2u * hw + idx];
+            const double l3 = logits[3u * hw + idx];
+            std::uint8_t exp_wl = 0, exp_wa = 0, exp_so = 0;
+            if (std::isfinite(l0) && std::isfinite(l1) && std::isfinite(l2) && std::isfinite(l3)) {
+                const double m = std::max({l0, l1, l2, l3});
+                const double e0 = std::exp(l0 - m);
+                const double e1 = std::exp(l1 - m);
+                const double e2 = std::exp(l2 - m);
+                const double e3 = std::exp(l3 - m);
+                const double inv = 1.0 / (e0 + e1 + e2 + e3);
+                if (e1 * inv >= 0.42) exp_wl = 255;
+                if (e2 * inv >= 0.50) exp_wa = 255;
+                if (e3 * inv >= 0.45) exp_so = 255;
+            }
+            if (wl_fast.row(y)[x] != exp_wl || wa_fast.row(y)[x] != exp_wa || so_fast.row(y)[x] != exp_so) {
+                ++mismatches;
+            }
+        }
+    }
+    EXPECT_EQ(mismatches, 0);
+
+    // 2. 统一 YOLO 解码 + 按类 NMS（验证跨类重叠保留、同类高 IoU 抑制、类别独立阈值）。
+    LetterboxGeometry geom{};
+    geom.input_w = 640;
+    geom.input_h = 384;
+    geom.resized_w = 640;
+    geom.resized_h = 360;
+    geom.pad_x = 0;
+    geom.pad_y = 12;
+    geom.scale = 0.5;
+    geom.src_w = 1280;
+    geom.src_h = 720;
+    geom.roi_w = 1280;
+    geom.roi_h = 720;
+    geom.clip_w = 1280;
+    geom.clip_h = 720;
+
+    constexpr int kN = 4;
+    std::vector<float> raw(6u * kN, 0.0f);
+    auto set_at = [&](int attr, int a, float v) { raw[static_cast<std::size_t>(attr * kN + a)] = v; };
+    // a0: cls0 score=0.80 -> [200, 100, 280, 160]
+    set_at(0, 0, 120.0f); set_at(1, 0, 77.0f); set_at(2, 0, 40.0f); set_at(3, 0, 30.0f); set_at(4, 0, 0.80f);
+    // a1: cls0 高重叠 score=0.65 -> 被 NMS 抑制
+    set_at(0, 1, 121.0f); set_at(1, 1, 77.0f); set_at(2, 1, 40.0f); set_at(3, 1, 30.0f); set_at(4, 1, 0.65f);
+    // a2: cls1 跨类同框 score=0.30 (>=0.26) -> 跨类保留
+    set_at(0, 2, 120.0f); set_at(1, 2, 77.0f); set_at(2, 2, 40.0f); set_at(3, 2, 30.0f); set_at(5, 2, 0.30f);
+    // a3: cls1 低于 gold 阈值 (0.24 < 0.26) -> 过滤
+    set_at(0, 3, 300.0f); set_at(1, 3, 150.0f); set_at(2, 3, 40.0f); set_at(3, 3, 30.0f); set_at(5, 3, 0.24f);
+
+    const int64_t shape[3] = {1, 6, kN};
+    const float thr[2] = {0.20f, 0.26f};
+    const auto boxes = decode_yolo_ultralytics(raw.data(), shape, geom, 0.20f, 0.45, 2, thr, true);
+    EXPECT_EQ(boxes.size(), std::size_t{2});
+    EXPECT_EQ(boxes[0].class_id, 0);
+    EXPECT_EQ(boxes[1].class_id, 1);
+    EXPECT_NEAR(boxes[0].x1, 200.0, 1e-4);
+    EXPECT_NEAR(boxes[0].x2, 280.0, 1e-4);
+}
+
+PETIT_TEST(M2NnapiProbeApprovalFallbackCircuitBreakerAndPersistence) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    ScopedTempDir tmp("nnapi_probe");
+    const fs::path cache_file = tmp.path / "nnapi_probe_cache.json";
+    NnapiProbeCache cache(cache_file);
+
+    std::vector<std::string> emitted;
+    common::ProtocolEmitter emitter([&](std::string_view line) { emitted.emplace_back(line); });
+
+    NnapiProbeConfig cfg{};
+    cfg.max_abs_diff_limit = 0.15f;
+    cfg.min_mask_agreement = 0.98;
+    cfg.max_latency_ratio = 1.00;
+    cfg.probe_warmup = 1;
+    cfg.probe_iters = 3;
+
+    // 场景 A：NNAPI 精度达标且快于 XNNPACK -> 自检通过并落盘；重载后命中缓存零重复探测。
+    int xnn_calls = 0;
+    int nnapi_calls = 0;
+    auto xnn_good = [&]() -> Result<ProbeRunOutput> {
+        ++xnn_calls;
+        return Result<ProbeRunOutput>::success(
+            ProbeRunOutput{{2.0f, -1.0f, -2.0f, -1.0f, 3.0f, -2.0f}, {1, 3, 1, 2}, 12.0});
+    };
+    auto nnapi_good = [&]() -> Result<ProbeRunOutput> {
+        ++nnapi_calls;
+        return Result<ProbeRunOutput>::success(
+            ProbeRunOutput{{1.95f, -0.98f, -2.02f, -1.03f, 2.96f, -1.97f}, {1, 3, 1, 2}, 6.5});
+    };
+    const std::string fp_a = NnapiProbeCache::make_fingerprint("coastal_seg_int8.onnx", 2048, "1.22.0", "devA");
+    const auto v_a = cache.probe_or_get("coastal_seg", fp_a, xnn_good, nnapi_good, cfg, &emitter, 3);
+    EXPECT_TRUE(v_a.probed);
+    EXPECT_TRUE(v_a.enable_nnapi);
+    EXPECT_FALSE(v_a.from_cache);
+    EXPECT_EQ(v_a.reason, std::string("approved"));
+    EXPECT_TRUE(emitted.empty());
+    EXPECT_EQ(xnn_calls, 4);
+    EXPECT_EQ(nnapi_calls, 4);
+
+    // 重新从磁盘加载缓存，必须命中缓存且不再触发 runner。
+    NnapiProbeCache reloaded(cache_file);
+    EXPECT_TRUE(reloaded.load_from_disk().ok());
+    const auto v_a_cached = reloaded.probe_or_get("coastal_seg", fp_a, xnn_good, nnapi_good, cfg, &emitter, 3);
+    EXPECT_TRUE(v_a_cached.enable_nnapi);
+    EXPECT_TRUE(v_a_cached.from_cache);
+    EXPECT_EQ(xnn_calls, 4);
+    EXPECT_EQ(nnapi_calls, 4);
+
+    // 场景 B：NNAPI 输出误差超标 -> 自动回退 XNNPACK 并上报 MODEL_EP_FALLBACK。
+    emitted.clear();
+    auto nnapi_bad_acc = [&]() -> Result<ProbeRunOutput> {
+        return Result<ProbeRunOutput>::success(
+            ProbeRunOutput{{0.5f, 1.5f, -2.0f, 2.5f, 0.0f, -2.0f}, {1, 3, 1, 2}, 5.0});
+    };
+    const std::string fp_b = NnapiProbeCache::make_fingerprint("inland_seg_v7.onnx", 4096, "1.22.0", "devA");
+    const auto v_b = cache.probe_or_get("inland_seg_v7", fp_b, xnn_good, nnapi_bad_acc, cfg, &emitter, 3);
+    EXPECT_FALSE(v_b.enable_nnapi);
+    EXPECT_EQ(v_b.reason, std::string("accuracy_exceeded"));
+    EXPECT_EQ(emitted.size(), std::size_t{1});
+    EXPECT_TRUE(emitted[0].find("@@PETIT:METRIC@@ ") == 0);
+    EXPECT_TRUE(emitted[0].find("\"MODEL_EP_FALLBACK\"") != std::string::npos);
+    EXPECT_TRUE(emitted[0].find("\"actual_ep\":\"xnnpack\"") != std::string::npos);
+    EXPECT_TRUE(emitted[0].find("\"accuracy_exceeded\"") != std::string::npos);
+
+    // 场景 C：NNAPI 慢于 XNNPACK -> 自动回退 XNNPACK 并上报 MODEL_EP_FALLBACK。
+    emitted.clear();
+    auto nnapi_slow = [&]() -> Result<ProbeRunOutput> {
+        return Result<ProbeRunOutput>::success(
+            ProbeRunOutput{{2.0f, -1.0f, -2.0f, -1.0f, 3.0f, -2.0f}, {1, 3, 1, 2}, 18.0});
+    };
+    const auto v_c = cache.probe_or_get("fish_det", "fp_slow", xnn_good, nnapi_slow, cfg, &emitter, 3);
+    EXPECT_FALSE(v_c.enable_nnapi);
+    EXPECT_EQ(v_c.reason, std::string("slower_than_xnnpack"));
+    EXPECT_EQ(emitted.size(), std::size_t{1});
+    EXPECT_TRUE(emitted[0].find("\"slower_than_xnnpack\"") != std::string::npos);
+
+    // 场景 D：NNAPI 推理崩溃/失败 -> 回退 XNNPACK 并上报 probe_failed。
+    emitted.clear();
+    auto nnapi_crash = [&]() -> Result<ProbeRunOutput> {
+        return Result<ProbeRunOutput>::failure(ErrorCode::ModelInferFailed, "nnapi driver error");
+    };
+    const auto v_d = cache.probe_or_get("beach_seg", "fp_crash", xnn_good, nnapi_crash, cfg, &emitter, 3);
+    EXPECT_FALSE(v_d.enable_nnapi);
+    EXPECT_EQ(v_d.reason, std::string("probe_failed"));
+    EXPECT_EQ(emitted.size(), std::size_t{1});
+    EXPECT_TRUE(emitted[0].find("\"MODEL_EP_FALLBACK\"") != std::string::npos);
+
+    // 场景 E：运行期连续失败 3 次触发熔断 + 连续慢帧 5 次触发熔断并上报 MODEL_EP_CIRCUIT_OPEN。
+    EpCircuitBreaker cb_err(3, 5, 100.0);
+    std::string reason;
+    EXPECT_FALSE(cb_err.record_outcome(false, 10.0, &reason));
+    EXPECT_FALSE(cb_err.record_outcome(false, 10.0, &reason));
+    EXPECT_TRUE(cb_err.record_outcome(false, 10.0, &reason));
+    EXPECT_TRUE(cb_err.is_open());
+    EXPECT_EQ(reason, std::string("consecutive_infer_errors"));
+
+    emitted.clear();
+    ModelDiagnostics::emit_ep_circuit_open(emitter, "coastal_seg", ActiveExecutionProvider::Xnnpack, reason, 3, 10.0);
+    EXPECT_EQ(emitted.size(), std::size_t{1});
+    EXPECT_TRUE(emitted[0].find("\"MODEL_EP_CIRCUIT_OPEN\"") != std::string::npos);
+    EXPECT_TRUE(emitted[0].find("\"actual_ep\":\"xnnpack\"") != std::string::npos);
+
+    EpCircuitBreaker cb_slow(3, 4, 80.0);
+    EXPECT_FALSE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_FALSE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_FALSE(cb_slow.record_outcome(true, 40.0, &reason)); // 正常帧打断慢帧计数
+    EXPECT_EQ(cb_slow.consecutive_slow(), 0);
+    EXPECT_FALSE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_FALSE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_FALSE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_TRUE(cb_slow.record_outcome(true, 95.0, &reason));
+    EXPECT_EQ(reason, std::string("consecutive_slow_frames"));
+}
+
+PETIT_TEST(M2ZeroSilentErrorCodesRateLimitingAndPersistentWorker) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. OrtSession 显式错误码（绝不静默吞错）。
+    OrtSession sess;
+    auto missing_res = sess.load_result(fs::path("nonexistent_model_xyz_m2.onnx"), 1);
+    EXPECT_FALSE(missing_res.ok());
+    EXPECT_EQ(missing_res.code, ErrorCode::ModelFileMissing);
+
+    std::vector<float> dummy_in(16, 0.0f);
+    std::vector<float> out_buf;
+    std::vector<int64_t> out_shape;
+    auto unloaded_res = sess.run_float_into_result("input", dummy_in.data(), {1, 16}, "logits", out_buf, out_shape);
+    EXPECT_FALSE(unloaded_res.ok());
+    EXPECT_EQ(unloaded_res.code, ErrorCode::ModelLoadFailed);
+
+    auto bad_shape_res = sess.run_float_into_result("input", dummy_in.data(), {1, -4}, "logits", out_buf, out_shape);
+    EXPECT_FALSE(bad_shape_res.ok());
+    EXPECT_EQ(bad_shape_res.code, ErrorCode::ModelShapeMismatch);
+
+    // 2. ModelDiagnostics 5s 窗口聚合节流验证。
+    std::vector<std::string> err_lines;
+    auto& diag = ModelDiagnostics::instance();
+    diag.reset_rate_limiter_for_tests();
+    diag.set_emitter(common::ProtocolEmitter([&](std::string_view line) { err_lines.emplace_back(line); }));
+    diag.report_model_error("fish_det", ErrorCode::ModelInferFailed, "boom", 100.0);
+    diag.report_model_error("fish_det", ErrorCode::ModelInferFailed, "boom", 101.0);
+    diag.report_model_error("fish_det", ErrorCode::ModelInferFailed, "boom", 102.0);
+    EXPECT_EQ(err_lines.size(), std::size_t{1});
+    diag.report_model_error("fish_det", ErrorCode::ModelInferFailed, "boom", 106.0);
+    EXPECT_EQ(err_lines.size(), std::size_t{2});
+    EXPECT_TRUE(err_lines[1].find("\"repeat_count\":3") != std::string::npos);
+    diag.clear_emitter();
+
+    // 3. 常驻轻量工作线程复跑 12 次必须复用同一工作线程 ID，零 OS 线程反复创建/销毁。
+    SingleWorkerExecutor executor;
+    std::thread::id first_worker_tid{};
+    for (int i = 0; i < 12; ++i) {
+        std::thread::id iter_tid{};
+        int main_ran = 0;
+        executor.run_parallel(
+            [&]() { iter_tid = std::this_thread::get_id(); },
+            [&]() { main_ran = 1; });
+        EXPECT_EQ(main_ran, 1);
+        if (i == 0) {
+            first_worker_tid = iter_tid;
+        } else {
+            EXPECT_EQ(iter_tid, first_worker_tid);
+        }
+        EXPECT_TRUE(iter_tid != std::this_thread::get_id());
+    }
+}
+
+PETIT_TEST(M2ModelRegistryLazyLoadIdleEvictionAndFramePerceptionSharing) {
+    using namespace petit;
+    using namespace petit::perception;
+    using namespace petit::perception::onnx;
+
+    const fs::path repo_res = resolve_repo_res_dir();
+    if (repo_res.empty() || !OrtRuntime::instance().available()) {
+        std::cout << "  [M2] repo resource or ORT unavailable, skipping real ORT registry test\n";
+        return;
+    }
+
+    ResourceResolver resolver(repo_res, fs::path{});
+    ModelRegistryConfig cfg{};
+    cfg.inference = InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+    cfg.inference_ep = InferenceEp::Xnnpack;
+    cfg.idle_ttl_s = 60.0;
+    for (auto& p : cfg.precision_prefs) p = "fp32";
+
+    ModelRegistry reg;
+    reg.configure(resolver, cfg);
+    // 1. 刚配置完必须 0 模型常驻内存（彻底按需懒加载）。
+    EXPECT_EQ(reg.loaded_count(), std::size_t{0});
+
+    // 2. 按需加载砍树双模型（chop_tile_seg + inland_seg_v7）：单跑满预算 4 核！
+    auto* chop = reg.get_chop_tile_seg(10.0);
+    auto* inland = reg.get_inland_seg(10.0);
+    EXPECT_TRUE(chop != nullptr && chop->ready());
+    EXPECT_TRUE(inland != nullptr && inland->ready());
+    EXPECT_EQ(reg.loaded_count(), std::size_t{2});
+    EXPECT_EQ(chop->intra_threads(), 4);
+    EXPECT_EQ(inland->intra_threads(), 4);
+
+    // 3. 绑定 FramePerception：同帧连续运行 chop_tile_seg + inland_seg_v7 仅缩放 1 次 480x288！
+    const Image frame = make_gradient_bgr(1280, 720);
+    FramePerception fp;
+    fp.reset_for_frame(frame.view(), 1u);
+    {
+        ScopedFramePerception scope(fp);
+        auto r_chop = chop->segment_result(frame.view());
+        auto r_inland = inland->segment_result(frame.view());
+        EXPECT_TRUE(r_chop.ok());
+        EXPECT_TRUE(r_inland.ok());
+    }
+    EXPECT_EQ(fp.stats().resize_cache_misses, std::uint64_t{1});
+    EXPECT_EQ(fp.stats().resize_cache_hits, std::uint64_t{1});
+
+    // 4. 同帧连续运行 coastal_seg + beach_seg 仅缩放 1 次 320x192！
+    auto* coastal = reg.get_coastal_seg(20.0);
+    auto* beach = reg.get_beach_seg(20.0);
+    EXPECT_TRUE(coastal != nullptr && coastal->ready());
+    EXPECT_TRUE(beach != nullptr && beach->ready());
+    EXPECT_EQ(coastal->intra_threads(), 4); // 单跑不浪费半核！
+    EXPECT_EQ(reg.loaded_count(), std::size_t{4});
+
+    fp.reset_for_frame(frame.view(), 2u);
+    fp.reset_stats();
+    {
+        ScopedFramePerception scope(fp);
+        auto r_coastal = coastal->segment_result(frame.view(), 320, 180);
+        auto r_beach = beach->segment_result(frame.view(), 320, 192);
+        EXPECT_TRUE(r_coastal.ok());
+        EXPECT_TRUE(r_beach.ok());
+    }
+    EXPECT_EQ(fp.stats().resize_cache_misses, std::uint64_t{1});
+    EXPECT_EQ(fp.stats().resize_cache_hits, std::uint64_t{1});
+
+    // 5. 空闲超时卸载：t=75s 时 t=10s 加载的 chop+inland 超出 60s TTL 被自动释放，t=20s 的 coastal+beach 保留！
+    const std::size_t evicted = reg.release_idle(75.0, 60.0);
+    EXPECT_EQ(evicted, std::size_t{2});
+    EXPECT_FALSE(reg.is_loaded(ModelId::ChopTileSeg));
+    EXPECT_FALSE(reg.is_loaded(ModelId::InlandSeg));
+    EXPECT_TRUE(reg.is_loaded(ModelId::CoastalSeg));
+    EXPECT_TRUE(reg.is_loaded(ModelId::BeachSeg));
+    EXPECT_EQ(reg.loaded_count(), std::size_t{2});
+
+    // 6. 任务切换释放：切换到无模型日常任务 PetitClaimMail -> 全部释放至 0。
+    reg.prepare_for_action("PetitClaimMail", 80.0);
+    EXPECT_EQ(reg.loaded_count(), std::size_t{0});
+
+    // 7. 切换到砍树任务 PetitAutoWoodcutting -> 仅加载 InlandSeg + ChopTileSeg 2 个模型。
+    reg.prepare_for_action("PetitAutoWoodcutting", 81.0);
+    EXPECT_EQ(reg.loaded_count(), std::size_t{2});
+    EXPECT_TRUE(reg.is_loaded(ModelId::InlandSeg));
+    EXPECT_TRUE(reg.is_loaded(ModelId::ChopTileSeg));
+
+    // 8. 验证 OrtSession::run_float_into_result 零拷贝预分配输出缓冲地址复用与输出确定性。
+    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    OrtSession s;
+    EXPECT_TRUE(s.load_result(reticle_path, 2, InferenceEp::Xnnpack).ok());
+    const std::vector<float> inp(3u * 96u * 96u, 0.5f);
+    std::vector<float> out_buf;
+    std::vector<int64_t> out_shape;
+    EXPECT_TRUE(s.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out_buf, out_shape).ok());
+    EXPECT_EQ(out_buf.size(), std::size_t{4});
+    const std::vector<float> first_vals = out_buf;
+    const float* stable_ptr = out_buf.data();
+    EXPECT_TRUE(s.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out_buf, out_shape).ok());
+    EXPECT_EQ(out_buf.data(), stable_ptr);
+    for (std::size_t i = 0; i < 4u; ++i) {
+        EXPECT_NEAR(out_buf[i], first_vals[i], 1e-6);
+    }
+}
+
+PETIT_TEST(M2ProbeStrictNoSilentFallbackRollbackAndWorkerExceptions) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. NnapiProbeCache::probe_or_get 必须校验张量维度序列（即使元素总数同为 4，shape 不一致也必判 shape_or_nan）。
+    {
+        std::vector<std::string> emitted;
+        common::ProtocolEmitter emitter([&](std::string_view line) { emitted.emplace_back(line); });
+        NnapiProbeCache cache;
+        NnapiProbeConfig cfg{};
+        cfg.probe_warmup = 0;
+        cfg.probe_iters = 1;
+        auto xnn_runner = []() -> Result<ProbeRunOutput> {
+            ProbeRunOutput o{};
+            o.tensor = {1.0f, 2.0f, 3.0f, 4.0f};
+            o.shape = {1, 4};
+            o.elapsed_ms = 2.0;
+            return Result<ProbeRunOutput>::success(std::move(o));
+        };
+        auto nnapi_shape_bad = []() -> Result<ProbeRunOutput> {
+            ProbeRunOutput o{};
+            o.tensor = {1.0f, 2.0f, 3.0f, 4.0f};
+            o.shape = {2, 2};
+            o.elapsed_ms = 1.0;
+            return Result<ProbeRunOutput>::success(std::move(o));
+        };
+        const auto v = cache.probe_or_get("shape_model", "fp_shape", xnn_runner, nnapi_shape_bad, cfg, &emitter, 0);
+        EXPECT_FALSE(v.enable_nnapi);
+        EXPECT_EQ(v.reason, std::string("shape_or_nan"));
+        EXPECT_FALSE(emitted.empty());
+        EXPECT_TRUE(emitted.back().find("MODEL_EP_FALLBACK") != std::string::npos);
+    }
+
+    // 2. NnapiProbeCache::load_from_disk 拒绝超过 1 MiB 上限的异常文件。
+    {
+        const fs::path big_path = fs::temp_directory_path() / "petit_m2_oversize_probe_cache.json";
+        std::error_code ec;
+        fs::remove(big_path, ec);
+        {
+            std::ofstream ofs(big_path, std::ios::binary | std::ios::trunc);
+            const std::string block(4096u, ' ');
+            for (int i = 0; i < 260; ++i) ofs.write(block.data(), static_cast<std::streamsize>(block.size()));
+        }
+        NnapiProbeCache cache(big_path);
+        const auto lr = cache.load_from_disk();
+        EXPECT_FALSE(lr.ok());
+        EXPECT_EQ(lr.code, ErrorCode::StorageIoFailed);
+        fs::remove(big_path, ec);
+    }
+
+    // 3. SingleWorkerExecutor::run_parallel 异常安全与 RAII 等满 worker 防栈引用 UAF。
+    {
+        SingleWorkerExecutor exec;
+        bool caught_worker_exc = false;
+        try {
+            exec.run_parallel([]() { throw std::runtime_error("worker_boom"); }, []() {});
+        } catch (const std::runtime_error& e) {
+            caught_worker_exc = (std::string(e.what()) == "worker_boom");
+        }
+        EXPECT_TRUE(caught_worker_exc);
+
+        std::atomic<bool> worker_finished{false};
+        bool caught_main_exc = false;
+        try {
+            exec.run_parallel(
+                [&]() {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                    worker_finished.store(true, std::memory_order_release);
+                },
+                []() { throw std::runtime_error("main_boom"); });
+        } catch (const std::runtime_error& e) {
+            caught_main_exc = (std::string(e.what()) == "main_boom");
+        }
+        EXPECT_TRUE(caught_main_exc);
+        // 退栈后 worker_finished 必须已置 true，证明 RAII 守卫等满工作线程后才展开调用栈。
+        EXPECT_TRUE(worker_finished.load(std::memory_order_acquire));
+    }
+
+    // 4. ModelDiagnostics::clear_emitter 注销后不再调用旧回调（杜绝进程内注销 UAF）。
+    {
+        int calls = 0;
+        ModelDiagnostics::instance().set_emitter(
+            common::ProtocolEmitter([&](std::string_view) { ++calls; }));
+        ModelDiagnostics::instance().clear_emitter();
+        ModelDiagnostics::instance().report_model_error("clear_test", ErrorCode::ModelInferFailed, "should_not_emit", 100.0);
+        EXPECT_EQ(calls, 0);
+    }
+
+    // 5. Shift Left：NNAPI 运行期安全门控单测（防止 Android 15 / x86_64 模拟器缺失同 ABI libneuralnetworks.so 触发 SIGSEGV）。
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(false, true, true, 2u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 2u, true));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, false, false, 0u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, false, 2u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 0u, false));
+    EXPECT_TRUE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 1u, false));
+
+    // 6. 宿主机真实 ORT：禁止 NNAPI 探针静默回退 + 重载失败保护既有会话不丢失。
+    const fs::path repo_res = resolve_repo_res_dir();
+    if (repo_res.empty() || !OrtRuntime::instance().available()) {
+        return;
+    }
+    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    OrtSession s;
+    if (!OrtRuntime::instance().nnapi_available()) {
+        const auto strict_nnapi = s.load_result(reticle_path, 2, InferenceEp::Nnapi, 0u, /*allow_ep_fallback=*/false);
+        EXPECT_FALSE(strict_nnapi.ok());
+        EXPECT_EQ(strict_nnapi.code, ErrorCode::ModelEpFallback);
+        EXPECT_FALSE(s.loaded());
+    }
+    EXPECT_TRUE(s.load_result(reticle_path, 2, InferenceEp::Xnnpack).ok());
+    EXPECT_TRUE(s.loaded());
+    const auto bad_reload = s.load_result(repo_res / "model/coastal/does_not_exist_m2.onnx", 2, InferenceEp::Xnnpack);
+    EXPECT_FALSE(bad_reload.ok());
+    // 重载失败不得破坏原本可用的已加载会话！
+    EXPECT_TRUE(s.loaded());
+    const std::vector<float> inp(3u * 96u * 96u, 0.25f);
+    std::vector<float> out_buf;
+    std::vector<int64_t> out_shape;
+    EXPECT_TRUE(s.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out_buf, out_shape).ok());
+    EXPECT_EQ(out_buf.size(), std::size_t{4});
+}
+
+PETIT_TEST(M2EndToEndCircuitBreakerReloadAndCoastalAiBundleFacade) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    const fs::path repo_res = resolve_repo_res_dir();
+    if (repo_res.empty() || !OrtRuntime::instance().available()) {
+        return;
+    }
+    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    const fs::path tmp_cache = fs::temp_directory_path() / "petit_m2_cb_e2e_cache.json";
+    std::error_code ec;
+    fs::remove(tmp_cache, ec);
+
+    std::vector<std::string> emitted;
+    ModelDiagnostics::instance().set_emitter(
+        common::ProtocolEmitter([&](std::string_view line) { emitted.emplace_back(line); }));
+
+    ResourceResolver resolver(repo_res, fs::path{});
+    CoastalAiBundle bundle;
+    CoastalAiLoadOptions opts{};
+    opts.inference = InferenceConfig::from_cores(8, 2);
+    opts.inference_ep = InferenceEp::Xnnpack;
+    opts.reticle_cls_precision = "fp32";
+    opts.nnapi_cache_path = tmp_cache;
+    opts.lazy_load = true;
+    bundle.configure_lazy(resolver, opts);
+    EXPECT_EQ(bundle.registry().loaded_count(), std::size_t{0});
+    EXPECT_TRUE(bundle.registry().ensure_loaded(ModelId::ReticleCls, 1.0).ok());
+    EXPECT_TRUE(bundle.reticle.ready());
+
+    // 路径 A：通过真实 CoastalAiBundle::reticle.classify_result -> OrtSession 钩子 -> ModelRegistry::record_runtime_outcome
+    // 连续慢帧触发端到端熔断 -> 自动切回 XNNPACK/CPU 重载 -> 持久化降级缓存 -> 上报 MODEL_EP_CIRCUIT_OPEN。
+    emitted.clear();
+    bundle.registry().set_nnapi_runtime_state_for_tests(
+        ModelId::ReticleCls, reticle_path, "reticle_e2e_ok", /*failure_threshold=*/3, /*slow_threshold=*/2,
+        /*slow_limit_ms=*/0.00001);
+    const Image frame = make_gradient_bgr(1280, 720);
+    auto r1 = bundle.reticle.classify_result(frame.view(), 640, 360);
+    EXPECT_TRUE(r1.ok());
+    EXPECT_EQ(bundle.registry().status(ModelId::ReticleCls).active_ep, ActiveExecutionProvider::Nnapi);
+
+    auto r2 = bundle.reticle.classify_result(frame.view(), 640, 360);
+    EXPECT_TRUE(r2.ok());
+    const auto st_after_trip = bundle.registry().status(ModelId::ReticleCls);
+    EXPECT_TRUE(st_after_trip.ready);
+    EXPECT_TRUE(st_after_trip.active_ep != ActiveExecutionProvider::Nnapi);
+    EXPECT_TRUE(st_after_trip.fell_back);
+    EXPECT_TRUE(st_after_trip.fallback_reason.find("circuit_open:") == 0u);
+    auto cached = bundle.registry().nnapi_cache().lookup("reticle_cls", "reticle_e2e_ok");
+    EXPECT_TRUE(cached.has_value() && !cached->enable_nnapi);
+    bool saw_circuit_open = false;
+    for (const auto& line : emitted) {
+        if (line.find("MODEL_EP_CIRCUIT_OPEN") != std::string::npos) saw_circuit_open = true;
+    }
+    EXPECT_TRUE(saw_circuit_open);
+
+    // 路径 B：熔断后重载 XNNPACK 失败时，必须卸载残损会话、上报 MODEL_LOAD_FAILED，严禁残留 Nnapi 状态。
+    emitted.clear();
+    bundle.registry().set_nnapi_runtime_state_for_tests(
+        ModelId::ReticleCls, repo_res / "model/coastal/missing_cb_reload.onnx", "reticle_e2e_fail",
+        /*failure_threshold=*/3, /*slow_threshold=*/1, /*slow_limit_ms=*/0.00001);
+    auto r3 = bundle.reticle.classify_result(frame.view(), 640, 360);
+    EXPECT_TRUE(r3.ok());
+    const auto st_after_fail = bundle.registry().status(ModelId::ReticleCls);
+    EXPECT_FALSE(st_after_fail.ready);
+    EXPECT_TRUE(st_after_fail.active_ep != ActiveExecutionProvider::Nnapi);
+    EXPECT_FALSE(st_after_fail.load_error.empty());
+    EXPECT_TRUE(st_after_fail.fallback_reason.find("circuit_open_reload_failed:") == 0u);
+    bool saw_cb_fail_event = false;
+    bool saw_reload_err_event = false;
+    for (const auto& line : emitted) {
+        if (line.find("MODEL_EP_CIRCUIT_OPEN") != std::string::npos) saw_cb_fail_event = true;
+        if (line.find("MODEL_LOAD_FAILED") != std::string::npos) saw_reload_err_event = true;
+    }
+    EXPECT_TRUE(saw_cb_fail_event);
+    EXPECT_TRUE(saw_reload_err_event);
+
+    ModelDiagnostics::instance().clear_emitter();
+    fs::remove(tmp_cache, ec);
+}
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "[test_m2_perception_engine] passed=" << passed << " failed=" << failed << "\n";
+    return failed == 0 ? 0 : 1;
+}

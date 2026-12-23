@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.capability
 
 import com.aliothmoon.maafw.config.UserConfigurationStore
+import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResourceDefinition
@@ -15,6 +16,7 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ActiveExecution
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.RunPlan
+import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPhase
@@ -39,10 +41,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -74,6 +78,7 @@ class TaskExecutionToolsTest {
         override val events: Flow<RunnerEventEnvelope> = MutableSharedFlow()
 
         val startedTasks = mutableListOf<String>()
+        val startedPlans = mutableListOf<RunPlan>()
         var overlapDetected = false
         var stopCount = 0
         private var inFlight = false
@@ -86,6 +91,7 @@ class TaskExecutionToolsTest {
             inFlight = true
             val taskName = plan.tasks.first().taskName
             startedTasks += taskName
+            startedPlans += plan
             scope.launch {
                 delay(busyLagMs)
                 if (!inFlight) return@launch
@@ -286,5 +292,121 @@ class TaskExecutionToolsTest {
         assertFalse("second task must not start while first is still running", runner.overlapDetected)
         assertEquals(listOf("PetitFixedFishing", "PetitClaimMail"), runner.startedTasks)
         assertEquals("completed", platform.executionTracker.snapshotHistory(1).first().status)
+    }
+
+    @Test
+    fun `restart_task fallback merges RedeemCodeStore onto PetitRedeemCodes_RunLoop without wiping use_builtin`() = runTest {
+        val runner = DelayedStateRunnerPort(scope = this, busyLagMs = 40L, runDurationMs = 100L)
+        val filesRoot = tempFolder.newFolder()
+        val piRoot = File(filesRoot, "pi").apply { mkdirs() }
+        val redeemBasePatch = buildJsonObject {
+            put(
+                RunPlanBuilder.REDEEM_ACTION_NODE,
+                buildJsonObject {
+                    put(
+                        "custom_action_param",
+                        buildJsonObject {
+                            put("use_builtin", true)
+                            put("online_codes", "ONLINE01")
+                            put("skip_codes", "SKIP01")
+                            put("custom_codes", "OPT01")
+                        },
+                    )
+                },
+            )
+        }
+        val def = ProjectDefinition(
+            name = "PetitMeow",
+            version = "0.2.0",
+            resources = listOf(ResourceDefinition("Default", listOf("resource"))),
+            groups = listOf(TaskGroupDefinition("routine", "Routine")),
+            tasks = listOf(
+                TaskDefinition(
+                    name = "PetitRedeemCodes",
+                    entry = "PetitRedeemCodes",
+                    label = "PetitRedeemCodes",
+                    description = null,
+                    groups = listOf("routine"),
+                    optionNames = emptyList(),
+                    pipelineOverride = redeemBasePatch,
+                    controllers = emptyList(),
+                    resources = emptyList(),
+                    defaultCheck = true,
+                ),
+            ),
+            options = emptyMap(),
+            templates = emptyList(),
+        )
+        val cfgFlow = MutableStateFlow(
+            UserConfiguration(
+                initialized = true,
+                activeConfigurationId = RunConfigurationId("p1"),
+                configurations = listOf(
+                    RunConfiguration(
+                        id = RunConfigurationId("p1"),
+                        name = "Daily",
+                        tasks = listOf(ConfiguredTask("PetitRedeemCodes", enabled = true)),
+                    ),
+                ),
+            ),
+        )
+        val cfgStore = object : UserConfigurationStore {
+            override val data: Flow<UserConfiguration> = cfgFlow
+            override suspend fun update(transform: (UserConfiguration) -> UserConfiguration): UserConfiguration {
+                val next = transform(cfgFlow.value)
+                cfgFlow.value = next
+                return next
+            }
+        }
+        val projFlow = MutableStateFlow<ProjectState>(ProjectState.Ready(def, emptyList()))
+        val projRepo = object : ProjectRepository {
+            override val state: StateFlow<ProjectState> = projFlow
+            override suspend fun reload() = Unit
+            override suspend fun ensureLoaded() = Unit
+        }
+        val redeemStore = RedeemCodeStore(File(filesRoot, "redeem.json")) { piRoot }.apply {
+            addCodes(listOf("STORE01", "opt01"))
+        }
+        val platform = mockk<CapabilityPlatform>(relaxed = true)
+        every { platform.projectRepository } returns projRepo
+        every { platform.configurationStore } returns cfgStore
+        every { platform.runnerPort } returns runner
+        every { platform.runLauncher } returns null
+        every { platform.sessionLogStore } returns null
+        every { platform.backupManager } returns ConfigBackupManager(File(filesRoot, "backups"))
+        every { platform.anchorStore } returns AnchorOverrideStore { piRoot }
+        every { platform.redeemCodeStore } returns redeemStore
+        every { platform.pageLoopStore } returns PageLoopStore(File(filesRoot, "loops.json"))
+        every { platform.sessionOverrideStore } returns SessionOverrideStore()
+        every { platform.executionTracker } returns CapabilityExecutionTracker()
+        every { platform.backgroundScope } returns backgroundScope
+        every { platform.appFilesRoot() } returns filesRoot
+        every { platform.piRootOrNull() } returns piRoot
+        every { platform.appVersion() } returns "0.2.0-test"
+        every { platform.currentBackend() } returns RemoteBackend.SHIZUKU
+        every { platform.recentRunLogLines(any()) } returns emptyList()
+
+        val registry = CapabilityFactory.createRegistry(platform)
+        val tiers = PermissionTier.entries.toSet()
+        val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+
+        val res = registry.invokeTool(
+            name = "restart_task",
+            args = buildJsonObject {},
+            allowedTiers = tiers,
+            ctx = ctx,
+        ) as CapabilityResult.Success
+        assertTrue(res.data["restarted"]!!.jsonPrimitive.boolean)
+
+        val dispatchedTask = runner.startedPlans.single().tasks.single()
+        assertEquals("PetitRedeemCodes", dispatchedTask.entry)
+        assertEquals(1, dispatchedTask.pipelineOverrides.size)
+        val singlePatch = dispatchedTask.pipelineOverrides.single()
+        assertNull("must not target DoNothing entry PetitRedeemCodes", singlePatch["PetitRedeemCodes"])
+        val cap = singlePatch[RunPlanBuilder.REDEEM_ACTION_NODE]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertTrue(cap["use_builtin"]!!.jsonPrimitive.boolean)
+        assertEquals("ONLINE01", cap["online_codes"]!!.jsonPrimitive.content)
+        assertEquals("SKIP01", cap["skip_codes"]!!.jsonPrimitive.content)
+        assertEquals("OPT01,STORE01", cap["custom_codes"]!!.jsonPrimitive.content)
     }
 }

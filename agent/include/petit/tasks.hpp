@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -12,6 +13,9 @@
 #include "petit/bite_detector.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/common/runtime/clock.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/fishing_audio.hpp"
@@ -99,13 +103,6 @@ public:
     virtual std::vector<OcrHit> recognize(const ImageView& frame, const Rect& roi) = 0;
 };
 
-class IClock {
-public:
-    virtual ~IClock() = default;
-    virtual double now_s() const = 0;
-    virtual void sleep_s(double seconds) = 0;
-};
-
 class IInputTextProvider {
 public:
     virtual ~IInputTextProvider() = default;
@@ -141,6 +138,9 @@ public:
     double rod_match_score(const ImageView& frame, const CoordMapper& mapper) const;
     bool is_idle_hud(const ImageView& frame, const CoordMapper& mapper) override;
     bool is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) override;
+    // 校验右侧工具轮外缘 16 射线是否呈均匀米白圆环，防止自然界浅黄石边/草地单侧擦亮误判为空闲 HUD。
+    static bool is_tool_wheel_cream_rim_uniform(const std::array<int, 16>& rim_luma,
+                                                const std::array<int, 16>& rim_sat) noexcept;
 
 private:
     Image rod_gray_;
@@ -173,6 +173,7 @@ struct TaskContext {
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
     IKnockGate* knock_gate = nullptr;
+    common::OperationTracer* tracer = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
@@ -181,6 +182,45 @@ struct TaskContext {
 
     bool should_stop() const;
     void emit_log(std::string_view msg) const;
+    common::ProtocolEmitter protocol_emitter() const {
+        return common::ProtocolEmitter(log);
+    }
+    void emit_level_log(common::LogLevel level, std::string_view msg) const {
+        if (!common::is_log_enabled(level)) {
+            return;
+        }
+        const auto emitter = protocol_emitter();
+        if (emitter.valid()) {
+            emitter.emit_level_log(level, msg);
+        }
+    }
+    void emit_metric(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_metric(json_payload));
+    }
+    void emit_metric_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_metric_json(payload));
+    }
+    void emit_shot(std::string_view payload) const {
+        if (log) log(common::ProtocolEmitter::format_shot(payload));
+    }
+    void emit_gallery(std::string_view payload) const {
+        if (log) log(common::ProtocolEmitter::format_gallery(payload));
+    }
+    void emit_config_ack(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_config_ack(json_payload));
+    }
+    void emit_config_ack_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_config_ack_json(payload));
+    }
+    void emit_task_result(std::string_view json_payload) const {
+        if (log) log(common::ProtocolEmitter::format_task_result(json_payload));
+    }
+    void emit_task_result_json(const JsonValue& payload) const {
+        if (log) log(common::ProtocolEmitter::format_task_result_json(payload));
+    }
+    void emit_risk(std::string_view category, std::string_view detail = {}) const {
+        if (log) log(common::ProtocolEmitter::format_risk(category, detail));
+    }
     void post_stop() const {
         if (request_task_stop) {
             request_task_stop();

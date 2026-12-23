@@ -1,11 +1,12 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.RedeemCodeStore
-import com.aliothmoon.maafw.log.SecretRedaction
-import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import com.aliothmoon.maafw.domain.SECRET_MASK
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -183,29 +184,10 @@ class AiRedeemCodeExtractor(
     companion object {
         private const val MAX_ANNOUNCEMENT_CHARS = 6_000
         private const val MAX_CANDIDATES = 40
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
 
-        // 先移除 URL、邮箱、UID、Bearer 与本地路径，防止误把链接段或玩家 UID 提取为兑换码
+        // 先移除完整 URL（避免链接路径段被混合字母数字规则误判为兑换码）；其余 PII/凭据脱敏统一委托 UnifiedRedactor
         private val URL_RE = Regex("""(?i)\bhttps?://[^\s<>'"`)\]}]+""")
-        private val EMAIL_RE = Regex(
-            """(?i)(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z]{2,}(?![A-Za-z0-9.-])""",
-        )
-        private val UID_RE = Regex(
-            """(?i)(?:\buid\b|\u7528\u6237\s*id|\u8D26\u53F7\s*id)\s*[:\uFF1A=]?\s*\d+""",
-        )
-        private val AUTH_RE = Regex(
-            """(?i)\b(?:authorization\s*[:\uFF1A=]\s*)?(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}""",
-        )
-        private val PIN_RE = Regex(
-            """(?i)(?:\b(?:unlock[_\s-]?)?pin(?:[_\s-]?code)?\b|\u89E3\u9501\u7801|\u9501\u5C4F\u5BC6\u7801)\s*[:\uFF1A=]?\s*\d{4,12}""",
-        )
-        private val NICK_RE = Regex(
-            """(?i)(?:\b(?:nick(?:[_\s-]?name)?|role[_\s-]?name|player[_\s-]?name)\b|\u6635\u79F0|\u89D2\u8272\u540D)\s*[:\uFF1A=]\s*[^\s,;&)\]}>"']+""",
-        )
-        private val LOCAL_PATH_RE = Regex(
-            """(?<![A-Za-z0-9_])(?:/(?:data|sdcard|storage|mnt|cache)(?:/[^\s,;'"`)\]}>]+)+|[A-Za-z]:\\(?:[^\s,;'"`)\]}>\\]+\\?)+)""",
-        )
-        private val BARE_SK_RE = Regex("""(?<![A-Za-z0-9_-])sk-[A-Za-z0-9._-]{12,}""")
 
         // 1) 带中文/英文标签的兑换码（中文关键词使用 \uXXXX 满足 check_i18n_strings.py 门禁）
         private val LABELED_CODE_RE = Regex(
@@ -272,33 +254,23 @@ class AiRedeemCodeExtractor(
             }
         }
 
-        /** 发送公告正文给 BYOK LLM 前剥离 PII 与 API Key，同时保留公开兑换码。 */
+        /** 发送公告正文给 BYOK LLM 前剥离 PII 与 API Key，同时保留公开兑换码（委托 [RedactionProfile.AI_REDEEM_EXTRACT]）。 */
         internal fun scrubPiiPreservingCodes(input: String, apiKey: String?): String {
-            var text = input
-            if (!apiKey.isNullOrBlank()) {
-                val list = SecretRedaction.redactable(listOf(apiKey.trim()))
-                if (list.isNotEmpty()) {
-                    text = SecretRedaction.redact(text, list)
-                }
-            }
-            text = AUTH_RE.replace(text, TelemetryScrubber.REDACTED_SECRET)
-            text = BARE_SK_RE.replace(text, TelemetryScrubber.REDACTED_SECRET)
-            text = EMAIL_RE.replace(text, TelemetryScrubber.REDACTED_EMAIL)
-            text = PIN_RE.replace(text, TelemetryScrubber.REDACTED_PIN)
-            text = UID_RE.replace(text, TelemetryScrubber.REDACTED_UID)
-            text = NICK_RE.replace(text, TelemetryScrubber.REDACTED_NAME)
-            text = LOCAL_PATH_RE.replace(text, TelemetryScrubber.REDACTED_PATH)
-            return text
+            val secrets = apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
+            return UnifiedRedactor.redactText(
+                input = input,
+                profile = RedactionProfile.AI_REDEEM_EXTRACT,
+                dynamicSecrets = secrets,
+                dynamicSecretMask = SECRET_MASK,
+            )
         }
 
         private fun stripNonCodeSpans(raw: String): String {
-            var text = URL_RE.replace(raw, " ")
-            text = EMAIL_RE.replace(text, " ")
-            text = UID_RE.replace(text, " ")
-            text = AUTH_RE.replace(text, " ")
-            text = BARE_SK_RE.replace(text, " ")
-            text = LOCAL_PATH_RE.replace(text, " ")
-            return text
+            val withoutUrls = URL_RE.replace(raw, " ")
+            return UnifiedRedactor.redactText(
+                input = withoutUrls,
+                profile = RedactionProfile.AI_REDEEM_EXTRACT,
+            )
         }
 
         private fun normalizeCode(raw: String): String =

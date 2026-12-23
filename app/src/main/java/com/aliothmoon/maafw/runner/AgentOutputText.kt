@@ -23,7 +23,24 @@ private val USER_FACING_TAG = Regex(
 internal val RunnerEvent.AgentOutput.isUserFacing: Boolean
     get() = line.lineSequence().all(::isUserFacingAgentLine)
 
-internal data class ParsedAgentLine(val kind: RunLogKind, val text: String)
+internal data class ParsedAgentContext(
+    val roundIndex: Int? = null,
+    val opStage: String? = null,
+) {
+    val hasAny: Boolean get() = roundIndex != null || !opStage.isNullOrBlank()
+}
+
+internal data class ParsedAgentLine(
+    val kind: RunLogKind,
+    val text: String,
+    val roundIndex: Int? = null,
+    val opStage: String? = null,
+)
+
+private const val CTX_PREFIX = "[ctx "
+private const val CTX_MAX_HEADER_END = 128
+private const val MAX_ROUND_INDEX = 9_999_999
+private val SAFE_CTX_STAGE_RE = Regex("^[A-Za-z0-9_.:-]{1,48}$")
 
 private val LOG_LEVELS = mapOf(
     "DBG" to RunLogKind.Debug, "DEBUG" to RunLogKind.Debug,
@@ -32,14 +49,52 @@ private val LOG_LEVELS = mapOf(
     "ERR" to RunLogKind.Error, "ERROR" to RunLogKind.Error,
 )
 
+/**
+ * 解析并剥离 C++ 结构化日志机器上下文头 `[ctx r=<n> s=<stage>] `（支持仅 `r=`、仅 `s=` 或两者同时出现）。
+ * 若头部不合法、出现重复键或不含任何合法键值则保留原文，避免误吞普通人类日志。
+ */
+internal fun stripStructuredContextPrefix(body: String): Pair<String, ParsedAgentContext?> {
+    if (!body.startsWith(CTX_PREFIX)) return body to null
+    val end = body.indexOf("] ", startIndex = CTX_PREFIX.length)
+    if (end !in (CTX_PREFIX.length + 2)..CTX_MAX_HEADER_END) return body to null
+    val headerContent = body.substring(CTX_PREFIX.length, end).trim()
+    if (headerContent.isEmpty()) return body to null
+
+    var roundIndex: Int? = null
+    var opStage: String? = null
+    for (token in headerContent.split(' ')) {
+        if (token.isEmpty()) continue
+        when {
+            token.startsWith("r=") -> {
+                if (roundIndex != null) return body to null
+                val parsed = token.substring(2).toIntOrNull() ?: return body to null
+                if (parsed !in 0..MAX_ROUND_INDEX) return body to null
+                roundIndex = parsed
+            }
+            token.startsWith("s=") -> {
+                if (opStage != null) return body to null
+                val stage = token.substring(2)
+                if (!SAFE_CTX_STAGE_RE.matches(stage)) return body to null
+                opStage = stage
+            }
+            else -> return body to null
+        }
+    }
+    if (roundIndex == null && opStage == null) return body to null
+    val cleanBody = body.substring(end + 2).trimStart()
+    return cleanBody to ParsedAgentContext(roundIndex = roundIndex, opStage = opStage)
+}
+
 /** 仅识别完整的行首等级标记；未知标签保留原文作为普通文本显示。 */
 internal fun parseLogLevelMarker(line: String): ParsedAgentLine? {
     if (!line.startsWith('[')) return null
     val end = line.indexOf("] ")
     if (end !in 2..8) return null
     val kind = LOG_LEVELS[line.substring(1, end).uppercase()] ?: return null
-    val text = line.substring(end + 2).trimStart().ifBlank { return null }
-    return ParsedAgentLine(kind, text)
+    val rawText = line.substring(end + 2).trimStart().ifBlank { return null }
+    val (cleanText, ctx) = stripStructuredContextPrefix(rawText)
+    if (cleanText.isBlank()) return null
+    return ParsedAgentLine(kind, cleanText, ctx?.roundIndex, ctx?.opStage)
 }
 
 internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
@@ -50,11 +105,14 @@ internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
     val body = line.substring(end + 3).trimStart().ifBlank { return null }
     // 兼容旧版 native agent 把 [DBG] 包成 INFO 的输出；显式 WARN/ERR 优先级更高。
     if (kind == RunLogKind.Info) parseLogLevelMarker(body)?.let { return it }
-    return ParsedAgentLine(kind, body)
+    val (cleanBody, ctx) = stripStructuredContextPrefix(body)
+    if (cleanBody.isBlank()) return null
+    return ParsedAgentLine(kind, cleanBody, ctx?.roundIndex, ctx?.opStage)
 }
 
 private fun isStructuredLine(line: String): Boolean =
-    parseStructuredAgentLine(line) != null ||
+    line.trimStart().startsWith(AgentResultChannel.TASK_RESULT_PREFIX) ||
+        parseStructuredAgentLine(line) != null ||
         isPetitMetricLine(line) ||
         isPetitGalleryLine(line) ||
         PiPipelineDeepMerger.isConfigAckLine(line) ||

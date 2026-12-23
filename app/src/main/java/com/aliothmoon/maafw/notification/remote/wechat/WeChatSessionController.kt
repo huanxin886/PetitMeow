@@ -103,6 +103,7 @@ class WeChatSessionController(
                     writeRes.exceptionOrNull()?.javaClass?.simpleName,
                 )
                 runCatching { secretStore.clearBotToken() }
+                    .onFailure { Timber.w("WeChatSessionController: failed to clear bot token after write error (%s)", it.javaClass.simpleName) }
                 rebindActive = false
                 remoteRevoked = false
                 credentialWriteFailed = true
@@ -131,6 +132,7 @@ class WeChatSessionController(
     fun clearToken() {
         val published = synchronized(lock) {
             runCatching { secretStore.clearBotToken() }
+                .onFailure { Timber.w("WeChatSessionController: failed to clear bot token (%s)", it.javaClass.simpleName) }
             rebindActive = false
             remoteRevoked = false
             credentialWriteFailed = false

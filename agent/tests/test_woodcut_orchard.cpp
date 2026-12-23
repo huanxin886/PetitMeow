@@ -119,29 +119,7 @@ void test_terrain_blocked_and_dijkstra() {
     std::cout << "[PASS] test_terrain_blocked_and_dijkstra\n";
 }
 
-void test_motion_history_and_route_successor() {
-    OrchardMotionHistory hist;
-    // Simulate +0.15 rad yaw bias and 1.2x gain on x, 0.8x gain on y across cardinal moves
-    const double yaw = 0.15;
-    const double c = std::cos(yaw);
-    const double s = std::sin(yaw);
-    const std::vector<std::pair<double, double>> cmds = {
-        {20.0, 0.0}, {0.0, 20.0}, {-20.0, 0.0}, {0.0, -20.0}, {20.0, 0.0}, {0.0, 20.0},
-    };
-    for (const auto& [cx, cy] : cmds) {
-        const double gx = cx * 1.2;
-        const double gy = cy * 0.8;
-        const double mx = gx * c - gy * s;
-        const double my = gx * s + gy * c;
-        hist.record(cx, cy, mx, my);
-    }
-    assert(hist.size() == 6);
-    assert(std::abs(hist.yaw_offset_rad() - yaw) < 0.05);
-    assert(std::abs(hist.gain_x() - 1.2) < 0.08);
-    assert(std::abs(hist.gain_y() - 0.8) < 0.08);
-    const auto comp = hist.compensate(20.0, 0.0);
-    assert(comp.x < 20.0);
-
+void test_route_successor_and_detour() {
     // Successor priority: same-column adjacent along heading first
     Image atlas = make_grass_atlas(600, 400);
     OrchardSelection sel;
@@ -169,7 +147,7 @@ void test_motion_history_and_route_successor() {
     // Stall detour test
     const auto detour = north_route.plan_step({150, 215}, north_route.trees[0], terrain, true);
     assert(detour.kind == OrchardStepDirective::Kind::Detour);
-    std::cout << "[PASS] test_motion_history_and_route_successor\n";
+    std::cout << "[PASS] test_route_successor_and_detour\n";
 }
 
 void test_receipts_and_attempt_statuses() {
@@ -310,21 +288,10 @@ void test_config_from_json_orchard() {
 }
 
 void test_pr1128_unselected_obstacles_and_pr957_fast_lane() {
-    const auto tmp_dir = std::filesystem::temp_directory_path() / "petit_test_orchard_c6";
-    std::error_code ec;
-    std::filesystem::remove_all(tmp_dir, ec);
-
-    const std::string ver = "0123456789ab";
-    const std::vector<OrchardPoint> candidates = {{200, 120}, {200, 156}, {200, 192}};
-    REQUIRE(OrchardSelection::save_candidates(tmp_dir, ver, candidates));
-
     const auto sel = OrchardSelection::parse("0123456789ab|200,120;200,192|");
     REQUIRE(sel.has_value());
     std::string err;
-    const auto obs = sel->load_obstacles(tmp_dir, &err);
-    REQUIRE(obs.has_value());
-    REQUIRE(obs->size() == 1);
-    REQUIRE(std::abs((*obs)[0].y - 156.0) < 1e-6);
+    const std::vector<OrchardPoint> obs = {{200, 156}};
 
     // Build flat green atlas and verify unselected middle trunk blocks grid_mask but stays walkable on floor_mask
     Image atlas(420, 320, PixelFormat::BGR24, 0);
@@ -337,17 +304,33 @@ void test_pr1128_unselected_obstacles_and_pr957_fast_lane() {
         }
     }
     OrchardTerrain terrain;
-    REQUIRE(terrain.build_from_atlas(atlas.view(), *sel, &err, *obs));
+    REQUIRE(terrain.build_from_atlas(atlas.view(), *sel, &err, obs));
     const OrchardPoint mid_foot = OrchardPoint{200, 156}.tree_foot();
     const auto [mgx, mgy] = terrain.to_grid(mid_foot);
     REQUIRE(terrain.is_floor(mgx, mgy));
     REQUIRE(!terrain.is_walkable_cell(mgx, mgy, false));
 
     // Route includes obstacle_trees for avoidance without making them targets
-    OrchardRoute route = OrchardRoute::from_selection(*sel, kOrchardHeadingNorth, *obs);
+    OrchardRoute route = OrchardRoute::from_selection(*sel, kOrchardHeadingNorth, obs);
     REQUIRE(route.trees.size() == 2);
     REQUIRE(route.obstacle_trees.size() == 1);
     REQUIRE(!OrchardTerrain::clear_of_neighbours(mid_foot, route.trees[0], route.all_trees_with_obstacles()));
+
+    // plan_step must pass all_trees_with_obstacles() into terrain.next_stop so unselected obstacles
+    // covering the target's stand side are never ignored.
+    {
+        const auto sel_one = OrchardSelection::parse("0123456789ab|200,120|");
+        REQUIRE(sel_one.has_value());
+        const std::vector<OrchardPoint> ring_obs = {
+            {188, 120}, {168, 120}, {172, 108}, {172, 132}, {192, 102}, {192, 138},
+        };
+        OrchardTerrain terrain_no_obs;
+        REQUIRE(terrain_no_obs.build_from_atlas(atlas.view(), *sel_one, &err));
+        OrchardRoute route_with_obs = OrchardRoute::from_selection(*sel_one, kOrchardHeadingNorth, ring_obs);
+        const OrchardStepDirective step =
+            route_with_obs.plan_step({130, 135}, route_with_obs.trees[0], terrain_no_obs, false);
+        REQUIRE(step.kind == OrchardStepDirective::Kind::Blocked);
+    }
 
     // Fast column travel: same-column regular pair (200,192) -> (200,156) when clear and wood_received=true
     const auto sel_adj = OrchardSelection::parse("0123456789ab|200,156;200,192|");
@@ -365,7 +348,6 @@ void test_pr1128_unselected_obstacles_and_pr957_fast_lane() {
     REQUIRE(lane->direction == kOrchardHeadingNorth);
     REQUIRE(lane->duration_ms >= 180 && lane->duration_ms <= 1100);
 
-    std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "[PASS] test_pr1128_unselected_obstacles_and_pr957_fast_lane\n";
 }
 
@@ -460,7 +442,7 @@ void test_pr1131_and_pr860_helpers() {
 int main() {
     test_selection_parse_and_validate();
     test_terrain_blocked_and_dijkstra();
-    test_motion_history_and_route_successor();
+    test_route_successor_and_detour();
     test_receipts_and_attempt_statuses();
     test_ledger_persistence_and_zero_pii();
     test_config_from_json_orchard();

@@ -48,6 +48,8 @@ import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
+import com.aliothmoon.maafw.domain.TaskMaturity
+import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.domain.uniqueCopyLabel
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.session.SessionIntent
@@ -56,6 +58,9 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaSkipReason
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.i18n.asUiText
+import com.aliothmoon.maafw.ui.tasks.ExperimentalTaskGuardOverlay
+import com.aliothmoon.maafw.ui.tasks.PendingExperimentalAction
+import com.aliothmoon.maafw.ui.tasks.TaskMaturityBadge
 import com.aliothmoon.maafw.ui.tasks.setPresent
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -87,53 +92,52 @@ internal fun OverlayTaskSplit(
     }
 
     val selected = active?.tasks?.firstOrNull { it.instanceId == selectedId }
+    var pendingGuard by remember { mutableStateOf<PendingExperimentalAction?>(null) }
+    val requestGuard: (String, String, () -> Unit) -> Unit = { taskName, label, onAllow ->
+        if (requiresExperimentalGuardrail(TaskMaturity.EXPERIMENTAL, true, state.experimentalTasksEnabled, taskName in state.acknowledgedExperimentalTasks)) {
+            pendingGuard = PendingExperimentalAction(taskName, label, onAllow)
+        } else {
+            onAllow()
+        }
+    }
 
-    Row(modifier = modifier.fillMaxSize()) {
-        OverlayTaskListPane(
-            active = active,
-            locked = locked,
-            configMode = configMode,
-            editMode = editMode,
-            adding = adding,
-            selectedId = selectedId,
-            onConfigMode = {
-                configMode = !configMode
-                if (configMode) {
-                    editMode = false
-                    adding = false
-                }
-            },
-            onEditMode = {
-                editMode = !editMode
-                if (editMode) configMode = false else adding = false
-            },
-            onAdding = {
-                if (!editMode) {
-                    editMode = true
-                    configMode = false
-                }
-                adding = !adding
-            },
-            onSelect = { selectedId = it },
-            onIntent = onIntent,
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(MaaDesignTokens.Overlay.leftMax),
-        )
-        Spacer(Modifier.width(MaaDesignTokens.Overlay.gap))
-        OverlayTaskDetailPane(
-            state = state,
-            active = active,
-            locked = locked,
-            configMode = configMode,
-            editMode = editMode,
-            adding = adding,
-            selected = selected,
-            onExitAdding = { adding = false },
-            onIntent = onIntent,
-            modifier = Modifier
-                .fillMaxHeight()
-                .weight(1f),
+    Box(modifier = modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            OverlayTaskListPane(
+                active = active,
+                locked = locked,
+                configMode = configMode,
+                editMode = editMode,
+                adding = adding,
+                selectedId = selectedId,
+                onConfigMode = { configMode = !configMode; if (configMode) { editMode = false; adding = false } },
+                onEditMode = { editMode = !editMode; if (editMode) configMode = false else adding = false },
+                onAdding = { if (!editMode) { editMode = true; configMode = false }; adding = !adding },
+                onSelect = { selectedId = it },
+                onRequestExperimentalGuard = requestGuard,
+                onIntent = onIntent,
+                modifier = Modifier.fillMaxHeight().width(MaaDesignTokens.Overlay.leftMax),
+            )
+            Spacer(Modifier.width(MaaDesignTokens.Overlay.gap))
+            OverlayTaskDetailPane(
+                state = state,
+                active = active,
+                locked = locked,
+                configMode = configMode,
+                editMode = editMode,
+                adding = adding,
+                selected = selected,
+                onExitAdding = { adding = false },
+                onRequestExperimentalGuard = requestGuard,
+                onIntent = onIntent,
+                modifier = Modifier.fillMaxHeight().weight(1f),
+            )
+        }
+        ExperimentalTaskGuardOverlay(
+            pending = pendingGuard,
+            onAcknowledge = { onIntent(SessionIntent.AcknowledgeExperimentalTask(it)) },
+            onEnableGlobal = { onIntent(SessionIntent.SetExperimentalTasksEnabled(true)) },
+            onDismiss = { pendingGuard = null },
         )
     }
 }
@@ -150,6 +154,7 @@ private fun OverlayTaskListPane(
     onEditMode: () -> Unit,
     onAdding: () -> Unit,
     onSelect: (String) -> Unit,
+    onRequestExperimentalGuard: (String, String, () -> Unit) -> Unit,
     onIntent: (SessionIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -196,6 +201,7 @@ private fun OverlayTaskListPane(
                 locked = locked,
                 selectedId = selectedId,
                 onSelect = onSelect,
+                onRequestExperimentalGuard = onRequestExperimentalGuard,
                 onIntent = onIntent,
                 modifier = Modifier.weight(1f),
             )
@@ -209,6 +215,7 @@ private fun OverlayCompactTaskList(
     locked: Boolean,
     selectedId: String?,
     onSelect: (String) -> Unit,
+    onRequestExperimentalGuard: (String, String, () -> Unit) -> Unit,
     onIntent: (SessionIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -262,7 +269,13 @@ private fun OverlayCompactTaskList(
                     OverlayCheckbox(
                         checked = task.checkedForDisplay,
                         onCheckedChange = { enabled ->
-                            onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
+                            if (enabled && task.maturity == TaskMaturity.EXPERIMENTAL) {
+                                onRequestExperimentalGuard(task.taskName, task.label) {
+                                    onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, true))
+                                }
+                            } else {
+                                onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
+                            }
                         },
                         enabled = !locked && task.toggleable,
                         skipped = task.skipped,
@@ -276,6 +289,7 @@ private fun OverlayCompactTaskList(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (task.maturity != TaskMaturity.STABLE) TaskMaturityBadge(maturity = task.maturity)
                 }
             }
         }
@@ -292,6 +306,7 @@ private fun OverlayTaskDetailPane(
     adding: Boolean,
     selected: ResolvedConfiguredTask?,
     onExitAdding: () -> Unit,
+    onRequestExperimentalGuard: (String, String, () -> Unit) -> Unit,
     onIntent: (SessionIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -302,6 +317,7 @@ private fun OverlayTaskDetailPane(
             editMode && adding -> OverlayAddPane(
                 catalog = state.taskCatalog,
                 locked = locked,
+                onRequestExperimentalGuard = onRequestExperimentalGuard,
                 onConfirm = { names ->
                     active?.let { onIntent(SessionIntent.ConfirmAddTasks(it.id, names)) }
                     onExitAdding()
@@ -387,6 +403,7 @@ private fun OverlayOptionPane(
 private fun OverlayAddPane(
     catalog: List<TaskCatalogGroup>,
     locked: Boolean,
+    onRequestExperimentalGuard: (String, String, () -> Unit) -> Unit,
     onConfirm: (List<String>) -> Unit,
 ) {
     val selected = remember(catalog) { mutableStateListOf<String>() }
@@ -451,16 +468,32 @@ private fun OverlayAddPane(
                 OverlayTile(
                     selected = item.taskName in selected,
                     enabled = !locked && !item.unsupported,
-                    onClick = { selected.setPresent(item.taskName, item.taskName !in selected) },
+                    onClick = {
+                        val nextSelected = item.taskName !in selected
+                        if (nextSelected && item.maturity == TaskMaturity.EXPERIMENTAL) {
+                            onRequestExperimentalGuard(item.taskName, item.label) {
+                                selected.setPresent(item.taskName, true)
+                            }
+                        } else {
+                            selected.setPresent(item.taskName, nextSelected)
+                        }
+                    },
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (item.applicable) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (item.applicable) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (item.maturity != TaskMaturity.STABLE) TaskMaturityBadge(maturity = item.maturity)
+                        }
                         item.unavailableReason?.let { MaaSkipReason(it.asString()) }
                     }
                 }

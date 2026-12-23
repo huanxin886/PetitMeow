@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
@@ -10,7 +11,6 @@ import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.util.EyeProtectionDetector
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -39,7 +39,7 @@ data class DisplayHazards(
     val virtualDisplaySummary: DisplaySnapshotSummary? = null,
 )
 
-private val displaySummaryJson = Json { ignoreUnknownKeys = true }
+private val displaySummaryJson = AppJson.Lenient
 
 /**
  * 判定后台虚拟屏是否存在系统锁屏兼容风险：

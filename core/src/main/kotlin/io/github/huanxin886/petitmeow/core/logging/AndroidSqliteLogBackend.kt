@@ -111,7 +111,8 @@ class AndroidSqliteLogBackend(
                     stmt.bindNullableLong(22, e.displayGeneration)
                     stmt.bindNullableLong(23, e.frameId)
                     stmt.bindNullableString(24, e.configHash)
-                    stmt.bindString(25, json.encodeToString(evidenceMapSerializer, e.evidence))
+                    val persistedEvidence = mergeRepeatCountEvidence(e.evidence, e.repeatCount)
+                    stmt.bindString(25, json.encodeToString(evidenceMapSerializer, persistedEvidence))
                     stmt.bindNullableLong(26, e.retryCount?.toLong())
                     stmt.bindNullableString(27, e.nextAction)
                     stmt.bindLong(28, if (e.critical) 1L else 0L)
@@ -193,6 +194,7 @@ class AndroidSqliteLogBackend(
                     configHash = cursor.nullableString(23),
                     evidence = evidence,
                     retryCount = cursor.nullableInt(25),
+                    repeatCount = decodeRepeatCountFromEvidence(evidence),
                     nextAction = cursor.nullableString(26),
                     critical = cursor.getInt(27) != 0,
                     late = cursor.getInt(28) != 0,
@@ -360,6 +362,29 @@ class AndroidSqliteLogBackend(
     }
 
     internal companion object {
+        /**
+         * 将 `repeatCount` 规范编码进 `evidence_json`（复用 v2 表结构零迁移破坏）：
+         * 有效值（`> 1`）与已有合法 `evidence["repeat_count"]` 取较大值，并覆写脏值（`<=1`/非数字/溢出）。
+         */
+        internal fun mergeRepeatCountEvidence(
+            evidence: Map<String, String>,
+            repeatCount: Int?,
+        ): Map<String, String> {
+            val explicit = repeatCount?.takeIf { it > 1 } ?: return evidence
+            val existing = decodeRepeatCountFromEvidence(evidence)
+            val effective = if (existing != null) maxOf(explicit, existing) else explicit
+            val encoded = effective.toString()
+            return if (evidence["repeat_count"] == encoded) {
+                evidence
+            } else {
+                evidence + ("repeat_count" to encoded)
+            }
+        }
+
+        /** 从 `evidence_json` 解码有效聚合重复次数（仅 `> 1` 有效，非法/溢出安全返回 `null`）。 */
+        internal fun decodeRepeatCountFromEvidence(evidence: Map<String, String>): Int? =
+            evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+
         /**
          * 打开并配置 SQLite 连接与 v2 表结构；任何阶段失败均确保关闭已打开句柄防泄漏。
          *

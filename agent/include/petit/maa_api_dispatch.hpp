@@ -51,6 +51,17 @@ typedef struct MaaRect {
     int32_t width;
     int32_t height;
 } MaaRect;
+typedef MaaBool(MAA_CALL* MaaCustomRecognitionCallback)(
+    MaaContext* context,
+    MaaTaskId task_id,
+    const char* node_name,
+    const char* custom_recognition_name,
+    const char* custom_recognition_param,
+    const MaaImageBuffer* image,
+    const MaaRect* roi,
+    void* trans_arg,
+    MaaRect* out_box,
+    MaaStringBuffer* out_detail);
 typedef MaaBool(MAA_CALL* MaaCustomActionCallback)(
     MaaContext* context,
     MaaTaskId task_id,
@@ -104,6 +115,7 @@ struct MaaApiTable {
     MaaBool(MAA_CALL* StringBufferIsEmpty)(const MaaStringBuffer*) = nullptr;
     const char*(MAA_CALL* StringBufferGet)(const MaaStringBuffer*) = nullptr;
     MaaSize(MAA_CALL* StringBufferSize)(const MaaStringBuffer*) = nullptr;
+    MaaBool(MAA_CALL* StringBufferSet)(MaaStringBuffer*, const char*) = nullptr;
 
     // Context
     MaaTasker*(MAA_CALL* ContextGetTasker)(const MaaContext*) = nullptr;
@@ -123,9 +135,12 @@ struct MaaApiTable {
     MaaBool(MAA_CALL* ResourceSetOption)(MaaResource*, MaaResOption, MaaOptionValue, MaaOptionValueSize) = nullptr;
     MaaBool(MAA_CALL* ResourceRegisterCustomAction)(MaaResource*, const char*, MaaCustomActionCallback, void*) = nullptr;
     MaaBool(MAA_CALL* ResourceUnregisterCustomAction)(MaaResource*, const char*) = nullptr;
+    MaaBool(MAA_CALL* ResourceRegisterCustomRecognition)(MaaResource*, const char*, MaaCustomRecognitionCallback, void*) = nullptr;
+    MaaBool(MAA_CALL* ResourceUnregisterCustomRecognition)(MaaResource*, const char*) = nullptr;
 
     // AgentServer (only populated in legacy subprocess mode)
     MaaBool(MAA_CALL* AgentServerRegisterCustomAction)(const char*, MaaCustomActionCallback, void*) = nullptr;
+    MaaBool(MAA_CALL* AgentServerRegisterCustomRecognition)(const char*, MaaCustomRecognitionCallback, void*) = nullptr;
     MaaBool(MAA_CALL* AgentServerStartUp)(const char*) = nullptr;
     void(MAA_CALL* AgentServerJoin)(void) = nullptr;
     void(MAA_CALL* AgentServerShutDown)(void) = nullptr;

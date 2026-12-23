@@ -1,11 +1,12 @@
 package com.aliothmoon.maafw.cooking
 
+import android.content.Context
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.io.File
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,6 +15,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import timber.log.Timber
+
+/** APK 内置兜底食谱清单路径（未解包资源包时自动回退）。 */
+const val CUISINE_RECIPES_ASSET_PATH: String = "data/cuisine_recipes.json"
+
+/** APK 内置兜底食谱解锁条件路径。 */
+const val CUISINE_UNLOCKS_ASSET_PATH: String = "data/cuisine_unlocks.json"
 
 /**
  * 烹饪食谱目录加载器、库存反推与计划编排算法（纯离线 JVM 逻辑，无网络与 Android 依赖）。
@@ -23,7 +31,10 @@ import kotlinx.serialization.json.jsonObject
  */
 object CookingPlanner {
 
-    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val lenientJson = AppJson.Lenient
+
+    @Volatile
+    private var cachedAssetCatalog: List<CookingRecipe>? = null
 
     /** PR #1277 / #1317：榨汁机不可放入的食材标签（鱼类、肉与非贝类海鲜；贝类、蛋、奶及其他厨具不受限）。 */
     val JUICER_BANNED_TAGS: Set<String> = setOf(
@@ -220,6 +231,48 @@ object CookingPlanner {
         }
         return parseCatalog(recipesText, unlocksText)
     }
+
+    /**
+     * 加载离线食谱目录：优先读取已解包的 `pi/resource/data`（兼容热更新覆盖），
+     * 缺失或损坏时自动回退至 APK 内置 `assets/data`。
+     */
+    fun loadCatalogFromAssets(context: Context): List<CookingRecipe> {
+        val appContext = context.applicationContext ?: context
+        val unpackedDir = File(appContext.filesDir, "pi/resource/data")
+        val unpackedRecipes = File(unpackedDir, "cuisine_recipes.json")
+        val unpackedUnlocks = File(unpackedDir, "cuisine_unlocks.json")
+        if (unpackedRecipes.isFile) {
+            val recipesText = runCatching { unpackedRecipes.readText(Charsets.UTF_8) }
+                .onFailure { Timber.w(it, "Failed to read unpacked cuisine_recipes.json") }
+                .getOrNull()
+            if (!recipesText.isNullOrBlank()) {
+                val unlocksText = unpackedUnlocks.takeIf { it.isFile }?.let { file ->
+                    runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                } ?: readAssetTextOrNull(appContext, CUISINE_UNLOCKS_ASSET_PATH)
+                val parsed = parseCatalog(recipesText, unlocksText)
+                if (parsed.isNotEmpty()) return parsed
+            }
+        }
+
+        cachedAssetCatalog?.let { return it }
+        val assetRecipes = readAssetTextOrNull(appContext, CUISINE_RECIPES_ASSET_PATH) ?: return emptyList()
+        val assetUnlocks = readAssetTextOrNull(appContext, CUISINE_UNLOCKS_ASSET_PATH)
+        val loaded = parseCatalog(assetRecipes, assetUnlocks)
+        if (loaded.isNotEmpty()) {
+            cachedAssetCatalog = loaded
+        }
+        return loaded
+    }
+
+    internal fun clearAssetCacheForTest() {
+        cachedAssetCatalog = null
+    }
+
+    private fun readAssetTextOrNull(context: Context, assetPath: String): String? = runCatching {
+        context.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.onFailure { err ->
+        Timber.w(err, "Failed to read cooking asset %s", assetPath)
+    }.getOrNull()
 
     /** 清洗食谱名称，剔除分隔符与控制字符。 */
     fun sanitizeRecipeName(raw: String): String? {

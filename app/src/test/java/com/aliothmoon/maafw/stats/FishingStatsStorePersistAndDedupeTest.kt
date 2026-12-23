@@ -187,4 +187,87 @@ class FishingStatsStorePersistAndDedupeTest {
             parent.deleteRecursively()
         }
     }
+
+    @Test
+    fun onMetricPersistFailureRollsBackMemoryAndRolloverStampsRevision() {
+        val dir = Files.createTempDirectory("fishing-rollback-rev").toFile()
+        try {
+            var nowMs = java.time.ZonedDateTime.of(2026, 12, 16, 5, 50, 0, 0, ZoneId.of("Asia/Shanghai"))
+                .toInstant().toEpochMilli()
+            val store = FishingStatsStore(
+                storageDir = dir,
+                clock = { nowMs },
+                zoneId = ZoneId.of("Asia/Shanghai"),
+            )
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = FishingStatsStore.PHASE_SESSION_START,
+                    extras = mapOf("session_id" to "s_rb", "mode" to "pond", "run_id" to "run-rb"),
+                ),
+            )
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = FishingStatsStore.PHASE_CATCH,
+                    extras = mapOf(
+                        "session_id" to "s_rb",
+                        "mode" to "pond",
+                        "capture_id" to "cap-1",
+                        "fish_name" to "锦鲤",
+                        "run_id" to "run-rb",
+                    ),
+                    counters = mapOf("catches" to 1.0, "casts" to 1.0),
+                ),
+            )
+            assertEquals(1, store.snapshot().totalCatches)
+
+            // 替换 ledger.json 为目录触发写盘失败 -> 内存与 capture_id 去重表均应回滚
+            val ledgerFile = File(dir, FishingStatsStore.LEDGER_FILE_NAME)
+            assertTrue(ledgerFile.delete())
+            assertTrue(ledgerFile.mkdir())
+            val catch2 = ParsedMetricPayload(
+                phase = FishingStatsStore.PHASE_CATCH,
+                extras = mapOf(
+                    "session_id" to "s_rb",
+                    "mode" to "pond",
+                    "capture_id" to "cap-2",
+                    "fish_name" to "草鱼",
+                    "run_id" to "run-rb",
+                ),
+                counters = mapOf("catches" to 2.0, "casts" to 2.0),
+            )
+            store.onMetric(catch2)
+            assertEquals(1, store.snapshot().totalCatches)
+            assertTrue(store.persistFailureCount >= 1)
+
+            // 恢复后同 capture_id 重投应成功入账
+            assertTrue(ledgerFile.delete())
+            store.onMetric(catch2)
+            assertEquals(2, store.snapshot().totalCatches)
+
+            // 跨 06:00 切分：旧片封口携带递增 revision 与 runId，且磁盘重载后与内存完全一致
+            nowMs = java.time.ZonedDateTime.of(2026, 12, 16, 6, 10, 0, 0, ZoneId.of("Asia/Shanghai"))
+                .toInstant().toEpochMilli()
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = FishingStatsStore.PHASE_CATCH,
+                    extras = mapOf(
+                        "session_id" to "s_rb",
+                        "mode" to "pond",
+                        "capture_id" to "cap-3",
+                        "fish_name" to "鲫鱼",
+                        "run_id" to "run-rb",
+                    ),
+                    counters = mapOf("catches" to 3.0, "casts" to 3.0),
+                ),
+            )
+            val memOld = store.snapshot().allSessions.first { it.sessionId == "s_rb" }
+            val reloaded = FishingStatsStore(storageDir = dir, clock = { nowMs }, zoneId = ZoneId.of("Asia/Shanghai"))
+            val diskOld = reloaded.snapshot().allSessions.first { it.sessionId == "s_rb" }
+            assertEquals(memOld.revision, diskOld.revision)
+            assertTrue(diskOld.revision >= 4L)
+            assertEquals("run-rb", diskOld.runId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

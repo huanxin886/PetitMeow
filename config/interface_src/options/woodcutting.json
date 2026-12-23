@@ -1,0 +1,216 @@
+{
+  "Wood_RouteStyle": {
+    "$kind": "select",
+    "label": "路线方案",
+    "description": "默认沿「耕种土路 + 绿茵场白线」俯视正向巡走（内置 AI 增强识别，缺失模型自动回退传统 CV）；也可切换「低俯角倒走白线（实验）」解决高树冠遮挡。",
+    "node": "PetitAutoWoodcutting",
+    "default_case": "white_line",
+    "cases": [
+      {
+        "name": "white_line",
+        "label": "耕种土路 + 绿茵场白线（推荐）",
+        "option": [
+          "Wood_LineWalk",
+          "Wood_HoldChopSeconds",
+          "Wood_AutoPickup",
+          "Wood_AutoEat"
+        ],
+        "params": {
+          "route_style": "white_line",
+          "line_detector": "ai",
+          "species_mode": "all",
+          "chop_mode": "hold"
+        }
+      },
+      {
+        "name": "low_angle_backward",
+        "label": "低俯角倒走白线（实验）",
+        "option": [
+          "Wood_LowAnglePitchU",
+          "Wood_HoldChopSeconds",
+          "Wood_AutoPickup",
+          "Wood_AutoEat"
+        ],
+        "params": {
+          "route_style": "low_angle_backward",
+          "species_mode": "all",
+          "chop_mode": "hold"
+        }
+      },
+      {
+        "name": "orchard_select",
+        "label": "林区地图选树巡收（实验）",
+        "option": [
+          "Wood_OrchardCode",
+          "Wood_OrchardHeading",
+          "Wood_OrchardFast",
+          "Wood_AutoEat"
+        ],
+        "params": {
+          "route_style": "orchard_select",
+          "species_mode": "all"
+        }
+      }
+    ]
+  },
+  "Wood_OrchardCode": {
+    "$kind": "input",
+    "label": "林区选树码（留空仅扫图）",
+    "description": "粘贴选树器导出的选树码（格式：<12位版本>|<树坐标列表>|<禁行点列表>）；留空时将采样当前视野版本指纹。",
+    "node": "PetitAutoWoodcutting",
+    "inputs": [
+      {
+        "name": "orchard_code",
+        "label": "选树码",
+        "default": "",
+        "pipeline_type": "string",
+        "verify": "^([0-9a-f]{12}\\|-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,63}\\|(-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,99})?)?$"
+      }
+    ]
+  },
+  "Wood_OrchardHeading": {
+    "$kind": "select",
+    "label": "选树巡收初始朝向",
+    "description": "同列相邻树木优先推进方向（默认向北）。",
+    "node": "PetitAutoWoodcutting",
+    "param": "orchard_heading",
+    "default_case": "north",
+    "cases": [
+      {
+        "name": "north",
+        "label": "向北（默认）"
+      },
+      {
+        "name": "south",
+        "label": "向南"
+      }
+    ]
+  },
+  "Wood_OrchardFast": {
+    "$kind": "switch",
+    "label": "同列快速走位（实验）",
+    "description": "仅限平坦且间距规则的林区。确认木材到账后沿同一列定时走到相邻树位再核对落点；换列或通道不明时自动恢复地图寻路。",
+    "node": "PetitAutoWoodcutting",
+    "param": "orchard_fast",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启（实验）"
+    ]
+  },
+  "Wood_LineWalk": {
+    "$kind": "select",
+    "label": "行走方式",
+    "description": "默认正向沿线走（支持双侧树木）；若所有树都在白线同一侧，可切换「侧向平移」让镜头面向树侧平移，避免南侧高树冠遮挡。",
+    "node": "PetitAutoWoodcutting",
+    "default_case": "forward",
+    "cases": [
+      {
+        "name": "forward",
+        "label": "正向沿线（默认）",
+        "option": [
+          "Wood_SunHours"
+        ],
+        "params": {
+          "line_walk": "forward"
+        }
+      },
+      {
+        "name": "side_left",
+        "label": "侧向平移（树在前进方向左侧）",
+        "params": {
+          "line_walk": "side",
+          "tree_side": "left"
+        }
+      },
+      {
+        "name": "side_right",
+        "label": "侧向平移（树在前进方向右侧）",
+        "params": {
+          "line_walk": "side",
+          "tree_side": "right"
+        }
+      }
+    ]
+  },
+  "Wood_LowAnglePitchU": {
+    "$kind": "input",
+    "label": "低俯角视角俯仰（0=保持手动）",
+    "description": "归一化俯仰角 u（0.15~0.95，默认 0.55，数值越大视角越平）；填 0 表示保留当前手动视角不自动俯仰。",
+    "node": "PetitAutoWoodcutting",
+    "inputs": [
+      {
+        "name": "low_angle_pitch_u",
+        "label": "俯仰参数 u",
+        "default": "0.55",
+        "pipeline_type": "string"
+      }
+    ]
+  },
+  "Wood_SunHours": {
+    "$kind": "input",
+    "label": "游戏日照设置（日出 / 日落）",
+    "description": "按游戏内气象钟设置的日出与日落时间（UTC+8），用于补偿白线在清晨、黄昏与夜间的颜色变化。",
+    "node": "PetitAutoWoodcutting",
+    "inputs": [
+      {
+        "name": "sunrise",
+        "label": "日出时间",
+        "pipeline_type": "string",
+        "default": "07:00",
+        "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+        "pattern_msg": "请输入 24 小时时间，例如 07:00"
+      },
+      {
+        "name": "sunset",
+        "label": "日落时间",
+        "pipeline_type": "string",
+        "default": "16:00",
+        "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+        "pattern_msg": "请输入 24 小时时间，例如 16:00"
+      }
+    ]
+  },
+  "Wood_HoldChopSeconds": {
+    "$kind": "input",
+    "label": "挥斧长按总时长（秒）",
+    "description": "到站后持续按住挥斧键的最长时长（1–15 秒，默认 3.5）；检测到树倒或掉落物时会提前松手。",
+    "node": "PetitAutoWoodcutting",
+    "params": {
+      "chop_mode": "hold",
+      "hold_chop_seconds": "{hold_chop_seconds}"
+    },
+    "inputs": [
+      {
+        "name": "hold_chop_seconds",
+        "label": "挥斧长按总时长（秒）",
+        "pipeline_type": "string",
+        "default": "3.5",
+        "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
+        "pattern_msg": "请输入 1 到 15 之间的数字（最多 2 位小数）"
+      }
+    ]
+  },
+  "Wood_AutoPickup": {
+    "$kind": "switch",
+    "label": "自动拾取",
+    "description": "砍倒树木后自动拾取地面木头与果实掉落物。",
+    "node": "PetitAutoWoodcutting",
+    "param": "auto_pickup"
+  },
+  "Wood_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    },
+    "label": "饥饿值为 0 时自动吃食物",
+    "description": "检测到饥饿归零或低体力提示时自动进食；无可用食物时安全停机。"
+  }
+}

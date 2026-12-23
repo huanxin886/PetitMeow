@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.ScreenSize
 import com.aliothmoon.maafw.util.orientByExif
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -140,15 +141,11 @@ class WallpaperStore(
     suspend fun saveCropped(bitmap: Bitmap): Boolean = withContext(NonCancellable + MaaDispatchers.IO) {
         writeMutex.withLock {
             runCatching {
-                directory.mkdirs()
-                // 先写临时文件再同目录改名：压缩失败或进程被杀都不会弄坏已有的背景
-                val temporary = File(directory, "$FILE_NAME.tmp")
-                try {
-                    temporary.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
-                    check(temporary.renameTo(file)) { "Failed to move the wallpaper into place" }
-                } finally {
-                    temporary.delete()
+                // 先写唯一临时文件 fsync 再原子替换：压缩失败或进程被杀都不会弄坏已有的背景
+                val writeRes = AtomicFileStore.writeStreamAtomic(target = file, maintainBackup = false) { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
+                check(writeRes.ok) { writeRes.errorMessage ?: "Failed to move the wallpaper into place" }
                 appSettings.setWallpaperState(enabled = true, token = System.currentTimeMillis().toString())
                 true
             }.onFailure { Timber.e(it, "Failed to save the wallpaper") }.getOrDefault(false)
@@ -158,7 +155,7 @@ class WallpaperStore(
     suspend fun clear() = withContext(MaaDispatchers.IO) {
         writeMutex.withLock {
             appSettings.setWallpaperState(enabled = false, token = "")
-            runCatching { file.delete() }
+            runCatching { AtomicFileStore.deleteWithBackup(file) }
             runCatching { File(directory, "$FILE_NAME.tmp").delete() }
         }
     }

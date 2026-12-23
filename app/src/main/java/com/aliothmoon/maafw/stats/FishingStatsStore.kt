@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -77,6 +77,24 @@ class FishingStatsStore(
     private val _commitEvents = MutableSharedFlow<HarvestSessionCommitEvent>(extraBufferCapacity = 64)
     val commitEvents: SharedFlow<HarvestSessionCommitEvent> = _commitEvents.asSharedFlow()
     private val revisionFloorBySession = LinkedHashMap<String, Long>()
+
+    private val guard = GuardedJsonStore(
+        storeName = "FishingStatsStore",
+        fileProvider = { ledgerFile },
+        decoder = ::decodeValidLedger,
+        encoder = { fileModel -> FishingStatsJson.encodeToString(FishingLedgerFile.serializer(), fileModel) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+
+    /** 主备双损坏后置位，阻断后续自动写盘覆盖原路径；仅用户显式 [clearAll] 或外部修复后 [reload] 解除。 */
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
 
     init {
         reload()
@@ -172,19 +190,28 @@ class FishingStatsStore(
             .sortedWith(compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs })
     }
 
-    /** 从 `<storageDir>/ledger.json` 重新加载；主文件损坏或缺失时自动回退 `.bak` 备份，仍失败才降级为空账本。 */
+    /**
+     * 从 `<storageDir>/ledger.json` 重新加载：
+     * - 主文件损坏时自动从 `.bak` 恢复；
+     * - 主备双损坏时自动重命名 `.corrupt.<timestamp>` 隔离留证并上报结构化错误，严禁静默清空覆写磁盘。
+     */
     fun reload() {
         synchronized(lock) {
             sessionsById.clear()
             activeSliceByRawId.clear()
             seenCaptureIds.clear()
+            revisionFloorBySession.clear()
             activeFallbackSessionId = null
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val parsed = readLedgerFileOrNull(ledgerFile) ?: readLedgerFileOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val parsed = guard.load(nowMs = clock())
+            if (parsed != null) {
                 for (session in parsed.sessions) {
                     if (session.sessionId.isBlank() || session.dayKey.isBlank()) continue
-                    sessionsById[session.sessionId] = FishingStatsAggregator.sanitizeSession(session)
+                    val sanitized = FishingStatsAggregator.sanitizeSession(session)
+                    sessionsById[session.sessionId] = sanitized
+                    revisionFloorBySession[session.sessionId] = maxOf(
+                        revisionFloorBySession[session.sessionId] ?: 0L,
+                        sanitized.revision,
+                    )
                 }
                 pruneRetentionLocked()
             }
@@ -192,14 +219,10 @@ class FishingStatsStore(
         }
     }
 
-    private fun readLedgerFileOrNull(file: File): FishingLedgerFile? {
-        if (!file.exists()) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else FishingStatsJson.decodeFromString<FishingLedgerFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read fishing stats ledger %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidLedger(raw: String): FishingLedgerFile {
+        val parsed = FishingStatsJson.decodeFromString<FishingLedgerFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid fishing ledger schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
     /** 清空全部统计记录并原子覆盖落盘；若落盘失败立即回滚内存状态，保证界面与磁盘一致。 */
@@ -224,7 +247,8 @@ class FishingStatsStore(
             activeSliceByRawId.clear()
             seenCaptureIds.clear()
             activeFallbackSessionId = null
-            if (!persistLocked(nowMs = clock())) {
+            val nowMs = clock()
+            if (!guard.clearAndUnblock(buildLedgerFileLocked(nowMs), nowMs = nowMs)) {
                 sessionsById.clear()
                 sessionsById.putAll(prevSessions)
                 suppressedSessionIds.clear()
@@ -337,21 +361,51 @@ class FishingStatsStore(
     fun onMetric(payload: ParsedMetricPayload) {
         val phase = payload.phase ?: return
         if (phase !in FISHING_METRIC_PHASES) return
+        val eventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
         synchronized(lock) {
             val nowMs = clock()
+            val runIdHint = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
+            var committedSessions = LinkedHashMap(sessionsById)
+            var committedSuppressed = HashSet(suppressedSessionIds)
+            var committedSlices = snapshotActiveSlicesLocked()
+            var committedSeenCaptureIds = LinkedHashSet(seenCaptureIds)
+            var committedFallback = activeFallbackSessionId
             val prevRevisions = HashMap<String, FishingSessionRecord>(sessionsById)
+            val rolloverEvents = ArrayList<HarvestSessionCommitEvent>(1)
+
+            val onRolloverCommitted: (FishingSessionRecord, String) -> Unit = { sealedPrev, rawSessionId ->
+                prevRevisions[sealedPrev.sessionId] = sealedPrev
+                committedSessions[sealedPrev.sessionId] = sealedPrev
+                committedSlices.remove(rawSessionId)
+                rolloverEvents.add(
+                    HarvestSessionCommitEvent(
+                        runId = sealedPrev.runId,
+                        dayKey = sealedPrev.dayKey,
+                        sessionId = sealedPrev.sessionId,
+                        revision = sealedPrev.revision,
+                        scene = "fish",
+                        reason = "rollover",
+                        status = sealedPrev.status,
+                        catches = sealedPrev.catches,
+                        occurredAtMs = sealedPrev.updatedAtMs,
+                    ),
+                )
+            }
+
             val mutated = when (phase) {
                 PHASE_SESSION_START -> {
                     handleSessionStartLocked(payload, nowMs)
                     true
                 }
                 PHASE_SESSION_META -> handleSessionMetaLocked(payload, nowMs)
-                PHASE_CATCH -> handleCatchLocked(payload, nowMs)
-                PHASE_SESSION_END -> handleSessionEndLocked(payload, nowMs)
+                PHASE_CATCH -> handleCatchLocked(payload, nowMs, runIdHint, onRolloverCommitted)
+                PHASE_SESSION_END -> handleSessionEndLocked(payload, nowMs, runIdHint, onRolloverCommitted)
                 else -> false
             }
-            if (!mutated) return
-            val runIdHint = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (!mutated) {
+                eventsToEmit.addAll(rolloverEvents)
+                return@synchronized
+            }
             val commitEventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
             for ((sid, rec) in sessionsById.entries.toList()) {
                 val before = prevRevisions[sid]
@@ -387,21 +441,35 @@ class FishingStatsStore(
                 }
             }
             pruneRetentionLocked()
-            publishLocked()
             if (!persistLocked(nowMs)) {
                 _persistFailureCount += 1
+                sessionsById.clear()
+                sessionsById.putAll(committedSessions)
+                suppressedSessionIds.clear()
+                suppressedSessionIds.addAll(committedSuppressed)
+                restoreActiveSlicesLocked(committedSlices)
+                seenCaptureIds.clear()
+                seenCaptureIds.addAll(committedSeenCaptureIds)
+                activeFallbackSessionId = committedFallback
+                publishLocked()
                 Timber.w(
-                    "FishingStatsStore.onMetric persist failed: phase=%s, sessionId=%s, failures=%d",
+                    "FishingStatsStore.onMetric persist failed (rolled back): phase=%s, sessionId=%s, failures=%d",
                     phase,
                     payload.extras["session_id"].orEmpty(),
                     _persistFailureCount,
                 )
+                eventsToEmit.addAll(rolloverEvents)
             } else {
+                publishLocked()
+                eventsToEmit.addAll(rolloverEvents)
                 for (ev in commitEventsToEmit) {
                     revisionFloorBySession[ev.sessionId] = ev.revision
-                    _commitEvents.tryEmit(ev)
+                    eventsToEmit.add(ev)
                 }
             }
+        }
+        for (ev in eventsToEmit) {
+            _commitEvents.tryEmit(ev)
         }
     }
 
@@ -501,7 +569,12 @@ class FishingStatsStore(
     private fun extractStrategyField(payload: ParsedMetricPayload, key: String): String? =
         payload.extras[key]?.trim()?.takeIf(String::isNotEmpty)
 
-    private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
+    private fun handleCatchLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
+    ): Boolean {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
         val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
@@ -527,6 +600,8 @@ class FishingStatsStore(
             incomingDurationSecs = durationFromPayload,
             requirePostBoundaryActivity = false,
             endPayload = null,
+            runIdHint = runIdHint,
+            onRolloverCommitted = onRolloverCommitted,
         ) ?: run {
             if (captureId != null) {
                 seenCaptureIds.remove("$rawSid|$captureId")
@@ -642,7 +717,12 @@ class FishingStatsStore(
         }
     }
 
-    private fun handleSessionEndLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
+    private fun handleSessionEndLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
+    ): Boolean {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
         val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
@@ -668,6 +748,8 @@ class FishingStatsStore(
             incomingDurationSecs = durationFromPayload,
             requirePostBoundaryActivity = true,
             endPayload = payload,
+            runIdHint = runIdHint,
+            onRolloverCommitted = onRolloverCommitted,
         ) ?: return false
 
         val finalStatus = normalizeEndStatus(payload.extras["status"])
@@ -756,6 +838,8 @@ class FishingStatsStore(
         incomingDurationSecs: Long?,
         requirePostBoundaryActivity: Boolean,
         endPayload: ParsedMetricPayload?,
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
     ): FishingSessionRecord? {
         val targetDayKey = serverGameDayKey(nowMs, zoneId)
         if (targetDayKey <= slice.dayKey) {
@@ -808,6 +892,8 @@ class FishingStatsStore(
             }
         }
 
+        val sealedFloor = revisionFloorBySession[slice.currentSliceId] ?: 0L
+        val sealedRevision = maxOf(existing.revision, sealedFloor) + 1L
         val sealedPrev = FishingStatsAggregator.sanitizeSession(
             existing.copy(
                 status = FishingSessionRecord.STATUS_COMPLETED,
@@ -817,6 +903,8 @@ class FishingStatsStore(
                 endedAtMs = prevDayEndMs,
                 updatedAtMs = prevDayEndMs,
                 durationSecs = prevFinalDuration,
+                revision = sealedRevision,
+                runId = runIdHint ?: existing.runId,
             ),
         )
         sessionsById[slice.currentSliceId] = sealedPrev
@@ -834,6 +922,8 @@ class FishingStatsStore(
             return null
         }
         slice.rolloverBlocked = false
+        revisionFloorBySession[sealedPrev.sessionId] = sealedPrev.revision
+        onRolloverCommitted(sealedPrev, slice.rawSessionId)
 
         slice.baseCasts += sealedPrev.casts
         slice.baseCatches += sealedPrev.catches
@@ -1061,64 +1151,14 @@ class FishingStatsStore(
         _state.value = FishingStatsAggregator.aggregateSessions(sessionsById.values.toList())
     }
 
-    private fun persistLocked(nowMs: Long): Boolean {
-        val fileModel = FishingLedgerFile(
-            schemaVersion = FISHING_STATS_SCHEMA_VERSION,
-            updatedAtMs = nowMs,
-            sessions = sessionsById.values.toList(),
-        )
-        return runCatching {
-            val encoded = FishingStatsJson.encodeToString(FishingLedgerFile.serializer(), fileModel)
-            writeAtomically(encoded)
-            true
-        }.onFailure { err ->
-            Timber.w(err, "Failed to persist fishing stats ledger to %s", ledgerFile.absolutePath)
-        }.getOrDefault(false)
-    }
+    private fun buildLedgerFileLocked(nowMs: Long): FishingLedgerFile = FishingLedgerFile(
+        schemaVersion = FISHING_STATS_SCHEMA_VERSION,
+        updatedAtMs = nowMs,
+        sessions = sessionsById.values.toList(),
+    )
 
-    private fun writeAtomically(content: String) {
-        if (!storageDir.exists()) {
-            storageDir.mkdirs()
-        }
-        val tmpFile = File(storageDir, "$LEDGER_FILE_NAME.tmp")
-        tmpFile.writeText(content, Charsets.UTF_8)
-        try {
-            Files.move(
-                tmpFile.toPath(),
-                ledgerFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            // 部分 Android FUSE/SDCardFS 分区不支持跨节点 ATOMIC_MOVE，回退为普通原子覆盖移动
-            Files.move(
-                tmpFile.toPath(),
-                ledgerFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: Throwable) {
-            // 安全兜底：仅当现有主账本有效可读时才更新 .bak（绝不用损坏主文件覆写有效 .bak），
-            // 写完并解码校验通过后再清理 .bak；任意失败均无条件回滚 .bak。
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val hadValidExisting = ledgerFile.exists() && readLedgerFileOrNull(ledgerFile) != null
-            if (hadValidExisting) {
-                ledgerFile.copyTo(bakFile, overwrite = true)
-            }
-            try {
-                if (!tmpFile.renameTo(ledgerFile)) {
-                    ledgerFile.writeText(content, Charsets.UTF_8)
-                    tmpFile.delete()
-                }
-                check(readLedgerFileOrNull(ledgerFile) != null) { "Written ledger verification failed" }
-                bakFile.delete()
-            } catch (writeErr: Throwable) {
-                if (bakFile.exists()) {
-                    runCatching { bakFile.copyTo(ledgerFile, overwrite = true) }
-                }
-                throw writeErr
-            }
-        }
-    }
+    private fun persistLocked(nowMs: Long): Boolean =
+        guard.save(buildLedgerFileLocked(nowMs), nowMs = nowMs)
 
     private fun counterInt(payload: ParsedMetricPayload, key: String): Int? =
         payload.counters[key]?.takeIf(Double::isFinite)?.roundToLong()?.toInt()?.coerceAtLeast(0)
@@ -1194,8 +1234,12 @@ object FishingStatsBus {
         return created
     }
 
-    /** 多账号分账切换目录时的最小注入入口。 */
+    /** 多账号分账切换目录时的最小注入入口；目标目录未变化时原地复用，避免丢失运行期内存切片态。 */
     fun switchStorageDir(storageDir: File): FishingStatsStore = synchronized(lock) {
+        val current = store
+        if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+            return@synchronized current
+        }
         val created = FishingStatsStore(storageDir = storageDir, clock = clockProvider, zoneId = zoneProvider)
         store = created
         _state.value = created.state.value

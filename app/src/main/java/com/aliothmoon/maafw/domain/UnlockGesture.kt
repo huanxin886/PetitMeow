@@ -1,18 +1,15 @@
 package com.aliothmoon.maafw.domain
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * 手势与录制结果的编解码配置；app 与特权进程两头都用这一份
  *
  * 默认值也要写出去：`delayBeforeMs`、`version` 缺了，旧版本读回来会按别的默认走
  */
-val UnlockGestureJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val UnlockGestureJson = AppJson.DefaultEncoded
 
 /**
  * 录制下来的锁屏解锁手势

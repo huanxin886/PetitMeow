@@ -15,6 +15,8 @@ class AppSettingsDefaultsTest {
         assertEquals("false", defaults.autoDownloadUpdate)
         assertEquals("false", defaults.telemetryEnabled)
         assertEquals("false", defaults.telemetryAttachScreenshots)
+        assertEquals("true", defaults.volumeKeyEmergencyStop)
+        assertEquals("false", defaults.blackScreensaverAutoEnabled)
     }
 
     @Test

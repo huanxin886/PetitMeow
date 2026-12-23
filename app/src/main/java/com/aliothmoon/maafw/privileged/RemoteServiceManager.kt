@@ -604,6 +604,30 @@ object RemoteServiceManager : PrivilegedServicePort {
         return if (current is ServiceState.Connected) current.service else null
     }
 
+    /**
+     * 将主进程收到的内存压力级别非阻塞透传至已连接的特权进程。
+     *
+     * 仅在当前已有活跃连接且底层 Binder 存活时发送 `oneway` [RemoteService.trimMemory]，
+     * 绝不触发 `bind()`、重连或拉起服务；异常统一消化并记 debug 日志。
+     */
+    fun dispatchTrimMemory(level: Int) {
+        if (AppShutdownCoordinator.isShuttingDown) return
+        val service = serviceOrNull() ?: return
+        dispatchTrimMemoryToService(service = service, level = level)
+    }
+
+    internal fun dispatchTrimMemoryToService(service: RemoteService?, level: Int): Boolean {
+        if (service == null) return false
+        val binder = runCatching { service.asBinder() }.getOrNull() ?: return false
+        if (!binder.isBinderAlive) return false
+        return runCatching {
+            service.trimMemory(level)
+            true
+        }.onFailure { err ->
+            Timber.d(err, "dispatchTrimMemory(level=%d) ignored", level)
+        }.getOrDefault(false)
+    }
+
     /** 当前已连接的后端；未连接返回 null */
     fun connectedBackendOrNull(): RemoteBackend? =
         if (_state.value is ServiceState.Connected) boundBackend else null

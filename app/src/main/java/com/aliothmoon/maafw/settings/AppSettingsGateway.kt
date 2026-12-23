@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
@@ -33,6 +34,22 @@ interface AppSettingsGateway {
 
     val screenSaverEnabled: StateFlow<Boolean>
     suspend fun setScreenSaverEnabled(enabled: Boolean)
+
+    /** 任务运行中同时按音量 + / - 紧急停止开关（默认开启，需无障碍服务） */
+    val volumeKeyEmergencyStop: StateFlow<Boolean>
+        get() = DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW
+    suspend fun setVolumeKeyEmergencyStop(enabled: Boolean) = Unit
+
+    /** 任务运行期自动启用内置漆黑屏保（纯黑遮罩保持亮屏，不触发硬件断电；默认关闭） */
+    val blackScreensaverAutoEnabled: StateFlow<Boolean>
+        get() = DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW
+    suspend fun setBlackScreensaverAutoEnabled(enabled: Boolean) = Unit
+
+    /**
+     * 原子重置全部持久化 app 设置为出厂默认并同步刷新内存 StateFlow；
+     * 保留用户已购 Mirror酱 CDK，绝不触碰任何历史统计数据。
+     */
+    suspend fun resetAllDefaults() = Unit
 
     /** 全局的跑完关目标应用；规则级同名开关在 ScheduleStrategy 上，本项优先 */
     val closeAppAfterTask: StateFlow<Boolean>
@@ -136,6 +153,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_INFERENCE_THREADS_FLOW
     suspend fun setAiInferenceThreads(threads: Int) = Unit
 
+    /** 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）；仅本机生效，绝不跨机导入导出 */
+    val aiInferenceEp: StateFlow<InferenceEp>
+        get() = DEFAULT_AI_INFERENCE_EP_FLOW
+    suspend fun setAiInferenceEp(ep: InferenceEp) = Unit
+
     /** 各受管本地模型的持久化精度偏好（未命中实存变体时由扫描层与 C++ 自动回退） */
     val aiPrecisionCoastalSeg: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
@@ -151,6 +173,10 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_PRECISION_FLOW
     val aiPrecisionBeachcombingDetCrop: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionChopTileSeg: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionChopViewgenSeg: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
 
     suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) = Unit
 
@@ -162,6 +188,8 @@ interface AppSettingsGateway {
         AiModelIds.BEACH_SEG to aiPrecisionBeachSeg.value,
         AiModelIds.BEACHCOMBING_DET to aiPrecisionBeachcombingDet.value,
         AiModelIds.BEACHCOMBING_DET_CROP to aiPrecisionBeachcombingDetCrop.value,
+        AiModelIds.CHOP_TILE_SEG to aiPrecisionChopTileSeg.value,
+        AiModelIds.CHOP_VIEWGEN_SEG to aiPrecisionChopViewgenSeg.value,
     )
 
     /** 启动前设备配置风险弹窗「永不提示」开关；仅本机生效，绝不跨机导入导出 */
@@ -238,6 +266,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW
     suspend fun setFishDetLutUpdateInterval(interval: Int) = Unit
 
+    /** 实验性设置：允许直接启用实验性任务（跳过首次勾选风险弹窗；默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    val experimentalTasksEnabled: StateFlow<Boolean>
+        get() = DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW
+    suspend fun setExperimentalTasksEnabled(enabled: Boolean) = Unit
+
+    /** 启动时自动检查轻量热更新；默认关闭（零静默联网）。 */
+    val autoCheckHotfix: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_CHECK_HOTFIX_FLOW
+    suspend fun setAutoCheckHotfix(enabled: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -255,6 +293,7 @@ interface AppSettingsGateway {
         private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
+        private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.AUTO)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)
@@ -277,5 +316,9 @@ interface AppSettingsGateway {
             MutableStateFlow(FishDetLutConfig.DEFAULT_GAIN_MAX_PCT)
         private val DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW =
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
+        private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
+        private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
+        private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
     }
 }

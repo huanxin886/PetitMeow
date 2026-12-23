@@ -13,7 +13,6 @@ import io.github.huanxin886.petitmeow.core.logging.LogQueryFilter
 import io.github.huanxin886.petitmeow.core.logging.LogSqlSchema
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
-import io.github.huanxin886.petitmeow.core.logging.PatrolLapStateMachine
 import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
@@ -305,21 +304,6 @@ class RunObservabilityCoreTest {
 
         val determinate = CurrentTaskProgress.Determinate(completedUnits = 2, totalUnits = 5)
         assertEquals(40, determinate.percent)
-
-        val patrol = PatrolLapStateMachine(orderedCheckpoints = listOf("north", "pier", "south"), targetLaps = 3)
-        // 乱序经过不会计圈
-        assertEquals(0, patrol.recordCheckpoint("south").completedLaps)
-        assertEquals(0, patrol.recordCheckpoint("north").completedLaps)
-        assertEquals(0, patrol.recordCheckpoint("pier").completedLaps)
-        assertEquals(1, patrol.recordCheckpoint("south", lastValidMoveAgeMs = 1_200L).completedLaps)
-        // 完整往返与整圈分开统计
-        assertEquals(1, patrol.recordFullRoundTrip().fullRoundTrips)
-        assertEquals(1, patrol.snapshot().completedLaps)
-        // 中断保留最长连续合格圈数，新一轮重计
-        patrol.onInterrupted()
-        val reset = patrol.resetForNewAcceptance()
-        assertEquals(0, reset.completedLaps)
-        assertEquals(1, reset.longestQualifiedStreak)
 
         // OCR 未命中跳过不计为点击成功
         val custom = CurrentTaskProgress.CustomAction(

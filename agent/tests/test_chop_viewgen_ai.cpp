@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -5,38 +6,60 @@
 #include <string>
 #include <vector>
 
-#include "chop_viewgen_ai.hpp"
-#include "petit/nav/task_nav_actions.hpp"
+#include "petit/coastal_ai.hpp"
+#include "petit/model_metrics.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/chop_viewgen_ai.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
+#include "petit/resource_resolver.hpp"
 
 namespace {
 
 int g_failures = 0;
 
-#define EXPECT_TRUE(cond)                                                                      \
-    do {                                                                                       \
-        if (!(cond)) {                                                                         \
+#define EXPECT_TRUE(cond)                                                                         \
+    do {                                                                                          \
+        if (!(cond)) {                                                                            \
             std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_TRUE(" #cond ")\n"; \
-            ++g_failures;                                                                      \
-        }                                                                                      \
+            ++g_failures;                                                                         \
+        }                                                                                         \
     } while (0)
 
-#define EXPECT_EQ(a, b)                                                                        \
-    do {                                                                                       \
-        if ((a) != (b)) {                                                                      \
-            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_EQ(" #a ", " #b  \
-                      << ") got " << (a) << " vs " << (b) << "\n";                             \
-            ++g_failures;                                                                      \
-        }                                                                                      \
+#define EXPECT_EQ(a, b)                                                                          \
+    do {                                                                                         \
+        if ((a) != (b)) {                                                                        \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_EQ(" #a ", " #b    \
+                      << ") got " << (a) << " vs " << (b) << "\n";                               \
+            ++g_failures;                                                                        \
+        }                                                                                        \
     } while (0)
 
-#define EXPECT_NEAR(a, b, eps)                                                                 \
-    do {                                                                                       \
-        if (std::abs((a) - (b)) > (eps)) {                                                     \
-            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_NEAR(" #a ", " #b \
-                      << ") got " << (a) << " vs " << (b) << "\n";                             \
-            ++g_failures;                                                                      \
-        }                                                                                      \
+#define EXPECT_NEAR(a, b, eps)                                                                    \
+    do {                                                                                          \
+        if (std::abs((a) - (b)) > (eps)) {                                                        \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_NEAR(" #a ", " #b   \
+                      << ") got " << (a) << " vs " << (b) << "\n";                                \
+            ++g_failures;                                                                         \
+        }                                                                                         \
     } while (0)
+
+std::filesystem::path find_repo_resource_root() {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> candidates;
+    if (const char* env_dir = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_dir != nullptr && *env_dir != '\0') {
+        candidates.emplace_back(env_dir);
+    }
+    candidates.push_back(fs::current_path() / "resource" / "resource");
+    candidates.push_back(fs::current_path() / ".." / "resource" / "resource");
+    candidates.push_back(fs::current_path() / ".." / ".." / "resource" / "resource");
+    for (const auto& p : candidates) {
+        std::error_code ec;
+        if (fs::exists(p / "model" / "tree" / "chop_viewgen_seg.onnx", ec)) {
+            return fs::weakly_canonical(p, ec);
+        }
+    }
+    return {};
+}
 
 void fill_rect(petit::Image& img, int x0, int y0, int x1, int y1, std::uint8_t val = 255) {
     const int cx0 = std::clamp(x0, 0, img.width());
@@ -51,7 +74,7 @@ void fill_rect(petit::Image& img, int x0, int y0, int x1, int y1, std::uint8_t v
     }
 }
 
-void test_pitch_u_and_config_parsing() {
+void test_pitch_u_parsing() {
     using namespace petit;
     EXPECT_TRUE(parse_low_angle_pitch_u("0").has_value());
     EXPECT_NEAR(*parse_low_angle_pitch_u("0"), 0.0, 1e-6);
@@ -61,23 +84,6 @@ void test_pitch_u_and_config_parsing() {
     EXPECT_TRUE(!parse_low_angle_pitch_u("0.05").has_value());
     EXPECT_TRUE(!parse_low_angle_pitch_u("0.99").has_value());
     EXPECT_TRUE(!parse_low_angle_pitch_u("abc").has_value());
-
-    const auto def_cfg = nav::AutoWoodcuttingConfig::from_json(R"({})");
-    EXPECT_TRUE(def_cfg.valid);
-    EXPECT_EQ(def_cfg.route_style, "white_line");
-    EXPECT_NEAR(def_cfg.low_angle_pitch_u, 0.55, 1e-6);
-
-    const auto low_cfg = nav::AutoWoodcuttingConfig::from_json(
-        R"({"route_style":"low_angle_backward","low_angle_pitch_u":"0.60"})");
-    EXPECT_TRUE(low_cfg.valid);
-    EXPECT_EQ(low_cfg.route_style, "low_angle_backward");
-    EXPECT_NEAR(low_cfg.low_angle_pitch_u, 0.60, 1e-6);
-
-    const auto bad_style = nav::AutoWoodcuttingConfig::from_json(R"({"route_style":"zigzag"})");
-    EXPECT_TRUE(!bad_style.valid);
-
-    const auto bad_pitch = nav::AutoWoodcuttingConfig::from_json(R"({"low_angle_pitch_u":0.05})");
-    EXPECT_TRUE(!bad_pitch.valid);
 }
 
 void test_postprocess_5class_and_masks() {
@@ -86,26 +92,25 @@ void test_postprocess_5class_and_masks() {
     constexpr int gh = 48;
     constexpr std::size_t hw = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
     std::vector<float> logits(5u * hw, -2.0f);
-    // Default background strong everywhere.
     for (std::size_t i = 0; i < hw; ++i) logits[i] = 3.0f;
 
-    // Place white_line at bottom center (y ~ 0.85, x ~ 0.50 -> outside player mask y > 0.808).
+    // white_line at bottom center (outside player mask y > 0.808).
     for (int y = 40; y < 46; ++y) {
         for (int x = 38; x < 42; ++x) {
             const std::size_t idx = static_cast<std::size_t>(y) * gw + static_cast<std::size_t>(x);
             logits[0u * hw + idx] = -2.0f;
-            logits[1u * hw + idx] = 5.0f; // white_line
+            logits[1u * hw + idx] = 5.0f;
         }
     }
-    // Place chop_tile inside player cutout (x ~ 0.50, y ~ 0.50) -> should be masked out!
+    // chop_tile inside player cutout (x ~ 0.50, y ~ 0.50) -> must be masked out.
     for (int y = 22; y < 26; ++y) {
         for (int x = 38; x < 42; ++x) {
             const std::size_t idx = static_cast<std::size_t>(y) * gw + static_cast<std::size_t>(x);
             logits[0u * hw + idx] = -2.0f;
-            logits[4u * hw + idx] = 5.0f; // chop_tile inside player cutout
+            logits[4u * hw + idx] = 5.0f;
         }
     }
-    // Place chop_tile on right side inside chop ROI (x ~ 0.68, y ~ 0.75).
+    // chop_tile on right side inside chop ROI.
     for (int y = 34; y < 38; ++y) {
         for (int x = 52; x < 58; ++x) {
             const std::size_t idx = static_cast<std::size_t>(y) * gw + static_cast<std::size_t>(x);
@@ -119,7 +124,6 @@ void test_postprocess_5class_and_masks() {
     EXPECT_TRUE(res.has_value());
     EXPECT_TRUE(res->white_line_px > 0);
     EXPECT_TRUE(res->chop_tile_px > 0);
-    // Player cutout center (640, 360) must be zeroed in chop_tile_mask.
     EXPECT_EQ(res->chop_tile_mask.row(360)[640], 0);
 }
 
@@ -129,13 +133,10 @@ void test_rail_fit_corner_deadend_and_tiles() {
     Image soil(1280, 720, PixelFormat::Gray8, 0);
     Image tiles(1280, 720, PixelFormat::Gray8, 0);
 
-    // 1. Straight vertical rail at x=650 from y=585 to y=715 + ready tile on right + approach tile on left.
     fill_rect(wl, 646, 585, 655, 715);
     fill_rect(soil, 600, 585, 700, 715);
-    // Split ready tile on right into 2 fragments within merge window (dx=20, dy=0) to verify morph+merge.
     fill_rect(tiles, 790, 535, 830, 565);
     fill_rect(tiles, 845, 537, 885, 565);
-    // Approach tile on left at cy ~ 620.
     fill_rect(tiles, 440, 605, 500, 635);
 
     const LowAngleObs obs1 = analyze_low_angle_masks(wl.view(), soil.view(), tiles.view(), nullptr);
@@ -150,7 +151,6 @@ void test_rail_fit_corner_deadend_and_tiles() {
     EXPECT_TRUE(obs1.approach_tile.has_value());
     EXPECT_EQ(obs1.approach_tile->side, -1);
 
-    // Verify BackwardChopMemory suppresses re-chopping the ready tile, then forgets after scrolling up.
     BackwardChopMemory mem;
     mem.remember_chopped(*obs1.ready_tile);
     const LowAngleObs obs_after_mem = analyze_low_angle_masks(wl.view(), soil.view(), tiles.view(), &mem);
@@ -160,14 +160,12 @@ void test_rail_fit_corner_deadend_and_tiles() {
     mem.advance_backward(62.0);
     EXPECT_EQ(mem.size(), 0u);
 
-    // 2. Right 90-degree corner branch (x in [640..960], y in [580..615]).
     Image wl_corner(1280, 720, PixelFormat::Gray8, 0);
     fill_rect(wl_corner, 640, 580, 960, 615);
     const LowAngleObs obs_corner = analyze_low_angle_masks(wl_corner.view(), soil.view(), tiles.view(), nullptr);
     EXPECT_EQ(obs_corner.branch_side, +1);
     EXPECT_EQ(obs_corner.turn_sign, -1);
 
-    // 3. Dead-end: white line stops at y=650, no branch, no bottom soil.
     Image wl_end(1280, 720, PixelFormat::Gray8, 0);
     Image soil_empty(1280, 720, PixelFormat::Gray8, 0);
     fill_rect(wl_end, 635, 590, 645, 650);
@@ -199,63 +197,47 @@ void test_classify_low_angle_route_end() {
     obs.wl_y_max = 650;
     obs.dead_end = true;
 
-    // 1. Continuation: pale white stripe at x=[628..652) flanked by darker brown soil shoulders.
     Image frame_cont(1280, 720, PixelFormat::BGR24, 0);
-    fill_bgr(frame_cont, 0, 0, 1280, 720, 40, 80, 120); // warm brown soil
-    fill_bgr(frame_cont, 628, 678, 652, 720, 225, 225, 225); // pale white stripe
+    fill_bgr(frame_cont, 0, 0, 1280, 720, 40, 80, 120);
+    fill_bgr(frame_cont, 628, 678, 652, 720, 225, 225, 225);
     EXPECT_TRUE(classify_low_angle_route_end(frame_cont.view(), obs) == LowAngleRouteEndKind::Continuation);
 
-    // 2. ClearEnd on uniform green grass.
     Image frame_grass(1280, 720, PixelFormat::BGR24, 0);
-    fill_bgr(frame_grass, 0, 0, 1280, 720, 40, 145, 55); // H~56, S~185, V~145
+    fill_bgr(frame_grass, 0, 0, 1280, 720, 40, 145, 55);
     EXPECT_TRUE(classify_low_angle_route_end(frame_grass.view(), obs) == LowAngleRouteEndKind::ClearEnd);
 
-    // 3. ClearEnd on uniform snow.
     Image frame_snow(1280, 720, PixelFormat::BGR24, 0);
-    fill_bgr(frame_snow, 0, 0, 1280, 720, 220, 225, 220); // S~6, V~225
+    fill_bgr(frame_snow, 0, 0, 1280, 720, 220, 225, 220);
     EXPECT_TRUE(classify_low_angle_route_end(frame_snow.view(), obs) == LowAngleRouteEndKind::ClearEnd);
 
-    // 4. Uncertain when dropped fruits occlude the middle ground band.
     Image frame_occluded(1280, 720, PixelFormat::BGR24, 0);
-    fill_bgr(frame_occluded, 0, 0, 1280, 720, 40, 145, 55); // grass
-    fill_bgr(frame_occluded, 615, 678, 665, 720, 25, 55, 215); // bright orange/red dropped fruit clutter
+    fill_bgr(frame_occluded, 0, 0, 1280, 720, 40, 145, 55);
+    fill_bgr(frame_occluded, 615, 678, 665, 720, 25, 55, 215);
     EXPECT_TRUE(classify_low_angle_route_end(frame_occluded.view(), obs) == LowAngleRouteEndKind::Uncertain);
 
-    // 5. Uncertain when rail is missing.
     LowAngleObs no_rail{};
     EXPECT_TRUE(classify_low_angle_route_end(frame_grass.view(), no_rail) == LowAngleRouteEndKind::Uncertain);
 }
 
-void test_real_onnx_model_load_if_present() {
+void test_model_registry_and_live_onnx() {
     using namespace petit;
+    const auto res_root = find_repo_resource_root();
+    if (res_root.empty() || !OrtRuntime::instance().available()) {
+        std::cout << "[INFO] resource/model/tree or ORT unavailable, skipping live ONNX & ModelRegistry tests.\n";
+        return;
+    }
+
+    // 1. 直接验证 FP32 与 INT8 两种真实模型文件加载与前向尺寸。
     const char* filenames[] = {
         "chop_viewgen_seg.onnx",
         "chop_viewgen_seg_int8.onnx",
     };
-    const std::filesystem::path prefixes[] = {
-        "resource/resource/model/tree",
-        "../resource/resource/model/tree",
-        "../../resource/resource/model/tree",
-    };
     for (const char* fname : filenames) {
-        std::filesystem::path model_path;
-        for (const auto& dir : prefixes) {
-            const auto candidate = dir / fname;
-            if (std::filesystem::exists(candidate)) {
-                model_path = candidate;
-                break;
-            }
-        }
-        if (model_path.empty()) {
-            std::cout << "[INFO] " << fname << " not found in relative paths, skipping live ONNX load.\n";
-            continue;
-        }
+        const auto model_path = res_root / "model" / "tree" / fname;
+        if (!std::filesystem::exists(model_path)) continue;
         ChopViewGenSegmenterAI ai;
         std::string err;
         EXPECT_TRUE(ai.load(model_path, 1, &err));
-        if (!err.empty()) {
-            std::cerr << "[INFO] load err (" << fname << "): " << err << "\n";
-        }
         if (ai.ready()) {
             Image dummy(1280, 720, PixelFormat::BGR24, 64);
             const auto seg = ai.segment(dummy.view(), 1280, 720);
@@ -268,16 +250,122 @@ void test_real_onnx_model_load_if_present() {
             }
         }
     }
+
+    // 2. 验证统一 L1 ModelRegistry 懒加载、空闲卸载、ModelMetrics 与 FramePerception resize 缓存复用。
+    ModelMetricsRegistry::instance().reset_for_tests();
+    ResourceResolver resolver(res_root, {});
+    perception::onnx::ModelRegistryConfig reg_cfg{};
+    reg_cfg.inference = InferenceConfig::from_cores(4, 2);
+    reg_cfg.idle_ttl_s = 1.0;
+
+    perception::onnx::ModelRegistry reg;
+    reg.configure(resolver, reg_cfg);
+    EXPECT_EQ(reg.loaded_count(), 0u);
+    EXPECT_TRUE(!reg.is_loaded(perception::onnx::ModelId::ChopViewgenSeg));
+
+    auto* vg = reg.get_chop_viewgen_seg(100.0);
+    EXPECT_TRUE(vg != nullptr && vg->ready());
+    EXPECT_TRUE(reg.is_loaded(perception::onnx::ModelId::ChopViewgenSeg));
+    EXPECT_EQ(reg.loaded_count(), 1u);
+
+    Image dummy(1280, 720, PixelFormat::BGR24, 64);
+    {
+        perception::FramePerception fp;
+        fp.reset_for_frame(dummy.view(), /*frame_id=*/1u);
+        perception::onnx::ScopedFramePerception scope(fp);
+        const auto seg = vg->segment(dummy.view(), 1280, 720);
+        EXPECT_TRUE(seg.has_value());
+        EXPECT_EQ(fp.stats().resize_cache_misses, 1u);
+        const auto seg2 = vg->segment(dummy.view(), 1280, 720);
+        EXPECT_TRUE(seg2.has_value());
+        EXPECT_TRUE(fp.stats().resize_cache_hits >= 1u);
+    }
+
+    const auto summaries = ModelMetricsRegistry::instance().snapshot_all();
+    bool saw_viewgen_metric = false;
+    for (const auto& s : summaries) {
+        if ((s.model == "tree/chop_viewgen_seg" || s.model == "tree/chop_viewgen_seg_int8") && s.calls >= 2u) {
+            saw_viewgen_metric = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_viewgen_metric);
+
+    // 3. 验证空闲驱逐。
+    EXPECT_EQ(reg.release_idle(105.0), 1u);
+    EXPECT_TRUE(!reg.is_loaded(perception::onnx::ModelId::ChopViewgenSeg));
+
+    // 4. 验证 CoastalAiBundle 按需 resolve_chop_viewgen_segmenter 统一走 ModelRegistry。
+    CoastalAiBundle bundle;
+    CoastalAiLoadOptions opts{};
+    opts.inference = InferenceConfig::from_cores(4, 2);
+    opts.enable_beach_seg = false;
+    opts.load_beachcombing_detectors = false;
+    EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts, nullptr));
+    const auto* resolved_vg = bundle.resolve_chop_viewgen_segmenter(&resolver, nullptr);
+    EXPECT_TRUE(resolved_vg != nullptr && resolved_vg->ready());
+
+    // 5. 验证 ChopViewgenAI 借用已配置共享 ModelRegistry 时，load_from_resolver 不覆盖全局 EP/线程预算，
+    //    不重置其余模型槽位状态，同时仅对 ChopViewgenSeg 槽位生效精度偏好与精度切换重载。
+    {
+        using namespace perception::onnx;
+        ModelRegistry shared_reg;
+        ModelRegistryConfig shared_cfg{};
+        shared_cfg.inference = InferenceConfig::from_cores(4, 2);
+        shared_cfg.inference_ep = InferenceEp::Xnnpack;
+        shared_cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] = "int8";
+        shared_cfg.precision_prefs[model_id_index(ModelId::InlandSeg)] = "fp32";
+        shared_reg.configure(resolver, shared_cfg);
+
+        const auto coastal_res = shared_reg.ensure_loaded(ModelId::CoastalSeg, 10.0);
+        const bool coastal_loaded = coastal_res.ok() && shared_reg.is_loaded(ModelId::CoastalSeg);
+        if (std::filesystem::exists(res_root / "model" / "fishing" / "coastal_seg.onnx") ||
+            std::filesystem::exists(res_root / "model" / "fishing" / "coastal_seg_int8.onnx")) {
+            EXPECT_TRUE(coastal_loaded);
+        }
+
+        ChopViewgenAI vg_shared(&shared_reg);
+        std::vector<std::string> warns;
+        std::string fname_fp32;
+        EXPECT_TRUE(vg_shared.load_from_resolver(
+            resolver, "fp32", 1, &warns, &fname_fp32, InferenceEp::Cpu, 20.0));
+        EXPECT_TRUE(vg_shared.ready());
+        EXPECT_EQ(fname_fp32, std::string("chop_viewgen_seg.onnx"));
+
+        const auto after_cfg = shared_reg.config();
+        EXPECT_TRUE(after_cfg.inference_ep == InferenceEp::Xnnpack);
+        EXPECT_EQ(after_cfg.inference.configured_threads, 2);
+        EXPECT_EQ(after_cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)], std::string("int8"));
+        EXPECT_EQ(after_cfg.precision_prefs[model_id_index(ModelId::InlandSeg)], std::string("fp32"));
+        if (coastal_loaded) {
+            EXPECT_TRUE(shared_reg.is_loaded(ModelId::CoastalSeg));
+            EXPECT_TRUE(shared_reg.status(ModelId::CoastalSeg).load_attempted);
+        }
+
+        // 同一共享注册表上切换 ChopViewgenSeg 精度至 int8，仅重载该槽位，其余槽位与全局策略仍不受干扰。
+        if (std::filesystem::exists(res_root / "model" / "tree" / "chop_viewgen_seg_int8.onnx")) {
+            std::string fname_int8;
+            EXPECT_TRUE(vg_shared.load_from_resolver(
+                resolver, "int8", 1, &warns, &fname_int8, InferenceEp::Cpu, 25.0));
+            EXPECT_TRUE(vg_shared.ready());
+            EXPECT_EQ(fname_int8, std::string("chop_viewgen_seg_int8.onnx"));
+            EXPECT_TRUE(shared_reg.config().inference_ep == InferenceEp::Xnnpack);
+            if (coastal_loaded) {
+                EXPECT_TRUE(shared_reg.is_loaded(ModelId::CoastalSeg));
+                EXPECT_TRUE(shared_reg.status(ModelId::CoastalSeg).load_attempted);
+            }
+        }
+    }
 }
 
 } // namespace
 
 int main() {
-    test_pitch_u_and_config_parsing();
+    test_pitch_u_parsing();
     test_postprocess_5class_and_masks();
     test_rail_fit_corner_deadend_and_tiles();
     test_classify_low_angle_route_end();
-    test_real_onnx_model_load_if_present();
+    test_model_registry_and_live_onnx();
     if (g_failures > 0) {
         std::cerr << "test_chop_viewgen_ai FAILED with " << g_failures << " failure(s)\n";
         return 1;

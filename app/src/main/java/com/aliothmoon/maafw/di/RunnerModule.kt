@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
@@ -22,6 +23,7 @@ import com.aliothmoon.maafw.runner.AppBlacklistPrecheck
 import com.aliothmoon.maafw.runner.AutoSleepHook
 import com.aliothmoon.maafw.runner.IdleProbeHook
 import com.aliothmoon.maafw.runner.BackgroundModePrecheck
+import com.aliothmoon.maafw.runner.BlackScreensaverHook
 import com.aliothmoon.maafw.runner.CloseTargetAppHook
 import com.aliothmoon.maafw.runner.CollapseAfterRunHook
 import com.aliothmoon.maafw.runner.CompletionScreenshotHook
@@ -142,6 +144,7 @@ val runnerModule = module {
             foregroundDisplayShortSide = { PetitAgentEnv.readForegroundDisplayShortSide(context) },
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
+            inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
             onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
@@ -153,6 +156,7 @@ val runnerModule = module {
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
+            inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
         )
@@ -348,6 +352,14 @@ val runnerModule = module {
                         androidContext().getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
                     },
                 ),
+                BlackScreensaverHook(
+                    settings = get<AppSettingsManager>(),
+                    screenSaver = object : RunScreenSaver {
+                        private val manager get() = get<PureBlackScreensaverManager>()
+                        override suspend fun show(): ScreenSaverShow = manager.show()
+                        override suspend fun hide() = manager.hide()
+                    },
+                ),
                 ScreenSaverHook(get<AppSettingsManager>(), get()),
                 CloseTargetAppHook(get(), get<AppSettingsManager>()),
                 CompletionScreenshotHook(get(), get()),
@@ -360,6 +372,7 @@ val runnerModule = module {
                     servicePort = get(),
                     runQueued = { get<RunLauncher>().hasWaiters },
                     idleHandoff = queuedIdleHandoff,
+                    settings = get<AppSettingsManager>(),
                 ),
                 GameFpsHook(get()),
                 DisplayHazardNoticeHook(get(), get()),

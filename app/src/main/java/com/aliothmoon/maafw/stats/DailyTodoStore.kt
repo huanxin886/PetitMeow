@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.DayOfWeek
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,11 +20,7 @@ import timber.log.Timber
 
 const val DAILY_TODO_SCHEMA_VERSION = 1
 
-val DailyTodoJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val DailyTodoJson: Json = AppJson.Pretty
 
 enum class TodoCadence(val wire: String) {
     DAILY("daily"),
@@ -96,10 +92,7 @@ fun serverGameWeekKey(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     val monday = gameDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     return monday.format(DateTimeFormatter.ISO_LOCAL_DATE)
 }
@@ -108,10 +101,7 @@ fun nextDailyResetEpochMs(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Long {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     return gameDate.plusDays(1)
         .atTime(GAME_DAY_RESET_HOUR.toInt(), 0)
         .atZone(zoneId)
@@ -123,10 +113,7 @@ fun nextWeeklyResetEpochMs(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Long {
-    val gameDate = Instant.ofEpochMilli(epochMs)
-        .atZone(zoneId)
-        .minusHours(GAME_DAY_RESET_HOUR)
-        .toLocalDate()
+    val gameDate = serverGameDate(epochMs, zoneId)
     val nextMonday = gameDate.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
     return nextMonday
         .atTime(GAME_DAY_RESET_HOUR.toInt(), 0)
@@ -157,15 +144,60 @@ class DailyTodoStore(
     private val _state = MutableStateFlow(DailyTodoSnapshot.EMPTY)
     val state: StateFlow<DailyTodoSnapshot> = _state.asStateFlow()
 
+    private val guard = GuardedJsonStore(
+        storeName = "DailyTodoStore",
+        fileProvider = { storeFile },
+        decoder = ::decodeValidFile,
+        encoder = { payload -> DailyTodoJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
 
+    private data class StoreBackup(
+        val dayKey: String,
+        val weekKey: String,
+        val neighborProgress: LinkedHashMap<String, NeighborDailyProgress>,
+        val items: ArrayList<CustomTodoItem>,
+    )
+
+    private fun backupLocked(): StoreBackup = StoreBackup(
+        dayKey = currentDayKey,
+        weekKey = currentWeekKey,
+        neighborProgress = LinkedHashMap(neighborProgressById),
+        items = ArrayList(items),
+    )
+
+    private fun restoreLocked(backup: StoreBackup) {
+        currentDayKey = backup.dayKey
+        currentWeekKey = backup.weekKey
+        neighborProgressById.clear()
+        neighborProgressById.putAll(backup.neighborProgress)
+        items.clear()
+        items.addAll(backup.items)
+    }
+
     fun snapshot(): DailyTodoSnapshot = synchronized(lock) {
         val now = clock()
-        if (applyResetIfNeededLocked(now)) {
-            persistLocked(now)
-            publishLocked(now)
+        if (!isPersistBlocked) {
+            val backup = backupLocked()
+            if (applyResetIfNeededLocked(now)) {
+                if (!persistLocked(now)) {
+                    restoreLocked(backup)
+                } else {
+                    publishLocked(now)
+                }
+            }
         }
         _state.value
     }
@@ -175,9 +207,8 @@ class DailyTodoStore(
             neighborProgressById.clear()
             items.clear()
             val now = clock()
-            val bakFile = File(storageDir, "$FILE_NAME.bak")
-            val parsed = readFileOrNull(storeFile) ?: readFileOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val parsed = guard.load(nowMs = now)
+            if (parsed != null) {
                 currentDayKey = parsed.dayKey
                 currentWeekKey = parsed.weekKey
                 for (np in parsed.neighborProgress) {
@@ -197,7 +228,7 @@ class DailyTodoStore(
             if (currentDayKey.isBlank()) currentDayKey = serverGameDayKey(now, zoneId)
             if (currentWeekKey.isBlank()) currentWeekKey = serverGameWeekKey(now, zoneId)
             val resetChanged = applyResetIfNeededLocked(now)
-            if (resetChanged) {
+            if (resetChanged && !isPersistBlocked) {
                 persistLocked(now)
             }
             publishLocked(now)
@@ -207,55 +238,93 @@ class DailyTodoStore(
     /** 同步已入住居民集合：新增未追踪居民、移除已迁出居民，并完整保留剩余居民的今日对话/送礼勾选态。 */
     fun syncSettledNeighbors(settledIds: Set<String>) {
         synchronized(lock) {
+            if (isPersistBlocked) return
             val now = clock()
-            applyResetIfNeededLocked(now)
+            val backup = backupLocked()
+            val resetChanged = applyResetIfNeededLocked(now)
             val next = LinkedHashMap<String, NeighborDailyProgress>()
             for (id in settledIds) {
                 if (id.isBlank()) continue
                 next[id] = neighborProgressById[id] ?: NeighborDailyProgress(neighborId = id)
             }
-            if (next == neighborProgressById) return
+            if (next == neighborProgressById && !resetChanged) return
             neighborProgressById.clear()
             neighborProgressById.putAll(next)
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                restoreLocked(backup)
+                return
+            }
             publishLocked(now)
         }
     }
 
     fun toggleNeighborTalked(neighborId: String, talked: Boolean? = null): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
-        val prev = neighborProgressById[neighborId] ?: return false
+        val prev = neighborProgressById[neighborId] ?: run {
+            restoreLocked(backup)
+            return false
+        }
         val nextVal = talked ?: !prev.talked
-        if (prev.talked == nextVal) return false
+        if (prev.talked == nextVal) {
+            restoreLocked(backup)
+            return false
+        }
         neighborProgressById[neighborId] = prev.copy(talked = nextVal)
-        persistLocked(now)
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
         publishLocked(now)
         true
     }
 
     fun toggleNeighborGifted(neighborId: String, gifted: Boolean? = null): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
-        val prev = neighborProgressById[neighborId] ?: return false
+        val prev = neighborProgressById[neighborId] ?: run {
+            restoreLocked(backup)
+            return false
+        }
         val nextVal = gifted ?: !prev.gifted
-        if (prev.gifted == nextVal) return false
+        if (prev.gifted == nextVal) {
+            restoreLocked(backup)
+            return false
+        }
         neighborProgressById[neighborId] = prev.copy(gifted = nextVal)
-        persistLocked(now)
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
         publishLocked(now)
         true
     }
 
     fun toggleTodoItem(itemId: String, completed: Boolean? = null): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
         val idx = items.indexOfFirst { it.id == itemId }
-        if (idx < 0) return false
+        if (idx < 0) {
+            restoreLocked(backup)
+            return false
+        }
         val prev = items[idx]
         val nextVal = completed ?: !prev.completed
-        if (prev.completed == nextVal) return false
+        if (prev.completed == nextVal) {
+            restoreLocked(backup)
+            return false
+        }
         items[idx] = prev.copy(completed = nextVal)
-        persistLocked(now)
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
         publishLocked(now)
         true
     }
@@ -264,7 +333,9 @@ class DailyTodoStore(
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return null
         synchronized(lock) {
+            if (isPersistBlocked) return null
             val now = clock()
+            val backup = backupLocked()
             applyResetIfNeededLocked(now)
             val created = CustomTodoItem(
                 id = "custom_${java.util.UUID.randomUUID()}",
@@ -274,7 +345,10 @@ class DailyTodoStore(
                 isDefaultTemplate = false,
             )
             items.add(created)
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                restoreLocked(backup)
+                return null
+            }
             publishLocked(now)
             return created
         }
@@ -284,34 +358,51 @@ class DailyTodoStore(
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return false
         synchronized(lock) {
+            if (isPersistBlocked) return false
             val now = clock()
+            val backup = backupLocked()
             applyResetIfNeededLocked(now)
             val idx = items.indexOfFirst { it.id == itemId }
-            if (idx < 0) return false
+            if (idx < 0) {
+                restoreLocked(backup)
+                return false
+            }
             val prev = items[idx]
             items[idx] = prev.copy(
                 title = trimmed.take(48),
                 cadence = (newCadence ?: prev.todoCadence).wire,
             )
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                restoreLocked(backup)
+                return false
+            }
             publishLocked(now)
             return true
         }
     }
 
     fun deleteItem(itemId: String): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
         val removed = items.removeIf { it.id == itemId }
-        if (removed) {
-            persistLocked(now)
-            publishLocked(now)
+        if (!removed) {
+            restoreLocked(backup)
+            return false
         }
-        removed
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
+        publishLocked(now)
+        true
     }
 
     fun completeAllToday(): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
         var changed = false
         for ((id, np) in neighborProgressById.entries.toList()) {
@@ -326,15 +417,22 @@ class DailyTodoStore(
                 changed = true
             }
         }
-        if (changed) {
-            persistLocked(now)
-            publishLocked(now)
+        if (!changed) {
+            restoreLocked(backup)
+            return false
         }
-        changed
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
+        publishLocked(now)
+        true
     }
 
     fun resetToday(): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
+        val backup = backupLocked()
         applyResetIfNeededLocked(now)
         var changed = false
         for ((id, np) in neighborProgressById.entries.toList()) {
@@ -349,11 +447,16 @@ class DailyTodoStore(
                 changed = true
             }
         }
-        if (changed) {
-            persistLocked(now)
-            publishLocked(now)
+        if (!changed) {
+            restoreLocked(backup)
+            return false
         }
-        changed
+        if (!persistLocked(now)) {
+            restoreLocked(backup)
+            return false
+        }
+        publishLocked(now)
+        true
     }
 
     private fun applyResetIfNeededLocked(nowMs: Long): Boolean {
@@ -405,54 +508,23 @@ class DailyTodoStore(
         )
     }
 
-    private fun readFileOrNull(file: File): DailyTodoFile? {
-        if (!file.isFile) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else DailyTodoJson.decodeFromString<DailyTodoFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read daily todo file %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidFile(raw: String): DailyTodoFile {
+        val parsed = DailyTodoJson.decodeFromString<DailyTodoFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid daily todo schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
-    private fun persistLocked(nowMs: Long): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val payload = DailyTodoFile(
-                schemaVersion = DAILY_TODO_SCHEMA_VERSION,
-                updatedAtMs = nowMs,
-                dayKey = currentDayKey,
-                weekKey = currentWeekKey,
-                neighborProgress = neighborProgressById.values.toList(),
-                items = items.toList(),
-            )
-            val content = DailyTodoJson.encodeToString(payload)
-            val tmpFile = File(storageDir, "$FILE_NAME.tmp")
-            val bakFile = File(storageDir, "$FILE_NAME.bak")
-            if (storeFile.isFile) {
-                runCatching { storeFile.copyTo(bakFile, overwrite = true) }
-            }
-            tmpFile.writeText(content, Charsets.UTF_8)
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    storeFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    storeFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
-            bakFile.delete()
-            true
-        }.onFailure { err ->
-            Timber.w(err, "Failed to persist daily todo file")
-        }.getOrDefault(false)
-    }
+    private fun persistLocked(nowMs: Long): Boolean = guard.save(
+        value = DailyTodoFile(
+            schemaVersion = DAILY_TODO_SCHEMA_VERSION,
+            updatedAtMs = nowMs,
+            dayKey = currentDayKey,
+            weekKey = currentWeekKey,
+            neighborProgress = neighborProgressById.values.toList(),
+            items = items.toList(),
+        ),
+        nowMs = nowMs,
+    )
 
     companion object {
         const val FILE_NAME = "daily_todo.json"
@@ -495,6 +567,10 @@ object DailyTodoBus {
     }
 
     fun switchStorageDir(storageDir: File): DailyTodoStore = synchronized(lock) {
+        val current = store
+        if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+            return@synchronized current
+        }
         val created = DailyTodoStore(
             storageDir = storageDir,
             clock = clockProvider,
@@ -566,6 +642,14 @@ object DailyTodoBus {
         synchronized(lock) {
             val active = store ?: return
             _state.value = active.snapshot()
+        }
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
         }
     }
 

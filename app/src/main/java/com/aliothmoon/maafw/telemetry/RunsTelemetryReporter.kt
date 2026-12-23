@@ -1,8 +1,11 @@
 package com.aliothmoon.maafw.telemetry
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.util.HttpClientHelper
+import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
+import io.github.huanxin886.petitmeow.core.logging.SafeTelemetryTimingSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +13,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -46,6 +50,7 @@ internal data class ClientMetaDto(
     @SerialName("memory_total_mb") val memoryTotalMb: Long,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class RunItemDto(
     @SerialName("run_id") val runId: String,
@@ -68,6 +73,8 @@ internal data class RunItemDto(
     @SerialName("fps_p95") val fpsP95: Double? = null,
     @SerialName("fps_samples") val fpsSamples: Int = 0,
     @SerialName("fishing") val fishing: FishingStatsDto? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("timing_summary") val timingSummary: SafeTelemetryTimingSummary? = null,
 )
 
 @Serializable
@@ -130,13 +137,16 @@ internal class RunsTelemetryReporter(
     }
 
     fun enqueue(item: RunItemDto, triggerFlush: Boolean = true): Boolean {
+        val safeItem = item.timingSummary?.let { summary ->
+            item.copy(timingSummary = sanitizeTimingSummary(summary))
+        } ?: item
         val shouldStart = synchronized(lock) {
             if (activeTelemetry == null) return false
             val limit = maxQueueSize.coerceAtLeast(1)
             while (queue.size >= limit) {
                 queue.removeFirst()
             }
-            queue.addLast(item)
+            queue.addLast(safeItem)
             triggerFlush && (flushJob == null || flushJob?.isActive != true)
         }
         if (shouldStart) {
@@ -342,11 +352,7 @@ internal class RunsTelemetryReporter(
         )
 
         @OptIn(ExperimentalSerializationApi::class)
-        internal val WIRE_JSON: Json = Json {
-            encodeDefaults = true
-            explicitNulls = true
-            ignoreUnknownKeys = true
-        }
+        internal val WIRE_JSON: Json = AppJson.DefaultEncoded
 
         fun defaultHttpTransport(httpClient: HttpClientHelper): suspend (String, Map<String, String>, ByteArray) -> Int =
             { url, headers, gzipBody ->
@@ -416,6 +422,13 @@ internal class RunsTelemetryReporter(
             val scrubbed = TelemetryScrubber.scrubText(trimmed, dynamicSecrets).trim()
             return scrubbed.takeIf(String::isNotEmpty)?.take(maxLen)
         }
+
+        /** 对可选随行上报的 `timing_summary` 执行白名单枚举 + `UnifiedRedactor` 二次脱敏守卫。 */
+        fun sanitizeTimingSummary(
+            summary: SafeTelemetryTimingSummary,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): SafeTelemetryTimingSummary =
+            OpTimingAggregator.sanitizeSafeTelemetrySummary(summary, dynamicSecrets)
 
         fun buildClientMeta(
             anonId: String,

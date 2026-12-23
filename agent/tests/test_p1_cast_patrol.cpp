@@ -1259,7 +1259,7 @@ PETIT_TEST(fishing_cast_b4_cancel_move_reject_and_non_pond_stop_before_up) {
     petit::VisionBundle vision;
     vision.bobber.set_templates(make_minimal_tpl(), {});
 
-    // 1) B4 cancel_cast: 触发取消时若首段 move 失败，不盲发第二段 move，且安全抬指释放触点
+    // 1) B4 cancel_cast (对齐 Next f927dadd): 取消抛竿严禁向干岸甩杆拖拽（0 move），直接原地抬指安全释放触点
     {
         StepClock clock;
         LambdaFrames frames([](int) { return make_blank_frame(); });
@@ -1285,8 +1285,8 @@ PETIT_TEST(fishing_cast_b4_cancel_move_reject_and_non_pond_stop_before_up) {
         EXPECT_TRUE(ar.cancelled);
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
-        // 仅在 cancel_cast 尝试首段 move 失败后提前中止，不再盲发剩余滑段（兜底回中最多再尝试 1 次）
-        EXPECT_TRUE(hw.moves >= 1 && hw.moves <= 2);
+        // Run 82 契约：cancel_cast 尝试首段拖向 cast_cancel 遭后端拒绝后立即中止后续拖动（仅 1 次 move 尝试）并安全抬指。
+        EXPECT_EQ(hw.moves, 1);
         EXPECT_EQ(hw.ups, 1);
         EXPECT_EQ(guard.active_count(), 0);
     }
@@ -1551,14 +1551,16 @@ PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
     ctx.mapper = &mapper;
     ctx.vision = &vision;
 
+    const double t0_reach = clock.now_s();
     const auto ar = petit::aim_and_cast_reticle_guarded(
         ctx, {1000, 320}, 0.26, 3.0,
         /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
         /*guard_competitor=*/false, {}, live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
     EXPECT_TRUE(ar.clamped);
     EXPECT_FALSE(ar.hit_fish);
-    // 含干岸扇形取消探测的截帧复核（约 5 帧），总帧数应远低于完整超时循环。
-    EXPECT_TRUE(frame_calls <= 12);
+    // Commit C 首跳滑行保护 + 0.45s 硬顶边早退 + Run 82 取消红球确认帧，总帧数与耗时仍远低于 3.0s 完整超时循环。
+    EXPECT_TRUE(frame_calls <= 36);
+    EXPECT_TRUE((clock.now_s() - t0_reach) < 1.2);
 }
 
 PETIT_TEST(v037_fast_precise_under_gain_converges_without_stall) {
@@ -1892,60 +1894,162 @@ PETIT_TEST(v037_fast_precise_anisotropic_gain_and_release_centering) {
             true, true, petit::OceanSide::None, false, {}, live_fish, std::nullopt,
             petit::CastStrategy::V037FastPrecise);
         const double err = std::hypot(bob_x - fx, bob_y - fy);
-        if (ar.hit_fish && ar.cast_released && err <= 24.0) {
+        EXPECT_EQ(guard.active_count(), 0);
+        if (ar.status == petit::AimCastStatus::HitCast && ar.hit_fish && ar.cast_released && err <= 24.0) {
             ++hits;
         }
         max_err = std::max(max_err, err);
     }
+    // 2de09bad 新契约：V037FastPrecise 接入 v040_ai_solid_lock，AI 实心确认（<=24px）且停稳即锁释不再二次微调；
+    // 8 方向各向异性增益 + 1 帧管线延迟下必须 100% 实心锁释命中且落点严格收敛于实心命中半径 (<=24px) 内。
     EXPECT_EQ(hits, 8);
-    EXPECT_TRUE(max_err <= 16.0);
+    EXPECT_TRUE(max_err <= 24.0);
 }
 
 PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
-    // 回归：长按抛竿后全程未检出真实鱼影时，v037 即使距旧坐标 <= 90px 也应在 <2.0s 内快速取消，
-    // 且必须滑至真机「✕」取消区 (1222,400)@720P 松手，绝不向空水抛钩。
+    // 回归（对齐 Next f927dadd）：长按抛竿后全程未检出真实鱼影时，v037 即使距旧坐标 <= 90px 也应在 <3.0s 内快速取消，
+    // 且 cancel_cast 严禁拖往右上「✕」取消区或下方干岸甩杆，直接原地抬指松手并在非空闲 HUD 落水态下安全单点收杆。
     petit::CoordMapper mapper(1280, 720);
     petit::VisionBundle vision;
     vision.bobber.set_templates(make_minimal_tpl(), {});
-    StepClock clock;
+    const auto cast_center = mapper.cast_stick_center();
+    const auto cancel_pt = mapper.point("cast_cancel");
+    auto expect_valid_run82_cancel_trajectory = [&](const std::vector<petit::Point>& moves) {
+        bool reached_cancel = false;
+        for (const auto& m : moves) {
+            const double stick_r = std::hypot(static_cast<double>(m.x - cast_center.x),
+                                              static_cast<double>(m.y - cast_center.y));
+            // Run 82 契约：取消段平滑拖入 cast_cancel (1136,360)（半径 <= 172px），仍严禁旧右上「✕」区或下方干岸甩杆区
+            EXPECT_TRUE(stick_r <= 172.0);
+            EXPECT_FALSE(m.x >= 1170 && m.y <= 440);
+            EXPECT_TRUE(m.y <= cast_center.y + 40);
+            if (std::hypot(static_cast<double>(m.x - cancel_pt.x),
+                           static_cast<double>(m.y - cancel_pt.y)) <= 6.0) {
+                reached_cancel = true;
+            }
+        }
+        EXPECT_TRUE(reached_cancel);
+    };
+
     struct TrackCancelTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> down_pts;
         std::vector<petit::Point> moves;
-        bool touch_down(int, int, int, int = 1) override { return true; }
+        int downs = 0;
+        int ups = 0;
+        bool touch_down(int, int x, int y, int = 1) override {
+            ++downs;
+            down_pts.push_back({x, y});
+            return true;
+        }
         bool touch_move(int, int x, int y, int = 1) override {
             moves.push_back({x, y});
             return true;
         }
-        bool touch_up(int) override { return true; }
+        bool touch_up(int) override {
+            ++ups;
+            return true;
+        }
         bool click(int, int, int = 0, int = 1) override { return true; }
         bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
-    } hw;
-    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
-    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
-                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
-        return make_ai_bobber(petit::BobberState::Miss, {685, 233}, 0.02, 0.96);
-    });
-    auto empty_live_fish = [&](const petit::ImageView&) {
-        return std::vector<petit::FishShadow>{};
     };
-    petit::TaskContext ctx{};
-    ctx.frames = &frames;
-    ctx.touch = &guard;
-    ctx.clock = &clock;
-    ctx.mapper = &mapper;
-    ctx.vision = &vision;
-    const double t0 = clock.now_s();
-    const auto ar = petit::aim_and_cast_reticle_guarded(
-        ctx, {686, 232}, 0.26, 8.0, true, true, petit::OceanSide::None, false, {},
-        empty_live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
-    const double elapsed = clock.now_s() - t0;
-    EXPECT_TRUE(ar.cancelled);
-    EXPECT_FALSE(ar.cast_released);
-    EXPECT_TRUE(elapsed < 3.0);
-    EXPECT_TRUE(!hw.moves.empty());
-    // 鱼影位于脚底正上方 (686,232 vs feet 640,403)，干岸取消扇形必须向下方干岸半球拉红后再抬指。
-    const auto cast_center = mapper.cast_stick_center();
-    EXPECT_TRUE(hw.moves.back().y > cast_center.y + 40);
+
+    // 子用例 1：无 HUD 探针时 <3.0s 快速中止，原地抬指零干岸拖拽，触点彻底清空。
+    {
+        StepClock clock;
+        TrackCancelTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            petit::Point bp{685, 233};
+            if (!hw.moves.empty()) {
+                const auto& lm = hw.moves.back();
+                const double sx = static_cast<double>(lm.x - cast_center.x);
+                const double sy = static_cast<double>(lm.y - cast_center.y);
+                if (std::hypot(sx, sy) <= 120.0) {
+                    bp.x = 685 + static_cast<int>(std::lround(sx * 1.5));
+                    bp.y = 233 + static_cast<int>(std::lround(sy * 1.5));
+                }
+            }
+            return make_ai_bobber(petit::BobberState::Miss, bp, 0.02, 0.96);
+        });
+        auto empty_live_fish = [&](const petit::ImageView&) {
+            return std::vector<petit::FishShadow>{};
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        const double t0 = clock.now_s();
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {686, 232}, 0.26, 8.0, true, true, petit::OceanSide::None, false, {},
+            empty_live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+        const double elapsed = clock.now_s() - t0;
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_TRUE(elapsed < 3.0);
+        EXPECT_EQ(hw.ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+        expect_valid_run82_cancel_trajectory(hw.moves);
+    }
+
+    // 子用例 2：带 HUD 探针且松手后仍非空闲 HUD（极少数残线落水兜底）时，Run 82 拖入 cancel_pt 后安全单点抛竿键收杆恢复空闲态。
+    {
+        StepClock clock;
+        TrackCancelTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+        struct RetractHudProbe final : public petit::IHudProbe {
+            int& ups;
+            explicit RetractHudProbe(int& u) : ups(u) {}
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override {
+                return ups >= 2;
+            }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override {
+                return true;
+            }
+        } hud(hw.ups);
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            petit::Point bp{685, 233};
+            if (!hw.moves.empty()) {
+                const auto& lm = hw.moves.back();
+                const double sx = static_cast<double>(lm.x - cast_center.x);
+                const double sy = static_cast<double>(lm.y - cast_center.y);
+                if (std::hypot(sx, sy) <= 120.0) {
+                    bp.x = 685 + static_cast<int>(std::lround(sx * 1.5));
+                    bp.y = 233 + static_cast<int>(std::lround(sy * 1.5));
+                }
+            }
+            return make_ai_bobber(petit::BobberState::Miss, bp, 0.02, 0.96);
+        });
+        auto empty_live_fish = [&](const petit::ImageView&) {
+            return std::vector<petit::FishShadow>{};
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        ctx.hud_probe = &hud;
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {686, 232}, 0.26, 8.0, true, true, petit::OceanSide::None, false, {},
+            empty_live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 2);
+        EXPECT_EQ(hw.ups, 2);
+        EXPECT_EQ(guard.active_count(), 0);
+        const auto cast_btn = mapper.point("cast_button");
+        EXPECT_EQ(hw.down_pts.back().x, cast_btn.x);
+        EXPECT_EQ(hw.down_pts.back().y, cast_btn.y);
+        expect_valid_run82_cancel_trajectory(hw.moves);
+    }
 }
 
 PETIT_TEST(V037PreCastOccludedSolidHitReleases) {
@@ -2448,8 +2552,8 @@ PETIT_TEST(V037CenteredSlowSolidHitSkipsRedundantVerifyFishDetect) {
         live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
     EXPECT_TRUE(ar.hit_fish);
     EXPECT_TRUE(ar.cast_released);
-    // 主循环 1 次检鱼 + verify_pass==0 命中快通道直接松手，不再重复全帧鱼影推理。
-    EXPECT_EQ(full_fish_calls, 1);
+    // Commit C 新契约（移除 verify_pass==0 跳过检鱼快捷键）：外层第 1 帧实线 seed + verify_pass==0 第 2 帧检鱼复核确认即松手，共 2 次检鱼。
+    EXPECT_EQ(full_fish_calls, 2);
 }
 
 PETIT_TEST(V037SessionGainPriorAcceleratesSecondCastOnAnisotropicDevice) {
@@ -2723,33 +2827,69 @@ PETIT_TEST(V037ArgmaxSolidAt50PctEntersVerifyAndReleasesFast) {
         clock.sleep_s(0.05);
         return make_blank_frame(1280, 720);
     });
-    // 模拟强反光水面下居中实线置信度 52%（argmax=Solid, p_miss=0.30）：v037 应直接进入复核并在第 2 帧秒放。
-    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
-                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
-        return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.52, 0.30);
-    });
-    auto live_fish = [&](const petit::ImageView&) {
-        petit::FishShadow f{};
-        f.cx = 640;
-        f.cy = 300;
-        f.score = 0.85;
-        return std::vector<petit::FishShadow>{f};
-    };
+    // 1) 强反光水面下死心居中实线置信度 52% 且低虚线概率（p_miss=0.10 < 0.12）：
+    //    经 Commit C solid_dead_center_min_conf=0.50 门禁进入复核并在 <=3 帧内 2 帧实线确认秒放。
+    {
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.52, 0.10);
+        });
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = 640;
+            f.cy = 300;
+            f.score = 0.85;
+            return std::vector<petit::FishShadow>{f};
+        };
 
-    petit::TaskContext ctx{};
-    ctx.frames = &frames;
-    ctx.touch = &guard;
-    ctx.clock = &clock;
-    ctx.mapper = &mapper;
-    ctx.vision = &vision;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
 
-    const auto r = petit::aim_and_cast_reticle_guarded(
-        ctx, {640, 300}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
-        live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+        const auto r = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+            live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
 
-    EXPECT_TRUE(r.hit_fish);
-    EXPECT_TRUE(r.cast_released);
-    EXPECT_TRUE(frames_read <= 3);
+        EXPECT_TRUE(r.hit_fish);
+        EXPECT_TRUE(r.cast_released);
+        EXPECT_TRUE(frames_read <= 3);
+    }
+
+    // 2) 虚线概率显著（p_miss=0.30 >= 0.25）即使 argmax=Solid(0.52) 也必须被统一实线门禁拦截，绝不误放。
+    {
+        StepClock clock2;
+        RecordingTouch hw2;
+        petit::TouchGuard guard2(hw2, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames2([&](int) {
+            clock2.sleep_s(0.05);
+            return make_blank_frame(1280, 720);
+        });
+        ScopedBobberHook hook2([&](const petit::ImageView&, const petit::CoordMapper&,
+                                   std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.52, 0.30);
+        });
+        auto live_fish2 = [&](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = 640;
+            f.cy = 300;
+            f.score = 0.85;
+            return std::vector<petit::FishShadow>{f};
+        };
+        petit::TaskContext ctx2{};
+        ctx2.frames = &frames2;
+        ctx2.touch = &guard2;
+        ctx2.clock = &clock2;
+        ctx2.mapper = &mapper;
+        ctx2.vision = &vision;
+        const auto r2 = petit::aim_and_cast_reticle_guarded(
+            ctx2, {640, 300}, 0.18, 0.55, true, true, petit::OceanSide::None, false, {},
+            live_fish2, std::nullopt, petit::CastStrategy::V037FastPrecise);
+        EXPECT_FALSE(r2.hit_fish);
+        EXPECT_FALSE(r2.cast_released);
+    }
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
 
@@ -3079,9 +3219,14 @@ PETIT_TEST(V037SecondaryVerifyLeadsMovingFishAndPreservesVelocity) {
         live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
     EXPECT_TRUE(ar.hit_fish);
     EXPECT_TRUE(ar.cast_released);
-    // 必须触发二次轨迹前瞻收心（move_count >= 1），且松手落点显著超前于首帧初始浮标位 656px。
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+    EXPECT_EQ(guard.active_count(), 0);
+    // 2de09bad + f36ea2c9 新契约：必须先追上移动鱼影（move_count >= 1 且松手落点严格前移超过初始 656px），
+    // 一旦 AI 实心亮圈连续 2 帧确认命中（<=32px）且停稳即锁死松手，不再冒险做额外微调顶出抛竿半径。
     EXPECT_TRUE(move_count >= 1);
-    EXPECT_TRUE(ar.final_bobber.x >= 675);
+    EXPECT_TRUE(ar.final_bobber.x > 656);
+    EXPECT_TRUE(std::hypot(static_cast<double>(ar.final_bobber.x - ar.final_fish.x),
+                           static_cast<double>(ar.final_bobber.y - ar.final_fish.y)) <= 32.0);
 }
 
 int main() {

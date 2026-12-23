@@ -1312,31 +1312,47 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
 PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
     petit::CoordMapper mapper(1280, 720);
 
-    // 1. 暗光/收缩呼吸相金环 (r=65..74, RGB=(192,162,76)) 也能可靠命中，且实心同色满屏仍拒绝。
-    auto make_tagged_ring = [](bool idle_tag, bool with_ring) {
+    // 1. 构造黄钩咬钩气泡图标，验证常规检出与满屏纯金拒识。
+    auto make_bite_tpl = []() {
+        petit::Image tpl(26, 34, 3);
+        tpl.fill_bgr(50, 169, 218);
+        for (int y = 0; y < 34; ++y) {
+            for (int x = 0; x < 26; ++x) {
+                const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+                if (d <= 9.5) tpl.set_bgr(x, y, 104, 213, 243);
+            }
+        }
+        tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+        tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+        tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+        tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+        tpl.set_bgr(15, 8, 104, 213, 243);
+        return tpl;
+    };
+    const petit::Image bite_tpl = make_bite_tpl();
+    auto make_tagged_ring = [&bite_tpl](bool idle_tag, bool with_bite) {
         petit::Image img = make_solid_bgr(1280, 720, 86, 63, 11);
-        if (with_ring) {
-            const int rcx = 1132, rcy = 526;
-            for (int y = rcy - 80; y <= rcy + 80; ++y) {
-                for (int x = rcx - 80; x <= rcx + 80; ++x) {
-                    const double d = std::hypot(x - rcx, y - rcy);
-                    if (d >= 64.0 && d <= 74.0) {
-                        img.set_bgr(x, y, 76, 162, 192);
-                    }
+        if (with_bite) {
+            const int ox = 560, oy = 270;
+            for (int y = 0; y < bite_tpl.height(); ++y) {
+                for (int x = 0; x < bite_tpl.width(); ++x) {
+                    const std::uint8_t* p = bite_tpl.ptr(x, y);
+                    img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
                 }
             }
         }
         img.set_bgr(0, 0, 0, 0, idle_tag ? 1 : 0);
         return img;
     };
-    const petit::Image dim_ring = make_tagged_ring(false, true);
-    EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(dim_ring.view(), mapper));
-    const auto g_dim = petit::evaluate_bite_gate(dim_ring.view(), mapper);
-    EXPECT_TRUE(g_dim.ring_confirmed);
-    EXPECT_TRUE(g_dim.sampled_pixels < 2000);
+    {
+        petit::BiteDetector probe_det;
+        EXPECT_TRUE(probe_det.set_template(bite_tpl));
+        const petit::Image bite_img = make_tagged_ring(false, true);
+        EXPECT_TRUE(probe_det.detect(bite_img.view(), mapper).has_value());
 
-    petit::Image dim_solid = make_solid_bgr(1280, 720, 76, 162, 192);
-    EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(dim_solid.view(), mapper));
+        const petit::Image dim_solid = make_solid_bgr(1280, 720, 76, 162, 192);
+        EXPECT_FALSE(probe_det.detect(dim_solid.view(), mapper).has_value());
+    }
 
     class TagHud final : public petit::IHudProbe {
     public:
@@ -1349,12 +1365,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
     };
     TagHud hud;
 
-    // 2. PetitAutoReel 无 bite_icon 模板时，凭主按钮亮金环即可立即提竿收鱼。
+    // 2. PetitAutoReel 检测到黄钩咬钩图标时立即提竿收鱼。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite; // 故意不加载模板，仅验金环短路
+        petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl));
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, false);
             if (idx == 1) return make_tagged_ring(false, true);
@@ -1383,12 +1400,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
         EXPECT_EQ(guard.active_count(), 0);
     }
 
-    // 3. PetitExplorationAssist 自动收线：无模板 + 非空闲态金环亮起时也能立即收鱼。
+    // 3. PetitExplorationAssist 自动收线：非空闲态黄钩咬钩图标出现时立即收鱼。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl));
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, true);
             auto img = make_tagged_ring(clk.now_s() >= 301.2, false);
@@ -1425,12 +1443,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
         EXPECT_EQ(guard.active_count(), 0);
     }
 
-    // 4. PetitFixedFishing 抛竿确认在已离开空闲态时跳过 center_toast OCR，并由金环极速提竿。
+    // 4. PetitFixedFishing 抛竿确认在已离开空闲态时跳过 center_toast OCR，并由黄钩咬钩图标极速提竿。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl));
         int hot_phase_ocr_calls = 0;
         int stage = 0;
         V6SocialOcr ocr([&](const petit::Rect&) {
@@ -1740,16 +1759,31 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
 PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
     petit::CoordMapper mapper(1280, 720);
 
-    auto make_tagged_ring = [](bool idle_tag, bool with_ring) {
+    auto make_bite_tpl = []() {
+        petit::Image tpl(26, 34, 3);
+        tpl.fill_bgr(50, 169, 218);
+        for (int y = 0; y < 34; ++y) {
+            for (int x = 0; x < 26; ++x) {
+                const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+                if (d <= 9.5) tpl.set_bgr(x, y, 104, 213, 243);
+            }
+        }
+        tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+        tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+        tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+        tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+        tpl.set_bgr(15, 8, 104, 213, 243);
+        return tpl;
+    };
+    const petit::Image bite_tpl = make_bite_tpl();
+    auto make_tagged_ring = [&bite_tpl](bool idle_tag, bool with_bite) {
         petit::Image img = make_solid_bgr(1280, 720, 86, 63, 11);
-        if (with_ring) {
-            const int rcx = 1132, rcy = 526;
-            for (int y = rcy - 80; y <= rcy + 80; ++y) {
-                for (int x = rcx - 80; x <= rcx + 80; ++x) {
-                    const double d = std::hypot(x - rcx, y - rcy);
-                    if (d >= 64.0 && d <= 74.0) {
-                        img.set_bgr(x, y, 76, 162, 192);
-                    }
+        if (with_bite) {
+            const int ox = 560, oy = 270;
+            for (int y = 0; y < bite_tpl.height(); ++y) {
+                for (int x = 0; x < bite_tpl.width(); ++x) {
+                    const std::uint8_t* p = bite_tpl.ptr(x, y);
+                    img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
                 }
             }
         }
@@ -1789,6 +1823,7 @@ PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
         V6SocialTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl));
         const petit::Rect catch_toast_roi = mapper.roi("catch_toast");
         V6SocialOcr ocr([&](const petit::Rect& roi) {
             if (rects_overlap(roi, catch_toast_roi)) {
@@ -1890,6 +1925,7 @@ PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
         V6SocialTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl));
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, false);
             if (idx == 1) return make_tagged_ring(false, true);

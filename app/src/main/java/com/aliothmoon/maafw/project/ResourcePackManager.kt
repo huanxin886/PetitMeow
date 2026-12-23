@@ -4,13 +4,17 @@ import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.Json
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.Locale
 
 /**
  * 本地 `petitmeow-resource.zip` 热导入与恢复内置包管理器。
@@ -26,14 +30,12 @@ object ResourcePackManager {
     data class ImportResult(
         val fileCount: Int,
         val rootEntries: Set<String>,
+        /** 为 true 表示识别为轻量热更/精简无模型包并自动叠加至 `pi/hotfix/`，未清空内置 ONNX 模型。 */
+        val installedAsHotfix: Boolean = false,
+        val hotfixVersion: String? = null,
     )
 
-    @OptIn(ExperimentalSerializationApi::class)
-    private val lenientJson = Json {
-        ignoreUnknownKeys = true
-        allowComments = true
-        allowTrailingComma = true
-    }
+    private val lenientJson = AppJson.Lenient
 
     fun isCustomPackInstalled(baseDir: File = AppPaths.ROOT): Boolean {
         val sourceFile = File(baseDir, PiInstaller.PI_SOURCE_NAME)
@@ -66,27 +68,44 @@ object ResourcePackManager {
         val backup = File(baseDir, "pi.backup.$stamp")
         val target = File(baseDir, AppFiles.PI_DIR)
         // 在覆盖已安装清单前先捕捉旧 bundled 指纹，调用方未显式传参时也能记录 custom_base_version
-        val fallbackBaseSha = if (bundledManifestSha256.isNullOrBlank()) {
-            val prevSource = ResourceFileManager.readTrimmedOrNull(File(baseDir, PiInstaller.PI_SOURCE_NAME))
-            if (prevSource == PiInstaller.SOURCE_BUNDLED) {
-                PiManifest.readFileOrNull(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME))?.manifestSha256
-            } else {
-                ResourceFileManager.readTrimmedOrNull(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME))
-            }
-        } else {
-            bundledManifestSha256.trim()
-        }
+        val fallbackBaseSha = ZipDigestExtractor.resolveBundledBaseSha(baseDir, bundledManifestSha256)
 
         var swapStarted = false
         var committed = false
 
         try {
-            val extracted = ZipSafety.extractSafely(input, staging)
-            if (extracted.isEmpty()) {
-                throw PiUnpackException("Resource archive is empty")
+            val extracted = ZipDigestExtractor.extractZipComputingSha256(
+                stream = input,
+                targetDir = staging,
+                onEmptyArchive = { PiUnpackException("Resource archive is empty") },
+            )
+            val archiveSha256 = extracted.archiveSha256
+
+            val payloadRoot = ZipDigestExtractor.unwrapSingleDirectoryRoot(
+                dir = staging,
+                isAnchorDir = ::hasRootAnchor,
+                requireChildAnchor = true,
+            )
+            if (!hasRootAnchor(payloadRoot)) {
+                throw PiUnpackException("Resource archive is missing $INTERFACE_JSON")
+            }
+            if (shouldRouteToHotfixOverlay(payloadRoot, target)) {
+                val installed = HotfixOverlayManager.installFromStagedLocked(
+                    payloadRoot = payloadRoot,
+                    archiveSha256 = archiveSha256,
+                    source = HotfixSource.LOCAL_ZIP,
+                    expectedArchiveSha256 = null,
+                    baseDir = baseDir,
+                    baseBundledManifestSha256 = fallbackBaseSha,
+                )
+                return ImportResult(
+                    fileCount = installed.meta.fileCount,
+                    rootEntries = setOf(HotfixConstants.HOTFIX_DIR_NAME),
+                    installedAsHotfix = true,
+                    hotfixVersion = installed.meta.hotfixVersion,
+                )
             }
 
-            val payloadRoot = resolvePayloadRoot(staging)
             validateInterfaceJson(File(payloadRoot, INTERFACE_JSON))
 
             // 收集待替换的非受保护根条目（忽略压缩包内可能误带的 overrides/）
@@ -119,14 +138,14 @@ object ResourcePackManager {
                 target.listFiles()?.forEach { existing ->
                     if (existing.name !in PiInstaller.PROTECTED_ROOT_ENTRIES) {
                         val destBackup = File(backup, existing.name)
-                        moveEntry(existing, destBackup)
+                        AtomicFileStore.moveEntryReplacing(existing, destBackup)
                         movedOld += existing.name
                     }
                 }
                 // Step 2: 将暂存校验通过的新条目移入目标目录
                 incomingChildren.forEach { child ->
                     val dest = File(target, child.name)
-                    moveEntry(child, dest)
+                    AtomicFileStore.moveEntryReplacing(child, dest)
                     installedNew += child.name
                 }
 
@@ -137,11 +156,11 @@ object ResourcePackManager {
                 val installedManifest = PiManifest.buildFromDirectory(target, includedRoots = newRoots)
                 PiManifest.writeAtomically(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME), installedManifest)
                 if (!fallbackBaseSha.isNullOrBlank()) {
-                    writeTextAtomically(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME), fallbackBaseSha)
+                    writePiMetadataAtomically(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME), fallbackBaseSha)
                 }
-                writeTextAtomically(File(baseDir, PiInstaller.PI_ROOTS_NAME), newRoots.joinToString("\n"))
-                writeTextAtomically(File(baseDir, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_CUSTOM)
-                writeTextAtomically(File(baseDir, PiInstaller.PI_MARKER_NAME), versionCode.toString())
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_ROOTS_NAME), newRoots.joinToString("\n"))
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_CUSTOM)
+                writePiMetadataAtomically(File(baseDir, PiInstaller.PI_MARKER_NAME), versionCode.toString())
 
                 committed = true
                 return ImportResult(fileCount = installedManifest.entries.size, rootEntries = newRoots)
@@ -164,7 +183,7 @@ object ResourcePackManager {
                 previousMetadata.forEach { (file, prevBytes) ->
                     runCatching {
                         if (prevBytes != null) {
-                            writeBytesAtomically(file, prevBytes)
+                            writePiMetadataBytesAtomically(file, prevBytes)
                         } else if (file.isFile && !file.delete()) {
                             throw IOException("Failed to delete newly created metadata file: ${file.name}")
                         }
@@ -182,14 +201,41 @@ object ResourcePackManager {
         }
     }
 
-    /** 若根下直接有 interface.json 则用根；否则若仅有一个子目录且含 interface.json 则剥离外层目录 */
-    private fun resolvePayloadRoot(staging: File): File {
-        if (File(staging, INTERFACE_JSON).isFile) return staging
-        val top = staging.listFiles().orEmpty().filterNot { it.name == "__MACOSX" }
-        if (top.size == 1 && top[0].isDirectory && File(top[0], INTERFACE_JSON).isFile) {
-            return top[0]
+    private fun hasRootAnchor(dir: File): Boolean =
+        File(dir, INTERFACE_JSON).isFile || File(dir, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME).isFile
+
+    /**
+     * 轻量热更包自动路由判定：
+     * 1. 含 `hotfix.json` 时一律走 `HotfixOverlayManager` 叠加到 `pi/hotfix/`；
+     * 2. 不含任何 `*.onnx` 模型且（`manifest.json` 标记为 lite/hotfix 或排除了模型，或现有 `pi/` 已含 ONNX 模型）时，
+     *    自动路由至 `pi/hotfix/` 以保护 31 MiB 内置 ONNX 模型不被清空；
+     * 3. 全量含模型自定义资源包及既有精简全量单测夹具维持原全量替换语义零退化。
+     */
+    private fun shouldRouteToHotfixOverlay(payloadRoot: File, existingPiRoot: File): Boolean {
+        if (File(payloadRoot, HotfixConstants.HOTFIX_MANIFEST_FILE_NAME).isFile) return true
+        if (containsOnnxFiles(payloadRoot)) return false
+        if (isLiteOrHotfixManifest(File(payloadRoot, MANIFEST_JSON))) return true
+        return containsOnnxFiles(existingPiRoot)
+    }
+
+    private fun containsOnnxFiles(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        return dir.walkTopDown().any { file ->
+            file.isFile &&
+                file.relativeTo(dir).invariantSeparatorsPath.substringBefore('/') !in PiInstaller.PROTECTED_ROOT_ENTRIES &&
+                file.name.lowercase(Locale.US).endsWith(".onnx")
         }
-        throw PiUnpackException("Resource archive is missing $INTERFACE_JSON")
+    }
+
+    private fun isLiteOrHotfixManifest(manifestFile: File): Boolean {
+        if (!manifestFile.isFile) return false
+        return runCatching {
+            val obj = lenientJson.parseToJsonElement(manifestFile.readText(Charsets.UTF_8)).jsonObject
+            val variant = obj["pack_variant"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US).orEmpty()
+            if (variant.contains("lite") || variant.contains("hotfix")) return@runCatching true
+            val excluded = obj["excluded_models"] as? JsonArray
+            excluded != null && excluded.isNotEmpty()
+        }.getOrDefault(false)
     }
 
     private fun validateInterfaceJson(file: File) {
@@ -203,14 +249,6 @@ object ResourcePackManager {
         }
     }
 
-    private fun moveEntry(src: File, dst: File) {
-        dst.deleteRecursively()
-        if (src.renameTo(dst)) return
-        // 同盘偶发 renameTo 失败（如部分 Android FUSE 外部存储）时退回复制再删
-        copyEntry(src, dst)
-        src.deleteRecursively()
-    }
-
     private fun copyEntry(src: File, dst: File) {
         dst.deleteRecursively()
         if (!src.copyRecursively(dst, overwrite = true)) {
@@ -218,28 +256,6 @@ object ResourcePackManager {
         }
     }
 
-    private fun writeTextAtomically(file: File, text: String) {
-        writeBytesAtomically(file, text.toByteArray(Charsets.UTF_8))
-    }
-
-    private fun writeBytesAtomically(file: File, bytes: ByteArray) {
-        if (file.isDirectory) {
-            throw IOException("Metadata path is a directory: ${file.absolutePath}")
-        }
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp.${System.nanoTime()}")
-        try {
-            tmp.writeBytes(bytes)
-            // POSIX/Android 上 renameTo 可原子覆写目标；仅失败时（如 Windows 既有文件）退回先删再改名
-            if (tmp.renameTo(file)) return
-            if (file.exists() && file.delete() && tmp.renameTo(file)) return
-            file.writeBytes(bytes)
-            tmp.delete()
-        } catch (t: Throwable) {
-            tmp.delete()
-            throw t
-        }
-    }
-
     private const val INTERFACE_JSON = "interface.json"
+    private const val MANIFEST_JSON = "manifest.json"
 }

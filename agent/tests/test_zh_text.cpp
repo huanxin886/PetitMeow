@@ -1,9 +1,6 @@
 #include "petit/zh_text.hpp"
 #include "petit/food_vision.hpp"
-#include "petit/harvest_catalog.hpp"
 #include "petit/intl_lexicon.hpp"
-#include "petit/shop_craft.hpp"
-#include "petit/tasks.hpp"
 
 #include <iostream>
 #include <string>
@@ -54,15 +51,25 @@ int main() {
     check_true(!petit::zh_text_matches("奇物百貨商店", "奇物商城", /*exact=*/true), "matches_exact_neg");
     check_true(petit::zh_text_matches("Radiant 銀鯧", "radiant 银鲳", true, true), "matches_ignore_case");
 
-    // 5. 集成链路验证：food_vision / intl_lexicon / shop_vision / tasks / harvest_catalog
+    // 5. L0/L1 集成链路验证：food_vision / food_overlay_cues / intl_lexicon
     check_true(petit::is_bag_full_texts({"背包空間不足，請清理"}), "food_vision_bag_full_tw");
     check_true(petit::is_no_stamina_texts({"沒有力氣使用工具"}), "food_vision_no_stamina_tw");
+    check_true(petit::is_coop_stamina_depleted_texts({"連線生機值已耗盡"}), "food_vision_coop_depleted_tw");
+    check_true(petit::is_miracle_food_confirm_texts({"難得烹飪出奇蹟般的美味"}), "food_vision_miracle_tw");
+    check_true(petit::is_miracle_confirm_button_text("繼續食用"), "food_vision_miracle_btn_tw");
+    check_true(petit::is_daily_card_overlay_texts({"種星月卡", "每日福利"}), "food_vision_daily_card_split_tw");
+    check_true(!petit::has_blocking_overlay_forbid_texts({"种星月卡", "每日福利", "剩余3天可前往续费"}),
+               "daily_card_low_days_exempt");
+    check_true(petit::has_blocking_overlay_forbid_texts({"种星月卡", "每日福利", "立即购买 ¥30"}),
+               "daily_card_purchase_forbid");
+    check_true(petit::has_startup_unsafe_overlay_texts({"隱私政策", "同意並繼續"}),
+               "startup_overlay_forbid_tw");
     check_true(petit::lexicon_matches_any("連線生機值已耗盡", petit::LexiconDomain::CoopStatus,
                                           petit::parse_client_locale("zh-TW")),
                "intl_lexicon_coop_tw");
-    check_eq(petit::normalize_fish_name("藍點銀鯧"), "蓝点银鲳", "normalize_fish_name_tw");
-    check_eq(petit::normalize_shop_text("馬鈴薯種子"), "土豆种子", "normalize_shop_text_tw");
-    check_eq(petit::HarvestCatalog::normalize_lookup_text("銀鯧 ×2"), "银鲳", "harvest_catalog_tw");
+    check_true(petit::lexicon_matches_any("Co-op stamina depleted", petit::LexiconDomain::CoopStatus,
+                                          petit::parse_client_locale("en")),
+               "intl_lexicon_coop_en");
 
     if (g_failed != 0) {
         std::cerr << "test_zh_text FAILED (" << g_failed << " failures)\n";

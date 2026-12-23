@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
@@ -114,6 +115,7 @@ class CustomWebhookProvider(
                     )
                     NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_http_status, resp.code),
+                        evidenceOverride = DeliveryEvidence.Failed("http_${resp.code}"),
                     )
                 }
             }

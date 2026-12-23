@@ -1,0 +1,187 @@
+{
+  "PetitUi_OpenPhoneMenu": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {
+      "mode": "phone_open"
+    },
+    "inverse": true,
+    "action": "DoNothing",
+    "max_hit": 4,
+    "timeout": 10000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitUi_PhoneAlreadyOpen",
+      "PetitUi_TapPhoneTrigger"
+    ],
+    "on_error": [
+      "PetitUi_OpenPhoneFallback"
+    ]
+  },
+  "PetitUi_PhoneAlreadyOpen": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {
+      "mode": "phone_open"
+    },
+    "action": "DoNothing",
+    "post_delay": 300
+  },
+  "PetitUi_TapPhoneTrigger": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {
+      "mode": "world_hud"
+    },
+    "action": "Click",
+    "target": [46, 18, 36, 36],
+    "max_hit": 3,
+    "post_delay": 800,
+    "timeout": 6000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitUi_PhoneAlreadyOpen"
+    ],
+    "on_error": [
+      "PetitUi_OpenPhoneFallback"
+    ]
+  },
+  "PetitUi_OpenPhoneFallback": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "open_phone"
+    },
+    "max_hit": 3,
+    "post_delay": 600,
+    "timeout": 10000,
+    "next": [
+      "PetitUi_PhoneAlreadyOpen"
+    ],
+    "on_error": [
+      "PetitUi_GuardOverlayFallback"
+    ]
+  },
+  "PetitUi_DismissRewardPopup": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {
+      "mode": "reward_popup"
+    },
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "dismiss_reward"
+    },
+    "max_hit": 30,
+    "post_delay": 450,
+    "timeout": 6000
+  },
+  "PetitUi_GuardOverlay": {
+    "recognition": "OCR",
+    "roi": [160, 80, 960, 560],
+    "expected": [
+      "重新连接",
+      "网络断开",
+      "连接断开",
+      "服务器断开",
+      "月卡福利",
+      "通行证",
+      "纪行",
+      "好友互动",
+      "来电"
+    ],
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "guard_all"
+    },
+    "max_hit": 10,
+    "post_delay": 600,
+    "timeout": 10000
+  },
+  "PetitUi_GuardOverlayFallback": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "guard_all"
+    },
+    "max_hit": 3,
+    "post_delay": 600,
+    "timeout": 10000
+  },
+  "PetitUi_AbortAfterGuard": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "abort_after_guard"
+    },
+    "max_hit": 3,
+    "post_delay": 300,
+    "timeout": 10000
+  },
+  "PetitUi_ReturnWorldHud": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "max_hit": 6,
+    "timeout": 10000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitUi_IsWorldHud",
+      "PetitUi_ClosePanelX"
+    ],
+    "on_error": [
+      "PetitUi_ReturnWorldHudFallback"
+    ]
+  },
+  "PetitUi_IsWorldHud": {
+    "recognition": "Custom",
+    "custom_recognition": "PetitSafeClaimButtonReco",
+    "custom_recognition_param": {
+      "mode": "world_hud"
+    },
+    "action": "DoNothing"
+  },
+  "PetitUi_ClosePanelX": {
+    "recognition": "TemplateMatch",
+    "template": "ui/close_x.png",
+    "threshold": 0.75,
+    "roi": [0, 0, 1280, 160],
+    "action": "Click",
+    "max_hit": 5,
+    "post_delay": 500,
+    "timeout": 1800,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitUi_IsWorldHud",
+      "PetitUi_ClosePanelX"
+    ],
+    "on_error": [
+      "PetitUi_ReturnWorldHudFallback"
+    ]
+  },
+  "PetitUi_ReturnWorldHudFallback": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "return_hud"
+    },
+    "max_hit": 3,
+    "post_delay": 600,
+    "timeout": 10000,
+    "next": [
+      "PetitUi_IsWorldHud"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  }
+}

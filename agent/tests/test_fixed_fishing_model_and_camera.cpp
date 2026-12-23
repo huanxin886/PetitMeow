@@ -13,10 +13,10 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
-#include "petit/fish_onnx.hpp"
 #include "petit/fixed_fishing_helper.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
@@ -290,7 +290,7 @@ petit::Image make_inland_river_frame(bool idle_tag, bool with_gold_fish) {
 }
 
 void draw_cast_button_backdrop(petit::Image& img, const petit::CoordMapper& mapper) {
-    // 模拟手游右下角半透明暗灰按键底盘与周边，避免暖沙滩背景触发 CastButtonWatcher 环境暖色静态拦截。
+    // 模拟手游右下角半透明暗灰按键底盘与周边。
     const petit::Point c = mapper.cast_stick_center();
     const double s = mapper.scale();
     const int rad = static_cast<int>(std::ceil(115.0 * s));
@@ -298,17 +298,32 @@ void draw_cast_button_backdrop(petit::Image& img, const petit::CoordMapper& mapp
                       75, 72, 65);
 }
 
+petit::Image make_fixed_bite_icon_tpl() {
+    petit::Image tpl(26, 34, 3);
+    tpl.fill_bgr(50, 169, 218);
+    for (int y = 0; y < 34; ++y) {
+        for (int x = 0; x < 26; ++x) {
+            const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+            if (d <= 9.5) tpl.set_bgr(x, y, 104, 213, 243);
+        }
+    }
+    tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+    tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+    tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+    tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+    tpl.set_bgr(15, 8, 104, 213, 243);
+    return tpl;
+}
+
 void draw_bite_ring(petit::Image& img, const petit::CoordMapper& mapper) {
     draw_cast_button_backdrop(img, mapper);
-    const petit::Point c = mapper.cast_stick_center();
-    const double s = mapper.scale();
-    const int rad = static_cast<int>(std::ceil(82.0 * s)) + 1;
-    for (int y = std::max(0, c.y - rad); y <= std::min(img.height() - 1, c.y + rad); ++y) {
-        for (int x = std::max(0, c.x - rad); x <= std::min(img.width() - 1, c.x + rad); ++x) {
-            const double d = std::hypot(static_cast<double>(x - c.x), static_cast<double>(y - c.y));
-            if (d >= 62.0 * s && d <= 80.0 * s) {
-                img.set_bgr(x, y, 75, 215, 248);
-            }
+    const petit::Image tpl = make_fixed_bite_icon_tpl();
+    const int ox = 560;
+    const int oy = 250;
+    for (int y = 0; y < tpl.height(); ++y) {
+        for (int x = 0; x < tpl.width(); ++x) {
+            const std::uint8_t* p = tpl.ptr(x, y);
+            img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
         }
     }
 }
@@ -371,6 +386,7 @@ PETIT_TEST(FixedFishingWaitOnlyCastsWhenConfirmedFishShadowAppears) {
     FixedRecordingTouch touch_be;
     petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(make_fixed_bite_icon_tpl()));
     petit::FoodVision food;
     petit::DialogueDetector dialogue;
     FixedTagHud hud;
@@ -609,7 +625,7 @@ PETIT_TEST(FixedFishingMissingFishModelWarnsAndRefusesBlindCast) {
 
     bool saw_missing_model_warn = false;
     for (const auto& l : logs) {
-        if (l.find("[warn]") != std::string::npos && l.find("fish_det.onnx") != std::string::npos) {
+        if (l.rfind("@@PETIT:WARN@@ ", 0) == 0 && l.find("fish_det.onnx") != std::string::npos) {
             saw_missing_model_warn = true;
         }
     }
@@ -911,7 +927,7 @@ PETIT_TEST(FixedFishingPostCatchRecenterWaterYawAndPitchSignedAndBounded) {
 
         bool saw_warn = false;
         for (const auto& l : logs) {
-            if (l.find("[warn]") != std::string::npos && l.find("未在视野周边检测到足够水面") != std::string::npos) {
+            if (l.rfind("@@PETIT:WARN@@ ", 0) == 0 && l.find("未在视野周边检测到足够水面") != std::string::npos) {
                 saw_warn = true;
             }
         }
@@ -971,6 +987,7 @@ PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetr
     FixedRecordingTouch touch_be;
     petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(make_fixed_bite_icon_tpl()));
     petit::FoodVision food;
     petit::DialogueDetector dialogue;
     FixedTagHud hud;
@@ -1233,6 +1250,7 @@ PETIT_TEST(FixedFishingFiveCastDriftWithTouchSlopAndOneFrameLagRecenter) {
         FixedRecordingTouch touch_be;
         petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(make_fixed_bite_icon_tpl()));
         petit::FoodVision food;
         petit::DialogueDetector dialogue;
         FixedTagHud hud;
@@ -1731,6 +1749,7 @@ PETIT_TEST(FixedFishingRejectsBehindAndSideFishAndAlignsBodyAfterCatch) {
         FixedRecordingTouch touch_be;
         petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(make_fixed_bite_icon_tpl()));
         petit::FoodVision food;
         petit::DialogueDetector dialogue;
         FixedTagHud hud;

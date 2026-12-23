@@ -1,12 +1,16 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.MultipartBody
@@ -15,6 +19,7 @@ import timber.log.Timber
 class TelegramProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "Telegram"
@@ -46,7 +51,24 @@ class TelegramProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val payload = NotificationChannelFormatters.formatTelegramHtml(report)
         if (image == null) {
@@ -55,12 +77,17 @@ class TelegramProvider(
         return sendPrimaryThenAttach(
             sendPrimary = { sendMessage(text = payload.text, parseMode = payload.parseMode, settings = settings) },
             canAttachImage = canAttachImage,
+            deliveryGuard = deliveryGuard,
             attach = { sendPhoto(image, settings) },
         )
     }
 
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.telegramBotToken.trim().takeIf(String::isNotEmpty)
+
     private suspend fun sendPhoto(image: NotificationImage, settings: NotificationSettings) {
-        val botToken = settings.telegramBotToken.takeIf { it.isNotEmpty() } ?: return
+        val botToken = resolveBotToken(settings) ?: return
         val chatId = settings.telegramChatId.takeIf { it.isNotEmpty() } ?: return
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -70,17 +97,21 @@ class TelegramProvider(
             }
             .addFormDataPart("photo", image.fileName, image.toRequestBody())
             .build()
-        runCatching {
+        try {
             httpClient.postMultipart("https://api.telegram.org/bot$botToken/sendPhoto", body)
                 .use { response ->
                     val responseBody = response.body.string()
                     val ok = runCatching { providerJson.decodeFromString<TelegramResponse>(responseBody).ok }
                         .getOrDefault(false)
                     if (!response.isSuccessful || !ok) {
-                        Timber.w("Telegram sendPhoto rejected: HTTP %d, body=%s", response.code, responseBody)
+                        Timber.w("Telegram sendPhoto rejected: HTTP %d, ok=%s", response.code, ok)
                     }
                 }
-        }.onFailure { Timber.e(it, "Telegram sendPhoto failed") }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Telegram sendPhoto failed (%s)", t.javaClass.simpleName)
+        }
     }
 
     private suspend fun sendMessage(
@@ -88,13 +119,15 @@ class TelegramProvider(
         parseMode: String?,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.telegramBotToken.takeIf { it.isNotEmpty() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_telegram_token_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         val chatId = settings.telegramChatId.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_telegram_chat_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
 
         val url = "https://api.telegram.org/bot$botToken/sendMessage"
@@ -107,23 +140,30 @@ class TelegramProvider(
             ),
         )
 
-        return runCatching {
+        return try {
             httpClient.post(url, body).use { response ->
                 val responseBody = response.body.string()
-                if (response.isSuccessful &&
+                val ok = runCatching {
                     providerJson.decodeFromString<TelegramResponse>(responseBody).ok
-                ) {
+                }.getOrDefault(false)
+                if (response.isSuccessful && ok) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w("Telegram rejected: HTTP %d, body=%s", response.code, responseBody)
+                    Timber.w("Telegram rejected: HTTP %d, ok=%s", response.code, ok)
                     NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_http_status, response.code),
+                        evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                     )
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "Telegram send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Telegram send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 

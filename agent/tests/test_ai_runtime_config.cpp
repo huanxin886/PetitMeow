@@ -341,6 +341,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     ScopedEnvVar e5("PETIT_MODEL_PRECISION_BEACH_SEG", "fp16");
     ScopedEnvVar e6("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "int8");
     ScopedEnvVar e7("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "fp32");
+    ScopedEnvVar e8("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "int8");
 
     const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/8);
     EXPECT_EQ(opts.coastal_seg_precision, std::string("int8"));
@@ -350,10 +351,11 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     EXPECT_EQ(opts.beach_seg_precision, std::string("fp16"));
     EXPECT_EQ(opts.beachcombing_det_precision, std::string("int8"));
     EXPECT_EQ(opts.beachcombing_det_crop_precision, std::string("fp32"));
+    EXPECT_EQ(opts.chop_viewgen_seg_precision, std::string("int8"));
     EXPECT_TRUE(opts.enable_beach_seg);
     EXPECT_TRUE(opts.load_beachcombing_detectors);
 
-    // 验证仓库内置的全部 7 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
+    // 验证仓库内置的全部 9 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
     const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
     if (fs::is_directory(repo_res / "model")) {
         petit::ResourceResolver resolver(repo_res, fs::path{});
@@ -365,11 +367,12 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
             {"coastal", "coastal_seg"},
             {"detect/fishing", "fish_det"},
             {"coastal", "reticle_cls"},
-            {"inland", "inland_seg"},
-            {"inland", "inland_seg_v4"},
+            {"inland", "inland_seg_v7"},
             {"coastal", "beach_seg"},
             {"detect/beachcombing", "beachcombing_det"},
             {"detect/beachcombing", "beachcombing_det_crop"},
+            {"tree", "chop_tile_seg"},
+            {"tree", "chop_viewgen_seg"},
         };
         for (const auto& e : kEntries) {
             const auto v_fp32 = petit::resolve_model_variant(resolver, e.dir, e.stem, "fp32");
@@ -398,7 +401,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     EXPECT_EQ(v_legacy.resolved, petit::ModelPrecision::Int8);
     EXPECT_FALSE(v_legacy.fell_back);
 
-    // 验证 CoastalAiBundle 默认加载 v7，按需单实例切换 v6/v4（切换时释放旧实例），并在缺失时按 所选->v7->v6->v4 回退。
+    // 验证 CoastalAiBundle 内陆分割统一收口为现役主力 inland_seg_v7（历史 v6/v4 参数亦收口至 v7）。
     if (fs::is_directory(repo_res / "model") && petit::OrtRuntime::instance().available()) {
         petit::ResourceResolver resolver(repo_res, fs::path{});
         petit::CoastalAiLoadOptions opts{};
@@ -413,76 +416,34 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         EXPECT_EQ(bundle.active_inland_version(), std::string("v7"));
         EXPECT_EQ(bundle.load_report().active_inland_version, std::string("v7"));
         // 宿主机 ORT 1.17.1 若不支持 int8 模型的 opset 5，则自动回退到同版本 fp32 模型。
-        const bool v7_int8_ok = (bundle.load_report().inland_seg.filename == "inland_seg_v7_int8.onnx");
-        EXPECT_TRUE(v7_int8_ok || bundle.load_report().inland_seg.filename == "inland_seg_v7.onnx");
+        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_v7_int8.onnx" ||
+                    bundle.load_report().inland_seg.filename == "inland_seg_v7.onnx");
         EXPECT_EQ(bundle.inland_seg.input_width(), petit::InlandSegmenterAI::kInputW);
         EXPECT_EQ(bundle.inland_seg.input_height(), petit::InlandSegmenterAI::kInputH);
 
-        bool used_v4 = false;
+        bool used_v4 = true;
         std::string active_ver;
-        bool fell_back = false;
+        bool fell_back = true;
         const auto* seg_v7 = bundle.resolve_inland_segmenter("v7", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
         EXPECT_EQ(seg_v7, &bundle.inland_seg);
         EXPECT_FALSE(used_v4);
         EXPECT_EQ(active_ver, std::string("v7"));
         EXPECT_FALSE(fell_back);
 
-        const auto* seg_v6 = bundle.resolve_inland_segmenter("v6", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
-        EXPECT_EQ(seg_v6, &bundle.inland_seg);
+        // 历史配置键 "v6" / "v4" 自动收口至现役唯一主力 v7，不触发多版本重载。
+        EXPECT_EQ(petit::normalize_inland_line_model("v6"), std::string("v7"));
+        EXPECT_EQ(petit::normalize_inland_line_model("v4"), std::string("v7"));
+        EXPECT_EQ(petit::normalize_inland_line_model("unknown_ver"), std::string(""));
+        const auto* seg_legacy = bundle.resolve_inland_segmenter("v4", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
+        EXPECT_EQ(seg_legacy, &bundle.inland_seg);
         EXPECT_FALSE(used_v4);
-        EXPECT_EQ(active_ver, std::string("v6"));
-        EXPECT_FALSE(fell_back);
-        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_int8.onnx" ||
-                    bundle.load_report().inland_seg.filename == "inland_seg.onnx");
-
-        const auto* seg_v4 = bundle.resolve_inland_segmenter("v4", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
-        EXPECT_EQ(seg_v4, &bundle.inland_seg);
-        EXPECT_TRUE(used_v4);
-        EXPECT_EQ(active_ver, std::string("v4"));
-        EXPECT_FALSE(fell_back);
-        EXPECT_EQ(bundle.inland_seg.input_width(), petit::InlandSegmenterAI::kV4InputW);
-        EXPECT_EQ(bundle.inland_seg.input_height(), petit::InlandSegmenterAI::kV4InputH);
-        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_v4_int8.onnx" ||
-                    bundle.load_report().inland_seg.filename == "inland_seg_v4.onnx");
-        if (bundle.load_report().inland_seg.filename == "inland_seg_v4_int8.onnx") {
-            EXPECT_EQ(bundle.load_report().inland_seg.resolved, petit::ModelPrecision::Int8);
-        }
+        EXPECT_EQ(active_ver, std::string("v7"));
 
         petit::Image frame(640, 360, petit::PixelFormat::BGR24, 0);
         frame.fill_bgr(140, 110, 60);
-        const auto out_v4 = seg_v4->segment(frame.view(), 640, 360);
-        EXPECT_TRUE(out_v4.has_value());
-        EXPECT_TRUE(out_v4->from_onnx);
-        EXPECT_EQ(out_v4->num_classes, 3);
-        EXPECT_EQ(out_v4->grid_width, petit::InlandSegmenterAI::kV4InputW);
-        EXPECT_EQ(out_v4->grid_height, petit::InlandSegmenterAI::kV4InputH);
-        EXPECT_TRUE(out_v4->soil_mask.empty());
-
-        // 切回 v7，验证单实例回切与 4 类输出。
-        const auto* seg_v7_again = bundle.resolve_inland_segmenter("v7", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
-        EXPECT_EQ(seg_v7_again, &bundle.inland_seg);
-        EXPECT_FALSE(used_v4);
-        EXPECT_EQ(active_ver, std::string("v7"));
-        EXPECT_FALSE(fell_back);
-        const auto out_v7 = seg_v7_again->segment(frame.view(), 640, 360);
+        const auto out_v7 = seg_v7->segment(frame.view(), 640, 360);
         EXPECT_TRUE(out_v7.has_value());
+        EXPECT_TRUE(out_v7->from_onnx);
         EXPECT_EQ(out_v7->num_classes, 4);
-
-        // 缺失 v7 时自动回退 v6，并报告 fell_back=true。
-        const fs::path v6_only_root = tmp.path / "inland_v6_fallback";
-        fs::create_directories(v6_only_root / "model/inland");
-        fs::copy_file(repo_res / "model/inland/inland_seg_int8.onnx",
-                      v6_only_root / "model/inland/inland_seg_int8.onnx",
-                      fs::copy_options::overwrite_existing);
-        fs::copy_file(repo_res / "model/inland/inland_seg.onnx",
-                      v6_only_root / "model/inland/inland_seg.onnx",
-                      fs::copy_options::overwrite_existing);
-        petit::ResourceResolver v6_resolver(v6_only_root, fs::path{});
-        petit::CoastalAiBundle fb_bundle;
-        std::vector<std::string> fb_warns;
-        EXPECT_TRUE(fb_bundle.load_from_resolver_with_options(v6_resolver, opts, &fb_warns));
-        EXPECT_EQ(fb_bundle.active_inland_version(), std::string("v6"));
-        EXPECT_TRUE(fb_bundle.load_report().inland_seg.fell_back);
-        EXPECT_FALSE(fb_warns.empty());
     }
 }

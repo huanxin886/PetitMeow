@@ -2,20 +2,34 @@ package com.aliothmoon.maafw.di
 
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.AndroidBotForegroundBridge
+import com.aliothmoon.maafw.bot.BotCommandRouter
+import com.aliothmoon.maafw.bot.BotControlPort
+import com.aliothmoon.maafw.bot.BotForegroundBridge
+import com.aliothmoon.maafw.bot.BotForegroundCoordinator
+import com.aliothmoon.maafw.bot.BotPlatformIds
+import com.aliothmoon.maafw.bot.BotStatusProvider
+import com.aliothmoon.maafw.bot.BotTokenVault
+import com.aliothmoon.maafw.bot.BotWebSocketConnector
+import com.aliothmoon.maafw.bot.DefaultBotControlPort
+import com.aliothmoon.maafw.bot.OkHttpBotWebSocketConnector
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.FishingReportSummaryCollector
 import com.aliothmoon.maafw.notification.NotificationCenter
+import com.aliothmoon.maafw.notification.NotificationEventBridge
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import io.github.huanxin886.petitmeow.core.notification.NotificationRateLimiter
 import com.aliothmoon.maafw.notification.live.FocusSequenceStore
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationFactory
@@ -37,18 +51,12 @@ import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
 import com.aliothmoon.maafw.notification.provider.WeChatClawBotProvider
 import com.aliothmoon.maafw.notification.qqbot.AndroidQqBotGatewayForegroundBridge
-import com.aliothmoon.maafw.notification.qqbot.DefaultQqBotRemoteControlPort
-import com.aliothmoon.maafw.notification.qqbot.OkHttpQqBotWebSocketConnector
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiEndpoints
 import com.aliothmoon.maafw.notification.qqbot.QqBotCommandHandler
-import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayForegroundBridge
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
-import com.aliothmoon.maafw.notification.qqbot.QqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
-import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
@@ -61,9 +69,16 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
+import timber.log.Timber
 
 val notificationModule = module {
-    single { NotificationSettingsManager(androidContext()) }
+    single { BotTokenVault.create(androidContext()) }
+    single { NotificationSettingsManager(androidContext(), botTokenVault = get()) }
+    single {
+        NotificationRateLimiter(
+            onOverflow = { msg -> Timber.w("NotificationRateLimiter: %s", msg) },
+        )
+    }
     single { RunEventNotifier(androidContext(), get()) }
 
     // 运行通知的三种展示方式：前台服务按它们拼进度通知，通知设置页读能力、发测试
@@ -74,7 +89,7 @@ val notificationModule = module {
     single { XmsfNetworkGate(androidContext(), get(), get(named<AppCoroutineScope>())) }
     single { RunNotificationTester(androidContext(), get(), get(), get(), get(named<AppCoroutineScope>())) }
 
-    // QQ 官方 Bot 加密凭据、API v2 客户端与私聊指令 WebSocket 网关
+    // 统一 Bot 分层：状态快照、远程控制端口、指令路由、WS 连接器与多 Bot 前台保活协调器
     single { QqBotSecretStore.create(androidContext()) }
     single { QqBotTokenManager(get()) }
     single { QqBotApiClient(httpClient = get(), tokenManager = get()) }
@@ -84,7 +99,7 @@ val notificationModule = module {
         val profitEstimator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
             FishProfitEstimator.fromAssets(context)
         }
-        QqBotStatusSnapshotProvider.create(
+        BotStatusProvider.create(
             progressAggregator = get(),
             runnerPort = get(),
             servicePort = get(),
@@ -100,9 +115,9 @@ val notificationModule = module {
             },
         )
     }
-    single<QqBotRemoteControlPort> {
+    single<BotControlPort> {
         val renderer = get<LocalizedTextRenderer>()
-        DefaultQqBotRemoteControlPort(
+        DefaultBotControlPort(
             configurationStore = get(),
             runLauncherProvider = { get() },
             runnerPort = get(),
@@ -110,8 +125,17 @@ val notificationModule = module {
             renderText = renderer::render,
         )
     }
-    single<QqBotWebSocketConnector> { OkHttpQqBotWebSocketConnector(get()) }
-    single<QqBotGatewayForegroundBridge> { AndroidQqBotGatewayForegroundBridge(androidContext()) }
+    single<BotWebSocketConnector> { OkHttpBotWebSocketConnector(get()) }
+    single<BotForegroundBridge> { AndroidBotForegroundBridge(androidContext()) }
+    single {
+        val renderer = get<LocalizedTextRenderer>()
+        BotCommandRouter(
+            statusProvider = get(),
+            controlPort = get(),
+            appVersion = BuildConfig.VERSION_NAME,
+            renderText = renderer::render,
+        )
+    }
     single {
         val renderer = get<LocalizedTextRenderer>()
         QqBotCommandHandler(
@@ -121,6 +145,7 @@ val notificationModule = module {
             renderText = renderer::render,
             isGatewayOnline = { get<QqBotGatewayManager>().state.value.isOnline },
             remoteControlPort = get(),
+            router = get(),
         )
     }
     single {
@@ -131,12 +156,14 @@ val notificationModule = module {
             apiClient = get(),
             commandHandler = get(),
             wsConnector = get(),
-            foregroundBridge = get(),
+            foregroundBridge = AndroidQqBotGatewayForegroundBridge(androidContext()) {
+                get<BotForegroundCoordinator>()
+            },
             appScope = get(named<AppCoroutineScope>()),
         )
     }
 
-    // 跨渠道统一远程指令引擎与 Telegram / Discord / KOOK 双向指令监听器（全部默认关闭，零静默联网）
+    // 跨渠道统一远程指令门面与 Telegram / Discord / KOOK / WeChat 双向指令监听器（全部默认关闭，零静默联网）
     single {
         val renderer = get<LocalizedTextRenderer>()
         RemoteCommandEngine(
@@ -144,6 +171,7 @@ val notificationModule = module {
             remoteControlPort = get(),
             appVersion = BuildConfig.VERSION_NAME,
             renderText = renderer::render,
+            router = get(),
         )
     }
     single {
@@ -152,6 +180,7 @@ val notificationModule = module {
             settingsManager = get(),
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
+            tokenStore = get<BotTokenVault>().telegramStore,
         )
     }
     single {
@@ -161,6 +190,7 @@ val notificationModule = module {
             settingsManager = get(),
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
+            tokenStore = get<BotTokenVault>().discordStore,
         )
     }
     single {
@@ -170,6 +200,7 @@ val notificationModule = module {
             settingsManager = get(),
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
+            tokenStore = get<BotTokenVault>().kookStore,
         )
     }
     single { WeChatSecretStore.create(androidContext()) }
@@ -185,21 +216,39 @@ val notificationModule = module {
             sessionController = get(),
         )
     }
+    single {
+        BotForegroundCoordinator(
+            bridges = listOf(
+                get<QqBotGatewayManager>(),
+                get<WeChatCommandListener>(),
+                get<TelegramCommandListener>(),
+                get<DiscordCommandListener>(),
+                get<KookCommandListener>(),
+            ),
+            foregroundBridge = get(),
+            appScope = get(named<AppCoroutineScope>()),
+            settingsManager = get(),
+            onForegroundChangedHook = { active, degraded ->
+                get<QqBotGatewayManager>().onForegroundServiceStateChanged(active = active, degraded = degraded)
+            },
+        )
+    }
 
     single {
         val http = get<HttpClientHelper>()
         val settings = get<NotificationSettingsManager>()
         val qqBotSecretStore = get<QqBotSecretStore>()
         val weChatSecretStore = get<WeChatSecretStore>()
+        val botTokenVault = get<BotTokenVault>()
         val renderer = get<LocalizedTextRenderer>()
         ExternalNotificationService(
             settingsManager = settings,
             providerList = listOf(
                 ServerChanProvider(http, settings),
-                TelegramProvider(http, settings),
-                DiscordProvider(http, settings),
+                TelegramProvider(http, settings, botTokenVault.telegramStore),
+                DiscordProvider(http, settings, botTokenVault.discordStore),
                 DingTalkProvider(http, settings),
-                KookProvider(http, settings),
+                KookProvider(http, settings, botTokenVault.kookStore),
                 DiscordWebhookProvider(http, settings),
                 SmtpProvider(settings),
                 BarkProvider(http, settings),
@@ -225,9 +274,14 @@ val notificationModule = module {
                 when (providerId) {
                     QqBotApiEndpoints.PROVIDER_ID -> qqBotSecretStore.secretFingerprint()
                     WeChatSessionController.PROVIDER_ID -> weChatSecretStore.tokenFingerprintFlow.value
+                    BotPlatformIds.TELEGRAM,
+                    BotPlatformIds.DISCORD,
+                    BotPlatformIds.KOOK,
+                    -> botTokenVault.fingerprint(providerId)
                     else -> ""
                 }
             },
+            rateLimiter = get(),
         )
     }
 
@@ -241,6 +295,7 @@ val notificationModule = module {
             renderText = renderer::render,
             appScope = get(named<AppCoroutineScope>()),
             policyRevisions = center.policyRevisions,
+            rateLimiter = get(),
         )
     }
 
@@ -276,9 +331,11 @@ val notificationModule = module {
                         ?.fishName,
                 )
             },
-            observerScope = kotlinx.coroutines.CoroutineScope(
-                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-            ),
+            timingBottlenecksProvider = {
+                NotificationEventBridge.extractTopBottlenecks(LiveRunMetricsBus.state.value, limit = 2)
+            },
+            rateLimiter = get(),
+            observerScope = get(named<AppCoroutineScope>()),
         )
     }
 }

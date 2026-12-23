@@ -5,19 +5,32 @@ import com.aliothmoon.maafw.notification.provider.DeliveryAbortedByGuardExceptio
 import com.aliothmoon.maafw.notification.provider.NotificationSendResult
 import com.aliothmoon.maafw.notification.provider.WeChatClawBotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotKeyValueStore
+import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatClawBotApiClient
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSendResult
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionPhase
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionSnapshot
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatUpdatesResult
+import com.aliothmoon.maafw.security.CredentialCipher
+import com.aliothmoon.maafw.util.HttpClientHelper
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -29,11 +42,13 @@ class Unit5StarOrderAndWeChatSyncTest {
     private class InMemoryKvStore : QqBotKeyValueStore {
         private val map = LinkedHashMap<String, String>()
         override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String) {
+        override fun putString(key: String, value: String): Boolean {
             map[key] = value
+            return true
         }
-        override fun remove(key: String) {
+        override fun remove(key: String): Boolean {
             map.remove(key)
+            return true
         }
     }
 
@@ -259,7 +274,7 @@ class Unit5StarOrderAndWeChatSyncTest {
         coEvery { settingsManager.current() } returns settings
 
         val apiClient = mockk<WeChatClawBotApiClient>()
-        coEvery { apiClient.sendMessage(any(), any(), any(), any()) } returns WeChatSendResult(ok = true, messageId = "m1")
+        coEvery { apiClient.sendMessage(any(), any(), any(), any(), any()) } returns WeChatSendResult(ok = true, messageId = "m1")
 
         val provider = WeChatClawBotProvider(apiClient, settingsManager, secretStore, controller)
         val longReport = NotificationReport(
@@ -270,7 +285,7 @@ class Unit5StarOrderAndWeChatSyncTest {
             logTail = List(60) { idx -> "Line $idx: " + "X".repeat(50) },
         )
 
-        // Abort on second chunk (segmentIndex == 1)
+        // Abort on second chunk (segmentIndex == 1) and enforce R1 noRedirectNoRetry=true when deliveryGuard is present
         var aborted = false
         try {
             provider.send(
@@ -282,10 +297,10 @@ class Unit5StarOrderAndWeChatSyncTest {
             aborted = true
         }
         assertTrue(aborted)
-        coVerify(exactly = 1) { apiClient.sendMessage(any(), any(), any(), any()) }
+        coVerify(exactly = 1) { apiClient.sendMessage(any(), any(), any(), any(), eq(true)) }
 
         // Remote REVOKED transitions controller to REVOKED
-        coEvery { apiClient.sendMessage(any(), any(), any(), any()) } returns WeChatSendResult(
+        coEvery { apiClient.sendMessage(any(), any(), any(), any(), any()) } returns WeChatSendResult(
             ok = false,
             revoked = true,
             errorCode = "revoked",
@@ -304,7 +319,7 @@ class Unit5StarOrderAndWeChatSyncTest {
 
         // P1 #2 regression: failure on chunk 2 reports DeliveryEvidence.Partial(1, total)
         var callCount = 0
-        coEvery { apiClient.sendMessage(any(), any(), any(), any()) } answers {
+        coEvery { apiClient.sendMessage(any(), any(), any(), any(), any()) } answers {
             callCount++
             if (callCount == 1) {
                 WeChatSendResult(ok = true, messageId = "m_chunk_1")
@@ -317,6 +332,133 @@ class Unit5StarOrderAndWeChatSyncTest {
         val evidence = partialRes.toEvidence()
         assertTrue(evidence is DeliveryEvidence.Partial)
         assertEquals(1, (evidence as DeliveryEvidence.Partial).acceptedSegments)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `WeChatCommandListener restarts polling and clears REVOKED on in-place token rebind with same host and owner`() = runTest {
+        val secretStore = WeChatSecretStore(InMemoryKvStore(), PassThroughCipher())
+        val controller = WeChatSessionController(secretStore)
+        assertTrue(controller.saveToken("old-token"))
+
+        val settings = NotificationSettings(
+            wechatCommandListenerEnabled = "true",
+            wechatApiBaseUrl = "https://claw.example.com",
+            wechatOwnerUserId = "owner_same",
+        )
+        val settingsFlow = MutableStateFlow(settings)
+        val settingsManager = mockk<NotificationSettingsManager>()
+        every { settingsManager.settings } returns settingsFlow
+        coEvery { settingsManager.current() } answers { settingsFlow.value }
+
+        val revokedFetched = CompletableDeferred<Unit>()
+        val reboundFetched = CompletableDeferred<Unit>()
+        val apiClient = mockk<WeChatClawBotApiClient>()
+        coEvery { apiClient.fetchUpdates(any(), eq("old-token"), any()) } answers {
+            revokedFetched.complete(Unit)
+            WeChatUpdatesResult(ok = false, nextCursor = "", revoked = true, httpCode = 401)
+        }
+        coEvery { apiClient.fetchUpdates(any(), eq("new-rebound-token"), any()) } answers {
+            reboundFetched.complete(Unit)
+            WeChatUpdatesResult(ok = true, nextCursor = "cursor-2", httpCode = 200)
+        }
+
+        val listener = WeChatCommandListener(
+            apiClient = apiClient,
+            secretStore = secretStore,
+            settingsManager = settingsManager,
+            engine = mockk<RemoteCommandEngine>(relaxed = true),
+            appScope = backgroundScope,
+            pollIntervalMs = 50L,
+            sessionController = controller,
+        )
+        try {
+            listener.startWatching()
+            runCurrent()
+            revokedFetched.await()
+            runCurrent()
+
+            assertTrue(listener.bindingSuspended.value)
+            assertFalse(listener.running.value)
+            assertEquals(WeChatSessionPhase.REVOKED, controller.snapshot.value.phase)
+
+            // Same host & owner, in-place token rebind (hasToken stays true -> true)
+            assertTrue(controller.saveToken("new-rebound-token"))
+            runCurrent()
+            reboundFetched.await()
+
+            assertFalse(listener.bindingSuspended.value)
+            assertTrue(listener.running.value)
+            assertEquals(WeChatSessionPhase.BOUND, controller.snapshot.value.phase)
+            coVerify(atLeast = 1) { apiClient.fetchUpdates(any(), eq("new-rebound-token"), any()) }
+        } finally {
+            listener.stop()
+        }
+    }
+
+    @Test
+    fun `WeChatClawBotApiClient routes sendMessage through postNoRedirectNoRetry when requested`() = runTest {
+        val httpClient = mockk<HttpClientHelper>()
+        fun okResponse(url: String): Response = Response.Builder()
+            .request(Request.Builder().url(url).build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body("""{"message_id":"msg_ok"}""".toResponseBody("application/json".toMediaType()))
+            .build()
+        coEvery { httpClient.postNoRedirectNoRetry(any(), any(), any(), any()) } answers {
+            okResponse("https://claw.example.com/sendmessage")
+        }
+        coEvery { httpClient.post(any(), any(), any(), any()) } answers {
+            okResponse("https://claw.example.com/sendmessage")
+        }
+
+        val client = WeChatClawBotApiClient(httpClient)
+        val autoRes = client.sendMessage(
+            baseUrl = "https://claw.example.com",
+            botToken = "tok-auto",
+            recipientId = "user_1",
+            text = "hello",
+            noRedirectNoRetry = true,
+        )
+        assertTrue(autoRes.ok)
+        coVerify(exactly = 1) { httpClient.postNoRedirectNoRetry(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { httpClient.post(any(), any(), any(), any()) }
+
+        val manualRes = client.sendMessage(
+            baseUrl = "https://claw.example.com",
+            botToken = "tok-manual",
+            recipientId = "user_1",
+            text = "hello",
+            noRedirectNoRetry = false,
+        )
+        assertTrue(manualRes.ok)
+        coVerify(exactly = 1) { httpClient.post(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `NotificationSettingsManager preserves undecrypted ciphertext across migration and value write`() {
+        val cipherA = CredentialCipher.inMemoryForTest()
+        val cipherB = CredentialCipher.inMemoryForTest()
+        val encryptedWithA = cipherA.encrypt("smtp-secret-from-a")
+        val stored = NotificationSettings(
+            smtpPassword = encryptedWithA,
+            serverChanSendKey = "SCT_LEGACY_PLAIN",
+        )
+
+        val migrated = NotificationSettingsManager.migrateStoredSecrets(stored, cipherB)
+        assertTrue(cipherB.isEncrypted(migrated.serverChanSendKey))
+        assertEquals("SCT_LEGACY_PLAIN", cipherB.decrypt(migrated.serverChanSendKey))
+        assertEquals(encryptedWithA, migrated.smtpPassword)
+
+        val written = NotificationSettingsManager.mergeForWrite(
+            stored = stored,
+            nextPlain = NotificationSettings(smtpPassword = "", barkSendKey = "BARK_NEW"),
+            cipher = cipherB,
+        )
+        assertTrue(cipherB.isEncrypted(written.barkSendKey))
+        assertEquals("BARK_NEW", cipherB.decrypt(written.barkSendKey))
+        assertEquals(encryptedWithA, written.smtpPassword)
     }
 
     @Test

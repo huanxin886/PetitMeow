@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.config.backup
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -158,7 +159,7 @@ internal sealed interface MxuShareCodeResult {
  */
 internal object MxuShareCodes {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     fun looksLikeShareCode(text: String): Boolean = MARKER in text
 

@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
@@ -464,7 +465,7 @@ PETIT_TEST(V6VoronoiBlendCollapsedAndCacheJson) {
     EXPECT_TRUE(loaded_calib.value.speed_calibrated);
 
     const fs::path legacy_calib_path = tmp.path / "legacy_calib.json";
-    EXPECT_TRUE(nav::atomic_write_text(legacy_calib_path, R"({"v_walk":3.1,"deg_per_camera_px":0.22})").ok());
+    EXPECT_TRUE(petit::common::write_file_atomic(legacy_calib_path, R"({"v_walk":3.1,"deg_per_camera_px":0.22})"));
     const auto legacy_calib = nav::load_calibration(legacy_calib_path);
     EXPECT_TRUE(legacy_calib.ok());
     EXPECT_NEAR(legacy_calib.value.v_walk, 3.1, 1e-6);
@@ -490,10 +491,9 @@ PETIT_TEST(V6VoronoiBlendCollapsedAndCacheJson) {
     EXPECT_EQ(loaded_snap.value.phase, std::string("running"));
 
     const fs::path legacy_snap_path = tmp.path / "legacy_minimap.json";
-    EXPECT_TRUE(nav::atomic_write_text(
-                    legacy_snap_path,
-                    R"({"island_id":"synth_old","player_x":2.5,"player_y":3.5,"status":"idle"})")
-                    .ok());
+    EXPECT_TRUE(petit::common::write_file_atomic(
+        legacy_snap_path,
+        R"({"island_id":"synth_old","player_x":2.5,"player_y":3.5,"status":"idle"})"));
     const auto legacy_snap = nav::load_minimap_state(legacy_snap_path);
     EXPECT_TRUE(legacy_snap.ok());
     EXPECT_EQ(legacy_snap.value.pano_w, 0);

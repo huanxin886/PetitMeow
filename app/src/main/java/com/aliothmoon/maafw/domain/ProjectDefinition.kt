@@ -143,6 +143,7 @@ data class TaskDefinition(
     val resources: List<String>,
     val defaultCheck: Boolean,
     val icon: String? = null,
+    val maturity: TaskMaturity = TaskMaturity.STABLE,
 ) {
     /** 协议里 task 的 `controller[]` 引用的是 controller 名；不按 type 比，否则同为 Adb 的几项就分不开了 */
     fun runsOn(controller: ControllerDefinition): Boolean = controllers.isEmpty() || controller.name in controllers

@@ -4,30 +4,20 @@ com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	【自动摆阵】
 com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	已停止
 com/aliothmoon/maafw/notification/NotificationCenter.kt	伐木
 com/aliothmoon/maafw/notification/NotificationCenter.kt	集市
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	⏱ ${order.minutes} 分钟
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	　
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	來自未知星球
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	加急 +${order.bonusFee}
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	可接剩余 ${quote.remainingQuota} 次 · 符合条件 ${lines.size} 单
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	库存 $stockBadge
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	接单后揭晓
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	接單後揭曉
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知料理
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	未知星球
 com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	来自未知星球
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	（仅扫描部分列表，可能仍有更多订单）
-com/aliothmoon/maafw/notification/StarOrderFishingFilter.kt	🪙 基础 ${order.baseReward}
 com/aliothmoon/maafw/project/ProjectLoader.kt	未分组
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	任务失败: ${task.taskName}
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	任务完成: ${task.taskName}
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	准备运行环境（${plan.resource.name}）
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	开始任务: ${task.taskName}
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	本轮执行结束: ${result::class.simpleName}
-com/aliothmoon/maafw/stats/AlbumProgressStore.kt	套組
-com/aliothmoon/maafw/stats/AlbumProgressStore.kt	套组
-com/aliothmoon/maafw/stats/AlbumProgressStore.kt	套装
-com/aliothmoon/maafw/stats/AlbumProgressStore.kt	套裝
+com/aliothmoon/maafw/stats/AlbumProgressModels.kt	套組
+com/aliothmoon/maafw/stats/AlbumProgressModels.kt	套组
+com/aliothmoon/maafw/stats/AlbumProgressModels.kt	套装
+com/aliothmoon/maafw/stats/AlbumProgressModels.kt	套裝
 com/aliothmoon/maafw/stats/DailyTodoStore.kt	完成本周集市与图鉴汇总
 com/aliothmoon/maafw/stats/DailyTodoStore.kt	格连杂货铺出售今日鱼获
 com/aliothmoon/maafw/stats/DailyTodoStore.kt	领取每日足迹与委托
@@ -35,5 +25,3 @@ com/aliothmoon/maafw/stats/DailyTodoStore.kt	领取每日邮件与活动奖励
 com/aliothmoon/maafw/stats/PickupStatsStore.kt	\\s*(?:[xX×*+]|个|個)\\s*(\\d{1,4})\\s*$
 com/aliothmoon/maafw/stats/PickupStatsStore.kt	^(?:获得了?|獲得了?|拾取了?|采集了?|採集了?|obtained|acquired|got)\\s*[:：]?\\s*
 com/aliothmoon/maafw/ui/settings/SettingsScreen.kt	简体中文
-com/aliothmoon/maafw/ui/stats/AlbumHandbookPanel.kt	套組
-com/aliothmoon/maafw/ui/stats/AlbumHandbookPanel.kt	套组

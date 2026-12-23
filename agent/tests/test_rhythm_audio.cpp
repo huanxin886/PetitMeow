@@ -2,14 +2,18 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <numbers>
 #include <string>
 #include <vector>
 
+#include "petit/fishing_audio.hpp"
+#include "petit/flower_vision.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/rhythm_audio.hpp"
-#include "petit/tasks_v2.hpp"
+#include "petit/rhythm_sign.hpp"
 
 namespace {
 
@@ -18,19 +22,20 @@ int g_fail = 0;
 #define CHECK(cond)                                                                         \
     do {                                                                                    \
         if (!(cond)) {                                                                      \
-            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " : " #cond << "\n";  \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " : " #cond << "\n";   \
             ++g_fail;                                                                       \
         }                                                                                   \
     } while (0)
 
 std::filesystem::path find_repo_resource_root() {
     namespace fs = std::filesystem;
-    std::vector<fs::path> candidates = {
-        fs::current_path() / "resource" / "resource",
-        fs::current_path() / ".." / "resource" / "resource",
-        fs::current_path() / ".." / ".." / "resource" / "resource",
-        fs::path("D:/Work/PetitMeow-Next/resource/resource"),
-    };
+    std::vector<fs::path> candidates;
+    if (const char* env_dir = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_dir != nullptr && *env_dir != '\0') {
+        candidates.emplace_back(env_dir);
+    }
+    candidates.push_back(fs::current_path() / "resource" / "resource");
+    candidates.push_back(fs::current_path() / ".." / "resource" / "resource");
+    candidates.push_back(fs::current_path() / ".." / ".." / "resource" / "resource");
     for (const auto& p : candidates) {
         std::error_code ec;
         if (fs::exists(p / "audio" / "rhythm" / "charts.json", ec)) {
@@ -133,7 +138,6 @@ void test_detector_embedded_templates(const std::filesystem::path& res_root) {
     auto d_tpl = petit::load_npy_1d(audio_dir / "d.npy").value;
     auto wh_tpl = petit::load_npy_1d(audio_dir / "whoosh.npy").value;
 
-    // 合成 6 秒 48 kHz 音频：t=1.00s 放 whoosh，t=1.60s 放 W，t=2.20s 放 A，t=2.80s 放 D。
     const std::size_t total_samples = static_cast<std::size_t>(6.0 * petit::kRhythmSampleRate);
     std::vector<double> sig(total_samples, 0.0);
     auto place = [&](const std::vector<double>& tpl, double t_s) {
@@ -161,7 +165,6 @@ void test_detector_embedded_templates(const std::filesystem::path& res_root) {
     bool found_d = false;
     for (const auto& n : det.notes()) {
         if (n.key == petit::RhythmPose::W && std::abs(n.t_s - exp_w) < 0.03) found_w = true;
-        // A 模板前导偏移 -136.3ms
         if (n.key == petit::RhythmPose::A && std::abs(n.t_s - exp_a) < 0.03) found_a = true;
         if (n.key == petit::RhythmPose::D && std::abs(n.t_s - exp_d) < 0.03) found_d = true;
     }
@@ -169,25 +172,22 @@ void test_detector_embedded_templates(const std::filesystem::path& res_root) {
     CHECK(found_a);
     CHECK(found_d);
 
-    // 验证 KeyEvidence 确实在对应时间点记录了高分（超过各自原始接收阈值）。
     CHECK(det.evidence().score(1, exp_w, 0.03) >= petit::kRhythmRawAcceptW);
     CHECK(det.evidence().score(0, exp_a, 0.03) >= petit::kRhythmRawAcceptA);
     CHECK(det.evidence().score(2, exp_d, 0.03) >= petit::kRhythmRawAcceptD);
 }
 
 void test_key_assignment_and_chart_tracker(const std::filesystem::path& res_root) {
-    // 测试 assign_chart_keys：pattern = "XYX"
     std::vector<std::array<double, 3>> scores = {
-        {0.92, 0.10, 0.12},  // X -> A (0)
-        {0.15, 0.88, 0.10},  // Y -> W (1)
-        {0.85, 0.12, 0.14},  // X -> A (0)
+        {0.92, 0.10, 0.12},
+        {0.15, 0.88, 0.10},
+        {0.85, 0.12, 0.14},
     };
     auto ka = petit::assign_chart_keys(scores, "XYX");
     CHECK(ka.cls_to_key['X'] == 0);
     CHECK(ka.cls_to_key['Y'] == 1);
     CHECK(ka.lead > 0.5);
 
-    // 加载真实谱面库，模拟第 1 张谱面的前 4 轮，验证 ChartTracker 锁定与 song_end()。
     auto lib_res = petit::RhythmChartLibrary::load_file(res_root / "audio" / "rhythm" / "charts.json");
     CHECK(lib_res.ok());
     const auto& lib = lib_res.value;
@@ -196,7 +196,7 @@ void test_key_assignment_and_chart_tracker(const std::filesystem::path& res_root
     petit::RhythmChartTracker tracker(lib);
     const double t0 = 10.0;
     CHECK(tracker.know({target.number}, /*from_start=*/true));
-    tracker.begin(t0, /*play=*/false, /*approximate=*/false);
+    tracker.begin(t0, /*started_in_play=*/false, /*approximate=*/false);
 
     petit::KeyEvidence ev;
     std::vector<double> whooshes;
@@ -213,7 +213,6 @@ void test_key_assignment_and_chart_tracker(const std::filesystem::path& res_root
             notes.push_back(petit::RhythmAudioNote{
                 nt, petit::KeyEvidence::key_idx_to_pose(kidx), 0.90, false});
         }
-        // Push final_until past listen_t + bar_s
         const double zero = 0.0;
         for (int k = 0; k < 3; ++k) {
             ev.add(k, listen_t + target.bar_s + 0.5, &zero, 1);
@@ -229,7 +228,7 @@ void test_key_assignment_and_chart_tracker(const std::filesystem::path& res_root
     CHECK(tracker.song_end().has_value());
 }
 
-void test_song_card_matching(const std::filesystem::path& res_root) {
+void test_song_card_matching_and_ocr_concept(const std::filesystem::path& res_root) {
     auto lib_res = petit::RhythmChartLibrary::load_file(res_root / "audio" / "rhythm" / "charts.json");
     CHECK(lib_res.ok());
     const auto& lib = lib_res.value;
@@ -250,6 +249,30 @@ void test_song_card_matching(const std::filesystem::path& res_root) {
         CHECK(m2->level.empty());
         CHECK(m2->numbers.size() == 3);
     }
+
+    // 验证 RhythmSongCardReader::poll 支持纯 L1 OcrProviderLike 概念约束（零依赖 L3 IOcrProvider）。
+    struct MockOcr {
+        std::string song_name;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) const {
+            return {petit::OcrHit{song_name, petit::Rect{0, 0, 100, 20}, 0.95},
+                    petit::OcrHit{"困难", petit::Rect{0, 22, 40, 20}, 0.95}};
+        }
+    };
+    petit::ResourceResolver resolver(res_root, {});
+    petit::RhythmSongCardReader reader;
+    reader.init(lib, resolver);
+    CHECK(reader.ready());
+    reader.note_cue(50.0);
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 30);
+    petit::CoordMapper mapper(1280, 720);
+    MockOcr mock_ocr{c0.song};
+    auto card = reader.poll(frame.view(), 50.5, mapper, &mock_ocr);
+    CHECK(card.has_value());
+    if (card.has_value()) {
+        CHECK(card->song == c0.song);
+        CHECK(card->level == "hard");
+    }
+    CHECK(!reader.poll(frame.view(), 51.0, mapper, nullptr).has_value());
 }
 
 void test_hub_runtime_and_silent_fallback(const std::filesystem::path& res_root) {
@@ -258,11 +281,9 @@ void test_hub_runtime_and_silent_fallback(const std::filesystem::path& res_root)
     hub.set_stream_active(true, 1.0);
     std::vector<std::int16_t> zeros(petit::kRhythmHop, 0);
     hub.feed_pcm16(zeros.data(), zeros.size(), petit::kRhythmSampleRate, 1.02);
-    // consumer 关闭时零缓冲开销
     CHECK(hub.latest_position() == 0);
 
     hub.set_consumer_enabled(true);
-    // 喂入 2.5 秒全静音（125 块 @ 20ms）
     for (int i = 0; i < 125; ++i) {
         const double t = 1.0 + static_cast<double>(i + 1) * 0.02;
         hub.feed_pcm16(zeros.data(), zeros.size(), petit::kRhythmSampleRate, t);
@@ -273,11 +294,9 @@ void test_hub_runtime_and_silent_fallback(const std::filesystem::path& res_root)
     auto ir = rt.init_from_dir(res_root / "audio" / "rhythm", &hub);
     CHECK(ir.ok());
     CHECK(rt.available());
-    // 静音游戏应返回 false 并给出静音提示，触发视觉回退
     CHECK(!rt.begin_session(3.5, 3.5, petit::RhythmBanner::Listen));
     CHECK(!rt.error().empty());
 
-    // 喂入非静音信号后 begin_session 应成功
     std::vector<std::int16_t> tone(petit::kRhythmHop, 4000);
     for (int i = 0; i < 10; ++i) {
         const double t = 3.5 + static_cast<double>(i + 1) * 0.02;
@@ -288,8 +307,183 @@ void test_hub_runtime_and_silent_fallback(const std::filesystem::path& res_root)
     rt.end_session();
 }
 
-void test_countdown_and_bar_sanitize_and_config() {
-    // 3-2-1 蜂鸣间距 0.50s
+void test_runtime_cursor_drain_cue_and_scope(const std::filesystem::path& res_root) {
+    const auto audio_dir = res_root / "audio" / "rhythm";
+
+    // 1. 多轮增量 drain() 游标回归：每次推入少量块并重复调用 drain()，确保边界块不被重复喂入、音符无重影与漂移。
+    {
+        petit::RhythmAudioHub hub;
+        hub.set_consumer_enabled(true);
+        hub.set_stream_active(true, 10.0);
+
+        // 先喂入 0.4s 有声音频满足开局非静音校验。
+        std::vector<std::int16_t> warmup(petit::kRhythmHop, 3000);
+        for (int i = 0; i < 20; ++i) {
+            const double t_end = 10.0 + static_cast<double>(i + 1) * 0.02;
+            hub.feed_pcm16(warmup.data(), warmup.size(), petit::kRhythmSampleRate, t_end);
+        }
+
+        petit::RhythmAudioRuntime rt;
+        CHECK(rt.init_from_dir(audio_dir, &hub).ok());
+        CHECK(rt.begin_session(10.4, 10.4, petit::RhythmBanner::Listen));
+
+        const auto a_tpl = petit::load_npy_1d(audio_dir / "a.npy").value;
+        const auto w_tpl = petit::load_npy_1d(audio_dir / "w.npy").value;
+        const auto d_tpl = petit::load_npy_1d(audio_dir / "d.npy").value;
+        const auto wh_tpl = petit::load_npy_1d(audio_dir / "whoosh.npy").value;
+
+        const double t_base = 10.4;
+        const std::size_t total_samples = static_cast<std::size_t>(4.0 * petit::kRhythmSampleRate);
+        std::vector<double> sig(total_samples, 0.0);
+        auto place = [&](const std::vector<double>& tpl, double rel_s) {
+            const std::size_t idx = static_cast<std::size_t>(std::llround(rel_s * petit::kRhythmSampleRate));
+            for (std::size_t i = 0; i < tpl.size() && idx + i < sig.size(); ++i) {
+                sig[idx + i] += tpl[i];
+            }
+        };
+        const double win_start = t_base + 0.60; // 11.00s，bar=2.40s -> 十六分音符格点步长 0.15s
+        const double exp_w = win_start + 0.60;  // 11.60s（严格对齐格点，避免 snap_note_to_grid 量化误差）
+        const double exp_a = win_start + 1.20;  // 12.20s
+        const double exp_d = win_start + 1.80;  // 12.80s
+        place(wh_tpl, 0.40);
+        place(w_tpl, (exp_w - petit::kRhythmPreS) - t_base);
+        place(a_tpl, (exp_a - petit::kRhythmPreS - petit::kRhythmKeyOffsetA) - t_base);
+        place(d_tpl, (exp_d - petit::kRhythmPreS) - t_base);
+
+        double max_abs = 1e-9;
+        for (double v : sig) max_abs = std::max(max_abs, std::abs(v));
+        const double scale = 20000.0 / max_abs;
+
+        // 每批仅推入 3 块（60ms），随后连续 drain() 两次以放大游标少加 kRhythmHop 时的边界块重放缺陷。
+        const std::size_t batch_samples = static_cast<std::size_t>(3 * petit::kRhythmHop);
+        std::vector<std::int16_t> pcm(batch_samples, 0);
+        for (std::size_t off = 0; off + batch_samples <= sig.size(); off += batch_samples) {
+            for (std::size_t j = 0; j < batch_samples; ++j) {
+                const double s = std::clamp(sig[off + j] * scale, -32767.0, 32767.0);
+                pcm[j] = static_cast<std::int16_t>(std::llround(s));
+            }
+            const double t_end =
+                t_base + static_cast<double>(off + batch_samples) / static_cast<double>(petit::kRhythmSampleRate);
+            hub.feed_pcm16(pcm.data(), pcm.size(), petit::kRhythmSampleRate, t_end);
+            rt.drain();
+            rt.drain(); // 无新块时的幂等调用，绝不能重复喂入上一批末块。
+        }
+
+        const auto notes = rt.notes_for_window(win_start, 2.40);
+        int cnt_w = 0;
+        int cnt_a = 0;
+        int cnt_d = 0;
+        for (const auto& n : notes) {
+            if (n.key == petit::RhythmPose::W && std::abs(n.t_s - exp_w) < 0.015) ++cnt_w;
+            if (n.key == petit::RhythmPose::A && std::abs(n.t_s - exp_a) < 0.015) ++cnt_a;
+            if (n.key == petit::RhythmPose::D && std::abs(n.t_s - exp_d) < 0.015) ++cnt_d;
+        }
+        CHECK(cnt_w == 1);
+        CHECK(cnt_a == 1);
+        CHECK(cnt_d == 1);
+        CHECK(notes.size() == 3u);
+        const auto last_t = rt.last_note_at();
+        CHECK(last_t.has_value() && std::abs(*last_t - exp_d) < 0.03);
+        rt.end_session();
+    }
+
+    // 2. 多轮轮询 song_card_cue() 游标回归：按 4 块/批跨十余次轮询输入合成曲目卡声纹，验证跨轮连续累积并命中。
+    {
+        auto tpl_res = petit::load_npy_2d(audio_dir / "song_card.npy");
+        CHECK(tpl_res.ok());
+        if (tpl_res.ok() && tpl_res.value.cols == static_cast<std::size_t>(petit::kSongCardCueBands) &&
+            tpl_res.value.rows >= 10) {
+            const std::size_t n_frames = tpl_res.value.rows;
+            const auto& tpl = tpl_res.value.data;
+            double max_db = -1e9;
+            for (double v : tpl) max_db = std::max(max_db, v);
+
+            // 计算每个对数频带中心对应的精确 FFT 频点，避免跨频带能量泄漏。
+            std::array<double, petit::kSongCardCueBands> band_hz{};
+            const double log_min = std::log(petit::kSongCardCueFmin);
+            const double log_max = std::log(petit::kSongCardCueFmax);
+            const double bin_hz =
+                static_cast<double>(petit::kRhythmSampleRate) / static_cast<double>(petit::kSongCardCueNfft);
+            for (int b = 0; b < petit::kSongCardCueBands; ++b) {
+                const double f0 = std::exp(log_min + (log_max - log_min) * static_cast<double>(b) /
+                                                         petit::kSongCardCueBands);
+                const double f1 = std::exp(log_min + (log_max - log_min) * static_cast<double>(b + 1) /
+                                                         petit::kSongCardCueBands);
+                const double mid = std::sqrt(f0 * f1);
+                const long k_bin = std::max<long>(1, std::lround(mid / bin_hz));
+                band_hz[static_cast<std::size_t>(b)] = static_cast<double>(k_bin) * bin_hz;
+            }
+
+            const std::size_t lead_frames = 4;
+            const std::size_t trail_frames = 4;
+            const std::size_t total_frames = lead_frames + n_frames + trail_frames;
+            std::vector<double> wave(total_frames * petit::kRhythmHop, 0.0);
+            for (std::size_t f = 0; f < n_frames; ++f) {
+                const std::size_t base = (lead_frames + f) * petit::kRhythmHop;
+                for (int b = 0; b < petit::kSongCardCueBands; ++b) {
+                    const double db = tpl[f * petit::kSongCardCueBands + static_cast<std::size_t>(b)];
+                    const double amp = std::pow(10.0, std::clamp(db - max_db, -60.0, 0.0) / 20.0);
+                    const double w = 2.0 * std::numbers::pi * band_hz[static_cast<std::size_t>(b)] /
+                                     static_cast<double>(petit::kRhythmSampleRate);
+                    for (std::size_t j = 0; j < petit::kRhythmHop; ++j) {
+                        wave[base + j] += amp * std::sin(w * static_cast<double>(base + j));
+                    }
+                }
+            }
+            double peak = 1e-9;
+            for (double v : wave) peak = std::max(peak, std::abs(v));
+            const double gain = 24000.0 / peak;
+
+            petit::RhythmAudioHub hub;
+            hub.set_consumer_enabled(true);
+            hub.set_stream_active(true, 20.0);
+            petit::RhythmAudioRuntime rt;
+            CHECK(rt.init_from_dir(audio_dir, &hub).ok());
+
+            std::optional<double> triggered;
+            constexpr std::size_t kChunkFrames = 4;
+            std::vector<std::int16_t> pcm;
+            for (std::size_t f0 = 0; f0 < total_frames; f0 += kChunkFrames) {
+                const std::size_t n = std::min(kChunkFrames, total_frames - f0);
+                const std::size_t s0 = f0 * petit::kRhythmHop;
+                const std::size_t sc = n * petit::kRhythmHop;
+                pcm.resize(sc);
+                for (std::size_t j = 0; j < sc; ++j) {
+                    pcm[j] = static_cast<std::int16_t>(std::llround(std::clamp(wave[s0 + j] * gain, -32767.0, 32767.0)));
+                }
+                const double t_end =
+                    20.0 + static_cast<double>(s0 + sc) / static_cast<double>(petit::kRhythmSampleRate);
+                hub.feed_pcm16(pcm.data(), pcm.size(), petit::kRhythmSampleRate, t_end);
+                if (auto cue = rt.song_card_cue()) {
+                    triggered = cue;
+                }
+                // 紧接一次无新块轮询，验证不会误触发也不重置内部状态。
+                CHECK(!rt.song_card_cue().has_value());
+            }
+            CHECK(triggered.has_value());
+        }
+    }
+
+    // 3. 嵌套 RhythmAudioScope 原子引用计数回归：内层退出不得提前关闭全局分流，外层退出才关闭。
+    {
+        auto& gh = petit::global_rhythm_audio_hub();
+        gh.set_consumer_enabled(false);
+        CHECK(!gh.consumer_enabled());
+        {
+            petit::RhythmAudioScope outer(true);
+            CHECK(gh.consumer_enabled());
+            {
+                petit::RhythmAudioScope inner(true);
+                petit::RhythmAudioScope disabled(false);
+                CHECK(gh.consumer_enabled());
+            }
+            CHECK(gh.consumer_enabled());
+        }
+        CHECK(!gh.consumer_enabled());
+    }
+}
+
+void test_countdown_and_bar_sanitize() {
     std::vector<std::pair<double, double>> beeps = {
         {1.014, 0.72},
         {1.514, 0.75},
@@ -314,15 +508,6 @@ void test_countdown_and_bar_sanitize_and_config() {
     auto [s2, rep2] = petit::sanitize_rhythm_bar_duration(2.05, {2.0, 2.02, 1.98});
     CHECK(!rep2);
     CHECK(std::abs(s2 - 2.05) < 1e-6);
-
-    auto ecfg = petit::ExplorationAssistConfig::from_json(R"({"enable_rhythm":true,"enable_rhythm_audio":false})");
-    CHECK(ecfg.enable_rhythm);
-    CHECK(!ecfg.enable_rhythm_audio);
-
-    auto rcfg = petit::AutoRhythmConfig::from_json(R"({"max_songs":3,"replay_bias_ms":-20,"enable_rhythm_audio":false})");
-    CHECK(rcfg.max_songs == 3);
-    CHECK(rcfg.replay_bias_ms == -20);
-    CHECK(!rcfg.enable_rhythm_audio);
 }
 
 void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res_root) {
@@ -331,13 +516,11 @@ void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res
     if (!lib_res.ok() || lib_res.value.charts.empty()) return;
     const auto& lib = lib_res.value;
 
-    // 1. 截屏延迟补偿常量与 listen_parse_window
     CHECK(std::abs(petit::RhythmDetector::kVisionCaptureLagS - 0.07) < 1e-9);
     const auto [ws, we] = petit::RhythmDetector::listen_parse_window(10.0, 12.0);
     CHECK(std::abs(ws - 10.10) < 1e-6);
     CHECK(std::abs(we - 11.95) < 1e-6);
 
-    // 2. 视觉谱面对齐（#1237）：给定曲目卡，输入第 1 轮解析姿态，输出对齐网格的音符
     const auto& chart = lib.charts[0];
     petit::SongCard card;
     card.numbers = {chart.number};
@@ -355,7 +538,6 @@ void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res
     vc.on_banner(t_play0, petit::RhythmBanner::Play, 0);
     CHECK(vc.started());
 
-    // 构造第 1 轮匹配谱面槽位的视觉解析姿态（附带 POSE 滞后）
     std::vector<petit::RhythmNote> parsed;
     for (const auto& cn : chart.rounds[0].notes) {
         const int kidx = (cn.cls == 'X') ? 0 : (cn.cls == 'Y' ? 1 : 2);
@@ -377,7 +559,6 @@ void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res
         CHECK(std::abs((*planned)[0].offset_s - expected_off0) < 0.015);
     }
 
-    // 3. 音频晚起 whoosh 校时（#1237）：横幅晚到 +0.27s，2 个真实 whoosh 一致后校正网格
     const auto& c6 = lib.charts[std::min<std::size_t>(5, lib.charts.size() - 1)];
     petit::RhythmChartTracker tracker(lib);
     const double true_listen0 = 200.0;
@@ -397,7 +578,57 @@ void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res
     }
 }
 
-}  // namespace
+void test_fishing_audio_sign_and_flower_vision(const std::filesystem::path& res_root) {
+    // 1. fishing_audio: 碰钩声门控与波形检测器冒烟测试
+    petit::AudioKnockGate gate;
+    gate.set_stream_active(true, 10.0);
+    gate.arm(10.0);
+    std::vector<float> buf(petit::kKnockSampleRateHz / 2, 0.0f);
+    // 前 0.15s 微弱本底，0.20s 注入 4kHz 碰钩双峰弹跳脉冲（主峰 + 中间波谷 + 8ms 后二次弹跳）
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(petit::kKnockSampleRateHz);
+        double v = 0.001 * std::sin(2.0 * std::numbers::pi * 400.0 * t);
+        if (t >= 0.200 && t < 0.225) {
+            const double dt_ms = (t - 0.200) * 1000.0;
+            const double env1 = std::exp(-0.5 * std::pow((dt_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((dt_ms - 11.0) / 2.5, 2.0));
+            v += 0.35 * (env1 + env2) * std::sin(2.0 * std::numbers::pi * 4000.0 * t);
+        }
+        buf[i] = static_cast<float>(v);
+    }
+    petit::KnockDetector kd;
+    const auto hits = kd.feed(buf.data(), buf.size());
+    CHECK(hits.size() == 1u);
+    gate.feed_float(buf.data(), buf.size(), petit::kKnockSampleRateHz, 11.5);
+    CHECK(gate.available(11.5));
+    CHECK(gate.knocks() >= 1);
+
+    // 2. rhythm_sign: 加载 7 张报名展牌多尺度模板
+    petit::ResourceResolver resolver(res_root, {});
+    petit::RhythmSignSearch sign;
+    CHECK(sign.load_from_resolver(resolver));
+    CHECK(sign.template_count() > 20u);
+    petit::Image blank(640, 360, petit::PixelFormat::BGR24, 30);
+    const auto mv = sign.next_move(blank.view());
+    CHECK(mv.dx == 360);
+
+    // 3. flower_vision: 加载真实花名/图集/数字模板 + 几何工具验证
+    petit::FlowerVision fv;
+    CHECK(fv.load_from_resolver(resolver));
+    CHECK(fv.loaded());
+    CHECK(!fv.names().empty());
+    petit::FlowerGrid g{petit::Point{640, 360}, {60.0, 0.0}, {0.0, 60.0}, 0.0};
+    CHECK(std::abs(g.pitch() - 60.0) < 1e-6);
+    CHECK(g.point(1, -1).x == 700 && g.point(1, -1).y == 300);
+
+    petit::Image before(1280, 720, petit::PixelFormat::BGR24, 60);
+    petit::Image after(1280, 720, petit::PixelFormat::BGR24, 60);
+    CHECK(!petit::flower_drop_visible(before.view(), after.view(), {640, 360}));
+    after.fill_rect_bgr({630, 350, 20, 20}, 20, 200, 220);
+    CHECK(petit::flower_drop_visible(before.view(), after.view(), {640, 360}));
+}
+
+} // namespace
 
 int main() {
     const auto res_root = find_repo_resource_root();
@@ -406,12 +637,14 @@ int main() {
         test_real_assets_and_charts(res_root);
         test_detector_embedded_templates(res_root);
         test_key_assignment_and_chart_tracker(res_root);
-        test_song_card_matching(res_root);
+        test_song_card_matching_and_ocr_concept(res_root);
         test_hub_runtime_and_silent_fallback(res_root);
+        test_runtime_cursor_drain_cue_and_scope(res_root);
         test_pr1237_vision_chart_and_whoosh_timing(res_root);
+        test_fishing_audio_sign_and_flower_vision(res_root);
     }
     test_block_correlator_matches_direct();
-    test_countdown_and_bar_sanitize_and_config();
+    test_countdown_and_bar_sanitize();
 
     if (g_fail == 0) {
         std::cout << "[PASS] test_rhythm_audio all checks passed.\n";

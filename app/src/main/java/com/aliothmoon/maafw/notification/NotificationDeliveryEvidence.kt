@@ -43,6 +43,7 @@ data class NotificationPolicyRevisions(
     val woodcuttingRev: Long = 0L,
     val bazaarRev: Long = 0L,
     val starOrderRev: Long = 0L,
+    val unifiedPolicyRev: Long = 0L,
 )
 
 class NotificationPolicyRevisionStore {
@@ -57,6 +58,7 @@ class NotificationPolicyRevisionStore {
     fun bumpWoodcutting(): Long = update { it.copy(woodcuttingRev = it.woodcuttingRev + 1) }.woodcuttingRev
     fun bumpBazaar(): Long = update { it.copy(bazaarRev = it.bazaarRev + 1) }.bazaarRev
     fun bumpStarOrder(): Long = update { it.copy(starOrderRev = it.starOrderRev + 1) }.starOrderRev
+    fun bumpUnifiedPolicy(): Long = update { it.copy(unifiedPolicyRev = it.unifiedPolicyRev + 1) }.unifiedPolicyRev
 
     /** 对比前后 [NotificationSettings]，自动递增发生变更的策略修订号。 */
     fun syncFromSettings(previous: NotificationSettings, next: NotificationSettings) {
@@ -85,6 +87,17 @@ class NotificationPolicyRevisionStore {
             previous.starOrderQuietPeriods != next.starOrderQuietPeriods
         ) {
             bumpStarOrder()
+        }
+        if (previous.unifiedPolicyJson != next.unifiedPolicyJson ||
+            previous.sendOnStart != next.sendOnStart ||
+            previous.externalAlertPushEnabled != next.externalAlertPushEnabled ||
+            previous.externalTimeLimitPushEnabled != next.externalTimeLimitPushEnabled ||
+            previous.brandPrefix != next.brandPrefix ||
+            previous.templatePreset != next.templatePreset ||
+            previous.customTitleTemplate != next.customTitleTemplate ||
+            previous.customBodyTemplate != next.customBodyTemplate
+        ) {
+            bumpUnifiedPolicy()
         }
     }
 

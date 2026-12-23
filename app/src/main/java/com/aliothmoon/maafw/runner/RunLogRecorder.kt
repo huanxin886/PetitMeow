@@ -8,6 +8,7 @@ import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
@@ -16,6 +17,7 @@ import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import io.github.huanxin886.petitmeow.core.logging.StopSource
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -98,16 +100,29 @@ class RunLogRecorder(
     private val nextId = AtomicLong(0L)
     private val sourceSeq = AtomicLong(0L)
 
+    private data class LineMetadata(
+        val taskInstanceId: String? = null,
+        val taskAttempt: Int? = null,
+        val errorCode: String? = null,
+        val causeEventId: String? = null,
+        val outcome: String? = null,
+        val roundIndex: Int? = null,
+        val opStage: String? = null,
+    )
+
     private class Session(
         /** 开会话时从 [RunPlan] 冻下来——运行中用户改了资源不该影响这一轮的正文 */
         val resourceLabel: String?,
         val resourceBundleCount: Int,
         val taskInstanceIds: List<String>,
         val writer: RunSessionWriter?,
+        initialTraceContext: TraceContext,
     ) {
         val pending = ConcurrentLinkedQueue<RunSessionRecord.Line>()
         val drained = CompletableDeferred<Unit>()
         var flushLoop: Job? = null
+        @Volatile
+        var activeTraceContext: TraceContext = initialTraceContext
     }
 
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -212,6 +227,8 @@ class RunLogRecorder(
         )
         val instanceIds = snapshot.tasks.take(plan.tasks.size).map { it.taskInstanceId }
 
+        val runTraceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId()
+        val runSpanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId()
         val writer = store.open(
             startedAt = nowMs,
             tasks = plan.tasks.map { it.taskName },
@@ -219,11 +236,24 @@ class RunLogRecorder(
             appSessionId = progressAggregator.appSessionId,
             executionId = executionId,
             taskInstanceIds = instanceIds,
+            traceId = runTraceId,
+            spanId = runSpanId,
         )
         if (writer == null) {
             markLocalStorageDegraded("session_log_open_failed")
         }
-        val session = Session(plan.resource.label, plan.resourceBundlePaths().size, instanceIds, writer)
+        val session = Session(
+            resourceLabel = plan.resource.label,
+            resourceBundleCount = plan.resourceBundlePaths().size,
+            taskInstanceIds = instanceIds,
+            writer = writer,
+            initialTraceContext = TraceContext(
+                appSessionId = progressAggregator.appSessionId,
+                executionId = executionId,
+                traceId = runTraceId,
+                spanId = runSpanId,
+            ),
+        )
         sessions[executionId] = session
 
         persistSnapshotAsync(snapshot)
@@ -346,6 +376,21 @@ class RunLogRecorder(
         taskAttempt: Int,
         configHash: String?,
     ) {
+        sessions[executionId]?.let { session ->
+            val prev = session.activeTraceContext
+            val switched = prev.taskInstanceId != taskInstanceId || prev.taskAttempt != taskAttempt
+            val updated = prev.withTask(
+                taskName = if (switched) null else prev.taskName,
+                taskInstanceId = taskInstanceId,
+                taskAttempt = taskAttempt,
+            )
+            // 进入新任务实例或新重试轮次时清空上一任务的 stage/roundIndex/errorCode，避免跨任务上下文残留
+            session.activeTraceContext = if (switched) {
+                updated.withStage(opStage = null, roundIndex = TraceContext.UNSET_ROUND_INDEX).withError(null)
+            } else {
+                updated
+            }
+        }
         val snap = progressAggregator.onTaskStarted(
             executionId = executionId,
             taskInstanceId = taskInstanceId,
@@ -374,6 +419,15 @@ class RunLogRecorder(
             result.outcome == TaskOutcome.RESULT_MISSING -> ObservabilityErrorCode.RESULT_MISSING
             result.outcome == TaskOutcome.BLOCKED -> ObservabilityErrorCode.DEPENDENCY_NOT_READY
             else -> null
+        }
+        sessions[executionId]?.let { session ->
+            session.activeTraceContext = session.activeTraceContext
+                .withTask(
+                    taskName = result.taskName,
+                    taskInstanceId = instanceId,
+                    taskAttempt = result.taskAttempt,
+                )
+                .withError(effectiveErrorCode)
         }
         val snap = progressAggregator.onTaskSettled(
             executionId = executionId,
@@ -486,6 +540,7 @@ class RunLogRecorder(
      */
     private fun noteNotRun(executionId: String, session: Session, reason: RunEndReason.NotRun) {
         val text = reason.reason ?: return
+        val ctx = session.activeTraceContext
         publish(
             RunLogEntry(
                 id = nextId.incrementAndGet(),
@@ -497,10 +552,18 @@ class RunLogRecorder(
             session = session,
             current = isCurrent(executionId),
             writeDetail = true,
+            metadata = LineMetadata(
+                taskInstanceId = ctx.taskInstanceId,
+                taskAttempt = ctx.taskAttempt,
+                errorCode = if (reason.cause == NotRunCause.Cancelled) ObservabilityErrorCode.USER_CANCELLED else null,
+                outcome = EventOutcome.NOT_RUN.name,
+            ),
         )
     }
 
     private fun noteFailed(executionId: String, session: Session, result: ExecutionResult.Failed) {
+        val ctx = session.activeTraceContext
+        val lastTask = result.taskResults.lastOrNull()
         publish(
             RunLogEntry(
                 id = nextId.incrementAndGet(),
@@ -510,6 +573,13 @@ class RunLogRecorder(
             ),
             session = session,
             current = isCurrent(executionId),
+            metadata = LineMetadata(
+                taskInstanceId = ctx.taskInstanceId ?: lastTask?.taskInstanceId?.takeIf(String::isNotBlank),
+                taskAttempt = ctx.taskAttempt ?: lastTask?.taskAttempt,
+                errorCode = result.errorCode ?: ctx.errorCode,
+                causeEventId = result.causeEventId,
+                outcome = EventOutcome.FAILED.name,
+            ),
         )
     }
 
@@ -518,6 +588,8 @@ class RunLogRecorder(
      * 连续两句相同的警告多半是两处各自报的，丢掉会少现场
      */
     override fun note(executionId: String, level: RunNote, text: UiText) {
+        val session = sessions[executionId]
+        val ctx = session?.activeTraceContext
         publish(
             RunLogEntry(
                 id = nextId.incrementAndGet(),
@@ -525,8 +597,12 @@ class RunLogRecorder(
                 kind = level.asRunLogKind(),
                 text = text,
             ),
-            session = sessions[executionId],
+            session = session,
             current = isCurrent(executionId),
+            metadata = LineMetadata(
+                taskInstanceId = ctx?.taskInstanceId,
+                taskAttempt = ctx?.taskAttempt,
+            ),
         )
     }
 
@@ -541,7 +617,7 @@ class RunLogRecorder(
         }
         val session = sessions[envelope.executionId]
         // 先归并已判定的权威事实；外层框架 Callback 绝不参与任务成败判定
-        syncAuthoritativeFactFromEvent(envelope, session)
+        val lineMeta = syncAuthoritativeFactFromEvent(envelope, session)
 
         if (event is RunnerEvent.ExecutionFinished) {
             session?.drained?.complete(Unit)
@@ -596,22 +672,37 @@ class RunLogRecorder(
         ) ?: return
         // AgentExited 的 detail 是退出前攒下的 stderr 尾巴，非调试模式也落盘，避免导出缺死因
         publish(
-            entry,
-            session,
-            current,
+            entry = entry,
+            session = session,
+            current = current,
             updateLiveStatus = event !is RunnerEvent.Progress,
             writeDetail = includeDetails() || event is RunnerEvent.AgentExited,
+            metadata = lineMeta,
         )
     }
 
     /** 仅从控制端产出的结构化事实更新权威快照（Progress/TaskFinished/ExecutionFinished），绝不解析外层 Callback 文本。 */
-    private fun syncAuthoritativeFactFromEvent(envelope: RunnerEventEnvelope, session: Session?) {
+    private fun syncAuthoritativeFactFromEvent(envelope: RunnerEventEnvelope, session: Session?): LineMetadata {
         val nowMs = clock()
-        when (val event = envelope.event) {
+        return when (val event = envelope.event) {
             is RunnerEvent.Progress -> {
                 val instanceId = event.taskInstanceId.trim().ifEmpty {
                     session?.taskInstanceIds?.getOrNull(event.completed)
                         ?: "${event.taskName}#${event.completed + 1}"
+                }
+                if (session != null) {
+                    val prev = session.activeTraceContext
+                    val switched = prev.taskInstanceId != instanceId || prev.taskAttempt != event.taskAttempt
+                    val updated = prev.withTask(
+                        taskName = event.taskName,
+                        taskInstanceId = instanceId,
+                        taskAttempt = event.taskAttempt,
+                    )
+                    session.activeTraceContext = if (switched) {
+                        updated.withStage(opStage = null, roundIndex = TraceContext.UNSET_ROUND_INDEX).withError(null)
+                    } else {
+                        updated
+                    }
                 }
                 val snap = progressAggregator.onTaskStarted(
                     executionId = envelope.executionId,
@@ -620,6 +711,11 @@ class RunLogRecorder(
                     receivedAtEpochMs = nowMs,
                 )
                 persistSnapshotAsync(snap)
+                LineMetadata(
+                    taskInstanceId = instanceId,
+                    taskAttempt = event.taskAttempt,
+                    outcome = EventOutcome.STARTED.name,
+                )
             }
 
             is RunnerEvent.TaskFinished -> {
@@ -641,7 +737,21 @@ class RunLogRecorder(
                 }
                 val eventId = event.eventId?.takeIf(String::isNotBlank)
                     ?: "tf-${envelope.executionId}-$instanceId-${event.taskAttempt}-$nowMs"
-                val stage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
+                val stage = event.lastStage?.takeIf(String::isNotBlank)
+                    ?: if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
+                val repeatCount = event.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+                val effectiveOutcome = status.toEventOutcome()
+                // 迟到的旧任务/旧 attempt 回调绝不覆写当前活跃任务的上下文
+                if (session != null && !event.late) {
+                    session.activeTraceContext = session.activeTraceContext
+                        .withTask(
+                            taskName = session.activeTraceContext.taskName,
+                            taskInstanceId = instanceId,
+                            taskAttempt = event.taskAttempt,
+                        )
+                        .withStage(opStage = stage)
+                        .withError(effectiveErrorCode)
+                }
                 val snap = progressAggregator.onTaskSettled(
                     executionId = envelope.executionId,
                     taskInstanceId = instanceId,
@@ -651,6 +761,7 @@ class RunLogRecorder(
                     stage = stage,
                     errorCode = effectiveErrorCode,
                     causeEventId = event.causeEventId,
+                    evidence = event.evidence,
                     wallTime = formatWallTime(nowMs),
                     receivedAtEpochMs = nowMs,
                     isLate = event.late,
@@ -673,20 +784,89 @@ class RunLogRecorder(
                             status == TaskLifecycleStatus.BLOCKED -> "task_blocked"
                             else -> "task_ended"
                         },
-                        outcome = status.toEventOutcome(),
+                        outcome = effectiveOutcome,
                         errorCode = effectiveErrorCode,
                         causeEventId = event.causeEventId,
+                        evidence = event.evidence,
+                        repeatCount = repeatCount,
                         critical = status != TaskLifecycleStatus.SUCCEEDED,
                         late = event.late,
                     ),
+                )
+                LineMetadata(
+                    taskInstanceId = instanceId,
+                    taskAttempt = event.taskAttempt,
+                    errorCode = effectiveErrorCode,
+                    causeEventId = event.causeEventId,
+                    outcome = effectiveOutcome.name,
                 )
             }
 
             is RunnerEvent.ExecutionFinished -> {
                 reconcileExecutionResult(envelope.executionId, event.result, session, nowMs)
+                LineMetadata()
             }
 
-            else -> Unit
+            is RunnerEvent.AgentOutput -> {
+                if (!event.fromStderr && session != null) {
+                    if (isPetitMetricLine(event.line)) {
+                        parsePetitMetricLine(event.line)?.let { payload ->
+                            if (payload.extras["event"] == OP_TIMING_EVENT_ROUND_METRICS) {
+                                val roundIdx = payload.roundIndexOrNull()
+                                val mTrace = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
+                                val mSpan = TraceContext.sanitizeSpanId(payload.extras["span_id"])
+                                val prev = session.activeTraceContext
+                                session.activeTraceContext = prev.copy(
+                                    roundIndex = roundIdx ?: prev.roundIndex,
+                                    traceId = prev.traceId ?: mTrace,
+                                    spanId = prev.spanId ?: mSpan,
+                                )
+                            }
+                        }
+                    } else {
+                        parseStructuredAgentLine(event.line)?.let { parsed ->
+                            val prev = session.activeTraceContext
+                            if (parsed.roundIndex != null || parsed.opStage != null) {
+                                session.activeTraceContext = prev.copy(
+                                    roundIndex = parsed.roundIndex ?: prev.roundIndex,
+                                    opStage = parsed.opStage ?: prev.opStage,
+                                )
+                            }
+                            val updatedCtx = session.activeTraceContext
+                            return LineMetadata(
+                                taskInstanceId = updatedCtx.taskInstanceId,
+                                taskAttempt = updatedCtx.taskAttempt,
+                                roundIndex = parsed.roundIndex ?: updatedCtx.roundIndex.takeIf { it >= 0 },
+                                opStage = parsed.opStage ?: updatedCtx.opStage,
+                            )
+                        }
+                    }
+                }
+                val ctx = session?.activeTraceContext
+                LineMetadata(
+                    taskInstanceId = ctx?.taskInstanceId,
+                    taskAttempt = ctx?.taskAttempt,
+                    roundIndex = ctx?.roundIndex?.takeIf { it >= 0 },
+                    opStage = ctx?.opStage,
+                )
+            }
+
+            is RunnerEvent.AgentExited -> {
+                val ctx = session?.activeTraceContext
+                LineMetadata(
+                    taskInstanceId = ctx?.taskInstanceId,
+                    taskAttempt = ctx?.taskAttempt,
+                    outcome = EventOutcome.FAILED.name,
+                )
+            }
+
+            else -> {
+                val ctx = session?.activeTraceContext
+                LineMetadata(
+                    taskInstanceId = ctx?.taskInstanceId,
+                    taskAttempt = ctx?.taskAttempt,
+                )
+            }
         }
     }
 
@@ -789,12 +969,17 @@ class RunLogRecorder(
         updateLiveStatus: Boolean = true,
         /** 默认只有调试模式才落 detail（details_json 太占地方）；自带堆栈的行另说 */
         writeDetail: Boolean = includeDetails(),
+        metadata: LineMetadata = LineMetadata(),
     ) {
+        val needsUiRender = current && (entry.isEssential || entry.kind == RunLogKind.Debug)
+        val needsFileRender = session?.writer != null
+        // 同一条 entry.text 最多渲染一次，UI 状态栏与 JSONL 落盘复用同一成品字符串
+        val renderedText = if (needsUiRender || needsFileRender) renderText(entry.text) else null
+
         if (current) {
-            if (entry.isEssential || entry.kind == RunLogKind.Debug) {
+            if (needsUiRender && renderedText != null) {
                 // 这一句进通知栏，只有 focus 的正文带记号；落盘那份留原文，历史页照样渲染
-                val rendered = renderText(entry.text)
-                (if (entry.kind == RunLogKind.Focus) focusPlainText(rendered) else rendered).lineSequence()
+                (if (entry.kind == RunLogKind.Focus) focusPlainText(renderedText) else renderedText).lineSequence()
                     .firstOrNull { it.isNotBlank() }
                     ?.trim()
                     ?.let {
@@ -820,14 +1005,24 @@ class RunLogRecorder(
         }
 
         // 没开会话就只留内存：会话之外的事件（比如空闲期的服务日志）不该凭空造出一个文件
-        if (session?.writer == null) return
+        if (session?.writer == null || renderedText == null) return
+        val ctx = session.activeTraceContext
         session.pending.add(
             RunSessionRecord.Line(
                 atMillis = entry.atMillis,
                 kind = entry.kind,
-                text = renderText(entry.text),
+                text = renderedText,
                 detail = entry.detail?.takeIf { writeDetail },
                 task = entry.task,
+                taskInstanceId = metadata.taskInstanceId ?: ctx.taskInstanceId,
+                taskAttempt = metadata.taskAttempt ?: ctx.taskAttempt,
+                errorCode = metadata.errorCode,
+                causeEventId = metadata.causeEventId,
+                outcome = metadata.outcome,
+                traceId = ctx.traceId,
+                spanId = ctx.spanId,
+                roundIndex = metadata.roundIndex ?: ctx.roundIndex.takeIf { it >= 0 },
+                opStage = metadata.opStage ?: ctx.opStage,
             ),
         )
     }

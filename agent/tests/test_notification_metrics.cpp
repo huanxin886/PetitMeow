@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "../src/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 PETIT_TEST(Unit3NoCatchAlertTrackerLifecycleAndPausedDeduction) {
     std::vector<std::string> lines;
@@ -13,18 +13,15 @@ PETIT_TEST(Unit3NoCatchAlertTrackerLifecycleAndPausedDeduction) {
     petit::detail::NoCatchAlertTracker tracker("coastal_fishing", "coastal", 300.0);
     tracker.start(1000.0, 0.0);
 
-    // 299.9s: below threshold, no emit
     tracker.tick(ctx, 1299.9);
     EXPECT_FALSE(tracker.active());
     EXPECT_TRUE(lines.empty());
 
-    // Add 30s paused time -> effective elapsed is 270s, still below 300s
     tracker.sync_paused_total(30.0);
     tracker.tick(ctx, 1300.0);
     EXPECT_FALSE(tracker.active());
     EXPECT_TRUE(lines.empty());
 
-    // Reach 300s effective (1000 + 30 + 300 = 1330s) -> emits active=true, cycle=0 once
     tracker.tick(ctx, 1330.0);
     EXPECT_TRUE(tracker.active());
     EXPECT_EQ(tracker.cycle(), 0);
@@ -34,11 +31,9 @@ PETIT_TEST(Unit3NoCatchAlertTrackerLifecycleAndPausedDeduction) {
     EXPECT_TRUE(lines[0].find("\"active\":true") != std::string::npos);
     EXPECT_TRUE(lines[0].find("\"cycle\":0") != std::string::npos);
 
-    // Subsequent ticks while active must NOT re-emit
     tracker.tick(ctx, 1400.0);
     EXPECT_EQ(lines.size(), static_cast<size_t>(1));
 
-    // Confirmed catch clears active, increments cycle to 1, emits active=false
     tracker.on_catch(ctx, 1410.0);
     EXPECT_FALSE(tracker.active());
     EXPECT_EQ(tracker.cycle(), 1);
@@ -46,7 +41,6 @@ PETIT_TEST(Unit3NoCatchAlertTrackerLifecycleAndPausedDeduction) {
     EXPECT_TRUE(lines[1].find("\"active\":false") != std::string::npos);
     EXPECT_TRUE(lines[1].find("\"cycle\":1") != std::string::npos);
 
-    // Next 300s dry spell triggers cycle=1
     tracker.tick(ctx, 1710.0);
     EXPECT_TRUE(tracker.active());
     EXPECT_EQ(tracker.cycle(), 1);

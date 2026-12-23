@@ -9,6 +9,7 @@
 #include "petit/portable_appliance.hpp"
 #include "petit/stamina_resupply.hpp"
 #include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -296,6 +297,150 @@ PETIT_TEST(StaminaResupplyFailsClosedOnPostStepFailure) {
     EXPECT_EQ(res_nav_fail.stop_reason, "return_to_coast_failed");
     EXPECT_TRUE(res_nav_fail.ate_food);
     EXPECT_FALSE(res_nav_fail.returned_to_coast);
+
+    // 3. 满体力无需进食（EatOutcome::NotNeeded -> Result<bool>::success(false)）：
+    //    不得误判为 eat_failed，应保持 res.ate_food=false 并继续完成返海边流程。
+    bool coast_called = false;
+    hooks.quick_eat_fn = [](petit::TaskContext&) { return petit::Result<bool>::success(false); };
+    hooks.return_to_coast_fn = [&](petit::TaskContext&) {
+        coast_called = true;
+        return petit::Result<bool>::success(true);
+    };
+    const auto res_not_needed = petit::run_stamina_resupply(ctx, cfg, &hooks);
+    EXPECT_TRUE(res_not_needed.ok);
+    EXPECT_EQ(res_not_needed.stop_reason, "completed");
+    EXPECT_FALSE(res_not_needed.ate_food);
+    EXPECT_TRUE(coast_called);
+    EXPECT_TRUE(res_not_needed.returned_to_coast);
+}
+
+PETIT_TEST(PortableApplianceClickFailureDoesNotReportSuccess) {
+    struct FakeClock final : petit::IClock {
+        double now = 100.0;
+        double now_s() const override { return now; }
+        void sleep_s(double s) override {
+            if (s > 0.0) now += s;
+        }
+    };
+    struct FailingButtonTouch final : petit::ITouchBackend {
+        petit::Rect fail_rect{};
+        int failed_clicks = 0;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (x >= fail_rect.x && x < fail_rect.x + fail_rect.w &&
+                y >= fail_rect.y && y < fail_rect.y + fail_rect.h) {
+                ++failed_clicks;
+                return false;
+            }
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct StaticFrameSource final : petit::IFrameSource {
+        explicit StaticFrameSource(petit::Image image) : img(std::move(image)) {}
+        petit::Image img;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(img.clone());
+        }
+    };
+    struct ScriptedOcr final : petit::IOcrProvider {
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (roi.y < 100 && roi.x >= 800) {
+                return {{"背包", {920, 20, 80, 30}, 0.99}};
+            }
+            if (roi.x >= 550 && roi.x < 900 && roi.y >= 180 && roi.y <= 280) {
+                return {{"便携烹饪台", {620, 210, 140, 30}, 0.99}};
+            }
+            if (roi.x >= 600 && roi.x < 900 && roi.y >= 430 && roi.y <= 510 && roi.w <= 300) {
+                return {{"放置", {680, 452, 90, 36}, 0.99}};
+            }
+            if (roi.x >= 900 && roi.y >= 420) {
+                return {{"收起", {1050, 500, 80, 36}, 0.99}};
+            }
+            return {};
+        }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image frame = make_solid_bgr(1280, 720, 90, 90, 90);
+    fill_rect_bgr(frame, {920, 88, 24, 24}, 20, 160, 240);    // 格位 (0,0) 占用
+    fill_rect_bgr(frame, {520, 310, 120, 80}, 40, 220, 40);   // 绿色可放置光圈
+
+    // 1. 点击「放置」失败绝不置 ok=true / placed_from_backpack=true
+    {
+        FakeClock clock;
+        FailingButtonTouch touch;
+        touch.fail_rect = {635, 438, 235, 64};
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        StaticFrameSource frames{frame.clone()};
+        ScriptedOcr ocr;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::PortableApplianceConfig cfg{};
+        cfg.allow_already_placed = false;
+        cfg.max_scroll_pages = 1;
+        const auto res = petit::deploy_portable_appliance(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.placed_from_backpack);
+        EXPECT_EQ(res.reason, "place_click_failed");
+        EXPECT_EQ(touch.failed_clicks, 1);
+    }
+
+    // 2. 点击「放置」成功但绿色落点点击「确认」(1090,600) 失败绝不置 ok=true
+    {
+        FakeClock clock;
+        FailingButtonTouch touch;
+        touch.fail_rect = {1040, 560, 100, 80};
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        StaticFrameSource frames{frame.clone()};
+        ScriptedOcr ocr;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::PortableApplianceConfig cfg{};
+        cfg.allow_already_placed = false;
+        cfg.max_scroll_pages = 1;
+        cfg.max_reposition_attempts = 2;
+        const auto res = petit::deploy_portable_appliance(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.placed_from_backpack);
+        EXPECT_EQ(res.reason, "place_confirm_click_failed");
+        EXPECT_EQ(touch.failed_clicks, 2);
+    }
+
+    // 3. 收起点击失败绝不误报 stowed
+    {
+        FakeClock clock;
+        FailingButtonTouch touch;
+        touch.fail_rect = {950, 430, 290, 180};
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        StaticFrameSource frames{frame.clone()};
+        ScriptedOcr ocr;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::PortableApplianceConfig cfg{};
+        cfg.ui_timeout_s = 1.0;
+        const auto res = petit::stow_portable_appliance(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.reason, "stow_click_failed");
+        EXPECT_TRUE(touch.failed_clicks >= 1);
+    }
 }
 
 PETIT_TEST(PatrolFishingConfigParsesAutoResupplyFields) {

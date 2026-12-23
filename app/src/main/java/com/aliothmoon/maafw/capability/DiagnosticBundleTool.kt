@@ -1,12 +1,12 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportManifest
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,10 +22,7 @@ import java.io.File
 import java.util.Locale
 import java.util.zip.ZipFile
 
-private val diagBundleJson = Json {
-    ignoreUnknownKeys = true
-    prettyPrint = false
-}
+private val diagBundleJson = AppJson.Lenient
 
 /** S0.5 统一诊断包 6 件核心文件清单。 */
 internal val CORE_DIAGNOSTIC_BUNDLE_ENTRIES: List<String> = listOf(

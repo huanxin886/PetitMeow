@@ -8,6 +8,10 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.await
+import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -25,11 +29,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
@@ -44,12 +44,45 @@ class OkHttpUpdateDownloader(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): UpdateDownloadResult = mutex.withLock {
         withContext(MaaDispatchers.IO) {
-            downloadLocked(update, onProgress)
+            downloadLocked(
+                update = update,
+                targetDirProvider = { AppPaths.UPDATES_CACHE_DIR },
+                targetFileBuilder = { expectedDigest -> targetFile(update, expectedDigest) },
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    /** 下载已解析更新产物至指定目录与文件名（供轻量热更补丁包复用 HTTPS、系统代理、取消中断与 SHA-256 校验）。 */
+    suspend fun downloadToFile(
+        update: ResolvedUpdate,
+        targetDir: File,
+        fileName: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): UpdateDownloadResult = mutex.withLock {
+        val targetFile = File(targetDir, fileName)
+        try {
+            withContext(MaaDispatchers.IO) {
+                downloadLocked(
+                    update = update,
+                    targetDirProvider = { targetDir },
+                    targetFileBuilder = { targetFile },
+                    deleteTargetOnCancel = true,
+                    onProgress = onProgress,
+                )
+            }
+        } catch (e: CancellationException) {
+            // 若在 move(part, target) 之后、withContext 返回调用方前被取消，清理已落盘目标临时文件
+            runCatching { targetFile.delete() }
+            throw e
         }
     }
 
     private suspend fun downloadLocked(
         update: ResolvedUpdate,
+        targetDirProvider: () -> File,
+        targetFileBuilder: (expectedDigest: String) -> File,
+        deleteTargetOnCancel: Boolean = false,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): UpdateDownloadResult {
         val url = try {
@@ -61,16 +94,18 @@ class OkHttpUpdateDownloader(
             return failed(UpdateDownloadFailure.INVALID_URL)
         }
 
-        val expectedDigest = normalizeDigest(update.sha256)
+        val expectedDigest = normalizeSha256Hex(update.sha256)
             ?: return failed(UpdateDownloadFailure.INVALID_DIGEST)
-        val target = targetFile(update, expectedDigest)
+        val targetDir = targetDirProvider()
+        val target = targetFileBuilder(expectedDigest)
         val part = File(target.path + PART_EXTENSION)
         var call: Call? = null
+        var movedToTarget = false
         try {
             if (target.isFile && digestOf(target) == expectedDigest) {
                 return downloaded(update, target, expectedDigest)
             }
-            if (!prepareDirectory()) {
+            if (!prepareDirectory(targetDir)) {
                 return failed(UpdateDownloadFailure.STORAGE)
             }
             if (target.isFile && !target.delete()) {
@@ -143,7 +178,7 @@ class OkHttpUpdateDownloader(
                             )
                         }
 
-                        val actualDigest = hex(digest.digest())
+                        val actualDigest = digest.digest().toLowerHex()
                         if (actualDigest != expectedDigest) {
                             throw UpdateDownloadException(
                                 UpdateDownloadFailure.DIGEST_MISMATCH,
@@ -158,7 +193,10 @@ class OkHttpUpdateDownloader(
                         if (downloadedBytes != lastProgressBytes) {
                             onProgress(downloadedBytes, totalLength)
                         }
+                        coroutineContext.ensureActive()
                         move(part, target)
+                        movedToTarget = true
+                        coroutineContext.ensureActive()
                         downloaded(update, target, actualDigest)
                     }
                 } finally {
@@ -168,6 +206,9 @@ class OkHttpUpdateDownloader(
             }
         } catch (e: CancellationException) {
             call?.cancel()
+            if (deleteTargetOnCancel && movedToTarget) {
+                runCatching { target.delete() }
+            }
             throw e
         } catch (e: UpdateDownloadException) {
             return failed(e.failure, e.detail, e.message)
@@ -193,29 +234,15 @@ class OkHttpUpdateDownloader(
             .get()
             .build()
 
-    private fun prepareDirectory(): Boolean = try {
-        with(AppPaths.UPDATES_CACHE_DIR) { mkdirs() || isDirectory }
+    private fun prepareDirectory(dir: File): Boolean = try {
+        with(dir) { mkdirs() || isDirectory }
     } catch (_: SecurityException) {
         false
     }
 
     private fun move(source: File, target: File) {
         try {
-            try {
-                Files.move(
-                    source.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!source.renameTo(target)) {
-                    throw UpdateDownloadException(
-                        UpdateDownloadFailure.STORAGE,
-                        "Cannot finalize update APK",
-                    )
-                }
-            }
+            AtomicFileStore.moveEntryReplacing(source, target)
         } catch (e: SecurityException) {
             throw UpdateDownloadException(
                 UpdateDownloadFailure.STORAGE,
@@ -243,29 +270,13 @@ class OkHttpUpdateDownloader(
     }
 
     private fun digestOf(file: File): String = try {
-        file.inputStream().use { input ->
-            val digest = MessageDigest.getInstance(SHA_256)
-            val buffer = ByteArray(BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-            hex(digest.digest())
-        }
+        sha256Hex(file, BUFFER_SIZE)
     } catch (e: IOException) {
         throw UpdateDownloadException(
             UpdateDownloadFailure.STORAGE,
             "Cannot verify downloaded update APK",
             cause = e,
         )
-    }
-
-    private fun normalizeDigest(raw: String?): String? {
-        val value = raw?.trim().orEmpty()
-        if (value.isBlank()) return null
-        val digest = value.replaceFirst(DIGEST_PREFIX_PATTERN, "").lowercase(Locale.US)
-        return digest.takeIf(DIGEST_PATTERN::matches)
     }
 
     private fun downloaded(
@@ -289,10 +300,6 @@ class OkHttpUpdateDownloader(
         return UpdateDownloadResult.Failed(reason, detail)
     }
 
-    private fun hex(value: ByteArray): String = value.joinToString("") {
-        String.format(Locale.US, "%02x", it)
-    }
-
     private class UpdateDownloadException(
         val failure: UpdateDownloadFailure,
         override val message: String,
@@ -308,8 +315,6 @@ class OkHttpUpdateDownloader(
         const val DIGEST_FILE_SUFFIX_LENGTH = 16
         const val MAX_VERSION_LENGTH = 48
         const val HTTP_OK = 200
-        val DIGEST_PREFIX_PATTERN = Regex("""^sha256:""", RegexOption.IGNORE_CASE)
-        val DIGEST_PATTERN = Regex("""^[0-9a-f]{64}$""")
         val UNSAFE_FILE_NAME = Regex("""[^A-Za-z0-9._-]""")
     }
 }

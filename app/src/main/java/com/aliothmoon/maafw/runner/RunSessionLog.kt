@@ -1,7 +1,9 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.project.ZipSafety
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.LEGACY_SCHEMA_VERSION
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
@@ -14,7 +16,6 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.BufferedWriter
 import java.io.File
@@ -24,6 +25,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 一次运行落盘成一个文件，一行一条 JSON
@@ -48,6 +51,10 @@ sealed interface RunSessionRecord {
         val executionId: String? = null,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val taskInstanceIds: List<String>? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val traceId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val spanId: String? = null,
     ) : RunSessionRecord
 
     /**
@@ -75,6 +82,14 @@ sealed interface RunSessionRecord {
         val causeEventId: String? = null,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val outcome: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val traceId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val spanId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val roundIndex: Int? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val opStage: String? = null,
     ) : RunSessionRecord, RunLogLine
 
     @Serializable
@@ -153,6 +168,8 @@ class RunSessionLogStore {
         appSessionId: String?,
         executionId: String?,
         taskInstanceIds: List<String>?,
+        traceId: String? = null,
+        spanId: String? = null,
     ): RunSessionWriter? =
         withContext(MaaDispatchers.IO) {
             runCatching {
@@ -170,7 +187,17 @@ class RunSessionLogStore {
                         "$PREFIX$stamp${SEPARATOR}${tasks.size}${SEPARATOR}$collision$SUFFIX",
                     )
                 }
-                val writer = RunSessionWriter(BufferedWriter(FileWriter(file, true)))
+                val activeKey = activeSessionKey(file)
+                activeSessionFiles.add(activeKey)
+                val writer = try {
+                    RunSessionWriter(
+                        writer = BufferedWriter(FileWriter(file, true)),
+                        onClose = { activeSessionFiles.remove(activeKey) },
+                    )
+                } catch (t: Throwable) {
+                    activeSessionFiles.remove(activeKey)
+                    throw t
+                }
                 writer.write(
                     listOf(
                         RunSessionRecord.Header(
@@ -180,6 +207,8 @@ class RunSessionLogStore {
                             appSessionId = appSessionId,
                             executionId = executionId,
                             taskInstanceIds = taskInstanceIds,
+                            traceId = traceId,
+                            spanId = spanId,
                         ),
                     ),
                 )
@@ -262,6 +291,9 @@ class RunSessionLogStore {
             seq++
             when (record) {
                 is RunSessionRecord.Header -> {
+                    val headerEvidence = linkedMapOf("plannedTaskCount" to record.tasks.size.toString())
+                    record.traceId?.takeIf(String::isNotBlank)?.let { headerEvidence["traceId"] = it }
+                    record.spanId?.takeIf(String::isNotBlank)?.let { headerEvidence["spanId"] = it }
                     out += StructuredLogEvent(
                         schemaVersion = schemaVer,
                         appSessionId = appSession,
@@ -275,7 +307,7 @@ class RunSessionLogStore {
                         stage = "session",
                         event = "session_header",
                         outcome = EventOutcome.STARTED,
-                        evidence = mapOf("plannedTaskCount" to record.tasks.size.toString()),
+                        evidence = headerEvidence,
                         critical = true,
                     )
                 }
@@ -291,6 +323,10 @@ class RunSessionLogStore {
                         evidence["taskMarkEdge"] = mark.edge.name
                         evidence["taskMarkLabel"] = ObservabilityRedactor.redactText(mark.name)
                     }
+                    record.traceId?.takeIf(String::isNotBlank)?.let { evidence["traceId"] = it }
+                    record.spanId?.takeIf(String::isNotBlank)?.let { evidence["spanId"] = it }
+                    record.roundIndex?.takeIf { it >= 0 }?.let { evidence["roundIndex"] = it.toString() }
+                    record.opStage?.takeIf(String::isNotBlank)?.let { evidence["opStage"] = it }
                     out += StructuredLogEvent(
                         schemaVersion = schemaVer,
                         appSessionId = appSession,
@@ -384,10 +420,48 @@ class RunSessionLogStore {
         }.getOrDefault(false)
     }
 
-    /** 返回删掉的份数（仅删除过期常规 `.jsonl` 文件，绝不删除或重建 `log/` 下任何子目录） */
-    suspend fun cleanup(keepDays: Int = KEEP_DAYS): Int = withContext(MaaDispatchers.IO) {
+    /**
+     * 清理过期、超份数或超总字节上限的常规 `.jsonl` 会话文件（绝不删除或重建 `log/` 下任何子目录，
+     * 且强制跳过当前仍处于打开状态的活跃会话文件）。
+     * 先按 [keepDays] 删除过期会话，再按时间倒序保留最新 [maxFiles] 份且累计体积不超过 [maxTotalBytes]。
+     */
+    suspend fun cleanup(
+        keepDays: Int = KEEP_DAYS,
+        maxFiles: Int = MAX_SESSION_FILES,
+        maxTotalBytes: Long = MAX_TOTAL_BYTES,
+    ): Int = withContext(MaaDispatchers.IO) {
         val cutoff = computeCleanupCutoffMillis(keepDays)
-        list().count { it.startedAt < cutoff && delete(it.fileName) }
+        val dir = sessionDir(create = false)
+        val all = list()
+        var deleted = 0
+        val withinTtl = ArrayList<RunSessionLogFile>(all.size)
+        for (item in all) {
+            if (isActiveSessionFile(dir, item.fileName)) continue
+            if (item.startedAt < cutoff) {
+                if (delete(item.fileName)) deleted++
+            } else {
+                withinTtl += item
+            }
+        }
+        val fileCap = maxFiles.coerceAtLeast(0)
+        val byteCap = maxTotalBytes.coerceAtLeast(0L)
+        var retainedCount = 0
+        var retainedBytes = 0L
+        for (item in withinTtl) {
+            val overCount = retainedCount >= fileCap
+            val overBytes = if (byteCap == 0L) {
+                true
+            } else {
+                retainedCount > 0 && retainedBytes + item.sizeBytes > byteCap
+            }
+            if (overCount || overBytes) {
+                if (delete(item.fileName)) deleted++
+            } else {
+                retainedCount++
+                retainedBytes += item.sizeBytes
+            }
+        }
+        deleted
     }
 
     /**
@@ -425,8 +499,7 @@ class RunSessionLogStore {
         if ('/' in fileName || '\\' in fileName || ".." in fileName || '\u0000' in fileName) return null
         val dir = sessionDir(create = false)
         if (!dir.isDirectory) return null
-        val target = File(dir, fileName)
-        return target.takeIf { it.parentFile == dir }
+        return runCatching { ZipSafety.resolveSafeTarget(dir, fileName) }.getOrNull()
     }
 
     internal companion object {
@@ -435,10 +508,21 @@ class RunSessionLogStore {
         const val SUFFIX = ".jsonl"
         const val SEPARATOR = "_"
         const val KEEP_DAYS = 30
+        const val MAX_SESSION_FILES = 100
+        const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+
+        /** 进程内正在打开写入的活跃会话规范路径集合，防止 [cleanup] 误删当前轮次日志 */
+        private val activeSessionFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        private fun activeSessionKey(file: File): String =
+            runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+        private fun isActiveSessionFile(dir: File, fileName: String): Boolean =
+            activeSessionKey(File(dir, fileName)) in activeSessionFiles
 
         val FILE_STAMP: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd${SEPARATOR}HHmmss")
-        val JSON = Json { ignoreUnknownKeys = true }
+        val JSON = AppJson.Lenient
 
         /** 03-14：按日历天数计算 DST 安全的清理截止时间戳（避免固定 `keepDays * 86400_000L` 在夏令时切换日偏差 1 小时） */
         internal fun computeCleanupCutoffMillis(
@@ -476,9 +560,13 @@ class RunSessionLogStore {
  * 不自带节流：攒批与冲洗周期归 [RunLogRecorder] 管，这里只管把给的东西写下去。
  * 写盘失败绝不抛出阻塞停机，通过 [writeChecked] 向调用方反馈降级状态。
  */
-class RunSessionWriter internal constructor(private val writer: BufferedWriter) {
+class RunSessionWriter internal constructor(
+    private val writer: BufferedWriter,
+    private val onClose: () -> Unit = {},
+) {
 
-    private val json = Json { encodeDefaults = true }
+    private val json = AppJson.DefaultEncoded
+    private val closed = AtomicBoolean(false)
 
     fun write(records: List<RunSessionRecord>) {
         writeChecked(records)
@@ -498,6 +586,12 @@ class RunSessionWriter internal constructor(private val writer: BufferedWriter) 
     }
 
     fun close() {
-        runCatching { writer.close() }.onFailure { Timber.w(it, "close session log failed") }
+        try {
+            runCatching { writer.close() }.onFailure { Timber.w(it, "close session log failed") }
+        } finally {
+            if (closed.compareAndSet(false, true)) {
+                onClose()
+            }
+        }
     }
 }

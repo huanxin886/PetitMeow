@@ -30,12 +30,14 @@ public:
 
 class NcMockTouch final : public petit::ITouchBackend {
 public:
+    std::function<void(int, int)> on_down;
     std::function<void(int, int)> on_click;
     std::vector<petit::Point> clicks;
     int downs = 0;
 
-    bool touch_down(int, int, int, int) override {
+    bool touch_down(int, int x, int y, int) override {
         ++downs;
+        if (on_down) on_down(x, y);
         return true;
     }
     bool touch_move(int, int, int, int) override { return true; }
@@ -367,6 +369,14 @@ PETIT_TEST(CoastalNoCatchTimeoutStopsSafelyExcludesLoadingAndEmitsAttributedMetr
         };
 
         double t0 = -1.0;
+        double t_session_start = -1.0;
+        double t_timeout = -1.0;
+        const petit::Point wheel_pt = mapper.point("tool_wheel");
+        touch_be.on_down = [&](int x, int y) {
+            if (t_timeout < 0.0 && x == wheel_pt.x && y == wheel_pt.y) {
+                t_timeout = clk.now_s();
+            }
+        };
         NcScriptFrames frames{[&](int idx) {
             if (idx == 0) {
                 t0 = clk.now_s();
@@ -387,7 +397,12 @@ PETIT_TEST(CoastalNoCatchTimeoutStopsSafelyExcludesLoadingAndEmitsAttributedMetr
         ctx.clock = &clk;
         ctx.mapper = &mapper;
         ctx.hud_probe = &hud;
-        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        ctx.log = [&](std::string_view m) {
+            if (t_session_start < 0.0 && m.find("fish_session_meta") != std::string_view::npos) {
+                t_session_start = clk.now_s();
+            }
+            logs.emplace_back(m);
+        };
 
         petit::PatrolFishingConfig cfg{};
         cfg.patrol_minutes = 3.0;      // 180s 总时长
@@ -399,12 +414,15 @@ PETIT_TEST(CoastalNoCatchTimeoutStopsSafelyExcludesLoadingAndEmitsAttributedMetr
         cfg.enable_visit_unstuck = false;
 
         const auto res = petit::run_coastal_fishing(ctx, cfg);
-        const double total_wall_s = clk.now_s() - t0;
         EXPECT_FALSE(res.ok);
         EXPECT_EQ(res.error_code, std::string("NO_CATCH_TIMEOUT"));
         EXPECT_EQ(res.interrupt_reason, std::string("no_catch_timeout"));
-        // 精准单次扣减 ~20s 连续加载（~40 帧 × 0.25s 睡眠）：总墙钟应紧贴 80s（绝不因 0.25s 睡眠双扣漂移至 >=90s）。
-        EXPECT_NEAR(total_wall_s, 81.0, 5.0);
+        EXPECT_TRUE(t_session_start > t0);
+        EXPECT_TRUE(t_timeout > t_session_start);
+        // 锚定开局锁俯视后的会话起点 (fish_session_meta / no_catch_timer.start) 至超时触发收竿前瞬间，
+        // 剥离开局锁俯视（37eb4b04 120ms 保护间距）与超时后 mock 轮盘重试噪音，以更严格窗口验证：
+        // 精准单次扣减 ~20s 连续加载 + 60s 无鱼获超时 = ~80.5s（绝不因 0.25s 睡眠双扣漂移至 >=95s）。
+        EXPECT_NEAR(t_timeout - t_session_start, 80.5, 2.5);
     }
 
     // 3c. no_catch_stop_minutes=0 或 patrol_only=true 均不触发无鱼获停止。

@@ -42,7 +42,11 @@ interface NotificationProvider {
         canAttachImage: (suspend () -> Boolean)? = null,
     ): NotificationSendResult {
         val (headline, body) = report.toPlainText()
-        val prefixed = "[MaaFwApp] $headline"
+        val prefixed = if (!report.customRenderedTitle.isNullOrBlank()) {
+            headline
+        } else {
+            "${report.effectiveBrandPrefix()} $headline"
+        }
         return if (image != null && supportsImage && (canAttachImage?.invoke() != false)) {
             send(prefixed, body, image)
         } else {

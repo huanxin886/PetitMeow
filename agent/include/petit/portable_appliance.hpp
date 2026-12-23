@@ -143,6 +143,7 @@ public:
     void release() {
         if (armed_ && stow_cb_) {
             armed_ = false;
+            // 析构/RAII 收口路径绝不允许异常逃逸导致 std::terminate。
             try {
                 stow_cb_();
             } catch (...) {

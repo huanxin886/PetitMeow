@@ -1,0 +1,348 @@
+package com.aliothmoon.maafw.ui.tasks
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Architecture
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.LocalFlorist
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.RestaurantMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.map.IslandMapCanvas
+import com.aliothmoon.maafw.map.IslandMapUiState
+import com.aliothmoon.maafw.map.MapCameraMode
+import com.aliothmoon.maafw.map.MapEditMode
+import com.aliothmoon.maafw.map.rememberIslandMapViewportState
+import com.aliothmoon.maafw.overlay.FloatingMinimapController
+import com.aliothmoon.maafw.runner.RunLogSnapshot
+import com.aliothmoon.maafw.runner.visibleLines
+import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.components.MaaCard
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSwitch
+import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
+import com.aliothmoon.maafw.ui.components.maaClickable
+
+/** 任务页预览区下方的三个下划线二级页签。 */
+internal enum class TasksSubTab { QUEUE, TOOLS, LOGS }
+
+/**
+ * 原型对齐的三项下划线 Sub-tab 切换条：任务队列 (N) / 快捷工具 / 日志 (N)。
+ * 日志计数下沉到独立叶子节点 [TasksLogSubTabLabel] 订阅，避免高频日志刷新牵连整个任务页重组。
+ */
+@Composable
+internal fun TasksSubTabBar(
+    selectedTab: TasksSubTab,
+    enabledTaskCount: Int,
+    runLog: () -> RunLogSnapshot,
+    onSelectTab: (TasksSubTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TasksSubTab.entries.forEach { tab ->
+                val isSelected = selectedTab == tab
+                TasksSubTabItem(isSelected, onClick = { onSelectTab(tab) }, modifier = Modifier.weight(1f)) {
+                    when (tab) {
+                        TasksSubTab.QUEUE -> TasksSubTabText("${stringResource(R.string.tasks_subtab_queue)} ($enabledTaskCount)", isSelected)
+                        TasksSubTab.TOOLS -> TasksSubTabText(stringResource(R.string.tasks_subtab_tools), isSelected)
+                        TasksSubTab.LOGS -> TasksLogSubTabLabel(runLog = runLog, selected = isSelected)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness, color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun TasksSubTabItem(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .semantics(mergeDescendants = true) { role = Role.Tab; this.selected = selected }
+            .maaClickable(pressScale = false, onClick = onClick)
+            .padding(top = MaaDesignTokens.Spacing.xs),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.xs, vertical = MaaDesignTokens.Spacing.sm),
+            contentAlignment = Alignment.Center,
+        ) { label() }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaaDesignTokens.Spacing.lg)
+                .height(2.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun TasksSubTabText(text: String, selected: Boolean) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontFeatureSettings = "tnum",
+        ),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun TasksLogSubTabLabel(runLog: () -> RunLogSnapshot, selected: Boolean) {
+    val snapshot = runLog()
+    val policy = currentRunLogVisibility()
+    val count = remember(snapshot, policy) { snapshot.visibleLines(policy, progressOnly = true).size }
+    TasksSubTabText(text = "${stringResource(R.string.tasks_subtab_logs)} ($count)", selected = selected)
+}
+
+/**
+ * 「快捷工具」独立页签：
+ * - 卡片 1：实时岛屿小地图（复用 [IslandMapCanvas] 实时预览 + 悬浮开关 + 交互式编辑器入口，避免与旧卡片按钮重复）
+ * - 卡片 2：星布谷地专用工具响应式双列宫格（收获统计 / 杂交种花 / 菜谱工作台 / 在线兑换码 / 星球蓝图）
+ */
+@Composable
+internal fun TasksQuickToolsTab(
+    islandMapState: IslandMapUiState,
+    backendMode: String,
+    activeVirtualDisplayId: Int,
+    isFloatingMinimapActive: Boolean,
+    onOpenMapEditor: () -> Unit,
+    onToggleFloatingMinimap: (Boolean) -> Unit,
+    onOpenFishingStats: () -> Unit,
+    onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit = {},
+    onOpenRedeemCodes: () -> Unit,
+    onOpenBlueprintManager: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = MaaDesignTokens.Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
+    ) {
+        QuickToolsMinimapCard(
+            state = islandMapState,
+            backendMode = backendMode,
+            activeVirtualDisplayId = activeVirtualDisplayId,
+            isFloatingActive = isFloatingMinimapActive,
+            onOpenEditor = onOpenMapEditor,
+            onToggleFloating = onToggleFloatingMinimap,
+        )
+        QuickToolsSpecialGridCard(
+            onOpenFishingStats = onOpenFishingStats,
+            onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+            onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+            onOpenRedeemCodes = onOpenRedeemCodes,
+            onOpenBlueprintManager = onOpenBlueprintManager,
+        )
+    }
+}
+
+@Composable
+private fun QuickToolsMinimapCard(
+    state: IslandMapUiState,
+    backendMode: String,
+    activeVirtualDisplayId: Int,
+    isFloatingActive: Boolean,
+    onOpenEditor: () -> Unit,
+    onToggleFloating: (Boolean) -> Unit,
+) {
+    val canFloat = FloatingMinimapController.canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)
+    val isAccessibility = backendMode.trim().equals("accessibility", ignoreCase = true)
+    val scheme = MaterialTheme.colorScheme
+    val canvasShape = RoundedCornerShape(MaaTheme.style.radii.inner)
+
+    MaaCard(
+        title = stringResource(R.string.tasks_tools_minimap_title),
+        trailing = state.meta?.let {
+            {
+                Text(
+                    text = stringResource(R.string.map_active_counter, state.evaluated.activeIds.size, state.evaluated.totalTrees),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                    color = scheme.primary,
+                    maxLines = 1,
+                )
+            }
+        },
+        contentPadding = PaddingValues(MaaDesignTokens.Spacing.md),
+    ) {
+        val meta = state.meta
+        if (meta != null) {
+            val previewCamera = if ((state.minimapState?.updatedAtMs ?: 0L) > 0L) MapCameraMode.FOLLOW_PLAYER else MapCameraMode.OVERVIEW
+            val previewViewport = rememberIslandMapViewportState(if (previewCamera == MapCameraMode.FOLLOW_PLAYER) 1.6f else 1f)
+            LaunchedEffect(previewCamera) {
+                previewViewport.zoom = if (previewCamera == MapCameraMode.FOLLOW_PLAYER) 1.6f else 1f
+                if (previewCamera == MapCameraMode.OVERVIEW) {
+                    previewViewport.pan = Offset.Zero
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth().height(128.dp).clip(canvasShape)
+                    .border(MaaDesignTokens.Separator.thickness, scheme.outlineVariant, canvasShape)
+                    .maaClickable(shape = canvasShape, pressScale = false, onClick = onOpenEditor),
+            ) {
+                IslandMapCanvas(
+                    meta = meta, mergedObjects = state.mergedObjects, overrides = state.overrides,
+                    evaluated = state.evaluated, minimapState = state.minimapState, grid = state.grid,
+                    panoramaBitmap = state.panoramaBitmap, layers = state.layers, editMode = MapEditMode.BROWSE,
+                    cameraMode = previewCamera, viewport = previewViewport, interactive = false,
+                    showZoneLabels = false, modifier = Modifier.matchParentSize(),
+                )
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth().height(88.dp).maaClickable(shape = canvasShape, onClick = onOpenEditor),
+                shape = canvasShape, color = scheme.surfaceContainerLow,
+                border = BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MaaDesignTokens.Spacing.md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs, Alignment.CenterVertically),
+                ) {
+                    Icon(Icons.Outlined.Map, null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(MaaDesignTokens.IconSize.md))
+                    Text(stringResource(R.string.map_live_card_no_cache), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
+                Text(
+                    text = stringResource(R.string.tasks_tools_minimap_floating_toggle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (canFloat) scheme.onSurface else scheme.onSurfaceVariant,
+                )
+                if (!canFloat) {
+                    Text(
+                        text = stringResource(if (isAccessibility) R.string.map_floating_disabled_accessibility else R.string.map_floating_disabled_no_vd),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            MaaSwitch(checked = isFloatingActive && canFloat, onCheckedChange = onToggleFloating, enabled = canFloat)
+        }
+
+        MaaOutlinedButton(onClick = onOpenEditor, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.tasks_tools_open_map_editor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private data class QuickToolItem(
+    val icon: ImageVector,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val descRes: Int,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun QuickToolsSpecialGridCard(
+    onOpenFishingStats: () -> Unit,
+    onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit,
+    onOpenRedeemCodes: () -> Unit,
+    onOpenBlueprintManager: () -> Unit,
+) {
+    val tools = listOf(
+        QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
+        QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
+        QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
+        QuickToolItem(Icons.Outlined.CardGiftcard, R.string.tasks_tools_redeem_title, R.string.tasks_tools_redeem_desc, onOpenRedeemCodes),
+        QuickToolItem(Icons.Outlined.Architecture, R.string.tasks_tools_blueprint_title, R.string.tasks_tools_blueprint_desc, onOpenBlueprintManager),
+    )
+    MaaCard(title = stringResource(R.string.tasks_tools_special_title), contentPadding = PaddingValues(MaaDesignTokens.Spacing.md)) {
+        Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
+            tools.chunked(2).forEach { pair ->
+                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
+                    pair.forEach { item -> QuickToolTile(item = item, modifier = Modifier.weight(1f).fillMaxHeight()) }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToolTile(item: QuickToolItem, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val tileShape = RoundedCornerShape(MaaTheme.style.radii.button)
+    Surface(
+        modifier = modifier.maaClickable(shape = tileShape, onClick = item.onClick),
+        shape = tileShape,
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            Icon(item.icon, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(MaaDesignTokens.IconSize.md))
+            Text(stringResource(item.titleRes), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(item.descRes), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

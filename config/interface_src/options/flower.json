@@ -1,0 +1,187 @@
+{
+  "Flower_PatrolOnly": {
+    "$kind": "switch",
+    "label": "仅白线寻路（不采摘）",
+    "description": "开启后仅沿地面白线直走、拐角主动转镜与到头掉头/停止，不原地转角色朝向也不触发「拾取」，适合测试白线铺设与拐弯路线。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "patrol_only",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（正常巡线采花）",
+      "开启（仅沿白线寻路）"
+    ]
+  },
+  "Flower_LineDetector": {
+    "$kind": "select",
+    "label": "白线检测后端",
+    "description": "推荐使用 AI 语义分割，可准确区分地面白线与路旁白百合等浅色花朵；模型未就绪时自动回退传统视觉。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "line_detector",
+    "default_case": "ai",
+    "cases": [
+      {
+        "name": "ai",
+        "label": "AI 语义分割（推荐，防白花干扰）"
+      },
+      {
+        "name": "cv",
+        "label": "传统视觉（CV）"
+      }
+    ]
+  },
+  "Flower_HarvestSides": {
+    "$kind": "select",
+    "label": "采摘侧向",
+    "description": "站在白线上时原地轻转角色面向哪些侧向触发长按「拾取」（左右各覆盖两排花田）。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "harvest_sides",
+    "default_case": "both",
+    "cases": [
+      {
+        "name": "both",
+        "label": "左右双侧（默认，各两排）"
+      },
+      {
+        "name": "left",
+        "label": "仅左侧花田"
+      },
+      {
+        "name": "right",
+        "label": "仅右侧花田"
+      }
+    ]
+  },
+  "Flower_StepsPerStop": {
+    "$kind": "select",
+    "label": "采花停步间隔",
+    "description": "每沿白线前进多少步停下采一次花。默认 2 步可与 3x3 范围拾取形成重叠，避免漏采。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "steps_per_stop",
+    "default_case": "2",
+    "cases": [
+      {
+        "name": "1",
+        "label": "每 1 步停采（最密集，不漏花）",
+        "value": 1
+      },
+      {
+        "name": "2",
+        "label": "每 2 步停采（推荐，3x3 重叠）",
+        "value": 2
+      },
+      {
+        "name": "3",
+        "label": "每 3 步停采（高效推进）",
+        "value": 3
+      },
+      {
+        "name": "4",
+        "label": "每 4 步停采（快速稀疏花田）",
+        "value": 4
+      }
+    ]
+  },
+  "Flower_HoldPickupSeconds": {
+    "$kind": "select",
+    "label": "长按拾取时长",
+    "description": "长按右侧「拾取」胶囊以触发 3x3 范围采花的按住时长。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "hold_pickup_seconds",
+    "default_case": "0.85",
+    "cases": [
+      {
+        "name": "0.65",
+        "label": "0.65 秒（较快）",
+        "value": 0.65
+      },
+      {
+        "name": "0.85",
+        "label": "0.85 秒（推荐）",
+        "value": 0.85
+      },
+      {
+        "name": "1.10",
+        "label": "1.10 秒（稳妥蓄满）",
+        "value": 1.1
+      }
+    ]
+  },
+  "Flower_DeadEndMode": {
+    "$kind": "select",
+    "label": "白线到头处理",
+    "description": "巡走到白线尽头且左右无拐弯白线臂时的行为。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "dead_end_mode",
+    "default_case": "stop",
+    "cases": [
+      {
+        "name": "stop",
+        "label": "到头结束任务（默认）"
+      },
+      {
+        "name": "uturn",
+        "label": "到头 180° 掉头往返一次"
+      },
+      {
+        "name": "loop",
+        "label": "到头掉头持续循环"
+      }
+    ]
+  },
+  "Flower_MaxTotalMinutes": {
+    "$kind": "select",
+    "label": "最长运行时长",
+    "description": "单趟白线自动采花的安全超时上限。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "max_total_minutes",
+    "default_case": "30",
+    "cases": [
+      {
+        "name": "15",
+        "label": "15 分钟",
+        "value": 15
+      },
+      {
+        "name": "30",
+        "label": "30 分钟（默认）",
+        "value": 30
+      },
+      {
+        "name": "60",
+        "label": "60 分钟",
+        "value": 60
+      },
+      {
+        "name": "120",
+        "label": "120 分钟",
+        "value": 120
+      }
+    ]
+  },
+  "Flower_AutoJump": {
+    "$kind": "switch",
+    "label": "遇跳跃图标自动跳跃",
+    "description": "巡走过程中右下角出现跳跃提示时是否自动点击跳跃（默认关闭）。",
+    "node": "PetitAutoFlowerPicking",
+    "param": "auto_jump",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "no",
+      "yes"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启"
+    ]
+  }
+}

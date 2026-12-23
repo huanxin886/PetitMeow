@@ -336,4 +336,12 @@ interface RemoteService {
 
     /** 查询特权进程当前生效的预览模式、降级原因与底层能力 JSON（用于诚实双态 FPS 角标） */
     String getPreviewStatusJson() = 122;
+
+    // ── 内存压力联动释放（123，严格只增不改） ──
+
+    /**
+     * 透传主进程收到的 ComponentCallbacks2.onTrimMemory 级别至特权进程；
+     * 仅在空闲时按分级释放 ORT 会话 / controller / resource，运行中严格忽略不中断任务。
+     */
+    oneway void trimMemory(int level) = 123;
 }

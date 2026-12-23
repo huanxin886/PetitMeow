@@ -973,3 +973,85 @@ PETIT_TEST(Issue17VirtualJoystickReseatEscalatesMoveStartDwellFor15Fps) {
     joy.set_move_start_dwell_s(0.0);
     EXPECT_NEAR(joy.effective_move_start_dwell_s(), VirtualJoystick::kMoveStartDwellS, 1e-6);
 }
+
+PETIT_TEST(Bench21ReleaseMoveToCameraDragZeroMsRaceAutoPaced) {
+    S4SimClock clock(2000.0);
+    TimestampRecordingTouchBackend hw(clock);
+    TouchGuard guard(hw, capability_for_backend(BackendMode::Shizuku), &clock);
+    CoordMapper mapper(1280, 720);
+    VirtualJoystick joy(guard, mapper, clock);
+
+    // 1. 复现 bench21：持续推左摇杆 contact=0 -> 松杆 (ACTION_UP) -> 0ms 紧接 drag_camera (contact=1)
+    EXPECT_TRUE(joy.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0));
+    joy.release_move(TouchReleaseReason::NormalHold);
+    const double t_move_up = clock.now_s();
+
+    EXPECT_TRUE(joy.drag_camera(-196.0, 0.0, 6, 0.025, /*resume_move=*/false));
+    double t_cam1_down = -1.0;
+    double t_cam1_up = -1.0;
+    for (const auto& ev : hw.events) {
+        if (ev.contact == VirtualJoystick::kCameraContact && ev.op == "down" && t_cam1_down < 0.0) {
+            t_cam1_down = ev.timestamp_s;
+        }
+        if (ev.contact == VirtualJoystick::kCameraContact && ev.op == "up") {
+            t_cam1_up = ev.timestamp_s;
+        }
+    }
+    // contact=1 DOWN 必须与 contact=0 UP 保持 >=50ms 跨帧流重置间隔，根治 0-1ms 吞转镜！
+    EXPECT_TRUE(t_cam1_down >= t_move_up + 0.050 - 1e-6);
+    EXPECT_TRUE(t_cam1_up > t_cam1_down);
+
+    // 2. 外层不写任何 sleep(0.12) 直接连发第二次 drag_camera：底层 TouchGuard 自动补齐 >=120ms 镜头段间保护！
+    const std::size_t idx_before_seg2 = hw.events.size();
+    EXPECT_TRUE(joy.drag_camera(-180.0, 0.0, 6, 0.025, /*resume_move=*/false));
+    double t_cam2_down = -1.0;
+    for (std::size_t i = idx_before_seg2; i < hw.events.size(); ++i) {
+        if (hw.events[i].contact == VirtualJoystick::kCameraContact && hw.events[i].op == "down") {
+            t_cam2_down = hw.events[i].timestamp_s;
+            break;
+        }
+    }
+    EXPECT_TRUE(t_cam2_down >= t_cam1_up + VirtualJoystick::kCameraSegmentGapS - 1e-6);
+
+    // 3. 业务已耗时 508ms 后再转镜：差值已满，入口补睡严格为 0ms！
+    clock.advance_s(0.508);
+    const double t_before_seg3 = clock.now_s();
+    const std::size_t idx_before_seg3 = hw.events.size();
+    EXPECT_TRUE(joy.drag_camera(160.0, 0.0, 6, 0.025, /*resume_move=*/false));
+    double t_cam3_down = -1.0;
+    for (std::size_t i = idx_before_seg3; i < hw.events.size(); ++i) {
+        if (hw.events[i].contact == VirtualJoystick::kCameraContact && hw.events[i].op == "down") {
+            t_cam3_down = hw.events[i].timestamp_s;
+            break;
+        }
+    }
+    EXPECT_NEAR(t_cam3_down - t_before_seg3, 0.0, 1e-6);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(VirtualJoystickReseatDwellDecaysAfterStableMotionWindow) {
+    S4SimClock clock(3000.0);
+    TimestampRecordingTouchBackend hw(clock);
+    TouchGuard guard(hw, capability_for_backend(BackendMode::Shizuku), &clock);
+    CoordMapper mapper(1280, 720);
+    VirtualJoystick joy(guard, mapper, clock);
+
+    EXPECT_TRUE(joy.push(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_TRUE(joy.reseat(-VirtualJoystick::kPi * 0.5, 1.0, 0.08));
+    EXPECT_TRUE(joy.reseat(-VirtualJoystick::kPi * 0.5, 1.0, 0.08));
+    EXPECT_EQ(joy.reseat_dwell_level(), 2);
+
+    // 短时稳定 10s 维持 level 2；持续稳定满推超过 45s 后回落至 level 1，再过 45s 回落至默认 level 0。
+    clock.advance_s(10.0);
+    EXPECT_TRUE(joy.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_EQ(joy.reseat_dwell_level(), 2);
+
+    clock.advance_s(VirtualJoystick::kReseatDwellDecayStableWindowS);
+    EXPECT_TRUE(joy.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_EQ(joy.reseat_dwell_level(), 1);
+
+    clock.advance_s(VirtualJoystick::kReseatDwellDecayStableWindowS);
+    EXPECT_TRUE(joy.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_EQ(joy.reseat_dwell_level(), 0);
+    EXPECT_NEAR(joy.effective_move_start_dwell_s(), VirtualJoystick::kMoveStartDwellS, 1e-6);
+}

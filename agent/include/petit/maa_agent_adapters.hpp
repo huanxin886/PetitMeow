@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/log.hpp"
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
 #include "petit/tasks.hpp"
@@ -22,7 +23,8 @@ private:
 
 class MaaTouchBackend final : public petit::ITouchBackend {
 public:
-    MaaTouchBackend(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    MaaTouchBackend(const MaaApiTable& api, MaaController* ctrl, int default_click_hold_ms = 75)
+        : api_(api), ctrl_(ctrl), default_click_hold_ms_(default_click_hold_ms) {}
     bool touch_down(int contact, int x, int y, int pressure) override;
     bool touch_move(int contact, int x, int y, int pressure) override;
     bool touch_up(int contact) override;
@@ -34,6 +36,7 @@ public:
 private:
     const MaaApiTable& api_;
     MaaController* ctrl_ = nullptr;
+    int default_click_hold_ms_ = 75;
 };
 
 class MaaTextInputProvider final : public petit::IInputTextProvider {
@@ -59,9 +62,14 @@ private:
 class MaaFrameSource final : public petit::IFrameSource {
 public:
     MaaFrameSource(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    ~MaaFrameSource() override { flush_suppressed_logs(); }
     void set_frame_observer(std::function<void(const petit::ImageView&)> cb) {
         on_frame_captured_ = std::move(cb);
     }
+    void set_log_callback(std::function<void(std::string_view)> cb) {
+        on_log_ = std::move(cb);
+    }
+    void flush_suppressed_logs() noexcept;
     petit::Result<petit::Image> capture() override;
     petit::Result<petit::StampedFrame> capture_stamped() override;
     petit::Result<petit::StampedFrame> capture_fresh(
@@ -73,6 +81,9 @@ private:
     const MaaApiTable& api_;
     MaaController* ctrl_ = nullptr;
     std::function<void(const petit::ImageView&)> on_frame_captured_;
+    std::function<void(std::string_view)> on_log_;
+    petit::common::LogRateLimiter stale_log_limiter_{5.0};
+    double last_stale_now_s_ = 0.0;
 };
 
 class MaaOcrProvider final : public petit::IOcrProvider {

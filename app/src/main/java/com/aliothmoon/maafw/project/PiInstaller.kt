@@ -3,6 +3,8 @@ package com.aliothmoon.maafw.project
 import android.content.Context
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -235,9 +237,14 @@ class PiInstaller(
 
         ensureNoMedia(base)
         PiManifest.writeAtomically(installedManifestFile, newManifest)
-        rootsFile.writeText(result.roots.joinToString("\n"), Charsets.UTF_8)
-        sourceFile.writeText(SOURCE_BUNDLED, Charsets.UTF_8)
-        marker.writeText(bundledMarker, Charsets.UTF_8)
+        writePiMetadataAtomically(rootsFile, result.roots.joinToString("\n"))
+        writePiMetadataAtomically(sourceFile, SOURCE_BUNDLED)
+        writePiMetadataAtomically(marker, bundledMarker)
+        HotfixOverlayManager.retireIfSupersededByBundled(
+            baseDir = base,
+            currentBundledSha = newManifest.manifestSha256,
+            currentBundledVersion = HotfixOverlayManager.readBundledVersionFromPiRoot(target),
+        )
         return target
     }
 
@@ -466,8 +473,14 @@ class PiInstaller(
         const val SOURCE_BUNDLED = "bundled"
         const val SOURCE_CUSTOM = "custom"
 
-        /** reinstall、增量同步与热替换期间严格保护的根级目录 */
-        val PROTECTED_ROOT_ENTRIES: Set<String> = setOf("overrides")
+        /** 独立轻量热更叠加层目录名（`<piRoot>/hotfix/`） */
+        const val HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_HOTFIX
+
+        /** 独立 ONNX 模型热更叠加层目录名（`<piRoot>/model-hotfix/`） */
+        const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
+
+        /** reinstall、增量同步与热替换期间严格保护的根级目录与关键本地文件（直接复用 [AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES]）。 */
+        val PROTECTED_ROOT_ENTRIES: Set<String> = AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES
 
         private const val INTERFACE_JSON = "interface.json"
         private const val NO_MEDIA_NAME = ".nomedia"

@@ -7,10 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.backup.ConfigApplyResult
 import com.aliothmoon.maafw.config.backup.ConfigBackupService
+import com.aliothmoon.maafw.config.backup.ConfigExportResult
 import com.aliothmoon.maafw.config.backup.ConfigImport
 import com.aliothmoon.maafw.config.backup.ConfigImportError
 import com.aliothmoon.maafw.config.backup.ConfigReadResult
@@ -39,6 +42,8 @@ import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.ITextField
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -63,6 +68,7 @@ fun ConfigBackupController(
     val resources = LocalResources.current
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ConfigImport?>(null) }
+    var exportModeVisible by remember { mutableStateOf(false) }
     var pasteVisible by remember { mutableStateOf(false) }
 
     fun handle(result: ConfigReadResult) {
@@ -70,12 +76,28 @@ fun ConfigBackupController(
             is ConfigReadResult.Ready -> pending = result.import
             is ConfigReadResult.Failed -> onMessage(resources.importError(result.error))
             ConfigReadResult.Unreadable -> onMessage(resources.getString(R.string.config_import_unreadable))
-            ConfigReadResult.TooLarge -> onMessage(resources.getString(R.string.config_import_too_large, ConfigBackupService.MAX_FILE_MB))
+            ConfigReadResult.TooLarge -> onMessage(
+                resources.getString(
+                    R.string.config_import_too_large,
+                    ConfigBackupService.MAX_FILE_MB,
+                    ConfigBackupService.MAX_ZIP_FILE_MB,
+                ),
+            )
             ConfigReadResult.ProjectNotReady -> onMessage(resources.getString(R.string.config_import_not_ready))
         }
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
+    fun handleExportResult(result: ConfigExportResult) {
+        onMessage(
+            when (result) {
+                is ConfigExportResult.Success -> resources.getString(R.string.config_export_saved, result.displayName)
+                else -> resources.getString(R.string.config_export_failed)
+            },
+        )
+    }
+
+    // 两个导出 SAF launcher 必须无条件注册在组合顶层，避免导出模式弹窗切换导致注册顺序抖动
+    val exportJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(MIME_JSON),
     ) { uri ->
         if (uri == null) {
@@ -83,12 +105,29 @@ fun ConfigBackupController(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val name = service.exportTo(uri)
+            try {
+                val result = service.exportDetailed(uri, includeFullData = false)
+                handleExportResult(result)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(MIME_ZIP),
+    ) { uri ->
+        if (uri == null) {
             busy = false
-            onMessage(
-                name?.let { resources.getString(R.string.config_export_saved, it) }
-                    ?: resources.getString(R.string.config_export_failed),
-            )
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                val result = service.exportFullZipDetailed(uri)
+                handleExportResult(result)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -100,14 +139,18 @@ fun ConfigBackupController(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val result = service.read(uri)
-            busy = false
-            handle(result)
+            try {
+                val result = service.read(uri)
+                handle(result)
+            } finally {
+                busy = false
+            }
         }
     }
 
     // 有的精简 ROM 把系统文件选择器删了，launch 直接抛
     fun launchPicker(launch: () -> Unit) {
+        if (busy) return
         busy = true
         try {
             launch()
@@ -122,19 +165,43 @@ fun ConfigBackupController(
         onActionConsumed()
         if (busy) return@LaunchedEffect
         when (current) {
-            ConfigBackupAction.Export -> launchPicker { exportLauncher.launch(service.suggestedFileName()) }
-            // 按内容认格式；MXU 的 txt、各家文件管理器给 json 的 MIME 都不统一，不按类型过滤
+            ConfigBackupAction.Export -> exportModeVisible = true
+            // 按内容认格式；全量 ZIP、JSON、MXU txt 的 MIME 各文件管理器均不统一，不按类型过滤
             ConfigBackupAction.Import -> launchPicker { importLauncher.launch(arrayOf("*/*")) }
             ConfigBackupAction.PasteShareCode -> pasteVisible = true
         }
+    }
+
+    if (exportModeVisible) {
+        ExportModeDialog(
+            onDismiss = { exportModeVisible = false },
+            onExportFullZip = {
+                if (busy) return@ExportModeDialog
+                exportModeVisible = false
+                launchPicker { exportZipLauncher.launch(service.suggestedZipFileName()) }
+            },
+            onExportConfigJson = {
+                if (busy) return@ExportModeDialog
+                exportModeVisible = false
+                launchPicker { exportJsonLauncher.launch(service.suggestedFileName(includeFullData = false)) }
+            },
+        )
     }
 
     if (pasteVisible) {
         ShareCodeDialog(
             onDismiss = { pasteVisible = false },
             onSubmit = { text ->
+                if (busy) return@ShareCodeDialog
                 pasteVisible = false
-                scope.launch { handle(service.parseText(text)) }
+                busy = true
+                scope.launch {
+                    try {
+                        handle(service.parseText(text))
+                    } finally {
+                        busy = false
+                    }
+                }
             },
         )
     }
@@ -144,16 +211,80 @@ fun ConfigBackupController(
             import = import,
             onDismiss = { pending = null },
             onConfirm = {
+                if (busy) return@ImportPreviewDialog
                 pending = null
+                busy = true
                 scope.launch {
-                    val message = when (service.apply(import)) {
-                        ConfigApplyResult.Applied -> R.string.config_import_done
-                        ConfigApplyResult.Locked -> R.string.msg_locked_while_running
-                        ConfigApplyResult.ProjectNotReady -> R.string.config_import_not_ready
-                        ConfigApplyResult.Failed -> R.string.config_import_failed
+                    try {
+                        val message = when (service.apply(import)) {
+                            ConfigApplyResult.Applied -> R.string.config_import_done
+                            ConfigApplyResult.Locked -> R.string.msg_locked_while_running
+                            ConfigApplyResult.ProjectNotReady -> R.string.config_import_not_ready
+                            ConfigApplyResult.Failed -> R.string.config_import_failed
+                        }
+                        onMessage(resources.getString(message))
+                    } finally {
+                        busy = false
                     }
-                    onMessage(resources.getString(message))
                 }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ExportModeDialog(
+    onDismiss: () -> Unit,
+    onExportFullZip: () -> Unit,
+    onExportConfigJson: () -> Unit,
+) {
+    OpaqueTheme {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.config_export_mode_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+                        Text(
+                            text = stringResource(R.string.config_export_mode_full_zip_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Muted(stringResource(R.string.config_export_mode_full_zip_desc))
+                        MaaButton(
+                            onClick = onExportFullZip,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.config_export_mode_full_zip_action))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+                        Text(
+                            text = stringResource(R.string.config_export_mode_config_json_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Muted(stringResource(R.string.config_export_mode_config_json_desc))
+                        MaaOutlinedButton(
+                            onClick = onExportConfigJson,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.config_export_mode_config_json_action))
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
             },
         )
     }
@@ -251,24 +382,50 @@ private fun ImportPreviewDialog(import: ConfigImport, onDismiss: () -> Unit, onC
 @Composable
 private fun RestorePreview(import: ConfigImport.Restore) {
     val backup = import.backup
-    val exportedAt = DateUtils.formatDateTime(
-        // 带时刻时要按系统 12/24 小时制排，传 null 会空指针
-        LocalContext.current,
-        backup.exportedAt,
-        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR,
-    )
-    val project = listOfNotNull(backup.project.name, backup.project.version).joinToString(" ")
-    Text(stringResource(R.string.config_import_source_backup, project, exportedAt))
-    Warning(stringResource(R.string.config_import_restore_warning))
-    Text(
-        stringResource(
-            R.string.config_import_restore_counts,
-            backup.configuration.configurations.size,
-            backup.schedules.size,
-            backup.appSettings.size,
-        ),
-    )
-    ConfigurationList(backup.configuration.configurations)
+    if (import.dataOnly) {
+        Text(stringResource(R.string.config_import_source_data_only_zip))
+        Warning(stringResource(R.string.config_import_data_only_warning))
+    } else {
+        val exportedAt = DateUtils.formatDateTime(
+            // 带时刻时要按系统 12/24 小时制排，传 null 会空指针
+            LocalContext.current,
+            backup.exportedAt,
+            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR,
+        )
+        val project = listOfNotNull(backup.project.name, backup.project.version).joinToString(" ")
+        Text(stringResource(R.string.config_import_source_backup, project, exportedAt))
+        Warning(stringResource(R.string.config_import_restore_warning))
+        Text(
+            stringResource(
+                R.string.config_import_restore_counts,
+                backup.configuration.configurations.size,
+                backup.schedules.size,
+                backup.appSettings.size,
+            ),
+        )
+    }
+    val fullData = backup.fullData
+    if (fullData != null || import.calibrationImages.isNotEmpty() || import.accountAvatars.isNotEmpty()) {
+        val statsAndUserCount = (fullData?.statsFiles?.size ?: 0) +
+            (fullData?.internalUserFiles?.size ?: 0) +
+            (fullData?.customSequenceFiles?.size ?: 0)
+        val calibrationAndMapCount = (fullData?.calibrationFiles?.size ?: 0) +
+            (fullData?.islandOverrideFiles?.size ?: 0)
+        val blueprintCount = fullData?.blueprintFiles?.size ?: 0
+        val imageCount = import.calibrationImages.size + import.accountAvatars.size
+        Text(
+            stringResource(
+                R.string.config_import_full_data_counts,
+                statsAndUserCount,
+                calibrationAndMapCount,
+                blueprintCount,
+                imageCount,
+            ),
+        )
+    }
+    if (!import.dataOnly) {
+        ConfigurationList(backup.configuration.configurations)
+    }
 }
 
 @Composable
@@ -337,3 +494,4 @@ private fun Resources.importError(error: ConfigImportError): String = when (erro
 }
 
 private const val MIME_JSON = "application/json"
+private const val MIME_ZIP = "application/zip"

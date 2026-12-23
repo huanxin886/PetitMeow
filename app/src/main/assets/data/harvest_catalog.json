@@ -245,7 +245,13 @@
         "Calico Koi",
         "calico koi",
         "三色錦鯉"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "会不会带来好运，取决于好运的定义是什么。",
+      "descriptionTw": "會不會帶來好運，取決於好運的定義是什麼。",
+      "descriptionEn": "Whether it brings good fortune or not depends on the definition of \"good fortune.\"",
+      "highlights": []
     },
     {
       "id": "41002",
@@ -271,7 +277,13 @@
         "Grass Carp",
         "grass carp",
         "草魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "很常见的食用鱼，缺点是刺太多。",
+      "descriptionTw": "很常見的食用魚，缺點是刺太多。",
+      "descriptionEn": "A common edible fish, though it's quite bony.",
+      "highlights": []
     },
     {
       "id": "41003",
@@ -297,7 +309,13 @@
         "Rainbow Trout",
         "rainbow trout",
         "虹鱒"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "有些水下彩虹奇观，有可能只是虹鳟经过。",
+      "descriptionTw": "有些水下彩虹奇觀，有可能只是虹鱒經過。",
+      "descriptionEn": "Some extraordinary underwater rainbow sights may just be a rainbow trout passing through.",
+      "highlights": []
     },
     {
       "id": "41004",
@@ -326,6 +344,14 @@
         "Target Puffer",
         "target puffer",
         "斑腰單孔魨"
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "非常凶的河鲀，可能有毒，不要把手指伸到它嘴边。",
+      "descriptionTw": "非常凶的河魨，可能有毒，不要把手指伸到牠嘴邊。",
+      "descriptionEn": "A very aggressive pufferfish. May be poisonous. Keep your fingers away from its mouth.",
+      "highlights": [
+        "可能有毒"
       ]
     },
     {
@@ -355,6 +381,14 @@
         "Golden Puffer",
         "golden puffer",
         "金球魨"
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 10,
+      "description": "不会膨胀的河鲀，可能有毒，请不要食用。",
+      "descriptionTw": "不會膨脹的河魨，可能有毒，請不要食用。",
+      "descriptionEn": "A pufferfish that doesn't puff up. May be poisonous. Best not to eat it.",
+      "highlights": [
+        "可能有毒"
       ]
     },
     {
@@ -381,7 +415,13 @@
         "Mosquitofish",
         "mosquitofish",
         "大肚魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "人类希望食蚊鱼多多食蚊，但它还是要吃一些不该吃的。",
+      "descriptionTw": "人類希望大肚魚多吃蚊子，但牠還是要吃一些不該吃的。",
+      "descriptionEn": "People want the mosquitofish to take out as many mosquitoes as possible, but it still insists on snacking on things it shouldn't.",
+      "highlights": []
     },
     {
       "id": "41007",
@@ -407,7 +447,13 @@
         "Red-Line Torpedo Barb",
         "red line torpedo barb",
         "一眉道人魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "请注意！它喜欢对比自己小的鱼类重拳出击。",
+      "descriptionTw": "請注意！牠喜歡對比自己小的魚類重拳出擊。",
+      "descriptionEn": "Watch out! It loves delivering heavy punches to smaller fish.",
+      "highlights": []
     },
     {
       "id": "41008",
@@ -433,7 +479,13 @@
         "Redmoon Snakehead",
         "redmoon snakehead",
         "紅月雷龍"
-      ]
+      ],
+      "sizeMinCm": 30,
+      "sizeMaxCm": 60,
+      "description": "当原应是黑色的月鳢呈现出红色，就变身成“红月雷龙”。",
+      "descriptionTw": "當原本應該是黑色的月鱧呈現出紅色，就變身成「紅月雷龍」。",
+      "descriptionEn": "When the black snakehead develops red coloring, it transforms into the \"redmoon snakehead.\"",
+      "highlights": []
     },
     {
       "id": "41009",
@@ -462,7 +514,13 @@
         "Fire Eel",
         "fire eel",
         "紅紋刺鰍"
-      ]
+      ],
+      "sizeMinCm": 42,
+      "sizeMaxCm": 84,
+      "description": "虽然长得很像，但它不是鳗鱼的亲戚。",
+      "descriptionTw": "雖然長得很像，但牠不是鰻魚的親戚。",
+      "descriptionEn": "They may look alike, but this fish is not actually related to eels.",
+      "highlights": []
     },
     {
       "id": "41010",
@@ -491,7 +549,13 @@
         "Rose Danio",
         "rose danio",
         "玫瑰斑馬魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "对住的环境非常挑剔，住得不舒服绝对不发光。",
+      "descriptionTw": "對住的環境非常挑剔，住得不舒服就絕對不發光。",
+      "descriptionEn": "It's very picky about where it lives and absolutely refuses to shimmer for anything less than satisfactory.",
+      "highlights": []
     },
     {
       "id": "41011",
@@ -517,7 +581,13 @@
         "Bluegill",
         "bluegill",
         "太陽魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "它应该不希望自己可以刚好放在煎锅里。",
+      "descriptionTw": "牠應該不希望自己可以剛好放在煎鍋裡。",
+      "descriptionEn": "It probably doesn't want to be just the right size to fit in a frying pan.",
+      "highlights": []
     },
     {
       "id": "41012",
@@ -543,7 +613,13 @@
         "Black Carp",
         "black carp",
         "青魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "和草鱼很像，和草鱼一样美味。",
+      "descriptionTw": "和草魚很像，也和草魚一樣美味。",
+      "descriptionEn": "It looks like a grass carp and tastes just as delicious.",
+      "highlights": []
     },
     {
       "id": "41013",
@@ -569,7 +645,13 @@
         "Rice Fish",
         "rice fish",
         "青鱂"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "观赏青鳉的最好角度，是自上而下。",
+      "descriptionTw": "觀賞青鱂的最好角度，是從上往下看。",
+      "descriptionEn": "The best angle to admire a Rice Fish is from above.",
+      "highlights": []
     },
     {
       "id": "41014",
@@ -595,7 +677,13 @@
         "Shadow Bass",
         "shadow bass",
         "陰影鈍鱸"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "“光即是影”，阴影钝鲈也是一种太阳鱼。",
+      "descriptionTw": "「光即是影」，陰影鈍鱸也是一種太陽魚。",
+      "descriptionEn": "\"Light is shadow,\" ergo, the shadow bass is just another type of sunfish.",
+      "highlights": []
     },
     {
       "id": "41015",
@@ -621,7 +709,13 @@
         "White Cloud Minnow",
         "white cloud minnow",
         "唐魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "冬天来临之前，它会吃得比平时更多。",
+      "descriptionTw": "冬天來臨之前，牠會吃得比平時更多。",
+      "descriptionEn": "It eats more than usual just before winter arrives.",
+      "highlights": []
     },
     {
       "id": "41016",
@@ -650,7 +744,13 @@
         "Taimen",
         "taimen",
         "哲羅鮭"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "传言中的“大红鱼水怪”，会是哲罗鲑吗？",
+      "descriptionTw": "傳言中的「大紅魚水怪」，會是哲羅鮭嗎？",
+      "descriptionEn": "Could the legendary \"lake cryptid\" actually be the taimen?",
+      "highlights": []
     },
     {
       "id": "41017",
@@ -676,7 +776,13 @@
         "Golden Rainbow Trout",
         "golden rainbow trout",
         "金鱒"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "金鳟比虹鳟更尊贵，但吃着没有明显区别。",
+      "descriptionTw": "金鱒比虹鱒更尊貴，但吃起來沒有明顯區別。",
+      "descriptionEn": "Golden rainbow trout may sound more prestigious than common rainbow trout, but they taste pretty much the same.",
+      "highlights": []
     },
     {
       "id": "41018",
@@ -702,7 +808,13 @@
         "Sockeye Salmon",
         "sockeye salmon",
         "紅鉤吻鮭"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "红鲑在回到河流的时候，才会变成红色。",
+      "descriptionTw": "紅鉤吻鮭只有在回到河流的時候，才會變成紅色。",
+      "descriptionEn": "Sockeye salmon only turn red when they return to the river.",
+      "highlights": []
     },
     {
       "id": "41019",
@@ -728,7 +840,13 @@
         "Black Tilapia",
         "black tilapia",
         "吳郭魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "请不要随意放生罗非鱼，不然河里就会全是罗非鱼。",
+      "descriptionTw": "請不要隨意放生吳郭魚，不然河裡就會全是吳郭魚。",
+      "descriptionEn": "Please don't release black tilapia back into rivers. Soon enough, it'll be all that you'll see.",
+      "highlights": []
     },
     {
       "id": "41020",
@@ -754,7 +872,13 @@
         "Red Tilapia",
         "red tilapia",
         "彩虹鯛"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "只有红色，也能叫彩虹。",
+      "descriptionTw": "只有紅色，也能叫彩虹。",
+      "descriptionEn": "Sometimes, the definition of \"rainbow\" is just red.",
+      "highlights": []
     },
     {
       "id": "41021",
@@ -780,7 +904,13 @@
         "Golden Wonder Killifish",
         "golden wonder killifish",
         "黃金鱂"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "像黄金一样金灿灿，但卖不出黄金的价。",
+      "descriptionTw": "像黃金一樣金燦燦，但賣不出黃金的價。",
+      "descriptionEn": "Glitters wonderfully like real gold, but not worth quite as much.",
+      "highlights": []
     },
     {
       "id": "41022",
@@ -806,7 +936,13 @@
         "Phoenix Barb",
         "phoenix barb",
         "倒刺䰾"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "脸红，是因为成熟，不是因为害羞。",
+      "descriptionTw": "臉紅是因為成熟，不是因為害羞。",
+      "descriptionEn": "Its blush comes from maturity, not from shyness.",
+      "highlights": []
     },
     {
       "id": "41023",
@@ -832,7 +968,13 @@
         "Giant Snakehead",
         "giant snakehead",
         "小盾鱧"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "长得再“大”，也要叫“小”盾鳢。",
+      "descriptionTw": "長得再「大」，還是叫「小」盾鱧。",
+      "descriptionEn": "True to its name, it can grow to an enormous size.",
+      "highlights": []
     },
     {
       "id": "41024",
@@ -861,7 +1003,13 @@
         "Sweetfish",
         "sweetfish",
         "香魚"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "不只有黄瓜会有黄瓜香，香鱼也有。",
+      "descriptionTw": "不只有小黃瓜會有小黃瓜香，香魚也有。",
+      "descriptionEn": "It's not just cucumbers that carry the cucumber scent — sweetfish does too.",
+      "highlights": []
     },
     {
       "id": "41048",
@@ -887,7 +1035,13 @@
         "Piranha",
         "piranha",
         "食人魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "很凶，但仅限在水里的时候。",
+      "descriptionTw": "很凶，但僅限在水裡的時候。",
+      "descriptionEn": "Ferocious, though only when it's in the water.",
+      "highlights": []
     },
     {
       "id": "41049",
@@ -916,7 +1070,13 @@
         "Neon Tetra",
         "neon tetra",
         "日光燈魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "在水里，不需要遵守它“制定”的交通规则。",
+      "descriptionTw": "在水裡，可沒有需要牠照亮的路。",
+      "descriptionEn": "No need to follow its \"established\" traffic rules when you live in the water.",
+      "highlights": []
     },
     {
       "id": "41050",
@@ -942,7 +1102,13 @@
         "Oscar",
         "oscar",
         "地圖魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "地图鱼的“地图”没有标注宝藏的位置。",
+      "descriptionTw": "地圖魚的「地圖」沒有標註寶藏的位置。",
+      "descriptionEn": "The \"map\" on an oscar's body does not mark treasures with an X.",
+      "highlights": []
     },
     {
       "id": "41051",
@@ -971,7 +1137,13 @@
         "Obscure Snakehead",
         "obscure snakehead",
         "黑雷龍魚"
-      ]
+      ],
+      "sizeMinCm": 30,
+      "sizeMaxCm": 60,
+      "description": "比起黑鱼，暗雷龙的脾气似乎更温顺。",
+      "descriptionTw": "比起烏鱧，黑雷龍魚的脾氣似乎更溫順。",
+      "descriptionEn": "Compared to the Argus Snakehead, the Obscure Snakehead seems to have a gentler temper.",
+      "highlights": []
     },
     {
       "id": "41052",
@@ -997,7 +1169,13 @@
         "Blackfin Pearlfish",
         "blackfin pearlfish",
         "黑鰭澳小鱂"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "让它孵化，要有水，也要有泥。",
+      "descriptionTw": "讓牠孵化要有水，也要有泥。",
+      "descriptionEn": "To hatch it, you'll need both water and mud.",
+      "highlights": []
     },
     {
       "id": "41053",
@@ -1023,7 +1201,13 @@
         "Speckled Peacock Bass",
         "speckled peacock bass",
         "帝王三間魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "幼鱼时期，就可一口吞下其他小鱼。",
+      "descriptionTw": "幼魚時期就可一口吞下其他小魚。",
+      "descriptionEn": "Even as a juvenile, it can swallow other small fish whole.",
+      "highlights": []
     },
     {
       "id": "41054",
@@ -1049,7 +1233,13 @@
         "Ropefish",
         "ropefish",
         "草繩恐龍"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "鱼如其名，像条草绳。",
+      "descriptionTw": "魚如其名，像條草繩。",
+      "descriptionEn": "True to its name, it looks just like a grass rope.",
+      "highlights": []
     },
     {
       "id": "41055",
@@ -1075,7 +1265,13 @@
         "Blue Neon Cichlid",
         "blue neon cichlid",
         "藍翼藍珍珠"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "胆子不大，领地意识很强。",
+      "descriptionTw": "膽子不大，領地意識很強。",
+      "descriptionEn": "Timid by nature, yet fiercely territorial.",
+      "highlights": []
     },
     {
       "id": "41056",
@@ -1101,7 +1297,13 @@
         "Orange-Blotched Pacu",
         "orange blotched pacu",
         "暴君銀板"
-      ]
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 120,
+      "description": "“暴君”可能是虚有其名。",
+      "descriptionTw": "「暴君」可能是虛有其名。",
+      "descriptionEn": "This fish has so many blotches that it could start its own dot-com bubble.",
+      "highlights": []
     },
     {
       "id": "41058",
@@ -1127,7 +1329,13 @@
         "Red-Spotted Loach",
         "red spotted loach",
         "紅鑽吸鰍"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "好消息，照顾它不需要花费太多财富。",
+      "descriptionTw": "好消息，照顧牠不需要花太多錢。",
+      "descriptionEn": "Good news — taking care of it won't cost you a fortune.",
+      "highlights": []
     },
     {
       "id": "41059",
@@ -1153,7 +1361,13 @@
         "Eel Loach",
         "eel loach",
         "蛇魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "很多人还是更习惯喊它苦力泥鳅。",
+      "descriptionTw": "很多人還是更習慣叫牠苦力泥鰍。",
+      "descriptionEn": "Make sure to double-check when it's lying motionless on the aquarium floor.",
+      "highlights": []
     },
     {
       "id": "41060",
@@ -1179,7 +1393,13 @@
         "Yellow Dappled Koi",
         "yellow dappled koi",
         "鹿斑淺黃錦鯉"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "在缸里，还是在锅里，很多时候取决于外表。",
+      "descriptionTw": "在魚缸裡還是在鍋子裡，很多時候取決於外表。",
+      "descriptionEn": "Whether you end up in the tank or in the pot often depends on your looks.",
+      "highlights": []
     },
     {
       "id": "41061",
@@ -1205,7 +1425,13 @@
         "Hooksnout Carp",
         "hooksnout carp",
         "馬口魚"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "“马口”好胃口。",
+      "descriptionTw": "「馬口」好胃口。",
+      "descriptionEn": "The \"hooksnout\" hungers.",
+      "highlights": []
     },
     {
       "id": "41062",
@@ -1231,7 +1457,13 @@
         "Light's Bitterling",
         "lights bitterling",
         "彩石鰟鮍"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "河蚌也会依赖它来生小河蚌。",
+      "descriptionTw": "河蚌也會靠牠來生小河蚌。",
+      "descriptionEn": "River mussels also rely on it to give birth to baby mussels.",
+      "highlights": []
     },
     {
       "id": "41064",
@@ -1257,7 +1489,13 @@
         "River Tonguesole",
         "river tonguesole",
         "費氏舌鰨"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "它有脊椎，涡虫没有。",
+      "descriptionTw": "牠有脊椎，渦蟲沒有。",
+      "descriptionEn": "It has a spine, but planarians don't.",
+      "highlights": []
     },
     {
       "id": "41066",
@@ -1283,7 +1521,13 @@
         "Dwarf Snakehead",
         "dwarf snakehead",
         "彩虹雷龍"
-      ]
+      ],
+      "sizeMinCm": 30,
+      "sizeMaxCm": 60,
+      "description": "不爱动，也可以观赏。",
+      "descriptionTw": "不愛動，也可以觀賞。",
+      "descriptionEn": "Not very active, but still great to look at.",
+      "highlights": []
     },
     {
       "id": "41067",
@@ -1312,7 +1556,13 @@
         "Sharpbelly",
         "sharpbelly",
         "奇力魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "以前是噩梦，现在是香饽饽。",
+      "descriptionTw": "以前是惡夢，現在是搶手貨。",
+      "descriptionEn": "Once a nightmare, now a hot commodity.",
+      "highlights": []
     },
     {
       "id": "41068",
@@ -1341,7 +1591,13 @@
         "River Trout",
         "river trout",
         "褐鱒"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "来去自如，是它的信条。",
+      "descriptionTw": "來去自如是牠的信條。",
+      "descriptionEn": "Coming and going as it pleases. That's its creed.",
+      "highlights": []
     },
     {
       "id": "41069",
@@ -1367,7 +1623,13 @@
         "Red-Striped Perch",
         "red striped perch",
         "紅紋鱖"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "长得好看，也不影响食用。",
+      "descriptionTw": "長得好看也不影響食用。",
+      "descriptionEn": "Looks good, and tastes just as delicious.",
+      "highlights": []
     },
     {
       "id": "41070",
@@ -1393,7 +1655,13 @@
         "Spined Loach",
         "spined loach",
         "花鰍"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "观赏花鳅的同时，也可以练就非凡观察力。",
+      "descriptionTw": "觀賞花鰍的同時，也可以練就非凡的觀察力。",
+      "descriptionEn": "Admiring spined loaches is also an exercise in honing your exceptional observation skills.",
+      "highlights": []
     },
     {
       "id": "41071",
@@ -1419,7 +1687,13 @@
         "Electric Yellow Cichlid",
         "electric yellow cichlid",
         "淡黑鑷麗魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "对它的第一印象，一般是金色，而非淡黑色。",
+      "descriptionTw": "對牠的第一印象通常是金色，而非淡黑色。",
+      "descriptionEn": "The first impression it gives is usually golden, not pale black.",
+      "highlights": []
     },
     {
       "id": "41072",
@@ -1444,7 +1718,13 @@
       "aliases": [
         "Hummingbird Tetra",
         "hummingbird tetra"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "有多闪耀，取决于它的身体有多健康。",
+      "descriptionTw": "有多閃耀，取決於牠的身體有多健康。",
+      "descriptionEn": "How brightly it shines depends on how healthy it is.",
+      "highlights": []
     },
     {
       "id": "41073",
@@ -1470,7 +1750,13 @@
         "Royal Tetra",
         "royal tetra",
         "電光毒藥燈"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "起个怪名字是提高市场吸引力的捷径。",
+      "descriptionTw": "取個怪名字是提高市場吸引力的捷徑。",
+      "descriptionEn": "Giving something a grandiose name is the quickest way to boost its market appeal.",
+      "highlights": []
     },
     {
       "id": "41074",
@@ -1498,7 +1784,13 @@
         "Chum Salmon",
         "chum salmon",
         "大馬哈魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "它的溯河洄游之路，可以长得超乎想象。",
+      "descriptionTw": "牠的溯河洄游之路，可以長得超乎想像。",
+      "descriptionEn": "You wouldn't believe how far upstream it travels.",
+      "highlights": []
     },
     {
       "id": "41075",
@@ -1526,7 +1818,13 @@
         "Pond Smelt",
         "pond smelt",
         "池沼公魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "小时候吞食鱼卵的它，长大后，主要以藻类和浮游动物为食。",
+      "descriptionTw": "小時候吞食魚卵的牠，長大後主要以藻類和浮游動物為食。",
+      "descriptionEn": "As a fry, it feeds on fish eggs. As an adult, it switches to algae and zooplankton.",
+      "highlights": []
     },
     {
       "id": "41077",
@@ -1555,7 +1853,13 @@
         "Kaluga",
         "kaluga",
         "鰉魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "它的鱼卵可以制成鱼子酱，也为它带来了可怕的灾祸。",
+      "descriptionTw": "牠的魚卵可以製成魚子醬，也為牠帶來了可怕的災禍。",
+      "descriptionEn": "Its eggs make prized caviar, and that has brought it nothing but trouble.",
+      "highlights": []
     },
     {
       "id": "41079",
@@ -1584,7 +1888,13 @@
         "Arapaima",
         "arapaima",
         "巨骨舌魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "它的鱼鳔，能像肺一样，让它直接呼吸空气。",
+      "descriptionTw": "牠的魚鰾能像肺一樣，讓牠直接呼吸空氣。",
+      "descriptionEn": "Its swim bladder doubles as a lung, letting it breathe straight from the air.",
+      "highlights": []
     },
     {
       "id": "41080",
@@ -1612,7 +1922,13 @@
         "Cherry Salmon",
         "cherry salmon",
         "櫻鱒"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "它在淡水生活时，以昆虫为食。",
+      "descriptionTw": "牠在淡水生活時，以昆蟲為食。",
+      "descriptionEn": "In freshwater, it feeds on insects.",
+      "highlights": []
     },
     {
       "id": "41081",
@@ -1640,7 +1956,13 @@
         "Zebrafish",
         "zebrafish",
         "翡翠斑馬魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "人工培育的翡翠斑马鱼，反而生存能力更强。",
+      "descriptionTw": "人工培育的翡翠斑馬魚，反而生存能力更強。",
+      "descriptionEn": "Captive-bred Zebrafish are actually hardier than their wild counterparts.",
+      "highlights": []
     },
     {
       "id": "41082",
@@ -1666,7 +1988,13 @@
         "Noodlefish",
         "noodlefish",
         "銀魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "成年的它，还保持着幼年的特征。",
+      "descriptionTw": "成年的牠，還保持著幼年的特徵。",
+      "descriptionEn": "Even as an adult, it still keeps its juvenile traits.",
+      "highlights": []
     },
     {
       "id": "41083",
@@ -1694,6 +2022,14 @@
         "Obscure Pufferfish",
         "obscure pufferfish",
         "暗紋多紀魨"
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "掌握饲养技巧，也可以让有毒的它，变得无毒。",
+      "descriptionTw": "掌握飼養技巧，也可以讓有毒的牠，變得無毒。",
+      "descriptionEn": "Feed it right, and even a poisonous one can be raised completely harmless.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -1722,7 +2058,13 @@
         "Goldfish",
         "goldfish",
         "鯽魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "细小的刺，其实是用来增强它的肌肉力量的。",
+      "descriptionTw": "細小的刺，其實是用來增強牠的肌肉力量的。",
+      "descriptionEn": "Those tiny spines are actually what give its muscles extra strength.",
+      "highlights": []
     },
     {
       "id": "41085",
@@ -1750,7 +2092,13 @@
         "Alligator Gar",
         "alligator gar",
         "鱷雀鱔"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "鸟类，也在它的食谱之中。",
+      "descriptionTw": "鳥類也在牠的食譜之中。",
+      "descriptionEn": "Birds are on its menu too.",
+      "highlights": []
     },
     {
       "id": "41086",
@@ -1777,7 +2125,13 @@
       "aliases": [
         "Rainbow Shiner",
         "rainbow shiner"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "水温较低时，身体的颜色才会变得鲜艳。",
+      "descriptionTw": "水溫較低時，身體的顏色才會變得鮮豔。",
+      "descriptionEn": "Cold water is what brings out its brightest colors.",
+      "highlights": []
     },
     {
       "id": "41087",
@@ -1806,7 +2160,13 @@
         "Silver Pacu",
         "silver pacu",
         "閃光銀板魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "长得和海里的银鲳很像，纯属巧合。",
+      "descriptionTw": "長得和海裡的白鯧很像，純屬巧合。",
+      "descriptionEn": "Any resemblance to the ocean's Silver Pomfret is pure coincidence.",
+      "highlights": []
     },
     {
       "id": "41088",
@@ -1835,7 +2195,13 @@
         "Gold Leopard Dojo Loach",
         "gold leopard dojo loach",
         "糖果斑點鰍"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "当泥鳅长出了与众不同的斑点，它的命运也随之改变。",
+      "descriptionTw": "當泥鰍長出了與眾不同的斑點，牠的命運也隨之改變。",
+      "descriptionEn": "Give a loach distinctive spots, and its whole fate changes.",
+      "highlights": []
     },
     {
       "id": "41097",
@@ -1861,7 +2227,13 @@
         "Red Garra",
         "red garra",
         "淡紅墨頭魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "对它来说，所谓的“医疗服务”是最普通不过的进食。",
+      "descriptionTw": "對牠來說，所謂的「醫療服務」是再普通不過的進食。",
+      "descriptionEn": "That so-called \"medical service\"? To this fish, it's just lunch.",
+      "highlights": []
     },
     {
       "id": "41098",
@@ -1887,7 +2259,13 @@
         "Mint Tetra",
         "mint tetra",
         "薄荷炫彩燈"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "若有湍急的水流让它逆流而上，它会很开心。",
+      "descriptionTw": "若有湍急的水流讓牠逆流而上，牠會很開心。",
+      "descriptionEn": "Nothing makes it happier than a strong current to swim against.",
+      "highlights": []
     },
     {
       "id": "41099",
@@ -1913,7 +2291,13 @@
         "Burton's Mouthbrooder",
         "burtons mouthbrooder",
         "伯氏妊麗魚"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "有些伯氏妊丽鱼，需要面对沉重的“社交压力”。",
+      "descriptionTw": "有些伯氏妊麗魚需要面對沉重的「社交壓力」。",
+      "descriptionEn": "Some Burton's Mouthbrooders face crushing \"social pressure.\"",
+      "highlights": []
     },
     {
       "id": "41100",
@@ -1939,7 +2323,13 @@
         "Lyretail Killifish",
         "lyretail killifish",
         "雪麗旗鱂"
-      ]
+      ],
+      "sizeMinCm": 4,
+      "sizeMaxCm": 8,
+      "description": "寿命短，是为了能够活下去。",
+      "descriptionTw": "壽命短，是為了能夠活下去。",
+      "descriptionEn": "A short lifespan is exactly what keeps it alive.",
+      "highlights": []
     },
     {
       "id": "41101",
@@ -1965,7 +2355,13 @@
         "Redfin Pickerel",
         "redfin pickerel",
         "帶紋狗魚"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "在自然界，体型大小往往会决定战斗力的高低。",
+      "descriptionTw": "在自然界，體型大小往往會決定戰鬥力的高低。",
+      "descriptionEn": "In nature, size often decides who wins the fight.",
+      "highlights": []
     },
     {
       "id": "41102",
@@ -1991,7 +2387,13 @@
         "Shiro Utsuri Koi",
         "shiro utsuri koi",
         "寫鯉"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "毫无疑问，它就是黑底白斑。",
+      "descriptionTw": "毫無疑問，牠就是黑底白斑。",
+      "descriptionEn": "No question about it: Black base, white spots.",
+      "highlights": []
     },
     {
       "id": "41103",
@@ -2017,7 +2419,13 @@
         "Argus Snakehead",
         "argus snakehead",
         "烏鱧"
-      ]
+      ],
+      "sizeMinCm": 30,
+      "sizeMaxCm": 60,
+      "description": "成为观赏鱼的第一步，把名字改成“蟒纹雷龙”。",
+      "descriptionTw": "成為觀賞魚的第一步，是把名字改成「蟒紋雷龍」。",
+      "descriptionEn": "Step one to becoming an ornamental fish: Rebrand yourself as the \"Cobra Snakehead.\"",
+      "highlights": []
     },
     {
       "id": "41104",
@@ -2043,7 +2451,13 @@
         "Silver Arowana",
         "silver arowana",
         "銀龍魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "在原生地，它只是一种食用鱼。",
+      "descriptionTw": "在原生地，牠只是一種食用魚。",
+      "descriptionEn": "Where it comes from, it's nothing special, just something to eat.",
+      "highlights": []
     },
     {
       "id": "41105",
@@ -2069,6 +2483,14 @@
         "Giant Freshwater Stingray",
         "giant freshwater stingray",
         "巨型黃貂魚"
+      ],
+      "sizeMinCm": 75,
+      "sizeMaxCm": 150,
+      "description": "有毒刺的它正在遭受非常严重的生存威胁。",
+      "descriptionTw": "有毒刺的牠正在遭受非常嚴重的生存威脅。",
+      "descriptionEn": "Those venomous stingers aren't enough to save it. It's in real danger.",
+      "highlights": [
+        "有毒刺"
       ]
     },
     {
@@ -2095,7 +2517,13 @@
         "Whitespotted Pike",
         "whitespotted pike",
         "白斑狗魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "实在太饿了，同类也是一道美食。",
+      "descriptionTw": "實在太餓了，同類也是一道美食。",
+      "descriptionEn": "When hunger hits hard enough, even its own kind starts looking like a meal.",
+      "highlights": []
     },
     {
       "id": "41107",
@@ -2121,7 +2549,13 @@
         "Blackspotted Pike",
         "blackspotted pike",
         "黑斑狗魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "它和白斑狗鱼，关系真的很近。",
+      "descriptionTw": "牠和白斑狗魚的關係真的很近。",
+      "descriptionEn": "It's practically a cousin of the Whitespotted Pike.",
+      "highlights": []
     },
     {
       "id": "41119",
@@ -2147,7 +2581,13 @@
         "Spaghetti Eel",
         "spaghetti eel",
         "大頭蚓鰻"
-      ]
+      ],
+      "sizeMinCm": 42,
+      "sizeMaxCm": 84,
+      "description": "能在菜市场找到它的身影。",
+      "descriptionTw": "能在菜市場找到牠的身影。",
+      "descriptionEn": "It's a regular at the Greenmarket.",
+      "highlights": []
     },
     {
       "id": "41251",
@@ -2173,7 +2613,13 @@
         "Golden Threadfin Bream",
         "golden threadfin bream",
         "金線魚"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "因为过于美味，让人忽略它其实也很美丽。",
+      "descriptionTw": "因為過於美味，讓人不禁忽略了牠其實也很美麗。",
+      "descriptionEn": "It's so delicious that people often overlook its beauty.",
+      "highlights": []
     },
     {
       "id": "41252",
@@ -2202,7 +2648,13 @@
         "Yellowback Demoiselle",
         "yellowback demoiselle",
         "刻齒雀鯛"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "金翅指的是鱼翅，不是指能飞上天的那种翅。",
+      "descriptionTw": "金翅指的是魚翅，不是指能飛上天的那種翅。",
+      "descriptionEn": "This demoiselle wears its gold tail like a crown.",
+      "highlights": []
     },
     {
       "id": "41253",
@@ -2228,7 +2680,13 @@
         "Blackspot Tuskfish",
         "blackspot tuskfish",
         "舒氏豬齒魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "“青衣”听上去很柔弱，实际上它能一口咬碎海胆。",
+      "descriptionTw": "別被「豬齒魚」這個名字騙了，實際上牠能一口咬碎海膽。",
+      "descriptionEn": "Its soft blue color makes it look delicate, but it can crush sea urchins with a single bite.",
+      "highlights": []
     },
     {
       "id": "41254",
@@ -2254,7 +2712,13 @@
         "Silver Pomfret",
         "silver pomfret",
         "白鯧"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "钓上了银色的盘子不要扔，那可能是银鲳。",
+      "descriptionTw": "釣上了銀色的盤子可別扔，那可能是白鯧。",
+      "descriptionEn": "If you catch a silver plate, don't throw it away. It might be a silver pomfret.",
+      "highlights": []
     },
     {
       "id": "41255",
@@ -2279,6 +2743,14 @@
       "aliases": [
         "Longtail Butterfly Ray",
         "longtail butterfly ray"
+      ],
+      "sizeMinCm": 75,
+      "sizeMaxCm": 150,
+      "description": "不要被它的柔软所迷惑，尾刺的毒性有致命危险。",
+      "descriptionTw": "不要被牠的柔軟所迷惑，尾刺的毒性有致命危險。",
+      "descriptionEn": "Don't be fooled by its softness. The venom in its tail spine is lethal.",
+      "highlights": [
+        "毒性"
       ]
     },
     {
@@ -2305,7 +2777,13 @@
         "Regal Tang",
         "regal tang",
         "擬刺尾鯛"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "尾巴那一抹明亮的黄，实在太抢眼了。",
+      "descriptionTw": "尾巴那一抹明亮的黃，實在太搶眼了。",
+      "descriptionEn": "That bright yellow on its tail is just impossible to ignore.",
+      "highlights": []
     },
     {
       "id": "41257",
@@ -2334,7 +2812,13 @@
         "Whitetail Dascyllus",
         "whitetail dascyllus",
         "三帶圓雀鯛"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 10,
+      "description": "在花枝招展的珊瑚鱼中，走黑白复古风的另类。",
+      "descriptionTw": "在花枝招展的珊瑚魚中，走黑白復古風的另類。",
+      "descriptionEn": "Among flamboyant coral fish, it's a nonconformist rocking the black-and-white retro style.",
+      "highlights": []
     },
     {
       "id": "41258",
@@ -2360,7 +2844,13 @@
         "Blue Blanquillo",
         "blue blanquillo",
         "黑帶軟棘魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "为了在洞穴里生存，它只得将棘刺变软。",
+      "descriptionTw": "為了在洞穴裡生存，牠只好將棘刺變軟。",
+      "descriptionEn": "To survive in the cave, it has to soften its spines.",
+      "highlights": []
     },
     {
       "id": "41259",
@@ -2386,7 +2876,13 @@
         "Moonfish",
         "moonfish",
         "月魚"
-      ]
+      ],
+      "sizeMinCm": 110,
+      "sizeMaxCm": 209,
+      "description": "它的存在，打破了鱼都是冷血动物的刻板印象。",
+      "descriptionTw": "牠的存在，打破了魚都是冷血動物的刻板印象。",
+      "descriptionEn": "Its existence breaks the stereotype that all fish are cold-blooded.",
+      "highlights": []
     },
     {
       "id": "41260",
@@ -2415,7 +2911,13 @@
         "Golden Pinecone Fish",
         "golden pinecone fish",
         "松球魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "“海中菠萝”和陆地菠萝一样硬。",
+      "descriptionTw": "「海中鳳梨」和陸地鳳梨一樣硬。",
+      "descriptionEn": "This \"sea pineapple\" is just as tough as the ones on land.",
+      "highlights": []
     },
     {
       "id": "41261",
@@ -2441,7 +2943,13 @@
         "Emperor Angelfish",
         "emperor angelfish",
         "主刺蓋魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "一种很好地诠释了什么叫“鱼大十八变”的鱼。",
+      "descriptionTw": "一種很好地詮釋了什麼叫「魚大十八變」的魚。",
+      "descriptionEn": "Proof that even fish can \"grow into their looks.\"",
+      "highlights": []
     },
     {
       "id": "41262",
@@ -2467,7 +2975,13 @@
         "Large Yellow Croaker",
         "large yellow croaker",
         "大黃魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "学名就是大黄鱼，不是长大了的小黄鱼。",
+      "descriptionTw": "學名就是大黃魚，不是長大了的小黃魚。",
+      "descriptionEn": "Its name is literally the \"large yellow croaker,\" not just a grown-up small yellow croaker.",
+      "highlights": []
     },
     {
       "id": "41263",
@@ -2493,7 +3007,13 @@
         "Sardine",
         "sardine",
         "沙丁魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "它们喜欢挤在一起，不代表它们想要成为罐头。",
+      "descriptionTw": "牠們喜歡擠在一起，不代表牠們想要成為罐頭。",
+      "descriptionEn": "Just because they like to huddle together doesn't mean they want to end up in a can.",
+      "highlights": []
     },
     {
       "id": "41264",
@@ -2518,7 +3038,13 @@
       "aliases": [
         "Pink Square Anthias",
         "pink square anthias"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "美丽很少能和美味并重，但花鮨做到了。",
+      "descriptionTw": "美麗很少能和美味兼具，但花鮨做到了。",
+      "descriptionEn": "Beauty and taste rarely go hand in hand, but the pink square anthias pulls it off.",
+      "highlights": []
     },
     {
       "id": "41265",
@@ -2547,7 +3073,13 @@
         "Spiny Hatchetfish",
         "spiny hatchetfish",
         "燭光魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "深海里会有人把烛光鱼当烛台用吗？",
+      "descriptionTw": "深海裡會有人把燭光魚當燭臺用嗎？",
+      "descriptionEn": "Do you think anyone in the deep sea would use spiny hatchetfish as candlesticks?",
+      "highlights": []
     },
     {
       "id": "41266",
@@ -2576,7 +3108,13 @@
         "Canary Wrasse",
         "canary wrasse",
         "黃身海豬魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "要掰开它的嘴巴，才能看到它像“猪”的部分。",
+      "descriptionTw": "要掰開牠的嘴巴，才能看到牠像「豬」的部分。",
+      "descriptionEn": "You'll have to pry open its mouth to see the \"boar-like\" part of it.",
+      "highlights": []
     },
     {
       "id": "41267",
@@ -2602,7 +3140,13 @@
         "Ornate Angelfish",
         "ornate angelfish",
         "美麗月蝶魚"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "顾名思义，它真的很美丽。",
+      "descriptionTw": "顧名思義，牠真的很美麗。",
+      "descriptionEn": "True to its name, it really is beautiful.",
+      "highlights": []
     },
     {
       "id": "41268",
@@ -2628,7 +3172,13 @@
         "Bluelined Angelfish",
         "bluelined angelfish",
         "荷包魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "像个荷包，但装不了食物之外的东西。",
+      "descriptionTw": "像個荷包，但裝不了食物之外的東西。",
+      "descriptionEn": "It looks like a pouch, but can't hold anything except food.",
+      "highlights": []
     },
     {
       "id": "41269",
@@ -2657,7 +3207,13 @@
         "Peppermint Angelfish",
         "peppermint angelfish",
         "紅薄荷神仙魚"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 10,
+      "description": "它并没有薄荷的味道，请不要因为好奇而舔一口。",
+      "descriptionTw": "牠並沒有薄荷的味道，請不要因為好奇而舔一口。",
+      "descriptionEn": "It doesn't taste like peppermint, so please resist the urge to lick it out of curiosity.",
+      "highlights": []
     },
     {
       "id": "41270",
@@ -2683,7 +3239,13 @@
         "Bay Salmon",
         "bay salmon",
         "鮭魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "生活在海水里的鲑鱼，都是成年的鲑鱼。",
+      "descriptionTw": "生活在海水裡的鮭魚，都是成年的鮭魚。",
+      "descriptionEn": "Bay salmon living in seawater are all fully grown.",
+      "highlights": []
     },
     {
       "id": "41271",
@@ -2709,7 +3271,13 @@
         "Small Yellow Croaker",
         "small yellow croaker",
         "小黃魚"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "学名就是小黄鱼，不是小时候的大黄鱼。",
+      "descriptionTw": "學名就是小黃魚，不是小時候的大黃魚。",
+      "descriptionEn": "Its name is literally the \"small yellow croaker,\" not a younger version of the large yellow croaker.",
+      "highlights": []
     },
     {
       "id": "41272",
@@ -2735,7 +3303,13 @@
         "Blue Trim Parrotfish",
         "blue trim parrotfish",
         "藍點鸚哥魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "白色的沙滩，几乎都是由它们打造的。",
+      "descriptionTw": "白色的沙灘幾乎都是由牠們打造的。",
+      "descriptionEn": "They create almost all the white beaches.",
+      "highlights": []
     },
     {
       "id": "41273",
@@ -2761,7 +3335,13 @@
         "Red-Breasted Wrasse",
         "red breasted wrasse",
         "橫帶唇魚"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "第一眼看见它，就被那性感厚唇吸引了。",
+      "descriptionTw": "第一眼看見牠，就被那雙性感厚唇吸引了。",
+      "descriptionEn": "The first thing that catches your eye is its big, attractive lips.",
+      "highlights": []
     },
     {
       "id": "41274",
@@ -2787,7 +3367,13 @@
         "Royal Angelfish",
         "royal angelfish",
         "甲尻魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "得名“甲尻”，皆因它有一个很硬的臀鳍。",
+      "descriptionTw": "得名「甲尻」，是因為牠有一個很硬的臀鰭。",
+      "descriptionEn": "It's named \"angelfish\" for its wing-like fins.",
+      "highlights": []
     },
     {
       "id": "41275",
@@ -2813,6 +3399,14 @@
         "Leopard Whipray",
         "leopard whipray",
         "豹紋魟"
+      ],
+      "sizeMinCm": 75,
+      "sizeMaxCm": 150,
+      "description": "欣赏时尚豹纹的时候，要注意有毒的尾刺。",
+      "descriptionTw": "欣賞時尚豹紋的時候，要注意有毒的尾刺。",
+      "descriptionEn": "Mind its venomous tail spine while you're admiring the fashionable leopard print.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -2839,7 +3433,13 @@
         "Blue Tang",
         "blue tang",
         "藍倒吊"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "当它高频率闪烁着萤光，可能是在同伴吵架。",
+      "descriptionTw": "當牠高頻率閃爍著螢光，可能是在跟同伴吵架。",
+      "descriptionEn": "When it flickers with bioluminescence at high frequency, it might be quarreling with its companions.",
+      "highlights": []
     },
     {
       "id": "41277",
@@ -2865,7 +3465,13 @@
         "Anchovy",
         "anchovy",
         "鯷魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "在被发掘出价值之前，它被叫做“烂船丁”。",
+      "descriptionTw": "在人們發現牠的價值之前，牠被叫做「爛船丁」。",
+      "descriptionEn": "Before its value was discovered, it was just called \"Deck Rot.\"",
+      "highlights": []
     },
     {
       "id": "41278",
@@ -2894,7 +3500,13 @@
         "Leatherjacket Fish",
         "leatherjacket fish",
         "革鰺"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "看上去很美味，实际上不太美味。",
+      "descriptionTw": "看起來很美味，實際上不太美味。",
+      "descriptionEn": "Looks delicious, but actually isn't.",
+      "highlights": []
     },
     {
       "id": "41279",
@@ -2923,7 +3535,13 @@
         "Bluecheek Butterflyfish",
         "bluecheek butterflyfish",
         "黃金蝶"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "性情温和，但啃珊瑚。",
+      "descriptionTw": "性情溫和，但會啃珊瑚。",
+      "descriptionEn": "It's gentle-natured but has a habit of gnawing on coral.",
+      "highlights": []
     },
     {
       "id": "41280",
@@ -2949,7 +3567,13 @@
         "Red Hind",
         "red hind",
         "紅點石斑魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "比章鱼更会偷袭。",
+      "descriptionTw": "比章魚更會偷襲。",
+      "descriptionEn": "It's even better at sneak attacks than an octopus.",
+      "highlights": []
     },
     {
       "id": "41281",
@@ -2975,7 +3599,13 @@
         "Four-Line Wrasse",
         "four line wrasse",
         "四線拉隆魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "长大了，就不会为其他鱼提供清洁服务了。",
+      "descriptionTw": "長大了，就不會為其他魚提供清潔服務了。",
+      "descriptionEn": "Once grown, it no longer offers cleaning services for other fish.",
+      "highlights": []
     },
     {
       "id": "41282",
@@ -3001,7 +3631,13 @@
         "Yellowfin Tuna",
         "yellowfin tuna",
         "黃鰭鮪"
-      ]
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 120,
+      "description": "长得越大，越爱吃鱼。",
+      "descriptionTw": "長得越大，越愛吃魚。",
+      "descriptionEn": "The bigger it grows, the more it craves fish.",
+      "highlights": []
     },
     {
       "id": "41283",
@@ -3027,7 +3663,13 @@
         "Rainbow Parrotfish",
         "rainbow parrotfish",
         "虹彩鸚哥魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "色彩缤纷到……连舌头都是绿色的。",
+      "descriptionTw": "色彩繽紛到……連舌頭都是綠色的。",
+      "descriptionEn": "So colorful that... even its tongue is green.",
+      "highlights": []
     },
     {
       "id": "41284",
@@ -3052,6 +3694,14 @@
       "aliases": [
         "Whiptail Stingray",
         "whiptail stingray"
+      ],
+      "sizeMinCm": 75,
+      "sizeMaxCm": 150,
+      "description": "被它有毒的尾巴鞭打一下，不只是“痛”这么简单。",
+      "descriptionTw": "被牠有毒的尾巴鞭打一下，可不只是「痛」這麼簡單。",
+      "descriptionEn": "One lash from that venomous tail and you'll feel far more than pain.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -3078,6 +3728,14 @@
         "Yellow Boxfish",
         "yellow boxfish",
         "箱魨"
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 10,
+      "description": "不止硬，还有毒，不建议食用。",
+      "descriptionTw": "不只硬，還有毒，不建議食用。",
+      "descriptionEn": "Not only is it hard, it's also poisonous. Not recommended for consumption.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -3104,7 +3762,13 @@
         "Milkfish",
         "milkfish",
         "虱目魚"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "吃得杂，所以长得快。",
+      "descriptionTw": "吃得雜，所以長得快。",
+      "descriptionEn": "It eats all sorts of stuff, so it grows fast.",
+      "highlights": []
     },
     {
       "id": "41287",
@@ -3130,7 +3794,13 @@
         "Clownfish",
         "clownfish",
         "小丑魚"
-      ]
+      ],
+      "sizeMinCm": 1.5,
+      "sizeMaxCm": 2.5,
+      "description": "三文鱼刺身未必有它鲜艳。",
+      "descriptionTw": "鮭魚刺身未必有牠鮮豔。",
+      "descriptionEn": "Even salmon sashimi pales in comparison to its vibrant colors.",
+      "highlights": []
     },
     {
       "id": "41288",
@@ -3156,6 +3826,14 @@
         "Barred Spinefoot",
         "barred spinefoot",
         "雙帶狐鯛"
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "有毒刺，不过去掉毒刺后可放心食用。",
+      "descriptionTw": "有毒刺，不過去掉毒刺後可放心食用。",
+      "descriptionEn": "Has venomous stingers, but is safe to eat once the they are removed.",
+      "highlights": [
+        "有毒刺"
       ]
     },
     {
@@ -3182,7 +3860,13 @@
         "Giant Bluefin Tuna",
         "giant bluefin tuna",
         "南方黑鮪"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "不停歇的运动，造就红色的肌肉。",
+      "descriptionTw": "不停歇的運動，造就紅色的肌肉。",
+      "descriptionEn": "Endless swimming is what builds that red muscle.",
+      "highlights": []
     },
     {
       "id": "41290",
@@ -3208,7 +3892,13 @@
         "Fairy Basslet",
         "fairy basslet",
         "香擬花鮨"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "花里胡哨的，反而能融入环境。",
+      "descriptionTw": "花裡胡哨的，反而能融入環境。",
+      "descriptionEn": "Sometimes, flashy and fancy actually helps you blend into the environment.",
+      "highlights": []
     },
     {
       "id": "41292",
@@ -3234,7 +3924,13 @@
         "Turbot",
         "turbot",
         "多寶魚"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "薄饼未必能有它的形状规整。",
+      "descriptionTw": "薄餅未必能有牠的形狀工整。",
+      "descriptionEn": "Even more perfectly pancake than a pancake.",
+      "highlights": []
     },
     {
       "id": "41293",
@@ -3262,7 +3958,13 @@
       "aliases": [
         "Black-Saddled Coral Grouper",
         "black saddled coral grouper"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "会被冠以“皇帝”之名，也可能是为了卖得更贵。",
+      "descriptionTw": "會被冠以「皇帝」之名，也可能是為了賣得更貴。",
+      "descriptionEn": "It builds up ciguatoxin in its body, so remember not to overindulge.",
+      "highlights": []
     },
     {
       "id": "41295",
@@ -3288,7 +3990,13 @@
         "Gray Angelfish",
         "gray angelfish",
         "弓紋刺蓋魚"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "“弓纹”随着它长大消失了。",
+      "descriptionTw": "「弓紋」隨著牠長大消失了。",
+      "descriptionEn": "The crescent pattern fades as it grows.",
+      "highlights": []
     },
     {
       "id": "41296",
@@ -3314,7 +4022,13 @@
         "Largetooth Flounder",
         "largetooth flounder",
         "大齒斑鮃"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "伪装成海床是为了偷袭猎物。",
+      "descriptionTw": "偽裝成海床是為了偷襲獵物。",
+      "descriptionEn": "It disguises itself as the seabed to ambush its prey.",
+      "highlights": []
     },
     {
       "id": "41297",
@@ -3340,7 +4054,13 @@
         "Unicorn Sole",
         "unicorn sole",
         "角鰨"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "代号：鞋底鱼。",
+      "descriptionTw": "代號：鞋底魚。",
+      "descriptionEn": "Codename: Sole Fish.",
+      "highlights": []
     },
     {
       "id": "41298",
@@ -3368,7 +4088,13 @@
         "Cod",
         "cod",
         "鱈魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "不是所有“鳕鱼”，都是“真的”鳕鱼。",
+      "descriptionTw": "不是所有「鱈魚」，都是「真的」鱈魚。",
+      "descriptionEn": "Not everything labeled \"cod\" is actually cod.",
+      "highlights": []
     },
     {
       "id": "41299",
@@ -3397,6 +4123,14 @@
         "Tiger Puffer",
         "tiger puffer",
         "虎河魨"
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "把有毒的部分去掉，就可以吃。",
+      "descriptionTw": "把有毒的部分去除掉，就可以吃。",
+      "descriptionEn": "Just remove the poisonous parts, and it's safe to eat.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -3426,7 +4160,13 @@
         "Orangeback Fairy-Wrasse",
         "orangeback fairy wrasse",
         "彩虹仙女龍魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "变成雄性后，头部的颜色会变得更深，像戴了头罩。",
+      "descriptionTw": "變成雄性後，頭部的顏色會變得更深，像戴了頭罩。",
+      "descriptionEn": "After it turns male, its head darkens, almost like it's pulled on a hood.",
+      "highlights": []
     },
     {
       "id": "41301",
@@ -3455,7 +4195,13 @@
         "Smallscale Toothfish",
         "smallscale toothfish",
         "小鱗犬牙南極魚"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "它经常用来冒充鳕鱼出售。",
+      "descriptionTw": "牠經常被用來冒充成鱈魚出售。",
+      "descriptionEn": "It's often passed off as cod on the market.",
+      "highlights": []
     },
     {
       "id": "41302",
@@ -3484,7 +4230,13 @@
         "Seagrass Wrasse",
         "seagrass wrasse",
         "草海龍"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "长得像海草的它，是肉食性的。",
+      "descriptionTw": "長得像海草的牠，是肉食性的。",
+      "descriptionEn": "It may look like seaweed, but it's actually a predator.",
+      "highlights": []
     },
     {
       "id": "41303",
@@ -3512,7 +4264,13 @@
         "Yellowfin Seabream",
         "yellowfin seabream",
         "黃鰭棘鯛"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "它的“黄脚”是鱼鳍，不能让它真的立在水里。",
+      "descriptionTw": "牠的魚鰭是黃色的，也被稱為「全世界最好吃的魚」。",
+      "descriptionEn": "Its \"yellow feet\" are really just fins, so it can't actually stand in the water.",
+      "highlights": []
     },
     {
       "id": "41304",
@@ -3537,6 +4295,14 @@
       "aliases": [
         "Red Stingray",
         "red stingray"
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 95,
+      "description": "它的毒刺晒干了，可以做武器。",
+      "descriptionTw": "牠的毒刺曬乾了，可以做成武器。",
+      "descriptionEn": "Dried out, its venomous stinger makes a handy weapon.",
+      "highlights": [
+        "毒刺"
       ]
     },
     {
@@ -3565,7 +4331,13 @@
         "Snowflake Moray",
         "snowflake moray",
         "雲紋蛇鱔"
-      ]
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 120,
+      "description": "很像蛇，但其实是一条鱼。",
+      "descriptionTw": "很像蛇，但其實是一條魚。",
+      "descriptionEn": "It looks a lot like a snake, but it's actually a fish.",
+      "highlights": []
     },
     {
       "id": "41307",
@@ -3593,7 +4365,13 @@
         "Ocean Sunfish",
         "ocean sunfish",
         "翻車魚"
-      ]
+      ],
+      "sizeMinCm": 120,
+      "sizeMaxCm": 216,
+      "description": "其他鲀选择变成“球”，它选择变成“饼”。",
+      "descriptionTw": "其他魨選擇變成「球」，牠則選擇變成「餅」。",
+      "descriptionEn": "While other pufferfish puff up into a ball, this one goes flat like a pancake.",
+      "highlights": []
     },
     {
       "id": "41309",
@@ -3619,7 +4397,13 @@
         "Leopard Coral Grouper",
         "leopard coral grouper",
         "東星斑"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "它会“一口闷”掉所有它能吞进去的生物。",
+      "descriptionTw": "牠會「一口吞」掉所有牠能吞進去的生物。",
+      "descriptionEn": "If it fits in its mouth, it goes down in one gulp.",
+      "highlights": []
     },
     {
       "id": "41318",
@@ -3645,7 +4429,13 @@
         "Pinktail Triggerfish",
         "pinktail triggerfish",
         "角鱗魨"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "吃藻，但也会吃点带壳的东西磨磨牙。",
+      "descriptionTw": "吃藻類，但也會吃點帶殼的東西磨磨牙。",
+      "descriptionEn": "It eats algae, but it'll also munch on shelled things to keep its teeth in shape.",
+      "highlights": []
     },
     {
       "id": "41319",
@@ -3670,7 +4460,13 @@
       "aliases": [
         "Brown-Marbled Grouper",
         "brown marbled grouper"
-      ]
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 120,
+      "description": "在海鲜市场中常见，在野外反而不常见。",
+      "descriptionTw": "在海鮮市場中常見，在野外反而不常見。",
+      "descriptionEn": "A seafood market staple, yet surprisingly hard to find in the wild.",
+      "highlights": []
     },
     {
       "id": "41320",
@@ -3696,7 +4492,13 @@
         "King Salmon",
         "king salmon",
         "帝王鮭"
-      ]
+      ],
+      "sizeMinCm": 36,
+      "sizeMaxCm": 72,
+      "description": "和大部分鲑鱼一样，都会在淡水和海水之间洄游。",
+      "descriptionTw": "和大部分鮭魚一樣，都會在淡水和海水之間洄游。",
+      "descriptionEn": "Like most Bay Salmon, it moves between fresh and salt water throughout its life.",
+      "highlights": []
     },
     {
       "id": "41321",
@@ -3722,7 +4524,13 @@
         "Orangeside Triggerfish",
         "orangeside triggerfish",
         "真多棘鱗魨"
-      ]
+      ],
+      "sizeMinCm": 8,
+      "sizeMaxCm": 16,
+      "description": "它能喷出强力的水流，掀翻沙子与海胆。",
+      "descriptionTw": "牠能噴出強力的水流，掀翻沙子與海膽。",
+      "descriptionEn": "A powerful water jet lets it blast away sand and flip sea urchins.",
+      "highlights": []
     },
     {
       "id": "41322",
@@ -3748,7 +4556,13 @@
         "Half-And-Half Chromis",
         "half and half chromis",
         "半光密光鰓魚"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 5,
+      "description": "中间分界，前黑后白。",
+      "descriptionTw": "中間分界，前黑後白。",
+      "descriptionEn": "Split right down the middle, black in front and white in back.",
+      "highlights": []
     },
     {
       "id": "41323",
@@ -3774,7 +4588,13 @@
         "Leopard Flounder",
         "leopard flounder",
         "獅鮃"
-      ]
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "虽然名字中有“狮”，事实上很胆小。",
+      "descriptionTw": "雖然名字中有「獅」，其實很膽小。",
+      "descriptionEn": "The name says \"leopard,\" but this fish is a total softie.",
+      "highlights": []
     },
     {
       "id": "41324",
@@ -3800,6 +4620,14 @@
         "Peacock Sole",
         "peacock sole",
         "豹鰨"
+      ],
+      "sizeMinCm": 16,
+      "sizeMaxCm": 32,
+      "description": "有毒，毒素就叫豹鳎毒素。",
+      "descriptionTw": "有毒，毒素就叫豹鰨毒素。",
+      "descriptionEn": "It's toxic, and the toxin is even named after it.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -3826,6 +4654,14 @@
         "Bluespotted Ribbontail Ray",
         "bluespotted ribbontail ray",
         "藍斑條尾魟"
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 95,
+      "description": "身上有两根毒刺，但不用毒刺猎食。",
+      "descriptionTw": "身上有兩根毒刺，但不用毒刺獵食。",
+      "descriptionEn": "It carries two venomous stingers, but doesn't use them for hunting.",
+      "highlights": [
+        "毒刺"
       ]
     },
     {
@@ -3852,6 +4688,14 @@
         "Round Ribbontail Ray",
         "round ribbontail ray",
         "黑斑條尾魟"
+      ],
+      "sizeMinCm": 75,
+      "sizeMaxCm": 150,
+      "description": "如果感受到危险，它会主动挥舞它的毒刺。",
+      "descriptionTw": "如果感受到危險，牠會主動揮舞牠的毒刺。",
+      "descriptionEn": "Sense danger, and it'll swing that venomous stinger without hesitation.",
+      "highlights": [
+        "毒刺"
       ]
     },
     {
@@ -3878,7 +4722,13 @@
         "Peacock Flounder",
         "peacock flounder",
         "孔雀鮃"
-      ]
+      ],
+      "sizeMinCm": 30,
+      "sizeMaxCm": 60,
+      "description": "会咻的一下滑走，但只能滑一段不长的距离。",
+      "descriptionTw": "會咻的一下滑走，但只能滑一段不長的距離。",
+      "descriptionEn": "It slides away with a whoosh, but only for a short distance.",
+      "highlights": []
     },
     {
       "id": "41328",
@@ -3904,7 +4754,13 @@
         "Bluefin Tuna",
         "bluefin tuna",
         "黑鮪魚"
-      ]
+      ],
+      "sizeMinCm": 100,
+      "sizeMaxCm": 190,
+      "description": "反应过来时，它已经极度濒危了。",
+      "descriptionTw": "反應過來時，牠已經極度瀕危了。",
+      "descriptionEn": "By the time anyone noticed, it was already on the brink of extinction.",
+      "highlights": []
     },
     {
       "id": "41329",
@@ -3929,7 +4785,13 @@
       "aliases": [
         "Sheepshead Wrasse",
         "金黃突額隆頭魚"
-      ]
+      ],
+      "sizeMinCm": 110,
+      "sizeMaxCm": 209,
+      "description": "只有雄性，才有那个隆起的额头。",
+      "descriptionTw": "只有雄性才有那個隆起的額頭。",
+      "descriptionEn": "That bulging forehead? Males only.",
+      "highlights": []
     },
     {
       "id": "44052",
@@ -3954,7 +4816,13 @@
         "Kabuto Beetle",
         "kabuto beetle",
         "獨角仙"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "威武的大角只用来和同类争斗。",
+      "descriptionTw": "威武的大角只用來和同類爭鬥。",
+      "descriptionEn": "Its mighty horns are used only to spar with its own kind.",
+      "highlights": []
     },
     {
       "id": "44053",
@@ -3979,7 +4847,13 @@
         "Ground Beetle",
         "ground beetle",
         "步行蟲"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "它拥有能够反杀青蛙的力量。",
+      "descriptionTw": "牠擁有能夠反殺青蛙的力量。",
+      "descriptionEn": "It is powerful enough to turn the tables on frogs.",
+      "highlights": []
     },
     {
       "id": "44054",
@@ -4003,6 +4877,14 @@
       "aliases": [
         "Common Tiger",
         "common tiger"
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "有毒，毒性来自吃的食物。",
+      "descriptionTw": "有毒，毒性來自吃的食物。",
+      "descriptionEn": "It's poisonous. The toxin comes from its diet.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -4027,7 +4909,13 @@
       "aliases": [
         "Mantis",
         "mantis"
-      ]
+      ],
+      "sizeMinCm": 5.4,
+      "sizeMaxCm": 7.8,
+      "description": "不管对手有多巨型，螳螂都会挑衅。",
+      "descriptionTw": "不管對手有多大，螳螂都會挑釁。",
+      "descriptionEn": "No matter how massive the opponent may be, the mantis is always looking for a challenge.",
+      "highlights": []
     },
     {
       "id": "44056",
@@ -4055,7 +4943,13 @@
         "Orchid Mantis",
         "orchid mantis",
         "蘭花螳螂"
-      ]
+      ],
+      "sizeMinCm": 3.2,
+      "sizeMaxCm": 4.8,
+      "description": "它喜欢待在花上，这朵花可以不是兰花。",
+      "descriptionTw": "牠喜歡待在花上，這朵花不一定要是蘭花。",
+      "descriptionEn": "It loves to stay on flowers, and the flower doesn't have to be an orchid.",
+      "highlights": []
     },
     {
       "id": "44057",
@@ -4080,7 +4974,13 @@
         "Crimson Marsh Glider",
         "crimson marsh glider",
         "紫紅蜻蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "贯彻“晓”之名，就连翅膀都是紫红色的。",
+      "descriptionTw": "貫徹「紫紅」之名，就連翅膀都是紫紅色的。",
+      "descriptionEn": "Living up to the name \"crimson,\" even its wings are purple-red.",
+      "highlights": []
     },
     {
       "id": "44058",
@@ -4107,7 +5007,13 @@
       "aliases": [
         "Honey Bee",
         "honey bee"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "所产的蜂蜜会是什么口味，取决于它采了什么花。",
+      "descriptionTw": "所產的蜂蜜會是什麼口味，取決於牠採了什麼花。",
+      "descriptionEn": "The flavor of the honey depends on the flowers it collects from.",
+      "highlights": []
     },
     {
       "id": "44059",
@@ -4135,7 +5041,13 @@
         "Five-Bar Swordtail",
         "five bar swordtail",
         "綠鳳蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "有“虎”有“剑”，但其实脾气温和。",
+      "descriptionTw": "身披「虎紋」、帶著「劍尾」，但其實脾氣溫和。",
+      "descriptionEn": "Carries a \"sword,\" yet surprisingly gentle.",
+      "highlights": []
     },
     {
       "id": "44060",
@@ -4163,7 +5075,13 @@
         "Oleander Hawk Moth",
         "oleander hawk moth",
         "夾竹桃天蛾"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "迷彩造型是为了和环境融为一体。",
+      "descriptionTw": "迷彩造型是為了和環境融為一體。",
+      "descriptionEn": "Its camouflage pattern is designed to blend in with the surroundings.",
+      "highlights": []
     },
     {
       "id": "44061",
@@ -4188,7 +5106,13 @@
         "Silk Moth",
         "silk moth",
         "蠶蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "破茧而出的它，失去了进食的能力。",
+      "descriptionTw": "破繭而出的牠失去了進食的能力。",
+      "descriptionEn": "It lost its ability to feed after emerging from its cocoon.",
+      "highlights": []
     },
     {
       "id": "44062",
@@ -4213,7 +5137,13 @@
         "Firefly",
         "firefly",
         "螢火蟲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "发不发光，全看它的心情。",
+      "descriptionTw": "發不發光，全看牠的心情。",
+      "descriptionEn": "Whether it glows or not depends entirely on its mood.",
+      "highlights": []
     },
     {
       "id": "44063",
@@ -4240,7 +5170,13 @@
         "Unicolored Scarab Beetle",
         "unicolored scarab beetle",
         "綠羅花金龜"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "看上去像绿宝石，但前提是没将它翻过来。",
+      "descriptionTw": "看起來像綠寶石，但前提是沒將牠翻過來。",
+      "descriptionEn": "It looks like an emerald until you flip it over.",
+      "highlights": []
     },
     {
       "id": "44064",
@@ -4265,7 +5201,13 @@
         "Indigo Beetle",
         "indigo beetle",
         "弧麗金龜"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "打不过，那就“装死”。这是弧丽金龟的策略。",
+      "descriptionTw": "打不過，那就「裝死」。這是弧麗金龜的策略。",
+      "descriptionEn": "If you can't win a fight, play dead. That is the Indigo Beetle's strategy.",
+      "highlights": []
     },
     {
       "id": "44065",
@@ -4293,7 +5235,13 @@
         "Crimson Tip",
         "crimson tip",
         "橙端粉蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "鹤顶粉蝶没有毒性，但不代表可以吃进肚子里。",
+      "descriptionTw": "橙端粉蝶披著亮眼的橙色外衣，卻不是什麼甜美滋味。",
+      "descriptionEn": "Crimson tip butterflies aren't poisonous, but that doesn't mean you should eat them.",
+      "highlights": []
     },
     {
       "id": "44066",
@@ -4317,7 +5265,13 @@
       "aliases": [
         "Azure Metallic Hedge Blue",
         "azure metallic hedge blue"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "正面是“琉璃”，反面是“灰”。",
+      "descriptionTw": "一面是「琉璃」，另一面是「灰」。",
+      "descriptionEn": "It has a metallic front and an azure back.",
+      "highlights": []
     },
     {
       "id": "44067",
@@ -4342,7 +5296,13 @@
         "Elephant Hawk Moth",
         "elephant hawk moth",
         "紅天蛾"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "它鲜艳的红色，专为黑夜而设。",
+      "descriptionTw": "牠鮮豔的紅色，正是為黑夜而生。",
+      "descriptionEn": "Its vivid red is made for the night.",
+      "highlights": []
     },
     {
       "id": "44068",
@@ -4370,7 +5330,13 @@
         "Butterfly Dragonfly",
         "butterfly dragonfly",
         "黑翅蜻蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "完美地诠释了什么叫五彩斑斓的黑。",
+      "descriptionTw": "完美地詮釋了什麼叫五彩斑斕的黑。",
+      "descriptionEn": "It's the perfect example of what \"colorful black\" looks like.",
+      "highlights": []
     },
     {
       "id": "44069",
@@ -4395,7 +5361,13 @@
         "Common Bluebottle",
         "common bluebottle",
         "青帶鳳蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "破茧而出之后，就没法再伪装树叶了。",
+      "descriptionTw": "破繭而出之後，就沒辦法再偽裝成樹葉了。",
+      "descriptionEn": "Once it breaks free from the cocoon, it can no longer disguise itself as a leaf.",
+      "highlights": []
     },
     {
       "id": "44070",
@@ -4422,7 +5394,13 @@
       "aliases": [
         "Coffee Clearwing Moth",
         "coffee clearwing moth"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "它喜欢吃的是咖啡花，不是咖啡豆。",
+      "descriptionTw": "牠喜歡吃的是咖啡花，不是咖啡豆。",
+      "descriptionEn": "It feeds on coffee flowers, not coffee beans.",
+      "highlights": []
     },
     {
       "id": "44071",
@@ -4450,7 +5428,13 @@
         "Milu Stag Beetle",
         "milu stag beetle",
         "麋鹿鬼豔鍬形蟲"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "长麋鹿角的不一定是麋鹿，也可以是麋鹿鬼艳锹。",
+      "descriptionTw": "長麋鹿角的不一定是麋鹿，也可以是麋鹿鬼豔鍬形蟲。",
+      "descriptionEn": "Having milu antlers doesn't necessarily mean it's a milu deer. It could also be a milu stag beetle.",
+      "highlights": []
     },
     {
       "id": "44072",
@@ -4478,7 +5462,13 @@
         "Jewel Beetle",
         "jewel beetle",
         "彩艷吉丁蟲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "以食为天的彩艳吉丁虫，大难临头也不一定会逃。",
+      "descriptionTw": "以食為天的彩艷吉丁蟲，大難臨頭也不一定會逃。",
+      "descriptionEn": "The food-obsessed jewel beetle may have snacks that it'll die for, literally.",
+      "highlights": []
     },
     {
       "id": "44073",
@@ -4502,7 +5492,13 @@
       "aliases": [
         "Forest Caterpillar Hunter",
         "forest caterpillar hunter"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "它是个冷酷无情的杀手，对它的猎物来说。",
+      "descriptionTw": "對牠的獵物來說，牠是個冷酷無情的殺手。",
+      "descriptionEn": "A ruthless killer. At least to its prey.",
+      "highlights": []
     },
     {
       "id": "44074",
@@ -4527,7 +5523,13 @@
         "Aurora Swallowtail",
         "aurora swallowtail",
         "曙鳳蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "可以抵御低温的曙凤蝶，比一般蝴蝶更为粗壮。",
+      "descriptionTw": "可以抵禦低溫的曙鳳蝶，比普通蝴蝶更為粗壯。",
+      "descriptionEn": "It's larger and stronger than ordinary butterflies and can withstand low temperatures.",
+      "highlights": []
     },
     {
       "id": "44075",
@@ -4555,7 +5557,13 @@
         "Constable Butterfly",
         "constable butterfly",
         "流星蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 5,
+      "sizeMaxCm": 8.4,
+      "description": "请放心触摸，蝶翅上没有电流经过。",
+      "descriptionTw": "可以摸摸牠的翅膀，但別偷偷許願。",
+      "descriptionEn": "You may touch its \"badges.\" That won't get you into trouble.",
+      "highlights": []
     },
     {
       "id": "44076",
@@ -4583,7 +5591,13 @@
         "Jade Baron",
         "jade baron",
         "嘉翠蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "大自然在它的翅膀上画了一幅水墨画。",
+      "descriptionTw": "大自然在牠的翅膀上畫了一幅水墨畫。",
+      "descriptionEn": "Nature has outdone itself with the ink wash painting on its wings.",
+      "highlights": []
     },
     {
       "id": "44077",
@@ -4611,7 +5625,13 @@
         "Moon Moth",
         "moon moth",
         "長尾大蠶蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "遭遇危机的时候，它会牺牲那好看的长尾。",
+      "descriptionTw": "遭遇危機的時候，牠會犧牲那條好看的長尾。",
+      "descriptionEn": "In dire situations, it sacrifices its beautiful long tails to escape.",
+      "highlights": []
     },
     {
       "id": "44078",
@@ -4636,7 +5656,13 @@
         "Veil Hook Moth",
         "veil hook moth",
         "紗鉤蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "透明的翅膀是为了能更好地隐身。",
+      "descriptionTw": "透明的翅膀是為了能更好地隱身。",
+      "descriptionEn": "Its transparent wings make hiding much easier.",
+      "highlights": []
     },
     {
       "id": "44079",
@@ -4661,7 +5687,13 @@
         "Redbase Jezebel",
         "redbase jezebel",
         "豔粉蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "遇上它，不一定代表有喜事，但至少心情会不错。",
+      "descriptionTw": "遇上牠不一定會有豔遇，但一定會被牠的美麗驚豔。",
+      "descriptionEn": "Its appearance isn't necessarily a sign of anything, but at least it'll lift your spirits.",
+      "highlights": []
     },
     {
       "id": "44080",
@@ -4686,7 +5718,13 @@
         "Sixbar Swordtail",
         "sixbar swordtail",
         "升天鳳蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "它喜欢螺旋上升，原因不明。",
+      "descriptionTw": "牠喜歡螺旋上升，原因不明。",
+      "descriptionEn": "For some reason, it loves to spiral upward.",
+      "highlights": []
     },
     {
       "id": "44081",
@@ -4711,7 +5749,13 @@
         "Green Flat-Horned Leaf Beetle",
         "green flat horned leaf beetle",
         "綠邊大猿金花蟲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "远看像是糖果，但请不要好奇舔一口。",
+      "descriptionTw": "遠看像是糖果，但請不要好奇舔一口。",
+      "descriptionEn": "It looks like candy from afar, but please resist the urge to lick it out of curiosity.",
+      "highlights": []
     },
     {
       "id": "44082",
@@ -4736,7 +5780,13 @@
         "Empress Butterfly",
         "empress butterfly",
         "黑紫蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "当紫色太过浓郁，所见的就只有纯黑了。",
+      "descriptionTw": "當紫色太過濃郁，所見的就只有純黑了。",
+      "descriptionEn": "When purple gets too intense, it becomes the new black.",
+      "highlights": []
     },
     {
       "id": "44083",
@@ -4761,7 +5811,13 @@
         "Black Chafer Beetle",
         "black chafer beetle",
         "大黑鰓金龜"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "哪里有好吃的作物，它都知道。",
+      "descriptionTw": "哪裡有好吃的作物，牠都知道。",
+      "descriptionEn": "It has a knack for finding the tastiest crops.",
+      "highlights": []
     },
     {
       "id": "44084",
@@ -4785,7 +5841,13 @@
       "aliases": [
         "Six-Spot Ground Beetle",
         "six spot ground beetle"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "超强斗志，造就超强战绩。",
+      "descriptionTw": "超強鬥志，造就超強戰績。",
+      "descriptionEn": "The fiercest will delivers the greatest victories.",
+      "highlights": []
     },
     {
       "id": "44085",
@@ -4813,7 +5875,13 @@
         "Helena Morpho",
         "helena morpho",
         "海倫娜閃蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "一面华丽，一面低调。",
+      "descriptionTw": "一面華麗，一面低調。",
+      "descriptionEn": "Glamorous on one side, modest on the other.",
+      "highlights": []
     },
     {
       "id": "44086",
@@ -4841,7 +5909,13 @@
         "Green-Banded Urania",
         "green banded urania",
         "綠帶燕鳳蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "名字里有“月亮”，但比较喜欢在太阳下活动。",
+      "descriptionTw": "別名又叫「月亮蛾」，但比較喜歡在太陽下活動。",
+      "descriptionEn": "Brilliant in color, it prefers sunlight where its green bands gleam the most.",
+      "highlights": []
     },
     {
       "id": "44087",
@@ -4866,7 +5940,13 @@
         "Sunset Moth",
         "sunset moth",
         "日落蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "名字里有“太阳”，也的确喜欢在太阳下活动。",
+      "descriptionTw": "名字裡有「太陽」，也的確喜歡在太陽下活動。",
+      "descriptionEn": "True to its name, it enjoys spreading its wings beneath the sun.",
+      "highlights": []
     },
     {
       "id": "44088",
@@ -4891,7 +5971,13 @@
         "Metallic Wood-Boring Beetle",
         "metallic wood boring beetle",
         "彩虹吉丁蟲"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "其之大，仅仅相对昆虫而言。",
+      "descriptionTw": "牠的巨大，只是相較於昆蟲而言。",
+      "descriptionEn": "It is considerably large, though only in the world of insects.",
+      "highlights": []
     },
     {
       "id": "44089",
@@ -4915,6 +6001,14 @@
       "aliases": [
         "Cape Honey Bee",
         "cape honey bee"
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "毒性超强，小心被蛰。",
+      "descriptionTw": "毒性超強，小心被蟄。",
+      "descriptionEn": "Highly venomous, so beware the sting.",
+      "highlights": [
+        "毒性"
       ]
     },
     {
@@ -4940,7 +6034,13 @@
         "Red False Acraea",
         "red false acraea",
         "紅裙偽珍蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "长得像珍蛱蝶，所以叫伪珍蛱蝶。",
+      "descriptionTw": "長得像珍蛺蝶，所以叫偽珍蛺蝶。",
+      "descriptionEn": "It looks like an acraea, hence the name false acraea.",
+      "highlights": []
     },
     {
       "id": "44091",
@@ -4965,7 +6065,13 @@
         "Goliath Beetle",
         "goliath beetle",
         "大王花金龜"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "喜欢糖分的大块头。",
+      "descriptionTw": "喜歡糖分的大塊頭。",
+      "descriptionEn": "A big guy with a sweet tooth.",
+      "highlights": []
     },
     {
       "id": "44092",
@@ -4990,7 +6096,13 @@
         "Owl Butterfly",
         "owl butterfly",
         "貓頭鷹環蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "在特定角度看，才会像猫头鹰。",
+      "descriptionTw": "在特定角度看，才會像貓頭鷹。",
+      "descriptionEn": "It only looks like an owl from a certain angle.",
+      "highlights": []
     },
     {
       "id": "44093",
@@ -5014,7 +6126,13 @@
       "aliases": [
         "Bumblebee",
         "bumblebee"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "像熊，比熊温柔。",
+      "descriptionTw": "像熊，但比熊溫柔。",
+      "descriptionEn": "It may bumble, but it's ever so gentle.",
+      "highlights": []
     },
     {
       "id": "44094",
@@ -5039,7 +6157,13 @@
         "Wandering Glider",
         "wandering glider",
         "薄翅蜻蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "黄蜻，不一定都是黄色的。",
+      "descriptionTw": "薄翅蜻蜓，翅膀真的很薄。",
+      "descriptionEn": "The wandering gliders are serious, tireless globetrotters.",
+      "highlights": []
     },
     {
       "id": "44095",
@@ -5067,7 +6191,13 @@
         "Banded Skimmer",
         "banded skimmer",
         "黃紉蜻蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "一般来说，很难察觉它们的“腰带”长得不一样。",
+      "descriptionTw": "通常來說，很難察覺牠們的「腰帶」長得不一樣。",
+      "descriptionEn": "Generally speaking, it's hard to notice that their \"belts\" look different.",
+      "highlights": []
     },
     {
       "id": "44096",
@@ -5092,7 +6222,13 @@
         "Green Tortoise Beetle",
         "green tortoise beetle",
         "甘藷龜金花蟲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "它可以比金币还值钱。",
+      "descriptionTw": "牠可以比金幣還值錢。",
+      "descriptionEn": "It can be worth more than coins.",
+      "highlights": []
     },
     {
       "id": "44097",
@@ -5120,7 +6256,13 @@
         "Rimmed Window Firefly",
         "rimmed window firefly",
         "寬緣窗螢"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "对它来说，蜗牛是自带碗的美味浓汤。",
+      "descriptionTw": "對牠來說，蝸牛是自帶碗的美味濃湯。",
+      "descriptionEn": "To this creature, snails are a tasty soup that comes with its own bowl.",
+      "highlights": []
     },
     {
       "id": "44098",
@@ -5147,7 +6289,13 @@
         "Squeaking Silkmoth",
         "squeaking silkmoth",
         "銀目天蠶蛾"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "翅膀上的眼斑不是眼睛。",
+      "descriptionTw": "翅膀上的眼斑不是眼睛。",
+      "descriptionEn": "The eyespots on the wings aren't actually eyes.",
+      "highlights": []
     },
     {
       "id": "44099",
@@ -5172,7 +6320,13 @@
         "Hummingbird Hawkmoth",
         "hummingbird hawkmoth",
         "小豆長喙天蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "它并没有“抄袭”蜂鸟的长相。",
+      "descriptionTw": "牠並沒有「抄襲」蜂鳥的長相。",
+      "descriptionEn": "It did not \"copy\" the hummingbird's appearance.",
+      "highlights": []
     },
     {
       "id": "44100",
@@ -5197,7 +6351,13 @@
         "Red-Necked Longhorn Beetle",
         "red necked longhorn beetle",
         "紅頸長角天牛"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "它会把树啃到体无完肤。",
+      "descriptionTw": "牠會把樹啃到體無完膚。",
+      "descriptionEn": "It'll gnaw a tree down to nothing but splinters.",
+      "highlights": []
     },
     {
       "id": "44101",
@@ -5222,7 +6382,13 @@
         "Blue Riverdamselfly",
         "blue riverdamselfly",
         "天藍細蟌"
-      ]
+      ],
+      "sizeMinCm": 3.75,
+      "sizeMaxCm": 7.5,
+      "description": "它也可以不是天蓝色的。",
+      "descriptionTw": "牠也可以不是天藍色的。",
+      "descriptionEn": "It doesn't have to be blue, you know.",
+      "highlights": []
     },
     {
       "id": "44102",
@@ -5247,7 +6413,13 @@
         "Honeypot Ant",
         "honeypot ant",
         "蜜蟻"
-      ]
+      ],
+      "sizeMinCm": 1.8,
+      "sizeMaxCm": 3,
+      "description": "它能证明蜜蜂和蚂蚁之间存在亲缘关系。",
+      "descriptionTw": "牠能證明蜜蜂和螞蟻之間存在親緣關係。",
+      "descriptionEn": "It proves that honey bees and ants are related.",
+      "highlights": []
     },
     {
       "id": "44103",
@@ -5272,7 +6444,13 @@
         "Harvester Ant",
         "harvester ant",
         "收穫蟻"
-      ]
+      ],
+      "sizeMinCm": 1.8,
+      "sizeMaxCm": 3,
+      "description": "它们会建粮仓来储存收获回来的粮食。",
+      "descriptionTw": "牠們會建糧倉來儲存收穫回來的糧食。",
+      "descriptionEn": "They build granaries to store the food they harvest.",
+      "highlights": []
     },
     {
       "id": "44106",
@@ -5297,7 +6475,13 @@
         "White-Lipped Snail",
         "white lipped snail",
         "花園蔥蝸牛"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3,
+      "description": "不在花园，也会遇见花园葱蜗牛。",
+      "descriptionTw": "不在花園，也會遇見花園蔥蝸牛。",
+      "descriptionEn": "You can find white-lipped snails even outside the garden.",
+      "highlights": []
     },
     {
       "id": "44107",
@@ -5322,7 +6506,13 @@
         "Leopard Gecko",
         "leopard gecko",
         "豹紋守宮"
-      ]
+      ],
+      "sizeMinCm": 15,
+      "sizeMaxCm": 25,
+      "description": "它的“豹纹”，存在多种颜色的可能性。",
+      "descriptionTw": "牠的「豹紋」，存在多種顏色的可能性。",
+      "descriptionEn": "Its \"leopard print\" can come in a variety of colors.",
+      "highlights": []
     },
     {
       "id": "44108",
@@ -5347,7 +6537,13 @@
         "Bombardier Beetle",
         "bombardier beetle",
         "放屁蟲"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "它喷出来的怪味气体，的确算是……",
+      "descriptionTw": "牠噴出來的怪味氣體，的確算是……",
+      "descriptionEn": "The weird-smelling gas it spews out is certainly...",
+      "highlights": []
     },
     {
       "id": "44109",
@@ -5372,7 +6568,13 @@
         "Common Flangetail",
         "common flangetail",
         "霸王葉春蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "凶猛的猎食方式，也很霸王。",
+      "descriptionTw": "凶猛的獵食方式，也很霸王。",
+      "descriptionEn": "Common, but remarkable in its ferocious hunting style.",
+      "highlights": []
     },
     {
       "id": "44110",
@@ -5397,7 +6599,13 @@
         "Common Red Stag Beetle",
         "common red stag beetle",
         "兩點赤鋸鍬"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "它的锯子，锯不动树。",
+      "descriptionTw": "牠的鋸子鋸不動樹。",
+      "descriptionEn": "Its saws can't cut through trees.",
+      "highlights": []
     },
     {
       "id": "44111",
@@ -5422,7 +6630,13 @@
         "Common Mapwing",
         "common mapwing",
         "網絲蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "它也可能是在伪装成经纬线。",
+      "descriptionTw": "牠也可能是在偽裝成經緯線。",
+      "descriptionEn": "It could also be disguising itself as the latitude and longitude lines.",
+      "highlights": []
     },
     {
       "id": "44112",
@@ -5447,7 +6661,13 @@
         "Common Yellow Swallowtail",
         "common yellow swallowtail",
         "黃鳳蝶"
-      ]
+      ],
+      "sizeMinCm": 10.8,
+      "sizeMaxCm": 18,
+      "description": "喜欢吃茴香，所以叫茴香凤蝶。",
+      "descriptionTw": "有鮮明的黃色翅膀，所以叫黃鳳蝶。",
+      "descriptionEn": "It loves to eat fennel, which is why it's sometimes called the \"fennel swallowtail.\"",
+      "highlights": []
     },
     {
       "id": "44113",
@@ -5475,7 +6695,13 @@
         "Small Tortoiseshell",
         "small tortoiseshell",
         "蕁麻蛺蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "喜欢吃荨麻，所以叫荨麻蛱蝶。",
+      "descriptionTw": "喜歡吃蕁麻，所以叫蕁麻蛺蝶。",
+      "descriptionEn": "Named for the tortoiseshell pattern on its wings.",
+      "highlights": []
     },
     {
       "id": "44114",
@@ -5500,7 +6726,13 @@
         "Dark Stag Beetle",
         "dark stag beetle",
         "肥角鍬形蟲"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "客观地说，它其实并不“肥”。",
+      "descriptionTw": "客觀地說，牠其實並不「肥」。",
+      "descriptionEn": "A \"dark stag\" indeed, when it comes to the popularity contest.",
+      "highlights": []
     },
     {
       "id": "44115",
@@ -5525,7 +6757,13 @@
         "Giant Helicopter Damselfly",
         "giant helicopter damselfly",
         "直升機豆娘"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "它能直接把蜘蛛从蛛网上薅下来吃。",
+      "descriptionTw": "牠能直接把蜘蛛從蛛網上扯下來吃。",
+      "descriptionEn": "It yanks spiders right off their webs to snack on them.",
+      "highlights": []
     },
     {
       "id": "44116",
@@ -5550,7 +6788,13 @@
         "Giant Flower Beetle",
         "giant flower beetle",
         "藍大角花金龜"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "漂亮，所以价值高。",
+      "descriptionTw": "漂亮，所以價值高。",
+      "descriptionEn": "It's pretty, so it's worth a lot.",
+      "highlights": []
     },
     {
       "id": "44117",
@@ -5575,7 +6819,13 @@
         "Ghostly Silkmoth",
         "ghostly silkmoth",
         "幽靈蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "可以确定的是，幽灵蛾是真实存在的。",
+      "descriptionTw": "可以確定的是，幽靈蛾是真實存在的。",
+      "descriptionEn": "At least we can say for certain that ghostly silkmoths exist.",
+      "highlights": []
     },
     {
       "id": "44118",
@@ -5602,7 +6852,13 @@
         "Guava Skipper",
         "guava skipper",
         "紅星藍弄蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "刚羽化时有点丑，也是没办法的事。",
+      "descriptionTw": "剛羽化時有點醜，也是沒辦法的事。",
+      "descriptionEn": "It's a bit ugly right after molting, but that really can't be helped.",
+      "highlights": []
     },
     {
       "id": "44119",
@@ -5627,7 +6883,13 @@
         "Savagei Stag Beetle",
         "savagei stag beetle",
         "薩維奇鋸鍬形蟲"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "它的锯子，锯不动树。",
+      "descriptionTw": "牠的鋸子鋸不動樹。",
+      "descriptionEn": "Its saws can't cut through trees.",
+      "highlights": []
     },
     {
       "id": "44120",
@@ -5651,7 +6913,13 @@
       "aliases": [
         "Dung Beetle",
         "dung beetle"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "它能把很多东西搓成球。",
+      "descriptionTw": "牠能把很多東西搓成球。",
+      "descriptionEn": "It rolls many things into a ball.",
+      "highlights": []
     },
     {
       "id": "44121",
@@ -5679,7 +6947,13 @@
         "Morgan's Sphinx Moth",
         "morgans sphinx moth",
         "長喙天蛾"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "长喙是为了吸蜜而演化出来的。",
+      "descriptionTw": "長喙是為了吸蜜而演化出來的。",
+      "descriptionEn": "Its long beak evolved for sipping nectar.",
+      "highlights": []
     },
     {
       "id": "44122",
@@ -5707,7 +6981,13 @@
         "Jupiter Isopod",
         "jupiter isopod",
         "木星鼠婦"
-      ]
+      ],
+      "sizeMinCm": 0.18,
+      "sizeMaxCm": 0.3,
+      "description": "虽然说是宠物，但和普通鼠妇也就只有颜色的差异。",
+      "descriptionTw": "雖然說是寵物，但和普通鼠婦也就只有顏色的差異。",
+      "descriptionEn": "Call it a pet all you like. Color aside, it's basically a common isopod.",
+      "highlights": []
     },
     {
       "id": "44123",
@@ -5734,7 +7014,13 @@
         "Clown Isopod",
         "clown isopod",
         "小丑鼠婦"
-      ]
+      ],
+      "sizeMinCm": 0.18,
+      "sizeMaxCm": 0.3,
+      "description": "红黑配色，不是为了模仿小丑。",
+      "descriptionTw": "紅黑配色，不是為了模仿小丑。",
+      "descriptionEn": "That red-and-black getup isn't a clown imitation.",
+      "highlights": []
     },
     {
       "id": "44124",
@@ -5759,7 +7045,13 @@
         "Spotless Ladybug",
         "spotless ladybug",
         "血紅環瓢蟲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "能克服寒冷的它，也有弱点。",
+      "descriptionTw": "能克服寒冷的牠，也有弱點。",
+      "descriptionEn": "Cold is no problem for it. But even it has an Achilles' heel.",
+      "highlights": []
     },
     {
       "id": "44125",
@@ -5787,7 +7079,13 @@
         "Scarlet Skimmer",
         "scarlet skimmer",
         "猩紅蜻蜓"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "猩红，说明它正处于年轻力壮的时期。",
+      "descriptionTw": "猩紅的體色說明牠正處於年輕力壯的時期。",
+      "descriptionEn": "Its scarlet color means it's in its prime.",
+      "highlights": []
     },
     {
       "id": "44126",
@@ -5814,7 +7112,13 @@
       "aliases": [
         "Dark Bee",
         "dark bee"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "就算在高寒气候下，也能产蜜。",
+      "descriptionTw": "就算在高寒氣候下也能產蜜。",
+      "descriptionEn": "Even in freezing weather, it keeps making honey.",
+      "highlights": []
     },
     {
       "id": "44127",
@@ -5840,7 +7144,13 @@
       "aliases": [
         "Spider Wasp",
         "spider wasp"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "蜘蛛的身体，是它的产房。",
+      "descriptionTw": "蜘蛛的身體是牠的產房。",
+      "descriptionEn": "A spider's body doubles as a nursery.",
+      "highlights": []
     },
     {
       "id": "44128",
@@ -5867,7 +7177,13 @@
         "Yeti Isopod",
         "yeti isopod",
         "雪人鼠婦"
-      ]
+      ],
+      "sizeMinCm": 0.18,
+      "sizeMaxCm": 0.3,
+      "description": "它的雪白，让它在宠物市场大受欢迎。",
+      "descriptionTw": "牠的雪白，讓牠在寵物市場大受歡迎。",
+      "descriptionEn": "Its snow-white color makes it a huge hit in the pet trade.",
+      "highlights": []
     },
     {
       "id": "44129",
@@ -5894,7 +7210,13 @@
         "Odorous House Ant",
         "odorous house ant",
         "矮酸臭蟻"
-      ]
+      ],
+      "sizeMinCm": 1.8,
+      "sizeMaxCm": 3,
+      "description": "它的气味，有人觉得是腐烂的椰子，有人觉得是香茅。",
+      "descriptionTw": "有人覺得牠的氣味是腐爛的椰子，有人覺得是香茅。",
+      "descriptionEn": "Some swear it reeks of rotten coconut. Others pick up lemongrass.",
+      "highlights": []
     },
     {
       "id": "44130",
@@ -5922,7 +7244,13 @@
         "Candy Red Pill Millipede",
         "candy red pill millipede",
         "紅翡翠球馬陸"
-      ]
+      ],
+      "sizeMinCm": 4,
+      "sizeMaxCm": 6.8,
+      "description": "和鼠妇长得像，是一种趋同演化。",
+      "descriptionTw": "和鼠婦長得像，是一種趨同演化。",
+      "descriptionEn": "It looks like a pillbug, but that's just convergent evolution at work.",
+      "highlights": []
     },
     {
       "id": "44132",
@@ -5948,7 +7276,13 @@
       "aliases": [
         "Metallic Comb-Clawed beetle",
         "metallic comb clawed beetle"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.4,
+      "description": "它的幼虫，正是木头变朽木的根源。",
+      "descriptionTw": "牠的幼蟲，正是木頭變朽木的根源。",
+      "descriptionEn": "Its larvae are the reason good wood turns to rot.",
+      "highlights": []
     },
     {
       "id": "44133",
@@ -5974,7 +7308,13 @@
       "aliases": [
         "Satin Moth",
         "satin moth"
-      ]
+      ],
+      "sizeMinCm": 6,
+      "sizeMaxCm": 9.6,
+      "description": "是染，雪毒蛾。不是染雪，毒蛾。",
+      "descriptionTw": "是染，雪毒蛾。不是染雪，毒蛾。",
+      "descriptionEn": "The Satin Moth. The name's a little misleading, but the \"poison\" part is no joke.",
+      "highlights": []
     },
     {
       "id": "44134",
@@ -5999,7 +7339,13 @@
         "Blushing Snail",
         "blushing snail",
         "青山蝸牛"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3,
+      "description": "因为还在用鳃呼吸，它需要空气里也充满水。",
+      "descriptionTw": "因為還在用鰓呼吸，因此需要待在潮濕的環境中。",
+      "descriptionEn": "It breathes through gills, so it needs the air around it to stay good and damp.",
+      "highlights": []
     },
     {
       "id": "44135",
@@ -6026,7 +7372,13 @@
         "Woolly Aphid",
         "woolly aphid",
         "雪蟲"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "可以伪装是雪的虫。",
+      "descriptionTw": "可以偽裝是雪的蟲。",
+      "descriptionEn": "This bug can pass for snow.",
+      "highlights": []
     },
     {
       "id": "44136",
@@ -6053,7 +7405,13 @@
         "Snowy Window Firefly",
         "snowy window firefly",
         "鋸角雪螢"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "为了节约能量，它不会发出太久的光。",
+      "descriptionTw": "為了節約能量，牠不會發出太久的光。",
+      "descriptionEn": "It keeps its light brief, saving energy for the cold.",
+      "highlights": []
     },
     {
       "id": "44137",
@@ -6080,7 +7438,13 @@
         "Rosalia Longhorn Beetle",
         "rosalia longhorn beetle",
         "姬藍星天牛"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "幼虫时期，能蛀穿木头。",
+      "descriptionTw": "幼蟲時期能蛀穿木頭。",
+      "descriptionEn": "As a larva, it can chew its way straight through wood.",
+      "highlights": []
     },
     {
       "id": "44138",
@@ -6107,7 +7471,13 @@
         "Yellow-Headed Yellowjacket",
         "yellow headed yellowjacket",
         "細黃胡蜂"
-      ]
+      ],
+      "sizeMinCm": 1.6,
+      "sizeMaxCm": 2.4,
+      "description": "黄胡蜂，比胡蜂的脾气好一点。",
+      "descriptionTw": "黃胡蜂的脾氣比胡蜂好一點。",
+      "descriptionEn": "Yellow wasps are a bit more easygoing than regular wasps.",
+      "highlights": []
     },
     {
       "id": "44139",
@@ -6135,7 +7505,13 @@
         "Corrugated Leaf Beetle",
         "corrugated leaf beetle",
         "波紋扁角葉甲"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "它身上的波纹，应该没有什么特别含义。",
+      "descriptionTw": "牠身上的波紋應該沒有什麼特別的含義。",
+      "descriptionEn": "Those ripples on its body? Probably just for show.",
+      "highlights": []
     },
     {
       "id": "44140",
@@ -6163,7 +7539,13 @@
         "Stinky Giant Mountain Ant",
         "stinky giant mountain ant",
         "臭巨山蟻"
-      ]
+      ],
+      "sizeMinCm": 2,
+      "sizeMaxCm": 3.6,
+      "description": "它也有可能被自己喷出来的臭液伤到。",
+      "descriptionTw": "牠也有可能被自己噴出來的臭液傷到。",
+      "descriptionEn": "Even it can get caught in its own stinky spray.",
+      "highlights": []
     },
     {
       "id": "44155",
@@ -6190,7 +7572,13 @@
         "White Scarab Beetle",
         "white scarab beetle",
         "白金龜"
-      ]
+      ],
+      "sizeMinCm": 2.7,
+      "sizeMaxCm": 3.6,
+      "description": "它的白色，是自然界中最极致的白。",
+      "descriptionTw": "牠的白色，是自然界中最極致的白。",
+      "descriptionEn": "Nature doesn't get any whiter than this.",
+      "highlights": []
     },
     {
       "id": "44156",
@@ -6215,7 +7603,13 @@
         "Giant Hornet",
         "giant hornet",
         "虎頭蜂"
-      ]
+      ],
+      "sizeMinCm": 4,
+      "sizeMaxCm": 5.2,
+      "description": "虎头蜂会抢劫蜜蜂。",
+      "descriptionTw": "虎頭蜂會搶劫蜜蜂。",
+      "descriptionEn": "Giant Hornets raid honey bee hives.",
+      "highlights": []
     },
     {
       "id": "44157",
@@ -6240,7 +7634,13 @@
         "Pale Grass Blue",
         "pale grass blue",
         "藍灰蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "爱吃酢浆草，所以叫酢浆灰蝶。",
+      "descriptionTw": "翅膀帶著淡淡的藍灰色，所以叫藍灰蝶。",
+      "descriptionEn": "It's crazy about wood sorrel, which is exactly how it got the name Pale Grass Blue.",
+      "highlights": []
     },
     {
       "id": "44158",
@@ -6265,7 +7665,13 @@
         "Giant Land Snail",
         "giant land snail",
         "白玉蝸牛"
-      ]
+      ],
+      "sizeMinCm": 11,
+      "sizeMaxCm": 17,
+      "description": "它与危害性很高的褐云玛瑙螺是同一物种。",
+      "descriptionTw": "牠與危害性很高的非洲大蝸牛是同一物種。",
+      "descriptionEn": "It's the same species as the highly destructive Giant African Land Snail.",
+      "highlights": []
     },
     {
       "id": "44159",
@@ -6290,7 +7696,13 @@
         "Blue Dasher",
         "blue dasher",
         "藍額疏脈蜻"
-      ]
+      ],
+      "sizeMinCm": 5.25,
+      "sizeMaxCm": 10.5,
+      "description": "它飞行技巧之高超，可以直接在空中抓住猎物。",
+      "descriptionTw": "牠的飛行技巧之高超，可以直接在空中抓住獵物。",
+      "descriptionEn": "It's such a skilled flier that it snatches prey right out of the air.",
+      "highlights": []
     },
     {
       "id": "44160",
@@ -6315,7 +7727,13 @@
         "Gold-Spotted Flower Chafer",
         "gold spotted flower chafer",
         "金斑黑花金龜"
-      ]
+      ],
+      "sizeMinCm": 6.3,
+      "sizeMaxCm": 10.5,
+      "description": "名字是“金斑”，但身上的是“白斑”。",
+      "descriptionTw": "名字是「金斑」，但身上的是「白斑」。",
+      "descriptionEn": "Called \"Gold-Spotted,\" yet its spots are pure white.",
+      "highlights": []
     },
     {
       "id": "44161",
@@ -6340,7 +7758,13 @@
         "Army Ant",
         "army ant",
         "行軍蟻"
-      ]
+      ],
+      "sizeMinCm": 1.8,
+      "sizeMaxCm": 3,
+      "description": "它们永远都“在路上”。",
+      "descriptionTw": "牠們永遠都「在路上」。",
+      "descriptionEn": "They're always on the move.",
+      "highlights": []
     },
     {
       "id": "44162",
@@ -6365,7 +7789,13 @@
         "Golden Emperor Moth",
         "golden emperor moth",
         "藤豹大蠶蛾"
-      ]
+      ],
+      "sizeMinCm": 10.2,
+      "sizeMaxCm": 18,
+      "description": "顾名思义，它偏好藤科植物。",
+      "descriptionTw": "顧名思義，牠偏好藤科植物。",
+      "descriptionEn": "This one has a real taste for vines.",
+      "highlights": []
     },
     {
       "id": "44163",
@@ -6390,7 +7820,13 @@
         "Great Purple Hairstreak",
         "great purple hairstreak",
         "寶綠灰蝶"
-      ]
+      ],
+      "sizeMinCm": 4.6,
+      "sizeMaxCm": 7.6,
+      "description": "奇特的尾突和翅膀花纹，似乎是为了迷惑捕食者。",
+      "descriptionTw": "奇特的尾突和翅膀花紋，似乎是為了迷惑捕食者。",
+      "descriptionEn": "Those odd tail extensions and wing patterns seem designed to confuse predators.",
+      "highlights": []
     },
     {
       "id": "44164",
@@ -6415,7 +7851,13 @@
         "Blizzard Leopard Gecko",
         "blizzard leopard gecko",
         "暴風雪豹紋守宮"
-      ]
+      ],
+      "sizeMinCm": 15,
+      "sizeMaxCm": 25,
+      "description": "长大了，就可能不是纯白色了。",
+      "descriptionTw": "長大了，就可能不是純白色了。",
+      "descriptionEn": "They don't always stay pure white as they grow.",
+      "highlights": []
     },
     {
       "id": "43001",
@@ -6443,7 +7885,13 @@
       "aliases": [
         "Pea Pebble Crab",
         "pea pebble crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "“拳蟹”听上去很威武，可惜只有“豆子”大小。",
+      "descriptionTw": "「拳蟹」聽上去很威武，可惜只有「豆子」大小。",
+      "descriptionEn": "\"Fist crab\" sounds intimidating, but it's only as big as a bean.",
+      "highlights": []
     },
     {
       "id": "43004",
@@ -6469,7 +7917,13 @@
         "True Lobster",
         "true lobster",
         "螯龍蝦"
-      ]
+      ],
+      "sizeMinCm": 46,
+      "sizeMaxCm": 66,
+      "description": "不同的螯龙虾，会有不同的惯用“手”。",
+      "descriptionTw": "不同的螯龍蝦，會有不同的慣用「手」。",
+      "descriptionEn": "Different true lobsters have different dominant claws.",
+      "highlights": []
     },
     {
       "id": "43005",
@@ -6495,7 +7949,13 @@
         "Ornate Rock Lobster",
         "ornate rock lobster",
         "錦繡龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "龙虾壳也是美味，其他锦绣龙虾如是说。",
+      "descriptionTw": "龍蝦殼也是美味，其他錦繡龍蝦如是說。",
+      "descriptionEn": "The shell is a delicacy too, said the other ornate rock lobsters.",
+      "highlights": []
     },
     {
       "id": "43007",
@@ -6520,7 +7980,13 @@
       "aliases": [
         "Hermit Crab",
         "hermit crab"
-      ]
+      ],
+      "sizeMinCm": 6.6,
+      "sizeMaxCm": 9,
+      "description": "为了最完美的“房子”，它会不惜杀死海螺。",
+      "descriptionTw": "為了最完美的「房子」，牠會不惜殺死海螺。",
+      "descriptionEn": "In pursuit of the perfect \"house,\" it will go as far as killing a sea snail.",
+      "highlights": []
     },
     {
       "id": "43011",
@@ -6546,7 +8012,13 @@
         "Tiger Prawn",
         "tiger prawn",
         "虎紋對蝦"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 12,
+      "description": "加热前和加热后，它都是红色的。",
+      "descriptionTw": "加熱前和加熱後，牠都是紅色的。",
+      "descriptionEn": "It's red both before and after heating.",
+      "highlights": []
     },
     {
       "id": "43014",
@@ -6572,7 +8044,13 @@
         "Sea Urchin",
         "sea urchin",
         "海膽"
-      ]
+      ],
+      "sizeMinCm": 11.5,
+      "sizeMaxCm": 17,
+      "description": "它会吃卷心菜。",
+      "descriptionTw": "牠會吃高麗菜。",
+      "descriptionEn": "It eats cabbage.",
+      "highlights": []
     },
     {
       "id": "43016",
@@ -6601,7 +8079,13 @@
         "Skunk Cleaner Shrimp",
         "skunk cleaner shrimp",
         "清潔蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "它会给鱼“看病”，但不是所有鱼都乐意。",
+      "descriptionTw": "牠會給魚「看病」，但不是所有魚都樂意。",
+      "descriptionEn": "It \"doctors\" other fish, but not all fish are willing.",
+      "highlights": []
     },
     {
       "id": "43017",
@@ -6627,6 +8111,14 @@
         "Red Egg Crab",
         "red egg crab",
         "正直愛潔蟹"
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "光看名字，很难察觉到它有毒。",
+      "descriptionTw": "光看名字，很難察覺到牠有毒。",
+      "descriptionEn": "Just by looking at the name, you'd never guess it's poisonous.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -6653,7 +8145,13 @@
         "Heart Cockle",
         "heart cockle",
         "雞心蛤"
-      ]
+      ],
+      "sizeMinCm": 5,
+      "sizeMaxCm": 8,
+      "description": "心形之中，是一个藻类温室。",
+      "descriptionTw": "心形之中，是一個藻類溫室。",
+      "descriptionEn": "Within the heart shape lies an algae greenhouse.",
+      "highlights": []
     },
     {
       "id": "43020",
@@ -6678,7 +8176,13 @@
       "aliases": [
         "Flat Rock Crab",
         "flat rock crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "“赤手空拳”，也算是一种武器。",
+      "descriptionTw": "「赤手空拳」也算是一種武器。",
+      "descriptionEn": "Flat as a rock, tough as one too.",
+      "highlights": []
     },
     {
       "id": "43023",
@@ -6704,7 +8208,13 @@
         "Tuxedo Sea Urchin",
         "tuxedo sea urchin",
         "高腰海膽"
-      ]
+      ],
+      "sizeMinCm": 11.5,
+      "sizeMaxCm": 17,
+      "description": "没有很扎手的刺，给人感觉很有礼貌。",
+      "descriptionTw": "沒有很尖銳的刺，給人很有禮貌的感覺。",
+      "descriptionEn": "It has no hard spines, which is quite courteous.",
+      "highlights": []
     },
     {
       "id": "43024",
@@ -6732,7 +8242,13 @@
         "Mantis Shrimp",
         "mantis shrimp",
         "蝦蛄"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "矛一样的掠足，能刺穿猎物。",
+      "descriptionTw": "矛一樣的掠足，能刺穿獵物。",
+      "descriptionEn": "Its spear-like forelegs can skewer prey.",
+      "highlights": []
     },
     {
       "id": "43025",
@@ -6760,7 +8276,13 @@
         "Green Sea Urchin",
         "green sea urchin",
         "綠海膽"
-      ]
+      ],
+      "sizeMinCm": 11.5,
+      "sizeMaxCm": 17,
+      "description": "绿海胆不一定是绿色的。",
+      "descriptionTw": "綠海膽不一定是綠色的。",
+      "descriptionEn": "Green sea urchins aren't necessarily green.",
+      "highlights": []
     },
     {
       "id": "43026",
@@ -6786,7 +8308,13 @@
         "Red Spotted Porcelain Crab",
         "red spotted porcelain crab",
         "紅斑新岩瓷蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "会打侵犯领地的其他生物，但基本打不过。",
+      "descriptionTw": "會跟侵犯領地的其他生物打架，但基本上打不贏。",
+      "descriptionEn": "It attacks other creatures that invade its territory, but usually loses the fight.",
+      "highlights": []
     },
     {
       "id": "43027",
@@ -6814,7 +8342,13 @@
         "Painted Lobster",
         "painted lobster",
         "雜色龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "身体的颜色很杂，但触角是素雅的白。",
+      "descriptionTw": "身體的顏色很雜，但觸角是素雅的白。",
+      "descriptionEn": "Its body is a mix of colors, but its antennae are an elegant white.",
+      "highlights": []
     },
     {
       "id": "43029",
@@ -6840,7 +8374,13 @@
         "Pearl Oyster",
         "pearl oyster",
         "珠貝"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "撬开珠贝寻找珍珠，也可以看作是在开盲盒。",
+      "descriptionTw": "撬開珠貝尋找珍珠，也可以當作是在開盲盒。",
+      "descriptionEn": "Opening a pearl oyster to find pearls is like opening a mystery box.",
+      "highlights": []
     },
     {
       "id": "43030",
@@ -6866,7 +8406,13 @@
         "Neptune Lobster",
         "neptune lobster",
         "海神後海螯蝦"
-      ]
+      ],
+      "sizeMinCm": 14.4,
+      "sizeMaxCm": 21.6,
+      "description": "这个拗口的名字能被熟知，全因它太过好吃了。",
+      "descriptionTw": "這個拗口的名字能被熟知，都是因為牠太好吃了。",
+      "descriptionEn": "The name wants attention. The flavor gets it.",
+      "highlights": []
     },
     {
       "id": "43031",
@@ -6895,7 +8441,13 @@
         "Striped Bumblebee Shrimp",
         "striped bumblebee shrimp",
         "蜜蜂蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "它喜欢骑在海参背上，原因至今不明。",
+      "descriptionTw": "牠喜歡騎在海參背上，原因至今仍不明。",
+      "descriptionEn": "It likes to ride on sea cucumbers, though no one knows why.",
+      "highlights": []
     },
     {
       "id": "43032",
@@ -6921,6 +8473,14 @@
         "Fire Urchin",
         "fire urchin",
         "火焰海膽"
+      ],
+      "sizeMinCm": 11.5,
+      "sizeMaxCm": 17,
+      "description": "有毒，被扎到会痛得像被火烧。",
+      "descriptionTw": "有毒，被刺到會痛得像被火燒。",
+      "descriptionEn": "It's venomous. Getting stung feels like a burn.",
+      "highlights": [
+        "有毒"
       ]
     },
     {
@@ -6950,7 +8510,13 @@
         "Multicolored Spiny Oyster",
         "multicolored spiny oyster",
         "藍巨海菊蛤"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 35,
+      "description": "不用怕，它的“巨口”只用来滤食。",
+      "descriptionTw": "不用怕，牠的「巨口」只用來濾食。",
+      "descriptionEn": "Don't be afraid, its giant mouth is only used for filter feeding.",
+      "highlights": []
     },
     {
       "id": "43034",
@@ -6976,7 +8542,13 @@
         "Spiny Blind Lobster",
         "spiny blind lobster",
         "盲眼多螯蝦"
-      ]
+      ],
+      "sizeMinCm": 14.4,
+      "sizeMaxCm": 21.6,
+      "description": "深海没有光，于是它退化了视力。",
+      "descriptionTw": "深海沒有光，於是牠的視力退化了。",
+      "descriptionEn": "With no light in the deep sea, it has evolved to lose its sight.",
+      "highlights": []
     },
     {
       "id": "43035",
@@ -7002,7 +8574,13 @@
         "Deep-Sea Coral Crab",
         "deep sea coral crab",
         "深海梯形蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "暂时还没有人知道，它迁移到深海生活的原因。",
+      "descriptionTw": "目前還沒有人知道牠遷移到深海生活的原因。",
+      "descriptionEn": "With no light in the deep sea, it evolved without sight.",
+      "highlights": []
     },
     {
       "id": "43036",
@@ -7028,7 +8606,13 @@
         "Moon Crab",
         "moon crab",
         "頑強黎明蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "胜利黎明蟹的“胜率”，其实并不高。",
+      "descriptionTw": "雖然叫「頑強黎明蟹」，但偶爾還是會認輸。",
+      "descriptionEn": "The name suggests mystery and majesty, but the crab doesn't live up to it.",
+      "highlights": []
     },
     {
       "id": "43037",
@@ -7054,7 +8638,13 @@
         "Striped Hermit Crab",
         "striped hermit crab",
         "溝紋纖毛寄居蟹"
-      ]
+      ],
+      "sizeMinCm": 6.6,
+      "sizeMaxCm": 9,
+      "description": "比一般寄居蟹长得更大，所以更热衷于追杀海螺。",
+      "descriptionTw": "比普通寄居蟹長得更大，所以更熱衷於追殺海螺。",
+      "descriptionEn": "Larger than most hermit crabs, it's even more enthusiastic about hunting sea snails.",
+      "highlights": []
     },
     {
       "id": "43038",
@@ -7080,7 +8670,13 @@
         "Six-Rayed Star",
         "six rayed star",
         "六腕輻射海星"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "六条腿不是变异，它天生就是六条腿。",
+      "descriptionTw": "六條腿不是變異，牠天生就是六條腿。",
+      "descriptionEn": "Having six legs isn't a mutation. It was born that way.",
+      "highlights": []
     },
     {
       "id": "43039",
@@ -7106,7 +8702,13 @@
         "Candy-Striped Shrimp",
         "candy striped shrimp",
         "糖果條紋蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "看起来像糖果，但舔起来没有糖果味。",
+      "descriptionTw": "看起來像糖果，但舔起來沒有糖果味。",
+      "descriptionEn": "It looks like candy, but doesn't taste like one.",
+      "highlights": []
     },
     {
       "id": "43040",
@@ -7132,7 +8734,13 @@
         "Rainbow Mantis Shrimp",
         "rainbow mantis shrimp",
         "彩虹螳螂蝦"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "很美丽，但不要把手指伸到它面前。",
+      "descriptionTw": "很美麗，但不要把手指伸到牠面前。",
+      "descriptionEn": "Beautiful indeed, but don't put your finger in front of it.",
+      "highlights": []
     },
     {
       "id": "43041",
@@ -7158,7 +8766,13 @@
         "Black Crab",
         "black crab",
         "鋸緣青蟹"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "这身颜色是为了更好地与泥洞融为一体。",
+      "descriptionTw": "這身顏色是為了更好地與泥洞融為一體。",
+      "descriptionEn": "This color helps it blend seamlessly with the mud hole.",
+      "highlights": []
     },
     {
       "id": "43042",
@@ -7183,7 +8797,13 @@
       "aliases": [
         "Cushion Star",
         "cushion star"
-      ]
+      ],
+      "sizeMinCm": 7.2,
+      "sizeMaxCm": 12,
+      "description": "其实，海燕海星也可以是四方形的。",
+      "descriptionTw": "其實，海燕海星也可以是四方形的。",
+      "descriptionEn": "Actually, cushion stars can also take on a square shape.",
+      "highlights": []
     },
     {
       "id": "43043",
@@ -7209,7 +8829,13 @@
         "Banded Coral Shrimp",
         "banded coral shrimp",
         "美人蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "身为美人，当然是比较喜欢“风平浪静”。",
+      "descriptionTw": "身為美人，當然是比較喜歡「風平浪靜」。",
+      "descriptionEn": "They are beauty, they are grace. They prefer a quieter place.",
+      "highlights": []
     },
     {
       "id": "43044",
@@ -7235,7 +8861,13 @@
         "Thorny Oyster",
         "thorny oyster",
         "漢堡貝"
-      ]
+      ],
+      "sizeMinCm": 5,
+      "sizeMaxCm": 8,
+      "description": "像汉堡，比汉堡还要美味。",
+      "descriptionTw": "像漢堡，但比漢堡還要美味。",
+      "descriptionEn": "It looks like a burger, but is even tastier.",
+      "highlights": []
     },
     {
       "id": "43052",
@@ -7261,7 +8893,13 @@
         "Sally Lightfoot Crab",
         "sally lightfoot crab",
         "紅石蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "和潮水赛跑，是为了吃到喜欢的海藻。",
+      "descriptionTw": "和潮水賽跑，是為了吃到喜歡的海藻。",
+      "descriptionEn": "It races with the tide just to reach its favorite seaweed.",
+      "highlights": []
     },
     {
       "id": "43053",
@@ -7287,7 +8925,13 @@
         "Pink Spiny Lobster",
         "pink spiny lobster",
         "玫瑰龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "美丽，也美味。",
+      "descriptionTw": "美麗，也美味。",
+      "descriptionEn": "Beautiful, and delicious too.",
+      "highlights": []
     },
     {
       "id": "43054",
@@ -7313,7 +8957,13 @@
         "Purple Scallop",
         "purple scallop",
         "紫色海扇蛤"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "它的奔跑速度，超乎想象。",
+      "descriptionTw": "牠的奔跑速度超乎想像。",
+      "descriptionEn": "It runs faster than you'd ever expect.",
+      "highlights": []
     },
     {
       "id": "43055",
@@ -7339,7 +8989,13 @@
         "Angel Red Shrimp",
         "angel red shrimp",
         "天使紅蝦"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 12,
+      "description": "体型比一般虾大，虾线也比一般虾粗。",
+      "descriptionTw": "體型比普通的蝦大，蝦線也比普通的蝦還粗。",
+      "descriptionEn": "Compared to regular shrimp, it has a bigger body and a thicker vein.",
+      "highlights": []
     },
     {
       "id": "43056",
@@ -7368,7 +9024,13 @@
         "Magnificent Anemone Shrimp",
         "magnificent anemone shrimp",
         "海葵岩蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "不怕海葵有毒的刺细胞，只要不在蜕壳期。",
+      "descriptionTw": "不怕海葵有毒的刺細胞，只要不在蛻殼期。",
+      "descriptionEn": "It is unfazed by the sea anemone's venomous stinging cells, as long as it isn't molting.",
+      "highlights": []
     },
     {
       "id": "43057",
@@ -7394,7 +9056,13 @@
         "Hingebeak Shrimp",
         "hingebeak shrimp",
         "機械蝦"
-      ]
+      ],
+      "sizeMinCm": 3.4,
+      "sizeMaxCm": 5,
+      "description": "机械虾跳的不是机械舞。",
+      "descriptionTw": "機械蝦跳的不是機械舞。",
+      "descriptionEn": "Hinge but not cringe, this shrimp gets downnnn.",
+      "highlights": []
     },
     {
       "id": "43058",
@@ -7423,7 +9091,13 @@
         "Ribbed Cockle",
         "ribbed cockle",
         "女神鳥尾蛤"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "是蛤，也是艺术的灵感女神。",
+      "descriptionTw": "既是一顆蛤，也是藝術的靈感女神。",
+      "descriptionEn": "A cockle, and also a muse of art itself.",
+      "highlights": []
     },
     {
       "id": "43059",
@@ -7449,7 +9123,13 @@
         "Zebra Mantis Shrimp",
         "zebra mantis shrimp",
         "斑馬蝦蛄"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "体型更大，出拳更猛。",
+      "descriptionTw": "體型更大，出拳更猛。",
+      "descriptionEn": "The bigger the size, the stronger the punch.",
+      "highlights": []
     },
     {
       "id": "43060",
@@ -7475,7 +9155,13 @@
         "Flat‑Clawed Hermit Crab",
         "flat clawed hermit crab",
         "扁長細螯寄居蟹"
-      ]
+      ],
+      "sizeMinCm": 6.6,
+      "sizeMaxCm": 9,
+      "description": "平平无奇，却是宠物市场的明星物种。",
+      "descriptionTw": "平平無奇，卻是寵物市場的明星物種。",
+      "descriptionEn": "Plain at first glance, but a star in the pet market.",
+      "highlights": []
     },
     {
       "id": "43061",
@@ -7501,7 +9187,13 @@
         "Morning Sun Star",
         "morning sun star",
         "太陽海星"
-      ]
+      ],
+      "sizeMinCm": 20,
+      "sizeMaxCm": 40,
+      "description": "不能像太阳那样发热。",
+      "descriptionTw": "不能像太陽那樣發熱。",
+      "descriptionEn": "No, it can't generate heat like the sun.",
+      "highlights": []
     },
     {
       "id": "43062",
@@ -7527,7 +9219,13 @@
         "Scalloped Spiny Lobster",
         "scalloped spiny lobster",
         "波紋龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "没有大钳子的龙虾，才是真正的龙虾。",
+      "descriptionTw": "沒有大鉗子的龍蝦，才是真正的龍蝦。",
+      "descriptionEn": "A lobster without big claws is the true lobster.",
+      "highlights": []
     },
     {
       "id": "43063",
@@ -7553,7 +9251,13 @@
         "Pronghorn Spiny Lobster",
         "pronghorn spiny lobster",
         "密毛龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "它应该不认为自己的花纹是纹身。",
+      "descriptionTw": "牠應該不認為自己的花紋是紋身。",
+      "descriptionEn": "It probably doesn't think of its markings as tattoos.",
+      "highlights": []
     },
     {
       "id": "43064",
@@ -7578,7 +9282,13 @@
       "aliases": [
         "Fiddler Crab",
         "fiddler crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "对它来说，这是个“看钳”的世界。",
+      "descriptionTw": "對牠來說，這是個「看鉗」的世界。",
+      "descriptionEn": "It's a \"claw and order\" world to these fellas.",
+      "highlights": []
     },
     {
       "id": "43065",
@@ -7603,7 +9313,13 @@
       "aliases": [
         "Flower Crab",
         "flower crab"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "奇妙的身体构造，造就在水里飞的奇迹。",
+      "descriptionTw": "奇妙的身體構造，造就了在水裡飛的奇蹟。",
+      "descriptionEn": "A remarkable body built for flying through water.",
+      "highlights": []
     },
     {
       "id": "43066",
@@ -7629,7 +9345,13 @@
         "Peacock Mantis Shrimp",
         "peacock mantis shrimp",
         "雀尾螳螂蝦"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "它的眼睛能看到更多种颜色。",
+      "descriptionTw": "牠的眼睛能看到更多種顏色。",
+      "descriptionEn": "Its eyes can see more colors.",
+      "highlights": []
     },
     {
       "id": "43067",
@@ -7655,7 +9377,13 @@
         "Disk Abalone",
         "disk abalone",
         "九孔"
-      ]
+      ],
+      "sizeMinCm": 5,
+      "sizeMaxCm": 8,
+      "description": "盘鲍认为，嫩海带更好吃。",
+      "descriptionTw": "九孔認為嫩海帶更好吃。",
+      "descriptionEn": "The Disk Abalone thinks young kelp tastes better.",
+      "highlights": []
     },
     {
       "id": "43068",
@@ -7680,7 +9408,13 @@
       "aliases": [
         "Sea Cactus",
         "sea cactus"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 18,
+      "description": "软软的它，是一种珊瑚。",
+      "descriptionTw": "軟軟的牠，是一種珊瑚。",
+      "descriptionEn": "Soft as it looks, this little thing is actually a coral.",
+      "highlights": []
     },
     {
       "id": "43069",
@@ -7705,7 +9439,13 @@
       "aliases": [
         "Crystal Crab",
         "crystal crab"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "煮熟之后，它还是雪白的。",
+      "descriptionTw": "煮熟之後，牠還是雪白的。",
+      "descriptionEn": "Cook it, and it still comes out snow-white.",
+      "highlights": []
     },
     {
       "id": "43070",
@@ -7733,7 +9473,13 @@
         "Bubble-Tip Anemone",
         "bubble tip anemone",
         "奶嘴海葵"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 18,
+      "description": "需要更多的光照，触手才会长成健康的奶嘴状。",
+      "descriptionTw": "需要更多的光照，觸手才會長成健康的奶嘴狀。",
+      "descriptionEn": "Give it more light, and its tentacles will grow into healthy little bubbles.",
+      "highlights": []
     },
     {
       "id": "43072",
@@ -7759,7 +9505,13 @@
         "Electric Blue Hermit Crab",
         "electric blue hermit crab",
         "秀麗硬殼寄居蟹"
-      ]
+      ],
+      "sizeMinCm": 6.6,
+      "sizeMaxCm": 9,
+      "description": "“房子”对它很重要。",
+      "descriptionTw": "「房子」對牠很重要。",
+      "descriptionEn": "Its \"house\" means everything to it.",
+      "highlights": []
     },
     {
       "id": "43073",
@@ -7788,7 +9540,13 @@
         "Royal Cloak Scallop",
         "royal cloak scallop",
         "油畫海扇蛤"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "没有两片一样的叶子，也没有两个一样的油画海扇蛤。",
+      "descriptionTw": "沒有兩片一樣的葉子，也沒有兩個一樣的油畫海扇蛤。",
+      "descriptionEn": "No two leaves are alike, and no two Royal Cloak Scallops are either.",
+      "highlights": []
     },
     {
       "id": "43075",
@@ -7816,7 +9574,13 @@
         "Melo Melo",
         "melo melo",
         "椰子渦螺"
-      ]
+      ],
+      "sizeMinCm": 17.5,
+      "sizeMaxCm": 28,
+      "description": "它产出的美乐珠，有陶瓷的光泽。",
+      "descriptionTw": "牠產出的美樂珠，有陶瓷的光澤。",
+      "descriptionEn": "The Melo pearls it produces shine like polished ceramic.",
+      "highlights": []
     },
     {
       "id": "43076",
@@ -7844,7 +9608,13 @@
         "Purple Reef Lobster",
         "purple reef lobster",
         "紫礁螯蝦"
-      ]
+      ],
+      "sizeMinCm": 14.4,
+      "sizeMaxCm": 21.6,
+      "description": "原则上，夜晚才摄食。但原则也可以被打破。",
+      "descriptionTw": "原則上，夜晚才攝食。但原則也可以被打破。",
+      "descriptionEn": "As a rule, it only feeds at night. But rules are made to be broken.",
+      "highlights": []
     },
     {
       "id": "43077",
@@ -7871,7 +9641,13 @@
       "aliases": [
         "Strawberry Crab",
         "strawberry crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "草莓蟹没有毒，也没有草莓的味道。",
+      "descriptionTw": "草莓蟹沒有毒，也沒有草莓的味道。",
+      "descriptionEn": "The Strawberry Crab won't poison you, but don't expect it to taste like strawberries either.",
+      "highlights": []
     },
     {
       "id": "43079",
@@ -7899,7 +9675,13 @@
         "Blue Crab",
         "blue crab",
         "藍蟹"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "这是一种，一不小心就会泛滥的美味。",
+      "descriptionTw": "這是一種一不小心就會氾濫的美味。",
+      "descriptionEn": "Delicious, but give it an inch, and it'll take over.",
+      "highlights": []
     },
     {
       "id": "43080",
@@ -7927,7 +9709,13 @@
         "Langoustine",
         "langoustine",
         "海螯蝦"
-      ]
+      ],
+      "sizeMinCm": 14.4,
+      "sizeMaxCm": 21.6,
+      "description": "它会受光线影响，在海中垂直升降。",
+      "descriptionTw": "牠會受光線影響，在海中垂直升降。",
+      "descriptionEn": "Light drives it up and down through the water.",
+      "highlights": []
     },
     {
       "id": "43083",
@@ -7956,7 +9744,13 @@
         "Sea Pineapple",
         "sea pineapple",
         "海鳳梨"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 18,
+      "description": "像一个菠萝，其实是一种动物。",
+      "descriptionTw": "像一顆鳳梨，其實是一種動物。",
+      "descriptionEn": "Don't let the pineapple look fool you. It's an animal.",
+      "highlights": []
     },
     {
       "id": "43085",
@@ -7985,7 +9779,13 @@
         "Blue Lobster",
         "blue lobster",
         "藍龍蝦"
-      ]
+      ],
+      "sizeMinCm": 46,
+      "sizeMaxCm": 66,
+      "description": "它曾被生物学家认为是一种蟹。",
+      "descriptionTw": "牠曾被生物學家認為是一種蟹。",
+      "descriptionEn": "It was once filed under \"crab\" by biologists.",
+      "highlights": []
     },
     {
       "id": "43086",
@@ -8014,7 +9814,13 @@
         "Razor Clam",
         "razor clam",
         "竹蟶"
-      ]
+      ],
+      "sizeMinCm": 10,
+      "sizeMaxCm": 14,
+      "description": "竹子一样的身体，能埋进更深的沙层中。",
+      "descriptionTw": "竹子一樣的身體，能埋進更深的沙層中。",
+      "descriptionEn": "Its bamboo-shaped body lets it burrow deeper into the sand.",
+      "highlights": []
     },
     {
       "id": "43087",
@@ -8043,7 +9849,13 @@
         "Sand Striker",
         "sand striker",
         "磯沙蠶"
-      ]
+      ],
+      "sizeMinCm": 60,
+      "sizeMaxCm": 80,
+      "description": "和蚯蚓一样，被切成多段，也能再生。",
+      "descriptionTw": "和蚯蚓一樣，即使被切成多段也能再生。",
+      "descriptionEn": "Chop it into pieces, and it regenerates, just like an earthworm.",
+      "highlights": []
     },
     {
       "id": "43088",
@@ -8072,7 +9884,13 @@
         "Golden Mantis Shrimp",
         "golden mantis shrimp",
         "十三齒琴蝦蛄"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "路过它洞口的生物，只要是它抓得住的，都是它的食物。",
+      "descriptionTw": "路過牠洞口的生物，只要是牠能抓住的，都是牠的食物。",
+      "descriptionEn": "Anything that wanders past its burrow is a meal, as long as it can catch it.",
+      "highlights": []
     },
     {
       "id": "43089",
@@ -8101,7 +9919,13 @@
         "Skeleton Panda Sea Squirt",
         "skeleton panda sea squirt",
         "骷髏熊貓海鞘"
-      ]
+      ],
+      "sizeMinCm": 3,
+      "sizeMaxCm": 6,
+      "description": "作为一个海鞘，它没有骨头。",
+      "descriptionTw": "作為一個海鞘，牠沒有骨頭。",
+      "descriptionEn": "It's a sea squirt, so no bones about it. Literally.",
+      "highlights": []
     },
     {
       "id": "43090",
@@ -8130,7 +9954,13 @@
         "Three-Spot Swimming Crab",
         "three spot swimming crab",
         "紅星梭子蟹"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "因为背上的三只“眼睛”，所以又叫三眼蟹。",
+      "descriptionTw": "因為背上的三隻「眼睛」，所以又叫三眼蟹。",
+      "descriptionEn": "The three \"eyes\" on its back earned it the nickname Three-Eyed Crab.",
+      "highlights": []
     },
     {
       "id": "43091",
@@ -8158,7 +9988,13 @@
         "Brown Crab",
         "brown crab",
         "普通黃道蟹"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "和正直爱洁蟹很像，但它没有毒，还很好吃。",
+      "descriptionTw": "和正直愛潔蟹很像，但牠沒有毒，還很好吃。",
+      "descriptionEn": "Looks just like a Red Egg Crab, but unlike that one, it's both harmless and delicious.",
+      "highlights": []
     },
     {
       "id": "43092",
@@ -8187,7 +10023,13 @@
         "Red Spiny Lobster",
         "red spiny lobster",
         "斷溝龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "它腹部的“断沟”，延伸到尾巴。",
+      "descriptionTw": "牠腹部的「斷溝」，延伸到尾巴。",
+      "descriptionEn": "The \"broken groove\" on its belly runs all the way to its tail.",
+      "highlights": []
     },
     {
       "id": "43093",
@@ -8215,7 +10057,13 @@
         "Green Rock Lobster",
         "green rock lobster",
         "綠岩龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "红配绿的它，曾有过不受欢迎的过往。",
+      "descriptionTw": "紅配綠的牠，曾有過不受歡迎的過往。",
+      "descriptionEn": "Red and green as it is, it wasn't always a crowd-pleaser.",
+      "highlights": []
     },
     {
       "id": "43094",
@@ -8244,7 +10092,13 @@
         "Argus Spiny Lobster",
         "argus spiny lobster",
         "眼斑龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "它们有时候会排着队，向海床走去。",
+      "descriptionTw": "牠們有時候會排著隊，向海床走去。",
+      "descriptionEn": "Sometimes they fall into single file and march across the seabed.",
+      "highlights": []
     },
     {
       "id": "43095",
@@ -8272,7 +10126,13 @@
       "aliases": [
         "Milky Fiddler Crab",
         "milky fiddler crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "它的白，在红树林中，十分招摇。",
+      "descriptionTw": "牠的白，在紅樹林中十分招搖。",
+      "descriptionEn": "That white shell of its is impossible to miss among the mangroves.",
+      "highlights": []
     },
     {
       "id": "43096",
@@ -8300,7 +10160,13 @@
         "Spear Lobster",
         "spear lobster",
         "長矛龍蝦"
-      ]
+      ],
+      "sizeMinCm": 31,
+      "sizeMaxCm": 62,
+      "description": "长矛其实是触须，没有想象中“坚硬”。",
+      "descriptionTw": "長矛其實是觸鬚，沒有想像中的「堅硬」。",
+      "descriptionEn": "That \"spear\" is really just an antenna, and nowhere near as tough as it looks.",
+      "highlights": []
     },
     {
       "id": "43097",
@@ -8328,7 +10194,13 @@
         "Keeltail Mantis Shrimp",
         "keeltail mantis shrimp",
         "脊尾齒指蝦蛄"
-      ]
+      ],
+      "sizeMinCm": 13,
+      "sizeMaxCm": 21,
+      "description": "它的掠足，是个锤子。",
+      "descriptionTw": "牠的掠足是個錘子。",
+      "descriptionEn": "Its forelegs work like hammers.",
+      "highlights": []
     },
     {
       "id": "43112",
@@ -8354,7 +10226,13 @@
         "Whiteleg Shrimp",
         "whiteleg shrimp",
         "白對蝦"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 12,
+      "description": "白对虾用基围养起来，就是基围虾。",
+      "descriptionTw": "白對蝦，就是餐桌上常見的「白蝦」。",
+      "descriptionEn": "Raise Whiteleg Shrimp in a gei wai, and you've got yourself Gei Wai Shrimp.",
+      "highlights": []
     },
     {
       "id": "43113",
@@ -8380,7 +10258,13 @@
         "Calling Fiddler Crab",
         "calling fiddler crab",
         "醜招潮蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "丑招潮蟹，其实也没有很丑？",
+      "descriptionTw": "醜招潮蟹，其實也沒有很醜？",
+      "descriptionEn": "The Calling Fiddler Crab. Its name isn't about looks — it comes from the way it waves that big claw during courtship.",
+      "highlights": []
     },
     {
       "id": "43114",
@@ -8406,7 +10290,13 @@
         "Stained Collector Urchin",
         "stained collector urchin",
         "斑蘑海膽"
-      ]
+      ],
+      "sizeMinCm": 11.5,
+      "sizeMaxCm": 17,
+      "description": "不只有白色，但俗名叫白海胆。",
+      "descriptionTw": "不只有白色，但俗名叫白海膽。",
+      "descriptionEn": "It isn't fully white, but the name White Sea Urchin stuck anyway.",
+      "highlights": []
     },
     {
       "id": "43115",
@@ -8432,7 +10322,13 @@
         "Green Abalone",
         "green abalone",
         "皇金鮑"
-      ]
+      ],
+      "sizeMinCm": 5,
+      "sizeMaxCm": 8,
+      "description": "人工杂交的它，能长得更大。",
+      "descriptionTw": "人工雜交的牠，能長得更大。",
+      "descriptionEn": "Artificial crossbreeding lets it grow even bigger.",
+      "highlights": []
     },
     {
       "id": "43116",
@@ -8458,7 +10354,13 @@
         "Red Swimming Crab",
         "red swimming crab",
         "擁劍梭子蟹"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "它是大部分梭子蟹罐头的原材料。",
+      "descriptionTw": "牠是大部分梭子蟹罐頭的原料。",
+      "descriptionEn": "Most canned Flower Crab is made from this one.",
+      "highlights": []
     },
     {
       "id": "43117",
@@ -8483,7 +10385,13 @@
       "aliases": [
         "Calico Box Crab",
         "calico box crab"
-      ]
+      ],
+      "sizeMinCm": 10.5,
+      "sizeMaxCm": 18,
+      "description": "看似有剧毒，其实没有毒。",
+      "descriptionTw": "看似有劇毒，其實沒有毒。",
+      "descriptionEn": "Looks venomous. Totally isn't.",
+      "highlights": []
     },
     {
       "id": "43118",
@@ -8509,7 +10417,13 @@
         "Deep-Sea Clawed Lobster",
         "deep sea clawed lobster",
         "擬海螯蝦"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 12,
+      "description": "深海里许多海螯虾，都和它长得差不多。",
+      "descriptionTw": "深海裡有許多海螯蝦都和牠長得差不多。",
+      "descriptionEn": "It has plenty of lookalikes down in the deep sea.",
+      "highlights": []
     },
     {
       "id": "43119",
@@ -8534,7 +10448,13 @@
       "aliases": [
         "Regal Thorny Oyster",
         "regal thorny oyster"
-      ]
+      ],
+      "sizeMinCm": 12,
+      "sizeMaxCm": 24,
+      "description": "或许，它能给人一种“猩猩”的感觉。",
+      "descriptionTw": "或許，牠能給人一種「猩猩」的感覺。",
+      "descriptionEn": "Those big red spines give it a rather wild look.",
+      "highlights": []
     },
     {
       "id": "43120",
@@ -8560,7 +10480,13 @@
         "Giant Isopod",
         "giant isopod",
         "大王具足蟲"
-      ]
+      ],
+      "sizeMinCm": 28.8,
+      "sizeMaxCm": 45.6,
+      "description": "长得吓人，但和皮皮虾一样好吃。",
+      "descriptionTw": "長得嚇人，但和蝦蛄一樣好吃。",
+      "descriptionEn": "Terrifying to look at. Delicious to eat. Just like Mantis Shrimp.",
+      "highlights": []
     },
     {
       "id": "43121",
@@ -8586,7 +10512,13 @@
         "Round Bald Crab",
         "round bald crab",
         "肥胖禿頭蟹"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "身材不胖，头也不秃，但名字是肥胖秃头蟹。",
+      "descriptionTw": "身材不胖，頭也不禿，但名字是肥胖禿頭蟹。",
+      "descriptionEn": "Neither round nor bald, yet somehow it ended up as the Round Bald Crab.",
+      "highlights": []
     },
     {
       "id": "43133",
@@ -8611,7 +10543,13 @@
       "aliases": [
         "Tuberculate Pebble Crab",
         "tuberculate pebble crab"
-      ]
+      ],
+      "sizeMinCm": 7,
+      "sizeMaxCm": 9.2,
+      "description": "背上的疙瘩，让它与环境中的粗沙融为一体。",
+      "descriptionTw": "背上的疙瘩，讓牠與環境中的粗沙融為一體。",
+      "descriptionEn": "The bumps on its back let it blend right into the coarse sand around it.",
+      "highlights": []
     }
   ]
 }

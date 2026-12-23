@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
 import com.aliothmoon.maafw.notification.NotificationRuntimeEventBus
@@ -7,10 +8,18 @@ import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_FISHING_FUNNEL
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_TASK_TIMING
+import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
+import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
+import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -18,15 +27,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import java.util.Locale
 import kotlin.math.floor
 
 /** Prefix for structured agent telemetry metric lines emitted on stdout (`@@PETIT:METRIC@@ <json>`). */
 const val PETIT_METRIC_PREFIX = "@@PETIT:METRIC@@"
 
-private val METRIC_JSON = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-}
+private val METRIC_JSON = AppJson.Lenient
 
 private val KNOWN_METRIC_KEYS = setOf(
     "phase",
@@ -135,6 +142,7 @@ data class ParsedMetricPayload(
     val counters: Map<String, Double> = emptyMap(),
     val matchScores: Map<String, Double> = emptyMap(),
     val extras: Map<String, String> = emptyMap(),
+    val rawJson: String? = null,
 )
 
 /**
@@ -175,6 +183,9 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
         }
     }
 
+    val eventName = obj.nonBlankString("event")
+    val isOpTimingEvent = eventName in OP_TIMING_EVENT_NAMES
+
     val extras = LinkedHashMap<String, String>()
     obj.forEach { (k, v) ->
         if (k in KNOWN_METRIC_KEYS || k.isBlank()) return@forEach
@@ -188,7 +199,14 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
             }
             val num = prim.doubleOrNull
             if (num != null && num.isFinite()) {
-                counters[k] = num
+                // 操作耗时与漏斗事件的顶层数值字段走强类型 JSON 解码，绝不落入通用 counters 污染业务计数
+                if (isOpTimingEvent) {
+                    if (k.startsWith("metric_") || k == "task_attempt" || k == "taskAttempt" || k == "round_index") {
+                        prim.contentOrNull?.takeIf(String::isNotBlank)?.let { extras[k] = it }
+                    }
+                } else {
+                    counters[k] = num
+                }
                 return@forEach
             }
         }
@@ -218,6 +236,7 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
         counters = counters,
         matchScores = matchScores,
         extras = extras,
+        rawJson = rawJson,
     )
 }
 
@@ -255,7 +274,15 @@ data class LiveRunMetricsSnapshot(
     // 包含父子重叠阶段耗时，各阶段不可直接相加；默认仅在本地使用。
     val routeTimingCounters: Map<String, Double> = emptyMap(),
     val modelTimings: List<ModelTimingEntry> = emptyList(),
+    val modelEpNotes: List<String> = emptyList(),
     val recentCastResults: List<RecentCastResult> = emptyList(),
+    val lastRoundTiming: RoundTimingSnapshot? = null,
+    val slowRounds: List<RoundTimingSnapshot> = emptyList(),
+    val taskOpTimings: List<OpTimingEntry> = emptyList(),
+    val fishingFunnel: FishingFunnelSummary? = null,
+    val totalRounds: Int = 0,
+    val traceId: String? = null,
+    val spanId: String? = null,
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -265,6 +292,9 @@ data class LiveRunMetricsSnapshot(
             counters.isNotEmpty() ||
             routeTimingCounters.isNotEmpty() ||
             modelTimings.isNotEmpty() ||
+            lastRoundTiming != null ||
+            taskOpTimings.isNotEmpty() ||
+            fishingFunnel != null ||
             matchScores.isNotEmpty() ||
             errorCode != null
 
@@ -293,24 +323,33 @@ class LiveRunMetricsAccumulator(
     private val fpsTracker = SlidingFpsTracker(windowSize)
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
-    private val modelMetrics = ModelInferenceMetricsStore()
+    private val opTimingAggregator = OpTimingAggregator()
+    private val modelEpNotes = LinkedHashMap<String, String>()
     private val recentCasts = ArrayDeque<RecentCastResult>(MAX_RECENT_CASTS)
     private var current = LiveRunMetricsSnapshot.EMPTY
 
     private val _state = MutableStateFlow(LiveRunMetricsSnapshot.EMPTY)
     val state: StateFlow<LiveRunMetricsSnapshot> = _state.asStateFlow()
 
-    fun beginRun(runId: String, startedAtMs: Long = clock()) {
+    fun beginRun(
+        runId: String,
+        startedAtMs: Long = clock(),
+        traceId: String? = null,
+        spanId: String? = null,
+    ) {
         synchronized(lock) {
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
-            modelMetrics.reset()
+            opTimingAggregator.reset()
+            modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot(
                 runId = runId,
                 startedAtMs = startedAtMs,
                 updatedAtMs = startedAtMs,
+                traceId = TraceContext.sanitizeTraceId(traceId),
+                spanId = TraceContext.sanitizeSpanId(spanId),
             )
             _state.value = current
         }
@@ -321,6 +360,7 @@ class LiveRunMetricsAccumulator(
             val now = clock()
             counters.clear()
             matchScores.clear()
+            opTimingAggregator.resetForTask()
             recentCasts.clear()
             current = current.copy(
                 activeTaskName = taskName,
@@ -341,7 +381,13 @@ class LiveRunMetricsAccumulator(
                 counters = emptyMap(),
                 matchScores = emptyMap(),
                 routeTimingCounters = emptyMap(),
+                modelTimings = emptyList(),
                 recentCastResults = emptyList(),
+                lastRoundTiming = null,
+                slowRounds = emptyList(),
+                taskOpTimings = emptyList(),
+                fishingFunnel = null,
+                totalRounds = 0,
             )
             _state.value = current
         }
@@ -358,6 +404,44 @@ class LiveRunMetricsAccumulator(
         }
     }
 
+    /** 实时注入原生 Pipeline 节点操作耗时（识别/动作/等待），遇到 C++ `task_timing` 自动让位不双计。 */
+    fun recordNativeOpSample(
+        cat: String,
+        tag: String,
+        durationMs: Double,
+        isError: Boolean = false,
+        countDelta: Long = 1L,
+    ) {
+        synchronized(lock) {
+            opTimingAggregator.recordOpSample(cat, tag, durationMs, isError, countDelta)
+            publishOpTimingLocked()
+        }
+    }
+
+    /** 实时累计原生 Pipeline 节点总耗时与完成轮次，驱动实时调试面板与 U3 通知摘要。 */
+    fun recordNativePipelineElapsed(elapsedMs: Double, roundDelta: Int = 0) {
+        synchronized(lock) {
+            opTimingAggregator.recordNativePipelineElapsed(elapsedMs, roundDelta)
+            publishOpTimingLocked()
+        }
+    }
+
+    private fun publishOpTimingLocked() {
+        val now = clock()
+        val timingSnap = opTimingAggregator.snapshot()
+        current = current.copy(
+            lastRoundTiming = timingSnap.lastRound,
+            slowRounds = timingSnap.slowRounds,
+            taskOpTimings = timingSnap.opTimings,
+            modelTimings = timingSnap.modelTimings.map { it.toModelTimingEntry() },
+            fishingFunnel = timingSnap.fishingFunnel,
+            totalRounds = timingSnap.totalRounds,
+            startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+            updatedAtMs = now,
+        )
+        _state.value = current
+    }
+
     /** Consumes a single stdout line; returns true if the line was a `@@PETIT:METRIC@@` line. */
     fun onAgentStdoutLine(line: String): Boolean {
         if (!isPetitMetricLine(line)) return false
@@ -368,7 +452,30 @@ class LiveRunMetricsAccumulator(
     fun mergeMetric(payload: ParsedMetricPayload) {
         synchronized(lock) {
             val now = clock()
-            when (payload.extras["event"]) {
+            when (val eventName = payload.extras["event"]) {
+                OP_TIMING_EVENT_ROUND_METRICS,
+                OP_TIMING_EVENT_TASK_TIMING,
+                OP_TIMING_EVENT_FISHING_FUNNEL,
+                -> {
+                    if (!consumeOpTimingPayload(opTimingAggregator, eventName, payload)) return
+                    val timingSnap = opTimingAggregator.snapshot()
+                    val payloadTraceId = TraceContext.sanitizeTraceId(payload.extras["trace_id"])
+                    val payloadSpanId = TraceContext.sanitizeSpanId(payload.extras["span_id"])
+                    current = current.copy(
+                        lastRoundTiming = timingSnap.lastRound,
+                        slowRounds = timingSnap.slowRounds,
+                        taskOpTimings = timingSnap.opTimings,
+                        modelTimings = timingSnap.modelTimings.map { it.toModelTimingEntry() },
+                        fishingFunnel = timingSnap.fishingFunnel,
+                        totalRounds = timingSnap.totalRounds,
+                        traceId = current.traceId ?: payloadTraceId,
+                        spanId = current.spanId ?: payloadSpanId,
+                        startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                        updatedAtMs = now,
+                    )
+                    _state.value = current
+                    return
+                }
                 "route_phase_snapshot", "route_stall_end" -> {
                     if (current.runId == null) return
                     val fullSnapshot = payload.toRouteTimingSnapshot()
@@ -380,15 +487,33 @@ class LiveRunMetricsAccumulator(
                 "route_stall_begin" -> return
                 MODEL_INFERENCE_SUMMARY_EVENT -> {
                     val entry = payload.toModelTimingEntry() ?: return
-                    modelMetrics.record(entry)
+                    opTimingAggregator.recordModelInferenceSummary(entry.toSummary())
+                    val epNote = if (isModelEpMetricEvent(payload)) {
+                        formatModelEpMetricNote(payload) ?: entry.toModelEpNoteOrNull()
+                    } else {
+                        entry.toModelEpNoteOrNull()
+                    }
+                    epNote?.let(::recordModelEpNoteLocked)
                     current = current.copy(
-                        modelTimings = modelMetrics.snapshot(),
+                        modelTimings = opTimingAggregator.snapshot().modelTimings.map { it.toModelTimingEntry() },
+                        modelEpNotes = modelEpNotes.values.toList(),
                         startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                         updatedAtMs = now,
                     )
                     _state.value = current
                     return
                 }
+            }
+            if (isModelEpMetricEvent(payload)) {
+                val note = formatModelEpMetricNote(payload) ?: return
+                recordModelEpNoteLocked(note)
+                current = current.copy(
+                    modelEpNotes = modelEpNotes.values.toList(),
+                    startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                    updatedAtMs = now,
+                )
+                _state.value = current
+                return
             }
             payload.fps?.let(fpsTracker::record)
             val prevEscaped = counters["escaped"] ?: 0.0
@@ -417,7 +542,9 @@ class LiveRunMetricsAccumulator(
                     }
                 }
             }
-            val nextPhase = payload.phase?.takeUnless { it == "cast_result" } ?: current.phase
+            val nextPhase = payload.phase
+                ?.takeUnless { it.trim().lowercase(Locale.ROOT) in NON_STAGE_METRIC_PHASES }
+                ?: current.phase
             val nextPhaseStartedAt = when {
                 nextPhase == null -> 0L
                 nextPhase != current.phase || current.phaseStartedAtMs == 0L -> now
@@ -447,6 +574,22 @@ class LiveRunMetricsAccumulator(
             )
             _state.value = current
         }
+    }
+
+    private fun recordModelEpNoteLocked(note: String) {
+        val key = modelEpNoteIdentityKey(note)
+        if (key in modelEpNotes) {
+            // 同语义键原地更新最新耗时，避免冷重载抖动刷满 32 槽并保持原始插入顺序。
+            modelEpNotes[key] = note
+            return
+        }
+        if (modelEpNotes.size >= MAX_MODEL_EP_NOTES) {
+            val evictKey = modelEpNotes.entries.firstOrNull { !isHighPriorityModelEpNote(it.value) }?.key
+                ?: if (isHighPriorityModelEpNote(note)) modelEpNotes.keys.firstOrNull() else null
+            if (evictKey == null) return
+            modelEpNotes.remove(evictKey)
+        }
+        modelEpNotes[key] = note
     }
 
     private fun recordCastOutcomeLocked(
@@ -507,7 +650,8 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
-            modelMetrics.reset()
+            opTimingAggregator.reset()
+            modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot.EMPTY
             _state.value = current
@@ -519,6 +663,16 @@ class LiveRunMetricsAccumulator(
     private companion object {
         const val MAX_MAP_ENTRIES = 32
         const val MAX_RECENT_CASTS = 8
+        const val MAX_MODEL_EP_NOTES = 32
+        // 仅用于账本/账号/重置等侧信道同步的瞬时协议事件，不应覆盖界面展示的当前任务阶段。
+        val NON_STAGE_METRIC_PHASES = setOf(
+            "cast_result",
+            "fish_session_meta",
+            "account_uid",
+            "account_uid_detected",
+            "harvest_session_reset",
+            "redeem_account",
+        )
     }
 }
 
@@ -531,6 +685,7 @@ object LiveRunMetricsBus {
     val state: StateFlow<LiveRunMetricsSnapshot> get() = default.state
 
     fun recordMetric(payload: ParsedMetricPayload) {
+        if (payload.extras["event"] in OP_TIMING_EVENT_NAMES) return
         // 由有序 runner 事件收集器（TelemetryController）按实例/尝试归并实时指标，避免迟到批次污染状态。
         AccountScopedStatsBus.onMetric(payload)
         FishingStatsBus.onMetric(payload)
@@ -610,3 +765,45 @@ private fun JsonObject.intValue(key: String): Int? =
 
 private fun JsonObject.longValue(key: String): Long? =
     (this[key] as? JsonPrimitive)?.longOrNull
+
+/** 从 `round_metrics` 等指标载荷中提取合法非负轮次号 `round_index`。 */
+internal fun ParsedMetricPayload.roundIndexOrNull(): Int? {
+    extras["round_index"]?.toIntOrNull()?.takeIf { it >= 0 }?.let { return it }
+    counters["round_index"]?.toInt()?.takeIf { it >= 0 }?.let { return it }
+    val raw = rawJson?.takeIf(String::isNotBlank) ?: return null
+    val obj = runCatching { METRIC_JSON.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
+    return obj.intValue("round_index")?.takeIf { it >= 0 }
+}
+
+/**
+ * 将 `round_metrics` / `task_timing` / `fishing_funnel_summary` 载荷交给 [OpTimingAggregator] 消费；
+ * 优先解码完整 `rawJson`，并兼容无 `rawJson` 的纯单测构造载荷。
+ */
+internal fun consumeOpTimingPayload(
+    aggregator: OpTimingAggregator,
+    eventName: String,
+    payload: ParsedMetricPayload,
+): Boolean {
+    val raw = payload.rawJson
+    if (!raw.isNullOrBlank()) {
+        return aggregator.consumeEventJson(eventName, raw)
+    }
+    if (eventName == OP_TIMING_EVENT_FISHING_FUNNEL) {
+        fun intField(key: String): Int =
+            payload.counters[key]?.toInt() ?: payload.extras[key]?.toIntOrNull() ?: 0
+        aggregator.recordFishingFunnel(
+            FishingFunnelSummary(
+                task = payload.task.orEmpty(),
+                casts = intField("casts"),
+                catches = intField("catches"),
+                preBiteEscape = intField("pre_bite_escape"),
+                hookedLost = intField("hooked_lost"),
+                emptyCasts = intField("empty_casts"),
+                verifyRejects = intField("verify_rejects"),
+                aimCancels = intField("aim_cancels"),
+            ),
+        )
+        return true
+    }
+    return false
+}

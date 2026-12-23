@@ -1,18 +1,57 @@
 package com.aliothmoon.maafw.config.backup
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.util.int
 import com.aliothmoon.maafw.util.string
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /** 解析好、等用户确认的一次导入 */
 sealed interface ConfigImport {
 
-    /** FwApp 自己的备份：整体覆盖 */
-    data class Restore(val backup: ConfigBackup) : ConfigImport
+    /** FwApp 自己的备份：整体覆盖（支持全量 ZIP 中的二进制实机框选图与旧版纯数据 ZIP） */
+    data class Restore(
+        val backup: ConfigBackup,
+        /** 全量备份 ZIP 中独立存储的二进制实机框选 ROI 裁剪图（相对 `StorageLayout.externalRoot` 路径 -> 原始字节）。 */
+        val calibrationImages: Map<String, ByteArray> = emptyMap(),
+        /** 全量备份 ZIP 中独立存储的二进制账号自定义头像（`account_stats/accounts/<acct_key>/avatar.png` -> 原始 PNG 字节）。 */
+        val accountAvatars: Map<String, ByteArray> = emptyMap(),
+        /** 仅恢复全量用户数据（旧版无 `config_backup.json` 的纯数据 ZIP），不覆盖运行配置、定时与应用设置三表。 */
+        val dataOnly: Boolean = false,
+    ) : ConfigImport {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Restore) return false
+            if (backup != other.backup || dataOnly != other.dataOnly) return false
+            if (calibrationImages.size != other.calibrationImages.size) return false
+            if (accountAvatars.size != other.accountAvatars.size) return false
+            val imagesEqual = calibrationImages.all { (path, bytes) ->
+                other.calibrationImages[path]?.contentEquals(bytes) == true
+            }
+            if (!imagesEqual) return false
+            return accountAvatars.all { (path, bytes) ->
+                other.accountAvatars[path]?.contentEquals(bytes) == true
+            }
+        }
+
+        override fun hashCode(): Int {
+            var result = backup.hashCode()
+            result = 31 * result + dataOnly.hashCode()
+            var imagesHash = 0
+            for ((path, bytes) in calibrationImages) {
+                imagesHash += path.hashCode() xor bytes.contentHashCode()
+            }
+            result = 31 * result + imagesHash
+            var avatarsHash = 0
+            for ((path, bytes) in accountAvatars) {
+                avatarsHash += path.hashCode() xor bytes.contentHashCode()
+            }
+            result = 31 * result + avatarsHash
+            return result
+        }
+    }
 
     /** MXU 配置文件或分享码：追加 */
     data class FromMxu(val source: MxuSource, val result: MxuImport) : ConfigImport
@@ -48,7 +87,7 @@ internal sealed interface ConfigImportParse {
  */
 internal object ConfigImportParser {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     fun parse(
         text: String,

@@ -8,6 +8,7 @@ import com.aliothmoon.maafw.security.CredentialCipher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.nio.charset.StandardCharsets
@@ -183,6 +184,8 @@ class McpSettingsStore(
     )
 
     private val lock = Any()
+    // 密文解密失败时保留磁盘原有密文引用，防止非轮换更新静默覆写用户令牌
+    private var preservedUndecryptedTokenCiphertext: String? = null
     private val _settings: MutableStateFlow<McpSettings> = MutableStateFlow(loadOrInitialize())
     val settings: StateFlow<McpSettings> = _settings.asStateFlow()
 
@@ -220,18 +223,21 @@ class McpSettingsStore(
     fun setAllowVirtualDisplayControl(allow: Boolean): McpSettings =
         update { it.copy(allowVirtualDisplayControl = allow) }
 
-    fun rotateToken(): McpSettings = update {
+    fun rotateToken(): McpSettings = update(writeToken = true) {
         it.copy(bearerToken = McpTokenCodec.generateToken(secureRandom))
     }
 
     fun disableImmediately(): McpSettings = setEnabled(false)
 
-    private fun update(transform: (McpSettings) -> McpSettings): McpSettings = synchronized(lock) {
+    private fun update(
+        writeToken: Boolean = false,
+        transform: (McpSettings) -> McpSettings,
+    ): McpSettings = synchronized(lock) {
         val next = transform(_settings.value)
         val normalized = next.copy(
             bindHost = McpNetworkUtil.sanitizeBindHost(next.bindHost, next.lanOptIn),
         )
-        persist(normalized)
+        persistLocked(normalized, writeToken = writeToken)
         _settings.value = normalized
         normalized
     }
@@ -274,16 +280,47 @@ class McpSettingsStore(
         }
 
         val storedToken = prefs.getString(KEY_BEARER_TOKEN, null)
-        // 05-08：经 CredentialCipher 解密 Bearer Token；若为旧版明文则标记迁移并在下方回写密文
-        val decryptedResult = runCatching { cipher.decryptDetailed(storedToken) }.getOrNull()
-        val decryptedToken = decryptedResult?.plaintext
-        val validStored = McpTokenCodec.isValidToken(decryptedToken)
-        val tokenNeedsPersist = !validStored || (decryptedResult?.migratedFromLegacyPlaintext == true)
-        // 已有合法持久化令牌时始终保留（尊重手动轮换）；首次初始化时仅接纳格式合法的默认密钥
-        val bearerToken = when {
-            validStored -> decryptedToken!!
-            McpTokenCodec.isValidToken(defaultBearerToken) -> defaultBearerToken!!
-            else -> McpTokenCodec.generateToken(secureRandom)
+        // 05-08：经 CredentialCipher 解密 Bearer Token；区分首次初始化/旧明文迁移与密文解密失败
+        val storedIsEncrypted = cipher.isEncrypted(storedToken)
+        val bearerToken: String
+        val tokenNeedsPersist: Boolean
+        if (storedIsEncrypted) {
+            val decryptedToken = try {
+                cipher.decryptDetailed(storedToken).plaintext
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to decrypt persisted MCP bearer token; preserving original ciphertext on disk")
+                null
+            }
+            if (McpTokenCodec.isValidToken(decryptedToken)) {
+                preservedUndecryptedTokenCiphertext = null
+                bearerToken = decryptedToken!!
+                tokenNeedsPersist = false
+            } else {
+                if (decryptedToken != null) {
+                    Timber.w("Decrypted MCP bearer token failed format validation; preserving original ciphertext on disk")
+                }
+                // 密文解密失败时保留磁盘原有密文，禁止静默轮换覆写；内存使用临时令牌保证构造不崩
+                preservedUndecryptedTokenCiphertext = storedToken
+                bearerToken = McpTokenCodec.generateToken(secureRandom)
+                tokenNeedsPersist = false
+            }
+        } else {
+            preservedUndecryptedTokenCiphertext = null
+            val decryptedResult = try {
+                cipher.decryptDetailed(storedToken)
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to read legacy MCP bearer token; initializing fresh token")
+                null
+            }
+            val decryptedToken = decryptedResult?.plaintext
+            val validStored = McpTokenCodec.isValidToken(decryptedToken)
+            tokenNeedsPersist = !validStored || (decryptedResult?.migratedFromLegacyPlaintext == true)
+            // 已有合法历史明文令牌时迁移回写密文；首次初始化时仅接纳格式合法的默认密钥
+            bearerToken = when {
+                validStored -> decryptedToken!!
+                McpTokenCodec.isValidToken(defaultBearerToken) -> defaultBearerToken!!
+                else -> McpTokenCodec.generateToken(secureRandom)
+            }
         }
 
         val loaded = McpSettings(
@@ -304,21 +341,33 @@ class McpSettingsStore(
             rawHost != bindHost ||
             rawPort != port
         ) {
-            persist(loaded)
+            persistLocked(loaded, writeToken = tokenNeedsPersist)
         }
         loaded
     }
 
-    private fun persist(state: McpSettings) {
-        prefs.edit()
+    private fun persistLocked(state: McpSettings, writeToken: Boolean) {
+        val editor = prefs.edit()
             .putBoolean(KEY_ENABLED, state.enabled)
             .putString(KEY_BIND_HOST, state.bindHost)
             .putInt(KEY_PORT, state.port)
             .putBoolean(KEY_LAN_OPT_IN, state.lanOptIn)
-            .putString(KEY_BEARER_TOKEN, cipher.encrypt(state.bearerToken))
             .putBoolean(KEY_ALLOW_CONFIG_WRITE, state.allowConfigWrite)
             .putBoolean(KEY_ALLOW_VIRTUAL_DISPLAY_CONTROL, state.allowVirtualDisplayControl)
-            .apply()
+        val shouldWriteToken = writeToken || preservedUndecryptedTokenCiphertext == null
+        if (shouldWriteToken) {
+            val encryptedToken = try {
+                cipher.encrypt(state.bearerToken)
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to encrypt MCP bearer token; preserving existing persisted token entry")
+                null
+            }
+            if (encryptedToken != null) {
+                editor.putString(KEY_BEARER_TOKEN, encryptedToken)
+                preservedUndecryptedTokenCiphertext = null
+            }
+        }
+        editor.apply()
     }
 
     companion object {

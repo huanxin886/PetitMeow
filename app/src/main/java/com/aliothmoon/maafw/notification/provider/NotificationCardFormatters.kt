@@ -1,9 +1,10 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationReportSeverity
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
+import com.aliothmoon.maafw.notification.ReportLabels
+import io.github.huanxin886.petitmeow.core.notification.DomainSection
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -27,7 +28,6 @@ import kotlinx.serialization.json.putJsonObject
  */
 object NotificationCardFormatters {
 
-    private const val PREFIX = ExternalNotificationService.TITLE_PREFIX
     private const val DISCORD_TITLE_MAX = 256
     private const val DISCORD_DESC_MAX = 4_096
     private const val DISCORD_FIELD_NAME_MAX = 256
@@ -51,20 +51,31 @@ object NotificationCardFormatters {
         val e = NotificationTextSanitizer::escapeDiscordMarkdown
         val labels = report.labels
 
+        val rawTitle = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${report.displayHeadline()}"
         val title = NotificationTextSanitizer.safeTruncateChars(
-            "$PREFIX ${report.displayHeadline()}",
+            rawTitle,
             DISCORD_TITLE_MAX,
         )
         val footerText = NotificationTextSanitizer.safeTruncateChars(
-            "${labels.footerBrand} \u00B7 ${NotificationTextSanitizer.sanitizeInline(report.statusLabel, 60)}",
+            "${report.effectiveBrand()} \u00B7 ${NotificationTextSanitizer.sanitizeInline(report.statusLabel, 60)}",
             DISCORD_FOOTER_MAX,
         )
 
-        val baseDesc = buildString {
-            append(e(NotificationTextSanitizer.sanitizeMultiline(report.summary, 600)))
-            report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
-                append("\n\n**").append(e(labels.sectionNotice)).append(e(labels.colonSeparator)).append("**")
-                append(e(NotificationTextSanitizer.sanitizeMultiline(detail, 400)))
+        val baseDesc = if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            e(NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, DISCORD_DESC_MAX))
+        } else {
+            buildString {
+                append(e(NotificationTextSanitizer.sanitizeMultiline(report.summary, 600)))
+                report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                    append("\n\n**").append(e(labels.fieldTimingBottlenecks)).append(e(labels.colonSeparator)).append("**`")
+                    append(NotificationTextSanitizer.sanitizeCodeFenceContent(NotificationTextSanitizer.sanitizeInline(perf, 180)))
+                    append('`')
+                }
+                report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
+                    append("\n\n**").append(e(labels.sectionNotice)).append(e(labels.colonSeparator)).append("**")
+                    append(e(NotificationTextSanitizer.sanitizeMultiline(detail, 400)))
+                }
             }
         }
         val maxDescBudget = minOf(
@@ -135,6 +146,15 @@ object NotificationCardFormatters {
             val fishText = NotificationReport.formatFishingLines(fish, labels, report.compact)
                 .joinToString("\n") { "\u2022 ${e(it)}" }
             tryAddField("\uD83C\uDFA3 ${labels.sectionFishing}", fishText, inline = false)
+        }
+
+        if (report.domainSections.isNotEmpty()) {
+            NotificationReport.formatDomainSectionLines(report.domainSections, labels, report.compact)
+                .forEachIndexed { idx, block ->
+                    val section = report.domainSections.getOrNull(idx)
+                    val titleText = section?.title?.takeIf(String::isNotBlank) ?: labels.sectionOverview
+                    tryAddField(titleText, e(block), inline = false)
+                }
         }
 
         val logs = NotificationChannelFormatters.effectiveLogTail(report)
@@ -224,8 +244,10 @@ object NotificationCardFormatters {
             if (modules.size < KOOK_MAX_MODULES - 1) modules += obj
         }
 
+        val rawHeader = report.customRenderedTitle?.takeIf(String::isNotBlank)
+            ?: "${report.effectiveBrandPrefix()} ${report.displayHeadline()}"
         val headerText = NotificationTextSanitizer.safeTruncateChars(
-            "$PREFIX ${report.displayHeadline()}",
+            rawHeader,
             100,
         )
         addModule(
@@ -238,13 +260,20 @@ object NotificationCardFormatters {
             },
         )
 
-        val overviewLines = buildList {
-            add(e(NotificationTextSanitizer.sanitizeMultiline(report.summary, 500)))
-            add("**${e(labels.fieldStatus)}**${e(labels.colonSeparator)}${e(report.statusLabel)}")
-            report.timing?.let { t ->
-                val range = NotificationReport.formatTimeRange(t, zoneId)
-                val dur = NotificationReport.formatDuration(t.durationSecs, labels)
-                add("**${e(labels.fieldTime)}**${e(labels.colonSeparator)}`$range` (${e(dur)})")
+        val overviewLines = if (!report.customRenderedTitle.isNullOrBlank() && report.customRenderedPlainBody != null) {
+            listOf(e(NotificationTextSanitizer.sanitizeMultiline(report.customRenderedPlainBody, KOOK_SECTION_MAX_CHARS)))
+        } else {
+            buildList {
+                add(e(NotificationTextSanitizer.sanitizeMultiline(report.summary, 500)))
+                add("**${e(labels.fieldStatus)}**${e(labels.colonSeparator)}${e(report.statusLabel)}")
+                report.timing?.let { t ->
+                    val range = NotificationReport.formatTimeRange(t, zoneId)
+                    val dur = NotificationReport.formatDuration(t.durationSecs, labels)
+                    add("**${e(labels.fieldTime)}**${e(labels.colonSeparator)}`$range` (${e(dur)})")
+                }
+                report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
+                    add("**${e(labels.fieldTimingBottlenecks)}**${e(labels.colonSeparator)}`${NotificationTextSanitizer.sanitizeCodeFenceContent(NotificationTextSanitizer.sanitizeInline(perf, 180))}`")
+                }
             }
         }
         addModule(kookKmdSection(overviewLines.joinToString("\n")))
@@ -282,6 +311,14 @@ object NotificationCardFormatters {
                     .forEach { add("\u2022 ${e(it)}") }
             }
             addModule(kookKmdSection(lines.joinToString("\n")))
+        }
+
+        if (report.domainSections.isNotEmpty()) {
+            NotificationReport.formatDomainSectionLines(report.domainSections, labels, report.compact)
+                .forEach { block ->
+                    addModule(buildJsonObject { put("type", "divider") })
+                    addModule(kookKmdSection(e(block)))
+                }
         }
 
         report.alertDetail?.takeIf(String::isNotBlank)?.let { detail ->
@@ -332,7 +369,7 @@ object NotificationCardFormatters {
             putJsonArray("elements") {
                 addJsonObject {
                     put("type", "plain-text")
-                    put("content", "${report.labels.footerBrand} \u00B7 ${report.statusLabel} \u00B7 $timeText")
+                    put("content", "${report.effectiveBrand()} \u00B7 ${report.statusLabel} \u00B7 $timeText")
                 }
             }
         }
@@ -366,5 +403,73 @@ object NotificationCardFormatters {
         NotificationReportSeverity.INFO -> "info"
         NotificationReportSeverity.WARNING -> "warning"
         NotificationReportSeverity.ERROR -> "danger"
+    }
+
+    internal fun formatDomainSectionTelegramHtml(
+        section: DomainSection,
+        labels: ReportLabels,
+        compact: Boolean,
+    ): String? = formatDomainSection(
+        section = section,
+        labels = labels,
+        compact = compact,
+        escape = NotificationTextSanitizer::escapeTelegramHtml,
+        lineBreak = "\n",
+        header = { "<b>$it</b>" },
+        kvLine = { k, sep, v -> "\u2022 <b>$k</b>$sep$v" },
+        listLine = { "\u2022 $it" },
+        noticeLine = { "<i>$it</i>" },
+    )
+
+    internal fun formatDomainSectionMarkdown(
+        section: DomainSection,
+        labels: ReportLabels,
+        compact: Boolean,
+        escape: (String) -> String,
+        lineBreak: String,
+    ): String? = formatDomainSection(
+        section = section,
+        labels = labels,
+        compact = compact,
+        escape = escape,
+        lineBreak = lineBreak,
+        header = { "#### $it" },
+        kvLine = { k, sep, v -> "- **$k**$sep$v" },
+        listLine = { "- $it" },
+        noticeLine = { it },
+    )
+
+    private fun formatDomainSection(
+        section: DomainSection,
+        labels: ReportLabels,
+        compact: Boolean,
+        escape: (String) -> String,
+        lineBreak: String,
+        header: (String) -> String,
+        kvLine: (String, String, String) -> String,
+        listLine: (String) -> String,
+        noticeLine: (String) -> String,
+    ): String? {
+        val title = escape(NotificationTextSanitizer.sanitizeInline(section.title, 80))
+        val iconPrefix = if (section.icon.isNotBlank()) "${section.icon} " else ""
+        return when (section) {
+            is DomainSection.KeyValues -> section.entries.take(if (compact) 4 else 12).takeIf { it.isNotEmpty() }?.let { rows ->
+                (listOf(header("$iconPrefix$title")) + rows.map { entry ->
+                    kvLine(
+                        escape(NotificationTextSanitizer.sanitizeInline(entry.key, 48)),
+                        escape(labels.colonSeparator),
+                        escape(NotificationTextSanitizer.sanitizeInline(entry.value, 160)),
+                    )
+                }).joinToString(lineBreak)
+            }
+            is DomainSection.ListBlock -> section.items.take(if (compact) 3 else 12).takeIf { it.isNotEmpty() }?.let { rows ->
+                (listOf(header("$iconPrefix$title")) + rows.map { item ->
+                    listLine(escape(NotificationTextSanitizer.sanitizeMultiline(item, 240)).replace("\n", lineBreak))
+                }).joinToString(lineBreak)
+            }
+            is DomainSection.Notice -> section.text.takeIf(String::isNotBlank)?.let { text ->
+                "${header("$iconPrefix$title")}$lineBreak${noticeLine(escape(NotificationTextSanitizer.sanitizeMultiline(text, 300)).replace("\n", lineBreak))}"
+            }
+        }
     }
 }

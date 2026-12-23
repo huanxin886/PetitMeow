@@ -1,0 +1,244 @@
+[
+  {
+    "name": "PetitCoastalPickup",
+    "entry": "PetitCoastalPickup",
+    "label": "定时自动赶海",
+    "description": "沿海岸沙滩双道交替巡逻防涉水（支持不在海边时先自动寻路前往海岸），自动拾取贝壳与珊瑚枝（可屏蔽雪球）并联动钳子赶海，支持按设定间隔多轮循环。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "CoastalPickup_FilterMode",
+      "CoastalPickup_BlockSnowball",
+      "CoastalPickup_PatrolMode",
+      "CoastalPickup_AutoNavToCoast",
+      "CoastalPickup_UseCachedMap",
+      "CoastalPickup_PatrolMinutes",
+      "CoastalPickup_IntervalMinutes",
+      "CoastalPickup_MaxCycles",
+      "CoastalPickup_EnableTongs",
+      "CoastalPickup_AutoEat",
+      "CoastalPickup_VisitUnstuck",
+      "CoastalPickup_VisitStarCode"
+    ]
+  },
+  {
+    "name": "PetitExplorationAssist",
+    "entry": "PetitExplorationAssist",
+    "label": "综合常驻探索辅助",
+    "description": "面向手动跑图的一站式后台伴随助手：按 11 级优先级并发调度节拍演奏、自动对话、零饥饿吃食、自动收线、自动拾取、自动跳跃、钳子赶海、自动捕虫、自动烹饪与可选足迹、图鉴领取，内置冷却与互斥保护。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Explore_EnableRhythm",
+      "Explore_EnableRhythmAudio",
+      "Explore_EnableDialogue",
+      "Explore_EnableAutoEat",
+      "Explore_EnableAutoReel",
+      "Explore_EnablePickup",
+      "Explore_EnableAutoJump",
+      "Explore_AutoSprint",
+      "Explore_EnableTongs",
+      "Explore_EnableBugCatch",
+      "Explore_EnableCooking",
+      "Explore_EnableCrafting",
+      "Explore_EnableFootprints",
+      "Explore_EnableEncyclopedia",
+      "Explore_PickupMode",
+      "Explore_PickupAllowPick",
+      "Explore_PickupAllowHarvest",
+      "Explore_PickupAllowSnowball",
+      "Explore_PickupAllowOpen",
+      "Explore_PickupWhitelist",
+      "Explore_PickupBlacklist",
+      "Explore_PauseOnChoice",
+      "Explore_MaxMinutes"
+    ]
+  },
+  {
+    "name": "PetitAutoPickup",
+    "entry": "PetitAutoPickup",
+    "label": "自动拾取/采集",
+    "description": "支持点按/长按/向前一步三种触发方式及常规拾取、成熟作物采摘、雪球拾取、宝箱打开细分开关，内置炭棕胶囊局部 OCR、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Pickup_TriggerMode",
+      "Pickup_AllowPick",
+      "Pickup_AllowHarvest",
+      "Pickup_AllowSnowball",
+      "Pickup_AllowOpen",
+      "Pickup_Whitelist",
+      "Pickup_Blacklist",
+      "Pickup_MaxMinutes"
+    ]
+  },
+  {
+    "name": "PetitAutoBugCatch",
+    "entry": "PetitAutoBugCatch",
+    "label": "自动捕虫",
+    "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别捕虫提示图标，命中后自动挥网捕捉，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "BugCatch_MaxCatches",
+      "BugCatch_AutoEat",
+      "BugCatch_UseCachedMap",
+      "BugCatch_MaxMinutes"
+    ]
+  },
+  {
+    "name": "PetitAutoTongs",
+    "entry": "PetitAutoTongs",
+    "label": "自动钳子赶海",
+    "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别钳子赶海提示图标，命中后自动抓取，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Tongs_MaxCatches",
+      "Tongs_AutoEat",
+      "Tongs_UseCachedMap",
+      "Tongs_MaxMinutes"
+    ]
+  },
+  {
+    "name": "PetitAutoRhythm",
+    "entry": "PetitAutoRhythm",
+    "label": "自动节拍演奏",
+    "description": "识别听音与演奏横幅及 9 种主持人动作姿态，记录切姿与同键连击脉冲并在演奏阶段自动回放左、中、右三键；已针对手机 30 FPS 帧率优化低帧率确认策略。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Rhythm_MaxSongs",
+      "Rhythm_ReplayBiasMs",
+      "Rhythm_EnableAudio"
+    ]
+  },
+  {
+    "name": "PetitRhythmChallenge",
+    "entry": "PetitRhythmChallenge",
+    "label": "循环节奏挑战（星空街市）",
+    "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "RhythmChallenge_Rounds",
+      "RhythmChallenge_Interval"
+    ]
+  },
+  {
+    "name": "PetitAutoEat",
+    "entry": "PetitAutoEat",
+    "label": "零饥饿自动吃食",
+    "description": "双轨检测右下角橙色空心 0 饥饿数字与低体力提示吐司；兼容移动端挥斧期快捷食物槽短暂隐藏，误开便携餐食包自动关闭并等待稳定，连续 3 次误开触发熔断暂停自动进食，过饱弹窗自动取消防连按。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Food_MaxEatAttempts"
+    ]
+  },
+  {
+    "name": "PetitAutoDialogue",
+    "entry": "PetitAutoDialogue",
+    "label": "自动对话推进",
+    "description": "识别奶油底色对话气泡与引号标记自动推进剧情，内置关窗 150ms 防回弹与三点等待波浪暂停；遇选项可暂停或在自动选择时启用敏感/功能选项黑名单防误点。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Dialogue_PauseOnChoice",
+      "Dialogue_TapWhileTyping"
+    ]
+  },
+  {
+    "name": "PetitAutoNavigate",
+    "entry": "PetitAutoNavigate",
+    "label": "自动信标寻路",
+    "description": "支持追踪屏幕信标/友邻或自动寻路前往海边（配合一键海钓）：自动控制虚拟摇杆与视角水平、俯仰闭环奔跑（含俯仰极性自适应、自动冲刺、卡死跳跃与侧翼绕行脱困），并可选联动离线岛屿地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Nav_TargetType",
+      "Nav_TargetName",
+      "Nav_UseCachedMap",
+      "Nav_TimeoutS",
+      "Nav_AllowSprint",
+      "Nav_AllowJump"
+    ]
+  },
+  {
+    "name": "PetitCustomSequence",
+    "entry": "PetitCustomSequence",
+    "label": "自定义动作序列",
+    "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "CustomSeq_StepsJson"
+    ]
+  }
+]

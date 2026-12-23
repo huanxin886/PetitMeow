@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
@@ -93,6 +94,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                     runMode to AppSettings::runMode,
                     overlayControlMode to AppSettings::overlayControlMode,
                     screenSaverEnabled to AppSettings::screenSaverEnabled,
+                    volumeKeyEmergencyStop to AppSettings::volumeKeyEmergencyStop,
+                    blackScreensaverAutoEnabled to AppSettings::blackScreensaverAutoEnabled,
                     closeAppAfterTask to AppSettings::closeAppAfterTask,
                     touchPreviewEnabled to AppSettings::touchPreviewEnabled,
                     debugMode to AppSettings::debugMode,
@@ -193,6 +196,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     private val _screenSaverEnabled = MutableStateFlow(defaults.screenSaverEnabled.toBoolean())
     override val screenSaverEnabled: StateFlow<Boolean> = _screenSaverEnabled.asStateFlow()
+
+    private val _volumeKeyEmergencyStop = MutableStateFlow(defaults.volumeKeyEmergencyStop.toBoolean())
+    override val volumeKeyEmergencyStop: StateFlow<Boolean> = _volumeKeyEmergencyStop.asStateFlow()
+
+    private val _blackScreensaverAutoEnabled = MutableStateFlow(defaults.blackScreensaverAutoEnabled.toBoolean())
+    override val blackScreensaverAutoEnabled: StateFlow<Boolean> = _blackScreensaverAutoEnabled.asStateFlow()
 
     private val _closeAppAfterTask = MutableStateFlow(defaults.closeAppAfterTask.toBoolean())
     override val closeAppAfterTask: StateFlow<Boolean> = _closeAppAfterTask.asStateFlow()
@@ -316,6 +325,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     )
     override val aiInferenceThreads: StateFlow<Int> = _aiInferenceThreads.asStateFlow()
 
+    private val _aiInferenceEp = MutableStateFlow(InferenceEp.fromWire(defaults.aiInferenceEp))
+    override val aiInferenceEp: StateFlow<InferenceEp> = _aiInferenceEp.asStateFlow()
+
     private val _aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionCoastalSeg))
     override val aiPrecisionCoastalSeg: StateFlow<ModelPrecision> = _aiPrecisionCoastalSeg.asStateFlow()
 
@@ -339,6 +351,16 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionBeachcombingDetCrop))
     override val aiPrecisionBeachcombingDetCrop: StateFlow<ModelPrecision> =
         _aiPrecisionBeachcombingDetCrop.asStateFlow()
+
+    private val _aiPrecisionChopTileSeg =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionChopTileSeg))
+    override val aiPrecisionChopTileSeg: StateFlow<ModelPrecision> =
+        _aiPrecisionChopTileSeg.asStateFlow()
+
+    private val _aiPrecisionChopViewgenSeg =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionChopViewgenSeg))
+    override val aiPrecisionChopViewgenSeg: StateFlow<ModelPrecision> =
+        _aiPrecisionChopViewgenSeg.asStateFlow()
 
     private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
     override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
@@ -388,137 +410,161 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         MutableStateFlow(FishDetLutConfig.parseUpdateInterval(defaults.fishDetLutUpdateInterval))
     override val fishDetLutUpdateInterval: StateFlow<Int> = _fishDetLutUpdateInterval.asStateFlow()
 
+    private val _experimentalTasksEnabled = MutableStateFlow(defaults.experimentalTasksEnabled.toBoolean())
+    override val experimentalTasksEnabled: StateFlow<Boolean> = _experimentalTasksEnabled.asStateFlow()
+
+    private val _autoCheckHotfix = MutableStateFlow(defaults.autoCheckHotfix.toBoolean())
+    override val autoCheckHotfix: StateFlow<Boolean> = _autoCheckHotfix.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
         scope.launch {
             settings.collect { s ->
-                _startupBackend.value = parseBackend(s.startupBackend)
-                _skipShizukuCheck.value = s.skipShizukuCheck.toBoolean()
-                _shizukuLaunchPackage.value = s.shizukuLaunchPackage
-                _shizukuShortcutEnabled.value = s.shizukuShortcutEnabled.toBoolean()
-                _runMode.value = parseRunMode(s.runMode)
-                _overlayControlMode.value = parseOverlayMode(s.overlayControlMode)
-                _screenSaverEnabled.value = s.screenSaverEnabled.toBoolean()
-                _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
-                _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
-                _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
-                _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
-                _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
-                _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
-                _debugMode.value = s.debugMode.toBoolean()
-                _saveOnError.value = s.saveOnError.toBoolean()
-                val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
-                _themeStyle.value = resolvedThemeStyle
-                _customThemeConfig.value = com.aliothmoon.maafw.theme.CustomThemeConfig.decode(s.customThemeConfig)
-                themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
-                    // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
-                    scope.launch {
-                        runCatching {
-                            context.dataStore.edit { prefs ->
-                                if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
-                                    prefs[AppSettingsSchema.themeStyle] = healed
-                                }
-                            }
-                        }.onFailure {
-                            Timber.w(it, "Failed to self-heal retired themeStyle")
-                        }
-                    }
-                }
-                _uiScale.value = UiScale.parse(s.uiScale)
-                _wallpaper.value = parseWallpaper(s)
-                _eventNotificationLevel.value = parseEventNotificationLevel(s.eventNotificationLevel)
-                _liveBackend.value = parseLiveBackend(s.liveBackend)
-                _liveStyle.value = parseLiveStyle(s)
-                _wakeUnlockType.value = parseWakeUnlockType(s.wakeUnlockType)
-                // 05-08：经 CredentialCipher 解密锁屏凭据；遇到历史明文时异步透明回写密文
-                val wakeResult = runCatching {
-                    decryptWakeCredential(s.wakeCredential, credentialCipher)
-                }.onFailure {
-                    Timber.w(it, "Failed to decrypt wakeCredential; falling back to empty")
-                }.getOrNull()
-                val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
-                _wakeCredential.value = resolvedWakePlain
-                if (wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
-                    val encryptedWake = runCatching {
-                        encryptWakeCredential(resolvedWakePlain, credentialCipher)
-                    }.getOrNull()
-                    if (!encryptedWake.isNullOrEmpty()) {
-                        scope.launch {
-                            try {
-                                context.dataStore.edit { prefs ->
-                                    if (prefs[AppSettingsSchema.wakeCredential] == s.wakeCredential) {
-                                        prefs[AppSettingsSchema.wakeCredential] = encryptedWake
-                                    }
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Timber.w(e, "Failed to migrate legacy plaintext wakeCredential")
-                            }
-                        }
-                    }
-                }
-                _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
-                _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
-                _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
-                _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
-                val mainTelemetry = s.telemetryEnabled.toBoolean()
-                val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
-                _telemetryEnabled.value = mainTelemetry
-                _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
-                if (!mainTelemetry && rawAttachScreenshots) {
-                    // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
-                    scope.launch {
-                        runCatching {
-                            context.dataStore.edit { prefs ->
-                                if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
-                                    prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
-                                }
-                            }
-                        }.onFailure {
-                            Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
-                        }
-                    }
-                }
-                _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
-                _autoDownloadUpdate.value = s.autoDownloadUpdate.toBoolean()
-                _updateChannel.value = parseUpdateChannel(s.updateChannel)
-                _updateSource.value = parseUpdateSource(s.updateSource)
-                _pipOnHome.value = s.pipOnHome.toBoolean()
-                _mirrorchyanCdk.value = s.mirrorchyanCdk
-                _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
-                _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
-                _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
-                _aiInferenceThreads.value =
-                    CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
-                _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
-                _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
-                _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
-                _aiPrecisionInlandSeg.value = ModelPrecision.fromWire(s.aiPrecisionInlandSeg)
-                _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
-                _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
-                _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
-                _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
-                _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
-                _redeemSelectedAccountHash.value =
-                    RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
-                _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
-                _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
-                _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
-                _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
-                _fishDetLutEnabled.value = s.fishDetLutEnabled.toBoolean()
-                _fishDetLutMode.value = FishDetLutConfig.sanitizeMode(s.fishDetLutMode)
-                _fishDetLutDarkLumaThresholdPct.value =
-                    FishDetLutConfig.parseDarkLumaThresholdPct(s.fishDetLutDarkLumaThresholdPct)
-                _fishDetLutGammaMinPct.value = FishDetLutConfig.parseGammaMinPct(s.fishDetLutGammaMinPct)
-                _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
-                _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
-                _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
+                applySnapshotToFlows(s, allowSelfHeal = true)
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
         }
+    }
+
+    /** 将一份 [AppSettings] 快照同步铺入全部内存 StateFlow；供启动 collect 与 [resetAllDefaults] 共用，防止漏项。 */
+    private fun applySnapshotToFlows(s: AppSettings, allowSelfHeal: Boolean) {
+        _startupBackend.value = parseBackend(s.startupBackend)
+        _skipShizukuCheck.value = s.skipShizukuCheck.toBoolean()
+        _shizukuLaunchPackage.value = s.shizukuLaunchPackage
+        _shizukuShortcutEnabled.value = s.shizukuShortcutEnabled.toBoolean()
+        _runMode.value = parseRunMode(s.runMode)
+        _overlayControlMode.value = parseOverlayMode(s.overlayControlMode)
+        _screenSaverEnabled.value = s.screenSaverEnabled.toBoolean()
+        _volumeKeyEmergencyStop.value = s.volumeKeyEmergencyStop.toBoolean()
+        _blackScreensaverAutoEnabled.value = s.blackScreensaverAutoEnabled.toBoolean()
+        _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
+        _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
+        _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
+        _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
+        _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
+        _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
+        _debugMode.value = s.debugMode.toBoolean()
+        _saveOnError.value = s.saveOnError.toBoolean()
+        val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
+        _themeStyle.value = resolvedThemeStyle
+        _customThemeConfig.value = com.aliothmoon.maafw.theme.CustomThemeConfig.decode(s.customThemeConfig)
+        if (allowSelfHeal) {
+            themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
+                // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
+                scope.launch {
+                    runCatching {
+                        context.dataStore.edit { prefs ->
+                            if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
+                                prefs[AppSettingsSchema.themeStyle] = healed
+                            }
+                        }
+                    }.onFailure {
+                        Timber.w(it, "Failed to self-heal retired themeStyle")
+                    }
+                }
+            }
+        }
+        _uiScale.value = UiScale.parse(s.uiScale)
+        _wallpaper.value = parseWallpaper(s)
+        _eventNotificationLevel.value = parseEventNotificationLevel(s.eventNotificationLevel)
+        _liveBackend.value = parseLiveBackend(s.liveBackend)
+        _liveStyle.value = parseLiveStyle(s)
+        _wakeUnlockType.value = parseWakeUnlockType(s.wakeUnlockType)
+        // 05-08：经 CredentialCipher 解密锁屏凭据；遇到历史明文时异步透明回写密文
+        val wakeResult = if (s.wakeCredential.isEmpty()) {
+            null
+        } else {
+            runCatching {
+                decryptWakeCredential(s.wakeCredential, credentialCipher)
+            }.onFailure {
+                Timber.w(it, "Failed to decrypt wakeCredential; falling back to empty")
+            }.getOrNull()
+        }
+        val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
+        _wakeCredential.value = resolvedWakePlain
+        if (allowSelfHeal && wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
+            val encryptedWake = runCatching {
+                encryptWakeCredential(resolvedWakePlain, credentialCipher)
+            }.getOrNull()
+            if (!encryptedWake.isNullOrEmpty()) {
+                scope.launch {
+                    try {
+                        context.dataStore.edit { prefs ->
+                            if (prefs[AppSettingsSchema.wakeCredential] == s.wakeCredential) {
+                                prefs[AppSettingsSchema.wakeCredential] = encryptedWake
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "Failed to migrate legacy plaintext wakeCredential")
+                    }
+                }
+            }
+        }
+        _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
+        _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
+        _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
+        _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
+        val mainTelemetry = s.telemetryEnabled.toBoolean()
+        val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
+        _telemetryEnabled.value = mainTelemetry
+        _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
+        if (allowSelfHeal && !mainTelemetry && rawAttachScreenshots) {
+            // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
+            scope.launch {
+                runCatching {
+                    context.dataStore.edit { prefs ->
+                        if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
+                            prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+                        }
+                    }
+                }.onFailure {
+                    Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
+                }
+            }
+        }
+        _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
+        _autoDownloadUpdate.value = s.autoDownloadUpdate.toBoolean()
+        _updateChannel.value = parseUpdateChannel(s.updateChannel)
+        _updateSource.value = parseUpdateSource(s.updateSource)
+        _pipOnHome.value = s.pipOnHome.toBoolean()
+        _mirrorchyanCdk.value = s.mirrorchyanCdk
+        _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
+        _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
+        _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
+        _aiInferenceThreads.value =
+            CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
+        _aiInferenceEp.value = InferenceEp.fromWire(s.aiInferenceEp)
+        _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
+        _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
+        _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
+        _aiPrecisionInlandSeg.value = ModelPrecision.fromWire(s.aiPrecisionInlandSeg)
+        _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
+        _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
+        _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
+        _aiPrecisionChopTileSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopTileSeg)
+        _aiPrecisionChopViewgenSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopViewgenSeg)
+        _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
+        _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
+        _redeemSelectedAccountHash.value =
+            RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
+        _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
+        _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
+        _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
+        _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
+        _fishDetLutEnabled.value = s.fishDetLutEnabled.toBoolean()
+        _fishDetLutMode.value = FishDetLutConfig.sanitizeMode(s.fishDetLutMode)
+        _fishDetLutDarkLumaThresholdPct.value =
+            FishDetLutConfig.parseDarkLumaThresholdPct(s.fishDetLutDarkLumaThresholdPct)
+        _fishDetLutGammaMinPct.value = FishDetLutConfig.parseGammaMinPct(s.fishDetLutGammaMinPct)
+        _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
+        _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
+        _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
+        _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
+        _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
     }
 
     suspend fun setStartupBackend(backend: RemoteBackend) = with(AppSettingsSchema) {
@@ -547,6 +593,37 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     override suspend fun setScreenSaverEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[screenSaverEnabled] = enabled.toString() }
+    }
+
+    override suspend fun setVolumeKeyEmergencyStop(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[volumeKeyEmergencyStop] = enabled.toString() }
+        // 同步刷新内存值，确保运行期前台服务立即装卸音量键急停监听
+        _volumeKeyEmergencyStop.value = enabled
+    }
+
+    override suspend fun setBlackScreensaverAutoEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[blackScreensaverAutoEnabled] = enabled.toString() }
+        _blackScreensaverAutoEnabled.value = enabled
+    }
+
+    /**
+     * 原子清空 `app_settings.preferences_pb` 中的全部键（含本机推理/LUT/预览/主题/更新/无障碍急停等非便携键），
+     * 仅保留用户已填 Mirror酱 CDK（第三方付费授权码，防止误删），并同步刷新全部内存 StateFlow 至出厂默认。
+     * 绝不触碰任何钓鱼/收获/账号统计数据。
+     */
+    override suspend fun resetAllDefaults() {
+        var preservedCdk = ""
+        context.dataStore.edit { prefs ->
+            preservedCdk = prefs[AppSettingsSchema.mirrorchyanCdk].orEmpty()
+            prefs.clear()
+            if (preservedCdk.isNotEmpty()) {
+                prefs[AppSettingsSchema.mirrorchyanCdk] = preservedCdk
+            }
+        }
+        applySnapshotToFlows(defaults.copy(mirrorchyanCdk = preservedCdk), allowSelfHeal = false)
+        com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(
+            defaults.multiAccountStatsEnabled.toBoolean(),
+        )
     }
 
     override suspend fun setCloseAppAfterTask(enabled: Boolean): Unit = with(AppSettingsSchema) {
@@ -784,6 +861,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _aiInferenceThreads.value = clamped
     }
 
+    override suspend fun setAiInferenceEp(ep: InferenceEp): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[aiInferenceEp] = ep.wire }
+        _aiInferenceEp.value = ep
+    }
+
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision): Unit = with(AppSettingsSchema) {
         when (modelId) {
             AiModelIds.COASTAL_SEG -> {
@@ -813,6 +895,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             AiModelIds.BEACHCOMBING_DET_CROP -> {
                 context.dataStore.edit { it[aiPrecisionBeachcombingDetCrop] = precision.wire }
                 _aiPrecisionBeachcombingDetCrop.value = precision
+            }
+            AiModelIds.CHOP_TILE_SEG -> {
+                context.dataStore.edit { it[aiPrecisionChopTileSeg] = precision.wire }
+                _aiPrecisionChopTileSeg.value = precision
+            }
+            AiModelIds.CHOP_VIEWGEN_SEG -> {
+                context.dataStore.edit { it[aiPrecisionChopViewgenSeg] = precision.wire }
+                _aiPrecisionChopViewgenSeg.value = precision
             }
         }
     }
@@ -851,9 +941,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     }
 
     override suspend fun setMultiAccountStatsEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        if (!com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)) {
+            Timber.w("Skipped persisting multiAccountStatsEnabled=%s while run is active", enabled)
+            return@with
+        }
         context.dataStore.edit { it[multiAccountStatsEnabled] = enabled.toString() }
         _multiAccountStatsEnabled.value = enabled
-        com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)
     }
 
     override suspend fun setFishDetLutEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
@@ -894,6 +987,16 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         val sanitized = FishDetLutConfig.sanitizeUpdateInterval(interval)
         context.dataStore.edit { it[fishDetLutUpdateInterval] = sanitized.toString() }
         _fishDetLutUpdateInterval.value = sanitized
+    }
+
+    override suspend fun setExperimentalTasksEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[experimentalTasksEnabled] = enabled.toString() }
+        _experimentalTasksEnabled.value = enabled
+    }
+
+    override suspend fun setAutoCheckHotfix(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoCheckHotfix] = enabled.toString() }
+        _autoCheckHotfix.value = enabled
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

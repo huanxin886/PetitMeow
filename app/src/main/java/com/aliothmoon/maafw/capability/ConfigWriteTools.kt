@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.calibration.PointSpec
 import com.aliothmoon.maafw.calibration.RoiSpec
 import com.aliothmoon.maafw.config.withPasswordFieldsMarked
@@ -17,7 +18,6 @@ import com.aliothmoon.maafw.runner.isBusy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,11 +34,7 @@ import java.util.Locale
 
 private const val MAX_BATCH_OPERATIONS = 50
 
-private val configBackupJson = Json {
-    prettyPrint = true
-    encodeDefaults = true
-    ignoreUnknownKeys = true
-}
+private val configBackupJson = AppJson.Pretty
 
 /**
  * 13 个配置与资产写入工具（`PermissionTier.CONFIG_WRITE`，对齐冻结契约 §6.2）。

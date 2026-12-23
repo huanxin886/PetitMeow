@@ -81,10 +81,8 @@ struct TabRetryFrames final : public petit::IFrameSource {
     petit::Result<petit::Image> capture() override {
         petit::Image img(1280, 720, 3, 20);
         if (!touch.switched) {
-            // 左侧「星空过客」金黄激活态 (BGR: 80, 190, 235)
             fill_rect_bgr(img, 66, 25, 144, 30, 80, 190, 235);
         } else {
-            // 右侧「星空好友」金黄激活态
             fill_rect_bgr(img, 268, 25, 144, 30, 80, 190, 235);
         }
         return petit::Result<petit::Image>::success(std::move(img));
@@ -112,13 +110,11 @@ void test_visitor_tab_and_banner_and_shift() {
     fill_rect_bgr(friends_img, 268, 25, 144, 30, 80, 190, 235);
     EXPECT_TRUE(!petit::is_visitor_tab_active(friends_img.view(), mapper));
 
-    // 挚友置顶提示条检测（含左裁剪残字）
     EXPECT_TRUE(petit::is_friend_pinned_banner("支将在友呼列表中置顶显示", 105));
     EXPECT_TRUE(petit::is_friend_pinned_banner("友呼列表中置顶显示", 110));
     EXPECT_TRUE(!petit::is_friend_pinned_banner("友呼列表中置顶显示", 185));
     EXPECT_TRUE(!petit::is_friend_pinned_banner("好友A 3小时前", 110));
 
-    // 翻页位移计算：忽略置顶条与重复标签，偏差 <= 6px 取中位数
     std::vector<petit::FriendListRow> before = {
         {"支将在友呼列表中置顶显示", 105, {200, 105}},
         {"好友1", 185, {200, 185}},
@@ -137,11 +133,9 @@ void test_visitor_tab_and_banner_and_shift() {
     EXPECT_TRUE(shift.has_value());
     EXPECT_EQ(*shift, 80);
 
-    // 仅有置顶条时不能作为位移锚点
     std::vector<petit::FriendListRow> banner_only = {{"反将在友呼列表中置顶显示", 105, {200, 105}}};
     EXPECT_TRUE(!petit::compute_friend_page_shift(banner_only, banner_only).has_value());
 
-    // 不一致位移超过 6px 容差返回 nullopt
     std::vector<petit::FriendListRow> bad_after = {
         {"好友1", 105, {200, 105}},
         {"好友2", 260, {200, 260}},
@@ -152,14 +146,12 @@ void test_visitor_tab_and_banner_and_shift() {
 void test_selected_friend_marker_detection() {
     petit::CoordMapper mapper(1280, 720);
 
-    // 左侧黄色选中条 (x=20..32, y=220..240 -> 中心约 230)
     petit::Image img_marker(1280, 720, 3, 25);
     fill_rect_bgr(img_marker, 20, 220, 12, 20, 50, 210, 240);
     const auto y1 = petit::detect_selected_friend_y_720(img_marker.view(), mapper);
     EXPECT_TRUE(y1.has_value());
     EXPECT_TRUE(*y1 >= 225 && *y1 <= 235);
 
-    // 无左侧黄条时回退奶白高亮底色（第 3 张卡 y=323）
     petit::Image img_cream(1280, 720, 3, 25);
     fill_rect_bgr(img_cream, 130, 323 - 26, 195, 52, 210, 235, 245);
     const auto y2 = petit::detect_selected_friend_y_720(img_cream.view(), mapper);
@@ -172,7 +164,6 @@ void test_ensure_friends_tab_retries_and_aborts_when_stuck() {
     FakeClock clock;
     TabOcr ocr;
 
-    // 场景 1：点击重试后成功切到星空好友
     {
         TabRetryTouch tb;
         tb.switch_on_second_click = true;
@@ -190,7 +181,6 @@ void test_ensure_friends_tab_retries_and_aborts_when_stuck() {
         EXPECT_EQ(tb.clicks, 1);
     }
 
-    // 场景 2：始终卡在星空过客，最多重试 2 次后返回 false
     {
         TabRetryTouch tb;
         tb.switch_on_second_click = false;
@@ -207,6 +197,28 @@ void test_ensure_friends_tab_retries_and_aborts_when_stuck() {
         EXPECT_TRUE(!petit::ensure_friends_tab_active(ctx, init));
         EXPECT_EQ(tb.clicks, 2);
     }
+
+    // 截屏始终为空帧时，绝不可放行返回 true。
+    {
+        struct EmptyFrames final : public petit::IFrameSource {
+            petit::Result<petit::Image> capture() override {
+                return petit::Result<petit::Image>::failure("empty");
+            }
+        };
+        TabRetryTouch tb;
+        EmptyFrames empty_frames;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.frames = &empty_frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+
+        petit::Image empty_img;
+        EXPECT_TRUE(!petit::ensure_friends_tab_active(ctx, empty_img));
+        EXPECT_EQ(tb.clicks, 0);
+    }
 }
 
 void test_rewind_and_scroll_down_paging() {
@@ -214,7 +226,7 @@ void test_rewind_and_scroll_down_paging() {
     FakeClock clock;
 
     struct PagingState {
-        int scroll_offset = 94; // 初始向下偏移 1 行
+        int scroll_offset = 94;
     } pst;
 
     struct PagingTouch final : public petit::ITouchBackend {
@@ -226,10 +238,8 @@ void test_rewind_and_scroll_down_paging() {
         bool click(int, int, int, int) override { return true; }
         bool swipe(int, int y1, int, int y2, int, int, int) override {
             if (y2 > y1) {
-                // 向下拉（回顶）
                 st.scroll_offset = std::max(0, st.scroll_offset - 94);
             } else {
-                // 向上拉（下翻）
                 st.scroll_offset = std::min(188, st.scroll_offset + 94);
             }
             return true;
@@ -280,10 +290,12 @@ void test_rewind_and_scroll_down_paging() {
     EXPECT_TRUE(has_banner);
 
     std::vector<petit::FriendListRow> next_rows;
-    const auto shift = petit::scroll_friends_list_down(ctx, top_rows, next_rows);
+    petit::Image scrolled_frame;
+    const auto shift = petit::scroll_friends_list_down(ctx, top_rows, next_rows, &scrolled_frame);
     EXPECT_TRUE(shift.has_value());
     EXPECT_EQ(*shift, 94);
     EXPECT_EQ(pst.scroll_offset, 94);
+    EXPECT_TRUE(!scrolled_frame.empty());
 }
 
 } // namespace

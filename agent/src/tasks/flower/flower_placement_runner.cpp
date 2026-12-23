@@ -1,0 +1,647 @@
+#include "flower_placement_internal.hpp"
+#include "../task_internal.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace petit {
+
+namespace flower_place_detail {
+
+PlacementFailure::~PlacementFailure() noexcept = default;
+PlacementStopped::~PlacementStopped() noexcept = default;
+
+FlowerPlacementRunner::FlowerPlacementRunner(TaskContext& ctx, const std::filesystem::path& data_dir)
+    : ctx_(ctx), data_dir_(data_dir) {}
+
+FlowerPlacementResult FlowerPlacementRunner::run(const JsonValue& params) {
+    FlowerPlacementResult res{};
+    try {
+        run_impl(params, res);
+        res.ok = true;
+        res.placed = placed_;
+        res.skipped = static_cast<int>(skipped_.size());
+        res.unreadable_cards = unreadable_;
+        res.last_confirmed = last_confirmed_;
+        res.stage = stage_;
+        if (res.message.empty()) {
+            res.message = "完成，" + format_progress();
+        }
+    } catch (const PlacementStopped& e) {
+        res.ok = false;
+        res.placed = placed_;
+        res.skipped = static_cast<int>(skipped_.size());
+        res.unreadable_cards = unreadable_;
+        res.last_confirmed = last_confirmed_;
+        res.stage = stage_;
+        res.message = e.what();
+        log(e.what());
+    } catch (const PlacementFailure& e) {
+        res.ok = false;
+        res.placed = placed_;
+        res.skipped = static_cast<int>(skipped_.size());
+        res.unreadable_cards = unreadable_;
+        res.last_confirmed = last_confirmed_;
+        res.stage = stage_;
+        const std::string prog = (placed_ > 0 || !skipped_.empty()) ? (" " + format_progress()) : "";
+        const std::string stg = !stage_.empty() ? (stage_ + "。") : "";
+        res.message = "已停止。" + stg + std::string(e.what()) + prog;
+        log(res.message);
+    } catch (const std::exception& e) {
+        res.ok = false;
+        res.placed = placed_;
+        res.skipped = static_cast<int>(skipped_.size());
+        res.unreadable_cards = unreadable_;
+        res.last_confirmed = last_confirmed_;
+        res.stage = stage_;
+        res.message = std::string("已停止。") + e.what();
+        log(res.message);
+    }
+    return res;
+}
+
+void FlowerPlacementRunner::log(std::string_view msg) const {
+    ctx_.emit_log(std::string("【自动摆阵】") + std::string(msg));
+}
+
+void FlowerPlacementRunner::check_stop(const char* msg) const {
+    if (ctx_.should_stop()) {
+        throw PlacementStopped(msg);
+    }
+}
+
+void FlowerPlacementRunner::sleep_s(double sec) const {
+    if (sec <= 0.0) return;
+    check_stop();
+    if (ctx_.clock != nullptr) {
+        ctx_.clock->sleep_s(sec);
+    }
+    check_stop();
+}
+
+Point FlowerPlacementRunner::to_phys(Point ref_pt) const {
+    if (ctx_.mapper != nullptr && ctx_.mapper->frame_width() > 0 && ctx_.mapper->frame_height() > 0) {
+        const int w = ctx_.mapper->frame_width();
+        const int h = ctx_.mapper->frame_height();
+        const int px = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(ref_pt.x) * static_cast<double>(w) / 1280.0)),
+            0, w - 1);
+        const int py = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(ref_pt.y) * static_cast<double>(h) / 720.0)),
+            0, h - 1);
+        return Point{px, py};
+    }
+    return Point{std::clamp(ref_pt.x, 0, 1279), std::clamp(ref_pt.y, 0, 719)};
+}
+
+Image FlowerPlacementRunner::capture_norm() {
+    check_stop();
+    if (ctx_.frames == nullptr) {
+        throw PlacementFailure("画面采集接口未就绪。");
+    }
+    auto raw = ctx_.frames->capture();
+    if (!raw.ok() || raw.value.empty()) {
+        throw PlacementFailure("截取游戏画面失败。");
+    }
+    Image bgr = (raw.value.channels() == 3) ? std::move(raw.value) : to_bgr24(raw.value.view());
+    if (bgr.width() != 1280 || bgr.height() != 720) {
+        return resize(bgr.view(), 1280, 720, InterpMode::Bilinear);
+    }
+    return bgr;
+}
+
+void FlowerPlacementRunner::click_pt(Point pt, double post_delay) {
+    check_stop();
+    if (ctx_.touch == nullptr) {
+        throw PlacementFailure("触控接口未就绪。");
+    }
+    const Point phys = to_phys(pt);
+    if (!ctx_.touch->click(phys.x, phys.y)) {
+        throw PlacementFailure("点击失败，已停止操作。");
+    }
+    sleep_s(post_delay);
+}
+
+void FlowerPlacementRunner::swipe_pts(Point from, Point to, int duration_ms, int contact, double post_delay) {
+    check_stop();
+    if (ctx_.touch == nullptr) {
+        throw PlacementFailure("触控接口未就绪。");
+    }
+    const Point p1 = to_phys(from);
+    const Point p2 = to_phys(to);
+    if (!ctx_.touch->swipe(p1.x, p1.y, p2.x, p2.y, duration_ms, contact)) {
+        throw PlacementFailure("滑动操作失败。");
+    }
+    sleep_s(post_delay);
+}
+
+void FlowerPlacementRunner::move_held(Point pt, double delay) {
+    check_stop();
+    if (ctx_.touch == nullptr) {
+        throw PlacementFailure("触控接口未就绪。");
+    }
+    const Point phys = to_phys(pt);
+    if (!ctx_.touch->move(0, phys.x, phys.y)) {
+        throw PlacementFailure("无法移动拖放触点，请检查游戏窗口。");
+    }
+    held_cursor_ = pt;
+    sleep_s(delay);
+}
+
+Image FlowerPlacementRunner::park() {
+    sleep_s(0.12);
+    return capture_norm();
+}
+
+std::optional<FlowerGrid> FlowerPlacementRunner::detect_grid(const Image& frame, Point cursor) const {
+    return flower_grid_near(frame.view(), cursor, vision_.sy(), vision_.sx());
+}
+
+Point FlowerPlacementRunner::wait_camera_icon(std::string_view name, const char* err) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (attempt > 0) sleep_s(0.2);
+        const Image frame = capture_norm();
+        const auto pt = vision_.button(frame.view(), name);
+        if (pt && (name != "brush" || vision_.button(frame.view(), "plant"))) {
+            return *pt;
+        }
+    }
+    throw PlacementFailure(err);
+}
+
+void FlowerPlacementRunner::reset_heading() {
+    log("正在通过画笔回正镜头。");
+    const Point brush = wait_camera_icon("brush", "未识别到左上角的画笔或「物品」底栏，无法回正镜头。");
+    click_pt(brush);
+    const Point moon = wait_camera_icon("moon", "未识别到月亮图标，请返回「物品」后重试。");
+    click_pt(moon);
+}
+
+std::pair<std::string, Image> FlowerPlacementRunner::current_menu() {
+    Image frame = park();
+    auto stage = vision_.menu_stage(frame.view());
+    if (!stage) {
+        sleep_s(0.45);
+        frame = capture_norm();
+        stage = vision_.menu_stage(frame.view());
+    }
+    if (!stage) {
+        throw PlacementFailure("无法确认当前步骤，请展开星球建设的「物品」底栏。");
+    }
+    return {*stage, std::move(frame)};
+}
+
+Image FlowerPlacementRunner::return_to_items(Image frame) {
+    auto in_items = [&](const Image& cur) {
+        return vision_.button(cur.view(), "items").has_value() ||
+               vision_.button(cur.view(), "brush").has_value() ||
+               vision_.button(cur.view(), "plant").has_value();
+    };
+    if (in_items(frame)) return frame;
+    if (!vision_.button(frame.view(), "selector")) return frame;
+    const auto moon = vision_.button(frame.view(), "moon");
+    if (!moon) return frame;
+    log("当前不是「物品」分类，正在切回「物品」。");
+    click_pt(*moon);
+    for (int i = 0; i < 6; ++i) {
+        sleep_s(0.2);
+        frame = capture_norm();
+        if (in_items(frame)) return frame;
+    }
+    return frame;
+}
+
+Image FlowerPlacementRunner::open_flowers(Image frame, bool do_reset_heading) {
+    if (!vision_.button(frame.view(), "plant") && !vision_.button(frame.view(), "selector")) {
+        throw PlacementFailure("未识别到星球建设界面，请先进入星球建设后重试。");
+    }
+    frame = return_to_items(std::move(frame));
+    if (do_reset_heading) {
+        reset_heading();
+    }
+    auto [stage, cur] = current_menu();
+    if (stage == "items") {
+        log("已在星球建设，正在打开「植物」。");
+        const auto plant_btn = vision_.button(cur.view(), "plant");
+        if (!plant_btn) throw PlacementFailure("未识别到「植物」页签。");
+        click_pt(*plant_btn);
+        std::tie(stage, cur) = current_menu();
+    }
+    if (stage == "plants") {
+        log("已在「植物」，正在打开花卉栏。");
+        const auto flower_btn = vision_.button(cur.view(), "flower");
+        if (!flower_btn) throw PlacementFailure("未识别到花卉栏按钮。");
+        click_pt(*flower_btn);
+        std::tie(stage, cur) = current_menu();
+    }
+    if (stage != "flowers") {
+        throw PlacementFailure("没有进入花卉栏，请检查游戏界面。");
+    }
+    log("已确认花卉栏。");
+    return cur;
+}
+
+void FlowerPlacementRunner::check_bar(const Image& frame) const {
+    if (!vision_.flowers_open(frame.view()) || !vision_.button(frame.view(), "plant")) {
+        throw PlacementFailure("未确认花卉栏，可能有拖放冲突。请检查游戏画面，未继续操作。");
+    }
+}
+
+void FlowerPlacementRunner::check_camera(const Image& frame) const {
+    if (!map_frame_.empty() && flower_camera_moved(map_frame_.view(), frame.view())) {
+        throw PlacementFailure("检测到镜头移动，原格位已失效。请重新定位后再摆放。");
+    }
+}
+
+void FlowerPlacementRunner::prepare_camera() {
+    log("正在检查镜头层数，请暂时松开操作。");
+    Image frame = park();
+    const auto selector = vision_.button(frame.view(), "selector");
+    if (!selector || !vision_.button(frame.view(), "plant")) {
+        throw PlacementFailure("无法识别右侧层数控件，请检查控件是否被遮挡后重试。");
+    }
+    if (!vision_.button(frame.view(), "ten")) {
+        log("正在调整到 10 层。");
+        click_pt(*selector);
+        if (!vision_.selector_open(capture_norm().view(), *selector)) {
+            throw PlacementFailure("没有识别到层数选单，已停止。");
+        }
+        swipe_pts(Point{selector->x - 44, selector->y},
+                  Point{selector->x - 44, selector->y + 410},
+                  590, 0, 0.65);
+        frame = park();
+        if (!vision_.button(frame.view(), "ten")) {
+            throw PlacementFailure("未确认已切到 10 层，请检查右侧层数后重试。");
+        }
+        PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] layer_switched_to_10");
+    }
+    for (int i = 0; i < 2; ++i) {
+        log("正在将镜头调到俯视，下拖 " + std::to_string(i + 1) + "/2。");
+        swipe_pts(Point{640, 160}, Point{640, 596}, 550, 0, 0.35);
+    }
+}
+
+void FlowerPlacementRunner::skip_target(const FlowerTarget& target) {
+    skipped_.push_back(target);
+    log(target.label() + "有障碍物，跳过" + target.name + "。");
+}
+
+bool FlowerPlacementRunner::place_one(const FlowerTarget& target, Point pos, FlowerStack source) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "place_flower");
+    if (!source.count || *source.count <= 0) {
+        throw PlacementFailure(target.label() + "的" + target.name + "花卡数量无效，已停止操作。");
+    }
+    const Image base = map_frame_;
+    std::optional<FlowerTilePreview> preview;
+    bool dropped = false;
+    std::string label;
+
+    bool got_preview = false;
+    for (int retry = 0; retry <= kFlowerMaxPreviewRetries; ++retry) {
+        check_stop();
+        if (retry > 0) {
+            log(target.label() + "未识别到红框或绿框，已收回" + target.name +
+                "，正在原格重试（" + std::to_string(retry) + "/" +
+                std::to_string(kFlowerMaxPreviewRetries) + "）。");
+        }
+        label = target.label() + target.name + "（重试 " + std::to_string(retry) + "/" +
+                std::to_string(kFlowerMaxPreviewRetries) + "）";
+        stage_ = label + "未确认预览";
+        save_progress(&target);
+        preview.reset();
+        dropped = drag_flower(source, [&]() -> bool {
+            preview = preview_tile(pos, retry);
+            return preview.has_value() && !preview->blocked;
+        });
+        stage_ = label + "落位结果未知";
+        if (preview.has_value()) {
+            PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] preview_hit retry=" + std::to_string(retry) +
+                                    " blocked=" + std::to_string(preview->blocked ? 1 : 0) +
+                                    " pt=(" + std::to_string(preview->center.x) + "," +
+                                    std::to_string(preview->center.y) + ")");
+            got_preview = true;
+            break;
+        }
+        source = check_recall(source);
+        stage_ = label + "已收回";
+        save_progress(nullptr);
+    }
+
+    if (!got_preview) {
+        throw PlacementFailure(target.label() + "重试 " + std::to_string(kFlowerMaxPreviewRetries) +
+                               " 次后仍无法确认红框或绿框，已收回" + target.name + "。");
+    }
+    if (preview->blocked) {
+        (void)check_recall(source);
+        stage_ = label + "已收回";
+        save_progress(nullptr);
+        return false;
+    }
+    if (!dropped) {
+        throw PlacementFailure(target.label() + "已取消拖动" + target.name + "。");
+    }
+
+    const Point center = preview->center;
+    check_bar(capture_norm());
+    const bool covered = preview_grid_.has_value() && !flower_clear_of_controls(center, preview_grid_->pitch());
+    Image after = park();
+
+    bool visible = false;
+    int count_val = -1;
+    bool has_count = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt > 0) {
+            sleep_s(0.30);
+            after = capture_norm();
+        }
+        check_bar(after);
+        check_camera(after);
+        auto find_cur = [&](const Image& img) -> std::optional<FlowerStack> {
+            for (const auto& s : vision_.stacks(img.view())) {
+                if (s.name == source.name && s.bud == source.bud) return s;
+            }
+            return std::nullopt;
+        };
+        auto current = find_cur(after);
+        if (!current && !vision_.card_boxes(after.view(), true).empty()) {
+            after = wait_for_unhighlighted_cards(std::move(after), false);
+            check_camera(after);
+            current = find_cur(after);
+        }
+        has_count = false;
+        count_val = -1;
+        if (current && current->count.has_value()) {
+            has_count = true;
+            count_val = *current->count;
+        } else if (!current && source.count.has_value() && *source.count == 1) {
+            has_count = true;
+            count_val = 0;
+        }
+        visible = covered || flower_drop_visible(base.view(), after.view(), center);
+        if (visible && source.count.has_value() && has_count && count_val == *source.count - 1) {
+            if (count_val == 0) {
+                stack_positions_.erase({source.name, source.bud});
+            }
+            occupied_ = flower_drag_point(center, drag_top_, drag_bottom_);
+            ++placed_;
+            last_confirmed_ = target.label() + target.name;
+            stage_ = label + "已落位";
+            if (checkpoint_enabled_) {
+                confirmed_.push_back(target.row * layout_cols_ + target.col);
+                save_progress(nullptr);
+            }
+            log("已摆放 " + std::to_string(placed_) + " 株，" + target.label() + "放入" + target.name + "。");
+            PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] confirmed placed=" + std::to_string(placed_) +
+                                    " remain=" + std::to_string(count_val) +
+                                    " attempt=" + std::to_string(attempt + 1));
+            return true;
+        }
+    }
+
+    const std::string tile_desc = covered ? "已确认绿色可放框" : (visible ? "目标格已变化" : "未见目标格变化");
+    const std::string qty_desc = has_count ? std::to_string(count_val) : "未读到";
+    const std::string kind = source.bud ? "花苞" : "花株";
+    throw PlacementFailure(target.label() + "的" + target.name + "落位未确认，" + tile_desc + "，" +
+                           kind + "库存 " + std::to_string(source.count.value_or(0)) + " → " + qty_desc +
+                           "。未重试拖放，请核对该格。");
+}
+
+std::string FlowerPlacementRunner::format_progress() const {
+    std::string s = "已摆放 " + std::to_string(placed_) + " 株";
+    if (!skipped_.empty()) {
+        s += "，跳过 " + std::to_string(skipped_.size()) + " 个障碍格（";
+        for (std::size_t i = 0; i < skipped_.size(); ++i) {
+            if (i > 0) s += "、";
+            s += skipped_[i].label();
+        }
+        s += "）";
+    }
+    if (!last_confirmed_.empty()) {
+        s += "，最后确认 " + last_confirmed_;
+    }
+    s += "。";
+    return s;
+}
+
+void FlowerPlacementRunner::run_impl(const JsonValue& params, FlowerPlacementResult& res) {
+    if (!params.is_object()) {
+        throw PlacementFailure("请从花朵工作台启动。");
+    }
+    const std::string mode = params.find("mode") ? params.find("mode")->as_string() : "";
+
+    if (mode == "place") {
+        int r = 0, c = 0;
+        if (params.find("rows") && params.find("cols") &&
+            is_strict_int(*params.find("rows"), r) && is_strict_int(*params.find("cols"), c) &&
+            std::max(r, c) > kFlowerMaxPlacementSide) {
+            throw PlacementFailure("当前阵型为 " + std::to_string(r) + "×" + std::to_string(c) +
+                                   "，自动摆阵最多支持 " + std::to_string(kFlowerMaxPlacementSide) + "×" +
+                                   std::to_string(kFlowerMaxPlacementSide) + "。请将行数和列数都调到 " +
+                                   std::to_string(kFlowerMaxPlacementSide) + " 以内。");
+        }
+    }
+
+    if (ctx_.resolver == nullptr || !vision_.load_from_resolver(*ctx_.resolver)) {
+        throw PlacementFailure("未能加载花朵识别资源（flower_inventory / flower_ui）。");
+    }
+
+    Image frame = capture_norm();
+    if (mode == "scan") {
+        const std::string scan_id = params.find("scan_id") ? params.find("scan_id")->as_string() : "";
+        Image flowers = open_flowers(std::move(frame), false);
+        log("正在扫描花卉栏，合计各花色的花苞与花株。");
+        const auto stock = read_inventory(std::move(flowers), nullptr);
+        if (stock.empty()) {
+            throw PlacementFailure("没有识别到可靠的花卉数量，未更新看板。");
+        }
+        JsonValue counts_obj = JsonValue::object();
+        int total = 0;
+        for (const auto& [name, cnt] : stock) {
+            counts_obj.set(name, cnt);
+            total += cnt;
+        }
+        JsonValue out = JsonValue::object();
+        out.set("id", scan_id);
+        out.set("counts", std::move(counts_obj));
+        if (unreadable_ > 0) {
+            out.set("unreadable", unreadable_);
+        }
+        if (!data_dir_.empty()) {
+            (void)write_json_atomic(data_dir_ / "config" / "flower_scan.json", out);
+        }
+        res.scanned_species = static_cast<int>(stock.size());
+        res.scanned_total = total;
+        res.message = "已识别 " + std::to_string(stock.size()) + " 种花色，共 " +
+                      std::to_string(total) + " 株。";
+        log(res.message);
+        return;
+    }
+
+    if (mode != "place") {
+        throw PlacementFailure("请从花朵工作台启动。");
+    }
+
+    auto parsed_targets = parse_flower_targets(params, vision_.names());
+    if (!parsed_targets.ok()) {
+        throw PlacementFailure(parsed_targets.error);
+    }
+    std::vector<FlowerTarget> targets = std::move(parsed_targets.value);
+
+    int rows = 0, cols = 0;
+    (void)is_strict_int(*params.find("rows"), rows);
+    (void)is_strict_int(*params.find("cols"), cols);
+    layout_cols_ = cols;
+
+    // 先校验 reserve 参数范围，避免 restart=true 搭配非法 reserve 时提前清空断点。
+    std::map<std::string, int> reserve_map;
+    if (const auto* res_v = params.find("reserve"); res_v != nullptr && !res_v->is_null()) {
+        if (!res_v->is_object()) {
+            throw PlacementFailure("预留母株数量无效。");
+        }
+        for (const auto& [k, v] : res_v->as_object()) {
+            int n = -1;
+            if (!is_strict_int(v, n) || n < 0 || n > 99) {
+                throw PlacementFailure("预留母株数量无效。");
+            }
+            reserve_map[k] = n;
+        }
+    }
+
+    const bool track = params.find("track") != nullptr && params.find("track")->is_bool() &&
+                       params.find("track")->as_bool();
+    const bool resume = params.find("resume") != nullptr && params.find("resume")->is_bool() &&
+                        params.find("resume")->as_bool();
+    const bool restart = params.find("restart") != nullptr && params.find("restart")->is_bool() &&
+                         params.find("restart")->as_bool();
+    if ((resume || restart) && !track) {
+        throw PlacementFailure("恢复或清场重摆需要启用进度记录。");
+    }
+    if (track) {
+        checkpoint_enabled_ = true;
+        checkpoint_layout_ = build_layout_json(params);
+        checkpoint_path_ = data_dir_ / "config" / "flower_progress.json";
+        auto rem = flower_prepare_resume_checkpoint(checkpoint_path_, params, targets, confirmed_);
+        if (!rem.ok()) {
+            throw PlacementFailure(rem.error);
+        }
+        if (resume) {
+            log("继续摆放，已确认 " + std::to_string(confirmed_.size()) +
+                " 株，重新定位地图并检查剩余 " + std::to_string(rem.value.size()) + " 株库存。");
+        }
+        targets = std::move(rem.value);
+    }
+
+    std::map<std::string, int> required;
+    for (const auto& t : targets) required[t.name] += 1;
+    for (const auto& [k, n] : reserve_map) {
+        if (required.count(k)) {
+            required[k] += n;
+        }
+    }
+
+    Image flowers = open_flowers(std::move(frame), true);
+    log("正在核对整阵所需的 " + std::to_string(required.size()) + " 种花色，共 " +
+        std::to_string(targets.size()) + " 株。");
+    (void)read_inventory(std::move(flowers), &required);
+    log("整阵库存充足。");
+
+    const int client_w = (ctx_.mapper != nullptr && ctx_.mapper->frame_width() > 0)
+                             ? ctx_.mapper->frame_width()
+                             : 1280;
+    const int client_h = (ctx_.mapper != nullptr && ctx_.mapper->frame_height() > 0)
+                             ? ctx_.mapper->frame_height()
+                             : 720;
+    pickup_side_ = flower_pickup_side_margin(client_w);
+    drag_top_ = flower_drag_top_limit(client_h, false);
+    drag_bottom_ = 720 - flower_drag_margin(client_h);
+
+    prepare_camera();
+
+    std::vector<bool> obstacles;
+    if (const auto* obs_v = params.find("obstacles"); obs_v && obs_v->is_array()) {
+        obstacles.reserve(obs_v->as_array().size());
+        for (const auto& o : obs_v->as_array()) {
+            obstacles.push_back(o.is_bool() ? o.as_bool() : (o.is_number() && o.as_double() != 0.0));
+        }
+    }
+    std::set<std::string> preferred;
+    for (const auto& [name, _] : required) preferred.insert(name);
+
+    const auto sites = find_site(rows, cols, obstacles, preferred);
+    for (const auto& t : targets) {
+        const auto& pos = sites[static_cast<std::size_t>(t.row * cols + t.col)];
+        if (pos && !flower_can_preview(*pos, *preview_grid_, drag_top_, drag_bottom_)) {
+            throw PlacementFailure(t.label() + "校准后无法安全拖入，请调整视角。尚未摆放。");
+        }
+    }
+
+    log("定位完成，优先摆放当前页的花，再就近翻页。请保持镜头不动。");
+    std::vector<std::pair<FlowerTarget, Point>> pending;
+    for (const auto& t : targets) {
+        const auto& pos = sites[static_cast<std::size_t>(t.row * cols + t.col)];
+        if (!pos) {
+            skip_target(t);
+        } else {
+            pending.emplace_back(t, *pos);
+        }
+    }
+
+    while (!pending.empty()) {
+        PETIT_OP_ROUND(ctx_);
+        Image base = park();
+        check_camera(base);
+        map_frame_ = base;
+        const FlowerStack source = find_stack(pending, std::move(base));
+        auto it = std::find_if(pending.begin(), pending.end(),
+                               [&](const auto& item) { return item.first.name == source.name; });
+        if (it == pending.end()) {
+            throw PlacementFailure("未找到匹配的待摆花格。");
+        }
+        const FlowerTarget target = it->first;
+        const Point pos = it->second;
+        pending.erase(it);
+        if (!place_one(target, pos, source)) {
+            skip_target(target);
+        }
+    }
+
+    if (checkpoint_enabled_ && skipped_.empty()) {
+        confirmed_.clear();
+        save_progress(nullptr);
+    }
+    log("完成，" + format_progress());
+}
+
+} // namespace flower_place_detail
+
+FlowerPlacementResult run_flower_placement(TaskContext& ctx,
+                                           std::string_view params_json,
+                                           const std::filesystem::path& data_dir_override) {
+    const auto parsed = parse_json(params_json.empty() ? "{}" : params_json);
+    if (!parsed.ok()) {
+        FlowerPlacementResult res{};
+        res.ok = false;
+        res.message = "已停止。摆阵参数 JSON 格式无效。";
+        ctx.emit_log("【自动摆阵】" + res.message);
+        return res;
+    }
+    std::filesystem::path data_dir = data_dir_override;
+    if (data_dir.empty() && ctx.resolver != nullptr) {
+        data_dir = ctx.resolver->overrides_root();
+    }
+    flower_place_detail::FlowerPlacementRunner runner(ctx, data_dir);
+    return runner.run(parsed.value);
+}
+
+} // namespace petit

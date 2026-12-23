@@ -64,6 +64,16 @@ void test_config_validation() {
     err.clear();
     (void)petit::RhythmChallengeConfig::from_json(R"({"rounds":"abc"})", &err);
     EXPECT_TRUE(!err.empty());
+
+    // L3 节奏音频开关配置解析（Wave P1 交接验证）
+    const auto assist_def = petit::ExplorationAssistConfig::from_json("");
+    EXPECT_TRUE(assist_def.enable_rhythm_audio);
+    const auto assist_off = petit::ExplorationAssistConfig::from_json(R"({"enable_rhythm_audio":false})");
+    EXPECT_TRUE(!assist_off.enable_rhythm_audio);
+    const auto rhythm_def = petit::AutoRhythmConfig::from_json("");
+    EXPECT_TRUE(rhythm_def.enable_rhythm_audio);
+    const auto rhythm_off = petit::AutoRhythmConfig::from_json(R"({"enable_rhythm_audio":false})");
+    EXPECT_TRUE(!rhythm_off.enable_rhythm_audio);
 }
 
 void test_screen_state_detection() {
@@ -87,7 +97,6 @@ void test_screen_state_detection() {
 }
 
 void test_yellow_selected_gate() {
-    // 纯黄色 BGR=(0, 220, 240) -> HSV H~28, S=255, V=240（应命中 > 38%）
     petit::Image yellow_img(100, 40, 3);
     for (int y = 0; y < yellow_img.height(); ++y) {
         auto* row = yellow_img.row(y);
@@ -99,7 +108,6 @@ void test_yellow_selected_gate() {
     }
     EXPECT_TRUE(petit::is_rhythm_yellow_selected(yellow_img.view(), petit::Rect{0, 0, 100, 40}));
 
-    // 灰白色 BGR=(200, 200, 200) -> S=0（不应命中）
     petit::Image gray_img(100, 40, 3);
     for (int y = 0; y < gray_img.height(); ++y) {
         auto* row = gray_img.row(y);
@@ -115,12 +123,10 @@ void test_yellow_selected_gate() {
 void test_sign_search_scan_center_and_recovery() {
     petit::RhythmSignSearch search;
     petit::Image blank(640, 360, 3);
-    // 无模板时水平扫描 dx=360
     const auto scan_move = search.next_move(blank.view());
     EXPECT_TRUE(scan_move.dx == 360);
     EXPECT_TRUE(scan_move.forward == 0.0);
 
-    // 注入 40x60 纹理模板，放在画面正中 (x=300, y=150 -> center=320, offset=0.0)
     petit::Image tpl = make_textured_patch(40, 60);
     search.add_template(tpl);
     petit::Image centered_scene(640, 360, 3);
@@ -137,7 +143,6 @@ void test_sign_search_scan_center_and_recovery() {
     EXPECT_TRUE(fwd_move.dx == 0);
     EXPECT_TRUE(std::abs(fwd_move.forward - 1.0) < 1e-6);
 
-    // 放在右侧 (x=460 -> center=480, offset=+0.25 -> dx=300)
     search.reset();
     petit::Image right_scene(640, 360, 3);
     for (int y = 0; y < tpl.height(); ++y) {
@@ -153,7 +158,6 @@ void test_sign_search_scan_center_and_recovery() {
     EXPECT_TRUE(turn_move.forward == 0.0);
     EXPECT_TRUE(turn_move.dx == 300);
 
-    // 下一帧展牌消失 -> 触发回扫序列 [-100, +200, -100]
     const auto r1 = search.next_move(blank.view());
     const auto r2 = search.next_move(blank.view());
     const auto r3 = search.next_move(blank.view());

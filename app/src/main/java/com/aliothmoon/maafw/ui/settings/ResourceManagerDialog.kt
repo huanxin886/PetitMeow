@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
+import com.aliothmoon.maafw.domain.ResolvedResource
 import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
@@ -46,11 +47,12 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val DIALOG_SAMPLE_LIMIT = 5
 
@@ -65,6 +67,9 @@ internal fun ResourceManagerDialog(
     locked: Boolean,
     onRestoreFullBundled: () -> Unit,
     onReportChanged: (ResourceInspectionReport) -> Unit = {},
+    resources: List<ResolvedResource> = emptyList(),
+    selectedResourceName: String? = null,
+    onSelectResource: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -78,8 +83,15 @@ internal fun ResourceManagerDialog(
     var report by remember { mutableStateOf<ResourceInspectionReport?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
+    var hotfixRefreshSignal by remember { mutableStateOf(0) }
+    // 单一原子写锁：防止同一帧双点或跨子区并发重入磁盘写入，由本弹窗与两个热更子区共享
+    val writeLock = remember { AtomicBoolean(false) }
     val busy = scanning || working
     val writeEnabled = !busy && !locked
+
+    fun tryAcquireWrite(): Boolean = tryAcquireWriteLock(writeEnabled, writeLock) { working = it }
+
+    fun releaseWrite() = releaseWriteLock(writeLock) { working = it }
 
     fun runInspect() {
         if (busy) return
@@ -116,6 +128,7 @@ internal fun ResourceManagerDialog(
             report = next
             onReportChanged(next)
         }
+        hotfixRefreshSignal++
     }
 
     LaunchedEffect(Unit) {
@@ -142,8 +155,7 @@ internal fun ResourceManagerDialog(
     val importPackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null || !writeEnabled) return@rememberLauncherForActivityResult
-        working = true
+        if (uri == null || !tryAcquireWrite()) return@rememberLauncherForActivityResult
         scope.launch {
             try {
                 // 持 RunLauncher.whenIdle 投递闸门完成资源替换与重载，防止并发起跑读到半替换目录
@@ -175,9 +187,19 @@ internal fun ResourceManagerDialog(
                             report = next
                             onReportChanged(next)
                         }
+                        hotfixRefreshSignal++
+                        val toastText = if (info.installedAsHotfix) {
+                            context.getString(
+                                R.string.hotfix_toast_install_success_fmt,
+                                info.hotfixVersion.orEmpty(),
+                                info.fileCount,
+                            )
+                        } else {
+                            context.getString(R.string.settings_respack_import_success, info.fileCount)
+                        }
                         Toast.makeText(
                             context,
-                            context.getString(R.string.settings_respack_import_success, info.fileCount),
+                            toastText,
                             Toast.LENGTH_LONG,
                         ).show()
                     },
@@ -190,7 +212,7 @@ internal fun ResourceManagerDialog(
                     },
                 )
             } finally {
-                working = false
+                releaseWrite()
             }
         }
     }
@@ -198,7 +220,7 @@ internal fun ResourceManagerDialog(
     OpaqueTheme {
         AlertDialog(
             onDismissRequest = { if (!working) onDismiss() },
-            title = { Text(stringResource(R.string.resmgr_dialog_title)) },
+            title = { Text(stringResource(R.string.home_builtin_resources)) },
             text = {
                 Column(
                     modifier = Modifier
@@ -229,6 +251,28 @@ internal fun ResourceManagerDialog(
                                 modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
                             )
                         }
+                    }
+
+                    // 多服务器/资源预设时收口到统一内置资源弹窗内切换，保持首页概览卡单入口精简
+                    if (resources.size > 1 && onSelectResource != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_resource),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            MaaSingleChoiceFlow(
+                                options = resources.map { it.name to it.label },
+                                selected = selectedResourceName.orEmpty(),
+                                enabled = writeEnabled,
+                                onSelect = onSelectResource,
+                            )
+                        }
+                        HorizontalDivider()
                     }
 
                     report?.let { snap ->
@@ -278,6 +322,28 @@ internal fun ResourceManagerDialog(
 
                     HorizontalDivider()
 
+                    HotfixUpdateSection(
+                        busy = busy,
+                        writeEnabled = writeEnabled,
+                        writeLock = writeLock,
+                        refreshSignal = hotfixRefreshSignal,
+                        onWorkingChange = { working = it },
+                        onRefreshAfterMutation = { refreshAfterMutation() },
+                    )
+
+                    HorizontalDivider()
+
+                    ModelHotfixSection(
+                        busy = busy,
+                        writeEnabled = writeEnabled,
+                        writeLock = writeLock,
+                        refreshSignal = hotfixRefreshSignal,
+                        onWorkingChange = { working = it },
+                        onRefreshAfterMutation = { refreshAfterMutation() },
+                    )
+
+                    HorizontalDivider()
+
                     // 操作按钮区
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -293,8 +359,7 @@ internal fun ResourceManagerDialog(
 
                         MaaButton(
                             onClick = {
-                                if (!writeEnabled) return@MaaButton
-                                working = true
+                                if (!tryAcquireWrite()) return@MaaButton
                                 scope.launch {
                                     try {
                                         val result = runLauncher.whenIdle {
@@ -325,7 +390,7 @@ internal fun ResourceManagerDialog(
                                             },
                                         )
                                     } finally {
-                                        working = false
+                                        releaseWrite()
                                     }
                                 }
                             },
@@ -338,8 +403,7 @@ internal fun ResourceManagerDialog(
                         if (report?.source == ResourceSource.CUSTOM) {
                             MaaOutlinedButton(
                                 onClick = {
-                                    if (!writeEnabled) return@MaaOutlinedButton
-                                    working = true
+                                    if (!tryAcquireWrite()) return@MaaOutlinedButton
                                     scope.launch {
                                         try {
                                             val result = runLauncher.whenIdle {
@@ -371,7 +435,7 @@ internal fun ResourceManagerDialog(
                                                 },
                                             )
                                         } finally {
-                                            working = false
+                                            releaseWrite()
                                         }
                                     }
                                 },
@@ -384,8 +448,7 @@ internal fun ResourceManagerDialog(
 
                         MaaOutlinedButton(
                             onClick = {
-                                if (!writeEnabled) return@MaaOutlinedButton
-                                working = true
+                                if (!tryAcquireWrite()) return@MaaOutlinedButton
                                 scope.launch {
                                     try {
                                         val result = runLauncher.whenIdle {
@@ -402,7 +465,7 @@ internal fun ResourceManagerDialog(
                                                         op.deletedObsoleteFiles,
                                                         op.deletedTempEntries,
                                                         op.prunedEmptyDirs,
-                                                        formatResourceBytes(op.freedBytes),
+                                                        formatTransferBytes(op.freedBytes),
                                                     ),
                                                     Toast.LENGTH_LONG,
                                                 ).show()
@@ -416,7 +479,7 @@ internal fun ResourceManagerDialog(
                                             },
                                         )
                                     } finally {
-                                        working = false
+                                        releaseWrite()
                                     }
                                 }
                             },
@@ -522,8 +585,8 @@ private fun ResourceOverviewCard(report: ResourceInspectionReport) {
             Text(
                 text = stringResource(
                     R.string.resmgr_storage_summary,
-                    formatResourceBytes(report.diskManagedTotalBytes),
-                    formatResourceBytes(report.bundledTotalBytes),
+                    formatTransferBytes(report.diskManagedTotalBytes),
+                    formatTransferBytes(report.bundledTotalBytes),
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -644,13 +707,4 @@ private fun ResourceSamplesBlock(report: ResourceInspectionReport) {
             }
         }
     }
-}
-
-private fun formatResourceBytes(bytes: Long): String {
-    if (bytes < 1024L) return "${bytes.coerceAtLeast(0L)} B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
-    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

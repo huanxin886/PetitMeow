@@ -228,7 +228,6 @@ int main() {
         petit::HarvestToastOcr hook;
         hook.set_catalog(cat);
 
-        // 仅含好友副行的 Toast 槽位应被跳过（返回 nullopt）
         std::vector<petit::OcrHit> friend_only_hits = {
             petit::OcrHit{"盘鲍", petit::Rect{80, 390, 90, 22}, 0.95},
             petit::OcrHit{"好友小明钓获", petit::Rect{82, 416, 130, 18}, 0.90},
@@ -236,7 +235,6 @@ int main() {
         const auto friend_obs = hook.parse_ocr_hits(friend_only_hits, "shore", "toast", 1.0);
         expect_true(!friend_obs.has_value(), "friend subline toast should be filtered out");
 
-        // 同框存在好友槽位（上方）与玩家自己槽位（下方）时，过滤好友并保留玩家物种
         std::vector<petit::OcrHit> mixed_hits = {
             petit::OcrHit{"盘鲍", petit::Rect{80, 340, 90, 22}, 0.95},
             petit::OcrHit{"队友钓获", petit::Rect{82, 366, 95, 18}, 0.90},
@@ -248,7 +246,6 @@ int main() {
             expect_eq_str(mixed_obs->canonical_name, "兰花螳螂", "mixed hits should pick player species");
         }
 
-        // 像素级判断：普通空白帧不是好友卡片；上移白字 + 下方暗灰副行应识别为好友提示卡
         petit::CoordMapper mapper(1280, 720);
         petit::Image normal_frame(1280, 720, 3);
         expect_true(!petit::HarvestToastOcr::is_friend_catch_toast(
@@ -266,7 +263,6 @@ int main() {
                 }
             }
         };
-        // 暗底药丸（v=70），上方偏移白字（y in [386,396), v=235），左下灰字副行（y in [409,416), v=165）
         fill_rect(68, 382, 220, 423, 70);
         fill_rect(76, 387, 130, 395, 235);
         fill_rect(76, 410, 120, 415, 165);

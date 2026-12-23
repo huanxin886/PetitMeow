@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.runner
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.NotificationRunPermit
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -101,6 +102,8 @@ class RunContext(
     /** 本轮运行日志；单测可传 [DiscardingRunJournal] */
     val journal: RunJournal,
     val executionId: String = UUID.randomUUID().toString(),
+    val traceId: String = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId(),
+    val spanId: String = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId(),
 ) {
     /**
      * 本轮被时长上限停下；结局与手动停同为 [ExecutionResult.Cancelled]，收尾靠它把两者分开

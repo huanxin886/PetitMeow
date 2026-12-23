@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -45,12 +46,12 @@ import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -98,7 +99,7 @@ class AndroidCapabilityPlatform(
 ) : CapabilityPlatform {
 
     private val appContext: Context = context.applicationContext
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     override fun appFilesRoot(): File =
         appContext.getExternalFilesDir(null) ?: AppPaths.ROOT
@@ -594,16 +595,11 @@ class AndroidCapabilityPlatform(
                 }
                 val compressFmt = if (format == "jpeg") Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
                 val q = if (format == "jpeg") quality.coerceIn(1, 100) else 100
-                outFile.parentFile?.mkdirs()
-                val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
-                val ok = tmp.outputStream().use { current.compress(compressFmt, q, it) }
-                if (!ok) {
-                    tmp.delete()
-                    throw IOException("Failed to encode processed frame")
+                val writeRes = AtomicFileStore.writeStreamAtomic(target = outFile, maintainBackup = false) { out ->
+                    current.compress(compressFmt, q, out)
                 }
-                if (!tmp.renameTo(outFile)) {
-                    outFile.outputStream().use { out -> tmp.inputStream().use { it.copyTo(out) } }
-                    tmp.delete()
+                if (!writeRes.ok) {
+                    throw IOException(writeRes.errorMessage ?: "Failed to encode processed frame", writeRes.cause)
                 }
                 current.width to current.height
             } finally {

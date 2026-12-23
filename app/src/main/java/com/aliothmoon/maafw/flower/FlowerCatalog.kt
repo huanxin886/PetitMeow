@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw.flower
 
-import kotlinx.serialization.json.Json
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,7 +16,7 @@ import kotlin.math.min
  */
 object FlowerCatalog {
 
-    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val lenientJson = AppJson.Lenient
 
     /** 好友帮浇水 1~4 次官方加成百分比（BFlowerGuestWaterParticipCfg） */
     val GUEST_WATER_BONUS_PCT: IntArray = intArrayOf(0, 10, 25, 35, 45)

@@ -2,11 +2,14 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import okhttp3.Response
 import timber.log.Timber
@@ -29,19 +32,40 @@ class QmsgProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
-    ): NotificationSendResult = sendInternal(
-        msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
-        settings = frozenSettings ?: settingsManager.current(),
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
     )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
+    ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
+        return sendInternal(
+            msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
+            settings = frozenSettings ?: settingsManager.current(),
+        )
+    }
 
     private suspend fun sendInternal(msg: String, settings: NotificationSettings): NotificationSendResult {
         val server = settings.qmsgServer.takeIf { it.isNotBlank() }?.trimEnd('/')
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_qmsg_server_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         val key = settings.qmsgKey.takeIf { it.isNotBlank() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_qmsg_key_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         val body = providerJson.encodeToString(
             QmsgRequest(
@@ -51,11 +75,16 @@ class QmsgProvider(
             ),
         )
 
-        return runCatching {
+        return try {
             httpClient.post("$server/jsend/$key", body).use { it.toQmsgResult(id) }
-        }.getOrElse {
-            Timber.e(it, "Qmsg send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Qmsg send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 
@@ -71,7 +100,7 @@ internal fun Response.toQmsgResult(channel: String): NotificationSendResult {
     val responseBody = body.string()
     val parsed = runCatching { providerJson.decodeFromString<QmsgResponse>(responseBody) }.getOrNull()
     if (isSuccessful && parsed?.success == true) return NotificationSendResult.Success
-    Timber.w("%s rejected: HTTP %d, body=%s", channel, code, responseBody)
+    Timber.w("%s rejected: HTTP %d, parsedSuccess=%s", channel, code, parsed?.success?.toString() ?: "non_json")
     // 业务失败也是 HTTP 200，原因在 reason 里；只报状态码等于没报
     val reason = listOfNotNull(parsed?.reason, parsed?.message).firstOrNull { it.isNotBlank() }
     return NotificationSendResult.Failed(
@@ -80,6 +109,7 @@ internal fun Response.toQmsgResult(channel: String): NotificationSendResult {
         } else {
             uiTextOf(R.string.notification_err_http_status, code)
         },
+        evidenceOverride = DeliveryEvidence.Failed("http_$code"),
     )
 }
 

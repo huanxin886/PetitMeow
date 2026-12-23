@@ -1,6 +1,10 @@
 package com.aliothmoon.maafw.project
 
-import kotlinx.serialization.json.Json
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.crypto.sha256WithSize
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -69,7 +73,7 @@ data class PiManifest(
 
         private const val HASH_BUFFER_BYTES = 64 * 1024
 
-        private val parserJson = Json { ignoreUnknownKeys = true }
+        private val parserJson = AppJson.Lenient
 
         /** 与 build-logic `buildPiManifestFromZip` 逐字节一致的清单指纹算法 */
         fun computeManifestSha256(sortedEntries: List<PiManifestEntry>): String {
@@ -153,35 +157,20 @@ data class PiManifest(
 
         /** 原子写盘，避免中途掉电留下半截 JSON */
         fun writeAtomically(file: File, manifest: PiManifest) {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            val encoded = toJson(manifest)
-            tmp.writeText(encoded, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                // Windows 或部分 FUSE 存储上 renameTo 不覆盖已存在目标，回退直接覆盖再清理临时文件
-                file.writeText(encoded, Charsets.UTF_8)
-                tmp.delete()
-            }
+            AtomicFileStore.writeTextAtomicOrThrow(
+                target = file,
+                content = toJson(manifest),
+                maintainBackup = false,
+            )
         }
 
         fun sha256OfFile(file: File): Pair<Long, String> =
             file.inputStream().use(::sha256OfStream)
 
-        fun sha256OfStream(input: InputStream): Pair<Long, String> {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(HASH_BUFFER_BYTES)
-            var total = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
-                total += read
-            }
-            return total to digest.digest().toLowerHex()
-        }
+        fun sha256OfStream(input: InputStream): Pair<Long, String> =
+            sha256WithSize(input, HASH_BUFFER_BYTES)
 
-        fun sha256OfBytes(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex()
+        fun sha256OfBytes(bytes: ByteArray): String = sha256Hex(bytes)
 
         /** 扫描磁盘目录构建受管清单（始终排除受保护根条目如 `overrides/`） */
         fun buildFromDirectory(piRoot: File, includedRoots: Set<String>? = null): PiManifest {
@@ -255,15 +244,29 @@ data class PiManifest(
     }
 }
 
-internal fun ByteArray.toLowerHex(): String = buildString(size * 2) {
-    for (b in this@toLowerHex) {
-        val v = b.toInt() and 0xFF
-        append(HEX_CHARS_LOWER[v ushr 4])
-        append(HEX_CHARS_LOWER[v and 0x0F])
-    }
-}
-
-private const val HEX_CHARS_LOWER = "0123456789abcdef"
-
 /** 串行化外部存储 `AppPaths.ROOT` 下 PI 安装、同步、热导入与清理，防并发删掉活跃 staging 目录 */
 internal object PiStorageLock
+
+/** 共享 PI 元数据文本原子写盘（`pi.roots`/`pi.source`/`pi.version`/`pi.custom_base_version` 共用）。 */
+@Throws(IOException::class)
+internal fun writePiMetadataAtomically(file: File, content: String) {
+    if (content.isBlank()) {
+        if (file.isDirectory) throw IOException("Metadata path is a directory: ${file.absolutePath}")
+        file.parentFile?.mkdirs()
+        file.writeText(content, Charsets.UTF_8)
+        return
+    }
+    AtomicFileStore.writeTextAtomicOrThrow(target = file, content = content, maintainBackup = false)
+}
+
+/** 共享 PI 元数据字节原子写盘（资源包回滚恢复旧元数据快照时使用）。 */
+@Throws(IOException::class)
+internal fun writePiMetadataBytesAtomically(file: File, bytes: ByteArray) {
+    if (bytes.isEmpty()) {
+        if (file.isDirectory) throw IOException("Metadata path is a directory: ${file.absolutePath}")
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+        return
+    }
+    AtomicFileStore.writeBytesAtomicOrThrow(target = file, bytes = bytes, maintainBackup = false)
+}

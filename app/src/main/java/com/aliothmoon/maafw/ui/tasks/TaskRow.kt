@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
+import com.aliothmoon.maafw.domain.TaskMaturity
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -134,7 +135,8 @@ internal fun TaskRow(
         label = "dragElevation",
     )
     val isFailed = lastRunInfo?.status == RunLogTaskStatus.Failed
-    val showMetaRow = groupMeta != null || lastRunInfo != null
+    val hasMaturityBadge = task.maturity != TaskMaturity.STABLE
+    val showMetaRow = groupMeta != null || lastRunInfo != null || hasMaturityBadge
 
     MaaCard(
         modifier = modifier
@@ -203,6 +205,9 @@ internal fun TaskRow(
                                 containerColor = meta.tone.container,
                                 showDot = true,
                             )
+                        }
+                        if (hasMaturityBadge) {
+                            TaskMaturityBadge(maturity = task.maturity)
                         }
                         lastRunInfo?.let { info ->
                             val (statusText, fg, bg) = taskStatusBadgeStyle(info.status)

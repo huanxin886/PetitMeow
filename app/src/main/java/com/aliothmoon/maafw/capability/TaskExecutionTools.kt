@@ -20,6 +20,7 @@ import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.WhenBusy
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -487,30 +488,39 @@ private fun applySessionAndRedeemOverrides(
     val sessionPatches = buildSessionOverridePatches(platform)
     val rawCsv = platform.redeemCodeStore.rawCustomCsv()
     val updated = plan.tasks.map { rt ->
-        val patches = buildList {
+        val rawPatches = buildList {
             addAll(rt.pipelineOverrides)
             if (rt.taskName == REDEEM_TASK_NAME && rawCsv.isNotEmpty()) {
+                val targetNode = RunPlanBuilder.REDEEM_ACTION_NODE
                 val existingCsv = rt.pipelineOverrides.asReversed().firstNotNullOfOrNull { patch ->
-                    val entryObj = patch[rt.entry] as? JsonObject ?: return@firstNotNullOfOrNull null
-                    val paramObj = entryObj["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
+                    val nodeObj = patch[targetNode] as? JsonObject ?: return@firstNotNullOfOrNull null
+                    val paramObj = nodeObj["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
                     (paramObj["custom_codes"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 }.orEmpty()
-                val combined = listOf(existingCsv, rawCsv).filter { it.isNotBlank() }.joinToString(",")
-                add(
-                    buildJsonObject {
-                        put(
-                            rt.entry,
-                            buildJsonObject {
-                                put("custom_action_param", buildJsonObject { put("custom_codes", combined) })
-                            },
-                        )
-                    },
-                )
+                val combined = RunPlanBuilder.mergeRedeemCsvTokens(existingCsv, rawCsv)
+                if (combined.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put(
+                                targetNode,
+                                buildJsonObject {
+                                    put("custom_action_param", buildJsonObject { put("custom_codes", combined) })
+                                },
+                            )
+                        },
+                    )
+                }
             }
             addAll(sessionPatches)
             if (extraOverride != null && extraOverride.isNotEmpty()) add(extraOverride)
         }
-        rt.copy(pipelineOverrides = patches)
+        // 必须深合并为一个 patch，避免 MaaFramework 对 custom_action_param 整对象替换抹掉 use_builtin/online_codes/skip_codes。
+        val merged = if (rawPatches.size > rt.pipelineOverrides.size) {
+            PiPipelineDeepMerger.mergeWithBaseParams(emptyMap(), rawPatches)
+        } else {
+            rt.pipelineOverrides
+        }
+        rt.copy(pipelineOverrides = merged)
     }
     return plan.copy(tasks = updated)
 }

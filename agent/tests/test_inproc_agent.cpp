@@ -4,9 +4,12 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/log.hpp"
 #include "petit/inproc_agent_api.h"
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/ops.hpp"
 
 #define EXPECT_TRUE(cond)                                                                              \
     do {                                                                                               \
@@ -21,7 +24,10 @@ namespace {
 struct FakeRegistryState {
     std::vector<std::string> registered;
     std::vector<std::string> unregistered;
+    std::vector<std::string> registered_recos;
+    std::vector<std::string> unregistered_recos;
     int fail_on_index = -1;
+    int fail_on_reco_index = -1;
 };
 
 FakeRegistryState g_fake_state;
@@ -48,6 +54,7 @@ void MAA_CALL stub_str_destroy(MaaStringBuffer*) {}
 MaaBool MAA_CALL stub_str_empty(const MaaStringBuffer*) { return 1; }
 const char* MAA_CALL stub_str_get(const MaaStringBuffer*) { return ""; }
 MaaSize MAA_CALL stub_str_size(const MaaStringBuffer*) { return 0; }
+MaaBool MAA_CALL stub_str_set(MaaStringBuffer*, const char*) { return 1; }
 MaaTasker* MAA_CALL stub_ctx_tasker(const MaaContext*) { return nullptr; }
 MaaRecoId MAA_CALL stub_ctx_reco(MaaContext*, const char*, const char*, const MaaImageBuffer*) { return 0; }
 MaaController* MAA_CALL stub_tasker_ctrl(const MaaTasker*) { return nullptr; }
@@ -69,6 +76,20 @@ MaaBool MAA_CALL fake_res_register_action(MaaResource*, const char* name, MaaCus
 
 MaaBool MAA_CALL fake_res_unregister_action(MaaResource*, const char* name) {
     g_fake_state.unregistered.emplace_back(name ? name : "");
+    return 1;
+}
+
+MaaBool MAA_CALL fake_res_register_reco(MaaResource*, const char* name, MaaCustomRecognitionCallback, void*) {
+    if (g_fake_state.fail_on_reco_index >= 0 &&
+        static_cast<int>(g_fake_state.registered_recos.size()) == g_fake_state.fail_on_reco_index) {
+        return 0;
+    }
+    g_fake_state.registered_recos.emplace_back(name ? name : "");
+    return 1;
+}
+
+MaaBool MAA_CALL fake_res_unregister_reco(MaaResource*, const char* name) {
+    g_fake_state.unregistered_recos.emplace_back(name ? name : "");
     return 1;
 }
 
@@ -98,6 +119,7 @@ petit::MaaApiTable make_fake_inproc_api() {
     t.StringBufferIsEmpty = stub_str_empty;
     t.StringBufferGet = stub_str_get;
     t.StringBufferSize = stub_str_size;
+    t.StringBufferSet = stub_str_set;
     t.ContextGetTasker = stub_ctx_tasker;
     t.ContextRunRecognitionDirect = stub_ctx_reco;
     t.ContextRunRecognition = stub_ctx_reco;
@@ -109,6 +131,8 @@ petit::MaaApiTable make_fake_inproc_api() {
     t.ResourceSetOption = stub_res_set_opt;
     t.ResourceRegisterCustomAction = fake_res_register_action;
     t.ResourceUnregisterCustomAction = fake_res_unregister_action;
+    t.ResourceRegisterCustomRecognition = fake_res_register_reco;
+    t.ResourceUnregisterCustomRecognition = fake_res_unregister_reco;
     return t;
 }
 
@@ -133,10 +157,33 @@ void test_api_table_validation() {
     EXPECT_TRUE(full.has_common_api(&missing));
     EXPECT_TRUE(full.has_inproc_api(&missing));
     EXPECT_TRUE(!full.has_agent_server_api(&missing));
+
+    // 缺少 StringBufferSet 或 CustomRecognition 符号时，对应校验必须失败并报告准确符号名。
+    auto no_set = full;
+    no_set.StringBufferSet = nullptr;
+    missing.clear();
+    EXPECT_TRUE(!no_set.has_common_api(&missing));
+    EXPECT_TRUE(missing == "MaaStringBufferSet");
+
+    auto no_reg_reco = full;
+    no_reg_reco.ResourceRegisterCustomRecognition = nullptr;
+    missing.clear();
+    EXPECT_TRUE(!no_reg_reco.has_inproc_api(&missing));
+    EXPECT_TRUE(missing == "MaaResourceRegisterCustomRecognition");
+
+    auto no_unreg_reco = full;
+    no_unreg_reco.ResourceUnregisterCustomRecognition = nullptr;
+    missing.clear();
+    EXPECT_TRUE(!no_unreg_reco.has_inproc_api(&missing));
+    EXPECT_TRUE(missing == "MaaResourceUnregisterCustomRecognition");
 }
 
 void test_action_count_and_lifecycle() {
     EXPECT_TRUE(petit_agent_inproc_action_count() == 46);
+
+    std::size_t reco_count = 0;
+    const auto* recos = petit::agent_rt::get_registered_recognitions(reco_count);
+    EXPECT_TRUE(recos != nullptr && reco_count == 3u);
 
     g_fake_state = FakeRegistryState{};
     CapturedLogs logs;
@@ -160,10 +207,16 @@ void test_action_count_and_lifecycle() {
     EXPECT_TRUE(handle != nullptr);
     EXPECT_TRUE(g_fake_state.registered.size() == 46u);
     EXPECT_TRUE(g_fake_state.unregistered.empty());
+    EXPECT_TRUE(g_fake_state.registered_recos.size() == 3u);
+    EXPECT_TRUE(g_fake_state.registered_recos[0] == "PetitSafeClaimButtonReco");
+    EXPECT_TRUE(g_fake_state.registered_recos[1] == "PetitGiftBadgeReco");
+    EXPECT_TRUE(g_fake_state.registered_recos[2] == "PetitMeteorItemReco");
+    EXPECT_TRUE(g_fake_state.unregistered_recos.empty());
 
     bool saw_inproc_diag = false;
     for (const auto& [line, is_err] : logs.lines) {
-        if (!is_err && line.find("已进程内直连注册 46 个自定义 Action") != std::string::npos) {
+        if (!is_err &&
+            line.find("已进程内直连注册 46 个自定义 Action 与 3 个自定义 Recognition") != std::string::npos) {
             saw_inproc_diag = true;
         }
     }
@@ -173,6 +226,7 @@ void test_action_count_and_lifecycle() {
     petit_agent_inproc_reset_stop(handle);
     petit_agent_inproc_unregister(handle);
     EXPECT_TRUE(g_fake_state.unregistered.size() == 46u);
+    EXPECT_TRUE(g_fake_state.unregistered_recos.size() == 3u);
 }
 
 void test_partial_registration_rollback() {
@@ -192,6 +246,29 @@ void test_partial_registration_rollback() {
     EXPECT_TRUE(handle == nullptr);
     EXPECT_TRUE(g_fake_state.registered.size() == 5u);
     EXPECT_TRUE(g_fake_state.unregistered.size() == 5u);
+    EXPECT_TRUE(g_fake_state.registered_recos.empty());
+    EXPECT_TRUE(g_fake_state.unregistered_recos.empty());
+
+    // CustomRecognition 注册中途失败时，必须回滚全部已注册的 46 个 Action 与已注册的 Recognition。
+    g_fake_state = FakeRegistryState{};
+    g_fake_state.fail_on_reco_index = 1;
+    logs.lines.clear();
+    void* handle2 = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle2 == nullptr);
+    EXPECT_TRUE(g_fake_state.registered.size() == 46u);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 46u);
+    EXPECT_TRUE(g_fake_state.registered_recos.size() == 1u);
+    EXPECT_TRUE(g_fake_state.unregistered_recos.size() == 1u);
+    // 回滚必须清空全局 Logger 与 ModelDiagnostics 回调，不能向已释放的 session 派发日志。
+    const std::size_t log_count_after_rollback = logs.lines.size();
+    petit::common::Logger::instance().log(petit::common::LogLevel::Info, "rollback_probe", "should_not_reach_callback");
+    EXPECT_TRUE(logs.lines.size() == log_count_after_rollback);
 }
 
 void test_empty_env_json_clears_previous_managed_env() {
@@ -232,6 +309,60 @@ void test_empty_env_json_clears_previous_managed_env() {
     petit_agent_inproc_unregister(h2);
 }
 
+void test_onnx_scratch_release_memory() {
+    EXPECT_TRUE(petit_agent_inproc_action_count() == 46);
+
+    // 1. 直接验证 OnnxScratch::release_memory() 真正通过空容器 swap 归还堆容量（capacity() == 0）
+    petit::perception::onnx::OnnxScratch local_scratch;
+    local_scratch.resized_bgr = petit::Image(64, 64, 3, 128);
+    local_scratch.input_nchw.assign(1024u, 0.5f);
+    local_scratch.output_buf.assign(2048u, 0.25f);
+    local_scratch.output_shape = {1, 8, 256};
+    EXPECT_TRUE(!local_scratch.resized_bgr.empty());
+    EXPECT_TRUE(local_scratch.resized_bgr.data() != nullptr);
+    EXPECT_TRUE(local_scratch.input_nchw.capacity() >= 1024u);
+    EXPECT_TRUE(local_scratch.output_buf.capacity() >= 2048u);
+    EXPECT_TRUE(local_scratch.output_shape.capacity() >= 3u);
+
+    local_scratch.release_memory();
+    EXPECT_TRUE(local_scratch.resized_bgr.empty());
+    EXPECT_TRUE(local_scratch.resized_bgr.byte_size() == 0u);
+    EXPECT_TRUE(local_scratch.resized_bgr.data() == nullptr);
+    EXPECT_TRUE(local_scratch.input_nchw.empty() && local_scratch.input_nchw.capacity() == 0u);
+    EXPECT_TRUE(local_scratch.output_buf.empty() && local_scratch.output_buf.capacity() == 0u);
+    EXPECT_TRUE(local_scratch.output_shape.empty() && local_scratch.output_shape.capacity() == 0u);
+
+    // 2. 验证 petit_agent_inproc_unregister 析构 session 后顺手释放当前线程 TLS 暂存缓冲堆容量
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 88;
+    void* handle = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle != nullptr);
+
+    auto& tls = petit::perception::onnx::tls_onnx_scratch();
+    tls.resized_bgr = petit::Image(32, 32, 3, 64);
+    tls.input_nchw.assign(512u, 1.0f);
+    tls.output_buf.assign(512u, 2.0f);
+    tls.output_shape = {1, 4, 128};
+    EXPECT_TRUE(tls.input_nchw.capacity() >= 512u);
+    EXPECT_TRUE(tls.output_buf.capacity() >= 512u);
+    EXPECT_TRUE(tls.output_shape.capacity() >= 3u);
+
+    petit_agent_inproc_unregister(handle);
+    EXPECT_TRUE(tls.resized_bgr.empty());
+    EXPECT_TRUE(tls.resized_bgr.data() == nullptr);
+    EXPECT_TRUE(tls.input_nchw.empty() && tls.input_nchw.capacity() == 0u);
+    EXPECT_TRUE(tls.output_buf.empty() && tls.output_buf.capacity() == 0u);
+    EXPECT_TRUE(tls.output_shape.empty() && tls.output_shape.capacity() == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -239,6 +370,7 @@ int main() {
     test_action_count_and_lifecycle();
     test_partial_registration_rollback();
     test_empty_env_json_clears_previous_managed_env();
-    std::cout << "[test_inproc_agent] ALL PASSED (41 actions verified)\n";
+    test_onnx_scratch_release_memory();
+    std::cout << "[test_inproc_agent] ALL PASSED (46 actions + 3 recognitions verified)\n";
     return 0;
 }

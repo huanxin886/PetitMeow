@@ -489,22 +489,31 @@ fun IslandMapCanvas(
         }
     }
 
+    val canvasDesc = stringResource(
+        R.string.a11y_island_map_canvas_desc,
+        meta.displayName,
+        String.format(Locale.ROOT, "%.1f", viewport.zoom),
+    )
+    val zoomInLabel = stringResource(R.string.a11y_canvas_zoom_in)
+    val zoomOutLabel = stringResource(R.string.a11y_canvas_zoom_out)
+    val resetViewLabel = stringResource(R.string.a11y_canvas_reset_view)
+
     Box(
         modifier = modifier
             .background(palette.background)
             .semantics {
                 // U10：为非触控无障碍服务提供岛屿地图画布语义描述与缩放/重置快捷动作
-                contentDescription = "Island map canvas (${meta.displayName}, zoom=${"%.1f".format(viewport.zoom)}x)"
+                contentDescription = canvasDesc
                 customActions = listOf(
-                    CustomAccessibilityAction("Zoom in") {
+                    CustomAccessibilityAction(zoomInLabel) {
                         viewport.zoom = (viewport.zoom * 1.25f).coerceIn(0.6f, 8f)
                         true
                     },
-                    CustomAccessibilityAction("Zoom out") {
+                    CustomAccessibilityAction(zoomOutLabel) {
                         viewport.zoom = (viewport.zoom / 1.25f).coerceIn(0.6f, 8f)
                         true
                     },
-                    CustomAccessibilityAction("Reset view") {
+                    CustomAccessibilityAction(resetViewLabel) {
                         viewport.zoom = 1f
                         viewport.pan = Offset.Zero
                         true

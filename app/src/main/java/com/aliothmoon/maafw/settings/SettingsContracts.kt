@@ -7,10 +7,12 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
+import com.aliothmoon.maafw.update.HotfixUpdateCandidate
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.CdkVerification
 import com.aliothmoon.maafw.update.UpdateCheckResult
@@ -45,6 +47,8 @@ data class SettingsUiState(
     val previewSmoothnessMode: PreviewSmoothnessMode = PreviewSmoothnessMode.OFF,
     val multiAccountStatsEnabled: Boolean = true,
     val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
+    val experimentalTasksEnabled: Boolean = false,
+    val volumeKeyEmergencyStop: Boolean = true,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -73,6 +77,7 @@ data class InferenceSettingsUiState(
     val maxAllowedThreads: Int = 1,
     /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
+    val inferenceEp: InferenceEp = InferenceEp.AUTO,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
 ) {
@@ -114,6 +119,8 @@ data class UpdatePanelState(
     val errorMessage: UiText? = null,
     /** CDK 校验结果；到期时间只在内存里，进设置页与改 CDK 时各查一次 */
     val cdkStatus: CdkStatus = CdkStatus.None,
+    /** 启动自检发现的轻量资源热更候选（仅在用户开启 `autoCheckHotfix` 时检查并暴露，绝不自动下载安装） */
+    val availableHotfix: HotfixUpdateCandidate? = null,
 ) {
     val availableUpdate: UpdateCheckResult.UpdateAvailable?
         get() = checkResult as? UpdateCheckResult.UpdateAvailable
@@ -167,6 +174,7 @@ sealed interface SettingsIntent {
     data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
     data class SetInferenceThreads(val threads: Int, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetInferenceEp(val ep: InferenceEp, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetModelPrecision(
         val modelId: String,
         val precision: ModelPrecision,
@@ -209,6 +217,13 @@ sealed interface SettingsIntent {
         val interval: Int,
         val configurationLocked: Boolean = false,
     ) : SettingsIntent
+    data class SetExperimentalTasksEnabled(
+        val enabled: Boolean,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetVolumeKeyEmergencyStop(val enabled: Boolean) : SettingsIntent
+    /** 重置全部默认配置（含全局偏好、任务选项、壁纸/语言与实机框选校准，保留历史统计与 CDK） */
+    data object ResetAllDefaults : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

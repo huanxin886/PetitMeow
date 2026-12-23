@@ -1,17 +1,20 @@
 #include "test_framework.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
 #include "petit/bite_detector.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
-#include "petit/fish_onnx.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/redline_detector.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 
@@ -155,7 +158,7 @@ PETIT_TEST(BiteDetectorBrightDimAndFullBeachNoFullResFallback) {
     EXPECT_FALSE(st3.used_full_frame_full_res);
     EXPECT_EQ(st3.searched_area_px, 0);
 
-    // 4. 满屏亮金沙滩 + 真咬钩图标：必须走 0.5x 金字塔局部精搜找回且绝不全图全分辨率扫描。
+    // 4. 满屏亮金沙滩 + 真咬钩图标：必须走暗核快搜局部精验找回且绝不全图全分辨率扫描。
     blit_bgr(beach, tpl, 740, 360);
     petit::BiteDetectStats st4{};
     const auto hit4 = det.detect(beach.view(), mapper, &st4);
@@ -165,6 +168,16 @@ PETIT_TEST(BiteDetectorBrightDimAndFullBeachNoFullResFallback) {
     EXPECT_TRUE(hit4->from_pyramid);
     EXPECT_TRUE(st4.searched_area_px < 1120 * 620 / 4);
     EXPECT_TRUE(std::abs(hit4->box.x - 740) <= 3 && std::abs(hit4->box.y - 360) <= 3);
+
+    // 5. 纯亮黄噪点块（无深棕鱼钩核）：5x5 内部结构快筛直接拦截，searched_area_px == 0。
+    petit::Image noise_frame(1280, 720, 3);
+    noise_frame.fill_bgr(77, 143, 77);
+    noise_frame.fill_rect_bgr({500, 260, 48, 52}, 50, 169, 218);
+    noise_frame.fill_rect_bgr({508, 268, 32, 36}, 104, 213, 243);
+    petit::BiteDetectStats st5{};
+    const auto hit5 = det.detect(noise_frame.view(), mapper, &st5);
+    EXPECT_FALSE(hit5.has_value());
+    EXPECT_EQ(st5.searched_area_px, 0);
 }
 
 PETIT_TEST(RedLineDetectorPinkNonSunsetSunsetThickRejectAndLock) {
@@ -773,202 +786,139 @@ void draw_disk_bgr(petit::Image& img,
 
 } // namespace
 
-PETIT_TEST(CastButtonDimAndOuterWaveDetect) {
-    // 1. 复现实机暗光双环咬钩帧 1080p_t0088s（内环 BGR=(75,164,174) R=174<182，外波 BGR=(78,144,137)），
-    //    覆盖 720p / 1080p / 16:10 (vertical_scale=0.9) / 20:9 及自定义 overrides.cast_button。
-    struct Case {
-        int w;
-        int h;
-        bool custom_override;
-        bool use_bottom_anchor_16x10;
-    };
-    const std::vector<Case> cases = {
-        {1280, 720, false, false},
-        {1920, 1080, false, false},
-        {2560, 1600, false, false},
-        {2560, 1600, false, true},
-        {2400, 1080, false, false},
-        {1280, 720, true, false},
-    };
-    for (const auto& tc : cases) {
-        petit::CoordMapper mapper(tc.w, tc.h);
-        if (tc.custom_override) {
-            mapper.set_point_spec("cast_button", {petit::Anchor::BottomRight, -210.0, -240.0});
+PETIT_TEST(BiteDetectorRealBubbleNegativeIconsAndBobberPriority) {
+    // 1. 使用真实仓库资产 fishing/bite_icon.png 验证完整气泡（外金环 218,169,50 + 内淡黄 243,213,104 + 真实深棕鱼钩）
+    //    在绿水池塘背景下的精准检出与 bobber_hint 优先排序。
+    std::filesystem::path res_root;
+#ifdef PETIT_REPO_RESOURCE_DIR
+    if (std::filesystem::is_directory(PETIT_REPO_RESOURCE_DIR)) {
+        res_root = std::filesystem::path(PETIT_REPO_RESOURCE_DIR);
+    }
+#endif
+    if (res_root.empty()) {
+        std::filesystem::path cur = std::filesystem::current_path();
+        for (int i = 0; i < 6; ++i) {
+            const auto cand = cur / "resource" / "resource";
+            if (std::filesystem::is_regular_file(cand / "image" / "fishing" / "bite_icon.png")) {
+                res_root = cand;
+                break;
+            }
+            if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+            cur = cur.parent_path();
         }
-        const double s = mapper.scale();
-        const petit::Point center = tc.use_bottom_anchor_16x10
-                                        ? mapper.bottom_anchored_point("cast_stick_center")
-                                        : mapper.cast_stick_center();
-        petit::Image frame(tc.w, tc.h, 3);
-        frame.fill_bgr(86, 63, 11);
-        draw_annulus_bgr(frame, center.x, center.y, 57.0 * s, 75.0 * s, 75, 164, 174);
-        draw_annulus_bgr(frame, center.x, center.y, 99.0 * s, 108.0 * s, 78, 144, 137);
-
-        EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(frame.view(), mapper));
-        EXPECT_TRUE(petit::BiteDetector::cast_button_gold_ring_ratio(frame.view(), mapper) >= 0.90);
-
-        petit::CastButtonWatcher watcher;
-        const auto res = watcher.step(frame.view(), mapper, 10.0);
-        EXPECT_TRUE(watcher.lut_pixel_count() <= 290);
-        EXPECT_TRUE(res.triggered);
-        EXPECT_EQ(res.tier, petit::CastButtonWatchTier::Tier1Instant);
-        EXPECT_TRUE(res.ring_ratio >= 0.90);
-        EXPECT_TRUE(res.wave_ratio >= 0.80);
-        EXPECT_EQ(res.ring_quadrants, 4);
     }
-
-    // 2. 仅外扩暗黄波（无内金环）：基线稳定后连续 2 帧由 Tier2Confirmed 捕获。
-    {
-        petit::CoordMapper mapper(1280, 720);
-        const petit::Point c = mapper.cast_stick_center();
-        petit::Image calm(1280, 720, 3);
-        calm.fill_bgr(86, 63, 11);
-        petit::Image wave_only = calm.clone();
-        draw_annulus_bgr(wave_only, c.x, c.y, 97.0, 108.0, 78, 144, 137);
-
-        petit::CastButtonWatcher watcher;
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.05).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.14).triggered);
-        EXPECT_TRUE(watcher.baseline_ready());
-
-        const auto w1 = watcher.step(wave_only.view(), mapper, 0.17);
-        EXPECT_FALSE(w1.triggered);
-        EXPECT_EQ(w1.tier, petit::CastButtonWatchTier::Tier2Pending);
-        EXPECT_TRUE(w1.wave_ratio >= 0.80);
-
-        const auto w2 = watcher.step(wave_only.view(), mapper, 0.20);
-        EXPECT_TRUE(w2.triggered);
-        EXPECT_EQ(w2.tier, petit::CastButtonWatchTier::Tier2Confirmed);
-        EXPECT_EQ(w2.wave_quadrants, 4);
+    if (res_root.empty() || !std::filesystem::is_regular_file(res_root / "image" / "fishing" / "bite_icon.png")) {
+        return;
     }
+    petit::ResourceResolver resolver(res_root, std::filesystem::path{});
+    petit::BiteDetector det;
+    auto loaded = det.load_from_resolver(resolver, 1.0);
+    EXPECT_TRUE(loaded.ok() && loaded.value);
 
-    // 3. 无 bobber_hint 门控防单像素反光误拉起：孤立 1~2px 噪点不触发，真实咬钩簇 >=3 正常触发且 <2000 px。
-    {
-        petit::CoordMapper mapper(1280, 720);
-        petit::Image glint(1280, 720, 3);
-        glint.fill_bgr(165, 130, 60);
-        glint.set_bgr(610, 318, 25, 210, 252); // 恰好落在 58x28 网格点上的孤立单像素反光
-        const auto g_glint = petit::evaluate_bite_gate(glint.view(), mapper);
-        EXPECT_FALSE(g_glint.bobber_triggered);
-        EXPECT_FALSE(g_glint.triggered);
-        EXPECT_TRUE(g_glint.sampled_pixels < 2000);
-    }
-}
+    auto tpl_res = petit::load_png_file(res_root / "image" / "fishing" / "bite_icon.png");
+    EXPECT_TRUE(tpl_res.ok());
+    const petit::Image tpl_native = petit::to_bgr24(tpl_res.value.view());
+    const double tpl_scale = resolver.resolve_image_scale_factor("fishing/bite_icon.png");
+    const petit::Image tpl_720 =
+        (std::abs(tpl_scale - 1.0) > 1e-3)
+            ? petit::resize(tpl_native.view(),
+                            std::max(8, static_cast<int>(std::lround(tpl_native.width() * tpl_scale))),
+                            std::max(8, static_cast<int>(std::lround(tpl_native.height() * tpl_scale))),
+                            petit::InterpMode::Area)
+            : tpl_native.clone();
 
-PETIT_TEST(CastButtonFalsePositiveGuards) {
     petit::CoordMapper mapper(1280, 720);
-    const petit::Point c = mapper.cast_stick_center();
-    petit::Image calm(1280, 720, 3);
-    calm.fill_bgr(86, 63, 11);
+    petit::Image pond(1280, 720, 3);
+    pond.fill_bgr(77, 143, 77); // 实测池塘绿水背景
+    // 绘制实测比例外金圆 + 内淡黄圆并贴入按 720p 尺度缩放的真实 bite_icon.png 鱼钩中心。
+    const int bx = 540, by = 290;
+    draw_disk_bgr(pond, bx, by, 23.0, 50, 169, 218);
+    draw_disk_bgr(pond, bx, by, 16.0, 104, 213, 243);
+    blit_bgr(pond, tpl_720, bx - tpl_720.width() / 2, by - tpl_720.height() / 2);
 
-    // 1. 抛竿后 0~100ms 单帧中等亮度瞬态闪变：降入 Tier2Pending，第 2 帧回稳绝不误提。
+    petit::BiteDetectStats st{};
+    const auto hit = det.detect(pond.view(), mapper, &st, nullptr, nullptr, petit::Point{bx, by + 42});
+    EXPECT_TRUE(hit.has_value());
+    EXPECT_FALSE(st.used_dim_mode);
+    EXPECT_FALSE(st.used_full_frame_full_res);
+    EXPECT_TRUE(hit->cc_score >= 0.90);
+    EXPECT_TRUE(hit->sq_score >= 0.85);
+    EXPECT_TRUE(std::abs((hit->box.x + hit->box.w / 2) - bx) <= 4);
+    EXPECT_TRUE(std::abs((hit->box.y + hit->box.h / 2) - by) <= 4);
+
+    // 1b. 原生 1080p 分辨率（CoordMapper(1920, 1080)，ui_scale=1.5）贴入 1.5x 图标（39x51）同样精准命中。
     {
-        petit::CastButtonWatcher watcher;
-        petit::Image flash = calm.clone();
-        // 绘制约 62% 环段（< 0.72 过渡窗满环门槛，4 象限均有落点）。
-        for (int i = 0; i < 32; ++i) {
-            if (i % 5 == 0 || i % 5 == 1) continue; // ~60% 覆盖
-            const double ang = (2.0 * 3.14159265358979323846 * i) / 32.0;
-            const int px = static_cast<int>(std::lround(c.x + 72.0 * std::cos(ang)));
-            const int py = static_cast<int>(std::lround(c.y + 72.0 * std::sin(ang)));
-            flash.fill_rect_bgr({px - 3, py - 3, 7, 7}, 75, 185, 210);
-        }
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
-        const auto r1 = watcher.step(flash.view(), mapper, 0.04);
-        EXPECT_FALSE(r1.triggered);
-        EXPECT_EQ(r1.tier, petit::CastButtonWatchTier::Tier2Pending);
-        const auto r2 = watcher.step(calm.view(), mapper, 0.08);
-        EXPECT_FALSE(r2.triggered);
-        EXPECT_EQ(r2.tier, petit::CastButtonWatchTier::None);
+        petit::CoordMapper mapper_1080(1920, 1080);
+        const double s1080 = mapper_1080.scale();
+        const petit::Image tpl_1080 = petit::resize(
+            tpl_720.view(),
+            std::max(8, static_cast<int>(std::lround(tpl_720.width() * s1080))),
+            std::max(8, static_cast<int>(std::lround(tpl_720.height() * s1080))),
+            petit::InterpMode::Bicubic);
+        petit::Image pond_1080(1920, 1080, 3);
+        pond_1080.fill_bgr(77, 143, 77);
+        const int bx1080 = 810, by1080 = 435;
+        draw_disk_bgr(pond_1080, bx1080, by1080, 34.0, 50, 169, 218);
+        draw_disk_bgr(pond_1080, bx1080, by1080, 24.0, 104, 213, 243);
+        blit_bgr(pond_1080, tpl_1080, bx1080 - tpl_1080.width() / 2, by1080 - tpl_1080.height() / 2);
+        const auto hit1080 = det.detect(pond_1080.view(), mapper_1080);
+        EXPECT_TRUE(hit1080.has_value());
+        EXPECT_TRUE(hit1080->cc_score >= 0.90);
+        EXPECT_TRUE(hit1080->sq_score >= 0.85);
     }
 
-    // 2. 白色浪花全环与单侧两象限强光斑：白浪被色度排除，局部两象限光斑被 >=3 象限一致性排除。
-    {
-        petit::CastButtonWatcher watcher;
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.05).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.14).triggered);
-
-        petit::Image white_surf = calm.clone();
-        draw_annulus_bgr(white_surf, c.x, c.y, 60.0, 86.0, 235, 232, 225);
-        const auto rw = watcher.step(white_surf.view(), mapper, 0.18);
-        EXPECT_FALSE(rw.triggered);
-        EXPECT_NEAR(rw.ring_ratio, 0.0, 1e-6);
-
-        petit::Image half_sun = calm.clone();
-        draw_annulus_bgr(half_sun, c.x, c.y, 65.0, 82.0, 60, 220, 250, /*right_half_only=*/true);
-        for (int k = 0; k < 4; ++k) {
-            const auto rh = watcher.step(half_sun.view(), mapper, 0.22 + k * 0.033);
-            EXPECT_FALSE(rh.triggered);
-            EXPECT_TRUE(rh.ring_quadrants <= 2);
+    // 2. 同色系暖金气泡负样本（bug_catch_icon.png / tongs_catch_icon.png / nav/beacon_bullseye.png）必须 0 误报。
+    for (const char* neg_rel :
+         {"exploration/bug_catch_icon.png", "exploration/tongs_catch_icon.png", "nav/beacon_bullseye.png"}) {
+        const auto neg_path = res_root / "image" / neg_rel;
+        if (!std::filesystem::is_regular_file(neg_path)) continue;
+        auto neg_img = petit::load_png_file(neg_path);
+        if (!neg_img.ok()) continue;
+        const petit::Image neg_bgr = petit::to_bgr24(neg_img.value.view());
+        const double ns = resolver.resolve_image_scale_factor(neg_rel);
+        const petit::Image neg_720 =
+            (std::abs(ns - 1.0) > 1e-3)
+                ? petit::resize(neg_bgr.view(),
+                                std::max(8, static_cast<int>(std::lround(neg_bgr.width() * ns))),
+                                std::max(8, static_cast<int>(std::lround(neg_bgr.height() * ns))),
+                                petit::InterpMode::Area)
+                : neg_bgr.clone();
+        for (const petit::Image* cand : {&neg_bgr, &neg_720}) {
+            petit::Image neg_frame(1280, 720, 3);
+            neg_frame.fill_bgr(77, 143, 77);
+            blit_bgr(neg_frame, *cand, 600, 300);
+            EXPECT_FALSE(det.detect(neg_frame.view(), mapper).has_value());
         }
     }
 
-    // 3. 静态高饱和金色沙滩背景（内盘深青遮挡，外圈与环境环全金黄）：全程 0 误触发；叠加上真黄环跃迁后立刻命中！
+    // 3. 实机任务方向信标（亮黄外环 RGB(255,233,114) + 中性炭灰圆心 RGB(71,69,64) + 白点 + 下三角）
+    //    必须在 Stage 2A 阶段直接拦截（candidate_boxes == 0），即使叠加音频放宽门槛也绝不误报！
     {
-        petit::Image beach(1280, 720, 3);
-        beach.fill_bgr(75, 165, 185); // 满足暖黄但属静态背景
-        draw_disk_bgr(beach, c.x, c.y, 48.0, 90, 82, 45); // 按钮深青内盘遮挡沙滩 -> inner_gold = 0
-
-        petit::CastButtonWatcher watcher;
-        for (int k = 0; k < 8; ++k) {
-            const auto rb = watcher.step(beach.view(), mapper, k * 0.035);
-            EXPECT_FALSE(rb.triggered);
-        }
-        EXPECT_TRUE(watcher.baseline_ready());
-
-        petit::Image beach_bite = beach.clone();
-        draw_annulus_bgr(beach_bite, c.x, c.y, 64.0, 82.0, 75, 228, 252); // ΔR=+67, ΔG=+63 真实金环跃迁
-        const auto rhit = watcher.step(beach_bite.view(), mapper, 0.35);
-        EXPECT_TRUE(rhit.triggered);
-        EXPECT_EQ(rhit.tier, petit::CastButtonWatchTier::Tier1Instant);
-        EXPECT_TRUE(rhit.delta_warm_ratio >= 0.90);
+        petit::Image beacon_frame(1280, 720, 3);
+        beacon_frame.fill_bgr(96, 112, 128);
+        const int qx = 674, qy = 614;
+        draw_disk_bgr(beacon_frame, qx, qy, 16.0, 114, 233, 255); // 外黄环 BGR(114,233,255)
+        draw_disk_bgr(beacon_frame, qx, qy, 9.0, 64, 69, 71);     // 中性炭灰圆心 BGR(64,69,71)
+        draw_disk_bgr(beacon_frame, qx, qy, 3.0, 214, 231, 234);  // 中心白点
+        beacon_frame.fill_rect_bgr({qx - 5, qy + 20, 11, 8}, 114, 233, 255); // 底部方向三角
+        petit::BiteDetectStats qst{};
+        petit::BiteDetectThresholds relaxed{};
+        relaxed.cc_threshold = 0.66;
+        relaxed.sq_threshold = 0.58;
+        EXPECT_FALSE(det.detect(beacon_frame.view(), mapper, &qst, nullptr, &relaxed).has_value());
+        EXPECT_EQ(qst.candidate_boxes, 0);
     }
 
-    // 4. 收线态白色渔轮核心 (r <= 32) 与实心满屏金黄均拒绝触发。
+    // 4. 位于四角 HUD 排除区（如左上任务/罐子区 (150, 50)）的黄色图标也必须被屏蔽，绝不触发咬钩。
     {
-        petit::CastButtonWatcher watcher;
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.05).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.14).triggered);
-
-        petit::Image spool_frame = calm.clone();
-        draw_disk_bgr(spool_frame, c.x, c.y, 32.0, 236, 236, 236);
-        draw_annulus_bgr(spool_frame, c.x, c.y, 64.0, 82.0, 75, 225, 250);
-        const auto rs = watcher.step(spool_frame.view(), mapper, 0.18);
-        EXPECT_FALSE(rs.triggered);
-        EXPECT_TRUE(rs.rejected_by_spool);
-
-        petit::Image solid_gold(1280, 720, 3);
-        solid_gold.fill_bgr(75, 225, 250);
-        const auto rg = watcher.step(solid_gold.view(), mapper, 0.22);
-        EXPECT_FALSE(rg.triggered);
-        EXPECT_TRUE(rg.rejected_by_inner);
-    }
-
-    // 5. 非闭合 3 象限暖金残弧（缺失第 4 象限）与单侧金色反光块：绝不可误触发咬钩（必须是完整闭合金色像素圈）。
-    {
-        petit::CastButtonWatcher watcher;
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.05).triggered);
-        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.14).triggered);
-        EXPECT_TRUE(watcher.baseline_ready());
-
-        petit::Image three_quad_arc = calm.clone();
-        // 仅画前 24/32（0..270° 三个象限），第 4 象限全空 -> 75% 像素占比但不是完整闭环
-        for (int i = 0; i < 24; ++i) {
-            const double ang = (2.0 * 3.14159265358979323846 * i) / 32.0;
-            const int px = static_cast<int>(std::lround(c.x + 72.0 * std::cos(ang)));
-            const int py = static_cast<int>(std::lround(c.y + 72.0 * std::sin(ang)));
-            three_quad_arc.fill_rect_bgr({px - 4, py - 4, 9, 9}, 75, 225, 250);
-        }
-        EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(three_quad_arc.view(), mapper));
-        for (int k = 0; k < 4; ++k) {
-            const auto r3 = watcher.step(three_quad_arc.view(), mapper, 0.20 + k * 0.033);
-            EXPECT_FALSE(r3.triggered);
-            EXPECT_EQ(r3.ring_quadrants, 3);
-        }
+        petit::Image hud_frame(1280, 720, 3);
+        hud_frame.fill_bgr(77, 143, 77);
+        draw_disk_bgr(hud_frame, 150, 75, 23.0, 50, 169, 218);
+        draw_disk_bgr(hud_frame, 150, 75, 16.0, 104, 213, 243);
+        blit_bgr(hud_frame, tpl_720, 150 - tpl_720.width() / 2, 75 - tpl_720.height() / 2);
+        petit::BiteDetectStats hst{};
+        EXPECT_FALSE(det.detect(hud_frame.view(), mapper, &hst).has_value());
+        EXPECT_EQ(hst.candidate_boxes, 0);
     }
 }
 
@@ -1011,13 +961,12 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
     };
 
     petit::CoordMapper mapper(1280, 720);
-    const petit::Point c = mapper.cast_stick_center();
-    auto make_frame = [&](bool idle, bool dim_bite) {
+    const petit::Image bite_tpl = make_synthetic_bite_icon(1.0);
+    auto make_frame = [&](bool idle, bool with_bite) {
         petit::Image img(1280, 720, 3);
         img.fill_bgr(86, 63, 11);
-        if (dim_bite) {
-            draw_annulus_bgr(img, c.x, c.y, 58.0, 76.0, 75, 164, 174);
-            draw_annulus_bgr(img, c.x, c.y, 100.0, 108.0, 78, 144, 137);
+        if (with_bite) {
+            blit_bgr(img, bite_tpl, 620, 310);
         }
         img.set_bgr(0, 0, 0, 0, idle ? 1 : 0);
         return img;
@@ -1029,6 +978,7 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
         DummyTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl, 1.0));
         CountingHud hud;
         bool in_wait = false;
         int wait_caps = 0;
@@ -1042,7 +992,6 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
             if (!in_wait) {
                 if (tb.downs > 0) {
                     in_wait = true;
-                    // 首帧由 cast_confirm 消费并返回 !idle（0ms 前置盲等）
                     return make_frame(false, false);
                 }
                 return make_frame(true, false);
@@ -1052,7 +1001,6 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
                 sleep_idx_at_wait_start = clk.sleeps.size();
             }
             ++wait_caps;
-            // 模拟 15ms 真实截屏耗时
             clk.t += 0.015;
             if (wait_caps == 30) {
                 hud_calls_at_bite = hud.calls;
@@ -1060,7 +1008,6 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
                 return make_frame(false, true);
             }
             if (wait_caps >= 31) {
-                // 提竿进入收线首帧即停止，本用例专注验证 WaitBite 节拍与探针预算
                 stop_flag = true;
                 return make_frame(false, false);
             }
@@ -1085,26 +1032,25 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
         (void)petit::run_fixed_fishing(ctx, cfg);
 
         EXPECT_TRUE(wait_caps >= 30);
-        // 等咬期间前 29 帧常规帧零次调用 is_idle_hud，仅第 30 帧触发提竿前按需校验 1 次！
         const int wait_idle_probes_before_bite = hud_calls_at_bite - hud_calls_at_wait_start;
         EXPECT_EQ(wait_idle_probes_before_bite, 0);
         EXPECT_TRUE((hud.calls - hud_calls_at_wait_start) <= 1);
         EXPECT_TRUE(sleep_idx_at_bite > sleep_idx_at_wait_start);
         int deadline_sleeps = 0;
         for (std::size_t i = sleep_idx_at_wait_start; i < sleep_idx_at_bite; ++i) {
-            // 33.33ms - 15ms = 18.33ms，绝不是旧逻辑的 55.56ms 后置死睡！
             EXPECT_NEAR(clk.sleeps[i], petit::kWaitBiteFastPollS - 0.015, 0.002);
             ++deadline_sleeps;
         }
         EXPECT_EQ(deadline_sleeps, 29);
     }
 
-    // 2. 定点抛竿后 0.15s 早咬钩：cast_confirm 取消前置 120ms 盲等，松手后 <= 0.20s 内立即提竿！
+    // 2. 定点抛竿后 0.15s 早咬钩：cast_confirm 取消前置 120ms 盲等，松手后 <= 0.22s 内由黄钩图标立即提竿！
     {
         RecClock clk;
         DummyTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl, 1.0));
         CountingHud hud;
         double release_t = -1.0;
         double bite_lift_t = -1.0;
@@ -1148,21 +1094,4 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
         EXPECT_TRUE(bite_lift_t >= release_t + 0.15);
         EXPECT_TRUE((bite_lift_t - release_t) <= 0.22);
     }
-}
-
-// 回归 (10c §5.2)：evaluate_bite_gate 支持 sample_cast_ring=false 跳过重复 252px 按钮环采样，同时保留浮标邻域门控。
-PETIT_TEST(EvaluateBiteGateSkipsCastRingSamplingWhenDisabled) {
-    petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
-    img.fill_bgr(40, 80, 120);
-    petit::CoordMapper mapper(1280, 720);
-
-    const auto with_ring = petit::BiteDetector::evaluate_bite_gate(
-        img.view(), mapper, petit::Point{640, 320}, /*sample_cast_ring=*/true);
-    const auto without_ring = petit::BiteDetector::evaluate_bite_gate(
-        img.view(), mapper, petit::Point{640, 320}, /*sample_cast_ring=*/false);
-
-    EXPECT_TRUE(with_ring.sampled_pixels > without_ring.sampled_pixels);
-    EXPECT_EQ(without_ring.gold_ring_ratio, 0.0);
-    EXPECT_FALSE(without_ring.ring_confirmed);
-    EXPECT_FALSE(without_ring.ring_triggered);
 }

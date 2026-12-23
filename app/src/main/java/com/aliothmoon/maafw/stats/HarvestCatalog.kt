@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 /** 317 种生物统一目录资源路径（与 C++ `resource/data/harvest_catalog.json` 同源）。 */
@@ -57,8 +57,25 @@ data class HarvestSpeciesSpec(
     val seasons: List<String> = emptyList(),
     val sources: List<String> = emptyList(),
     val aliases: List<String> = emptyList(),
+    val sizeMinCm: Double? = null,
+    val sizeMaxCm: Double? = null,
+    val description: String = "",
+    val descriptionTw: String = "",
+    val descriptionEn: String = "",
+    val highlights: List<String> = emptyList(),
 ) {
     val harvestKind: HarvestKind get() = HarvestKind.fromWire(kind) ?: HarvestKind.FISH
+
+    /** 按语言标签返回本地化图鉴描述，缺失时按 zh-CN -> zh-TW -> en 顺序回退。 */
+    fun localizedDescription(languageTag: String = "zh-CN"): String {
+        val norm = languageTag.trim().lowercase()
+        val preferred = when {
+            norm.startsWith("en") -> descriptionEn
+            norm.contains("tw") || norm.contains("hk") || norm.contains("hant") -> descriptionTw
+            else -> description
+        }
+        return preferred.ifBlank { description.ifBlank { descriptionTw.ifBlank { descriptionEn } } }
+    }
 }
 
 @Serializable
@@ -152,6 +169,18 @@ class HarvestCatalog(
 
     fun countByKind(kind: HarvestKind): Int = species.count { it.harvestKind == kind }
 
+    /**
+     * 按 ID、简体/繁体中文名、英文名或别名精确查找物种（不走子串/截断模糊匹配）。
+     */
+    fun findByNameOrAlias(query: String): HarvestSpeciesSpec? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+        byId[trimmed]?.let { return it }
+        byName[trimmed]?.let { return it }
+        val norm = normalizeLookupText(trimmed)
+        return if (norm.isEmpty()) null else byNormKey[norm]
+    }
+
     fun match(rawOcr: String, kindHint: HarvestKind? = null): HarvestMatchOutcome {
         val trimmed = rawOcr.trim()
         val norm = normalizeLookupText(trimmed)
@@ -205,7 +234,7 @@ class HarvestCatalog(
     }
 
     companion object {
-        private val CatalogJson = Json { ignoreUnknownKeys = true }
+        private val CatalogJson = AppJson.Lenient
 
         private val TOAST_PREFIXES = listOf(
             "获得了", "獲得了", "获得", "獲得", "拾取了", "拾取", "采集了", "采集",
@@ -239,6 +268,11 @@ class HarvestCatalog(
         @Volatile
         private var cachedAssetCatalog: HarvestCatalog? = null
 
+        private val assetLoadLock = Any()
+
+        /** 返回已预热的内存生物目录快照，不触发任何磁盘 I/O。 */
+        fun cachedOrNull(): HarvestCatalog? = cachedAssetCatalog
+
         fun fromJson(jsonText: String): HarvestCatalog {
             val parsed = CatalogJson.decodeFromString<HarvestCatalogFile>(jsonText)
             return HarvestCatalog(parsed.sets, parsed.species)
@@ -253,17 +287,21 @@ class HarvestCatalog(
 
         fun fromAssets(context: Context): HarvestCatalog {
             cachedAssetCatalog?.let { return it }
-            val loaded = runCatching {
-                context.assets.open(HARVEST_CATALOG_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
-                    fromJson(it.readText())
+            synchronized(assetLoadLock) {
+                cachedAssetCatalog?.let { return it }
+                val appContext = context.applicationContext ?: context
+                val loaded = runCatching {
+                    appContext.assets.open(HARVEST_CATALOG_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
+                        fromJson(it.readText())
+                    }
+                }.onFailure { err ->
+                    Timber.w(err, "Failed to load harvest catalog from assets")
+                }.getOrDefault(EMPTY)
+                if (loaded.species.isNotEmpty()) {
+                    cachedAssetCatalog = loaded
                 }
-            }.onFailure { err ->
-                Timber.w(err, "Failed to load harvest catalog from assets")
-            }.getOrDefault(EMPTY)
-            if (loaded.species.isNotEmpty()) {
-                cachedAssetCatalog = loaded
+                return loaded
             }
-            return loaded
         }
 
         /** 与 C++ `HarvestCatalog::normalize_lookup_text` 保持严格一致的归一规则。 */

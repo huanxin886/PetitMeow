@@ -1,9 +1,15 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <vector>
 
+#include "petit/nav/camera_control.hpp"
+#include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/white_line_navigator.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/touch_guard.hpp"
 
 namespace {
 
@@ -118,11 +124,614 @@ void test_sliding_window_stall_guard_night_and_day() {
     CHECK(guard.update(f0.view(), 14.5, 1.0) == petit::nav::StallCheckResult::ConfirmedStalled, "second stall confirms");
 }
 
+void test_state5_dead_end_blocks_opposite_pingpong_turn() {
+    struct FakeClock final : public petit::IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct TrackCameraTouch final : public petit::ITouchBackend {
+        int cam_contact = -1;
+        int cam_start_x = 0;
+        int cam_last_x = 0;
+        int right_cam_drags = 0;
+        int left_cam_drags = 0;
+        bool touch_down(int c, int x, int, int = 1) override {
+            if (x >= 500) {
+                cam_contact = c;
+                cam_start_x = x;
+                cam_last_x = x;
+            }
+            return true;
+        }
+        bool touch_move(int c, int x, int, int = 1) override {
+            if (c == cam_contact) cam_last_x = x;
+            return true;
+        }
+        bool touch_up(int c) override {
+            if (c == cam_contact) {
+                const int dx = cam_last_x - cam_start_x;
+                // drag_camera_yaw_calibrated: 正向偏角 (+90° 右转) 对应正向 dx > +40，负向偏角 (-90° 左转) 对应 dx < -40
+                if (dx > 40) ++right_cam_drags;
+                else if (dx < -40) ++left_cam_drags;
+                cam_contact = -1;
+            }
+            return true;
+        }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        std::function<petit::Image(int)> fn;
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(fn(idx++));
+        }
+    };
+
+    auto make_scene_720 = [](int mode, int seq) {
+        // mode 0: 竖直直道白线 (x=640, y=140..540)
+        // mode 1: 右转直角拐角（无前臂，右臂 x=640..940 @ y=415，身后短尾 y=435..520）
+        // mode 2: 状态 5 反向左臂诱饵（无前臂/无右臂/无后臂，左侧悬空横臂 x=340..530 @ y=415，强制触发 Lost 并落入状态 5）
+        petit::Image img(1280, 720, 3, 0);
+        img.fill_bgr(55, 168, 72);
+        // 每帧轻移四角纹理块保证 route_frame_changed=true（不影响白线区域）
+        const int shift = (seq % 4) * 20;
+        img.fill_rect_bgr({120 + shift, 120, 48, 48}, 115, 95, 72);
+        img.fill_rect_bgr({1040 - shift, 120, 48, 48}, 92, 122, 84);
+        if (mode == 0) {
+            img.fill_rect_bgr({622, 140, 36, 400}, 43, 85, 132);
+            img.fill_rect_bgr({636, 140, 8, 400}, 238, 238, 238);
+        } else if (mode == 1) {
+            img.fill_rect_bgr({622, 425, 36, 100}, 43, 85, 132);
+            img.fill_rect_bgr({636, 425, 8, 100}, 238, 238, 238);
+            img.fill_rect_bgr({640, 397, 300, 36}, 43, 85, 132);
+            img.fill_rect_bgr({640, 411, 300, 8}, 238, 238, 238);
+        } else {
+            // 位于脚底水平略偏下 (y=432, 相对 feet 约 -95°)，避开状态 2b 的 [-75°, +75°] 前向锥补角，
+            // 确保落入状态 5 且 snap.left_px 远大于 corner_arm_min_px，直接验证状态 5 防反向乒乓保护。
+            img.fill_rect_bgr({340, 418, 190, 36}, 43, 85, 132);
+            img.fill_rect_bgr({340, 432, 190, 8}, 238, 238, 238);
+        }
+        return img;
+    };
+
+    FakeClock clk;
+    TrackCameraTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    std::vector<std::string> logs;
+    ScriptFrames frames{};
+    int post_turn_confirm_frames = 0;
+    frames.fn = [&](int seq) {
+        if (seq == 0) return make_scene_720(0, seq);
+        if (touch_be.right_cam_drags == 0) return make_scene_720(1, seq);
+        // 首次右转 90° 后 rotate_camera_to_vertical 内的 1 帧闭环复核返回已对正的直道，
+        // 随后主循环立即可见左侧反向横臂诱饵，精确压测状态 5 防乒乓拦截。
+        if (post_turn_confirm_frames++ == 0) return make_scene_720(0, seq);
+        return make_scene_720(2, seq);
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+    ctx.is_stopping = [&]() { return frames.idx >= 25; };
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "白线单测";
+    cfg.line_detector = "cv";
+    cfg.dead_end_mode = "stop";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.max_total_minutes = 1.0;
+    cfg.opposite_bounce_lock_s = 3.0;
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, nullptr);
+    const auto stats = nav.run();
+
+    CHECK(stats.forward_steps >= 1, "should advance at least 1 straight step before corner");
+    CHECK(stats.corner_turns == 1, "state 5 must block opposite ping-pong turn after right corner (corner_turns=" +
+                                       std::to_string(stats.corner_turns) + ")");
+    CHECK(touch_be.right_cam_drags >= 1, "expected initial right 90 deg camera drag");
+    CHECK(touch_be.left_cam_drags == 0, "state 5 must not emit opposite left ping-pong camera drag");
+    CHECK(guard.active_count() == 0, "all touch contacts must be released on exit");
+    bool saw_left_turn_log = false;
+    for (const auto& l : logs) {
+        if (l.find("左转 90°") != std::string::npos || l.find("宽角罗盘检测到斜向拐角白线") != std::string::npos) {
+            saw_left_turn_log = true;
+        }
+    }
+    CHECK(!saw_left_turn_log, "state 5 must not log opposite left/compass corner turn while bounce-locked");
+    CHECK(stats.reason.find("巡线途中连续丢线") != std::string::npos,
+          "expected clean state-5 lost exit after blocking ping-pong (reason=" + stats.reason + ")");
+}
+
+void test_corner_turn_gate_bounce_repeat_and_burst_limits() {
+    // 1. choose_corner_turn_sign 对称与偏好消歧
+    CHECK(petit::nav::choose_corner_turn_sign(10, 15, 24, 0) == 0, "below threshold => 0");
+    CHECK(petit::nav::choose_corner_turn_sign(36, 10, 24, 0) == -1, "left only => -1");
+    CHECK(petit::nav::choose_corner_turn_sign(10, 36, 24, 0) == 1, "right only => +1");
+    CHECK(petit::nav::choose_corner_turn_sign(40, 50, 24, -1) == -1, "preferred left >= 60% of right => -1");
+    CHECK(petit::nav::choose_corner_turn_sign(20, 50, 24, -1) == 1, "preferred left below threshold => +1");
+    CHECK(petit::nav::choose_corner_turn_sign(24, 50, 24, -1) == 1, "preferred left < 60% of right => +1");
+
+    // 2. WhiteLineNavigator 语义：时间 + 步数双条件反向乒乓锁 & 原地同点锁
+    petit::nav::CornerTurnGateConfig wl_cfg{};
+    wl_cfg.cooldown_s = 1.2;
+    wl_cfg.opposite_bounce_lock_s = 2.8;
+    wl_cfg.opposite_bounce_min_steps = 2;
+    wl_cfg.repeat_spot_lock_s = 2.2;
+    wl_cfg.repeat_spot_min_steps = 1;
+    wl_cfg.post_turn_exit_steps = 2;
+    wl_cfg.burst_reset_window_s = 0.0;
+    petit::nav::CornerTurnGate wl_gate(wl_cfg);
+
+    CHECK(!wl_gate.is_turn_blocked(1, 100.0, 5, true), "initial right turn allowed");
+    wl_gate.record_turn(1, 100.0, 5, 90.0);
+    CHECK(wl_gate.in_cooldown(100.5), "inside cooldown window");
+    CHECK(wl_gate.is_bounce_blocked(-1, 101.0, 5), "opposite blocked by time & step");
+    CHECK(wl_gate.is_bounce_blocked(-1, 103.5, 6), "opposite still blocked when steps < 2");
+    CHECK(!wl_gate.is_bounce_blocked(-1, 103.5, 7), "opposite unblocked once time & step satisfied");
+    CHECK(wl_gate.is_repeat_spot_blocked(1, 101.5, 5), "same-spot repeat blocked before stepping");
+    CHECK(!wl_gate.is_repeat_spot_blocked(1, 101.5, 6), "repeat unblocked after advancing 1 step");
+    wl_gate.consume_post_turn_step();
+    wl_gate.consume_post_turn_step();
+    CHECK(!wl_gate.in_cooldown(101.3), "cooldown expires after time and exit steps");
+
+    // 3. 鱼塘语义：单弯连转上限、超时清零与直道衰减
+    petit::nav::CornerTurnGateConfig pond_cfg{};
+    pond_cfg.cooldown_s = 0.9;
+    pond_cfg.opposite_bounce_lock_s = 4.0;
+    pond_cfg.opposite_bounce_min_steps = 0;
+    pond_cfg.repeat_spot_min_steps = 0;
+    pond_cfg.post_turn_exit_steps = 3;
+    pond_cfg.burst_reset_window_s = 4.2;
+    pond_cfg.max_burst_steps = 2;
+    pond_cfg.max_burst_deg = 135.0;
+    petit::nav::CornerTurnGate pond_gate(pond_cfg);
+
+    pond_gate.record_turn(1, 200.0, 0, 80.0);
+    CHECK(!pond_gate.burst_exhausted(), "1st 80deg turn below burst cap");
+    CHECK(pond_gate.is_bounce_blocked(-1, 203.0, 0), "pond opposite blocked < 4s");
+    pond_gate.record_turn(1, 201.5, 0, 60.0);
+    CHECK(pond_gate.burst_exhausted(), "2 turns / 140deg hits burst cap");
+    pond_gate.reset_burst_with_cooldown(201.5, 1.0, 2);
+    CHECK(!pond_gate.burst_exhausted() && pond_gate.post_turn_forward_steps == 2, "reset_burst clears cap and sets exit steps");
+    pond_gate.on_straight_step(10.0);
+    pond_gate.on_straight_step(10.0);
+    CHECK(pond_gate.post_turn_forward_steps == 0, "straight steps drain post_turn_forward_steps");
+    pond_gate.record_turn(-1, 210.0, 0, 90.0);
+    pond_gate.expire_burst_if_stale(214.5);
+    CHECK(pond_gate.last_turn_sign == 0 && pond_gate.burst_steps == 0, "stale window expires burst state");
+
+    // 4. camera_control 线性标定曲线与小角死区
+    CHECK(petit::nav::compute_linear_yaw_dx_720(8.0, 145.0, 1.05, 12.0, 165.0, 260.0) == 0.0,
+          "small angle below deadzone returns 0");
+    const double dx90 = petit::nav::compute_linear_yaw_dx_720(90.0, 145.0, 1.05, 12.0, 165.0, 260.0);
+    CHECK(std::abs(dx90 - 239.5) < 1e-6, "linear 90 deg dx matches calibrated formula");
+}
+
+// 生成确保 route_frame_changed=true 的 720p 草地背景（多块移动纹理）
+petit::Image make_moving_grass_720(int seq) {
+    petit::Image img(1280, 720, 3, 0);
+    img.fill_bgr(55, 168, 72);
+    for (int k = 0; k < 4; ++k) {
+        const int gy = 140 + ((k * 110 + seq * 34) % 400);
+        img.fill_rect_bgr({300, gy, 56, 36}, 38, 128, 52);
+        img.fill_rect_bgr({920, gy, 56, 36}, 38, 128, 52);
+    }
+    return img;
+}
+
+void test_step_forward_resume_invokes_step_progress_and_enforces_budget() {
+    struct FakeClock final : public petit::IClock {
+        double t = 10.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct DummyTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct VaryingFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(make_moving_grass_720(idx++));
+        }
+    };
+    struct ResumeBudgetHooks final : public petit::nav::IWhiteLineTaskHooks {
+        int progress_calls = 0;
+        std::optional<petit::nav::WhiteLineSnapshot> custom_observe(
+            const petit::ImageView&, double) override {
+            petit::nav::WhiteLineSnapshot snap{};
+            snap.route.status = petit::RouteStatus::Ambiguous;
+            snap.route.feet = {640, 457};
+            snap.route.nearest = {640, 420};
+            snap.route.angle = -1.5707963267948966;
+            snap.route.heading = -1.5707963267948966;
+            snap.up_px = 64; // 命中 State 2a -> step_forward_resume
+            return snap;
+        }
+        petit::nav::WhiteLineHookResult on_step_progress(
+            int, const petit::nav::WhiteLineSnapshot&) override {
+            if (++progress_calls >= 3) {
+                return {petit::nav::HookDecision::Abort, "无树步数预算耗尽"};
+            }
+            return {};
+        }
+    };
+
+    FakeClock clk;
+    DummyTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    VaryingFrames frames;
+    ResumeBudgetHooks hooks;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.is_stopping = [&]() { return frames.idx >= 15; };
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "白线续走预算单测";
+    cfg.line_detector = "cv";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.allow_corner_turns = true;
+    cfg.use_stall_guard = false;
+    cfg.hot_reload_path.clear();
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+    const auto stats = nav.run();
+    CHECK(hooks.progress_calls == 3, "step_forward_resume must invoke on_step_progress every step");
+    CHECK(!stats.completed, "budget abort from step_forward_resume must stop navigator");
+    CHECK(stats.forward_steps == 3, "expected exactly 3 forward steps before budget abort");
+    CHECK(stats.reason == "无树步数预算耗尽", "unexpected abort reason: " + stats.reason);
+    CHECK(guard.active_count() == 0, "all touch contacts released");
+}
+
+void test_prev_frame_consumed_once_on_lost_debounce_continue() {
+    struct FakeClock final : public petit::IClock {
+        double t = 20.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct DummyTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(make_moving_grass_720(idx++));
+        }
+    };
+    struct MotionCountHooks final : public petit::nav::IWhiteLineTaskHooks {
+        int obs_calls = 0;
+        int motion_changed_calls = 0;
+        petit::nav::WhiteLineHookResult on_frame_motion(
+            const petit::ImageView&, const petit::ImageView&, bool changed, petit::VirtualJoystick&) override {
+            if (changed) ++motion_changed_calls;
+            return {};
+        }
+        std::optional<petit::nav::WhiteLineSnapshot> custom_observe(
+            const petit::ImageView&, double) override {
+            petit::nav::WhiteLineSnapshot snap{};
+            snap.route.feet = {640, 457};
+            snap.route.nearest = {640, 420};
+            snap.route.angle = -1.5707963267948966;
+            snap.route.heading = -1.5707963267948966;
+            // 第 0 帧 Follow 推 1 步生成 prev_frame；第 1~3 帧连续 Lost（前 2 帧防抖 continue，第 3 帧退出）
+            snap.route.status = (obs_calls++ == 0) ? petit::RouteStatus::Follow : petit::RouteStatus::Lost;
+            snap.up_px = (snap.route.status == petit::RouteStatus::Follow) ? 120 : 0;
+            return snap;
+        }
+    };
+
+    FakeClock clk;
+    DummyTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    MotionCountHooks hooks;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "防抖消费单测";
+    cfg.line_detector = "cv";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.allow_corner_turns = false;
+    cfg.use_stall_guard = false;
+    cfg.hot_reload_path.clear();
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+    (void)nav.run();
+    CHECK(hooks.motion_changed_calls == 1,
+          "prev_frame must be consumed once instead of re-checking on debounce continue (got=" +
+              std::to_string(hooks.motion_changed_calls) + ")");
+}
+
+void test_corner_180_overshoot_triggers_90_deg_rollback() {
+    struct FakeClock final : public petit::IClock {
+        double t = 30.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct TrackCamTouch final : public petit::ITouchBackend {
+        int cam_contact = -1;
+        int cam_start_x = 0;
+        int cam_last_x = 0;
+        int right_drags = 0;
+        int left_drags = 0;
+        bool touch_down(int c, int x, int, int = 1) override {
+            if (x >= 500) {
+                cam_contact = c;
+                cam_start_x = x;
+                cam_last_x = x;
+            }
+            return true;
+        }
+        bool touch_move(int c, int x, int, int = 1) override {
+            if (c == cam_contact) cam_last_x = x;
+            return true;
+        }
+        bool touch_up(int c) override {
+            if (c == cam_contact) {
+                const int dx = cam_last_x - cam_start_x;
+                if (dx > 40) ++right_drags;
+                else if (dx < -40) ++left_drags;
+                cam_contact = -1;
+            }
+            return true;
+        }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        std::function<petit::Image(int)> fn;
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(fn(idx++));
+        }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Point feet = petit::route_feet(mapper);
+    auto make_scene = [feet](int mode, int seq) {
+        petit::Image img = make_moving_grass_720(seq);
+        if (mode == 0) {
+            // 正常竖直直道
+            img.fill_rect_bgr({622, 140, 36, 400}, 43, 85, 132);
+            img.fill_rect_bgr({636, 140, 8, 400}, 238, 238, 238);
+        } else if (mode == 1) {
+            // 右转直角拐角（无前臂，右臂长）
+            img.fill_rect_bgr({622, feet.y, 36, 100}, 43, 85, 132);
+            img.fill_rect_bgr({636, feet.y, 8, 100}, 238, 238, 238);
+            img.fill_rect_bgr({640, feet.y - 24, 300, 36}, 43, 85, 132);
+            img.fill_rect_bgr({640, feet.y - 10, 300, 8}, 238, 238, 238);
+        } else {
+            // 180° 过冲结构：脚底正前方是长直旧来路 (ahead >= 150)，身后无路 (behind < 150)，
+            // 且原拐角腿出现在反侧（右侧转镜过冲 -> 左分支沿 feet.y 延伸 >= 55，右分支无）。
+            img.fill_rect_bgr({622, 140, 36, feet.y - 125}, 43, 85, 132);
+            img.fill_rect_bgr({636, 140, 8, feet.y - 125}, 238, 238, 238);
+            img.fill_rect_bgr({400, feet.y - 18, 240, 36}, 43, 85, 132);
+            img.fill_rect_bgr({400, feet.y - 4, 240, 8}, 238, 238, 238);
+        }
+        return img;
+    };
+
+    FakeClock clk;
+    TrackCamTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    std::vector<std::string> logs;
+    ScriptFrames frames{};
+    frames.fn = [&](int seq) {
+        if (seq == 0) return make_scene(0, seq);
+        if (touch_be.right_drags == 0) return make_scene(1, seq);
+        if (touch_be.left_drags == 0) return make_scene(2, seq); // 首拍右转后返回 180° 过冲画面
+        return make_scene(0, seq);                                // 反向纠偏 -90° 后恢复正前直道
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "过冲回拉单测";
+    cfg.line_detector = "cv";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.max_steps = 2;
+    cfg.hot_reload_path.clear();
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, nullptr);
+    const auto stats = nav.run();
+    CHECK(stats.completed, "navigator should complete after 180 overshoot rollback");
+    CHECK(touch_be.right_drags >= 1, "expected initial +90 right camera drag");
+    CHECK(touch_be.left_drags >= 1, "expected -90 opposite rollback drag on 180 overshoot");
+    bool saw_overshoot_warn = false;
+    for (const auto& l : logs) {
+        if (l.find("180° 过冲") != std::string::npos) {
+            saw_overshoot_warn = true;
+            break;
+        }
+    }
+    CHECK(saw_overshoot_warn, "expected 180 overshoot warning log");
+    CHECK(guard.active_count() == 0, "all touch contacts released");
+}
+
+void test_state3b_overshoot_backstep_hook_and_timeout() {
+    struct FakeClock final : public petit::IClock {
+        double t = 50.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct DummyTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(make_moving_grass_720(idx++));
+        }
+    };
+    struct State3bHooks final : public petit::nav::IWhiteLineTaskHooks {
+        int obs_calls = 0;
+        int recovery_calls = 0;
+        int last_side_sign = -99;
+        bool abort_on_recovery = true;
+        FakeClock* clk = nullptr;
+        double advance_clock_before_step_s = 0.0;
+
+        std::optional<petit::nav::WhiteLineSnapshot> custom_observe(
+            const petit::ImageView&, double) override {
+            petit::nav::WhiteLineSnapshot snap{};
+            snap.route.feet = {640, 457};
+            snap.route.nearest = {640, 420};
+            snap.route.angle = -1.5707963267948966;
+            snap.route.heading = -1.5707963267948966;
+            snap.fused_mask = petit::Image(1280, 720, 1, 0);
+            if (obs_calls++ == 0) {
+                snap.route.status = petit::RouteStatus::Follow;
+                snap.up_px = 120;
+            } else {
+                // 冲过顶点：纯 Lost，前/左/右均无臂，身后下方有白线 -> 命中 State 3b
+                snap.route.status = petit::RouteStatus::Lost;
+                snap.up_px = 0;
+                snap.left_px = 0;
+                snap.right_px = 0;
+                snap.down_px = 40;
+                if (clk != nullptr && advance_clock_before_step_s > 0.0) {
+                    clk->sleep_s(advance_clock_before_step_s);
+                }
+            }
+            return snap;
+        }
+        petit::nav::WhiteLineHookResult on_recovery_step(int side_sign) override {
+            ++recovery_calls;
+            last_side_sign = side_sign;
+            if (abort_on_recovery) {
+                return {petit::nav::HookDecision::Abort, "state3b_budget_hit"};
+            }
+            return {};
+        }
+    };
+
+    const petit::ResourceResolver dummy_resolver({}, {});
+
+    // (a) State 3b 成功后必须回调 on_recovery_step(0) 并遵守其 Abort 决策
+    {
+        FakeClock clk;
+        DummyTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrames frames;
+        State3bHooks hooks;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &dummy_resolver; // 启用 live_runtime 以命中 State 3b
+
+        petit::nav::WhiteLineNavConfig cfg{};
+        cfg.task_label = "State3b回调单测";
+        cfg.line_detector = "cv";
+        cfg.auto_lock_pitch = false;
+        cfg.auto_jump = false;
+        cfg.continuous_cruise = false;
+        cfg.allow_corner_turns = false;
+        cfg.use_stall_guard = false;
+        cfg.hot_reload_path.clear();
+
+        petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+        const auto stats = nav.run();
+        CHECK(hooks.recovery_calls == 1, "State 3b must call on_recovery_step(0)");
+        CHECK(hooks.last_side_sign == 0, "State 3b must pass side_sign=0");
+        CHECK(!stats.completed && stats.reason == "state3b_budget_hit",
+              "State 3b must honor Abort from on_recovery_step");
+        CHECK(guard.active_count() == 0, "all touch contacts released");
+    }
+
+    // (b) State 3b 推杆前/期间超时，当 complete_on_timeout=true 时必须按正常完成结束
+    {
+        FakeClock clk;
+        DummyTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrames frames;
+        State3bHooks hooks;
+        hooks.abort_on_recovery = false;
+        hooks.clk = &clk;
+        hooks.advance_clock_before_step_s = 120.0; // 进入 State 3b 时已超 deadline_
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &dummy_resolver;
+
+        petit::nav::WhiteLineNavConfig cfg{};
+        cfg.task_label = "State3b超时单测";
+        cfg.line_detector = "cv";
+        cfg.auto_lock_pitch = false;
+        cfg.auto_jump = false;
+        cfg.continuous_cruise = false;
+        cfg.allow_corner_turns = false;
+        cfg.use_stall_guard = false;
+        cfg.complete_on_timeout = true;
+        cfg.max_total_minutes = 1.0;
+        cfg.hot_reload_path.clear();
+
+        petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+        const auto stats = nav.run();
+        CHECK(stats.completed, "State 3b timeout with complete_on_timeout=true must finish_ok");
+        CHECK(guard.active_count() == 0, "all touch contacts released");
+    }
+}
+
 } // namespace
 
 int main() {
     test_all_four_time_of_day_ridge_detection();
     test_sliding_window_stall_guard_night_and_day();
+    test_state5_dead_end_blocks_opposite_pingpong_turn();
+    test_corner_turn_gate_bounce_repeat_and_burst_limits();
+    test_step_forward_resume_invokes_step_progress_and_enforces_budget();
+    test_prev_frame_consumed_once_on_lost_debounce_continue();
+    test_corner_180_overshoot_triggers_90_deg_rollback();
+    test_state3b_overshoot_backstep_hook_and_timeout();
     if (g_failures == 0) {
         std::cout << "test_white_line_navigator passed!\n";
         return 0;

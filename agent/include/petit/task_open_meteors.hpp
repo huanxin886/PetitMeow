@@ -24,7 +24,7 @@ enum class MeteorKind {
 
 struct OpenMeteorsConfig {
     MeteorFilter meteor_types = MeteorFilter::All;
-    int max_open = 0;  // 0 = unlimited (capped by kHardMaxOpen = 500)
+    int max_open = 0;  // 0 表示不设用户上限（仍受 kHardMaxOpen = 500 保护）
 
     static constexpr int kHardMaxOpen = 500;
 
@@ -49,7 +49,7 @@ struct OpenMeteorsResult {
     int total_opened() const { return opened_flying + opened_drifting; }
 };
 
-// Stage 1: Dual-template WTA + NMS + row-major meteor detector inside BAG_GRID_ROI.
+// Stage 1: 在背包网格内执行飞流星/漂流星双模板 WTA + NMS + 行主序检测。
 std::vector<MeteorCandidate> detect_meteors(
     const ImageView& frame_bgr,
     const ImageView* flying_tpl,
@@ -59,18 +59,18 @@ std::vector<MeteorCandidate> detect_meteors(
     double scale_y = 1.0,
     double threshold = 0.80);
 
-// Stage 2: Strict OCR verification of the item detail bubble title (飞流星 / 漂流星).
+// Stage 2: 物品详情气泡标题严格 OCR 校验（飞流星 / 漂流星）。
 std::optional<MeteorKind> classify_meteor_detail_title(const std::vector<OcrHit>& hits);
 
-// Blocking modal detection (backpack full / unable to open).
+// 阻塞弹窗检测（背包已满 / 空间不足 / 无法打开）。
 bool has_meteor_blocking_prompt(const std::vector<OcrHit>& hits);
 
-// Compare two frames inside grid_roi to check whether a scroll actually moved the grid.
+// 对比滚动前后网格区域差异，判断翻页是否实际移动。
 bool bag_grid_changed(const ImageView& before_bgr,
                       const ImageView& after_bgr,
                       const Rect& grid_roi);
 
-// Execute the full open-meteors workflow on TaskContext.
+// 在 TaskContext 上执行完整自动打开流星流程。
 OpenMeteorsResult run_open_meteors(
     TaskContext& ctx,
     const OpenMeteorsConfig& cfg,

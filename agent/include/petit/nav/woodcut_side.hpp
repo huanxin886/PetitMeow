@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -72,7 +73,7 @@ struct SideRoad {
     std::map<std::string, double> feet_x;
 
     double deg() const noexcept {
-        return std::atan(k) * (180.0 / 3.14159265358979323846);
+        return std::atan(k) * (180.0 / common::kPi);
     }
     double dy() const noexcept { return y - kSideOy; }
     double y_at(double x) const noexcept { return y + k * (x - kSideOx); }

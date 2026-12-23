@@ -1,9 +1,5 @@
 package io.github.huanxin886.petitmeow.core
 
-import io.github.huanxin886.petitmeow.core.ipc.SharedRingBufferChannel
-import io.github.huanxin886.petitmeow.core.logging.FrameStageTimings
-import io.github.huanxin886.petitmeow.core.logging.LogEvent
-import io.github.huanxin886.petitmeow.core.logging.LogLevel
 import io.github.huanxin886.petitmeow.core.pi.ConfigMirrorWriteException
 import io.github.huanxin886.petitmeow.core.pi.MirrorRecoveryResult
 import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
@@ -13,7 +9,6 @@ import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -116,37 +111,6 @@ class PiConfigHardeningTest {
         } finally {
             dir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun `shared ring buffer streams circular packets with zero drops across wrap-around boundary`() {
-        val shared = ByteBuffer.allocateDirect(2_048)
-        val writer = SharedRingBufferChannel.createNew(shared.duplicate())
-        val reader = SharedRingBufferChannel.attachExisting(shared.duplicate())
-
-        val collected = mutableListOf<String>()
-        for (i in 1..24) {
-            val ok = writer.tryWriteEvent(
-                LogEvent(
-                    timestampEpochMs = 10_000L + i,
-                    sessionId = "sess-ring",
-                    taskId = "PetitFixedFishing",
-                    module = "vision.ort",
-                    level = LogLevel.DEBUG,
-                    message = "pkt-$i",
-                    timings = FrameStageTimings(captureMs = 1.1, cvGateMs = 0.3, inferMs = 8.9, actionMs = 0.4),
-                ),
-            )
-            assertTrue(ok)
-            if (i % 3 == 0) {
-                collected += reader.drainAvailable().map { it.message }
-            }
-        }
-        collected += reader.drainAvailable().map { it.message }
-        assertEquals(0L, reader.droppedCount())
-        assertEquals(24, collected.size)
-        assertEquals("pkt-1", collected.first())
-        assertEquals("pkt-24", collected.last())
     }
 
     @Test
@@ -793,5 +757,33 @@ class PiConfigHardeningTest {
                 (badRes as PiNormalizedConfigResult.Rejected).errorCode,
             )
         }
+    }
+
+    @Test
+    fun `cross-end semantic redaction handles arrays, nested secrets, case-insensitive keys, token counts, and depth cap`() {
+        val raw = Json.parseToJsonElement(
+            """{"custom_codes":["XBGD1234","",null,42,true],"STAR_CODE":"MYSTAR99","nested":{"api_key":"sk-secret-123","secret_box":{"label":"inner-val","empty":"","flag":true,"items":["A",""]}},"total_tokens":128,"prompt_tokens":64,"use_star_code":true}""",
+        ) as JsonObject
+        val valid = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = "PetitRedeemCode",
+            customActionParam = raw,
+        ) as PiNormalizedConfigResult.Valid
+
+        val expectedJson =
+            """{"STAR_CODE":"[REDACTED_SECRET]","action":"PetitRedeemCode","custom_codes":["[REDACTED_SECRET]","",null,"[REDACTED_SECRET]","[REDACTED_SECRET]"],"nested":{"api_key":"[REDACTED_SECRET]","secret_box":{"empty":"","flag":"[REDACTED_SECRET]","items":["[REDACTED_SECRET]",""],"label":"[REDACTED_SECRET]"}},"prompt_tokens":64,"schema_version":2,"total_tokens":128,"use_star_code":true}"""
+        val expectedObj = Json.parseToJsonElement(expectedJson) as JsonObject
+
+        assertEquals(expectedJson, valid.canonicalSemanticJson)
+        assertEquals(PiPipelineDeepMerger.computeSemanticHash(expectedObj), valid.semanticHash)
+        listOf("XBGD1234", "MYSTAR99", "sk-secret-123", "inner-val").forEach { secret ->
+            assertFalse("Sensitive plaintext leaked: $secret", secret in valid.canonicalSemanticJson)
+        }
+
+        // 深度达到 64 时无论是否敏感均保守返回 [REDACTED_DEPTH_LIMIT]
+        var deep: kotlinx.serialization.json.JsonElement = kotlinx.serialization.json.JsonPrimitive("leaf")
+        repeat(65) { deep = JsonObject(mapOf("k" to deep)) }
+        val sanitizedDeep = PiPipelineDeepMerger.sanitizeSensitiveSemanticFields(deep as JsonObject)
+        assertTrue(sanitizedDeep.toString().contains("[REDACTED_DEPTH_LIMIT]"))
+        assertFalse(sanitizedDeep.toString().contains("leaf"))
     }
 }

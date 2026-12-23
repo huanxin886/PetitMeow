@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.config.backup.ConfigBackupService
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
@@ -8,8 +10,16 @@ import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
 import com.aliothmoon.maafw.schedule.UnlockGestureStore
 import com.aliothmoon.maafw.schedule.WakeUnlockEngine
 import com.aliothmoon.maafw.schedule.ScheduleTriggerLog
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.AlbumProgressBus
+import com.aliothmoon.maafw.stats.DailyTodoBus
+import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestStatsBus
+import com.aliothmoon.maafw.stats.NeighborHandbookBus
+import com.aliothmoon.maafw.stats.PickupStatsBus
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
+import timber.log.Timber
 
 val scheduleModule = module {
     // 定时：两个 receiver 与 FGS 都从 GlobalContext 取，必须是 single
@@ -29,7 +39,7 @@ val scheduleModule = module {
             notifications = get(),
         )
     }
-    // 配置导入导出横跨运行配置、定时与 app 设置三处存储
+    // 配置导入导出横跨运行配置、定时、app 设置与可选全量用户数据（账本 + 实机校准 + 岛屿用户覆盖）
     single {
         ConfigBackupService(
             context = androidContext(),
@@ -39,6 +49,22 @@ val scheduleModule = module {
             appSettings = get(),
             projectRepository = get(),
             runnerPort = get(),
+            storageLayoutProvider = { AppPaths.storageLayoutOrNull() },
+            onFullDataRestored = {
+                AccountScopedStatsBus.reload()
+                FishingStatsBus.reload()
+                HarvestStatsBus.reload()
+                AlbumProgressBus.reload()
+                PickupStatsBus.reload()
+                // 先重载 DailyTodoBus 再重载 NeighborHandbookBus：
+                // NeighborHandbookBus.reload() 会调用 DailyTodoBus.syncSettledNeighbors() 并写盘，
+                // 若顺序反转会用恢复前内存里的旧待办覆写刚还原的 daily_todo.json。
+                DailyTodoBus.reload()
+                NeighborHandbookBus.reload()
+                // 恢复完好蓝图索引后重新读盘：解除此前因 index.json 主备双损坏触发的写阻断并清错
+                runCatching { get<BlueprintPackStore>().loadIndex() }
+                    .onFailure { Timber.w(it, "Failed to reload BlueprintPackStore index after full backup restore") }
+            },
         )
     }
 }

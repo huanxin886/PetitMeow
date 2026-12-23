@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -18,16 +20,14 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
 
 namespace petit {
 
-// ============================================================================
 // 上游 MaaPetit PR #145 节奏挑战音频识别核心常量（对齐 rhythm_audio / rhythm_charts /
 // rhythm_chart_tracker / rhythm_song_card / rhythm_audio_runtime）
-// ============================================================================
-
 inline constexpr int kRhythmSampleRate = 48000;
 inline constexpr int kRhythmHpssSampleRate = 22050;
 inline constexpr double kRhythmBandLowHz = 300.0;
@@ -110,10 +110,7 @@ inline constexpr double kRhythmSilentCheckMinS = 2.0;
 inline constexpr double kRhythmSilentPeak = 1e-5;
 inline constexpr int kRhythmLockedUnheardLimit = 2;
 
-// ============================================================================
 // 基础 DSP 与 NumPy .npy 解析工具（零外部依赖）
-// ============================================================================
-
 struct NpyMatrix {
     std::size_t rows = 0;
     std::size_t cols = 0;
@@ -133,7 +130,6 @@ public:
     BlockCorrelator(const std::vector<std::vector<double>>& templates, std::size_t block_size);
 
     void reset();
-    // 输入长度为 block_size 的块，返回每个模板对应的 block_size 个相关输出。
     std::vector<std::vector<double>> process(const double* block, std::size_t count);
 
     bool ready() const noexcept { return block_size_ > 0 && !tpl_spectra_.empty(); }
@@ -146,7 +142,6 @@ private:
     std::vector<double> prev_block_;
     std::vector<std::vector<std::complex<double>>> ring_fft_;
     std::size_t ring_head_ = 0;
-    // tpl_spectra_[tpl_idx][part_idx][bin]
     std::vector<std::vector<std::vector<std::complex<double>>>> tpl_spectra_;
 };
 
@@ -157,10 +152,7 @@ std::vector<double> fir_filter_offline(const std::vector<double>& signal, const 
 std::vector<double> resample_48k_to_22k(const std::vector<double>& x48);
 std::vector<double> hpss_percussive(const std::vector<double>& x22);
 
-// ============================================================================
 // 流式音频音符与 whoosh 检测器
-// ============================================================================
-
 struct RhythmAudioNote {
     double t_s = 0.0;                 // 校正后的发声时间（音频时钟，秒）
     RhythmPose key = RhythmPose::A;   // A / W / D
@@ -225,9 +217,7 @@ class RhythmAudioDetector {
 public:
     RhythmAudioDetector() = default;
 
-    // 从 ResourceResolver（audio/rhythm/{a,w,d,whoosh,countdown_beep}.npy）加载模板。
     Result<bool> load_from_resolver(const ResourceResolver& resolver);
-    // 直接从目录加载（供离线单元测试使用）。
     Result<bool> load_from_dir(const std::filesystem::path& dir);
 
     void set_hpss_enabled(bool enabled) noexcept { hpss_enabled_ = enabled; }
@@ -301,10 +291,7 @@ private:
     KeyEvidence evidence_;
 };
 
-// ============================================================================
 // 预编码谱面库（resource/audio/rhythm/charts.json）与多假设谱面追踪器
-// ============================================================================
-
 struct ChartNote {
     double slot = 0.0;  // 0 .. 11.5 (半十六分格位)
     char cls = 'X';     // 'X' / 'Y' / 'Z'
@@ -465,10 +452,7 @@ private:
     std::optional<ChartRejection> rejection_;
 };
 
-// ============================================================================
 // 曲目卡声纹触发（song_card.npy）与 OCR 曲目识别（song_card_header.png）
-// ============================================================================
-
 struct SongCard {
     std::vector<int> numbers;  // 命中的 1-based 谱面编号
     std::string song;
@@ -534,7 +518,6 @@ public:
     bool ready() const noexcept { return ready_; }
     void reset();
 
-    // 喂入一块音频，命中曲目卡音效时返回曲目卡出现时间（秒）。
     std::optional<double> feed(const double* samples,
                                std::size_t count,
                                double block_t_s,
@@ -555,20 +538,35 @@ private:
     double last_cue_s_ = -1e18;
 };
 
-class IOcrProvider;
-
 class RhythmSongCardReader {
 public:
+    using OcrRecognizeFn = std::function<std::vector<OcrHit>(const ImageView&, const Rect&)>;
+
     RhythmSongCardReader() = default;
     void init(const RhythmChartLibrary& library, const ResourceResolver& resolver);
     bool ready() const noexcept { return !header_bgr_.empty() && !library_.charts.empty(); }
 
     void note_cue(double cue_t_s) noexcept { cue_at_s_ = cue_t_s; }
     double header_score(const ImageView& frame_bgr, const CoordMapper& mapper) const;
+    std::optional<SongCard> poll_with_ocr_fn(const ImageView& frame_bgr,
+                                             double now_s,
+                                             const CoordMapper& mapper,
+                                             const OcrRecognizeFn& ocr_fn);
+    template <perception::OcrProviderLike Provider>
     std::optional<SongCard> poll(const ImageView& frame_bgr,
                                  double now_s,
                                  const CoordMapper& mapper,
-                                 IOcrProvider* ocr);
+                                 Provider* ocr) {
+        if (ocr == nullptr) return poll_with_ocr_fn(frame_bgr, now_s, mapper, {});
+        return poll_with_ocr_fn(frame_bgr, now_s, mapper,
+                                [ocr](const ImageView& f, const Rect& r) { return ocr->recognize(f, r); });
+    }
+    std::optional<SongCard> poll(const ImageView& frame_bgr,
+                                 double now_s,
+                                 const CoordMapper& mapper,
+                                 std::nullptr_t) {
+        return poll_with_ocr_fn(frame_bgr, now_s, mapper, {});
+    }
     std::optional<SongCard> current(double now_s) const;
     std::optional<SongCard> take(double now_s);
 
@@ -581,10 +579,7 @@ private:
     std::optional<double> cue_at_s_;
 };
 
-// ============================================================================
 // 全局音频分流中心（承接 Android FishingAudioCapture PCM16 推流，零闲置开销）
-// ============================================================================
-
 struct RhythmAudioBlock {
     double t_s = 0.0;                 // 块起始时间戳（秒）
     std::int64_t position = 0;        // 累计采样位置（48 kHz）
@@ -596,7 +591,6 @@ class RhythmAudioHub {
 public:
     RhythmAudioHub() = default;
 
-    // 仅在节奏音频监听启用时激活缓冲，避免非节奏任务产生额外内存与 CPU 开销。
     void set_consumer_enabled(bool enabled);
     bool consumer_enabled() const noexcept { return consumer_enabled_.load(std::memory_order_acquire); }
 
@@ -605,9 +599,7 @@ public:
     void feed_float(const float* samples, std::size_t count, int sample_rate_hz, double now_s);
 
     bool stream_active() const;
-    // 返回最近窗口是否有效非静音（至少收集 kRhythmSilentCheckMinS 秒且峰值 >= kRhythmSilentPeak）。
     bool has_audible_recent_audio(double now_s, double window_s = kRhythmCountdownWinS) const;
-    // 读取从 cursor_pos 起（或从 since_t_s 起）的所有已缓冲 20 ms 音频块。
     std::vector<RhythmAudioBlock> snapshot_since(double since_t_s) const;
     std::vector<RhythmAudioBlock> read_after(std::int64_t after_position) const;
     std::int64_t latest_position() const;
@@ -640,10 +632,7 @@ private:
     bool active_ = false;
 };
 
-// ============================================================================
 // 音频运行时与相位时钟（串联 RhythmAudioHub + Detector + ChartTracker + SongCardCue）
-// ============================================================================
-
 inline constexpr double kRhythmAudioReplayBiasS = -0.130;
 inline constexpr double kRhythmChartLateSkipS = 0.050;
 inline constexpr double kSongStartS = 15.0;
@@ -675,18 +664,15 @@ enum class RhythmAudioPhase {
     End,
 };
 
-// 从 3-2-1 倒计时蜂鸣列表拟合首轮 LISTEN whoosh 起点（返回 (start_s, beep_count)）。
 std::optional<std::pair<double, int>> count_in_start(
     const std::vector<std::pair<double, double>>& beeps,
     const std::vector<double>& counts,
     double beat_s,
     double near_s);
 
-// 从 3-2-1 倒计时蜂鸣列表估算 (beat_zero_s, beat_period_s)。
 std::optional<std::pair<double, double>> beat_from_countdown_beeps(
     const std::vector<std::pair<double, double>>& beeps);
 
-// 音符吸附到全局节拍网格或单小节 16 分网格。
 RhythmAudioNote snap_note_to_beat(const RhythmAudioNote& note,
                                   double beat_zero_s,
                                   double beat_period_s);
@@ -694,7 +680,6 @@ RhythmAudioNote snap_note_to_grid(const RhythmAudioNote& note,
                                   double bar_start_s,
                                   double bar_s);
 
-// 单轮小节时长异常保护（防漏识别切换导致 2-3 倍小节）。
 std::pair<double, bool> sanitize_rhythm_bar_duration(double bar_dur_s,
                                                      const std::vector<double>& measured_bars_s,
                                                      std::optional<double> reference_bar_s = std::nullopt);
@@ -703,10 +688,8 @@ class RhythmAudioRuntime {
 public:
     RhythmAudioRuntime() = default;
 
-    // 从 ResourceResolver 加载模板、谱面库和曲目卡声纹，绑定音频分流中心。
     Result<bool> init_from_resolver(const ResourceResolver& resolver,
                                     RhythmAudioHub* hub = &global_rhythm_audio_hub());
-    // 从指定目录加载（供离线单测使用）。
     Result<bool> init_from_dir(const std::filesystem::path& audio_dir,
                                RhythmAudioHub* hub = &global_rhythm_audio_hub());
 
@@ -714,26 +697,17 @@ public:
     bool available() const noexcept;
     const std::string& error() const noexcept { return session_error_; }
 
-    // 曲目间调用：消费新音频块检测曲目卡出现音效（非阻塞）。
     std::optional<double> song_card_cue();
-
-    // 开始一场节拍演奏：检查静音、扫描 3-2-1 倒计时、注入曲目卡先验并回放 pre-roll。
     bool begin_session(double now_s,
                        std::optional<double> initial_ts_s = std::nullopt,
                        RhythmBanner initial_phase = RhythmBanner::Listen,
                        const std::optional<SongCard>& song = std::nullopt);
     void end_session();
 
-    // 从音频中心同步排空新到达的 20 ms 音频块。
     void drain();
-
-    // 合成横幅相位（Listen / Play / End / None）。
     RhythmAudioPhase banner_phase(double now_s);
-    // 查询当前 LISTEN 小节的预编码谱面计划。
     std::optional<RoundPlan> chart_round(double start_s, double bar_s);
-    // 用当前最新声学证据刷新谱面计划中的按键分配。
     RoundPlan chart_keys(const RoundPlan& plan);
-    // 查询当前 LISTEN 小节的检出音符（吸附到节拍网格）。
     std::vector<RhythmAudioNote> notes_for_session(double start_s, double bar_s);
     std::vector<RhythmAudioNote> notes_for_window(double start_s, double bar_s);
 
@@ -790,4 +764,4 @@ private:
     double opening_lag_s_ = 0.0;
 };
 
-}  // namespace petit
+} // namespace petit

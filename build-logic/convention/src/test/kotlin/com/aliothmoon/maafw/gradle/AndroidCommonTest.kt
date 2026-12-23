@@ -29,4 +29,20 @@ class AndroidCommonTest {
             UnitTestParallelism.resolveMaxParallelForks(availableProcessors = 16, overrideRaw = "abc")
         }
     }
+
+    @Test
+    fun `abi resolver defaults to shipped universal set, honors single ABI and fallback, and rejects unknown ABIs`() {
+        assertEquals(SHIPPED_ABIS, resolveTargetAbis(emptyList(), emptyList(), "build.debugAbi"))
+        assertEquals(listOf("arm64-v8a"), resolveTargetAbis(listOf("arm64-v8a"), emptyList(), "build.debugAbi"))
+        assertEquals(listOf("x86_64"), resolveTargetAbis(emptyList(), listOf("x86_64"), "build.abi"))
+        assertEquals(
+            listOf("arm64-v8a"),
+            resolveTargetAbis(listOf("arm64-v8a", "arm64-v8a"), listOf("x86_64"), "build.releaseAbi"),
+        )
+        assertEquals("arm64-v8a", packageAbi(listOf("arm64-v8a")))
+        assertEquals("universal", packageAbi(SHIPPED_ABIS))
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveTargetAbis(listOf("armeabi-v7a"), emptyList(), "build.debugAbi")
+        }
+    }
 }

@@ -1,0 +1,361 @@
+package com.aliothmoon.maafw.ui
+
+import android.content.ActivityNotFoundException
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
+import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.ai.AiAssistantScreen
+import com.aliothmoon.maafw.ai.AiSettingsScreen
+import com.aliothmoon.maafw.map.IslandMapEditorScreen
+import com.aliothmoon.maafw.map.IslandMapViewModel
+import com.aliothmoon.maafw.mcp.McpSettingsScreen
+import com.aliothmoon.maafw.privileged.SystemPermission
+import com.aliothmoon.maafw.privileged.SystemPermissionRequester
+import com.aliothmoon.maafw.schedule.AutoStartHelper
+import com.aliothmoon.maafw.schedule.ScheduleFixAction
+import com.aliothmoon.maafw.schedule.ScheduleIntent
+import com.aliothmoon.maafw.schedule.ScheduleViewModel
+import com.aliothmoon.maafw.session.SessionIntent
+import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.theme.MaaMotion
+import com.aliothmoon.maafw.theme.MaaStyleTokens
+import com.aliothmoon.maafw.theme.WallpaperBackdrop
+import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
+import com.aliothmoon.maafw.ui.cooking.RecipeWorkbenchScreen
+import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
+import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
+import com.aliothmoon.maafw.ui.logs.AppLogScreen
+import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
+import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
+import com.aliothmoon.maafw.ui.navigation.Routes
+import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
+import com.aliothmoon.maafw.ui.notification.NotificationSettingsScreen
+import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
+import com.aliothmoon.maafw.ui.schedule.ScheduleEditScreen
+import com.aliothmoon.maafw.ui.schedule.ScheduleTriggerLogScreen
+import com.aliothmoon.maafw.ui.schedule.ScheduleWakeUnlockScreen
+import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
+import com.aliothmoon.maafw.ui.wallpaper.WallpaperScreen
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal const val TASK_ISLAND_MAP_INIT = "PetitIslandMapInit"
+internal const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
+
+/** 二级页面：有自定义背景时自带一层同样的背景，随转场一起滑，盖住下面的主 tab */
+internal fun NavGraphBuilder.subPage(
+    route: String,
+    arguments: List<NamedNavArgument> = emptyList(),
+    content: @Composable (NavBackStackEntry) -> Unit,
+) = composable(route = route, arguments = arguments) { entry -> WallpaperBackdrop { content(entry) } }
+
+/**
+ * 二级页面盖在主 tab 之上时这层的输入处理
+ *
+ * 主 tab 那层还活着只是被盖住，不截断命中测试就能隔着二级页横滑切页、点到底栏；
+ * 截断之后根部那层空白失焦也够不着了，两者必须成对出现
+ *
+ * 截断靠的是这里有个指针节点、占住命中测试（重叠的兄弟节点里只有最上面命中的那个收事件），
+ * 不能靠消费：拖动在越过 touch slop 之前每个事件都会在 Final pass 回看父节点消费了没有，
+ * 消费了就当父节点接手、整次放弃。之前这里在 Main pass 全量消费，起手慢、首个事件没过 slop
+ * 的拖动一律被掐掉，二级页的列表看着像偶发拖不动
+ */
+@Composable
+internal fun Modifier.subPageOverlayInput(): Modifier = this
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent()
+        }
+    }
+    // 排在截断内侧，先于它拿到 Press
+    .clearFocusOnBlankTap()
+
+/** 二级页面统一进场转场动画 */
+internal fun appSubPageEnterTransition(navStyle: MaaStyleTokens, reduceMotion: Boolean): EnterTransition = when {
+    reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+    navStyle.isArcFlatLedger ->
+        slideInHorizontally(tween(220, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+            fadeIn(MaaMotion.styleEnter(navStyle))
+    else -> slideInHorizontally { it } + fadeIn()
+}
+
+/** 二级页面统一离场转场动画 */
+internal fun appSubPageExitTransition(navStyle: MaaStyleTokens, reduceMotion: Boolean): ExitTransition = when {
+    reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+    navStyle.isArcFlatLedger -> fadeOut(MaaMotion.styleExit(navStyle))
+    else -> slideOutHorizontally { -it } + fadeOut()
+}
+
+/** 二级页面返回栈恢复进场转场动画 */
+internal fun appSubPagePopEnterTransition(navStyle: MaaStyleTokens, reduceMotion: Boolean): EnterTransition = when {
+    reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+    navStyle.isArcFlatLedger -> fadeIn(tween(180, easing = MaaMotion.ArcEaseOut))
+    else -> slideInHorizontally { -it } + fadeIn()
+}
+
+/** 二级页面返回出栈离场转场动画 */
+internal fun appSubPagePopExitTransition(navStyle: MaaStyleTokens, reduceMotion: Boolean): ExitTransition = when {
+    reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+    navStyle.isArcFlatLedger ->
+        slideOutHorizontally(tween(180, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+            fadeOut(MaaMotion.styleExit(navStyle))
+    else -> slideOutHorizontally { it } + fadeOut()
+}
+
+/**
+ * 注册除 [Routes.REDEEM_CODES] 外的全部二级页面路由。
+ * 动态状态参数以取值 lambda 传入，使读取发生在具体二级页组合作用域内，避免 NavGraph 捕获过期快照。
+ */
+internal fun NavGraphBuilder.registerAppSubPages(
+    navController: NavHostController,
+    scope: CoroutineScope,
+    viewModel: SessionViewModel,
+    scheduleViewModel: ScheduleViewModel,
+    islandMapViewModel: IslandMapViewModel,
+    openWakeUnlock: () -> Unit,
+    onOpenBlueprintManager: () -> Unit,
+    backendMode: () -> String,
+    activeVirtualDisplayId: () -> Int,
+    isFloatingMinimapActive: () -> Boolean,
+    onToggleFloatingMinimap: (Boolean) -> Unit,
+    onRunMapTask: (String) -> Unit,
+) {
+    subPage(
+        route = Routes.SCHEDULE_EDIT,
+        arguments = listOf(
+            navArgument(Routes.SCHEDULE_EDIT_ARG) {
+                type = NavType.StringType
+                defaultValue = "new"
+            },
+        ),
+    ) { entry ->
+        ScheduleEditScreen(
+            strategyId = entry.arguments?.getString(Routes.SCHEDULE_EDIT_ARG),
+            onBack = { navController.popBackStack() },
+            onSaved = { saved ->
+                if (saved.enabled) {
+                    scheduleViewModel.onIntent(ScheduleIntent.RequestSetupWizard)
+                }
+            },
+        )
+    }
+    subPage(Routes.SCHEDULE_TRIGGER_LOG) {
+        val context = LocalContext.current
+        ScheduleTriggerLogScreen(
+            onBack = { navController.popBackStack() },
+            onFix = { action, entry ->
+                when (action) {
+                    ScheduleFixAction.WAKE_UNLOCK_SETTINGS -> openWakeUnlock()
+                    ScheduleFixAction.BATTERY ->
+                        if (SystemPermissionRequester.isGranted(context, SystemPermission.BatteryWhitelist)) {
+                            // 白名单已经在了还被拦，多半是厂商自己的后台管控，开关在应用详情页里
+                            openAppDetails(context)
+                        } else {
+                            viewModel.onIntent(
+                                SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist),
+                            )
+                        }
+                    ScheduleFixAction.EDIT_RULE ->
+                        navController.navigate(Routes.scheduleEdit(entry.strategyId))
+                    ScheduleFixAction.BACKEND -> viewModel.onIntent(SessionIntent.RequestRemoteAccess)
+                    // 查不到厂商页（原生系统一类）就只剩电池白名单可给
+                    ScheduleFixAction.AUTO_START -> scope.launch {
+                        val target = withContext(MaaDispatchers.IO) { AutoStartHelper.resolveTarget(context) }
+                        if (target != null) {
+                            AutoStartHelper.open(context, target)
+                        } else {
+                            viewModel.onIntent(
+                                SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
+    subPage(Routes.RUN_LOG_ARCHIVE) {
+        RunLogArchiveScreen(
+            onBack = { navController.popBackStack() },
+            onOpen = { navController.navigate(Routes.runLogDetail(it)) },
+        )
+    }
+    subPage(Routes.APP_LOG) {
+        AppLogScreen(
+            onBack = { navController.popBackStack() },
+            onOpen = { navController.navigate(Routes.appLogDetail(it)) },
+        )
+    }
+    subPage(Routes.SCHEDULE_WAKE_UNLOCK) {
+        ScheduleWakeUnlockScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.SCHEDULE_APP_BLACKLIST) {
+        ScheduleAppBlacklistScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.NOTIFICATION_SETTINGS) {
+        NotificationSettingsScreen(
+            onBack = { navController.popBackStack() },
+            onOpenLiveStyle = { navController.navigate(Routes.LIVE_STYLE) },
+        )
+    }
+    subPage(Routes.LIVE_STYLE) {
+        LiveStyleScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.WALLPAPER) {
+        WallpaperScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.MCP_SETTINGS) {
+        McpSettingsScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.AI_SETTINGS) {
+        AiSettingsScreen(
+            onBack = { navController.popBackStack() },
+            onOpenAssistant = {
+                navController.navigate(Routes.AI_ASSISTANT) { launchSingleTop = true }
+            },
+        )
+    }
+    subPage(Routes.AI_ASSISTANT) {
+        AiAssistantScreen(
+            onBack = { navController.popBackStack() },
+            onOpenSettings = {
+                if (!navController.popBackStack(Routes.AI_SETTINGS, inclusive = false)) {
+                    navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true }
+                }
+            },
+            onOpenBlueprintManager = onOpenBlueprintManager,
+        )
+    }
+    subPage(Routes.FISHING_STATS) {
+        FishingStatsScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.FLOWER_WORKBENCH) {
+        FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.RECIPE_WORKBENCH) {
+        RecipeWorkbenchScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.ISLAND_MAP_EDITOR) {
+        val context = LocalContext.current
+        // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
+        var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
+        val exportMapLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.CreateDocument("application/zip"),
+        ) { uri ->
+            val targetIslandId = pendingExportIslandId
+            pendingExportIslandId = null
+            if (uri == null) return@rememberLauncherForActivityResult
+            if (targetIslandId.isNullOrBlank()) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.map_msg_export_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                return@rememberLauncherForActivityResult
+            }
+            val resolver = context.contentResolver
+            islandMapViewModel.exportIslandZip(targetIslandId) {
+                resolver.openOutputStream(uri, "wt")
+                    ?: throw IOException("ContentResolver returned null OutputStream")
+            }
+        }
+        val importMapLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val resolver = context.contentResolver
+            islandMapViewModel.importIslandZip {
+                resolver.openInputStream(uri)
+                    ?: throw IOException("ContentResolver returned null InputStream")
+            }
+        }
+        IslandMapEditorScreen(
+            viewModel = islandMapViewModel,
+            backendMode = backendMode(),
+            activeVirtualDisplayId = activeVirtualDisplayId(),
+            isFloatingMinimapActive = isFloatingMinimapActive(),
+            onToggleFloatingMinimap = onToggleFloatingMinimap,
+            onRunInitMap = { onRunMapTask(TASK_ISLAND_MAP_INIT) },
+            onRunUpdateMap = { onRunMapTask(TASK_ISLAND_MAP_UPDATE) },
+            onRequestExportZip = { islandId ->
+                pendingExportIslandId = islandId
+                try {
+                    exportMapLauncher.launch("petitmeow_island_${islandId}.zip")
+                } catch (_: ActivityNotFoundException) {
+                    pendingExportIslandId = null
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.config_picker_unavailable),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            onRequestImportZip = {
+                try {
+                    importMapLauncher.launch(
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/octet-stream",
+                        ),
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.config_picker_unavailable),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            onNavigateBack = { navController.popBackStack() },
+            onOpenBlueprintManager = onOpenBlueprintManager,
+        )
+    }
+    subPage(
+        route = Routes.APP_LOG_DETAIL,
+        arguments = listOf(
+            navArgument(Routes.APP_LOG_DETAIL_ARG) { type = NavType.StringType },
+        ),
+    ) { entry ->
+        AppLogDetailScreen(
+            fileName = entry.arguments?.getString(Routes.APP_LOG_DETAIL_ARG).orEmpty(),
+            onBack = { navController.popBackStack() },
+        )
+    }
+    subPage(
+        route = Routes.RUN_LOG_DETAIL,
+        arguments = listOf(
+            navArgument(Routes.RUN_LOG_DETAIL_ARG) { type = NavType.StringType },
+        ),
+    ) { entry ->
+        RunLogDetailScreen(
+            fileName = entry.arguments?.getString(Routes.RUN_LOG_DETAIL_ARG).orEmpty(),
+            onBack = { navController.popBackStack() },
+        )
+    }
+}

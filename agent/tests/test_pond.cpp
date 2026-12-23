@@ -12,7 +12,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
@@ -546,15 +546,28 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
         EXPECT_EQ(res.casts_attempted, 1);
     }
 
-    // 3. 鱼塘抛竿后 0.15s 早咬钩：浮漂确认期并发按钮黄波监测在 < 0.25s 内直接中断浮漂等待并提竿，无需苦等 350ms + 2 轮 ONNX！
+    // 3. 鱼塘抛竿后 0.15s 早咬钩：浮漂确认期并发黄钩咬钩图标监测在 < 0.25s 内直接中断浮漂等待并提竿，无需苦等 350ms + 2 轮 ONNX！
     {
         PondFixture f;
+        Image bite_tpl(26, 34, 3);
+        bite_tpl.fill_bgr(50, 169, 218);
+        for (int y = 0; y < 34; ++y) {
+            for (int x = 0; x < 26; ++x) {
+                const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+                if (d <= 9.5) bite_tpl.set_bgr(x, y, 104, 213, 243);
+            }
+        }
+        bite_tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+        bite_tpl.set_bgr(15, 8, 104, 213, 243);
+        EXPECT_TRUE(f.bite.set_template(bite_tpl));
         f.ctx.fish_detector = &f.fish_det;
         f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
         f.hud.idle_fn = [&] { return f.backend.releases == 0; };
         f.hud.rod_fn = [&] { return f.backend.releases == 0; };
         const Image base = make_water_and_line();
-        const Point btn_c = f.mapper.cast_stick_center();
         int frame_seq = 0;
         double cast_release_t = -1.0;
         double lift_t = -1.0;
@@ -572,13 +585,13 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
                 }
                 const double since_release = f.clock.now_s() - cast_release_t;
                 if (since_release >= 0.15) {
-                    // 绘制实机暗光咬钩双环（不画浮漂，验证未等浮漂确认即由早咬直通提竿）
-                    for (int y = btn_c.y - 110; y <= btn_c.y + 110; ++y) {
-                        for (int x = btn_c.x - 110; x <= btn_c.x + 110; ++x) {
-                            if (x < 0 || x >= 1280 || y < 0 || y >= 720) continue;
-                            const double d = std::hypot(x - btn_c.x, y - btn_c.y);
-                            if (d >= 58.0 && d <= 76.0) cur.set_bgr(x, y, 75, 164, 174);
-                            else if (d >= 100.0 && d <= 108.0) cur.set_bgr(x, y, 78, 144, 137);
+                    // 在鱼钩落点上方绘制黄钩咬钩图标（不画浮漂，验证未等浮漂确认即由早咬直通提竿）
+                    const int ox = 762;
+                    const int oy = 310;
+                    for (int y = 0; y < bite_tpl.height(); ++y) {
+                        for (int x = 0; x < bite_tpl.width(); ++x) {
+                            const std::uint8_t* p = bite_tpl.ptr(x, y);
+                            cur.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
                         }
                     }
                 }
@@ -1697,8 +1710,8 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
     {
         const auto def_cfg = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def_cfg.error.empty());
-        EXPECT_FALSE(def_cfg.enable_sprint);
-        EXPECT_FALSE(def_cfg.fishing.enable_sprint);
+        EXPECT_TRUE(def_cfg.enable_sprint);
+        EXPECT_TRUE(def_cfg.fishing.enable_sprint);
 
         const auto on_cfg = PondFishingConfig::from_json(R"({"enable_sprint":true,"patrol_minutes":5,"use_onnx":false})");
         EXPECT_TRUE(on_cfg.error.empty());
@@ -1859,7 +1872,7 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
 }
 
 PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
-    // 1. 默认配置升级为 v7，支持显式 v7 / v6 / v4（忽略大小写），严格拒绝非法模型名与非字符串。
+    // 1. M2 彻底收口为现役主力 v7：历史 v6 / v4 配置键自动兼容归一至 v7，严格拒绝非法模型名与非字符串。
     {
         const auto def = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def.error.empty());
@@ -1871,11 +1884,11 @@ PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
 
         const auto v4 = PondFishingConfig::from_json(R"({"line_model":"V4"})");
         EXPECT_TRUE(v4.error.empty());
-        EXPECT_EQ(v4.line_model, std::string("v4"));
+        EXPECT_EQ(v4.line_model, std::string("v7"));
 
         const auto v6 = PondFishingConfig::from_json(R"({"line_model":"v6"})");
         EXPECT_TRUE(v6.error.empty());
-        EXPECT_EQ(v6.line_model, std::string("v6"));
+        EXPECT_EQ(v6.line_model, std::string("v7"));
 
         const auto bad_val = PondFishingConfig::from_json(R"({"line_model":"v3"})");
         EXPECT_EQ(bad_val.error, std::string("invalid_line_model"));
@@ -1884,15 +1897,18 @@ PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
         EXPECT_EQ(bad_type.error, std::string("invalid_line_model"));
     }
 
-    // 2. 预处理重载按 v4 320x192 精确输出 NCHW 张量尺寸。
+    // 2. 预处理重载按指定尺寸精确输出 NCHW 张量尺寸（v7 默认 480x288 与显式 320x192 覆盖）。
     {
         Image solid(640, 360, PixelFormat::BGR24, 0);
         solid.fill_bgr(51, 102, 204);
-        const auto tensor = InlandSegmenterAI::preprocess_frame(
-            solid.view(), InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH);
-        const std::size_t plane = static_cast<std::size_t>(InlandSegmenterAI::kV4InputW) *
-                                  static_cast<std::size_t>(InlandSegmenterAI::kV4InputH);
+        const auto tensor = InlandSegmenterAI::preprocess_frame(solid.view(), 320, 192);
+        const std::size_t plane = static_cast<std::size_t>(320) * static_cast<std::size_t>(192);
         EXPECT_EQ(tensor.size(), 3u * plane);
+        const auto tensor_v7 = InlandSegmenterAI::preprocess_frame(
+            solid.view(), InlandSegmenterAI::kInputW, InlandSegmenterAI::kInputH);
+        const std::size_t plane_v7 = static_cast<std::size_t>(InlandSegmenterAI::kInputW) *
+                                     static_cast<std::size_t>(InlandSegmenterAI::kInputH);
+        EXPECT_EQ(tensor_v7.size(), 3u * plane_v7);
     }
 }
 
@@ -2101,6 +2117,97 @@ PETIT_TEST(PondOverlayGuardAllowsVisibleMainWorldToolbarWhenRodIconMisses) {
         final_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, frame.view(), st);
     }
     EXPECT_EQ(final_oc, detail::PondPopupGuardOutcome::OverlayBlocked);
+}
+
+// 回归：guard_pond_patrol_overlay 必须复用跨帧会话级 DialogueService/OverlayGuard，
+// 连续 2 帧 Choice 对话在第 1 帧 ChoiceSettling 时不累加失败计数、第 2 帧稳定收敛点击选项，不得误报 OverlayBlocked。
+PETIT_TEST(PondOverlayGuardChoiceDialogueConvergesWithoutOverlayBlocked) {
+    PondFixture f;
+    VirtualJoystick stick(f.touch, f.mapper, f.clock);
+    Image frame(1280, 720, 3);
+    frame.fill_bgr(55, 168, 72);
+    f.hud.idle = false;
+    f.hud.rod = false;
+    DialogueDetector dummy_dialogue{};
+    f.ctx.dialogue = &dummy_dialogue;
+
+    const Rect choice_box{700, 400, 180, 48};
+    const Rect choice_box2{700, 460, 180, 48};
+    f.ocr.fn = [&](const Rect&) -> std::vector<OcrHit> {
+        return {OcrHit{"继续聊天", choice_box, 0.99}};
+    };
+
+    auto make_choice_hooks = [&]() {
+        services::DialogueDetectHooks hooks{};
+        hooks.detect = [&](const ImageView&, const CoordMapper&) -> std::optional<DialogueHit> {
+            DialogueHit hit{};
+            hit.kind = DialogueKind::Choice;
+            hit.box = choice_box;
+            hit.choice_boxes = {choice_box, choice_box2};
+            hit.cc_score = 0.95;
+            return hit;
+        };
+        hooks.compute_ink_signature = [](const ImageView&, const CoordMapper&) -> BubbleInkSignature {
+            BubbleInkSignature sig{};
+            sig.valid = true;
+            sig.grid.fill(1);
+            return sig;
+        };
+        return hooks;
+    };
+
+    // 1. 显式传入会话级 OverlayGuard + DialogueService：第 1 帧 ChoiceSettling 零点击不记失败，第 2 帧稳定收敛点击选项。
+    {
+        services::OverlayGuard ov_guard{};
+        services::DialogueService dlg_svc{make_choice_hooks()};
+        detail::PondPopupGuardState st{};
+
+        const auto oc1 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, /*allow_blurred_rod_hint=*/true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc1, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 0);
+        EXPECT_EQ(st.consecutive_skip_ticks, 0);
+        EXPECT_EQ(st.dialogue_recovery_failures, 0);
+
+        const auto oc2 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, /*allow_blurred_rod_hint=*/true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc2, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 1);
+        EXPECT_EQ(f.backend.click_points.back().x, choice_box.center().x);
+        EXPECT_EQ(f.backend.click_points.back().y, choice_box.center().y);
+        EXPECT_EQ(st.dialogue_recovery_failures, 0);
+
+        // 连续多轮 Choice 均稳定收敛，绝不因局部重建 DialogueService 而卡死触发 OverlayBlocked。
+        for (int round = 0; round < 7; ++round) {
+            const int clicks_before = f.backend.clicks;
+            const auto s1 = detail::guard_pond_patrol_overlay(
+                f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+            EXPECT_EQ(s1, detail::PondPopupGuardOutcome::Continue);
+            EXPECT_EQ(f.backend.clicks, clicks_before);
+            const auto s2 = detail::guard_pond_patrol_overlay(
+                f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+            EXPECT_EQ(s2, detail::PondPopupGuardOutcome::Continue);
+            EXPECT_EQ(f.backend.clicks, clicks_before + 1);
+        }
+    }
+
+    // 2. 即使已接近 12 帧遮挡阈值，ChoiceSettling 帧也不得累加失败计数或误报 OverlayBlocked。
+    {
+        f.backend.clicks = 0;
+        f.backend.click_points.clear();
+        services::OverlayGuard ov_guard{};
+        services::DialogueService dlg_svc{make_choice_hooks()};
+        detail::PondPopupGuardState st{};
+        st.consecutive_skip_ticks = 11;
+        st.dialogue_recovery_failures = 1;
+
+        const auto oc1 = detail::guard_pond_patrol_overlay(
+            f.ctx, stick, frame.view(), st, true, nullptr, &ov_guard, &dlg_svc);
+        EXPECT_EQ(oc1, detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.clicks, 0);
+        EXPECT_EQ(st.consecutive_skip_ticks, 11);
+        EXPECT_EQ(st.dialogue_recovery_failures, 1);
+    }
 }
 
 // 回归：鱼塘沿线钓鱼默认开启 auto_lock_pitch，开局自动压俯视角，且钓完鱼返回主世界后自动恢复俯视角。
@@ -2314,7 +2421,7 @@ PETIT_TEST(PondFishDetectedUpTo260PxAndDuringGentleBend) {
 
 PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
     // 复现录屏回线死局：
-    // 第 1 帧角色偏离在横向白线上方约 65px（旧航向朝上），触发 guide_back_to_line 拉回白线；
+    // 第 1 帧角色偏离在横向白线下方约 155px（旧航向朝上，白线位于正前方且超出 104px 宽半径），触发 guide_back_to_line 拉回白线；
     // 第 2 帧起角色已回到横向白线上，若直接沿用朝上旧航向会被判 Ambiguous 并在 3 帧内报 pond_route_ambiguous；
     // 修复后应通过正交航向消歧恢复唯一 Follow 臂并顺利巡逻至时长上限，绝不误判任务失败。
     PondFixture f;
@@ -2323,8 +2430,8 @@ PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
 
     Image offtrack(1280, 720, 3);
     offtrack.fill_bgr(55, 168, 72);
-    offtrack.fill_rect_bgr({120, 448, 1040, 76}, 43, 85, 132);
-    offtrack.fill_rect_bgr({120, 482, 1040, 8}, 235, 235, 235);
+    offtrack.fill_rect_bgr({120, 226, 1040, 76}, 43, 85, 132);
+    offtrack.fill_rect_bgr({120, 260, 1040, 8}, 235, 235, 235);
 
     Image on_horizontal(1280, 720, 3);
     on_horizontal.fill_bgr(55, 168, 72);
@@ -2503,21 +2610,23 @@ PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
 PETIT_TEST(PondTuningConfigJsonAndClamp) {
     const auto def = PondFishingConfig::from_json("{}");
     EXPECT_TRUE(def.tuning.water_watch_enabled);
-    EXPECT_EQ(def.tuning.water_watch_slice_ms, 40);
-    EXPECT_NEAR(def.tuning.water_watch_min_score, 38.0, 1e-6);
+    EXPECT_EQ(def.tuning.water_watch_slice_ms, 30);
+    EXPECT_NEAR(def.tuning.water_watch_min_score, 36.0, 1e-6);
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
     EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 365.0, 1e-6);
-    EXPECT_NEAR(def.tuning.cruise_step_s, 0.04, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 195.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_cy_720, 590.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 450.0, 1e-6);
+    EXPECT_NEAR(def.tuning.cruise_step_s, 0.18, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
-    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.15, 1e-6);
+    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.35, 1e-6);
+    EXPECT_FALSE(def.nn_white_line_fast_path);
 
     const auto flat = PondFishingConfig::from_json(
-        R"({"water_watch_slice_ms":30,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");
-    EXPECT_EQ(flat.tuning.water_watch_slice_ms, 30);
+        R"({"water_watch_slice_ms":45,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");
+    EXPECT_EQ(flat.tuning.water_watch_slice_ms, 45);
     EXPECT_NEAR(flat.tuning.wl_min_fish_cy_720, 225.0, 1e-6);
     EXPECT_FALSE(flat.tuning.prefer_closest_fish);
     EXPECT_FALSE(flat.tuning.allow_visual_toast_catch_fallback);

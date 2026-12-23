@@ -25,6 +25,10 @@ data class RunPlan(
     val continueOnFailure: Boolean = false,
     /** 开启失败继续时的连续失败熔断上限（1..10，默认 3）。 */
     val maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    /** 本轮跨端关联 Trace ID（32 位小写 hex，纯本地生成，零联网）。 */
+    val traceId: String? = null,
+    /** 本轮跨端关联 Span ID（16 位小写 hex，纯本地生成，零联网）。 */
+    val spanId: String? = null,
 )
 
 data class SkippedTask(val label: String, val reason: UiText)

@@ -8,11 +8,12 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/reward_popup_guard.hpp"
-#include "../src/task_internal.hpp"
+#include "../src/tasks/lifecycle/reward_popup_guard.hpp"
+#include "../src/tasks/task_internal.hpp"
 
 namespace {
 
@@ -820,7 +821,6 @@ PETIT_TEST(Pr1062CombinedDailyPassRoisAndSafetyGuards) {
     EXPECT_FALSE(petit::is_daily_card_overlay_texts({"种星月卡", "立享特权"}));
     EXPECT_FALSE(petit::is_daily_card_overlay_texts({"季卡", "立即开通"}));
 
-    // 低天数续费提醒在明确每日福利卡上放行，但「立即续费」/「前往续费」/付费硬禁词及 EN/VI 购买词必须严格拦截。
     EXPECT_FALSE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "剩余 3 天可前往续费"}));
     EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "立即续费", "点击任意处领取奖励"}));
     EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"季卡每日赠礼", "前往续费"}));
@@ -837,6 +837,83 @@ PETIT_TEST(Pr1062CombinedDailyPassRoisAndSafetyGuards) {
     EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"进入游戏"}));
     EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"Log in"}));
     EXPECT_FALSE(petit::has_startup_unsafe_overlay_texts({"种星月卡每日福利", "点击任意处领取奖励"}));
+}
+
+PETIT_TEST(DailyCardMixedWithBattlePassPayForbidIsHardBlocked) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames(20);
+
+    // 场景 1：月卡标题混入战令/付费豪华礼包词，不得被低天数白名单绕过，必须零点击硬阻断。
+    ScriptOcr ocr_mixed([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (intersects(roi, mapper.roi("reward_title")) || intersects(roi, mapper.roi("blocking_modal"))) {
+            return {
+                {"种星月卡每日福利", {500, 140, 220, 30}, 0.96},
+                {"立即解锁豪华版礼包特惠", {480, 320, 280, 36}, 0.96},
+            };
+        }
+        if (intersects(roi, mapper.roi("reward_prompt")) || intersects(roi, mapper.roi("blocking_prompt"))) {
+            return {{"点击任意处领取奖励", {560, 682, 160, 22}, 0.95}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr_mixed;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const auto res_guard = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_FALSE(res_guard.cleared);
+    EXPECT_TRUE(res_guard.blocked_unsafe);
+    EXPECT_EQ(backend.clicks.size(), 0u);
+
+    // OverlayGuard::evaluate_overlay 同样必须返回 PaymentRiskBlocked。
+    petit::services::OverlayGuard ovl_guard;
+    petit::services::ServiceContext sctx = petit::detail::make_service_context(ctx);
+    petit::Image img(1280, 720, 3, 40);
+    petit::perception::FramePerception fp;
+    fp.reset_for_frame(img.view(), 1);
+    const auto verdict = ovl_guard.evaluate_overlay(
+        fp, sctx, petit::services::GuardPolicy::standard(), clock.now_s());
+    EXPECT_EQ(verdict.kind, petit::services::OverlayKind::PaymentRiskBlocked);
+    EXPECT_FALSE(verdict.safe_to_act);
+
+    // run_start_game 启动期同样零点击、零按键阻断。
+    petit::StartGameConfig scfg{};
+    scfg.timeout_s = 6.0;
+    scfg.poll_interval_s = 1.0;
+    scfg.hud_confirm_frames = 2;
+    const auto res_start = petit::run_start_game(ctx, scfg);
+    EXPECT_FALSE(res_start.success);
+    EXPECT_EQ(backend.clicks.size(), 0u);
+    EXPECT_EQ(backend.keys.size(), 0u);
+
+    // 场景 2：纯正每日福利卡 + 严格低天数续期提醒行，仍可安全领取（第 1 帧点空白，第 2 帧消失）。
+    ScriptFrames frames_safe(10);
+    ScriptOcr ocr_safe([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx > 1) return {};
+        if (intersects(roi, mapper.roi("reward_title")) || intersects(roi, mapper.roi("blocking_modal"))) {
+            return {
+                {"种星月卡每日福利", {500, 140, 220, 30}, 0.96},
+                {"剩余 3 天可前往续费", {500, 200, 220, 26}, 0.95},
+            };
+        }
+        if (intersects(roi, mapper.roi("reward_prompt"))) {
+            return {{"点击任意处领取奖励", {560, 682, 160, 22}, 0.95}};
+        }
+        return {};
+    });
+    ctx.frames = &frames_safe;
+    ctx.ocr = &ocr_safe;
+    const auto res_safe = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_TRUE(res_safe.cleared);
+    EXPECT_FALSE(res_safe.blocked_unsafe);
+    EXPECT_EQ(backend.clicks.size(), 1u);
 }
 
 } // namespace

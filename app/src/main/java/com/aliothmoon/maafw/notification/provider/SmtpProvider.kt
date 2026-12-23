@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
@@ -67,7 +69,24 @@ class SmtpProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val allowImage = image != null && (canAttachImage?.invoke() != false)
         if (!allowImage) {
@@ -76,6 +95,7 @@ class SmtpProvider(
         }
         return sendPrimaryWithTextFallback(
             retryOnTransient = true,
+            deliveryGuard = deliveryGuard,
             sendWithImage = {
                 val payload = NotificationEmailFormatter.format(report, hasInlineImage = true)
                 sendRichInternal(payload, image = image, settings = settings)
@@ -215,7 +235,10 @@ class SmtpProvider(
     internal fun classifyFailure(error: Throwable): NotificationSendResult {
         val chain = generateSequence(error) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
         if (chain.any { it is AuthenticationFailedException }) {
-            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_auth_failed))
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_smtp_auth_failed),
+                evidenceOverride = DeliveryEvidence.Failed("smtp_auth"),
+            )
         }
         if (chain.any {
                 it is SSLHandshakeException ||
@@ -224,7 +247,10 @@ class SmtpProvider(
                     it is CertPathValidatorException
             }
         ) {
-            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_tls_cert))
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_smtp_tls_cert),
+                evidenceOverride = DeliveryEvidence.Failed("smtp_tls_cert"),
+            )
         }
         if (chain.any { it is SSLException } ||
             chain.any {
@@ -235,12 +261,21 @@ class SmtpProvider(
                     } == true
             }
         ) {
-            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_tls_required))
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_smtp_tls_required),
+                evidenceOverride = DeliveryEvidence.Failed("smtp_tls_required"),
+            )
         }
         if (chain.any { it is AddressException || it is SendFailedException }) {
-            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_address_rejected))
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_smtp_address_rejected),
+                evidenceOverride = DeliveryEvidence.Failed("smtp_address"),
+            )
         }
-        return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        return NotificationSendResult.Transient(
+            uiTextOf(R.string.notification_err_network),
+            evidenceOverride = DeliveryEvidence.Unknown,
+        )
     }
 
     private fun validateConfig(settings: NotificationSettings): SmtpConfig? {

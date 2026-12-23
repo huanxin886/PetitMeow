@@ -1,0 +1,186 @@
+name: Hotfix Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 热更发布 Tag（必须符合 SemVer 2.0.0，例如 v0.3.11-beta.1-hf.1 或 v0.3.11-beta.2）
+        required: true
+        type: string
+      prerelease:
+        description: 标记为预发布（Pre-release）
+        default: true
+        required: false
+        type: boolean
+      include_model_hotfix:
+        description: 同时附带 ONNX 模型热更新清单与按组分批包
+        default: false
+        required: false
+        type: boolean
+      model_group:
+        description: 附带模型热更包时的分组范围（all 会依次生成 4 组与全量清单）
+        default: all
+        required: false
+        type: choice
+        options:
+          - all
+          - fishing
+          - woodcutting
+          - explore
+          - ocr
+      notes:
+        description: 可选热更新变更说明（支持简短文本）
+        default: ''
+        required: false
+        type: string
+
+concurrency:
+  group: hotfix-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-publish:
+    name: 校验、打包并发布热更新包
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v6
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 校验热更 Tag 格式与发布前静态门禁
+        id: validate
+        env:
+          RAW_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$(printf '%s' "${RAW_TAG}" | tr -d '[:space:]')"
+          if [[ ! "${TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::热更 Tag '${TAG}' 不符合 SemVer 2.0.0 规范（客户端 UpdateVersion.parse 无法识别）"
+            exit 1
+          fi
+          HOTFIX_VER="${TAG#v}"
+          python3 scripts/build_interface_json.py --check
+          python3 scripts/check_arch_gates.py
+          python3 scripts/check_pipeline_graph.py
+          python3 scripts/check_i18n_strings.py
+          {
+            echo "tag=${TAG}"
+            echo "hotfix_version=${HOTFIX_VER}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: 打包配置热更新包（及可选模型热更新包）
+        env:
+          HOTFIX_VER: ${{ steps.validate.outputs.hotfix_version }}
+          INCLUDE_MODELS: ${{ inputs.include_model_hotfix }}
+          MODEL_GROUP: ${{ inputs.model_group }}
+          PETIT_HOTFIX_ED25519_PUBLIC_KEYS: ${{ vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS }}
+          PETIT_HOTFIX_ED25519_KEY_ID: ${{ vars.PETIT_HOTFIX_ED25519_KEY_ID || 'v1' }}
+          PETIT_HOTFIX_ED25519_PRIVATE_KEY: ${{ secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PETIT_HOTFIX_ED25519_PUBLIC_KEYS:-}" && -z "${PETIT_HOTFIX_ED25519_PRIVATE_KEY:-}" ]]; then
+            echo "::error::已配置 vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS 启用正式验签，但缺少 secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY，拒绝发布无签名热更包。"
+            exit 1
+          fi
+          mkdir -p hotfix-dist
+          pwsh -NoProfile -File scripts/build-resource-pack.ps1 -Hotfix -HotfixVersion "${HOTFIX_VER}" -OutDir hotfix-dist
+          if [[ "${INCLUDE_MODELS}" == "true" ]]; then
+            if [[ "${MODEL_GROUP}" == "all" ]]; then
+              for grp in fishing woodcutting explore ocr all; do
+                pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelHotfix -ModelGroup "${grp}" -HotfixVersion "${HOTFIX_VER}" -OutDir hotfix-dist
+              done
+            else
+              pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelHotfix -ModelGroup "${MODEL_GROUP}" -HotfixVersion "${HOTFIX_VER}" -OutDir hotfix-dist
+            fi
+          fi
+          cd hotfix-dist
+          LC_ALL=C ls -1 *.zip *.json 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 发布 GitHub 热更新 Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.validate.outputs.tag }}
+          HOTFIX_VER: ${{ steps.validate.outputs.hotfix_version }}
+          IS_PRE: ${{ inputs.prerelease }}
+          USER_NOTES: ${{ inputs.notes }}
+          INCLUDE_MODELS: ${{ inputs.include_model_hotfix }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(hotfix-dist/*)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::未找到任何热更新构建产物"
+            exit 1
+          fi
+          notes="${RUNNER_TEMP}/hotfix-notes.md"
+          {
+            echo "## PetitMeow Hotfix ${TAG}"
+            echo ""
+            echo "- **类型**：轻量增量热更新包（无需重装 APK，应用内「设置 → 热更新」一键拉取并支持回滚）"
+            echo "- **热更版本**：\`${HOTFIX_VER}\`"
+            echo "- **构建提交**：\`${GITHUB_SHA::8}\`"
+            echo ""
+            echo "### 产物清单"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| :--- | :--- |"
+            for f in hotfix-dist/*.zip hotfix-dist/*.json; do
+              base="$(basename "${f}")"
+              case "${base}" in
+                petitmeow-hotfix-*)
+                  desc='独立配置/脚本/Pipeline 热更新叠加包（不含 ONNX 模型）' ;;
+                petitmeow-models-manifest-*)
+                  desc='ONNX 模型热更新清单（应用内单模型与按组分批更新索引）' ;;
+                petitmeow-model-pack-*)
+                  desc='ONNX 分组/全量模型热更新包' ;;
+                *)
+                  desc='热更新附带文件' ;;
+              esac
+              echo "| \`${base}\` | ${desc} |"
+            done
+            echo "| \`SHA256SUMS.txt\` | 全部热更新产物 SHA-256 校验值 |"
+            if [[ -n "${USER_NOTES}" ]]; then
+              echo ""
+              echo "### 更新说明"
+              echo ""
+              printf '%s\n' "${USER_NOTES}"
+            fi
+          } > "${notes}"
+
+          pre_flag=()
+          edit_pre_flag=(--prerelease=false)
+          if [[ "${IS_PRE}" == "true" ]]; then
+            pre_flag+=(--prerelease)
+            edit_pre_flag=(--prerelease)
+          fi
+
+          rel_state=$(gh release view "${TAG}" --repo "${REPO}" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")
+          if [[ "${rel_state}" == "missing" ]]; then
+            gh release create "${TAG}" \
+              --repo "${REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "PetitMeow Hotfix ${TAG}" \
+              --notes-file "${notes}" \
+              "${pre_flag[@]}" \
+              "${files[@]}"
+          else
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            gh release edit "${TAG}" \
+              --repo "${REPO}" \
+              --draft=false \
+              "${edit_pre_flag[@]}" \
+              --title "PetitMeow Hotfix ${TAG}" \
+              --notes-file "${notes}"
+          fi
+          echo "published=true" >> "${GITHUB_OUTPUT}"

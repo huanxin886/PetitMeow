@@ -13,16 +13,26 @@
 #include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/runtime/log.hpp"
+#include "petit/common/runtime/log_context.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/task_descriptor.hpp"
+#include "petit/common/runtime/task_profile.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/fishing_audio.hpp"
-#include "petit/rhythm_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_adapters.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/ops.hpp"
 #include "petit/probe_runner.hpp"
+#include "petit/rhythm_audio.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/user_log.hpp"
 
@@ -31,6 +41,24 @@ namespace petit::agent_rt {
 namespace {
 
 std::atomic<bool> g_signal_stop{false};
+
+double steady_now_s() noexcept {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void persist_and_emit_task_result(const std::filesystem::path& result_dir,
+                                  const AgentLogSink& log_sink,
+                                  const std::optional<petit::ActiveTaskContext>& active,
+                                  std::string_view json_payload) {
+    if (active.has_value()) {
+        (void)petit::write_task_result_atomic(result_dir, *active, std::string(json_payload));
+    }
+    const petit::common::ProtocolEmitter emitter(
+        [&log_sink](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_task_result(json_payload);
+}
 
 void handle_termination_signal(int /*sig*/) {
     g_signal_stop.store(true, std::memory_order_relaxed);
@@ -145,8 +173,8 @@ struct ActionSession {
           tasker(api.ContextGetTasker(ctx)),
           ctrl(tasker ? api.TaskerGetController(tasker) : nullptr),
           clock(&rt),
-          touch_backend(api, ctrl),
-          touch_guard(touch_backend, rt.capability),
+          touch_backend(api, ctrl, rt.capability.ui_tap_hold_ms),
+          touch_guard(touch_backend, rt.capability, &clock),
           text_input(api, ctrl),
           app_launcher(api, ctrl),
           frame_source(api, ctrl),
@@ -154,6 +182,9 @@ struct ActionSession {
           mapper(1280, 720, rt.safe_insets),
           runtime_ref(&rt) {
         apply_maa_inference_ep_once(rt, ctx, tasker);
+        frame_source.set_log_callback([rt_ptr = &rt](std::string_view msg) {
+            rt_ptr->log_diag(msg);
+        });
         viewport_settler.base_safe_insets = rt.safe_insets;
         viewport_settler.ref_short_side = rt.safe_insets_ref_short_side;
         auto first = frame_source.capture();
@@ -271,17 +302,8 @@ struct InProcSession {
     MaaApiTable api{};
     AgentRuntime runtime{};
     std::vector<const char*> registered_names;
+    std::vector<const char*> registered_recos;
 };
-
-std::string resolve_metrics_task_name(const AgentRuntime& rt, const char* fallback_action) {
-    if (const auto active = petit::read_active_task_context(rt.result_dir);
-        active.has_value() && !active->task_name.empty()) {
-        return active->task_name;
-    }
-    return (fallback_action != nullptr && fallback_action[0] != '\0')
-        ? std::string(fallback_action)
-        : std::string("unknown");
-}
 
 } // namespace
 
@@ -326,40 +348,76 @@ void AgentRuntime::log_diag(std::string_view msg) const {
 }
 
 void AgentRuntime::log_user(const char* level, std::string_view msg) const {
-    std::string clean;
-    clean.reserve(msg.size());
-    for (char c : msg) {
-        if (c == '\r') continue;
-        clean.push_back((c == '\n') ? ' ' : c);
-    }
-    if (clean.empty()) return;
-    std::string line = "@@PETIT:";
-    line += (level != nullptr ? level : "INFO");
-    line += "@@ ";
-    line += clean;
-    log_sink.emit_line(line, false);
+    const petit::common::ProtocolEmitter emitter(
+        [this](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_level_log(level != nullptr ? std::string_view(level) : std::string_view("INFO"), msg);
 }
 
 void AgentRuntime::log_from_ctx(std::string_view msg) const {
-    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:GALLERY@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {
+    if (petit::common::is_protocol_line(msg)) {
         log_sink.emit_line(msg, false);
         return;
+    }
+    if (petit::common::is_level_log_line(msg)) {
+        // 保留既有 @@PETIT:<LEVEL>@@ 前缀，仅对正文执行单行净化与敏感词脱敏。
+        const std::size_t sep = msg.find("@@ ");
+        if (sep != std::string_view::npos) {
+            const std::string_view prefix = msg.substr(0, sep + 3u);
+            const std::string_view body = msg.substr(sep + 3u);
+            const std::string clean_body =
+                petit::common::sanitize_sensitive_text(petit::common::sanitize_single_line(body));
+            if (clean_body.empty()) {
+                return;
+            }
+            log_sink.emit_line(petit::common::ProtocolEmitter::format_prefixed(prefix, clean_body), false);
+            return;
+        }
     }
     const auto line = petit::classify_user_log(msg);
     log_user(line.level, line.text);
 }
 
-void AgentRuntime::emit_structured_task_result(const StartGameResult& r, std::string_view action_name) const {
-    const auto active = petit::read_active_task_context(result_dir);
-    if (!active.has_value()) return;
-    const std::string json_payload = petit::format_start_game_result_json(r, *active, action_name);
-    (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
-    log_sink.emit_line("@@PETIT:TASK_RESULT@@ " + json_payload, false);
+void AgentRuntime::emit_structured_task_result(
+    const StartGameResult& r,
+    std::string_view action_name,
+    const std::optional<ActiveTaskContext>* active_snapshot) const {
+    const auto active = (active_snapshot != nullptr)
+                            ? *active_snapshot
+                            : petit::read_active_task_context(result_dir);
+    const petit::ActiveTaskContext eff_ctx = active.has_value() ? *active : petit::ActiveTaskContext{};
+    const std::string base_payload = petit::format_start_game_result_json(r, eff_ctx, action_name);
+    const std::string json_payload = petit::common::enrich_task_result_json_with_descriptor(
+        base_payload, action_name, eff_ctx.task_name);
+    persist_and_emit_task_result(result_dir, log_sink, active, json_payload);
+}
+
+void AgentRuntime::emit_generic_task_result(
+    const petit::common::TaskResultPayload& payload,
+    const std::optional<ActiveTaskContext>* active_snapshot) const {
+    petit::common::TaskResultPayload enriched = payload;
+    const auto active = (active_snapshot != nullptr)
+                            ? *active_snapshot
+                            : petit::read_active_task_context(result_dir);
+    if (active.has_value()) {
+        if (enriched.execution_id.empty()) enriched.execution_id = active->execution_id;
+        if (enriched.task_instance_id.empty()) enriched.task_instance_id = active->task_instance_id;
+        if (enriched.task_attempt == 0) enriched.task_attempt = active->task_attempt;
+        if (enriched.display_generation == 0) enriched.display_generation = active->display_generation;
+    }
+    // 单次解析 TaskDescriptor，直接填充 domain/maturity 并一次 dump，消除重复查表与 JSON parse/dump 往返。
+    const petit::common::TaskDescriptor* desc =
+        petit::common::find_task_descriptor_for_action(enriched.action);
+    if (desc == nullptr && active.has_value() && !active->task_name.empty()) {
+        desc = petit::common::find_task_descriptor(active->task_name);
+    }
+    if (desc != nullptr) {
+        enriched.domain.assign(desc->domain.data(), desc->domain.size());
+        enriched.maturity = desc->maturity;
+    } else {
+        enriched.maturity = petit::common::TaskMaturity::Experimental;
+    }
+    const std::string json_payload = petit::common::format_task_result_json(enriched);
+    persist_and_emit_task_result(result_dir, log_sink, active, json_payload);
 }
 
 void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
@@ -383,6 +441,8 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     if (has_env_object) {
         apply_managed_env_vars(env_map);
     }
+    (void)petit::common::sync_runtime_log_level_from_env();
+    petit::common::OperationTracer::refresh_enabled_from_env();
 
     auto read_cfg = [&](const char* key, const char* fallback) -> std::string {
         if (auto it = env_map.find(key); it != env_map.end()) {
@@ -405,8 +465,29 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     }
     if (has_env_object) {
         resolver = petit::ResourceResolver::from_pi_resource_json(base_pi, pi_res_json, std::move(ov_root));
+        const auto hf_env = read_cfg("PETIT_HOTFIX_DIR", "");
+        const auto hf_hd_env = read_cfg("PETIT_HOTFIX_1080P_DIR", "");
+        const auto mhf_env = read_cfg("PETIT_MODEL_HOTFIX_DIR", "");
+        if (!hf_env.empty() || !hf_hd_env.empty() || !mhf_env.empty()) {
+            resolver.attach_hotfix_layers(base_pi, hf_env, hf_hd_env, mhf_env);
+        }
     } else {
         resolver = petit::ResourceResolver::from_environment(base_pi);
+    }
+
+    // 加载 L2 守卫/词表热更配置（task_profiles/l2_guards.json），支持自由覆写与缺省安全回退。
+    {
+        const auto l2_profile = petit::common::TaskProfile::load(&resolver, "task_profiles/l2_guards.json");
+        auto& lexicon = petit::perception::UiLexicon::instance();
+        lexicon.reset_overrides();
+        if (const auto lex_ov = l2_profile.root().section("ui_lexicon_overrides");
+            lex_ov.valid() && lex_ov.raw() != nullptr && !lex_ov.raw()->as_object().empty()) {
+            const auto ov_res = lexicon.load_overrides_json(lex_ov.raw()->dump(), /*replace_categories=*/true);
+            if (!ov_res.ok()) {
+                log_stderr("警告: 加载 l2_guards.json ui_lexicon_overrides 失败: " + ov_res.error);
+            }
+        }
+        petit::ClaimVision::configure_from_profile(l2_profile);
     }
 
     const auto result_dir_env = read_cfg("PETIT_RESULT_DIR", "");
@@ -428,29 +509,55 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     safe_insets_ref_short_side = 0;
     const auto ref_short_str = read_cfg("PETIT_SAFE_INSETS_REF_SHORT_SIDE", "");
     if (!ref_short_str.empty()) {
-        try {
-            const int parsed_ref = std::stoi(ref_short_str);
-            if (parsed_ref > 0) {
-                safe_insets_ref_short_side = parsed_ref;
+        if (const auto parsed_ref = petit::common::parse_int(ref_short_str); parsed_ref.has_value()) {
+            if (*parsed_ref > 0) {
+                safe_insets_ref_short_side = *parsed_ref;
             }
-        } catch (...) {
+        } else {
             log_stderr("警告: PETIT_SAFE_INSETS_REF_SHORT_SIDE 非法: " + ref_short_str);
         }
     }
 
-    const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
+    // 绑定统一模型诊断发射器（MODEL_EP_FALLBACK / MODEL_EP_CIRCUIT_OPEN / 5s 限流错误走 @@PETIT:METRIC@@）。
+    petit::perception::onnx::ModelDiagnostics::instance().set_emitter(
+        petit::common::ProtocolEmitter([sink = log_sink](std::string_view line) {
+            if (!line.empty()) {
+                sink.emit_line(line, false);
+            }
+        }));
+    // 绑定 L0 全局诊断日志器，将底层与离线探针辅助诊断统一汇入运行时日志汇（保持敏感词脱敏一致）。
+    petit::common::Logger::instance().set_sink(
+        [sink = log_sink](petit::common::LogLevel /*level*/,
+                          std::string_view tag,
+                          std::string_view msg,
+                          bool to_stderr) {
+            const std::string clean_msg = petit::common::sanitize_sensitive_text(msg);
+            if (clean_msg.empty()) {
+                return;
+            }
+            const std::string_view eff_tag = tag.empty() ? std::string_view("petit-agent") : tag;
+            std::string line;
+            line.reserve(eff_tag.size() + clean_msg.size() + 4u);
+            line.push_back('[');
+            line.append(eff_tag);
+            line.append("] ");
+            line.append(clean_msg);
+            sink.emit_line(line, to_stderr);
+        });
+
     auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+    ai_load_opts.inference_ep = inference_ep;
     ai_load_opts.load_beachcombing_detectors = false;
-    std::vector<std::string> ai_warnings;
-    (void)coastal_ai.load_from_resolver_with_options(resolver, ai_load_opts, &ai_warnings);
-    for (const auto& warn : ai_warnings) {
-        log_diag("AI模型回退提示: " + warn);
-    }
+    // 启动期按需懒加载：零常驻线程池占用，进入具体 Action 时由 ModelRegistry 按需加载并按空闲 TTL 释放。
+    ai_load_opts.lazy_load = true;
+    coastal_ai.configure_lazy(resolver, ai_load_opts);
+
+    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销。
     const auto& ort_rt = petit::OrtRuntime::instance();
-    const auto& fish_det_status = coastal_ai.load_report().fish_det;
-    const std::string fish_model_tag = fish_det_status.ready
-        ? ("ready:" + fish_det_status.filename)
-        : std::string("absent");
+    const std::string ort_tag = ort_rt.available()
+        ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()) +
+           (ort_rt.nnapi_available() ? "+nnapi" : ""))
+        : ("degraded:" + ort_rt.last_error());
 
     const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
         ? std::string("720p_default")
@@ -462,14 +569,9 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
              " insets=" + insets_str +
              " insets_ref_short=" + std::to_string(safe_insets_ref_short_side) +
              " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
-             " fish_onnx=" + fish_model_tag +
-             " ort=" + (ort.loaded ? (ort.version_string + "/api" + std::to_string(ort.negotiated_api_version))
-                                    : ("degraded:" + ort.error)));
-    log_diag("CoastalAiBundle 加载: ort=" +
-             (ort_rt.available()
-                  ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
-                  : ("degraded:" + ort_rt.last_error())) +
-             " " + coastal_ai.load_report().format_diag_summary());
+             " fish_det=lazy" +
+             " ort=" + ort_tag);
+    log_diag("ModelRegistry 懒加载已就绪: ort=" + ort_tag + " " + coastal_ai.load_report().format_diag_summary());
 }
 
 void AgentRuntime::init_from_env() {
@@ -484,33 +586,184 @@ MaaBool run_guarded_action(MaaContext* context,
                            const char* name,
                            bool load_v2_vision,
                            const std::function<bool(TaskContext&, std::string_view)>& fn,
-                           bool emit_generic_ack) {
+                           bool emit_generic_ack,
+                           bool is_leaf_action) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
+    const std::string action_name = (name != nullptr && name[0] != '\0') ? std::string(name) : std::string("unknown");
+    (void)petit::common::sync_runtime_log_level_from_env();
+    // 动作入口一次性冻结 active_task.json 快照，防止退出重读时串写后继任务结果文件。
+    const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
+    const std::string env_run_id = petit::common::trim_ascii(get_env_str("PETIT_RUN_ID"));
+    const std::string ctx_execution_id =
+        (entry_active.has_value() && !entry_active->execution_id.empty()) ? entry_active->execution_id : env_run_id;
+    const std::string ctx_task_name =
+        (entry_active.has_value() && !entry_active->task_name.empty()) ? entry_active->task_name : action_name;
+    const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
+    const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const std::string ctx_trace_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_TRACE_ID"), petit::common::kMaxTraceIdLen);
+    const std::string ctx_span_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_SPAN_ID"), petit::common::kMaxSpanIdLen);
+    const petit::common::ScopedLogContext log_ctx_guard(
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt,
+        /*round_index=*/-1, /*op_stage=*/{}, ctx_trace_id, ctx_span_id);
+    const auto started_at = std::chrono::steady_clock::now();
+    auto elapsed_ms_now = [&]() -> std::int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started_at)
+            .count();
+    };
+    auto emit_result = [&](bool ok,
+                           std::string outcome,
+                           petit::ErrorCode err_code,
+                           std::string err_override,
+                           std::string stage,
+                           std::string detail,
+                           bool stop_req,
+                           bool is_fallback) {
+        // 声明式 Pipeline 薄叶子动作严禁向外层任务发射 TASK_RESULT，避免抢占或污染整任务终态。
+        if (is_leaf_action) {
+            return;
+        }
+        petit::common::TaskResultPayload res{};
+        res.action = action_name;
+        res.ok = ok;
+        res.outcome = std::move(outcome);
+        res.error_code = err_code;
+        res.error_code_override = std::move(err_override);
+        res.stage = std::move(stage);
+        res.detail = std::move(detail);
+        res.elapsed_ms = elapsed_ms_now();
+        res.stop_requested = stop_req;
+        res.is_fallback = is_fallback;
+        rt->emit_generic_task_result(res, &entry_active);
+    };
+    std::atomic<bool> inner_task_result_emitted{false};
+    auto op_tracer = std::make_unique<petit::common::OperationTracer>(
+        ctx_task_name, action_name, std::string{}, petit::common::ProtocolEmitter{});
+    const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
+    petit::ModelMetricsScope model_metrics_scope(ctx_task_name, action_name);
+    auto flush_all_metrics = [&]() {
+        // 薄叶子动作耗时由 MaaFramework Node.Action.* 节点级回调统计，禁止刷出 task_timing 截断原生遥测。
+        if (is_leaf_action) {
+            return;
+        }
+        (void)op_tracer->flush_task_timing();
+        model_metrics_scope.flush();
+    };
     try {
         ActionSession session(context, *rt, load_v2_vision);
         if (!session.ctrl) {
-            rt->log_stderr(std::string(name) + ": 无法获取 MaaController");
+            const std::string msg = action_name + ": 无法获取 MaaController";
+            rt->log_stderr(msg);
+            emit_result(false, "FAILED", petit::ErrorCode::EnvRuntimeUnavailable, {},
+                        "init_controller", msg, false, false);
             return 0;
         }
-        petit::ModelMetricsScope model_metrics_scope(
-            resolve_metrics_task_name(*rt, name),
-            (name != nullptr) ? std::string(name) : std::string("unknown"),
-            [rt](const std::string& line) {
-                if (!line.empty()) rt->log_sink.emit_line(line, false);
-            });
+        // 统一绑定经 bind_task_metrics 包装的 task_ctx.log（按值拷贝，零悬空引用），
+        // 确保 round_metrics / task_timing / model_inference_summary 自动携带四元归属字段。
+        auto metric_log = session.task_ctx.log;
+        op_tracer->set_emitter(petit::common::ProtocolEmitter(metric_log));
+        model_metrics_scope.set_emitter([metric_log](const std::string& line) {
+            if (!line.empty() && metric_log) metric_log(line);
+        });
+        session.task_ctx.tracer = op_tracer.get();
         const std::string_view param_sv = safe_sv(custom_action_param);
         if (emit_generic_ack &&
-            !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
+            !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, action_name, param_sv)) {
+            flush_all_metrics();
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInvalidConfig, {},
+                        "config_ack", "配置语义校验未通过", false, false);
             return 0;
         }
         petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
-        return fn(session.task_ctx, param_sv) ? 1 : 0;
+        auto base_log = session.task_ctx.log;
+        const std::string entry_task_name = entry_active.has_value() ? entry_active->task_name : std::string{};
+        session.task_ctx.log = [base_log = std::move(base_log),
+                                &inner_task_result_emitted,
+                                &flush_all_metrics,
+                                action_name,
+                                entry_task_name](std::string_view msg) {
+            if (petit::common::starts_with(msg, petit::common::kPrefixTaskResult)) {
+                flush_all_metrics();
+                inner_task_result_emitted.store(true, std::memory_order_relaxed);
+                if (base_log) {
+                    const std::string_view body = msg.substr(petit::common::kPrefixTaskResult.size());
+                    const std::string enriched_body =
+                        petit::common::enrich_task_result_json_with_descriptor(body, action_name, entry_task_name);
+                    base_log(petit::common::ProtocolEmitter::format_prefixed(
+                        petit::common::kPrefixTaskResult, enriched_body));
+                }
+                return;
+            }
+            if (base_log) {
+                base_log(msg);
+            }
+        };
+        // 按需准备本 Action 必需的最小模型集（自动卸载前序非必需模型，零常驻闲置占用）。
+        {
+            std::vector<std::string> model_warns;
+            rt->coastal_ai.prepare_for_action(action_name, steady_now_s(), &model_warns);
+            for (const auto& w : model_warns) {
+                rt->log_diag("AI模型回退提示: " + w);
+            }
+        }
+        const bool ok = fn(session.task_ctx, param_sv);
+        (void)rt->coastal_ai.release_idle(steady_now_s());
+        // 在 TASK_RESULT 发射前显式刷出 task_timing 与 model_inference_summary，保证 Kotlin 归档前已收齐全部指标。
+        flush_all_metrics();
+        if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            return ok ? 1 : 0;
+        }
+        if (ok) {
+            emit_result(true, "SUCCEEDED", petit::ErrorCode::None, {}, "completed", {}, false, true);
+            return 1;
+        }
+        const bool stopping = session.task_ctx.should_stop();
+        if (stopping) {
+            std::string outcome = "CANCELLED";
+            petit::ErrorCode ec = petit::ErrorCode::TaskCancelled;
+            std::string err_override;
+            std::string detail = "任务已停止";
+            if (session.task_ctx.stop_attribution) {
+                if (const auto attr = session.task_ctx.stop_attribution(); attr.has_value()) {
+                    if (!attr->is_user_cancel) {
+                        outcome = "FAILED";
+                        if (attr->error_code.empty()) {
+                            ec = petit::ErrorCode::TaskInternalError;
+                        }
+                    }
+                    if (!attr->error_code.empty()) {
+                        err_override = attr->error_code;
+                    }
+                    if (!attr->reason.empty()) {
+                        detail = attr->reason;
+                    }
+                }
+            }
+            emit_result(false, std::move(outcome), ec, std::move(err_override),
+                        "stopped", std::move(detail), true, true);
+            return 0;
+        }
+        emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {},
+                    "completed", action_name + " 执行未成功", false, true);
+        return 0;
     } catch (const std::exception& e) {
-        rt->log_stderr(std::string(name) + " 异常: " + e.what());
+        const std::string msg = action_name + " 异常: " + e.what();
+        rt->log_stderr(msg);
+        flush_all_metrics();
+        if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
+        }
         return 0;
     } catch (...) {
-        rt->log_stderr(std::string(name) + " 未知异常");
+        const std::string msg = action_name + " 未知异常";
+        rt->log_stderr(msg);
+        flush_all_metrics();
+        if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
+        }
         return 0;
     }
 }
@@ -520,6 +773,32 @@ MaaBool run_start_game_action(MaaContext* context,
                               void* trans_arg) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
+    (void)petit::common::sync_runtime_log_level_from_env();
+    const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
+    const std::string env_run_id = petit::common::trim_ascii(get_env_str("PETIT_RUN_ID"));
+    const std::string ctx_execution_id =
+        (entry_active.has_value() && !entry_active->execution_id.empty()) ? entry_active->execution_id : env_run_id;
+    const std::string ctx_task_name =
+        (entry_active.has_value() && !entry_active->task_name.empty())
+            ? entry_active->task_name
+            : std::string("PetitStartGame");
+    const std::string ctx_task_instance_id = entry_active.has_value() ? entry_active->task_instance_id : std::string{};
+    const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
+    const std::string ctx_trace_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_TRACE_ID"), petit::common::kMaxTraceIdLen);
+    const std::string ctx_span_id =
+        petit::common::sanitize_hex_id(get_env_str("PETIT_SPAN_ID"), petit::common::kMaxSpanIdLen);
+    const petit::common::ScopedLogContext log_ctx_guard(
+        ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt,
+        /*round_index=*/-1, /*op_stage=*/{}, ctx_trace_id, ctx_span_id);
+    auto op_tracer = std::make_unique<petit::common::OperationTracer>(
+        ctx_task_name, "PetitStartGame", "lifecycle", petit::common::ProtocolEmitter{});
+    const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
+    petit::ModelMetricsScope model_metrics_scope(ctx_task_name, "PetitStartGame");
+    auto flush_all_metrics = [&]() {
+        (void)op_tracer->flush_task_timing();
+        model_metrics_scope.flush();
+    };
     try {
         ActionSession session(context, *rt, true);
         if (!session.ctrl) {
@@ -530,24 +809,25 @@ MaaBool run_start_game_action(MaaContext* context,
             fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
             fail.error_code = "CAPTURE_FAILED";
             fail.message = "PetitStartGame: 无法获取 MaaController";
-            rt->emit_structured_task_result(fail, "PetitStartGame");
+            rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
             rt->log_stderr(fail.message);
             return 0;
         }
+        auto metric_log = session.task_ctx.log;
+        op_tracer->set_emitter(petit::common::ProtocolEmitter(metric_log));
+        model_metrics_scope.set_emitter([metric_log](const std::string& line) {
+            if (!line.empty() && metric_log) metric_log(line);
+        });
+        session.task_ctx.tracer = op_tracer.get();
         const std::string_view param_sv = safe_sv(custom_action_param);
-        petit::ModelMetricsScope model_metrics_scope(
-            resolve_metrics_task_name(*rt, "PetitStartGame"),
-            "PetitStartGame",
-            [rt](const std::string& line) {
-                if (!line.empty()) rt->log_sink.emit_line(line, false);
-            });
         (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
         const auto cfg = petit::StartGameConfig::from_json(param_sv);
         const auto r = petit::run_start_game(session.task_ctx, cfg);
         if (r.world_ready) {
             petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
         }
-        rt->emit_structured_task_result(r, "PetitStartGame");
+        flush_all_metrics();
+        rt->emit_structured_task_result(r, "PetitStartGame", &entry_active);
         if (!cfg.probe_only) {
             const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
                                      "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
@@ -570,7 +850,8 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = std::string("PetitStartGame 异常: ") + e.what();
-        rt->emit_structured_task_result(fail, "PetitStartGame");
+        flush_all_metrics();
+        rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;
     } catch (...) {
@@ -581,7 +862,8 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = "PetitStartGame 未知异常";
-        rt->emit_structured_task_result(fail, "PetitStartGame");
+        flush_all_metrics();
+        rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;
     }
@@ -611,6 +893,17 @@ void* register_inproc_with_api(MaaResource* maa_resource,
             : std::filesystem::path{},
         safe_sv(env_json));
 
+    auto rollback_registered = [&]() {
+        for (const char* rname : session->registered_recos) {
+            (void)session->api.ResourceUnregisterCustomRecognition(maa_resource, rname);
+        }
+        for (const char* name : session->registered_names) {
+            (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
+        }
+        petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
+        petit::common::Logger::instance().clear_sink();
+    };
+
     std::size_t count = 0;
     const ActionReg* actions = get_registered_actions(count);
     session->registered_names.reserve(count);
@@ -618,15 +911,28 @@ void* register_inproc_with_api(MaaResource* maa_resource,
         if (!session->api.ResourceRegisterCustomAction(
                 maa_resource, actions[i].name, actions[i].cb, &session->runtime)) {
             session->runtime.log_stderr(std::string("进程内注册自定义 Action 失败: ") + actions[i].name);
-            for (const char* name : session->registered_names) {
-                (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
-            }
+            rollback_registered();
             return nullptr;
         }
         session->registered_names.push_back(actions[i].name);
     }
+
+    std::size_t reco_count = 0;
+    const RecognitionReg* recos = get_registered_recognitions(reco_count);
+    session->registered_recos.reserve(reco_count);
+    for (std::size_t i = 0; i < reco_count; ++i) {
+        if (!session->api.ResourceRegisterCustomRecognition(
+                maa_resource, recos[i].name, recos[i].cb, &session->runtime)) {
+            session->runtime.log_stderr(std::string("进程内注册自定义 Recognition 失败: ") + recos[i].name);
+            rollback_registered();
+            return nullptr;
+        }
+        session->registered_recos.push_back(recos[i].name);
+    }
+
     session->runtime.log_diag("已进程内直连注册 " + std::to_string(count) +
-                              " 个自定义 Action（零 TCP 回环 / 零 ZeroMQ 帧拷贝）");
+                              " 个自定义 Action 与 " + std::to_string(reco_count) +
+                              " 个自定义 Recognition（零 TCP 回环 / 零 ZeroMQ 帧拷贝）");
     return session.release();
 }
 
@@ -656,13 +962,24 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     std::unique_ptr<petit::agent_rt::InProcSession> session(
         static_cast<petit::agent_rt::InProcSession*>(handle));
     session->runtime.stop_requested.store(true, std::memory_order_relaxed);
+    if (session->resource && session->api.ResourceUnregisterCustomRecognition) {
+        for (const char* rname : session->registered_recos) {
+            (void)session->api.ResourceUnregisterCustomRecognition(session->resource, rname);
+        }
+    }
     if (session->resource && session->api.ResourceUnregisterCustomAction) {
         for (const char* name : session->registered_names) {
             (void)session->api.ResourceUnregisterCustomAction(session->resource, name);
         }
     }
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
-                              " 个进程内自定义 Action");
+                              " 个进程内自定义 Action 与 " + std::to_string(session->registered_recos.size()) +
+                              " 个自定义 Recognition");
+    petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
+    petit::common::Logger::instance().clear_sink();
+    // 显式先析构 session（卸载全部 ORT Session 与工作线程），再回收当前调用线程的 TLS 推理暂存堆容量。
+    session.reset();
+    petit::perception::onnx::tls_onnx_scratch().release_memory();
 }
 
 PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle) {
@@ -684,24 +1001,26 @@ PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
 }
 
 PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active) {
-    using namespace std::chrono;
-    const double now_s =
-        duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
-    petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
-    petit::global_rhythm_audio_hub().set_stream_active(active != 0, now_s);
+    try {
+        const double now_s = petit::agent_rt::steady_now_s();
+        petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
+        petit::global_rhythm_audio_hub().set_stream_active(active != 0, now_s);
+    } catch (...) {
+    }
 }
 
 PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples,
                                                           int32_t sample_count,
                                                           int32_t sample_rate_hz) {
-    if (!samples || sample_count <= 0) return;
-    using namespace std::chrono;
-    const double now_s =
-        duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
-    petit::global_knock_audio_gate().feed_pcm16(
-        samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
-    petit::global_rhythm_audio_hub().feed_pcm16(
-        samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+    if (!samples || sample_count <= 0 || sample_rate_hz < 8000 || sample_rate_hz > 192000) return;
+    try {
+        const double now_s = petit::agent_rt::steady_now_s();
+        petit::global_knock_audio_gate().feed_pcm16(
+            samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+        petit::global_rhythm_audio_hub().feed_pcm16(
+            samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+    } catch (...) {
+    }
 }
 
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
@@ -739,8 +1058,18 @@ PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
         }
     }
 
+    std::size_t reco_count = 0;
+    const auto* recos = petit::agent_rt::get_registered_recognitions(reco_count);
+    for (std::size_t i = 0; i < reco_count; ++i) {
+        if (!api.AgentServerRegisterCustomRecognition(recos[i].name, recos[i].cb, &runtime)) {
+            runtime.log_stderr(std::string("注册自定义 Recognition 失败: ") + recos[i].name);
+            return 1;
+        }
+    }
+
     runtime.log_diag("已注册 " + std::to_string(count) +
-                     " 个自定义 Action，连接 MaaAgentClient identifier=" + identifier);
+                     " 个自定义 Action 与 " + std::to_string(reco_count) +
+                     " 个自定义 Recognition，连接 MaaAgentClient identifier=" + identifier);
     if (!api.AgentServerStartUp(identifier)) {
         runtime.log_stderr("MaaAgentServerStartUp 失败");
         return 1;

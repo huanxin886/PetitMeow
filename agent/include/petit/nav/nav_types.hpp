@@ -10,11 +10,12 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/math/angle.hpp"
 #include "petit/types.hpp"
 
 namespace petit::nav {
 
-inline constexpr double kNavPi = 3.14159265358979323846;
+inline constexpr double kNavPi = common::kPi;
 inline constexpr double kDegToRad = kNavPi / 180.0;
 inline constexpr double kRadToDeg = 180.0 / kNavPi;
 inline constexpr double kInfCost = std::numeric_limits<double>::infinity();
@@ -64,21 +65,13 @@ struct Mat3 {
     }
 };
 
-// 规范化角度到 [-180, 180)（正北 0°，顺时针为正，与游戏 M 图朝向一致）。
+// 规范化角度到 [-180, 180)（正北 0°，顺时针为正，委托 L0 common::normalize_deg_180）。
 inline double normalize_angle_deg(double deg) {
-    if (!std::isfinite(deg)) {
-        return 0.0;
-    }
-    double r = std::fmod(deg + 180.0, 360.0);
-    if (r < 0.0) {
-        r += 360.0;
-    }
-    r -= 180.0;
-    return (r >= 180.0) ? -180.0 : r;
+    return ::petit::common::normalize_deg_180(deg);
 }
 
 inline double angle_diff_deg(double target_deg, double source_deg) {
-    return normalize_angle_deg(target_deg - source_deg);
+    return ::petit::common::angle_diff_deg(target_deg, source_deg);
 }
 
 // 加权可通行栅格枚举（与 grid.bin 逐字节存储一一对应）。

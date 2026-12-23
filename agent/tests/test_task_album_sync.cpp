@@ -99,7 +99,6 @@ public:
     std::string sub_header = "水生生物";
     std::size_t idx = 0;
     std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-        // 顶栏标题/分类 ROI（y < 50 && h < 120）：模拟「生物」图鉴页入口及子分类标题校验
         if (roi.y < 50 && roi.h < 120) {
             if (!on_creature_header) return {};
             return {
@@ -124,7 +123,7 @@ int main() {
     petit::HarvestCatalog cat;
     expect_true(cat.load_from_file(path).ok(), "catalog load should succeed");
 
-    // 1. JSON 参数解析校验（含 all / creature 展开）
+    // 1. JSON 参数解析校验
     {
         const auto cfg = petit::AlbumSyncConfig::from_json(
             R"({"speed":2,"categories":"fish,shore","overwrite":true,"resume_category":"shore","resume_page":3})");
@@ -178,7 +177,6 @@ int main() {
     {
         petit::CoordMapper mapper(1280, 720);
         petit::Image frame(1280, 720, 3);
-        // 整图先涂成灰白米色底（chroma = 10 < 45）
         for (int y = 0; y < 720; ++y) {
             for (int x = 0; x < 1280; ++x) {
                 auto* p = frame.ptr(x, y);
@@ -187,7 +185,6 @@ int main() {
                 p[2] = 220;
             }
         }
-        // 在卡片 A (文本 y=360, x=240..360) 上方缩略图区绘制彩色图案（橙棕色家具）
         for (int y = 240; y < 330; ++y) {
             for (int x = 250; x < 350; ++x) {
                 auto* p = frame.ptr(x, y);
@@ -196,7 +193,6 @@ int main() {
                 p[2] = 195;
             }
         }
-        // 在卡片 B (文本 y=360, x=520..640) 上方缩略图区绘制黑白灰度图案（未解锁家具）
         for (int y = 240; y < 330; ++y) {
             for (int x = 530; x < 630; ++x) {
                 auto* p = frame.ptr(x, y);
@@ -217,9 +213,6 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        // 0: 入口检测; 1: 子分类标题复核; 2-3: 回顶 init+curr(相同立刻停); 4: 第0页(g=40); 5-6: settle(120,120 稳定);
-        // 7: 第1页(g=120); 8-9: settle(120,120 稳定); 10: 第2页(g=120, streak=1);
-        // 11-12: settle(120,120 稳定); 13: 第3页(g=120, streak=2 触底停止)
         frames.greens = {40, 40, 40, 40, 40, 120, 120, 120, 120, 120, 120, 120, 120, 120};
         std::string fish1, fish2;
         for (const auto& sp : cat.all()) {
@@ -257,7 +250,16 @@ int main() {
         expect_true(res.ok, "album sync should succeed");
         expect_true(res.categories_scanned == 1, "1 category scanned");
         expect_true(res.collected_names.size() == 2, "2 unique fish recognized");
-        expect_true(touch.clicks == 1, "clicked fish tab once");
+        expect_true(!touch.click_points.empty() &&
+                        touch.click_points[0].x == 76 && touch.click_points[0].y == 144,
+                    "first click should select fish tab");
+        bool extra_non_exit_clicks = false;
+        for (std::size_t i = 1; i < touch.click_points.size(); ++i) {
+            if (touch.click_points[i].x < 1200 || touch.click_points[i].y > 60) {
+                extra_non_exit_clicks = true;
+            }
+        }
+        expect_true(!extra_non_exit_clicks, "only top-right back/close clicks allowed after fish scan");
         expect_true(!touch.swipe_records.empty() && touch.swipe_records[0].x1 == 810,
                     "swipes should use right-panel x=810");
 
@@ -300,9 +302,16 @@ int main() {
         const auto res = petit::run_album_sync(ctx, cfg, &cat);
         expect_true(res.ok, "resumed sync should succeed");
         expect_true(res.categories_scanned == 1, "only shore scanned on resume");
-        expect_true(touch.click_points.size() == 1 &&
+        expect_true(!touch.click_points.empty() &&
                         touch.click_points[0].x == 76 && touch.click_points[0].y == 292,
                     "should click shore left-sidebar tab directly without re-scanning fish/insect");
+        bool clicked_other_tab = false;
+        for (std::size_t i = 1; i < touch.click_points.size(); ++i) {
+            if (touch.click_points[i].x < 1200 || touch.click_points[i].y > 60) {
+                clicked_other_tab = true;
+            }
+        }
+        expect_true(!clicked_other_tab, "post-scan clicks should only target top-right back/close controls");
     }
 
     // 4b. 中途断点续扫（resume_page > 0）：仍须先回顶以保证快进页数确定性，跳过前置页并仅上报后续页
@@ -311,8 +320,6 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        // 0: 入口检测; 1: 子分类标题复核; 2-3: 回顶 init+curr(相同停); 4: 第0页(g=40); 5-6: settle(120,120);
-        // 7: 第1页(g=120); 8-9: settle(120,120); 10: 第2页(g=120, streak=1 触底)
         frames.greens = {40, 40, 40, 40, 40, 120, 120, 120, 120, 120, 120};
         std::string fish1, fish2;
         for (const auto& sp : cat.all()) {
@@ -393,7 +400,6 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
 
-        // 构造含左侧米白胶囊(x=42..106, y=100..300) + 一张彩色家具(左侧) + 一张黑白家具(右侧)的帧
         class FurnFrames final : public petit::IFrameSource {
         public:
             petit::Result<petit::Image> capture() override {
@@ -406,7 +412,6 @@ int main() {
                         p[2] = 218;
                     }
                 }
-                // 左侧深色胶囊（满足 detect_left_sidebar_capsule 条件：BGR < 85）
                 for (int y = 100; y <= 320; ++y) {
                     for (int x = 42; x <= 106; ++x) {
                         auto* p = img.ptr(x, y);
@@ -415,7 +420,6 @@ int main() {
                         p[2] = 52;
                     }
                 }
-                // 彩色家具（已解锁）：对应文本 Rect{240, 360, 120, 24}
                 for (int y = 240; y < 330; ++y) {
                     for (int x = 250; x < 350; ++x) {
                         auto* p = img.ptr(x, y);
@@ -424,7 +428,6 @@ int main() {
                         p[2] = 210;
                     }
                 }
-                // 黑白家具（未解锁）：对应文本 Rect{520, 360, 120, 24}
                 for (int y = 240; y < 330; ++y) {
                     for (int x = 530; x < 630; ++x) {
                         auto* p = img.ptr(x, y);
@@ -441,7 +444,6 @@ int main() {
         public:
             MockTouch* touch_ptr = nullptr;
             std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-                // 根据最后一次点击左侧胶囊的 y 切换子分类：初始/第1格为「套组」，第2格及以后为「起居」
                 const bool on_qiju = touch_ptr && !touch_ptr->click_points.empty() &&
                                      touch_ptr->click_points.back().y >= 190;
                 if (roi.y < 50 && roi.h < 120) {
@@ -500,19 +502,17 @@ int main() {
         expect_true(saw_qiju_color_only, "should emit 起居 with color unlocked item only (B&W filtered out)");
     }
 
-    // 7. 顶栏防串色保护：滚动时顶部半截未解锁卡片（y=124）上方是橙色顶栏(y<100)，不可被误判为已解锁
+    // 7. 顶栏防串色保护
     {
         petit::Image img(1280, 720, 3);
         for (int y = 0; y < 720; ++y) {
             for (int x = 0; x < 1280; ++x) {
                 auto* p = img.ptr(x, y);
                 if (y < 100) {
-                    // 橙色顶栏横幅（BGR: 100, 150, 220 -> chroma=120）
                     p[0] = 100;
                     p[1] = 150;
                     p[2] = 220;
                 } else {
-                    // 淡米色背景 + 灰度未解锁图标
                     p[0] = 205;
                     p[1] = 212;
                     p[2] = 218;
@@ -608,6 +608,192 @@ int main() {
         expect_true(overwrite_res.ok, "overwrite album sync should succeed");
         expect_true(overwrite_res.categories_scanned == 1, "overwrite mode must not skip matching category");
         expect_true(overwrite_res.skipped_categories.empty(), "overwrite mode must have empty skipped_categories");
+    }
+
+    // 11. 末页防多余滑动：达到 max_pages_per_category 上限时不再触发多余向下 swipe（生物与非生物扩展大类一致）
+    {
+        auto count_down_swipes = [](const MockTouch& t) {
+            int cnt = 0;
+            for (const auto& sw : t.swipe_records) {
+                if (sw.y1 > sw.y2) ++cnt;
+            }
+            return cnt;
+        };
+
+        // 11a. 生物分类（fish），每页帧变化不触底：max_pages_per_category=2 时仅翻 1 次页，末页不滑动
+        {
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {30, 30, 30, 30, 90, 90, 90, 90, 150, 150, 150, 150};
+            SeqOcr ocr;
+            ocr.pages = {
+                {petit::OcrHit{"银鲢", petit::Rect{150, 200, 100, 24}, 0.95}},
+                {petit::OcrHit{"盘鲍", petit::Rect{150, 200, 100, 24}, 0.95}},
+            };
+            petit::CoordMapper mapper(1280, 720);
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 2;
+            cfg.boundary_repeats = 3;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "creature max_pages_per_category=2 scan should succeed");
+            expect_true(res.pages_scanned == 2, "creature scan should scan exactly 2 pages");
+            expect_true(count_down_swipes(touch) == 1,
+                        "creature scan must not swipe down after reaching last page (max_pages_per_category=2 -> 1 swipe)");
+        }
+
+        // 11b. 非生物扩展大类（furniture 单页无侧边栏）：max_pages_per_category=1 时零次向下翻页
+        {
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {180, 180, 180, 180, 180};
+            struct SingleExtOcr final : public petit::IOcrProvider {
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 100) {
+                        return {petit::OcrHit{"家具/起居", petit::Rect{80, 18, 120, 24}, 0.96},
+                                petit::OcrHit{"10/50", petit::Rect{80, 48, 80, 22}, 0.96}};
+                    }
+                    return {petit::OcrHit{"田园木制书桌", petit::Rect{240, 360, 120, 24}, 0.96}};
+                }
+            } ocr;
+            petit::CoordMapper mapper(1280, 720);
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"furniture"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+            cfg.boundary_repeats = 3;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "extended max_pages_per_category=1 scan should succeed");
+            expect_true(res.pages_scanned == 1, "extended scan should scan exactly 1 page");
+            expect_true(count_down_swipes(touch) == 0,
+                        "extended scan must not swipe down on last page (max_pages_per_category=1 -> 0 swipes)");
+        }
+    }
+
+    // 12. 收尾完整退回大世界：verify_entry=true 时依次退出「大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD」
+    {
+        enum class UiStage { SubPage, AlbumHub, PhoneMenu, WorldHud };
+        UiStage stage = UiStage::SubPage;
+        bool saw_back_arrow = false;
+        bool saw_hub_close = false;
+        bool saw_phone_close = false;
+
+        class ExitStateTouch final : public petit::ITouchBackend {
+        public:
+            UiStage& stage;
+            bool& saw_back_arrow;
+            bool& saw_hub_close;
+            bool& saw_phone_close;
+            ExitStateTouch(UiStage& st, bool& ba, bool& hc, bool& pc)
+                : stage(st), saw_back_arrow(ba), saw_hub_close(hc), saw_phone_close(pc) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (stage == UiStage::SubPage && x == 1224 && y == 46) {
+                    saw_back_arrow = true;
+                    stage = UiStage::AlbumHub;
+                } else if (stage == UiStage::AlbumHub && x >= 1200 && y <= 60) {
+                    saw_hub_close = true;
+                    stage = UiStage::PhoneMenu;
+                } else if (stage == UiStage::PhoneMenu && x <= 140 && y <= 110) {
+                    saw_phone_close = true;
+                    stage = UiStage::WorldHud;
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch(stage, saw_back_arrow, saw_hub_close, saw_phone_close);
+
+        class ExitStateOcr final : public petit::IOcrProvider {
+        public:
+            const UiStage& stage;
+            explicit ExitStateOcr(const UiStage& st) : stage(st) {}
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                std::vector<petit::OcrHit> scene;
+                switch (stage) {
+                case UiStage::SubPage:
+                    scene = {
+                        petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.96},
+                        petit::OcrHit{"水生生物", petit::Rect{90, 48, 120, 24}, 0.96},
+                        petit::OcrHit{"银鲢", petit::Rect{200, 200, 100, 24}, 0.95},
+                    };
+                    break;
+                case UiStage::AlbumHub:
+                    scene = {
+                        petit::OcrHit{"万象收藏", petit::Rect{40, 25, 110, 26}, 0.97},
+                    };
+                    break;
+                case UiStage::PhoneMenu:
+                    scene = {
+                        petit::OcrHit{"万象收藏", petit::Rect{220, 260, 100, 32}, 0.97},
+                        petit::OcrHit{"活动中心", petit::Rect{360, 260, 100, 32}, 0.97},
+                    };
+                    break;
+                case UiStage::WorldHud:
+                    scene = {
+                        petit::OcrHit{"背包", petit::Rect{1180, 25, 60, 32}, 0.97},
+                        petit::OcrHit{"活动中心", petit::Rect{980, 25, 90, 32}, 0.96},
+                    };
+                    break;
+                }
+                std::vector<petit::OcrHit> out;
+                for (const auto& h : scene) {
+                    const petit::Point c = h.box.center();
+                    if (c.x >= roi.x && c.x < roi.right() && c.y >= roi.y && c.y < roi.bottom()) {
+                        out.push_back(h);
+                    }
+                }
+                return out;
+            }
+        } ocr(stage);
+
+        FakeClock clock;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        frames.greens = {60, 60, 60, 60, 60, 60};
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        cfg.verify_entry = true;
+        cfg.max_pages_per_category = 1;
+
+        const auto res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(res.ok, "album sync with verify_entry=true exit flow should succeed");
+        expect_true(res.categories_scanned == 1, "should scan 1 creature category");
+        expect_true(saw_back_arrow, "should click top-right back arrow to exit major subpage to album hub");
+        expect_true(saw_hub_close, "should click top-right close X to exit album hub to phone menu");
+        expect_true(saw_phone_close, "should close phone menu to return to main world HUD");
+        expect_true(stage == UiStage::WorldHud, "final UI stage must be main world HUD");
     }
 
     if (g_failures == 0) {

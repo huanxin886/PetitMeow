@@ -1,6 +1,6 @@
 #include "test_framework.hpp"
 
-#include "eat_diagnostics.hpp"
+#include "../src/tasks/explore/eat_diagnostics.hpp"
 
 #include <limits>
 #include <string>

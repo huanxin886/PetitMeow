@@ -55,6 +55,11 @@ import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
 import com.aliothmoon.maafw.domain.TaskCatalogItem
+import com.aliothmoon.maafw.domain.TaskMaturity
+import com.aliothmoon.maafw.domain.TaskMaturityFilter
+import com.aliothmoon.maafw.domain.countTaskMaturities
+import com.aliothmoon.maafw.domain.filterCatalogGroupsByMaturity
+import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -88,6 +93,10 @@ fun AddTasksSheet(
     locked: Boolean = false,
     onConfirm: (List<String>) -> Unit,
     onDismiss: () -> Unit,
+    experimentalTasksEnabled: Boolean = false,
+    acknowledgedExperimentalTasks: Set<String> = emptySet(),
+    onAcknowledgeExperimentalTask: (String) -> Unit = {},
+    onEnableExperimentalTasks: (() -> Unit)? = null,
 ) {
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
         AddTasksContent(
@@ -95,6 +104,10 @@ fun AddTasksSheet(
             locked = locked,
             onConfirm = onConfirm,
             onClose = onDismiss,
+            experimentalTasksEnabled = experimentalTasksEnabled,
+            acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,
+            onAcknowledgeExperimentalTask = onAcknowledgeExperimentalTask,
+            onEnableExperimentalTasks = onEnableExperimentalTasks,
             modifier = sheetModifier,
         )
     }
@@ -110,9 +123,15 @@ internal fun AddTasksContent(
     onConfirm: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
+    experimentalTasksEnabled: Boolean = false,
+    acknowledgedExperimentalTasks: Set<String> = emptySet(),
+    onAcknowledgeExperimentalTask: (String) -> Unit = {},
+    onEnableExperimentalTasks: (() -> Unit)? = null,
 ) {
     val selected = remember(catalog) { mutableStateListOf<String>() }
     var query by rememberSaveable { mutableStateOf("") }
+    var maturityFilter by rememberSaveable { mutableStateOf(TaskMaturityFilter.ALL) }
+    var pendingExperimentalItem by remember { mutableStateOf<TaskCatalogItem?>(null) }
     var selectedGroupName by rememberSaveable(catalog) {
         mutableStateOf(catalog.firstOrNull()?.groupName.orEmpty())
     }
@@ -120,12 +139,16 @@ internal fun AddTasksContent(
     val toneByGroup = remember(catalog, accents) {
         catalog.mapIndexed { index, group -> group.groupName to accents[index % accents.size] }.toMap()
     }
-    val filteredCatalog = remember(catalog, query) {
+    val maturityCounts = remember(catalog) {
+        countTaskMaturities(catalog.flatMap { it.tasks }.map { it.maturity })
+    }
+    val filteredCatalog = remember(catalog, query, maturityFilter) {
+        val byMaturity = filterCatalogGroupsByMaturity(catalog, maturityFilter)
         val q = query.trim()
         if (q.isEmpty()) {
-            catalog
+            byMaturity
         } else {
-            catalog.mapNotNull { group ->
+            byMaturity.mapNotNull { group ->
                 val tasks = group.tasks.filter { task ->
                     task.label.contains(q, ignoreCase = true) ||
                         task.taskName.contains(q, ignoreCase = true) ||
@@ -158,29 +181,38 @@ internal fun AddTasksContent(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            TaskMaturityFilterBar(
+                selected = maturityFilter,
+                counts = maturityCounts,
+                onSelect = { maturityFilter = it },
+            )
             Text(
                 text = stringResource(R.string.tasks_add_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val toggleTask: (String, Boolean) -> Unit = { taskName, checked ->
-                selected.setPresent(taskName, checked)
+            val toggleTask: (TaskCatalogItem, Boolean) -> Unit = { item, checked ->
+                if (requiresExperimentalGuardrail(
+                        maturity = item.maturity,
+                        enabling = checked,
+                        experimentalTasksEnabled = experimentalTasksEnabled,
+                        acknowledgedInSession = item.taskName in acknowledgedExperimentalTasks,
+                    )
+                ) {
+                    pendingExperimentalItem = item
+                } else {
+                    selected.setPresent(item.taskName, checked)
+                }
             }
             when {
-                filteredCatalog.isEmpty() -> Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.tasks_search_empty, query.trim()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                filteredCatalog.isEmpty() -> TaskFilterEmptyBox(
+                    query = query,
+                    maturityFilter = maturityFilter,
+                    onResetFilter = { maturityFilter = TaskMaturityFilter.ALL },
+                    modifier = Modifier.weight(1f),
+                )
 
-                query.isNotBlank() -> LazyColumn(
+                query.isNotBlank() || maturityFilter != TaskMaturityFilter.ALL -> LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                 ) {
@@ -196,7 +228,7 @@ internal fun AddTasksContent(
                                 item = item,
                                 checked = item.taskName in selected,
                                 enabled = !locked && !item.unsupported,
-                                onCheckedChange = { toggleTask(item.taskName, it) },
+                                onCheckedChange = { toggleTask(item, it) },
                             )
                         }
                     }
@@ -224,11 +256,30 @@ internal fun AddTasksContent(
                                 item = item,
                                 checked = item.taskName in selected,
                                 enabled = !locked && !item.unsupported,
-                                onCheckedChange = { toggleTask(item.taskName, it) },
+                                onCheckedChange = { toggleTask(item, it) },
                             )
                         }
                     }
                 }
+            }
+            pendingExperimentalItem?.let { item ->
+                ExperimentalTaskConfirmDialog(
+                    taskLabel = item.label,
+                    onAllowOnce = {
+                        onAcknowledgeExperimentalTask(item.taskName)
+                        selected.setPresent(item.taskName, true)
+                        pendingExperimentalItem = null
+                    },
+                    onEnableGlobalAndAllow = onEnableExperimentalTasks?.let { enableGlobal ->
+                        {
+                            enableGlobal()
+                            onAcknowledgeExperimentalTask(item.taskName)
+                            selected.setPresent(item.taskName, true)
+                            pendingExperimentalItem = null
+                        }
+                    },
+                    onDismiss = { pendingExperimentalItem = null },
+                )
             }
             MaaButton(
                 onClick = { onConfirm(selected.toList()) },
@@ -338,6 +389,11 @@ private fun CatalogRow(
             } else {
                 null
             },
+            badge = if (item.maturity != TaskMaturity.STABLE) {
+                { TaskMaturityBadge(maturity = item.maturity) }
+            } else {
+                null
+            },
             belowLabel = item.unavailableReason?.let { reason -> { MaaSkipReason(reason.asString()) } },
         )
         if (hasDescription) {
@@ -367,7 +423,9 @@ fun TaskOptionSheet(
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
+    onOpenRedeemCodes: (() -> Unit)? = null,
 ) {
+    val resolvedOpenRedeemCodes = onOpenRedeemCodes ?: LocalOpenRedeemCodes.current
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
         Column(modifier = sheetModifier) {
             TaskOptionContent(
@@ -382,6 +440,7 @@ fun TaskOptionSheet(
                 onInspectDiagnostics = onInspectDiagnostics,
                 onOpenMapEditor = onOpenMapEditor,
                 onOpenBlueprintManager = onOpenBlueprintManager,
+                onOpenRedeemCodes = resolvedOpenRedeemCodes?.let { cb -> { onDismiss(); cb() } },
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(
@@ -425,11 +484,16 @@ internal fun TaskOptionContent(
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
+    onOpenRedeemCodes: (() -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
     // MaaModalSheet 外层有 Spacing.lg 水平边距：外扩后再把内容 pad 回来，滚动条落在右侧留白槽里不压卡片描边
     val horizontalBleed = if (onClose != null) MaaDesignTokens.Spacing.lg else 0.dp
-    val showHeaderBadges = groupLabel != null || executionModeBadge != null || lastRunInfo != null || task.hasOptions
+    val showHeaderBadges = groupLabel != null ||
+        task.maturity != TaskMaturity.STABLE ||
+        executionModeBadge != null ||
+        lastRunInfo != null ||
+        task.hasOptions
     val supportsMapEditor = task.taskName in MAP_EDITOR_TASK_NAMES && onOpenMapEditor != null
     val supportsBlueprintManager = task.taskName == BLUEPRINT_TASK_NAME && onOpenBlueprintManager != null
     val supportsRedeemSync = task.taskName == REDEEM_CODES_TASK_NAME
@@ -452,6 +516,9 @@ internal fun TaskOptionContent(
                     containerColor = tone.container,
                     showDot = true,
                 )
+            }
+            if (task.maturity != TaskMaturity.STABLE) {
+                TaskMaturityBadge(maturity = task.maturity)
             }
             executionModeBadge?.let { mode ->
                 val palette = MaaTheme.palette
@@ -691,7 +758,7 @@ internal fun TaskOptionContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        FilledTonalButton(onClick = { showRedeemCodesDialog = true }) {
+                        FilledTonalButton(onClick = { onOpenRedeemCodes?.invoke() ?: run { showRedeemCodesDialog = true } }) {
                             Text(stringResource(R.string.tasks_detail_redeem_sync_action))
                         }
                     }

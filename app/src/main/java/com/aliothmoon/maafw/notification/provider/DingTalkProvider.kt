@@ -3,11 +3,14 @@ package com.aliothmoon.maafw.notification.provider
 import android.util.Base64
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import java.net.URLEncoder
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -19,7 +22,7 @@ import timber.log.Timber
  *
  * 机器人安全设置选「加签」时才要填 secret：签名是 `timestamp\nsecret` 的
  * HmacSHA256，再 Base64 + URL 编码挂到查询串上。选「关键词」或「IP 白名单」的留空。
- * 结构化报告走 `msgtype = "markdown"`（行尾双空格防折叠换行，保留 `[MaaFwApp]` 关键词，`<= 15 KB` UTF-8）。
+ * 结构化报告走 `msgtype = "markdown"`（行尾双空格防折叠换行，保留 `[PetitMeow]` 品牌关键词，`<= 15 KB` UTF-8）。
  */
 class DingTalkProvider(
     private val httpClient: HttpClientHelper,
@@ -41,6 +44,20 @@ class DingTalkProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
         val settings = frozenSettings ?: settingsManager.current()
         val payload = NotificationChannelFormatters.formatDingTalkMarkdown(report)
@@ -50,13 +67,21 @@ class DingTalkProvider(
                 markdown = DingTalkMarkdown(title = payload.title, text = payload.markdownText),
             ),
         )
-        return postSignedBody(body, settings)
+        return postSignedBody(body, settings, deliveryGuard)
     }
 
-    private suspend fun postSignedBody(body: String, settings: NotificationSettings): NotificationSendResult {
+    private suspend fun postSignedBody(
+        body: String,
+        settings: NotificationSettings,
+        deliveryGuard: NotificationDeliveryGuard? = null,
+    ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val accessToken = settings.dingTalkAccessToken.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_dingtalk_token_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
 
         var url = "https://oapi.dingtalk.com/robot/send?access_token=$accessToken"
@@ -70,23 +95,32 @@ class DingTalkProvider(
             url += "&timestamp=$timestamp&sign=$sign"
         }
 
-        return runCatching {
+        return try {
             httpClient.post(url, body).use { response ->
                 val responseBody = response.body.string()
-                if (response.isSuccessful &&
-                    providerJson.decodeFromString<DingTalkResponse>(responseBody).errcode == 0
-                ) {
+                val errCode = runCatching {
+                    providerJson.decodeFromString<DingTalkResponse>(responseBody).errcode
+                }.getOrDefault(-1)
+                if (response.isSuccessful && errCode == 0) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w("DingTalk rejected: HTTP %d, body=%s", response.code, responseBody)
+                    Timber.w("DingTalk rejected: HTTP %d, errcode=%d", response.code, errCode)
                     NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_http_status, response.code),
+                        evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                     )
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "DingTalk send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (abort: DeliveryAbortedByGuardException) {
+            throw abort
+        } catch (t: Throwable) {
+            Timber.w("DingTalk send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 

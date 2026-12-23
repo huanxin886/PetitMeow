@@ -1,0 +1,23 @@
+[
+  {
+    "name": "PetitAutoFlowerPicking",
+    "label": "白线自动采花",
+    "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
+    "entry": "PetitAutoFlowerPicking",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "new",
+    "default_check": false,
+    "option": [
+      "Flower_PatrolOnly",
+      "Flower_LineDetector",
+      "Flower_HarvestSides",
+      "Flower_StepsPerStop",
+      "Flower_HoldPickupSeconds",
+      "Flower_DeadEndMode",
+      "Flower_MaxTotalMinutes",
+      "Flower_AutoJump"
+    ]
+  }
+]

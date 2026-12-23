@@ -8,6 +8,8 @@ import com.aliothmoon.maafw.stats.FishRarityCatalog
 import com.aliothmoon.maafw.stats.FishingDaySummary
 import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
 import com.aliothmoon.maafw.stats.FishingSessionRecord
+import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
 import com.aliothmoon.maafw.stats.SpeciesStatItem
 import java.time.Instant
 import java.time.ZoneId
@@ -67,6 +69,7 @@ data class FishPriceCardData(
     val todayRadiant: Int,
     val allTimeTotal: Int,
     val allTimeRadiant: Int,
+    val speciesSpec: HarvestSpeciesSpec? = null,
 )
 
 /**
@@ -195,13 +198,16 @@ object FishingStatsChartCalculator {
         todayKey: String,
         estimator: FishProfitEstimator,
         options: FishProfitOptions = FishProfitOptions.DEFAULT,
+        catalog: HarvestCatalog? = null,
     ): FishPriceCardData {
         val canonical = FishRarityCatalog.canonicalDisplayName(fishName).ifEmpty { fishName.trim() }
+        val speciesSpec = catalog?.findByNameOrAlias(canonical)
+            ?: catalog?.findByNameOrAlias(fishName)
         val priceEntry = estimator.lookupPrice(canonical)
         val expectedUnit = priceEntry?.let { options.starWeights.expectedUnitPrice(it.prices) }
         val rarity = FishRarityCatalog.resolveRarity(
             name = canonical,
-            observedHint = priceEntry?.rarity,
+            observedHint = priceEntry?.rarity ?: speciesSpec?.rarity,
         )
 
         val sTotal = currentSession?.fishCounts?.get(canonical) ?: 0
@@ -229,6 +235,7 @@ object FishingStatsChartCalculator {
             todayRadiant = tRadiant,
             allTimeTotal = allTotal,
             allTimeRadiant = allRadiant,
+            speciesSpec = speciesSpec,
         )
     }
 

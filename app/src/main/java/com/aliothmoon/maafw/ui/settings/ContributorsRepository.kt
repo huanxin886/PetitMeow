@@ -1,31 +1,30 @@
 package com.aliothmoon.maafw.ui.settings
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.util.await
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.security.MessageDigest
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resumeWithException
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 data class ContributorsPayload(
@@ -175,6 +174,10 @@ class ContributorsRepository internal constructor(
     private val cacheWriteMutex = Mutex()
     private val avatarMemoryCache = AvatarMemoryLruCache()
 
+    init {
+        activeInstanceRef.set(WeakReference(this))
+    }
+
     /**
      * 离线即时读取贡献者快照：优先读取本地磁盘缓存，无缓存或缓存损坏时回落 APK 内置快照。
      * 不触发任何网络请求。
@@ -214,7 +217,7 @@ class ContributorsRepository internal constructor(
             .build()
 
         return try {
-            val response = shortTimeoutClient.newCall(request).awaitResponse()
+            val response = shortTimeoutClient.newCall(request).await()
             val bodyText = withContext(MaaDispatchers.IO) {
                 response.use { resp ->
                     if (!resp.isSuccessful) {
@@ -282,7 +285,7 @@ class ContributorsRepository internal constructor(
             .build()
 
         return try {
-            val response = shortTimeoutClient.newCall(request).awaitResponse()
+            val response = shortTimeoutClient.newCall(request).await()
             val decoded = withContext(MaaDispatchers.IO) {
                 val bytes = response.use { resp ->
                     if (!resp.isSuccessful) return@withContext null
@@ -307,9 +310,14 @@ class ContributorsRepository internal constructor(
         }
     }
 
+    /** 清空内存中的贡献者头像位图缓存（磁盘缓存保留，供内存压力回调使用）。 */
+    internal fun clearMemoryCache() {
+        avatarMemoryCache.clear()
+    }
+
     /** 仅用于测试验证磁盘命中与冷启动行为时清空内存缓存。 */
     internal fun clearMemoryAvatarCacheForTest() {
-        avatarMemoryCache.clear()
+        clearMemoryCache()
     }
 
     private fun readCachedSnapshot(): ContributorsSnapshot? {
@@ -357,23 +365,7 @@ class ContributorsRepository internal constructor(
         File(avatarsCacheDir, "${sha256Hex(loginKey)}.img")
 
     private fun writeAtomically(target: File, bytes: ByteArray) {
-        val parent = target.parentFile ?: return
-        if (!parent.exists()) {
-            parent.mkdirs()
-        }
-        val temp = File(parent, "${target.name}.tmp")
-        try {
-            temp.writeBytes(bytes)
-            if (target.exists() && !temp.renameTo(target)) {
-                // 某些文件系统不支持直接覆盖已存在目标，先删除再移动
-                target.delete()
-                check(temp.renameTo(target)) { "Failed to replace ${target.name}" }
-            } else if (!target.exists()) {
-                check(temp.renameTo(target)) { "Failed to move ${target.name} into place" }
-            }
-        } finally {
-            temp.delete()
-        }
+        AtomicFileStore.writeBytesAtomicOrThrow(target = target, bytes = bytes, maintainBackup = false)
     }
 
     companion object {
@@ -395,9 +387,22 @@ class ContributorsRepository internal constructor(
             runCatching { appContext.assets.open(BUNDLED_ASSET_NAME) }.getOrNull()
         }
 
-        private val jsonCodec = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
+        private val jsonCodec = AppJson.Lenient
+        private val activeInstanceRef = AtomicReference<WeakReference<ContributorsRepository>?>(null)
+
+        /**
+         * 仅清理已创建且存活实例的内存头像缓存；若尚未实例化直接返回 `false`，
+         * 彻底避免内存压力回调经 Koin 反向构造惰性单例或触碰磁盘/OkHttp。
+         */
+        internal fun clearActiveMemoryCacheIfCreated(): Boolean {
+            val instance = activeInstanceRef.get()?.get() ?: return false
+            instance.clearMemoryCache()
+            return true
+        }
+
+        /** 仅供单元测试重置静态弱引用登记。 */
+        internal fun clearActiveInstanceForTest() {
+            activeInstanceRef.set(null)
         }
 
         internal fun decodeAndNormalizePayload(raw: String): ContributorsPayload? {
@@ -470,28 +475,5 @@ class ContributorsRepository internal constructor(
                 .build()
                 .toString()
         }
-
-        internal fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }
-        }
     }
-}
-
-private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
-    continuation.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (continuation.isActive) {
-                continuation.resumeWithException(e)
-            }
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            continuation.resume(response) { _, _, _ ->
-                runCatching { response.close() }
-            }
-        }
-    })
 }

@@ -1,8 +1,12 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.update.HotfixUpdateService
+import com.aliothmoon.maafw.update.MirrorChyanLatestApi
+import com.aliothmoon.maafw.update.ModelHotfixUpdateService
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.UpdateService
 import com.aliothmoon.maafw.util.HttpClientHelper
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.koin.dsl.koinApplication
 
@@ -16,9 +20,12 @@ class UpdateModuleTest {
         }.koin
 
         try {
-            koin.get<HttpClientHelper>()
-            koin.get<UpdateService>()
-            koin.get<OkHttpUpdateDownloader>()
+            assertNotNull(koin.get<HttpClientHelper>())
+            assertNotNull(koin.get<MirrorChyanLatestApi>())
+            assertNotNull(koin.get<UpdateService>())
+            assertNotNull(koin.get<OkHttpUpdateDownloader>())
+            assertNotNull(koin.get<HotfixUpdateService>())
+            assertNotNull(koin.get<ModelHotfixUpdateService>())
         } finally {
             koin.close()
         }

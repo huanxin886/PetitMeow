@@ -153,6 +153,7 @@ class HttpClientHelper(
     }
 
     private val noRedirectNoRetryClient: OkHttpClient by lazy {
+        // 从共享 okHttpClient 衍生，完整继承系统 HTTP 代理配置，绝不绕过系统代理
         okHttpClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)

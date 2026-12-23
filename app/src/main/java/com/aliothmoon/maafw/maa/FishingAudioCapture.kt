@@ -67,13 +67,14 @@ internal class FishingAudioCapture(
             var activeSignaled = false
             try {
                 cap.record.startRecording()
+                val feedRateHz = cap.record.sampleRate.takeIf { it in 8000..192000 } ?: SAMPLE_RATE_HZ
                 runCatching { lib.petit_agent_inproc_set_audio_active(1) }
                 activeSignaled = true
                 while (running.get()) {
                     val read = cap.record.read(chunk, 0, chunk.size)
                     if (read > 0) {
                         runCatching {
-                            lib.petit_agent_inproc_feed_audio_pcm16(chunk, read, SAMPLE_RATE_HZ)
+                            lib.petit_agent_inproc_feed_audio_pcm16(chunk, read, feedRateHz)
                         }
                     } else if (read < 0) {
                         break

@@ -101,7 +101,6 @@ struct MiracleOcr final : public petit::IOcrProvider {
 void test_pond_bank_does_not_trigger_friendship_cue() {
     petit::CoordMapper mapper(1280, 720);
 
-    // #847 瀑布旁暗色水面上的平顶金黄岸壁，即使下缘不平也不应误判为「成为好友」双星遮罩。
     const int cases[2][2] = {{52, 8}, {55, 7}};
     for (const auto& c : cases) {
         petit::Image frame(1280, 720, 3, 0);
@@ -111,33 +110,29 @@ void test_pond_bank_does_not_trigger_friendship_cue() {
         EXPECT_TRUE(!petit::has_friendship_completion_cue(frame.view(), mapper));
     }
 
-    // 真实尖顶双星（上 1/5 窄尖，不占满 90%）在暗色背景上必须正确命中；即便旁边存在平顶黄块也不被遮蔽。
     petit::Image star_frame(1280, 720, 3, 0);
     fill_bgr(star_frame, 0, 0, 1280, 720, 40, 40, 40);
     draw_star_diamond(star_frame, 595, 195, 48, 36, 70, 200, 245);
-    fill_bgr(star_frame, 668, 122, 74, 42, 78, 173, 228); // 独立平顶黄块
+    fill_bgr(star_frame, 668, 122, 74, 42, 78, 173, 228);
     EXPECT_TRUE(petit::has_friendship_completion_cue(star_frame.view(), mapper));
     const auto cue = petit::blocking_popup_cue(star_frame.view(), mapper);
     EXPECT_TRUE(cue.has_value() && *cue == "好友完成星标");
 
-    // PR #1025：贴靠 ROI 左边缘（x=530）或右边缘（x=749）且宽度 <= ROI 一半（<=110px）的尖顶金黄岸壁应被侧边裁切守卫拦截。
     petit::Image side_clipped(1280, 720, 3, 0);
     fill_bgr(side_clipped, 0, 0, 1280, 720, 40, 40, 40);
-    draw_star_diamond(side_clipped, 545, 190, 48, 36, 70, 200, 245); // x 触及 ROI 左边缘 530，宽度 64 <= 110
+    draw_star_diamond(side_clipped, 545, 190, 48, 36, 70, 200, 245);
     EXPECT_TRUE(!petit::has_friendship_completion_cue(side_clipped.view(), mapper));
     EXPECT_TRUE(!petit::blocking_popup_cue(side_clipped.view(), mapper).has_value());
 
     petit::Image right_clipped(1280, 720, 3, 0);
     fill_bgr(right_clipped, 0, 0, 1280, 720, 40, 40, 40);
-    draw_star_diamond(right_clipped, 735, 190, 48, 36, 70, 200, 245); // x 触及 ROI 右边缘 749，宽度 <= 110
+    draw_star_diamond(right_clipped, 735, 190, 48, 36, 70, 200, 245);
     EXPECT_TRUE(!petit::has_friendship_completion_cue(right_clipped.view(), mapper));
 
-    // PR #1025：暗色鱼塘水面下发暗的橙色空心 "0"：默认 match_hunger_zero 不误触发，pre_eat 复核 recheck_hunger_zero 命中。
     petit::FoodVision fv;
     petit::Image dim_zero(1280, 720, 3, 0);
     fill_bgr(dim_zero, 0, 0, 1280, 720, 30, 30, 30);
     const petit::Rect hz = mapper.bottom_anchored_roi("hunger_zero", 0);
-    // 在 hunger_zero ROI 内绘制 12x16 暗橙色空心 "0"（BGR = 20, 62, 124 -> V=124 < 135, R-G=62 >= 58）
     const int ox = hz.x + 8;
     const int oy = hz.y + 4;
     fill_bgr(dim_zero, ox, oy, 12, 3, 20, 62, 124);
@@ -147,18 +142,15 @@ void test_pond_bank_does_not_trigger_friendship_cue() {
     EXPECT_TRUE(fv.match_hunger_zero(dim_zero.view(), mapper) < petit::FoodVision::kZeroMaskCcThreshold);
     EXPECT_TRUE(fv.recheck_hunger_zero(dim_zero.view(), mapper) >= petit::FoodVision::kZeroMaskCcThreshold);
 
-    // 负例 1：实心暗橙块（无中心空洞）不应被 recheck_hunger_zero 误判为 "0"。
     petit::Image solid_block(1280, 720, 3, 0);
     fill_bgr(solid_block, 0, 0, 1280, 720, 30, 30, 30);
     fill_bgr(solid_block, ox, oy, 12, 16, 20, 62, 124);
     EXPECT_TRUE(fv.recheck_hunger_zero(solid_block.view(), mapper) < petit::FoodVision::kZeroMaskCcThreshold);
 
-    // 负例 2：两位数（"10" / 左侧额外竖条导致超宽）不应被 recheck_hunger_zero 误判为 "0"。
     petit::Image two_digit = dim_zero.clone();
     fill_bgr(two_digit, ox - 6, oy, 3, 16, 20, 62, 124);
     EXPECT_TRUE(fv.recheck_hunger_zero(two_digit.view(), mapper) < petit::FoodVision::kZeroMaskCcThreshold);
 
-    // 负例 3：无橙色数字的暗色恢复帧不应触发 recheck_hunger_zero。
     petit::Image recovered_frame(1280, 720, 3, 0);
     fill_bgr(recovered_frame, 0, 0, 1280, 720, 30, 30, 30);
     EXPECT_TRUE(fv.recheck_hunger_zero(recovered_frame.view(), mapper) < petit::FoodVision::kZeroMaskCcThreshold);
@@ -169,7 +161,6 @@ void test_miracle_modal_confirms_while_overeat_cancels() {
     FakeClock clock;
     petit::Image frame(1280, 720, 3, 20);
 
-    // 奇迹料理弹窗自动点「继续食用」(930, 378)
     {
         RecordingTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
@@ -186,7 +177,6 @@ void test_miracle_modal_confirms_while_overeat_cancels() {
         EXPECT_EQ(tb.clicks[0].y, 378);
     }
 
-    // 普通过饱弹窗不触发奇迹料理确认，而由过饱确认点「取消」(920, 438)
     {
         RecordingTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));

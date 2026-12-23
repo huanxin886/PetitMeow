@@ -34,6 +34,9 @@ import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
 import com.aliothmoon.maafw.runner.RecentCastResult
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.tasks.formatLivePhaseLabel
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_ORDER
+import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -56,6 +59,11 @@ data class LiveDebugUiState(
     val biteCc: Double? = null,
     val goldRatio: Double? = null,
     val recentCasts: List<RecentCastResult> = emptyList(),
+    val roundIndex: Int? = null,
+    val roundMs: Double? = null,
+    val slowRound: Boolean = false,
+    val isNativeNodeTimingFallback: Boolean = false,
+    val roundTopOps: List<OpTimingEntry> = emptyList(),
     val hasMetrics: Boolean = false,
 )
 
@@ -84,6 +92,7 @@ class LiveDebugThrottler(
 
 const val LIVE_DEBUG_REFRESH_INTERVAL_MS = 250L
 private const val LIVE_DEBUG_VISIBLE_CASTS = 5
+private const val LIVE_DEBUG_VISIBLE_ROUND_OPS = 3
 
 /** 将底层 [LiveRunMetricsSnapshot] 归约为实时调试面板展示状态。 */
 fun buildLiveDebugUiState(
@@ -97,6 +106,24 @@ fun buildLiveDebugUiState(
         else -> 0L
     }
     val elapsedMs = if (anchor > 0L && nowMs >= anchor) nowMs - anchor else 0L
+    val lastRound = snapshot.lastRoundTiming
+    val fallbackTopOps = if (lastRound == null && snapshot.taskOpTimings.isNotEmpty()) {
+        snapshot.taskOpTimings.sortedWith(OP_TIMING_ORDER).take(LIVE_DEBUG_VISIBLE_ROUND_OPS)
+    } else {
+        emptyList()
+    }
+    val nativeRoundIndex = if (lastRound == null && fallbackTopOps.isNotEmpty()) {
+        snapshot.totalRounds.takeIf { it > 0 } ?: snapshot.stepCount.takeIf { it > 0 }
+    } else {
+        null
+    }
+    val nativeRoundMs = if (lastRound == null && fallbackTopOps.isNotEmpty()) {
+        snapshot.taskOpTimings
+            .sumOf { if (it.exclMs.isFinite() && it.exclMs > 0.0) it.exclMs else 0.0 }
+            .takeIf { it > 0.0 }
+    } else {
+        null
+    }
     return LiveDebugUiState(
         phase = snapshot.phase,
         phaseElapsedMs = elapsedMs,
@@ -106,6 +133,11 @@ fun buildLiveDebugUiState(
         biteCc = snapshot.biteCc,
         goldRatio = snapshot.goldRatio,
         recentCasts = snapshot.recentCastResults.takeLast(maxRecentCasts.coerceAtLeast(1)).asReversed(),
+        roundIndex = lastRound?.roundIndex?.takeIf { it > 0 } ?: nativeRoundIndex,
+        roundMs = lastRound?.roundMs?.takeIf { it.isFinite() && it >= 0.0 } ?: nativeRoundMs,
+        slowRound = lastRound?.slowRound == true,
+        isNativeNodeTimingFallback = lastRound == null && fallbackTopOps.isNotEmpty(),
+        roundTopOps = lastRound?.topOps(LIVE_DEBUG_VISIBLE_ROUND_OPS) ?: fallbackTopOps,
         hasMetrics = snapshot.hasMetrics,
     )
 }
@@ -120,6 +152,16 @@ fun formatLiveDebugElapsed(elapsedMs: Long): String {
     val mins = totalSecs / 60L
     val secs = totalSecs % 60L
     return String.format(Locale.US, "%dm %02ds", mins, secs)
+}
+
+/** 格式化单轮与单操作耗时（例如 `38ms`、`120ms`、`1.23s`）。 */
+fun formatLiveDebugRoundMs(ms: Double): String {
+    val safe = if (ms.isFinite() && ms >= 0.0) ms else 0.0
+    return if (safe >= 1000.0) {
+        String.format(Locale.US, "%.2fs", safe / 1000.0)
+    } else {
+        String.format(Locale.US, "%.0fms", safe)
+    }
 }
 
 /**
@@ -181,7 +223,8 @@ internal fun LiveDebugPanelContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = uiState.phase ?: stringResource(R.string.live_debug_stage_idle),
+                text = formatLivePhaseLabel(uiState.phase, allowRawInternalKey = true)
+                    ?: stringResource(R.string.live_debug_stage_idle),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
@@ -239,6 +282,81 @@ internal fun LiveDebugPanelContent(
                     color = MaaTheme.palette.info.content,
                     maxLines = 1,
                 )
+            }
+        }
+
+        // 2.5 当前轮耗时与 Top-3 慢操作（无数据时自然隐藏不占空间）
+        val roundIndex = uiState.roundIndex
+        if (roundIndex != null || uiState.roundTopOps.isNotEmpty()) {
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+            if (roundIndex != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (uiState.isNativeNodeTimingFallback) {
+                                R.string.live_debug_native_nodes_header_fmt
+                            } else {
+                                R.string.live_debug_round_header_fmt
+                            },
+                            roundIndex,
+                            formatLiveDebugRoundMs(uiState.roundMs ?: 0.0),
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                        ),
+                        color = if (uiState.slowRound) MaaTheme.palette.warning.content else scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (uiState.slowRound) {
+                        Text(
+                            text = stringResource(R.string.live_debug_round_slow_badge),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                            ),
+                            color = scheme.error,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            uiState.roundTopOps.forEach { op ->
+                val opLabel = if (op.tag.isNotBlank() && op.tag != op.cat) "${op.cat}/${op.tag}" else op.cat
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = opLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                        ),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%s (%d)", formatLiveDebugRoundMs(op.exclMs), op.count),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                        ),
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 

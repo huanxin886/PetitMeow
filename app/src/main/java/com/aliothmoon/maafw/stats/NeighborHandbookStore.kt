@@ -1,9 +1,10 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,11 +15,7 @@ import timber.log.Timber
 
 const val NEIGHBOR_STORE_SCHEMA_VERSION = 1
 
-val NeighborStoreJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val NeighborStoreJson: Json = AppJson.Pretty
 
 enum class NeighborFilter {
     ALL,
@@ -110,6 +107,22 @@ class SettledNeighborsStore(
     private val _state = MutableStateFlow(SettledNeighborsSnapshot(catalog = catalog))
     val state: StateFlow<SettledNeighborsSnapshot> = _state.asStateFlow()
 
+    private val guard = GuardedJsonStore(
+        storeName = "SettledNeighborsStore",
+        fileProvider = { storeFile },
+        decoder = ::decodeValidFile,
+        encoder = { payload -> NeighborStoreJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
@@ -120,9 +133,8 @@ class SettledNeighborsStore(
         synchronized(lock) {
             metIds.clear()
             settledIds.clear()
-            val bakFile = File(storageDir, "$FILE_NAME.bak")
-            val parsed = readFileOrNull(storeFile) ?: readFileOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val parsed = guard.load(nowMs = clock())
+            if (parsed != null) {
                 for (id in parsed.metIds) {
                     if (id in validIds) metIds.add(id)
                 }
@@ -142,6 +154,9 @@ class SettledNeighborsStore(
         if (id !in validIds) return false
         val updatedSettled: Set<String>
         synchronized(lock) {
+            if (isPersistBlocked) return false
+            val prevMet = LinkedHashSet(metIds)
+            val prevSettled = LinkedHashSet(settledIds)
             val changed = if (settled) {
                 val a = settledIds.add(id)
                 val b = metIds.add(id)
@@ -151,7 +166,13 @@ class SettledNeighborsStore(
             }
             if (!changed) return false
             val now = clock()
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                metIds.clear()
+                metIds.addAll(prevMet)
+                settledIds.clear()
+                settledIds.addAll(prevSettled)
+                return false
+            }
             publishLocked(now)
             updatedSettled = LinkedHashSet(settledIds)
         }
@@ -165,6 +186,9 @@ class SettledNeighborsStore(
         var settledChanged = false
         val updatedSettled: Set<String>
         synchronized(lock) {
+            if (isPersistBlocked) return false
+            val prevMet = LinkedHashSet(metIds)
+            val prevSettled = LinkedHashSet(settledIds)
             val changed = if (met) {
                 metIds.add(id)
             } else {
@@ -175,7 +199,13 @@ class SettledNeighborsStore(
             }
             if (!changed) return false
             val now = clock()
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                metIds.clear()
+                metIds.addAll(prevMet)
+                settledIds.clear()
+                settledIds.addAll(prevSettled)
+                return false
+            }
             publishLocked(now)
             updatedSettled = LinkedHashSet(settledIds)
         }
@@ -189,12 +219,21 @@ class SettledNeighborsStore(
         val filtered = ids.map { it.trim() }.filter { it in validIds }.toCollection(LinkedHashSet())
         val updatedSettled: Set<String>
         synchronized(lock) {
+            if (isPersistBlocked) return false
             if (filtered == settledIds) return false
+            val prevMet = LinkedHashSet(metIds)
+            val prevSettled = LinkedHashSet(settledIds)
             settledIds.clear()
             settledIds.addAll(filtered)
             metIds.addAll(filtered)
             val now = clock()
-            persistLocked(now)
+            if (!persistLocked(now)) {
+                metIds.clear()
+                metIds.addAll(prevMet)
+                settledIds.clear()
+                settledIds.addAll(prevSettled)
+                return false
+            }
             publishLocked(now)
             updatedSettled = LinkedHashSet(settledIds)
         }
@@ -211,52 +250,21 @@ class SettledNeighborsStore(
         )
     }
 
-    private fun readFileOrNull(file: File): SettledNeighborsFile? {
-        if (!file.isFile) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else NeighborStoreJson.decodeFromString<SettledNeighborsFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read settled neighbors file %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidFile(raw: String): SettledNeighborsFile {
+        val parsed = NeighborStoreJson.decodeFromString<SettledNeighborsFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid settled neighbors schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
-    private fun persistLocked(nowMs: Long): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val payload = SettledNeighborsFile(
-                schemaVersion = NEIGHBOR_STORE_SCHEMA_VERSION,
-                updatedAtMs = nowMs,
-                metIds = metIds.toList(),
-                settledIds = settledIds.toList(),
-            )
-            val content = NeighborStoreJson.encodeToString(payload)
-            val tmpFile = File(storageDir, "$FILE_NAME.tmp")
-            val bakFile = File(storageDir, "$FILE_NAME.bak")
-            if (storeFile.isFile) {
-                runCatching { storeFile.copyTo(bakFile, overwrite = true) }
-            }
-            tmpFile.writeText(content, Charsets.UTF_8)
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    storeFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    storeFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
-            bakFile.delete()
-            true
-        }.onFailure { err ->
-            Timber.w(err, "Failed to persist settled neighbors")
-        }.getOrDefault(false)
-    }
+    private fun persistLocked(nowMs: Long): Boolean = guard.save(
+        value = SettledNeighborsFile(
+            schemaVersion = NEIGHBOR_STORE_SCHEMA_VERSION,
+            updatedAtMs = nowMs,
+            metIds = metIds.toList(),
+            settledIds = settledIds.toList(),
+        ),
+        nowMs = nowMs,
+    )
 
     companion object {
         const val FILE_NAME = "settled_neighbors.json"
@@ -297,6 +305,10 @@ object NeighborHandbookBus {
 
     fun switchStorageDir(storageDir: File): SettledNeighborsStore {
         val created = synchronized(lock) {
+            val current = store
+            if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+                return@synchronized current
+            }
             val next = SettledNeighborsStore(
                 storageDir = storageDir,
                 clock = clockProvider,
@@ -329,6 +341,16 @@ object NeighborHandbookBus {
             synchronized(lock) { _state.value = active.state.value }
         }
         return ok
+    }
+
+    fun reload() {
+        val active = synchronized(lock) {
+            val current = store ?: return
+            current.reload()
+            _state.value = current.state.value
+            current
+        }
+        DailyTodoBus.syncSettledNeighbors(active.state.value.settledIds)
     }
 
     fun currentStore(): SettledNeighborsStore? = synchronized(lock) { store }

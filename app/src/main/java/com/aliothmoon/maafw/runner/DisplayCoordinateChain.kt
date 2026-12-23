@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.calibration.SafeInsetsPx
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -506,11 +506,7 @@ data class DisplayDiagnosticsSnapshot(
 object DisplayDiagnosticsBuilder {
 
     @OptIn(ExperimentalSerializationApi::class)
-    private val wireJson = Json {
-        encodeDefaults = true
-        explicitNulls = true
-        ignoreUnknownKeys = true
-    }
+    private val wireJson = AppJson.DefaultEncoded
 
     fun encodeToJson(snapshot: DisplayDiagnosticsSnapshot): String = wireJson.encodeToString(snapshot)
 

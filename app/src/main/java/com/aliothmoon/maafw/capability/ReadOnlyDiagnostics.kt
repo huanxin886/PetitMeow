@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.calibration.CalibrationCatalog
 import com.aliothmoon.maafw.calibration.CalibrationStorage
 import com.aliothmoon.maafw.config.passwordPlaintexts
@@ -17,10 +18,10 @@ import com.aliothmoon.maafw.runner.RunSessionRecord
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -36,10 +37,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.Locale
 
-private val readOnlyJson = Json {
-    ignoreUnknownKeys = true
-    prettyPrint = false
-}
+private val readOnlyJson = AppJson.Lenient
 
 private const val EXPECTED_ACTIONS_COUNT = 24
 private const val EXPECTED_TEMPLATES_DEFAULT = 37

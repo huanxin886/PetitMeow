@@ -22,7 +22,10 @@ public:
     static constexpr double kPadX720 = 96.0;
     static constexpr double kPadY720 = 64.0;
 
-    explicit RoundLineLock(Rect bounds, double scale = 1.0);
+    explicit RoundLineLock(Rect bounds,
+                           double scale = 1.0,
+                           double pad_x_720 = kPadX720,
+                           double pad_y_720 = kPadY720);
 
     void set_bounds(Rect bounds, double scale = 1.0);
     void reset();
@@ -38,6 +41,8 @@ private:
 
     Rect bounds_{};
     double scale_ = 1.0;
+    double pad_x_720_ = kPadX720;
+    double pad_y_720_ = kPadY720;
     std::optional<Rect> region_;
     std::optional<Segment> anchor_;
     std::optional<Rect> union_box_;
@@ -84,7 +89,9 @@ public:
     static constexpr int kClearConfirmFrames = 2;
     static constexpr double kEventDebounceS = 0.35;
 
-    explicit RedLinePulser(const BackendCapability& cap);
+    explicit RedLinePulser(const BackendCapability& cap,
+                           int clear_confirm_frames = kClearConfirmFrames,
+                           double event_debounce_s = kEventDebounceS);
 
     void reset();
 
@@ -105,6 +112,8 @@ public:
 
 private:
     BackendCapability cap_{};
+    int clear_confirm_frames_ = kClearConfirmFrames;
+    double event_debounce_s_ = kEventDebounceS;
     bool in_red_mode_ = false;
     int clear_streak_ = 0;
     double next_tap_at_ = 0.0;

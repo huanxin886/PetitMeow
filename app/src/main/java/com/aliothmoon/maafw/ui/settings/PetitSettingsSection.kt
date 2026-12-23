@@ -1,8 +1,6 @@
 package com.aliothmoon.maafw.ui.settings
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -23,10 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
-import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
-import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PhonelinkSetup
 import androidx.compose.material.icons.outlined.Restore
@@ -68,9 +64,8 @@ import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourcePackManager
-import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
-import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.PreviewPort
@@ -86,8 +81,6 @@ import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
 import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.settings.search.SettingsSections
-import com.aliothmoon.maafw.stats.FishingStatsBus
-import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -227,6 +220,7 @@ internal fun PerformanceAndInferenceSection(
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_performance_inference),
         revealToken = sectionRevealToken(SettingsSections.AI),
+        initialExpanded = false,
     ) {
         MaaSettingSwitchRow(
             title = stringResource(R.string.settings_thermal_guard_title),
@@ -319,178 +313,6 @@ internal fun PerformanceAndInferenceSection(
                 onSettingsIntent(SettingsIntent.SetSuppressDeviceConfigWarning(false))
             },
             onDismiss = { showDeviceConfigDialog = false },
-        )
-    }
-}
-
-/**
- * 数据、资源与备份：
- * 钓鱼统计、多账号分桶、兑换码同步、资源文件管理与配置导出/导入/分享码。
- */
-@Composable
-internal fun DataAndBackupSection(
-    state: SessionUiState,
-    settingsState: SettingsUiState,
-    onIntent: (SessionIntent) -> Unit,
-    onSettingsIntent: (SettingsIntent) -> Unit,
-    onOpenFishingStats: () -> Unit,
-    onOpenFlowerWorkbench: () -> Unit = {},
-    onConfigBackup: (ConfigBackupAction) -> Unit,
-) {
-    val locked = state.configurationLocked
-    val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
-    val redeemSnap by RedeemCodeSyncBus.state.collectAsStateWithLifecycle()
-    val resourceManager: ResourceFileManager = koinInject()
-    var showResourceManager by remember { mutableStateOf(false) }
-    var showRedeemCodesDialog by remember { mutableStateOf(false) }
-    var hasBundledUpdateForCustom by remember { mutableStateOf(false) }
-    val todayCatches = remember(fishingStats) {
-        fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
-    }
-
-    LaunchedEffect(Unit) {
-        hasBundledUpdateForCustom = withContext(Dispatchers.IO) {
-            runCatching { resourceManager.inspect(verifyHashes = false).hasBundledUpdateForCustom }
-                .getOrDefault(false)
-        }
-    }
-
-    MaaSettingsSection(
-        title = stringResource(R.string.settings_section_data_backup),
-        revealToken = sectionRevealToken(SettingsSections.BACKUP),
-    ) {
-        MaaSettingNavRow(
-            title = stringResource(R.string.fishing_stats_entry_title),
-            icon = MaaIcons.Telemetry,
-            description = if (fishingStats.totalCatches > 0) {
-                stringResource(
-                    R.string.fishing_stats_settings_summary,
-                    todayCatches,
-                    fishingStats.totalCatches,
-                    String.format(Locale.US, "%.1f", fishingStats.estimatedCatchesPerHour),
-                )
-            } else {
-                null
-            },
-            info = stringResource(R.string.fishing_stats_entry_desc),
-            onClick = onOpenFishingStats,
-        )
-        MaaSettingNavRow(
-            title = stringResource(R.string.flower_workbench_title),
-            icon = Icons.Outlined.LocalFlorist,
-            info = stringResource(R.string.flower_workbench_summary),
-            onClick = onOpenFlowerWorkbench,
-        )
-        MaaSettingSwitchRow(
-            title = stringResource(R.string.account_multi_toggle_title),
-            icon = MaaIcons.Layers,
-            info = stringResource(R.string.account_multi_toggle_desc),
-            checked = settingsState.multiAccountStatsEnabled,
-            onCheckedChange = { enabled ->
-                onSettingsIntent(SettingsIntent.SetMultiAccountStatsEnabled(enabled))
-            },
-        )
-        val redeemActiveCount = remember(redeemSnap) { redeemSnap.activeCatalogEntries().size }
-        val redeemEffectiveAccount = remember(redeemSnap, settingsState.redeemSelectedAccountHash) {
-            RedeemCodeSyncRepository.resolveEffectiveAccountHash(
-                settingsState.redeemSelectedAccountHash,
-                redeemSnap,
-            )
-        }
-        val redeemDoneCount = remember(redeemSnap, redeemEffectiveAccount) {
-            redeemSnap.recordsFor(redeemEffectiveAccount).size
-        }
-        val redeemSourceText = redeemSourceLabel(redeemSnap.catalog.source)
-        MaaSettingNavRow(
-            title = stringResource(R.string.redeem_sync_entry_title),
-            icon = Icons.Outlined.CardGiftcard,
-            description = if (redeemSnap.catalog.codes.isNotEmpty()) {
-                stringResource(
-                    R.string.redeem_sync_entry_summary_fmt,
-                    redeemActiveCount,
-                    redeemDoneCount,
-                    redeemSourceText,
-                )
-            } else {
-                null
-            },
-            info = stringResource(R.string.redeem_sync_entry_desc),
-            onClick = { showRedeemCodesDialog = true },
-        )
-        MaaSettingNavRow(
-            title = stringResource(R.string.resmgr_entry_title),
-            icon = Icons.Outlined.FolderZip,
-            description = if (hasBundledUpdateForCustom) {
-                stringResource(R.string.resmgr_entry_desc_custom_update)
-            } else {
-                null
-            },
-            info = stringResource(R.string.resmgr_entry_desc),
-            onClick = { showResourceManager = true },
-        )
-        var backupExpanded by rememberSaveable { mutableStateOf(false) }
-        val backupRevealToken = anchorRevealToken(SettingAnchors.EXPORT_CONFIG)
-            ?: anchorRevealToken(SettingAnchors.IMPORT_CONFIG)
-            ?: anchorRevealToken(SettingAnchors.IMPORT_SHARE_CODE)
-        LaunchedEffect(backupRevealToken) {
-            if (backupRevealToken != null) backupExpanded = true
-        }
-        MaaExpandableSettingRow(
-            title = stringResource(R.string.config_backup_drawer_title),
-            expanded = backupExpanded,
-            onExpandedChange = { backupExpanded = it },
-            icon = MaaIcons.Export,
-            value = stringResource(R.string.config_backup_drawer_summary),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                SettingSearchTarget(SettingAnchors.EXPORT_CONFIG) {
-                    MaaSettingNavRow(
-                        title = stringResource(R.string.config_export_title),
-                        icon = MaaIcons.Export,
-                        info = stringResource(R.string.config_export_desc),
-                        onClick = { onConfigBackup(ConfigBackupAction.Export) },
-                    )
-                }
-                SettingSearchTarget(SettingAnchors.IMPORT_CONFIG) {
-                    MaaSettingNavRow(
-                        title = stringResource(R.string.config_import_title),
-                        icon = MaaIcons.Import,
-                        info = stringResource(R.string.config_import_desc),
-                        onClick = { onConfigBackup(ConfigBackupAction.Import) },
-                    )
-                }
-                SettingSearchTarget(SettingAnchors.IMPORT_SHARE_CODE) {
-                    MaaSettingNavRow(
-                        title = stringResource(R.string.config_import_share_code_title),
-                        icon = MaaIcons.ShareCode,
-                        info = stringResource(R.string.config_import_share_code_desc),
-                        onClick = { onConfigBackup(ConfigBackupAction.PasteShareCode) },
-                    )
-                }
-            }
-        }
-    }
-
-    if (showResourceManager) {
-        ResourceManagerDialog(
-            locked = locked,
-            onRestoreFullBundled = { onIntent(SessionIntent.ReinstallPi) },
-            onReportChanged = { report ->
-                hasBundledUpdateForCustom = report.hasBundledUpdateForCustom
-                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
-                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
-            },
-            onDismiss = {
-                showResourceManager = false
-                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
-                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
-            },
-        )
-    }
-
-    if (showRedeemCodesDialog) {
-        RedeemCodesDialog(
-            onDismiss = { showRedeemCodesDialog = false },
         )
     }
 }
@@ -613,6 +435,61 @@ private fun LocalVisionInferenceRows(
     locked: Boolean,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
+    val epValue = when (inference.inferenceEp) {
+        InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+        InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
+        InferenceEp.XNNPACK -> stringResource(R.string.settings_ai_ep_xnnpack)
+        InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
+        InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_ncnn_legacy)
+    }
+    var epExpanded by rememberSaveable { mutableStateOf(false) }
+    val epRevealToken = anchorRevealToken(SettingAnchors.AI_INFERENCE_EP)
+    LaunchedEffect(epRevealToken) {
+        if (epRevealToken != null) {
+            epExpanded = true
+        }
+    }
+
+    SettingSearchTarget(SettingAnchors.AI_INFERENCE_EP) {
+        MaaExpandableSettingRow(
+            title = stringResource(R.string.settings_ai_ep_title),
+            expanded = epExpanded,
+            onExpandedChange = { epExpanded = it },
+            icon = Icons.Outlined.Memory,
+            info = stringResource(R.string.settings_ai_ep_desc),
+            value = epValue,
+            enabled = true,
+        ) {
+            val epOptions = listOf(
+                InferenceEp.AUTO to stringResource(R.string.settings_ai_ep_auto),
+                InferenceEp.NNAPI to stringResource(R.string.settings_ai_ep_nnapi),
+                InferenceEp.XNNPACK to stringResource(R.string.settings_ai_ep_xnnpack),
+                InferenceEp.CPU to stringResource(R.string.settings_ai_ep_cpu),
+            )
+            if (inference.inferenceEp == InferenceEp.NCNN) {
+                Text(
+                    text = stringResource(R.string.settings_ai_ep_ncnn_migrate_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = MaaDesignTokens.Spacing.xs),
+                )
+            }
+            MaaSingleChoiceFlow(
+                options = epOptions,
+                selected = inference.inferenceEp,
+                enabled = !locked,
+                onSelect = { selected ->
+                    onSettingsIntent(
+                        SettingsIntent.SetInferenceEp(
+                            ep = selected,
+                            configurationLocked = locked,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
     val threadsValue = if (inference.configuredThreads <= 0) {
         stringResource(R.string.settings_ai_threads_auto, inference.maxAllowedThreads)
     } else {
@@ -778,6 +655,8 @@ private fun ModelPrecisionEntryCard(
         AiModelIds.BEACH_SEG -> R.string.settings_ai_model_beach_seg
         AiModelIds.BEACHCOMBING_DET -> R.string.settings_ai_model_beachcombing_det
         AiModelIds.BEACHCOMBING_DET_CROP -> R.string.settings_ai_model_beachcombing_det_crop
+        AiModelIds.CHOP_TILE_SEG -> R.string.settings_ai_model_chop_tile_seg
+        AiModelIds.CHOP_VIEWGEN_SEG -> R.string.settings_ai_model_chop_viewgen_seg
         else -> null
     }
     val rawTitle = labelRes?.let { stringResource(it) } ?: item.modelId
@@ -1158,7 +1037,10 @@ internal fun DeveloperModeSection(
 
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_developer_mode),
-        revealToken = sectionRevealToken(SettingsSections.MCP) ?: sectionRevealToken(SettingsSections.PI),
+        revealToken = sectionRevealToken(SettingsSections.MCP)
+            ?: sectionRevealToken(SettingsSections.PI)
+            ?: anchorRevealToken(SettingAnchors.DEBUG_MODE),
+        initialExpanded = false,
     ) {
         MaaSettingSwitchRow(
             title = stringResource(R.string.settings_developer_mode_toggle_title),

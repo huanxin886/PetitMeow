@@ -6,6 +6,8 @@ import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishingMode
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsAggregator
+import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
 import com.aliothmoon.maafw.stats.SpeciesStatItem
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -130,5 +132,89 @@ class FishingStatsChartCalculatorTest {
         val noPrev = FishingStatsChartCalculator.computeDelta(12.0, null)
         assertNull(noPrev.delta)
         assertNull(noPrev.pctChange)
+    }
+
+    @Test
+    fun buildFishPriceCardDataEnrichesSpeciesSpecAndFallsBackRarityFromCatalog() {
+        val estimator = testEstimator()
+        val catalog = HarvestCatalog(
+            sets = emptyList(),
+            species = listOf(
+                HarvestSpeciesSpec(
+                    id = "41001",
+                    kind = "fish",
+                    name = "锦鲤",
+                    nameTw = "錦鯉",
+                    nameEn = "Koi",
+                    rarity = "gold",
+                    rank = 3,
+                    habitat = "highlake",
+                    where = "home",
+                    time = "day",
+                    weather = "rain",
+                    seasons = listOf("spring"),
+                    sources = listOf("钓鱼"),
+                    aliases = listOf("Koi", "錦鯉"),
+                    sizeMinCm = 36.0,
+                    sizeMaxCm = 72.0,
+                    description = "象征好运的观赏鱼。",
+                    highlights = listOf("稀有"),
+                ),
+                HarvestSpeciesSpec(
+                    id = "41099",
+                    kind = "fish",
+                    name = "深渊河豚",
+                    nameTw = "深淵河豚",
+                    nameEn = "Abyss Puffer",
+                    rarity = "purple",
+                    rank = 2,
+                    habitat = "sea",
+                    where = "starsea-hexia",
+                    time = "night",
+                    weather = "all",
+                    sizeMinCm = 12.5,
+                    sizeMaxCm = 24.0,
+                    description = "受惊时会鼓起身体。",
+                    highlights = listOf("有毒"),
+                ),
+            ),
+        )
+        val snapshot = FishingStatsAggregator.aggregateSessions(emptyList())
+
+        val byAlias = FishingStatsChartCalculator.buildFishPriceCardData(
+            fishName = "Koi",
+            rawSnapshot = snapshot,
+            currentSession = null,
+            todayKey = "2026-12-16",
+            estimator = estimator,
+            catalog = catalog,
+        )
+        assertNotNull(byAlias.speciesSpec)
+        assertEquals("41001", byAlias.speciesSpec!!.id)
+        assertEquals(36.0, byAlias.speciesSpec!!.sizeMinCm!!, 1e-6)
+        assertEquals(72.0, byAlias.speciesSpec!!.sizeMaxCm!!, 1e-6)
+        assertEquals(3, byAlias.speciesSpec!!.rank)
+
+        val unpricedFish = FishingStatsChartCalculator.buildFishPriceCardData(
+            fishName = "深渊河豚",
+            rawSnapshot = snapshot,
+            currentSession = null,
+            todayKey = "2026-12-16",
+            estimator = estimator,
+            catalog = catalog,
+        )
+        assertNull(unpricedFish.priceEntry)
+        assertNotNull(unpricedFish.speciesSpec)
+        assertEquals(FishRarity.PURPLE, unpricedFish.rarity)
+        assertEquals(listOf("有毒"), unpricedFish.speciesSpec!!.highlights)
+
+        val withoutCatalog = FishingStatsChartCalculator.buildFishPriceCardData(
+            fishName = "锦鲤",
+            rawSnapshot = snapshot,
+            currentSession = null,
+            todayKey = "2026-12-16",
+            estimator = estimator,
+        )
+        assertNull(withoutCatalog.speciesSpec)
     }
 }

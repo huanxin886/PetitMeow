@@ -63,6 +63,11 @@ fun MaaPiIcon(
     }
 }
 
+/** 供内存压力回调清空已解码的 PI 图标内存缓存，不破坏既有组件公开 API。 */
+internal fun clearMaaPiIconMemoryCache() {
+    PiIconCache.clearMemoryCache()
+}
+
 private object PiIconCache {
 
     /** 缓存按字节计：图标原图尺寸差异大，按条目数限不住内存 */
@@ -77,6 +82,11 @@ private object PiIconCache {
 
     /** 命中即同步返回，否则一列 chip 每次重组都要先闪一次无图 */
     fun peek(key: String): ImageBitmap? = cache.get(key)
+
+    /** 释放所有已缓存的 PI 位图，下次需要时重新按需从磁盘解码。 */
+    fun clearMemoryCache() {
+        cache.evictAll()
+    }
 
     suspend fun load(path: String, sizePx: Int, key: String, generation: Int): ImageBitmap? =
         withContext(MaaDispatchers.IO) {

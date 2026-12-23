@@ -283,5 +283,29 @@ class SettingSearchTest {
             "FISH_DET_LUT drawer must auto-expand on anchor reveal",
             "anchorRevealToken(SettingAnchors.FISH_DET_LUT)" in mainSources,
         )
+        val expTasksEntry = SettingSearchIndex.staticEntries.singleOrNull { it.anchor == SettingAnchors.EXPERIMENTAL_TASKS }
+        assertTrue("EXPERIMENTAL_TASKS must be indexed in staticEntries", expTasksEntry != null)
+        assertEquals(
+            SettingsSections.EXPERIMENTAL,
+            (expTasksEntry!!.location as SettingLocation.Section).sectionKey,
+        )
+    }
+
+    @Test
+    fun `reorganized settings sections map anchors to expected categories`() {
+        fun sectionOf(anchor: String): String =
+            (SettingSearchIndex.staticEntries.single { it.anchor == anchor }.location as SettingLocation.Section).sectionKey
+
+        assertEquals(SettingsSections.OTHER, sectionOf(SettingAnchors.VOLUME_ESTOP))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.DURATION_LIMIT))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.CONTINUE_ON_FAILURE))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FISHING_STATS))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.MULTI_ACCOUNT_STATS))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FLOWER_WORKBENCH))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.RECIPE_WORKBENCH))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.REDEEM_CODES))
+        assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.AUTO_CHECK_UPDATE))
+        assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.AUTO_DOWNLOAD_UPDATE))
+        assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.RESET_ALL_DEFAULTS))
     }
 }

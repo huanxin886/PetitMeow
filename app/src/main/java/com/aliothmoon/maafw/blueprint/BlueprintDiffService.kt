@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.blueprint
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.map.IslandMapRepository
 import com.aliothmoon.maafw.map.IslandSummary
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.File
 
 /** 冲突与未知格处理策略（与 `resource/interface.json` 中 `Blueprint_ConflictPolicy` 对齐）。 */
@@ -569,6 +569,6 @@ class BlueprintDiffService(
         const val GATE_STATUS_PASSED = "PASSED"
         const val GATE_STATUS_BLOCKED_CALIBRATION = "BLOCKED_CALIBRATION_REQUIRED"
 
-        private val snapshotJson = Json { ignoreUnknownKeys = true }
+        private val snapshotJson = AppJson.Lenient
     }
 }

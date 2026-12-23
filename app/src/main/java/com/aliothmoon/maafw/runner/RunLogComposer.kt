@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.i18n.UiText
@@ -8,7 +10,6 @@ import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.util.int
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.contentOrNull
  */
 class RunLogComposer(
     private val onMetric: ((ParsedMetricPayload) -> Unit)? = LiveRunMetricsBus::recordMetric,
+    private val onTraceContext: ((roundIndex: Int?, opStage: String?) -> Unit)? = null,
 ) {
 
     private var lastKind: RunLogKind? = null
@@ -33,6 +35,9 @@ class RunLogComposer(
     /** agent 输出的时间戳滑窗；超阈值就闭嘴，与 MXU 的 2s/15 条同参数 */
     private val agentTimestamps = ArrayDeque<Long>()
     private var agentFlooded = false
+    private var suppressedCount = 0
+
+    internal val currentSuppressedCount: Int get() = suppressedCount
 
     /** 最近一段 stderr，留给紧随其后的 [RunnerEvent.AgentExited] 挂进折叠详情，停在「进度」档也能点开看死因 */
     private val recentStderr = ArrayDeque<String>()
@@ -55,6 +60,7 @@ class RunLogComposer(
         lastText = null
         agentTimestamps.clear()
         agentFlooded = false
+        suppressedCount = 0
         recentStderr.clear()
         resourceStarted = 0
         resourceSucceeded = 0
@@ -147,6 +153,9 @@ class RunLogComposer(
             if (isPetitMetricLine(event.line)) {
                 val payload = parsePetitMetricLine(event.line) ?: return null
                 onMetric?.invoke(payload)
+                if (payload.extras["event"] == OP_TIMING_EVENT_ROUND_METRICS) {
+                    payload.roundIndexOrNull()?.let { r -> onTraceContext?.invoke(r, null) }
+                }
                 when (payload.extras["event"]) {
                     "route_stall_begin" -> return Composed(
                         RunLogKind.Warning,
@@ -168,6 +177,9 @@ class RunLogComposer(
                 return null
             }
             parseStructuredAgentLine(event.line)?.let { parsed ->
+                if (parsed.roundIndex != null || parsed.opStage != null) {
+                    onTraceContext?.invoke(parsed.roundIndex, parsed.opStage)
+                }
                 return Composed(parsed.kind, uiTextFromProject(parsed.text))
             }
         }
@@ -179,14 +191,25 @@ class RunLogComposer(
             agentTimestamps.removeFirst()
         }
         if (agentFlooded) {
-            // 速率降下来才恢复，并且明说恢复了——静悄悄地少显示一段比显示不全更糟
-            if (agentTimestamps.size >= AGENT_FLOOD_THRESHOLD) return null
+            // 速率降下来才恢复，并且附带期间被抑制的行数，绝不完全无声吞掉
+            if (agentTimestamps.size >= AGENT_FLOOD_THRESHOLD) {
+                suppressedCount += event.lineCount
+                return null
+            }
             agentFlooded = false
-            return Composed(RunLogKind.Warning, uiTextOf(R.string.run_log_agent_flood_recovered))
+            val suppressed = suppressedCount
+            suppressedCount = 0
+            val recoveredText = if (suppressed > 0) {
+                uiTextOf(R.string.run_log_agent_flood_recovered_with_count, suppressed)
+            } else {
+                uiTextOf(R.string.run_log_agent_flood_recovered)
+            }
+            return Composed(RunLogKind.Warning, recoveredText)
         }
         repeat(event.lineCount) { agentTimestamps.addLast(atMillis) }
         if (agentTimestamps.size >= AGENT_FLOOD_THRESHOLD) {
             agentFlooded = true
+            suppressedCount += event.lineCount
             return Composed(RunLogKind.Warning, uiTextOf(R.string.run_log_agent_flood))
         }
         val kind = if (event.fromStderr) RunLogKind.AgentError else RunLogKind.Agent
@@ -408,7 +431,7 @@ class RunLogComposer(
         fun String.stripAnsiEscapes(): String =
             if (contains('\u001B')) replace(ANSI_ESCAPE, "") else this
 
-        val LOG_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        val LOG_JSON = AppJson.Lenient
     }
 }
 

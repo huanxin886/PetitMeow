@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -9,6 +10,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "petit/common/runtime/error.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
 
 namespace petit {
 
@@ -45,7 +49,6 @@ struct InferenceConfig {
     int hard_cap_threads = 1;   // max(1, (real_cpu_cores * 50) / 100)
 
     static InferenceConfig from_cores(int real_cores, int configured = 0) noexcept;
-    // 读取 PETIT_ORT_THREADS 并结合真实核数计算硬封顶配置；real_cores_override > 0 仅用于单测注入。
     static InferenceConfig from_env(int real_cores_override = 0) noexcept;
 
     int effective_budget() const noexcept {
@@ -56,31 +59,27 @@ struct InferenceConfig {
         return std::clamp(configured_threads, 1, cap);
     }
 
-    // 预算为 1 时强制串行，严禁双模型 std::async 并发突破 <=50% 核数硬上限。
     bool allow_parallel_dual_model() const noexcept {
         return effective_budget() >= 2;
     }
 
-    // 双模型并行场景下 coastal_seg 分配核数：B=1 -> 1（串行）；B>=2 -> floor(B/2)。
     int parallel_seg_threads() const noexcept {
         const int b = effective_budget();
         return (b >= 2) ? (b / 2) : 1;
     }
 
-    // 双模型并行场景下 fish_det 分配核数：B=1 -> 1（串行）；B>=2 -> ceil(B/2)。
     int parallel_fish_threads() const noexcept {
         const int b = effective_budget();
         return (b >= 2) ? (b - b / 2) : 1;
     }
 
-    // 不与其它模型并发执行的单模型（如 reticle_cls）可独享完整预算。
     int single_model_threads() const noexcept {
         return effective_budget();
     }
 };
 
 // 跨平台 ONNX Runtime C API (v17) 进程级动态加载单例。
-// 不在编译/链接期依赖 onnxruntime，库缺失时 available() 返回 false 优雅降级。
+// 同步通过 dlsym 动态探测内置 OrtSessionOptionsAppendExecutionProvider_Nnapi（零增包体）。
 class OrtRuntime {
 public:
     static OrtRuntime& instance();
@@ -88,10 +87,18 @@ public:
     OrtRuntime(const OrtRuntime&) = delete;
     OrtRuntime& operator=(const OrtRuntime&) = delete;
 
-    bool available() const noexcept;
-    std::uint32_t api_version() const noexcept;
-    const std::string& version_string() const noexcept;
-    const std::string& last_error() const noexcept;
+    [[nodiscard]] bool available() const noexcept;
+    [[nodiscard]] bool nnapi_available() const noexcept;
+    // Shift Left：校验 NNAPI 运行期是否具备同 ABI 系统库、核心 C API 符号与可用设备（并排除无硬件 NPU 的 Android x86/x86_64），
+    // 防止 libonnxruntime.so 仅导出符号却在缺失 libneuralnetworks.so 时解引用空函数指针触发 SIGSEGV。
+    [[nodiscard]] static bool is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
+                                                            bool system_lib_loaded,
+                                                            bool core_symbols_present,
+                                                            std::uint32_t device_count,
+                                                            bool is_x86_abi) noexcept;
+    [[nodiscard]] std::uint32_t api_version() const noexcept;
+    [[nodiscard]] const std::string& version_string() const noexcept;
+    [[nodiscard]] const std::string& last_error() const noexcept;
 
 private:
     friend class OrtSession;
@@ -103,7 +110,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// 线程安全 ONNX Runtime 推理会话封装（零 OpenCV 依赖，RAII 管理全部 ORT 句柄）。
+// 线程安全 ONNX Runtime 推理会话封装（零 OpenCV 依赖，RAII 管理全部 ORT 句柄，支持输出缓冲复用与 NNAPI/XNNPACK 切换）。
 class OrtSession {
 public:
     OrtSession();
@@ -114,19 +121,51 @@ public:
     OrtSession(OrtSession&& other) noexcept;
     OrtSession& operator=(OrtSession&& other) noexcept;
 
+    using OutcomeHook = void (*)(void* ctx, bool ok, double elapsed_ms);
+
+    [[nodiscard]] Result<void> load_result(const std::filesystem::path& model_path,
+                                           int intra_threads = 2,
+                                           InferenceEp ep = InferenceEp::Auto,
+                                           std::uint32_t nnapi_flags = 0u,
+                                           bool allow_ep_fallback = true);
+
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 2,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
+
+    // 绑定运行期推理结果观察回调（在释放 OrtSession::mutex_ 后触发，用于驱动 NNAPI 熔断器）。
+    void set_outcome_hook(OutcomeHook hook, void* ctx) noexcept;
 
     void reset() noexcept;
-    bool loaded() const noexcept;
-    bool using_xnnpack() const noexcept;
-    bool allow_spinning_disabled() const noexcept;
-    int intra_threads() const noexcept;
-    // 动态查询第 index 个输入张量的静态维度（如 [1,3,544,960] 或 [1,3,384,384]）；未加载或失败返回空。
+    [[nodiscard]] bool loaded() const noexcept;
+    [[nodiscard]] bool using_xnnpack() const noexcept;
+    [[nodiscard]] bool using_nnapi() const noexcept;
+    [[nodiscard]] bool allow_spinning_disabled() const noexcept;
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept;
+    [[nodiscard]] int intra_threads() const noexcept;
+    [[nodiscard]] const std::string& model_name() const noexcept;
+
     std::vector<int64_t> input_shape(std::size_t index = 0) const;
-    // 动态查询第 index 个输入张量名称（如 "input" 或 "images"）；未加载或失败返回空串。
     std::string input_name(std::size_t index = 0) const;
+
+    // 复用 out_buf 零堆重分配推理；若 out_buf 已有容量且与固定输出形状一致，直接绑定为 ORT 输出张量零拷贝写入。
+    [[nodiscard]] Result<void> run_float_into_result(const char* input_name,
+                                                     const float* input_data,
+                                                     const std::vector<int64_t>& input_shape,
+                                                     const char* output_name,
+                                                     std::vector<float>& out_buf,
+                                                     std::vector<int64_t>& out_shape,
+                                                     double* elapsed_ms_out = nullptr) const;
+
+    bool run_float_into(const char* input_name,
+                        const float* input_data,
+                        const std::vector<int64_t>& input_shape,
+                        const char* output_name,
+                        std::vector<float>& out_buf,
+                        std::vector<int64_t>& out_shape,
+                        std::string* err_out = nullptr,
+                        double* elapsed_ms_out = nullptr) const;
 
     bool run_float(const char* input_name,
                    const float* input_data,
@@ -139,6 +178,9 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::atomic<bool> loaded_flag_{false};
+    OutcomeHook outcome_hook_ = nullptr;
+    void* outcome_ctx_ = nullptr;
     mutable std::mutex mutex_;
 };
 
@@ -146,7 +188,7 @@ private:
 bool ort_allow_spinning_disabled() noexcept;
 void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept;
 
-// MaaResource InferenceExecutionProvider 状态机转换结果（02-25：仅在设置成功时才锁定 ep_applied）。
+// MaaResource InferenceExecutionProvider 状态机转换结果（仅在设置成功时锁定 ep_applied）。
 enum class EpApplyOutcome {
     AlreadyApplied,
     AutoSkipped,

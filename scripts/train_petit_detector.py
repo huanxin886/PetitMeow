@@ -26,14 +26,22 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import (  # noqa: E402
+    DEFAULT_ZIP_COMPRESS_LEVEL,
+    atomic_write_text_lf as _atomic_write_text_lf,
+    measure_zip_deflate_size,
+    sha256_file,
+)
+
 DEFAULT_SCHEMA_PATH = SCRIPTS_DIR / "petit_detector_classes.json"
 DEFAULT_MANIFEST_PATH = REPO_ROOT / "resource" / "manifest.json"
 DEFAULT_PROBE_BIN = REPO_ROOT / "agent" / "build-host" / "petit_probe.exe"
 DEFAULT_PI_ROOT = REPO_ROOT / "resource"
 DEFAULT_RELEASE_APK = REPO_ROOT / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
 
-# 与 Java/Gradle Zip 任务默认 Deflater.DEFAULT_COMPRESSION (-1 -> zlib 6) 对齐。
-DEFAULT_ZIP_COMPRESS_LEVEL = 6
 RTX4060_DEFAULTS = {
     "weights": "yolo11n.pt",
     "imgsz": 640,
@@ -58,39 +66,6 @@ def load_classes_schema(schema_path: Path = DEFAULT_SCHEMA_PATH) -> Dict[str, An
     if not isinstance(data, dict) or not isinstance(data.get("classes"), list):
         raise ValueError(f"invalid classes schema: {schema_path}")
     return data
-
-
-def _atomic_write_text_lf(target: Path, text: str) -> None:
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=target.suffix or ".tmp", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(normalized.encode("utf-8"))
-            fh.flush()
-        os.replace(str(tmp_path), str(target))
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest().lower()
-
-
-def measure_zip_deflate_size(path: Path, compress_level: int = DEFAULT_ZIP_COMPRESS_LEVEL) -> Tuple[int, int]:
-    """Return ``(raw_bytes, zip_deflated_bytes)`` matching ``pi.zip`` entry math."""
-    raw_bytes = path.stat().st_size
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=compress_level) as zf:
-        zf.write(path, arcname=path.name)
-        info = zf.getinfo(path.name)
-        return raw_bytes, int(info.compress_size)
 
 
 def resolve_baseline_model_sizes(

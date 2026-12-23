@@ -6,6 +6,9 @@
 #include <optional>
 #include <string_view>
 
+#include "petit/common/math/angle.hpp"
+#include "petit/common/text/ascii_str.hpp"
+
 namespace petit {
 
 // 统一钓鱼抛竿策略（8 选 1，默认 V034Classic）。
@@ -124,9 +127,8 @@ inline ReticleSectorAssessment assess_cast_sector_and_facing(double dx_from_play
     out.dist_720 = std::hypot(dx, eff_dy);
     out.fish_screen_deg = std::atan2(dx, -dy) * (180.0 / kPiLocal);
 
-    double diff = out.fish_screen_deg - (std::isfinite(body_heading_screen_deg) ? body_heading_screen_deg : 0.0);
-    while (diff > 180.0) diff -= 360.0;
-    while (diff < -180.0) diff += 360.0;
+    const double heading = std::isfinite(body_heading_screen_deg) ? body_heading_screen_deg : 0.0;
+    const double diff = common::angle_diff_deg(out.fish_screen_deg, heading);
     out.heading_diff_deg = diff;
 
     const double abs_diff = std::abs(diff);
@@ -360,21 +362,14 @@ inline bool try_parse_cast_strategy(std::string_view raw,
         return match_exact(raw);
     }
 
-    std::size_t begin = 0;
-    std::size_t end = raw.size();
-    while (begin < end && (raw[begin] == ' ' || raw[begin] == '\t' || raw[begin] == '\r' || raw[begin] == '\n')) {
-        ++begin;
-    }
-    while (end > begin && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
-        --end;
-    }
-    const std::size_t len = end - begin;
+    const std::string_view trimmed = common::trim_ascii_view(raw);
+    const std::size_t len = trimmed.size();
     if (len == 0 || len >= 32) {
         return false;
     }
     char buf[32]{};
     for (std::size_t i = 0; i < len; ++i) {
-        const unsigned char c = static_cast<unsigned char>(raw[begin + i]);
+        const unsigned char c = static_cast<unsigned char>(trimmed[i]);
         buf[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
     }
     return match_exact(std::string_view(buf, len));

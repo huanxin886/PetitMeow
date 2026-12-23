@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -21,6 +22,24 @@ void check(bool cond, const char* expr, int line) {
 }
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
+
+std::filesystem::path find_repo_resource_root() {
+    if (const char* env_res = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_res && *env_res) {
+        const auto p1 = std::filesystem::path(env_res);
+        if (std::filesystem::exists(p1 / "image/ui/meteor_flying.png")) return p1;
+        const auto p2 = p1 / "resource";
+        if (std::filesystem::exists(p2 / "image/ui/meteor_flying.png")) return p2;
+    }
+    for (const auto& cand : {
+             std::filesystem::path("resource/resource"),
+             std::filesystem::path("../resource/resource"),
+             std::filesystem::path("../../resource/resource"),
+             std::filesystem::path("../../../resource/resource"),
+         }) {
+        if (std::filesystem::exists(cand / "image/ui/meteor_flying.png")) return cand;
+    }
+    return {};
+}
 
 void blit_bgr(petit::Image& dst, const petit::Image& src, int ox, int oy) {
     for (int y = 0; y < src.height(); ++y) {
@@ -96,14 +115,12 @@ public:
     }
 
     std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-        // Bag header ROI (x~840, y~0)
         if (roi.x >= 800 && roi.y <= 20 && roi.h <= 100) {
             if (state == State::BagConsumables || state == State::DetailFlying || state == State::DetailDrifting) {
                 return {petit::OcrHit{"消耗品", petit::Rect{860, 20, 80, 30}, 0.99}};
             }
             return {};
         }
-        // Detail title ROI (x~560, y~175)
         if (roi.x >= 500 && roi.x <= 600 && roi.y >= 150 && roi.y <= 200) {
             if (state == State::DetailFlying) {
                 return {petit::OcrHit{"飞流星", petit::Rect{620, 210, 90, 30}, 0.99}};
@@ -113,28 +130,24 @@ public:
             }
             return {};
         }
-        // Detail open button ROI (x~560, y~395)
         if (roi.x >= 500 && roi.x <= 600 && roi.y >= 380 && roi.y <= 420) {
             if (state == State::DetailFlying || state == State::DetailDrifting) {
                 return {petit::OcrHit{"打开", petit::Rect{680, 440, 80, 40}, 0.99}};
             }
             return {};
         }
-        // Blocking prompt ROI (x~300, y~100)
         if (roi.x >= 250 && roi.x <= 350 && roi.y >= 80 && roi.y <= 140) {
             if (state == State::BackpackFullModal) {
                 return {petit::OcrHit{"背包已满，无法继续打开", petit::Rect{420, 220, 300, 40}, 0.98}};
             }
             return {};
         }
-        // Blocking confirm ROI (x~380, y~340)
         if (roi.x >= 350 && roi.x <= 420 && roi.y >= 320 && roi.y <= 360) {
             if (state == State::BackpackFullModal) {
                 return {petit::OcrHit{"确定", petit::Rect{580, 420, 100, 40}, 0.99}};
             }
             return {};
         }
-        // Postcard claim button ROI (x~450, y~515)
         if (roi.x >= 420 && roi.x <= 500 && roi.y >= 490 && roi.y <= 540) {
             if (state == State::Postcard) {
                 return {petit::OcrHit{"领取", petit::Rect{590, 560, 100, 45}, 0.99}};
@@ -204,7 +217,9 @@ void test_ocr_classifiers() {
 }
 
 void test_detect_and_run_flow() {
-    const std::filesystem::path res_root = "D:/Work/PetitMeow-Next/resource/resource";
+    const std::filesystem::path res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
     auto fly_res = petit::load_png_file(res_root / "image/ui/meteor_flying.png");
     auto dri_res = petit::load_png_file(res_root / "image/ui/meteor_drifting.png");
     CHECK(fly_res.ok() && !fly_res.value.empty());
@@ -217,7 +232,6 @@ void test_detect_and_run_flow() {
     petit::Image canvas(1280, 720, 3);
     canvas.fill_bgr(45, 50, 58);
 
-    // Paste drifting on row 1 col 2, flying on row 1 col 1
     blit_bgr(canvas, fly_bgr, 900, 100);
     blit_bgr(canvas, dri_bgr, 1000, 100);
 
@@ -235,7 +249,6 @@ void test_detect_and_run_flow() {
     const auto fly_only = petit::detect_meteors(canvas.view(), &fly_v, &dri_v, petit::MeteorFilter::Flying);
     CHECK(fly_only.size() == 1 && fly_only[0].kind == petit::MeteorKind::Flying);
 
-    // End-to-end run: open both meteors with max_open = 2
     {
         MockMeteorScene scene;
         scene.empty_bag_frame = petit::Image(1280, 720, 3);
@@ -265,7 +278,6 @@ void test_detect_and_run_flow() {
         CHECK(res.opened_drifting == 1);
     }
 
-    // End-to-end run: backpack full on second meteor
     {
         MockMeteorScene scene;
         scene.empty_bag_frame = petit::Image(1280, 720, 3);

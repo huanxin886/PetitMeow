@@ -1,6 +1,7 @@
 #include "petit/cooking_plan_runner.hpp"
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <string>

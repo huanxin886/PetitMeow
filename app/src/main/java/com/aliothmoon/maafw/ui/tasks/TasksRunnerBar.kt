@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Nightlight
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
@@ -191,7 +193,8 @@ internal fun RunnerToggleButton(
  * 不用 [com.aliothmoon.maafw.ui.components.MaaSheet]：那是模态底部抽屉，用在选配置、看日志
  * 这类要占满注意力的场面。这里要的恰恰相反——一张贴着按钮的小卡，点外面就走
  *
- * 只放已经接通的动作。运行模式决定息屏与控制层只出现其中一个：两者互斥（docs/privileged-runtime.md §7.2）
+ * 只放已经接通的动作。硬件息屏与控制层互斥（docs/privileged-runtime.md §7.2）；
+ * 内置漆黑 OLED 屏保不切断硬件电源，后台与前台模式均可使用
  */
 @Composable
 internal fun TasksQuickOptionsPanel(
@@ -236,7 +239,7 @@ internal fun TasksQuickOptionsPanel(
                         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                     ) {
                         when (state.runMode) {
-                            // 前台模式没有虚拟屏，屏保与「关目标应用」两格都无从谈起
+                            // 前台模式没有虚拟屏，硬件息屏与「关目标应用」两格无从谈起；漆黑屏保见下方通用行
                             RunMode.BACKGROUND -> {
                                 ActionTile(
                                     icon = Icons.Outlined.PowerSettingsNew,
@@ -277,6 +280,21 @@ internal fun TasksQuickOptionsPanel(
                         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                     ) {
                         ActionTile(
+                            icon = Icons.Outlined.DarkMode,
+                            label = stringResource(R.string.tasks_black_screensaver),
+                            accent = MaterialTheme.colorScheme.primary,
+                            onClick = {
+                                onDismiss()
+                                onIntent(SessionIntent.ShowBlackScreensaver)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                    ) {
+                        ActionTile(
                             icon = Icons.Outlined.Refresh,
                             label = stringResource(R.string.settings_reload_project),
                             accent = MaterialTheme.colorScheme.secondary,
@@ -311,6 +329,14 @@ internal fun TasksQuickOptionsPanel(
                                 onCheckedChange = { onIntent(SessionIntent.SetScreenSaverEnabled(it)) },
                             )
                         }
+                    }
+                    SettingToggleRow(
+                        icon = Icons.Outlined.DarkMode,
+                        label = stringResource(R.string.tasks_black_screensaver_auto),
+                        checked = state.blackScreensaverAutoEnabled,
+                        onCheckedChange = { onIntent(SessionIntent.SetBlackScreensaverAutoEnabled(it)) },
+                    )
+                    if (state.runMode == RunMode.BACKGROUND) {
                         SettingSearchTarget(SettingAnchors.CLOSE_APP_AFTER_TASK) {
                             SettingToggleRow(
                                 icon = Icons.Outlined.Cancel,
@@ -388,7 +414,13 @@ private fun ActionTile(
                 modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
                 tint = tint,
             )
-            Text(text = label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

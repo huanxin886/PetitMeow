@@ -22,6 +22,8 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionBeachSeg)
         assertEquals("auto", defaults.aiPrecisionBeachcombingDet)
         assertEquals("auto", defaults.aiPrecisionBeachcombingDetCrop)
+        assertEquals("auto", defaults.aiPrecisionChopTileSeg)
+        assertEquals("auto", defaults.aiPrecisionChopViewgenSeg)
         assertEquals("false", defaults.suppressDeviceConfigWarning)
         assertEquals("false", defaults.redeemAutoSyncBeforeRun)
         assertEquals("default", defaults.redeemSelectedAccountHash)
@@ -32,6 +34,9 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.fishDetLutWbEnabled)
         assertEquals("135", defaults.fishDetLutGainMaxPct)
         assertEquals("45", defaults.fishDetLutUpdateInterval)
+        assertEquals("false", defaults.experimentalTasksEnabled)
+        assertEquals("true", defaults.volumeKeyEmergencyStop)
+        assertEquals("false", defaults.blackScreensaverAutoEnabled)
     }
 
     @Test
@@ -49,6 +54,8 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.aiPrecisionBeachSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionBeachcombingDet.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionBeachcombingDetCrop.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionChopTileSeg.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionChopViewgenSeg.name in portableKeys)
         assertFalse(
             "suppressDeviceConfigWarning is device-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.suppressDeviceConfigWarning.name in portableKeys,
@@ -68,9 +75,21 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.fishDetLutWbEnabled.name in portableKeys)
         assertFalse(AppSettingsSchema.fishDetLutGainMaxPct.name in portableKeys)
         assertFalse(AppSettingsSchema.fishDetLutUpdateInterval.name in portableKeys)
+        assertFalse(
+            "experimentalTasksEnabled is a local safety guardrail toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.experimentalTasksEnabled.name in portableKeys,
+        )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
             AppSettingsSchema.themeStyle.name in portableKeys,
+        )
+        assertTrue(
+            "volumeKeyEmergencyStop must be portable across devices",
+            AppSettingsSchema.volumeKeyEmergencyStop.name in portableKeys,
+        )
+        assertTrue(
+            "blackScreensaverAutoEnabled must be portable across devices",
+            AppSettingsSchema.blackScreensaverAutoEnabled.name in portableKeys,
         )
     }
 
@@ -123,6 +142,8 @@ class AppSettingsDefaultsAndExportTest {
         gateway.setAiModelPrecision(AiModelIds.BEACH_SEG, ModelPrecision.FP32)
         gateway.setAiModelPrecision(AiModelIds.BEACHCOMBING_DET, ModelPrecision.INT8)
         gateway.setAiModelPrecision(AiModelIds.BEACHCOMBING_DET_CROP, ModelPrecision.INT8)
+        gateway.setAiModelPrecision(AiModelIds.CHOP_TILE_SEG, ModelPrecision.INT8)
+        gateway.setAiModelPrecision(AiModelIds.CHOP_VIEWGEN_SEG, ModelPrecision.FP32)
         assertEquals(ModelPrecision.INT8, gateway.aiPrecisionFishDet.value)
         assertEquals(ModelPrecision.FP16, gateway.aiPrecisionCoastalSeg.value)
         assertEquals(ModelPrecision.AUTO, gateway.aiPrecisionReticleCls.value)
@@ -130,13 +151,17 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals(ModelPrecision.FP32, gateway.aiPrecisionBeachSeg.value)
         assertEquals(ModelPrecision.INT8, gateway.aiPrecisionBeachcombingDet.value)
         assertEquals(ModelPrecision.INT8, gateway.aiPrecisionBeachcombingDetCrop.value)
+        assertEquals(ModelPrecision.INT8, gateway.aiPrecisionChopTileSeg.value)
+        assertEquals(ModelPrecision.FP32, gateway.aiPrecisionChopViewgenSeg.value)
 
         val snapshot = gateway.aiModelPrecisionsSnapshot()
-        assertEquals(7, snapshot.size)
+        assertEquals(9, snapshot.size)
         assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.INLAND_SEG])
         assertEquals(ModelPrecision.FP32, snapshot[AiModelIds.BEACH_SEG])
         assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.BEACHCOMBING_DET])
         assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.BEACHCOMBING_DET_CROP])
+        assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.CHOP_TILE_SEG])
+        assertEquals(ModelPrecision.FP32, snapshot[AiModelIds.CHOP_VIEWGEN_SEG])
 
         assertFalse(gateway.suppressDeviceConfigWarning.value)
         gateway.setSuppressDeviceConfigWarning(true)
@@ -155,5 +180,24 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("default", gateway.redeemSelectedAccountHash.value)
         gateway.setRedeemSelectedAccountHash("acct_0123456789abcdef")
         assertEquals("acct_0123456789abcdef", gateway.redeemSelectedAccountHash.value)
+
+        assertFalse(gateway.experimentalTasksEnabled.value)
+        gateway.setExperimentalTasksEnabled(true)
+        assertTrue(gateway.experimentalTasksEnabled.value)
+        gateway.setExperimentalTasksEnabled(false)
+        assertFalse(gateway.experimentalTasksEnabled.value)
+
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+        gateway.setVolumeKeyEmergencyStop(false)
+        assertFalse(gateway.volumeKeyEmergencyStop.value)
+        gateway.setVolumeKeyEmergencyStop(true)
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+
+        assertFalse(gateway.blackScreensaverAutoEnabled.value)
+        gateway.setBlackScreensaverAutoEnabled(true)
+        assertTrue(gateway.blackScreensaverAutoEnabled.value)
+        gateway.resetAllDefaults()
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+        assertFalse(gateway.blackScreensaverAutoEnabled.value)
     }
 }

@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -68,13 +67,6 @@ struct OrchardSelection {
     static std::optional<OrchardSelection> parse(std::string_view code, std::string* error_out = nullptr);
     std::string encode() const;
     static std::string compute_version(const ImageView& atlas_bgr);
-
-    // PR #1128：读写候选树位 candidates.json，提取未选中的障碍树干（校验版本与邻近冲突）。
-    static bool save_candidates(const std::filesystem::path& folder,
-                                std::string_view version_hex,
-                                const std::vector<OrchardPoint>& candidate_points);
-    std::optional<std::vector<OrchardPoint>> load_obstacles(const std::filesystem::path& folder,
-                                                            std::string* error_out = nullptr) const;
 };
 
 struct OrchardStopPlan {
@@ -132,31 +124,6 @@ public:
                               bool allow_isolated = false) const;
 };
 
-struct OrchardMotionSample {
-    double cmd_dx = 0.0;
-    double cmd_dy = 0.0;
-    double meas_dx = 0.0;
-    double meas_dy = 0.0;
-};
-
-class OrchardMotionHistory {
-public:
-    static constexpr std::size_t kMaxSamples = 6;
-
-    void record(double cmd_dx, double cmd_dy, double meas_dx, double meas_dy);
-    void clear() noexcept { samples_.clear(); }
-    std::size_t size() const noexcept { return samples_.size(); }
-
-    double yaw_offset_rad() const noexcept;
-    double gain_x() const noexcept;
-    double gain_y() const noexcept;
-    bool straight_walk() const noexcept { return std::abs(yaw_offset_rad()) <= 0.08; }
-    OrchardPoint compensate(double target_dx, double target_dy) const noexcept;
-
-private:
-    std::deque<OrchardMotionSample> samples_;
-};
-
 struct OrchardStepDirective {
     enum class Kind {
         Approach,
@@ -170,7 +137,7 @@ struct OrchardStepDirective {
     };
 
     Kind kind = Kind::Blocked;
-    OrchardPoint delta{}; // 经 MotionHistory 补偿后的图幅位移向量
+    OrchardPoint delta{}; // 图幅位移向量
     int facing_steps = 0; // 小幅朝向微调步数
 };
 
@@ -187,7 +154,6 @@ public:
     std::vector<OrchardTree> obstacle_trees; // PR #1128：未选中候选树干，仅参与避障，不计入砍伐目标
     double spacing = kOrchardDefaultSpacing;
     int heading = kOrchardHeadingNorth; // +1 north, -1 south
-    OrchardMotionHistory motion;
 
     static OrchardRoute from_selection(const OrchardSelection& sel,
                                        int heading_dir = kOrchardHeadingNorth,

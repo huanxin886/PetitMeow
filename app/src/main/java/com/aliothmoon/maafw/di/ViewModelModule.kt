@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.di
 
+import android.content.Context
+import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.log.AppLogDetailViewModel
 import com.aliothmoon.maafw.log.AppLogViewModel
 import com.aliothmoon.maafw.log.RunLogArchiveViewModel
@@ -9,15 +12,20 @@ import com.aliothmoon.maafw.notification.LiveStyleViewModel
 import com.aliothmoon.maafw.notification.NotificationSettingsViewModel
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.runner.ModelVariantScanner
+import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
 import com.aliothmoon.maafw.schedule.ScheduleWakeUnlockViewModel
 import com.aliothmoon.maafw.schedule.ScheduleAppBlacklistViewModel
 import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.settings.ResetAllDefaultsUseCase
 import com.aliothmoon.maafw.settings.SettingsViewModel
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
+import com.aliothmoon.maafw.wallpaper.WallpaperStore
 import com.aliothmoon.maafw.wallpaper.WallpaperViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.singleOf
 import org.koin.core.module.dsl.viewModel
@@ -46,6 +54,37 @@ val viewModelModule = module {
     viewModelOf(::ScheduleWakeUnlockViewModel)
     viewModelOf(::ScheduleAppBlacklistViewModel)
 
+    single {
+        val context = androidContext()
+        val piInstaller = get<PiInstaller>()
+        val runnerPort = get<RunnerPort>()
+        val runLauncher = get<RunLauncher>()
+        val wallpaperStore = get<WallpaperStore>()
+        ResetAllDefaultsUseCase(
+            isRunnerBusy = { runnerPort.state.value.phase.isBusy },
+            runUnderIdleGate = { block -> runLauncher.whenIdle { block() } },
+            appSettings = get(),
+            configurationStore = get(),
+            clearWallpaper = { wallpaperStore.clear() },
+            resetLocale = {
+                withContext(Dispatchers.Main.immediate) {
+                    AppLocales.apply(null)
+                }
+            },
+            piRootProvider = {
+                runCatching { piInstaller.installedDir() }.getOrNull()
+                    ?: AppPaths.storageLayoutOrNull()?.piDir
+            },
+            clearPreviewUiPrefs = {
+                context
+                    .getSharedPreferences(ResetAllDefaultsUseCase.PREVIEW_UI_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .commit()
+            },
+        )
+    }
+
     viewModel {
         val piInstaller = get<PiInstaller>()
         val runnerPort = get<RunnerPort>()
@@ -62,6 +101,8 @@ val viewModelModule = module {
             },
             isConfigurationLocked = { runnerPort.state.value.phase.isBusy },
             deviceConfigProbe = get(),
+            hotfixUpdateService = get(),
+            resetAllDefaultsUseCase = get(),
         )
     }
 }

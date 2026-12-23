@@ -1,146 +1,19 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import timber.log.Timber
-
-/** 图鉴同步断点（用于中断后续传，避免从头重复翻页）。 */
-@Serializable
-data class AlbumSyncCheckpoint(
-    val category: String = "fish",
-    val pageIndex: Int = 0,
-    val collectedInRun: List<String> = emptyList(),
-    val updatedAtMs: Long = 0L,
-)
-
-/** 万象收藏非生物大类（植物/家具/服饰/菜肴/杂物）下的单个子分类同步记录。 */
-@Serializable
-data class AlbumSubCategoryRecord(
-    val subName: String,
-    val collected: Int = 0,
-    val total: Int = 0,
-    val unlockedNames: List<String> = emptyList(),
-    val updatedAtMs: Long = 0L,
-)
-
-/** 万象收藏非生物大类同步汇总（按子分类归档，支持套组总览与单品子分类共存）。 */
-@Serializable
-data class AlbumMajorCategoryRecord(
-    val major: String,
-    val subCategories: Map<String, AlbumSubCategoryRecord> = emptyMap(),
-    val updatedAtMs: Long = 0L,
-) {
-    /** 优先采用「套组/套装」总览或单品子分类之和，避免套组/套装与单品重复累计。 */
-    fun summaryProgress(): Pair<Int, Int> {
-        val isOverview: (AlbumSubCategoryRecord) -> Boolean = {
-            it.subName.contains("套组") || it.subName.contains("套組") ||
-                it.subName.contains("套装") || it.subName.contains("套裝")
-        }
-        val overview = subCategories.values.firstOrNull(isOverview)
-        val detailSubs = subCategories.values.filterNot(isOverview)
-        val detailCollected = detailSubs.sumOf { sub ->
-            if (sub.total > 0) {
-                sub.collected.coerceIn(0, sub.total)
-            } else {
-                maxOf(sub.collected.coerceAtLeast(0), sub.unlockedNames.size)
-            }
-        }
-        val detailTotal = detailSubs.sumOf { sub ->
-            if (sub.total > 0) {
-                sub.total
-            } else {
-                maxOf(sub.collected.coerceAtLeast(0), sub.unlockedNames.size)
-            }
-        }
-        if (overview != null && overview.total > 0) {
-            return maxOf(overview.collected.coerceIn(0, overview.total), detailCollected) to
-                maxOf(overview.total, detailTotal)
-        }
-        return detailCollected to detailTotal
-    }
-
-    fun allUnlockedNames(): List<String> = subCategories.values
-        .flatMap { it.unlockedNames }
-        .distinct()
-}
-
-/**
- * 图鉴收集进度持久化文件（对齐上游 #717 存储格式，按物种 ID 集合落盘，
- * 并与 #748 游戏图鉴视图共享同一份收集态，同时扩展存储万象收藏其他大类同步进度）。
- */
-@Serializable
-data class AlbumProgressFile(
-    val schemaVersion: Int = 1,
-    val updatedAtMs: Long = 0L,
-    val lastSyncAtMs: Long = 0L,
-    val lastSyncSource: String = "manual",
-    val collectedIds: List<String> = emptyList(),
-    val checkpoint: AlbumSyncCheckpoint? = null,
-    val extendedCategories: Map<String, AlbumMajorCategoryRecord> = emptyMap(),
-)
-
-enum class AlbumCollectionFilter {
-    ALL,
-    UNCOLLECTED,
-    COLLECTED,
-}
-
-/** 单个游戏图鉴槽位（筛选时始终保留原始 1-based 槽位编号）。 */
-data class AlbumHandbookSlot(
-    val species: HarvestSpeciesSpec,
-    val slotNumber: Int,
-    val collected: Boolean,
-)
-
-/** 单个图鉴套分组（筛选时始终保留完整分组进度 collectedInSet / totalInSet）。 */
-data class AlbumHandbookGroup(
-    val set: HarvestSetSpec,
-    val kind: HarvestKind,
-    val totalInSet: Int,
-    val collectedInSet: Int,
-    val visibleSlots: List<AlbumHandbookSlot>,
-)
-
-data class AlbumKindProgress(
-    val kind: HarvestKind,
-    val collected: Int,
-    val total: Int,
-)
-
-data class AlbumProgressSnapshot(
-    val totalSpecies: Int = 0,
-    val collectedCount: Int = 0,
-    val collectedIds: Set<String> = emptySet(),
-    val byKind: List<AlbumKindProgress> = emptyList(),
-    val extendedCategories: Map<String, AlbumMajorCategoryRecord> = emptyMap(),
-    val checkpoint: AlbumSyncCheckpoint? = null,
-    val lastSyncAtMs: Long = 0L,
-    val lastSyncSource: String = "manual",
-    val updatedAtMs: Long = 0L,
-) {
-    companion object {
-        val EMPTY = AlbumProgressSnapshot()
-    }
-}
-
-data class AlbumSyncApplyResult(
-    val matchedCount: Int,
-    val addedCount: Int,
-    val removedCount: Int,
-    val unmatchedNames: List<String>,
-)
 
 /**
  * 317 种生物图鉴收集进度账本。
@@ -156,14 +29,9 @@ class AlbumProgressStore(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        prettyPrint = true
-    }
+    private val json = AppJson.Pretty
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
-    private val backupFile = File(storageDir, "$PROGRESS_FILE_NAME.bak")
     private val collectedSet = LinkedHashSet<String>()
     private val extendedCategoriesMap = LinkedHashMap<String, AlbumMajorCategoryRecord>()
     private var checkpoint: AlbumSyncCheckpoint? = null
@@ -174,6 +42,22 @@ class AlbumProgressStore(
     private val _state = MutableStateFlow(AlbumProgressSnapshot.EMPTY)
     val state: StateFlow<AlbumProgressSnapshot> = _state.asStateFlow()
 
+    private val guard = GuardedJsonStore(
+        storeName = "AlbumProgressStore",
+        fileProvider = { progressFile },
+        decoder = ::decodeValidProgress,
+        encoder = { payload -> json.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
@@ -182,8 +66,8 @@ class AlbumProgressStore(
         synchronized(lock) {
             collectedSet.clear()
             extendedCategoriesMap.clear()
-            val parsed = readFileOrNull(progressFile) ?: readFileOrNull(backupFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val parsed = guard.load(nowMs = clock())
+            if (parsed != null) {
                 for (id in parsed.collectedIds) {
                     if (catalog.byId.containsKey(id)) {
                         collectedSet.add(id)
@@ -345,13 +229,27 @@ class AlbumProgressStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
+        val prevCollected = LinkedHashSet(collectedSet)
+        val prevExtended = LinkedHashMap(extendedCategoriesMap)
+        val prevCheckpoint = checkpoint
+        val prevLastSyncAtMs = lastSyncAtMs
+        val prevLastSyncSource = lastSyncSource
+        val prevUpdatedAtMs = updatedAtMs
         collectedSet.clear()
         extendedCategoriesMap.clear()
         checkpoint = null
         lastSyncAtMs = 0L
         lastSyncSource = "manual"
         updatedAtMs = clock()
-        val ok = persistLocked()
+        val ok = guard.clearAndUnblock(buildPayloadLocked(), nowMs = updatedAtMs)
+        if (!ok) {
+            collectedSet.addAll(prevCollected)
+            extendedCategoriesMap.putAll(prevExtended)
+            checkpoint = prevCheckpoint
+            lastSyncAtMs = prevLastSyncAtMs
+            lastSyncSource = prevLastSyncSource
+            updatedAtMs = prevUpdatedAtMs
+        }
         publishLocked()
         ok
     }
@@ -547,51 +445,28 @@ class AlbumProgressStore(
         )
     }
 
-    private fun persistLocked(): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val payload = AlbumProgressFile(
-                schemaVersion = 1,
-                updatedAtMs = updatedAtMs,
-                lastSyncAtMs = lastSyncAtMs,
-                lastSyncSource = lastSyncSource,
-                collectedIds = collectedSet.toList(),
-                checkpoint = checkpoint,
-                extendedCategories = extendedCategoriesMap.toMap(),
-            )
-            val tmp = File(storageDir, "$PROGRESS_FILE_NAME.tmp")
-            tmp.writeText(json.encodeToString(payload), Charsets.UTF_8)
-            if (progressFile.exists()) {
-                runCatching { progressFile.copyTo(backupFile, overwrite = true) }
-            }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    progressFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), progressFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            true
-        }.onFailure { err ->
-            Timber.w(err, "AlbumProgressStore persist failed")
-        }.getOrDefault(false)
-    }
+    private fun buildPayloadLocked(): AlbumProgressFile = AlbumProgressFile(
+        schemaVersion = 1,
+        updatedAtMs = updatedAtMs,
+        lastSyncAtMs = lastSyncAtMs,
+        lastSyncSource = lastSyncSource,
+        collectedIds = collectedSet.toList(),
+        checkpoint = checkpoint,
+        extendedCategories = extendedCategoriesMap.toMap(),
+    )
 
-    private fun readFileOrNull(file: File): AlbumProgressFile? {
-        if (!file.isFile) return null
-        return runCatching {
-            json.decodeFromString<AlbumProgressFile>(file.readText(Charsets.UTF_8))
-        }.onFailure { err ->
-            Timber.w(err, "AlbumProgressStore read failed: %s", file.name)
-        }.getOrNull()
+    private fun persistLocked(): Boolean = guard.save(buildPayloadLocked(), nowMs = clock())
+
+    private fun decodeValidProgress(raw: String): AlbumProgressFile {
+        val parsed = json.decodeFromString<AlbumProgressFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid album progress schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
     companion object {
         const val PROGRESS_FILE_NAME = "album_progress.json"
         const val ALBUM_SYNC_TASK_ENTRY = "PetitAlbumSync"
+        const val ALBUM_SYNC_SCAN_NODE = "PetitAlbumSync_ScanLoop"
         const val PHASE_ALBUM_SYNC_PROGRESS = "album_sync_progress"
         const val PHASE_ALBUM_SYNC_CATEGORY_DONE = "album_sync_category_done"
         const val PHASE_ALBUM_SYNC_DONE = "album_sync_done"
@@ -614,7 +489,7 @@ class AlbumProgressStore(
             val cat = cp.category.trim()
             if (cat.isEmpty()) return null
             val overwrite = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
-                val node = patch[ALBUM_SYNC_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val node = patch[ALBUM_SYNC_SCAN_NODE] as? JsonObject ?: return@firstNotNullOfOrNull null
                 val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
                 val prim = cap["overwrite"] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
                 prim.booleanOrNull ?: prim.content.equals("true", ignoreCase = true)
@@ -622,7 +497,7 @@ class AlbumProgressStore(
             if (overwrite) return null
             return JsonObject(
                 mapOf(
-                    ALBUM_SYNC_TASK_ENTRY to JsonObject(
+                    ALBUM_SYNC_SCAN_NODE to JsonObject(
                         mapOf(
                             "custom_action_param" to JsonObject(
                                 mapOf(
@@ -764,9 +639,21 @@ object AlbumProgressBus {
 
     fun switchStorageDir(storageDir: File, clock: () -> Long = System::currentTimeMillis) {
         synchronized(lock) {
+            val current = store
+            if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+                return
+            }
             val created = AlbumProgressStore(storageDir = storageDir, catalog = catalogRef, clock = clock)
             store = created
             _state.value = created.state.value
+        }
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
         }
     }
 

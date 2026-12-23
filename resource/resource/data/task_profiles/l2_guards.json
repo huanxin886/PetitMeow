@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "ui_lexicon_overrides": {},
+  "overlay_guard": {
+    "pure_exit_confirm_keywords": [
+      "确定退出游戏",
+      "确认退出游戏",
+      "是否退出游戏",
+      "是否确认退出"
+    ],
+    "reward_owned_prefix": "持有",
+    "reward_owned_min_score": 0.70,
+    "max_reward_detail_recoveries": 2,
+    "dismiss_sleep_s": 0.45,
+    "friend_summary_sleep_s": 0.55,
+    "call_hangup_sleep_s": 0.25
+  },
+  "overlay_network": {
+    "modal_center_720": [640, 360],
+    "right_reconnect_fallback_720": [752, 454],
+    "button_min_y_720": 390,
+    "retry_click_cooldown_s": 2.2,
+    "ready_streak_need": 2,
+    "disconnect_keywords": [
+      "网络异常",
+      "网络波动",
+      "网络连接异常",
+      "网络连接失败",
+      "网络连接中断",
+      "网络连接已断开",
+      "网络断开",
+      "网络中断",
+      "网络错误",
+      "连接异常",
+      "连接已断开",
+      "连接断开",
+      "连接中断",
+      "连接超时",
+      "连接失败",
+      "与服务器断开",
+      "服务器连接失败",
+      "服务器断开",
+      "请重新登录",
+      "重新登录(",
+      "请检查网络",
+      "断线重连"
+    ],
+    "explicit_reconnect_btns": ["重新连接", "重连"],
+    "generic_reconnect_btns": ["重新登录", "重试"],
+    "confirm_btns": ["确定", "确认"],
+    "exit_button_forbid": ["退出游戏", "退出", "离开", "关闭游戏", "取消"],
+    "left_exit_btns": ["退出游戏", "退出", "离开"],
+    "remote_login_risk": [
+      "异地登录",
+      "顶号",
+      "其他设备登录",
+      "已在其他设备",
+      "登录状态已失效",
+      "被迫下线",
+      "别处登录",
+      "在别处登录",
+      "强制下线",
+      "被踢下线",
+      "账号已下线",
+      "登录已失效",
+      "登录失效",
+      "登录已过期",
+      "session expired"
+    ],
+    "captcha_risk": ["图形验证码", "滑动验证", "行为验证", "安全验证", "人机验证", "请完成验证"],
+    "account_restrict_risk": ["账号异常", "账号封禁", "封停", "风险提示", "环境异常"],
+    "soft_manual_login_risk": ["验证码", "密码登录", "扫码登录", "账号登录", "手机登录", "请输入密码", "切换账号"],
+    "title_reentry_keywords": ["开始游戏", "開始遊戲", "点击开始", "Start Game", "进入游戏", "進入遊戲", "点击进入", "Tap to Enter"]
+  },
+  "phone_menu": {
+    "template_threshold": 0.78,
+    "close_pt_720": [83, 71],
+    "open_attempts": 3,
+    "open_wait_s": 3.0,
+    "close_attempts": 2,
+    "close_poll_s": 0.30,
+    "render_poll_s": 0.25,
+    "main_world_grace_s": 0.75
+  },
+  "dialogue_service": {
+    "broadcast_keywords": ["每日星光播报", "星光播报", "每日播报", "嗒啦"],
+    "max_dark_broadcast_clicks": 3,
+    "max_cream_fallback_clicks": 3,
+    "dark_broadcast_min_diff": 2.0,
+    "min_fallback_tap_gap_s": 0.35,
+    "cream_miss_grace_frames": 2
+  },
+  "claim_vision": {
+    "forbid_claim_keywords": ["购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿"],
+    "done_or_blocked_keywords": ["已领", "不可领", "未领", "无法领", "已签", "已获得", "已完成", "已兑换"],
+    "safe_claim_whitelist": ["一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取"],
+    "reward_popup_prompts": ["点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续"],
+    "reward_popup_titles": ["获得物品", "恭喜获得"],
+    "redeem_retry_keywords": [
+      "未开启", "尚未开启", "暂未开启", "未成功", "不成功", "频繁", "冷却",
+      "网络", "服务器", "连接", "超时", "繁忙", "重试", "稍后再试", "稍候再试",
+      "系统错误", "系统繁忙", "系统异常", "系统维护"
+    ],
+    "redeem_success_keywords": ["兑换成功", "成功"],
+    "redeem_terminal_keywords": [
+      "已被使用", "已使用", "已兑换", "已领取", "已被领完", "已领完", "已用完",
+      "重复兑换", "过期", "失效", "不存在", "上限", "兑换码错误", "格式错误",
+      "输入错误", "有误", "不匹配", "重复", "无效", "已达上限"
+    ]
+  }
+}

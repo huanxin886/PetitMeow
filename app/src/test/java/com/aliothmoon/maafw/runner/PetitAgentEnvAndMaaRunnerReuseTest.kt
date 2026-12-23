@@ -33,6 +33,8 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
                 AiModelIds.BEACH_SEG to "fp32",
                 AiModelIds.BEACHCOMBING_DET to "int8",
                 AiModelIds.BEACHCOMBING_DET_CROP to "int8",
+                AiModelIds.CHOP_TILE_SEG to "int8",
+                AiModelIds.CHOP_VIEWGEN_SEG to "FP32",
             ),
         )
 
@@ -44,6 +46,8 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
         assertEquals("fp32", env[PetitAgentEnv.KEY_MODEL_PRECISION_BEACH_SEG])
         assertEquals("int8", env[PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET])
         assertEquals("int8", env[PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP])
+        assertEquals("int8", env[PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_TILE_SEG])
+        assertEquals("fp32", env[PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_VIEWGEN_SEG])
     }
 
     @Test

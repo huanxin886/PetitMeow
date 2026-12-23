@@ -89,7 +89,7 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
                                                 std::string_view target_quality);
 
 // 金鱼优先 + 定点正前可抛扇区（d ∈ [173, 510] px@720, |bearing| <= 55°）亲和度择优选鱼；
-// 硬拦截角色背后（dy_up <= 0）与超 ±65° 极端侧方鱼影，防止侧抛持续扭歪 3D 躯干。
+// 硬拦截角色背后（dy_up <= 0）与超 ±max_fish_bearing_deg（默认 ±65°）极端侧方鱼影，防止侧抛持续扭歪 3D 躯干。
 std::optional<TrackedFish> select_fixed_spot_target_fish(const FishShadowTracker& tracker,
                                                          Point player_pt,
                                                          std::string_view target_quality,
@@ -97,7 +97,8 @@ std::optional<TrackedFish> select_fixed_spot_target_fish(const FishShadowTracker
                                                          bool require_confirmed,
                                                          bool include_high_conf_first_frame,
                                                          const std::vector<FixedAvoidSpot>& avoid_spots = {},
-                                                         double now_s = 0.0);
+                                                         double now_s = 0.0,
+                                                         double max_fish_bearing_deg = 65.0);
 
 // 发出缺失 fish_det.onnx 时的明确告警文案（绝不静默假装有鱼盲抛）。
 void emit_fixed_missing_fish_model_warning(TaskContext& ctx);

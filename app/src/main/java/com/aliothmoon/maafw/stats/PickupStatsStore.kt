@@ -1,10 +1,11 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,11 +17,7 @@ import timber.log.Timber
 
 const val PICKUP_STATS_SCHEMA_VERSION = 1
 
-val PickupStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val PickupStatsJson: Json = AppJson.Pretty
 
 enum class PickupSource(val wire: String) {
     PICKUP("pickup"),
@@ -195,6 +192,22 @@ class PickupStatsStore(
     private val _state = MutableStateFlow(PickupStatsSnapshot.EMPTY)
     val state: StateFlow<PickupStatsSnapshot> = _state.asStateFlow()
 
+    private val guard = GuardedJsonStore(
+        storeName = "PickupStatsStore",
+        fileProvider = { ledgerFile },
+        decoder = ::decodeValidLedger,
+        encoder = { payload -> PickupStatsJson.encodeToString(payload) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
@@ -206,9 +219,8 @@ class PickupStatsStore(
             dailyByDay.clear()
             allTimeByKey.clear()
             recentDedupAtMs.clear()
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val parsed = readFileOrNull(ledgerFile) ?: readFileOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val parsed = guard.load(nowMs = clock())
+            if (parsed != null) {
                 for ((day, list) in parsed.dailyByDay) {
                     if (day.isBlank()) continue
                     val map = LinkedHashMap<String, PickupItemRecord>()
@@ -235,11 +247,13 @@ class PickupStatsStore(
     ): Boolean {
         val parsed = normalizerProvider().parse(rawText, explicitQuantity) ?: return false
         synchronized(lock) {
+            if (isPersistBlocked) return false
             val dedupKey = "${source.wire}|${parsed.itemName}|${parsed.quantity}"
             val prevAt = recentDedupAtMs[dedupKey]
             if (prevAt != null && timestampMs >= prevAt && (timestampMs - prevAt) < dedupWindowMs) {
                 return false
             }
+            val backup = snapshotStateLocked()
             recentDedupAtMs[dedupKey] = timestampMs
             if (recentDedupAtMs.size > MAX_DEDUP_ENTRIES) {
                 val oldest = recentDedupAtMs.entries.iterator().next().key
@@ -267,7 +281,10 @@ class PickupStatsStore(
             )
 
             pruneDaysLocked()
-            persistLocked(timestampMs)
+            if (!persistLocked(timestampMs)) {
+                restoreStateLocked(backup)
+                return false
+            }
             publishLocked(timestampMs)
             return true
         }
@@ -290,24 +307,53 @@ class PickupStatsStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
+        val backup = snapshotStateLocked()
         dailyByDay.clear()
         allTimeByKey.clear()
         recentDedupAtMs.clear()
         val now = clock()
-        val ok = persistLocked(now)
+        val ok = guard.clearAndUnblock(buildLedgerFileLocked(now), nowMs = now)
+        if (!ok) {
+            restoreStateLocked(backup)
+        }
         publishLocked(now)
         ok
     }
 
     fun clearToday(): Boolean = synchronized(lock) {
+        if (isPersistBlocked) return false
         val now = clock()
         val today = serverGameDayKey(now, zoneId)
-        val removed = dailyByDay.remove(today) != null
-        if (removed) {
-            persistLocked(now)
-            publishLocked(now)
+        val removedDay = dailyByDay.remove(today) ?: return false
+        if (!persistLocked(now)) {
+            dailyByDay[today] = removedDay
+            return false
         }
-        removed
+        publishLocked(now)
+        true
+    }
+
+    private data class StoreBackup(
+        val dailyByDay: LinkedHashMap<String, LinkedHashMap<String, PickupItemRecord>>,
+        val allTimeByKey: LinkedHashMap<String, PickupItemRecord>,
+        val recentDedupAtMs: LinkedHashMap<String, Long>,
+    )
+
+    private fun snapshotStateLocked(): StoreBackup = StoreBackup(
+        dailyByDay = LinkedHashMap<String, LinkedHashMap<String, PickupItemRecord>>(dailyByDay.size).apply {
+            for ((day, entries) in dailyByDay) put(day, LinkedHashMap(entries))
+        },
+        allTimeByKey = LinkedHashMap(allTimeByKey),
+        recentDedupAtMs = LinkedHashMap(recentDedupAtMs),
+    )
+
+    private fun restoreStateLocked(backup: StoreBackup) {
+        dailyByDay.clear()
+        dailyByDay.putAll(backup.dailyByDay)
+        allTimeByKey.clear()
+        allTimeByKey.putAll(backup.allTimeByKey)
+        recentDedupAtMs.clear()
+        recentDedupAtMs.putAll(backup.recentDedupAtMs)
     }
 
     private fun itemKey(name: String, source: PickupSource): String = "${source.wire}|$name"
@@ -340,46 +386,14 @@ class PickupStatsStore(
         )
     }
 
-    private fun readFileOrNull(file: File): PickupLedgerFile? {
-        if (!file.isFile) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else PickupStatsJson.decodeFromString<PickupLedgerFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read pickup ledger %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidLedger(raw: String): PickupLedgerFile {
+        val parsed = PickupStatsJson.decodeFromString<PickupLedgerFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid pickup ledger schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
-    private fun persistLocked(nowMs: Long): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val content = PickupStatsJson.encodeToString(buildLedgerFileLocked(nowMs))
-            val tmpFile = File(storageDir, "$LEDGER_FILE_NAME.tmp")
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            if (ledgerFile.isFile) {
-                runCatching { ledgerFile.copyTo(bakFile, overwrite = true) }
-            }
-            tmpFile.writeText(content, Charsets.UTF_8)
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    ledgerFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    ledgerFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
-            bakFile.delete()
-            true
-        }.onFailure { err ->
-            Timber.w(err, "Failed to persist pickup ledger")
-        }.getOrDefault(false)
-    }
+    private fun persistLocked(nowMs: Long): Boolean =
+        guard.save(buildLedgerFileLocked(nowMs), nowMs = nowMs)
 
     companion object {
         const val PHASE_PICKUP_ITEM = "pickup_item"
@@ -430,6 +444,10 @@ object PickupStatsBus {
     }
 
     fun switchStorageDir(storageDir: File): PickupStatsStore = synchronized(lock) {
+        val current = store
+        if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+            return@synchronized current
+        }
         val created = PickupStatsStore(
             storageDir = storageDir,
             normalizerProvider = normalizerProvider,
@@ -472,6 +490,14 @@ object PickupStatsBus {
         val ok = active.clearToday()
         _state.value = active.state.value
         ok
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
+        }
     }
 
     fun exportJson(): String = synchronized(lock) {

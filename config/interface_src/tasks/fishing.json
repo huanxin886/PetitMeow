@@ -1,0 +1,193 @@
+[
+  {
+    "name": "PetitFixedFishing",
+    "entry": "PetitFixedFishing",
+    "label": "定点自动钓鱼",
+    "description": "面向水面手持鱼竿即可运行：支持鱼影自动瞄准、品质筛选、ONNX 与多光照纯视觉融合、零饥饿补食、多尺度金光咬钩检测、温和红线脉冲控线与渔获 OCR 统计。无障碍后端将自动切换保守脉冲参数。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": true,
+    "option": [
+      "Fishing_MaxCasts",
+      "Fishing_CustomStop",
+      "Fishing_CastHoldMs",
+      "Fishing_BiteTimeoutS",
+      "Fishing_ReelTimeoutS",
+      "Fishing_AutoAim",
+      "Fishing_CastStrategy",
+      "Fishing_TargetQuality",
+      "Fishing_UseOnnx",
+      "Fishing_AutoEat",
+      "Fishing_AutoClaimFootprints",
+      "Fishing_OcrCatchName",
+      "Fishing_RadiantScreenshot",
+      "Fishing_GentleRedline",
+      "Fishing_UseKnockAudio"
+    ]
+  },
+  {
+    "name": "PetitCoastalFishing",
+    "entry": "PetitCoastalFishing",
+    "label": "海岸巡逻海钓",
+    "description": "支持从岛上任意位置启动（不在海边时先自动前往海边，抵达海岸后切回电脑端纯视觉与 ONNX 巡海算法）：采用 2D 等高线纯追踪与多光照水域分割，沿海岸往返巡逻、瞄准鱼影抛竿收线，遇木桥或礁石自动绕行与掉头，并支持自动领取右上角络米足迹与自定义停机。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "CoastalFish_MaxCatches",
+      "CoastalFish_PatrolMinutes",
+      "CoastalFish_CustomStop",
+      "CoastalFish_NoCatchStopMin",
+      "CoastalFish_PatrolMode",
+      "CoastalFish_PatrolOnly",
+      "CoastalFish_UseMap",
+      "CoastalFish_ContinuousSprint",
+      "CoastalFish_AutoJump",
+      "CoastalFish_ShoreMode",
+      "CoastalFish_AutoNavToCoast",
+      "CoastalFish_UseCachedMap",
+      "CoastalFish_TargetQuality",
+      "CoastalFish_CastStrategy",
+      "CoastalFish_BiteTimeoutS",
+      "CoastalFish_ReelTimeoutS",
+      "CoastalFish_AutoEat",
+      "CoastalFish_AutoClaimFootprints",
+      "CoastalFish_OcrCatchName",
+      "CoastalFish_RadiantScreenshot",
+      "CoastalFish_GentleRedline",
+      "CoastalFish_UseKnockAudio",
+      "CoastalFish_UseOnnx",
+      "CoastalFish_VisitUnstuck",
+      "CoastalFish_VisitStarCode"
+    ]
+  },
+  {
+    "name": "PetitRiverFishing",
+    "entry": "PetitRiverFishing",
+    "label": "河道巡逻钓鱼",
+    "description": "站在内陆河岸边启动：自动分割河道水域并沿岸巡逻寻鱼抛竿收线，遇障碍自动调整视角绕行并可选联动离线岛屿地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "RiverFish_MaxCatches",
+      "RiverFish_PatrolMinutes",
+      "RiverFish_CustomStop",
+      "RiverFish_PatrolMode",
+      "RiverFish_AutoJump",
+      "RiverFish_CastStrategy",
+      "RiverFish_BiteTimeoutS",
+      "RiverFish_ReelTimeoutS",
+      "RiverFish_UseCachedMap",
+      "RiverFish_AutoEat",
+      "RiverFish_AutoClaimFootprints",
+      "RiverFish_OcrCatchName",
+      "RiverFish_RadiantScreenshot",
+      "RiverFish_GentleRedline",
+      "RiverFish_UseKnockAudio",
+      "RiverFish_UseOnnx"
+    ]
+  },
+  {
+    "name": "PetitInlandLakeFishing",
+    "entry": "PetitInlandLakeFishing",
+    "label": "鱼塘沿线钓鱼",
+    "description": "可选白线、多种铺路或自定义路面。站在鱼塘岸边连续路线的起点，俯视并对准前方。停步复认同一条鱼再抛钩，不跨陆桥抛竿、不开地图。开放路线到尽头停止；闭环按时长或钓获数停止。天然河流请选河道巡逻。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "PondFish_PatrolSource",
+      "PondFish_RouteMaterial",
+      "PondFish_LineModel",
+      "PondFish_NnWhiteLineFastPath",
+      "PondFish_SunHours",
+      "PondFish_MaxCatches",
+      "PondFish_PatrolMinutes",
+      "PondFish_CustomStop",
+      "PondFish_EnableSprint",
+      "PondFish_AutoJump",
+      "PondFish_CastStrategy",
+      "PondFish_TargetQuality",
+      "PondFish_BiteTimeoutS",
+      "PondFish_ReelTimeoutS",
+      "PondFish_AutoEat",
+      "PondFish_AutoClaimFootprints",
+      "PondFish_OcrCatchName",
+      "PondFish_RadiantScreenshot",
+      "PondFish_GentleRedline",
+      "PondFish_UseKnockAudio",
+      "PondFish_FastBite",
+      "PondFish_UseOnnx"
+    ]
+  },
+  {
+    "name": "PetitBazaarBridgeFishing",
+    "entry": "PetitBazaarBridgeFishing",
+    "label": "星空街市绕桥钓鱼",
+    "description": "站在星空街市拱桥入口或任一桥角附近启动：自动切钓竿并按 H 形路线在四个桥角间巡航钓鱼，可选避让已有玩家的桥角与联动离线地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "BazaarFish_MaxCatches",
+      "BazaarFish_PatrolMinutes",
+      "BazaarFish_AvoidCompetition",
+      "BazaarFish_CastStrategy",
+      "BazaarFish_BiteTimeoutS",
+      "BazaarFish_ReelTimeoutS",
+      "BazaarFish_UseCachedMap",
+      "BazaarFish_AutoEat",
+      "BazaarFish_OcrCatchName",
+      "BazaarFish_GentleRedline",
+      "BazaarFish_UseKnockAudio",
+      "BazaarFish_UseOnnx"
+    ]
+  },
+  {
+    "name": "PetitAutoReel",
+    "entry": "PetitAutoReel",
+    "label": "手动抛竿自动收线",
+    "description": "由玩家自行选点抛竿，自动监测金光咬钩信号并执行温和红线脉冲控线、关闭新图鉴气泡与统计渔获名称。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "AutoReel_MaxCatches",
+      "AutoReel_ReelTimeoutS",
+      "AutoReel_AutoEat",
+      "AutoReel_OcrCatchName",
+      "AutoReel_GentleRedline"
+    ]
+  }
+]

@@ -4,12 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
+        description: 目标 GitHub Release Tag（留空则取最新 Release）
         default: ''
         required: false
+        type: string
+      sync_app:
+        description: 是否同步主程序 APK（arm64-v8a / x86_64 / universal）与完整资源包至 Mirror酱 主项目
+        default: true
+        required: false
+        type: boolean
 
 jobs:
   mirrorchyan:
-    if: ${{ github.repository_owner == 'huanxin886' }}
+    if: ${{ github.repository_owner == 'huanxin886' && inputs.sync_app != false }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -22,6 +29,10 @@ jobs:
           - os: android
             arch: amd64
             filename: 'PetitMeow-*-x86_64.apk'
+          # 多 ABI 通用包（arm64-v8a + x86_64）：对应客户端 AndroidAbi.UNIVERSAL 的 os=android、无 arch 请求
+          - os: android
+            arch: ''
+            filename: 'PetitMeow-*-universal.apk'
           - os: ''
             arch: ''
             filename: 'petitmeow-resource-v!(*-lite).zip'

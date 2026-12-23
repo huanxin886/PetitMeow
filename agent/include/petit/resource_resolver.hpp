@@ -48,6 +48,16 @@ public:
     // 按从低到高优先级返回所有已存在的 profile 文件路径，用于增量 merge。
     std::vector<std::filesystem::path> profile_layer_paths(int width, int height) const;
 
+    // 按从低到高优先级返回所有已存在的 data/<rel_path> 路径（fallback -> resource -> overlay_roots/hotfix -> overrides），
+    // 供 H2 TaskProfileLoader 执行逐层 JSON 深度合并。
+    std::vector<std::filesystem::path> data_layer_paths(std::string_view rel_path) const;
+
+    // 按显式环境变量或默认 pi_root/{hotfix/{resource,resource_1080p}, model-hotfix} 挂载独立热更叠加层（高于内置，低于 overrides）。
+    void attach_hotfix_layers(const std::filesystem::path& pi_root,
+                              std::string_view hotfix_dir_override = {},
+                              std::string_view hotfix_1080p_dir_override = {},
+                              std::string_view model_hotfix_dir_override = {});
+
 private:
     static bool is_safe_relative(std::string_view rel_path);
     static double detect_bundle_ref_height(const std::filesystem::path& bundle_root);
@@ -58,6 +68,7 @@ private:
 
     std::filesystem::path resource_root_;
     std::vector<std::filesystem::path> overlay_roots_; // 从低到高保存，解析图片时逆序优先高优层
+    std::size_t base_overlay_count_ = 0;               // 非热更基础 overlay 层数（如 resource_1080p），确保 attach_hotfix_layers 幂等不反转优先级
     std::filesystem::path overrides_root_;
     std::filesystem::path fallback_root_;
 };

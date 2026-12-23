@@ -54,6 +54,7 @@ class ScreenSaverOverlayManager(
     private val focusDispatcher: FocusDispatcher,
     private val appSettings: AppSettingsGateway,
     private val servicePort: PrivilegedServicePort,
+    private val onBeforeShow: suspend () -> Unit = {},
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -106,6 +107,8 @@ class ScreenSaverOverlayManager(
             Timber.w("Not in background mode; ignoring screen-saver show request")
             return@withContext ScreenSaverShow.FAILED
         }
+        // 与内置漆黑屏保互斥，避免双层不透明 Overlay 与双份 WakeLock 叠加
+        onBeforeShow()
 
         hardwarePowerAvailable.value = servicePort.serviceOrNull() != null
         val view = createView()

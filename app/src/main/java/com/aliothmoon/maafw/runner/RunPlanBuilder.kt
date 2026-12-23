@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -104,7 +105,22 @@ object RunPlanBuilder {
     const val SUMMARY_KEY_SEMANTIC_HASH = "semantic_hash"
 
     private const val REDEEM_TASK_ENTRY = "PetitRedeemCodes"
+    const val REDEEM_ACTION_NODE = "PetitRedeemCodes_RunLoop"
+    internal const val PORTABLE_APPLIANCE_DEPLOY_NODE = "PetitPortableApplianceDeploy_PlaceLoop"
+    internal const val PORTABLE_APPLIANCE_STOW_NODE = "PetitPortableApplianceStow_RunLoop"
     private val REDEEM_TOKEN_SPLIT = Regex("[,\uFF0C\uFF1B;\\s]+")
+
+    /**
+     * 混合声明式入口节点与其实际承载 `custom_action_param` 的执行子节点映射；
+     * 非混合任务直接返回原入口节点名。
+     */
+    internal fun actionParamNodeForEntry(entry: String): String = when (entry) {
+        REDEEM_TASK_ENTRY -> REDEEM_ACTION_NODE
+        AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY -> AlbumProgressStore.ALBUM_SYNC_SCAN_NODE
+        "PetitPortableApplianceDeploy" -> PORTABLE_APPLIANCE_DEPLOY_NODE
+        "PetitPortableApplianceStow" -> PORTABLE_APPLIANCE_STOW_NODE
+        else -> entry
+    }
 
     private fun buildRedeemInjectionPatch(
         existingPatches: List<JsonObject>,
@@ -122,7 +138,7 @@ object RunPlanBuilder {
         val extraCustom = injection.customCodesCsv.trim()
         if (extraCustom.isNotEmpty()) {
             val prevCustom = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
-                val node = patch[REDEEM_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val node = patch[REDEEM_ACTION_NODE] as? JsonObject ?: return@firstNotNullOfOrNull null
                 val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
                 (cap["custom_codes"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
             }.orEmpty()
@@ -134,14 +150,14 @@ object RunPlanBuilder {
         if (actionParams.isEmpty()) return null
         return JsonObject(
             mapOf(
-                REDEEM_TASK_ENTRY to JsonObject(
+                REDEEM_ACTION_NODE to JsonObject(
                     mapOf("custom_action_param" to JsonObject(actionParams)),
                 ),
             ),
         )
     }
 
-    private fun mergeRedeemCsvTokens(firstCsv: String, secondCsv: String): String {
+    internal fun mergeRedeemCsvTokens(firstCsv: String, secondCsv: String): String {
         val seen = LinkedHashSet<String>()
         val merged = ArrayList<String>()
         for (raw in listOf(firstCsv, secondCsv)) {
@@ -178,6 +194,8 @@ object RunPlanBuilder {
         albumSyncCheckpoint: AlbumSyncCheckpoint? = null,
         continueOnFailure: Boolean = false,
         maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+        traceId: String? = null,
+        spanId: String? = null,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -394,6 +412,8 @@ object RunPlanBuilder {
                     QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
                     QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
                 ),
+                traceId = TraceContext.sanitizeTraceId(traceId) ?: TraceContext.generateTraceId(),
+                spanId = TraceContext.sanitizeSpanId(spanId) ?: TraceContext.generateSpanId(),
             ),
         )
     }
@@ -493,15 +513,16 @@ object RunPlanBuilder {
         },
     ): List<PiRunConfigStamp> = plan.tasks.mapIndexed { index, task ->
         val seq = index + 1
+        val paramNode = actionParamNodeForEntry(task.entry)
         val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
             baseNodes = basePipelineNodes,
-            entryNode = task.entry,
+            entryNode = paramNode,
             mergedOverrides = task.pipelineOverrides,
         )
         val hasCustomParam = effectiveParam != null && (
             effectiveParam.isNotEmpty() ||
                 task.entry == PiPipelineDeepMerger.ACTION_COASTAL_FISHING ||
-                basePipelineNodes[task.entry]?.containsKey("custom_action_param") == true
+                basePipelineNodes[paramNode]?.containsKey("custom_action_param") == true
             )
         val requirePatrolOnly = requirePatrolOnlyResolver(task)
         val normalized = if (hasCustomParam) {
@@ -516,7 +537,7 @@ object RunPlanBuilder {
         val semanticHash = normalized?.semanticHash.orEmpty()
         val expectsAck = PiPipelineDeepMerger.willInjectStamp(
             baseNodes = basePipelineNodes,
-            entryNode = task.entry,
+            entryNode = paramNode,
             mergedOverrides = task.pipelineOverrides,
             semanticHash = semanticHash,
         )
@@ -566,16 +587,17 @@ object RunPlanBuilder {
         mergedPatches: List<JsonObject>,
         diagnostics: MutableList<Diagnostic>,
     ): Map<String, String> {
+        val paramNode = actionParamNodeForEntry(task.entry)
         val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
             baseNodes = basePipelineNodes,
-            entryNode = task.entry,
+            entryNode = paramNode,
             mergedOverrides = mergedPatches,
         )
         if (effectiveParam == null) {
             diagnostics += runtimeError(
                 "task:${task.name}",
                 uiTextFromFramework(
-                    "[${PiConfigErrorCode.CONFIG_INVALID_JSON}] custom_action_param for ${task.entry} must be a JSON object",
+                    "[${PiConfigErrorCode.CONFIG_INVALID_JSON}] custom_action_param for $paramNode must be a JSON object",
                 ),
             )
             return emptyMap()

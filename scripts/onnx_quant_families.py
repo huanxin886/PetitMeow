@@ -18,6 +18,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from _common import sort_topo as _sort_topo  # noqa: E402
 import quantize_fish_det as qfd  # noqa: E402
 
 SEG_TAIL_OPS = frozenset(
@@ -159,10 +160,6 @@ def _index_graph(
             if in_t:
                 consumers.setdefault(in_t, []).append(node)
     return producer, consumers, order_index
-
-
-def _sort_topo(items: Iterable[str], order_index: Dict[str, int]) -> List[str]:
-    return sorted({n for n in items if n}, key=lambda n: (order_index.get(n, 10**9), n))
 
 
 def detect_builtin_input_norm(nodes: Sequence[qfd.NodeSpec], input_names: Sequence[str]) -> Dict[str, Any]:

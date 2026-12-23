@@ -82,6 +82,8 @@ data class SessionUiState(
     val runMode: RunMode = RunMode.BACKGROUND,
     val overlayControlMode: OverlayControlMode = OverlayControlMode.FLOAT_BALL,
     val screenSaverEnabled: Boolean = false,
+    /** 后台与前台通用：运行期自动启用内置漆黑屏保（纯黑保持亮屏，不切断硬件电源） */
+    val blackScreensaverAutoEnabled: Boolean = false,
     /** 全局的跑完关目标应用；与 ScheduleStrategy 上的同名选项并存，本项优先 */
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
@@ -107,6 +109,10 @@ data class SessionUiState(
     val pendingScreenCaptureStart: PendingScreenCaptureStart? = null,
     /** 启动任务前检测到本机配置为 UNUSABLE / MAY_HAVE_ISSUES 时的拦截提示态（非空即展示） */
     val pendingDeviceConfigWarning: DeviceConfigWarningUiState? = null,
+    /** 全局实验性任务开关：开启后勾选实验性任务不再弹出首次确认 */
+    val experimentalTasksEnabled: Boolean = false,
+    /** 当前会话内已确认过的实验性任务名集合（主界面与悬浮窗共享，跨 Tab/旋转不丢失） */
+    val acknowledgedExperimentalTasks: Set<String> = emptySet(),
 ) {
     val remoteAccessGranted: Boolean
         get() = remoteAccess.isGranted(remoteAccess.configuredBackend)
@@ -326,6 +332,9 @@ sealed interface SessionIntent {
     /** 仅后台模式：运行期是否自动盖屏保 */
     data class SetScreenSaverEnabled(val enabled: Boolean) : SessionIntent
 
+    /** 运行期是否自动启用内置漆黑屏保（保持亮屏纯黑遮罩，绝不触发硬件断电） */
+    data class SetBlackScreensaverAutoEnabled(val enabled: Boolean) : SessionIntent
+
     /** 全局的跑完关目标应用；开着时压过每条定时规则自己的同名选项 */
     data class SetCloseAppAfterTask(val enabled: Boolean) : SessionIntent
 
@@ -363,6 +372,9 @@ sealed interface SessionIntent {
 
     /** 不等运行开始，立刻盖上屏保；同样要 Application 上下文 */
     data object ShowScreenSaver : SessionIntent
+
+    /** 立刻启用内置漆黑屏保（纯黑 OLED 遮罩保持亮屏，无悬浮窗权限时回落应用内全屏） */
+    data object ShowBlackScreensaver : SessionIntent
 
     /** 存一张虚拟屏当前画面到 log/manual/，随日志导出带走 */
     data object CaptureVirtualDisplay : SessionIntent
@@ -443,6 +455,8 @@ sealed interface SessionIntent {
     data object RefreshPermissions : SessionIntent
 
     data object ClearRunLog : SessionIntent
+    data class SetExperimentalTasksEnabled(val enabled: Boolean) : SessionIntent
+    data class AcknowledgeExperimentalTask(val taskName: String) : SessionIntent
 }
 
 /** 一次性 Effect，不进 UiState */
@@ -479,6 +493,7 @@ sealed interface SessionEffect {
      */
     data object ShowOverlay : SessionEffect
     data object ShowScreenSaver : SessionEffect
+    data object ShowBlackScreensaver : SessionEffect
 
     /** 调试模式已启用并落盘，重启 App 让日志管线以新状态起来（对齐 MaaMeow） */
     data object RestartApp : SessionEffect

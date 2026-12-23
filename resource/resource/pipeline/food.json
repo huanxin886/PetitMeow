@@ -11,6 +11,128 @@
   },
   "PetitPortableApplianceDeploy": {
     "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 12000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitPortableApplianceDeploy_InFurnitureTab",
+      "PetitPortableApplianceDeploy_SwitchFurniture",
+      "PetitPortableApplianceDeploy_InBackpack",
+      "PetitPortableApplianceDeploy_CheckAlreadyPlaced",
+      "PetitPortableApplianceDeploy_OpenBag"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_CheckAlreadyPlaced": {
+    "recognition": "OCR",
+    "expected": [
+      "烹饪",
+      "做菜",
+      "煮",
+      "烤",
+      "榨汁",
+      "cook",
+      "cooking"
+    ],
+    "roi": [740, 340, 260, 140],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 200,
+    "timeout": 5000,
+    "next": [
+      "PetitPortableApplianceDeploy_PlaceLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_OpenBag": {
+    "recognition": "OCR",
+    "expected": [
+      "背包",
+      "Bag",
+      "Backpack"
+    ],
+    "roi": [940, 0, 340, 160],
+    "action": "Click",
+    "max_hit": 3,
+    "post_delay": 750,
+    "timeout": 8000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitPortableApplianceDeploy_InFurnitureTab",
+      "PetitPortableApplianceDeploy_SwitchFurniture",
+      "PetitPortableApplianceDeploy_InBackpack"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_SwitchFurniture": {
+    "recognition": "OCR",
+    "expected": [
+      "家具",
+      "Furniture"
+    ],
+    "roi": [1120, 90, 160, 530],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 500,
+    "timeout": 6000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitPortableApplianceDeploy_InFurnitureTab",
+      "PetitPortableApplianceDeploy_InBackpack"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_InFurnitureTab": {
+    "recognition": "OCR",
+    "expected": [
+      "家具",
+      "Furniture"
+    ],
+    "roi": [890, 5, 220, 65],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 300,
+    "timeout": 5000,
+    "next": [
+      "PetitPortableApplianceDeploy_PlaceLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_InBackpack": {
+    "recognition": "OCR",
+    "expected": [
+      "背包",
+      "储物",
+      "Bag",
+      "Backpack"
+    ],
+    "roi": [890, 5, 220, 65],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 300,
+    "timeout": 5000,
+    "next": [
+      "PetitPortableApplianceDeploy_PlaceLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceDeploy_PlaceLoop": {
+    "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitPortableApplianceDeploy",
     "custom_action_param": {
@@ -18,15 +140,30 @@
       "max_scroll_pages": 3,
       "allow_already_placed": true
     },
+    "max_hit": 1,
     "timeout": 120000
   },
   "PetitPortableApplianceStow": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 10000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitPortableApplianceStow_RunLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitPortableApplianceStow_RunLoop": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitPortableApplianceStow",
     "custom_action_param": {
       "target": "any"
     },
+    "max_hit": 1,
     "timeout": 60000
   },
   "PetitStaminaResupply": {

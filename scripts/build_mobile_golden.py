@@ -38,6 +38,15 @@ except ImportError:
     HAS_PIL = False
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import (  # noqa: E402
+    atomic_write_bytes as _atomic_write_bytes,
+    paeth_predictor as _paeth_predictor,
+    png_chunk as _png_chunk,
+)
+
 DEFAULT_SCHEMA_PATH = SCRIPTS_DIR / "petit_detector_classes.json"
 DEFAULT_SOURCE_DIR = r"d:\Work\_archive\2026-12\PetitMeow\samples\2026-12-07_mobile"
 DEFAULT_OUT_DIR = "datasets/mobile_golden"
@@ -273,18 +282,6 @@ def is_privacy_excluded(filename: str) -> bool:
     return any(filename.startswith(prefix) for prefix in PRIVACY_EXCLUDED_PREFIXES)
 
 
-def _paeth_predictor(a: int, b: int, c: int) -> int:
-    p = a + b - c
-    pa = abs(p - a)
-    pb = abs(p - b)
-    pc = abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
-
-
 def _read_png_stdlib(path: Path) -> Tuple[int, int, int, bytearray]:
     """Decode non-interlaced 8-bit RGB (type 2) or RGBA (type 6) PNG using stdlib."""
     raw = path.read_bytes()
@@ -372,12 +369,6 @@ def _read_png_stdlib(path: Path) -> Tuple[int, int, int, bytearray]:
     return width, height, bpp, pixels
 
 
-def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
-    crc = zlib.crc32(ctype)
-    crc = zlib.crc32(payload, crc) & 0xFFFFFFFF
-    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
-
-
 def _write_png_stdlib(path: Path, width: int, height: int, bpp: int, pixels: bytes) -> None:
     if bpp not in (3, 4):
         raise ValueError(f"unsupported bpp={bpp}")
@@ -393,20 +384,6 @@ def _write_png_stdlib(path: Path, width: int, height: int, bpp: int, pixels: byt
     idat = zlib.compress(bytes(raw_rows), level=6)
     blob = PNG_SIGNATURE + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
     _atomic_write_bytes(path, blob)
-
-
-def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=target.suffix or ".tmp", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-        os.replace(str(tmp_path), str(target))
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _resolve_backend(backend: str) -> str:

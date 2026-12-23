@@ -1,0 +1,101 @@
+{
+  "Blueprint_Source": {
+    "$kind": "select",
+    "label": "蓝图包来源",
+    "description": "选择本次建设读取的星球蓝图包来源（均存于 overrides/blueprints/ 持久目录，资源更新时自动保留）。",
+    "node": "PetitPlanetBlueprintBuild",
+    "param": "blueprint_source",
+    "default_case": "active_pack",
+    "cases": [
+      {
+        "name": "active_pack",
+        "label": "当前激活蓝图包（用户上传 / AI·MCP 托管，默认）"
+      },
+      {
+        "name": "user_upload",
+        "label": "仅用户上传蓝图包"
+      },
+      {
+        "name": "ai_mcp",
+        "label": "仅 AI·MCP 生成蓝图包"
+      }
+    ]
+  },
+  "Blueprint_ExecutionMode": {
+    "$kind": "select",
+    "label": "执行模式",
+    "description": "默认仅执行只读三方差分与分批预演，绝不盲目执行实机落点；开启分批核验施工前须满足岛型绑定校验与实机视觉标定门禁。",
+    "node": "PetitPlanetBlueprintBuild",
+    "param": "execution_mode",
+    "default_case": "dry_run",
+    "cases": [
+      {
+        "name": "dry_run",
+        "label": "仅差异分析与预演（默认，只读不落点）"
+      },
+      {
+        "name": "verified_batch",
+        "label": "分批核验施工（需通过岛型校验与实机视觉标定门禁）"
+      }
+    ]
+  },
+  "Blueprint_BatchLimit": {
+    "$kind": "select",
+    "label": "每批最大施工格数",
+    "description": "控制每批提交并核验的目标格上限，默认 3 格/批以便分阶段核对快照。",
+    "node": "PetitPlanetBlueprintBuild",
+    "param": "batch_limit",
+    "default_case": "3",
+    "cases": [
+      {
+        "name": "1",
+        "label": "1 格 / 批（最保守）",
+        "value": 1
+      },
+      {
+        "name": "3",
+        "label": "3 格 / 批（默认）",
+        "value": 3
+      },
+      {
+        "name": "5",
+        "label": "5 格 / 批",
+        "value": 5
+      },
+      {
+        "name": "10",
+        "label": "10 格 / 批",
+        "value": 10
+      }
+    ]
+  },
+  "Blueprint_ConflictPolicy": {
+    "$kind": "select",
+    "label": "冲突与未知格处理策略",
+    "description": "任何策略下均严格禁止覆盖 KEEP 保护区、绝不重放 WAITING_SYNC/UNKNOWN 未确认流水。",
+    "node": "PetitPlanetBlueprintBuild",
+    "param": "conflict_policy",
+    "default_case": "pause_on_any",
+    "cases": [
+      {
+        "name": "pause_on_any",
+        "label": "遇冲突或未知格立即暂停（默认）"
+      },
+      {
+        "name": "skip_unknown_safe_only",
+        "label": "仅跳过未知格继续安全待建格（仍硬拦 KEEP 与冲突）"
+      }
+    ]
+  },
+  "Blueprint_VerifyIslandMatch": {
+    "$kind": "switch",
+    "label": "强校验岛型与模板匹配",
+    "description": "开启后强制比对当前岛屿模板与显式绑定关系，禁止跨账号或错岛型套用蓝图。",
+    "node": "PetitPlanetBlueprintBuild",
+    "param": "verify_island_match",
+    "labels": [
+      "开启（默认）",
+      "关闭（仅限离线预演调试）"
+    ]
+  }
+}

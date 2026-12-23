@@ -294,6 +294,7 @@ object ConfigurationResolver {
                         emptyList()
                     },
                     icon = taskDefinition.icon,
+                    maturity = taskDefinition.maturity,
                 )
             }
         }
@@ -374,6 +375,7 @@ object ConfigurationResolver {
                     defaultChecked = task.defaultCheck,
                     icon = task.icon,
                     unsupported = !isControllerSupported(definition, task),
+                    maturity = task.maturity,
                 )
             }
             TaskCatalogGroup(

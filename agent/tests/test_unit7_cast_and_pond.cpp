@@ -7,8 +7,8 @@
 #include "petit/cast_strategy.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks_v2.hpp"
-#include "pond_water_edge.hpp"
-#include "task_internal.hpp"
+#include "../src/tasks/fishing/pond_water_edge.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 namespace {
 

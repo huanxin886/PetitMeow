@@ -21,6 +21,8 @@ namespace petit {
 struct StaminaResupplyConfig {
     std::string recipe = "肉饼蒸蛋";
     std::string shop_items = "肉类,鸡蛋";
+    bool has_explicit_recipe = false;
+    bool has_explicit_shop_items = false;
     int shop_loops = 10;              // [1, 50]
     std::string max_quality = "blue"; // "normal" | "blue" | "purple" | "gold"
     int cook_max_rounds = 20;         // [1, 200]

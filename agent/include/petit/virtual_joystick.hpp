@@ -77,6 +77,27 @@ struct CruiseControlOptions {
     bool sprint_requested = false;
 };
 
+// 冲刺触点 (contact=2) 持指 / 视觉闭环点按状态机配置：
+// - HoldLatch（自动寻路/标定）：多指按住 contact=2 满 latch_hold_s (3.2s) 常亮锁存后自动松开，
+//   暗灭或重新请求时重按；无障碍单指模式自动降级为 tap_slot。
+// - VisualTap（鱼塘巡航）：等待左摇杆满推稳态 >= full_hold_settle_s 后按视觉光环闭环决定防抖点按，
+//   同一次左指持杆代次暗点次数严格封顶 <= max_dark_taps_per_gen。
+enum class SprintControlMode {
+    HoldLatch,
+    VisualTap,
+};
+
+struct SprintHoldConfig {
+    SprintControlMode mode = SprintControlMode::HoldLatch;
+    std::string_view slot = "sprint_button";
+    double latch_hold_s = 3.2;
+    double full_hold_settle_s = 0.055;
+    double tap_debounce_s = 1.5;
+    double tap_hold_s = 0.04;
+    int max_dark_taps_per_gen = 2;
+    bool resume_move_on_tap = true;
+};
+
 // Issue #10 恒定像素速度转镜与 DPI 补偿默认转向灵敏度（基于 720P@240dpi / 1080P@280dpi 108 笔真机标定）：
 // - 物理速度硬封顶 <= 650 px/s（远低于实测 ~800-880 px/s Fling Boost 拐点，且位于实测 <=680 px/s 零甩屏线性平台）；
 // - 720P 巡航 540 px720/s (540 px/s，位于实测 <=600 px720/s 线性区并守住 R9 掉头 <12s 硬时限)，1080P 巡航 420 px720/s (630 px/s)；
@@ -194,14 +215,15 @@ public:
     static constexpr double kCameraStartDwellS = 0.025;          // 25ms 起手驻留
     static constexpr double kCameraEndDwellS = 0.020;            // 20ms 尾驻留
     static constexpr double kCameraSegmentGapS = 0.120;          // 120ms 段间保护
-    static constexpr double kMoveToCameraGapS = 0.120;           // 120ms 松左摇杆->划镜头跨触点保护
     static constexpr double kMoveStartDwellS = 0.065;            // 65ms 默认左摇杆落指驻留（稳定跨过 30 FPS 完整 2 帧防同帧合并吞触）
     static constexpr double kMoveStartDwellReseatStep1S = 0.080; // 80ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
     static constexpr double kMoveStartDwellReseatStep2S = 0.100; // 100ms 连续重按阶梯驻留上限（跨 ~10 FPS 帧窗）
     static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
+    static constexpr double kReseatDwellDecayStableWindowS = 45.0; // 连续稳定满推超过 45s 后自动回落 1 档防整局迟钝
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
     static constexpr double kMaxCameraSegDx720 = 280.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
+    static constexpr double kSprintLatchHoldS = 3.2;
 
     using TimelineSink = std::function<void(const TouchTimelineSample&)>;
     using StopProbe = std::function<bool()>;
@@ -224,7 +246,7 @@ public:
     std::uint64_t move_hold_generation() const noexcept { return move_hold_generation_; }
     double move_full_outer_since_s() const noexcept { return move_full_outer_since_s_; }
     bool is_camera_held() const noexcept { return camera_held_; }
-    double last_camera_up_s() const noexcept { return last_camera_up_s_; }
+    double last_camera_up_s() const noexcept { return touch_.last_contact_up_s(kCameraContact); }
     bool is_stop_locked() const noexcept { return stop_locked_ || touch_.is_stopped(); }
     double current_angle_rad() const { return current_angle_; }
     double current_magnitude() const { return current_mag_; }
@@ -317,6 +339,28 @@ public:
     bool tap_action(const Point& pt, double hold_s = 0.04, bool resume_move = true);
     bool tap_slot(std::string_view point_slot, double hold_s = 0.04, bool resume_move = true);
 
+    // 冲刺 contact=2 持指状态机：统一管理按下、3.2s 常亮松开、暗灭重按、单指降级与 release_all 联动复位。
+    bool is_sprint_held() const noexcept { return sprint_holding_ && touch_.is_pressed(kActionContact); }
+    double sprint_hold_started_s() const noexcept { return sprint_hold_started_s_; }
+    bool last_visual_sprinting() const noexcept { return sprint_last_visual_sprinting_; }
+    bool begin_sprint_hold(std::string_view slot = "sprint_button",
+                           double tap_hold_s = 0.04,
+                           bool resume_move = true);
+    // 仅释放冲刺持指（不中断左摇杆 contact=0）；clear_sprinting=true 时同步清除 sprinting_。
+    void release_sprint_hold(TouchReleaseReason reason = TouchReleaseReason::NormalHold,
+                             bool clear_sprinting = true) noexcept;
+    // 检查 contact=2 持指是否已满 latch_hold_s (3.2s) 常亮锁存，满足时安全抬起 contact=2 并保持 sprinting_。
+    void poll_sprint_hold_latch(double latch_hold_s = kSprintLatchHoldS) noexcept;
+    // 周期维护冲刺状态机（支持 HoldLatch 持指锁存与 VisualTap 视觉闭环点按两种模式）。
+    bool maintain_sprint_hold(bool want_sprint,
+                              std::optional<bool> visual_sprinting = std::nullopt,
+                              const SprintHoldConfig& cfg = {});
+    // 主动取消当前冲刺：持指中直接抬起 contact=2；已常亮锁存则按 cancel_debounce_s 防抖点按关闭。
+    bool cancel_sprint_if_active(double cancel_debounce_s = 0.45,
+                                 std::string_view slot = "sprint_button",
+                                 bool resume_move = true);
+    void reset_sprint_tracking() noexcept;
+
 private:
     Point stick_target(double angle_rad, double magnitude) const;
     void sync_move_outer_hold_state(bool force_rearm = false) noexcept;
@@ -349,12 +393,14 @@ private:
                       double actual_segment_ms = 0.0);
     bool tracked_up(int contact, TouchReleaseReason reason, double actual_segment_ms = 0.0) noexcept;
     Rect camera_safe_bounds(double safe_margin_px_720, Point& out_origin) const;
+    bool wait_contact_gap_guarded(int contact, double min_gap_s);
     bool begin_camera_contact(Point origin, double start_dwell_s, double segment_gap_s);
     bool end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept;
 
     TouchGuard& touch_;
     const CoordMapper& mapper_;
     IClock& clock_;
+    bool attached_guard_clock_ = false;
     double radius_720_ = kDefaultRadius720;
 
     bool moving_ = false;
@@ -362,18 +408,17 @@ private:
     double current_mag_ = 0.0;
     std::uint64_t move_hold_generation_ = 0;
     double move_full_outer_since_s_ = -1.0;
+    double reseat_stable_since_s_ = -1.0;
     double move_start_dwell_override_s_ = 0.0;
     int reseat_dwell_level_ = 0;
     std::optional<Point> calibrated_center_;
     std::optional<double> calibrated_deg_per_px_720_;
 
-    // 连续镜头指接触状态（严格独立于 contact 0 移动指）
+    // 连续镜头指接触状态（严格独立于 contact 0 移动指；触点冷却时间统一由 L0 TouchGuard 维护）
     bool camera_held_ = false;
     Point camera_pos_{};
     double camera_rate_px720_s_ = 0.0;
     double camera_last_move_s_ = -1.0;
-    double last_camera_up_s_ = -1e9;
-    double last_move_up_s_ = -1e9;
     double camera_segment_start_s_ = 0.0;
 
     // 停止锁止与外部停止探针
@@ -385,6 +430,14 @@ private:
     double frame_age_ms_ = 0.0;
     std::string motion_intent_ = "idle";
     bool sprinting_ = false;
+    // 冲刺 contact=2 持指与视觉闭环防抖状态（随 release_all / stop_and_lock 联动复位）
+    bool sprint_holding_ = false;
+    double sprint_hold_started_s_ = -1e9;
+    double sprint_last_cancel_s_ = -1e9;
+    std::uint64_t sprint_last_hold_gen_ = 0;
+    double sprint_last_tap_s_ = -1e9;
+    int sprint_same_gen_dark_taps_ = 0;
+    bool sprint_last_visual_sprinting_ = false;
     TouchReleaseReason last_release_reason_ = TouchReleaseReason::None;
     int next_pointer_id_ = 0;
     std::array<int, TouchGuard::kMaxContacts> pointer_ids_{};

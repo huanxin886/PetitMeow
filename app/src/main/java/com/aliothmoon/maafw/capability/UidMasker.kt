@@ -4,10 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import kotlin.math.floor
+import io.github.huanxin886.petitmeow.core.media.UidMaskSpec
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * 截屏右下角 UID 涂黑、调试网格叠加与 OCR UID 框过滤。
@@ -17,10 +16,10 @@ import kotlin.math.roundToInt
  */
 object UidMasker {
 
-    const val REF_WIDTH = 1280
-    const val REF_HEIGHT = 720
-    const val UID_MIN_X_720 = 1010
-    const val UID_MIN_Y_720 = 675
+    const val REF_WIDTH = UidMaskSpec.REF_WIDTH
+    const val REF_HEIGHT = UidMaskSpec.REF_HEIGHT
+    const val UID_MIN_X_720 = UidMaskSpec.UID_MIN_X_720
+    const val UID_MIN_Y_720 = UidMaskSpec.UID_MIN_Y_720
 
     // 略微外扩的 OCR 识别容差区（配合数字/UID 特征使用，防边缘框偏移漏滤）
     private const val UID_FUZZY_X_720 = 960
@@ -38,16 +37,21 @@ object UidMasker {
         }
         val w = out.width
         val h = out.height
-        if (w <= 0 || h <= 0) return out
-        val left = floor(w * (UID_MIN_X_720.toFloat() / REF_WIDTH)).coerceIn(0f, w.toFloat())
-        val top = floor(h * (UID_MIN_Y_720.toFloat() / REF_HEIGHT)).coerceIn(0f, h.toFloat())
+        val rect = UidMaskSpec.computeMaskRect(w, h)
+        if (rect.isEmpty) return out
         val canvas = Canvas(out)
         val paint = Paint().apply {
             color = Color.BLACK
             style = Paint.Style.FILL
             isAntiAlias = false
         }
-        canvas.drawRect(left, top, w.toFloat(), h.toFloat(), paint)
+        canvas.drawRect(
+            rect.left.toFloat(),
+            rect.top.toFloat(),
+            rect.right.toFloat(),
+            rect.bottom.toFloat(),
+            paint,
+        )
         return out
     }
 
@@ -171,12 +175,9 @@ object UidMasker {
         return false
     }
 
-    /** 计算任意分辨率下的右下角 UID 像素矩形 `[x, y, w, h]`（便于纯 JVM 断言与日志） */
+    /** 计算任意分辨率下的右下角 UID 像素矩形 `[x, y, w, h]`（委托 [UidMaskSpec] 单一权威几何）。 */
     fun uidRectPx(frameWidth: Int, frameHeight: Int): List<Int> {
-        val w = frameWidth.coerceAtLeast(1)
-        val h = frameHeight.coerceAtLeast(1)
-        val x = floor(w * (UID_MIN_X_720.toDouble() / REF_WIDTH)).roundToInt().coerceIn(0, w)
-        val y = floor(h * (UID_MIN_Y_720.toDouble() / REF_HEIGHT)).roundToInt().coerceIn(0, h)
-        return listOf(x, y, (w - x).coerceAtLeast(0), (h - y).coerceAtLeast(0))
+        val rect = UidMaskSpec.computeMaskRect(frameWidth.coerceAtLeast(1), frameHeight.coerceAtLeast(1))
+        return listOf(rect.x, rect.y, rect.width, rect.height)
     }
 }

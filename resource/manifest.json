@@ -1,6 +1,6 @@
 {
   "name": "petitmeow-resource",
-  "version": "0.3.11-beta.6",
+  "version": "0.3.11",
   "format_version": 1,
   "interface_version": 2,
   "pi_root_layout": {
@@ -10,8 +10,8 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 41,
-    "groups": 6,
+    "count": 48,
+    "groups": 8,
     "presets": 8,
     "options": 314
   },
@@ -55,8 +55,8 @@
       "required": true,
       "count": 317,
       "updated_at": "2026-12-16",
-      "size": 182987,
-      "sha256": "523e260693d9ad538fb31de70719197006856211b592d86f69960f62e9c7f31f",
+      "size": 280847,
+      "sha256": "8dc949952452801215f1a90f992c04a67d448c3706498556a599a8eeb310535e",
       "license": "AGPL-3.0-only",
       "source": "upstream creature catalog (317 species, 27 handbook sets)"
     },
@@ -118,16 +118,16 @@
       "size": 6427764,
       "sha256": "5e11d4245fb4bee2f507aa5fd2cfa7443f6ba63bc40c79bc1beb8b3ea4466880",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@c10cfce PR #1339 resource/model/fish/fish_det.onnx (v8 multi-lighting + hot-spring water fish_hs_v3_last, Opset 13 + FP16-B)"
+      "source": "architect9331/MaaPetit@c10cfce resource/model/fish/fish_det.onnx (v8 multi-lighting & hot-spring water fish_hs_v3_last, Opset 13 + FP16-B, PR #1339)"
     },
     {
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
       "role": "fish_shadow_detector_int8",
       "required": false,
-      "size": 3917153,
-      "sha256": "53c49e78eb01198fc8d890dc70ecc26c11d0fe3b3c66e707d9b4618af2cebe41",
+      "size": 3973656,
+      "sha256": "1ff492df8b72a875db9e379151afb5aca906e0cf83af067cca2f7cbedb7e80a9",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v9 (early-p3cls-head-tail, opset 13)"
+      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx PR #1339 (early-p3cls-head-tail + /model.3, opset 13)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
@@ -170,54 +170,18 @@
       "role": "inland_water_line_segmenter_v7",
       "required": false,
       "size": 3829480,
-      "sha256": "ea15a4acfde20050cbb49e736059c69b9bb3a937053ce3409657a81968b55670",
+      "sha256": "1b27011b8d02fe4af23e1e0219cb4abf1c747fe61543907eee52f0888ed9162e",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@c10cfce PR #1339 resource/model/inland/inland_seg.onnx (inland_seg_v8_hotspring_v2 4-class 480x288 multi-lighting + hot-spring FP16-B ONNX)"
+      "source": "architect9331/MaaPetit@7cce4498 resource/model/inland/inland_seg.onnx (inland_seg_v8_hotspring_v3 nighttime deep-purple hot-spring & waterfall/dark-corner 4-class 480x288 FP16-B ONNX, PR #1377)"
     },
     {
       "path": "resource/model/inland/inland_seg_v7_int8.onnx",
       "role": "inland_water_line_segmenter_v7_int8",
       "required": false,
-      "size": 2978127,
-      "sha256": "f830fc47a1aa6d092f48f300c4dd5a288fe6a5265710af4569a1a0ea5b27852c",
+      "size": 2978128,
+      "sha256": "5c0bcc92c4d033fea2c7f7756adb1a66109d7cc79f9764a93b289ed3765110a6",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v7.onnx (shallow-decoder, 480x288 4-class)"
-    },
-    {
-      "path": "resource/model/inland/inland_seg.onnx",
-      "role": "inland_water_line_segmenter",
-      "required": false,
-      "size": 7595195,
-      "sha256": "005268505d5b53b4bf0eb2e3e9ac8b0140ab5697575136704d8a432f34d771af",
-      "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@2e8692fb resource/model/inland/inland_seg.onnx (v6 4-class 480x288 FP32 ONNX)"
-    },
-    {
-      "path": "resource/model/inland/inland_seg_int8.onnx",
-      "role": "inland_water_line_segmenter_int8",
-      "required": false,
-      "size": 2975386,
-      "sha256": "7114b891f675c178671421963aa54d87c52ee77edabd02363b097b15337d5bfd",
-      "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of inland_seg.onnx v6 (shallow-decoder, 480x288 4-class)"
-    },
-    {
-      "path": "resource/model/inland/inland_seg_v4.onnx",
-      "role": "inland_water_line_segmenter_v4",
-      "required": false,
-      "size": 7650710,
-      "sha256": "64605002d5d47552fab307a52556743ae03d84259431957a3f3b6f245a3107ed",
-      "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit inland_seg v4 (3-class 320x192 FP32 ONNX)"
-    },
-    {
-      "path": "resource/model/inland/inland_seg_v4_int8.onnx",
-      "role": "inland_water_line_segmenter_v4_int8",
-      "required": false,
-      "size": 2597763,
-      "sha256": "8acc71423ce7bdbee2d689373f41bdf0c69cb1c9531febe7d6fe21b737ef9d4f",
-      "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v4.onnx (320x192 3-class)"
+      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v7.onnx PR #1377 (shallow-decoder, 480x288 4-class, opset 13)"
     },
     {
       "path": "resource/model/tree/chop_tile_seg.onnx",
@@ -226,7 +190,7 @@
       "size": 3829161,
       "sha256": "76b54fd07d8d5092e3a33a87600ca4665e46419e639f5da70057b64cb5a63442",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit resource/model/tree/chop_tile_seg.onnx (v2 3-class 480x288 FP16-B ONNX)"
+      "source": "architect9331/MaaPetit@358e75b5 resource/model/tree/chop_tile_seg.onnx (v2 3-class 480x288 FP16-B ONNX, PR #777)"
     },
     {
       "path": "resource/model/tree/chop_tile_seg_int8.onnx",
@@ -262,7 +226,7 @@
       "size": 8089795,
       "sha256": "50dc48b57f81d57138813bea80922cb1d0f07a0584526be7b137ac5f62ba058d",
       "license": "AGPL-3.0-only",
-      "source": "upstream beach and shoal segmenter (FP32 ONNX)"
+      "source": "upstream beach and shoal segmenter (FP32 ONNX, architect9331/MaaPetit PR #512 / 33372115)"
     },
     {
       "path": "resource/model/coastal/beach_seg_int8.onnx",
@@ -280,7 +244,7 @@
       "size": 6424825,
       "sha256": "f32a6ebf15c9699246c1ba66f61442c32bce72b9e7b28111a8433689bd98ab5d",
       "license": "AGPL-3.0-only",
-      "source": "upstream beachcombing full-frame detector (FP16-weights ONNX)"
+      "source": "upstream beachcombing full-frame detector (FP16-weights ONNX, architect9331/MaaPetit PR #512 / 33372115)"
     },
     {
       "path": "resource/model/detect/beachcombing/beachcombing_det_int8.onnx",
@@ -298,7 +262,7 @@
       "size": 6347959,
       "sha256": "d750c9553f526627e0697801fbb112003ca426bd9b2aef34ea64975c1d951af2",
       "license": "AGPL-3.0-only",
-      "source": "upstream beachcombing crop verifier (FP16-weights ONNX)"
+      "source": "upstream beachcombing crop verifier (FP16-weights ONNX, architect9331/MaaPetit PR #512 / 33372115)"
     },
     {
       "path": "resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx",

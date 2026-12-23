@@ -33,6 +33,8 @@ object AiModelIds {
     const val BEACH_SEG = "beach_seg"
     const val BEACHCOMBING_DET = "beachcombing_det"
     const val BEACHCOMBING_DET_CROP = "beachcombing_det_crop"
+    const val CHOP_TILE_SEG = "chop_tile_seg"
+    const val CHOP_VIEWGEN_SEG = "chop_viewgen_seg"
 }
 
 /**
@@ -85,7 +87,7 @@ object ModelVariantScanner {
 
     private const val MIN_VALID_ONNX_BYTES = 8L
 
-    private val LAYER_ROOT_NAMES = listOf("overrides", "resource_1080p", "resource")
+    private val LAYER_ROOT_NAMES = listOf("overrides", "model-hotfix", "resource_1080p", "resource")
 
     /** 默认 AUTO / 回退顺位：优先主力 INT8 模型，缺失时依次回退 FP16 -> FP32。 */
     private val AUTO_PREFERENCE_ORDER: List<ModelPrecision> = listOf(
@@ -145,6 +147,18 @@ object ModelVariantScanner {
             stem = "beachcombing_det_crop",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP,
             legacyRelativeDirs = listOf("beachcombing"),
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.CHOP_TILE_SEG,
+            relativeDir = "tree",
+            stem = "chop_tile_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_TILE_SEG,
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.CHOP_VIEWGEN_SEG,
+            relativeDir = "tree",
+            stem = "chop_viewgen_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_VIEWGEN_SEG,
         ),
     )
 

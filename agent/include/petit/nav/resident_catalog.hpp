@@ -4,6 +4,8 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+
 namespace petit::nav {
 
 // 4 对已核实双向 OCR 异体字别名。
@@ -22,16 +24,7 @@ inline constexpr ResidentAliasPair kResidentAliasPairs[] = {
 
 // 返回去重后的友邻名称候选列表（原始输入优先，随后追加双向 OCR 异体字别名）。
 inline std::vector<std::string> resident_name_candidates(std::string_view raw_name) {
-    auto trim = [](std::string_view sv) -> std::string_view {
-        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
-            sv.remove_prefix(1);
-        }
-        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
-            sv.remove_suffix(1);
-        }
-        return sv;
-    };
-    const std::string_view name = trim(raw_name);
+    const std::string_view name = ::petit::common::trim_ascii_view(raw_name);
     if (name.empty()) {
         return {};
     }

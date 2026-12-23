@@ -31,6 +31,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import atomic_write_bytes as _atomic_write_bytes  # noqa: E402
+
 # ONNX TensorProto.DataType 枚举常量（参见 onnx.proto3）
 TENSOR_FLOAT = 1
 TENSOR_FLOAT16 = 10
@@ -724,17 +730,6 @@ def verify_with_onnxruntime(
         "max_logit_diff": max_logit_diff,
         "details": details,
     }
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_bytes(data)
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def update_manifest_model_entries(

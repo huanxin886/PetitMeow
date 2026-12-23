@@ -7,6 +7,11 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.provider.DeliveryAbortedByGuardException
 import com.aliothmoon.maafw.notification.provider.NotificationProvider
 import com.aliothmoon.maafw.notification.provider.NotificationSendResult
+import io.github.huanxin886.petitmeow.core.notification.DispatchDecision
+import io.github.huanxin886.petitmeow.core.notification.NotificationRateLimiter
+import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePreset
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.time.ZoneId
 
 /**
  * 把一条消息投给全部已启用的推送渠道
@@ -30,6 +36,8 @@ class ExternalNotificationService(
     private val scope: CoroutineScope,
     private val secretFingerprintProvider: ((String) -> String)? = null,
     val receiptTracker: ManualTestReceiptTracker = ManualTestReceiptTracker(),
+    private val rateLimiter: NotificationRateLimiter? = null,
+    private val zoneId: () -> ZoneId = ZoneId::systemDefault,
 ) {
 
     private val providers = providerList.associateBy(NotificationProvider::id)
@@ -114,6 +122,12 @@ class ExternalNotificationService(
         permit: NotificationRunPermit? = null,
     ) {
         val current = settingsManager.current()
+        val policy = current.resolvedUnifiedPolicy()
+        val channelEvent = if (!isTest && rateLimiter != null) {
+            NotificationEventBridge.toTaskNotificationEvent(report)
+        } else {
+            null
+        }
         val targets: List<DispatchTarget> = when {
             isTest -> {
                 val enabledIds = current.enabledProviderIds()
@@ -147,6 +161,18 @@ class ExternalNotificationService(
                         Timber.w("unknown notification provider: %s", snap.id)
                         return@mapNotNull null
                     }
+                    if (channelEvent != null && rateLimiter != null) {
+                        val decision = rateLimiter.evaluateChannel(
+                            channelId = snap.id,
+                            event = channelEvent,
+                            policy = policy,
+                            recordSent = false,
+                        )
+                        if (decision !is DispatchDecision.Allow) {
+                            Timber.d("notification provider %s skipped by channel policy: %s", snap.id, decision)
+                            return@mapNotNull null
+                        }
+                    }
                     val allowImageNow = image != null &&
                         snap.supportsImage &&
                         permit.canAttachImageFor(snap.id, current)
@@ -174,6 +200,9 @@ class ExternalNotificationService(
                         image = targetImage,
                         canAttachImage = imageGuard,
                         deliveryGuard = deliveryGuard,
+                        templateOverride = policy.channelSubscriptions[snap.id]?.templateId
+                            ?.takeIf(String::isNotBlank)
+                            ?.let(NotificationTemplatePreset::fromWire),
                     )
                 }
             }
@@ -186,6 +215,18 @@ class ExternalNotificationService(
                     if (provider == null) {
                         Timber.w("unknown notification provider: %s", id)
                         return@mapNotNull null
+                    }
+                    if (channelEvent != null && rateLimiter != null) {
+                        val decision = rateLimiter.evaluateChannel(
+                            channelId = id,
+                            event = channelEvent,
+                            policy = policy,
+                            recordSent = false,
+                        )
+                        if (decision !is DispatchDecision.Allow) {
+                            Timber.d("notification provider %s skipped by channel policy: %s", id, decision)
+                            return@mapNotNull null
+                        }
                     }
                     val snapFp = NotificationRunPermit.destinationFingerprint(
                         providerId = id,
@@ -208,6 +249,9 @@ class ExternalNotificationService(
                         image = image?.takeIf { provider.supportsImage },
                         canAttachImage = null,
                         deliveryGuard = deliveryGuard,
+                        templateOverride = policy.channelSubscriptions[id]?.templateId
+                            ?.takeIf(String::isNotBlank)
+                            ?.let(NotificationTemplatePreset::fromWire),
                     )
                 }
             }
@@ -222,12 +266,29 @@ class ExternalNotificationService(
             null
         }
 
+        val resolvedZone = zoneId()
         // 各渠道并发发：一个慢或超时不该拖住后面的，带结束截图时每家还要传一两百 KB。结果仍按启用顺序报
         val sent = coroutineScope {
             targets.map { target ->
-                target.id to async { sendOneReport(target, report) }
+                val effectiveReport = if (target.templateOverride != null) {
+                    NotificationEventBridge.applyTemplate(
+                        report = report,
+                        policy = policy,
+                        templateOverridePreset = target.templateOverride,
+                        timingBottlenecks = report.timingBottlenecks,
+                        zoneId = resolvedZone,
+                    )
+                } else {
+                    report
+                }
+                target.id to async { sendOneReport(target, effectiveReport) }
             }.mapNotNull { (id, deferred) ->
-                deferred.await()?.let { id to it }
+                val result = deferred.await() ?: return@mapNotNull null
+                // 仅在真正通过 deliveryGuard 并投递成功后提交单渠道冷却，防止拒收或网络失败误锁死冷却期
+                if (!isTest && rateLimiter != null && result is NotificationSendResult.Success) {
+                    rateLimiter.recordChannelSent(id)
+                }
+                id to result
             }
         }
         if (manualTestGeneration != null) {
@@ -275,6 +336,8 @@ class ExternalNotificationService(
             canAttachImage = target.canAttachImage,
             deliveryGuard = target.deliveryGuard,
         )
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (_: DeliveryAbortedByGuardException) {
         Timber.i("notification provider %s aborted by delivery guard", target.id)
         null
@@ -333,10 +396,13 @@ class ExternalNotificationService(
         val image: NotificationImage?,
         val canAttachImage: (suspend () -> Boolean)?,
         val deliveryGuard: NotificationDeliveryGuard? = null,
+        val templateOverride: NotificationTemplatePreset? = null,
     )
 
     companion object {
+        const val DEFAULT_BRAND = TaskNotificationTemplateEngine.DEFAULT_BRAND
+
         /** 多个应用共用一条推送渠道时，看得出这条是谁发的 */
-        const val TITLE_PREFIX = "[MaaFwApp]"
+        const val TITLE_PREFIX = "[$DEFAULT_BRAND]"
     }
 }

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -14,10 +15,7 @@ const val FISHING_STATS_SCHEMA_VERSION = 1
 /** 游戏内每日 06:00 刷新，与桌面端 `daily.clock.server_day_key` 对齐。 */
 const val GAME_DAY_RESET_HOUR = 6L
 
-val FishingStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val FishingStatsJson: Json = AppJson.DefaultEncoded
 
 /** 钓鱼模式枚举，[wire] 与 C++ `@@PETIT:METRIC@@` 及桌面端保持一致。 */
 @Serializable
@@ -43,17 +41,24 @@ enum class FishingMode(val wire: String) {
 }
 
 /**
+ * 计算 06:00 游戏日对应的本地日期（凌晨 00:00–05:59 归属上一游戏日）。
+ */
+fun serverGameDate(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): LocalDate = Instant.ofEpochMilli(epochMs)
+    .atZone(zoneId)
+    .minusHours(GAME_DAY_RESET_HOUR)
+    .toLocalDate()
+
+/**
  * 计算 06:00 游戏日切键（`YYYY-MM-DD`）。
  * 将时刻回退 6 小时取当地日期，使凌晨 00:00–05:59 归属上一游戏日。
  */
 fun serverGameDayKey(
     epochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
-): String = Instant.ofEpochMilli(epochMs)
-    .atZone(zoneId)
-    .minusHours(GAME_DAY_RESET_HOUR)
-    .toLocalDate()
-    .format(DateTimeFormatter.ISO_LOCAL_DATE)
+): String = serverGameDate(epochMs, zoneId).format(DateTimeFormatter.ISO_LOCAL_DATE)
 
 /**
  * 计算指定游戏日键（`YYYY-MM-DD`）当日 06:00 的本地起始时间戳（毫秒）。

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.di
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.config.GameServerPackageResolver
@@ -24,7 +25,6 @@ import io.github.huanxin886.petitmeow.core.logging.AndroidSqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.koin.android.ext.koin.androidContext
@@ -33,10 +33,7 @@ import java.io.File
 
 private const val DEFAULT_DISPLAY_TARGET_PACKAGE = GameServerPackageResolver.OFFICIAL_GAME_PACKAGE
 
-private val displayDiagnosticsOverlayJson = Json {
-    ignoreUnknownKeys = true
-    prettyPrint = false
-}
+private val displayDiagnosticsOverlayJson = AppJson.Lenient
 
 /**
  * 解析导出 `display.json` 时传给特权服务的目标游戏包名：
@@ -129,6 +126,7 @@ val logModule = module {
                     "manualResolutionPinned" to (policy == DisplayResolutionPolicy.MANUAL_FIXED).toString(),
                     "debugMode" to settings.debugMode.value.toString(),
                     "saveOnError" to settings.saveOnError.value.toString(),
+                    "inferenceEp" to settings.aiInferenceEp.value.wire,
                 )
             },
         )

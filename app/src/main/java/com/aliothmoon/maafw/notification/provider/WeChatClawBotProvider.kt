@@ -113,6 +113,7 @@ class WeChatClawBotProvider(
                     botToken = botToken,
                     recipientId = recipientId,
                     text = chunk,
+                    noRedirectNoRetry = deliveryGuard != null,
                 )
                 val partialEvidence = if (idx > 0) DeliveryEvidence.Partial(idx, chunks.size) else null
                 if (res.revoked) {

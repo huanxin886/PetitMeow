@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
@@ -437,7 +438,7 @@ PETIT_TEST(NavIslandFingerprintAndCacheRoundTrip) {
       "cell_overrides": [{"gx":21,"gy":15,"kind":"blocked"}],
       "runtime_false_positives": ["tree_041"]
     })";
-    EXPECT_TRUE(nav::atomic_write_text(idir / "user_overrides.json", kotlin_json).ok());
+    EXPECT_TRUE(petit::common::write_file_atomic(idir / "user_overrides.json", kotlin_json));
 
     std::int64_t rev = 1;
     nav::UserMapOverrides ov{};
@@ -453,7 +454,7 @@ PETIT_TEST(NavIslandFingerprintAndCacheRoundTrip) {
     EXPECT_FALSE(nav::poll_overrides_if_updated(idir, rev, ov));
 
     // 半写入损坏 JSON 保持旧状态。
-    EXPECT_TRUE(nav::atomic_write_text(idir / "user_overrides.json", R"({"revision":99,"bad)").ok());
+    EXPECT_TRUE(petit::common::write_file_atomic(idir / "user_overrides.json", R"({"revision":99,"bad)"));
     EXPECT_FALSE(nav::poll_overrides_if_updated(idir, rev, ov));
     EXPECT_EQ(rev, std::int64_t{2});
 

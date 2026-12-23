@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScannedModelVariants
 import com.aliothmoon.maafw.update.AndroidAbi
+import com.aliothmoon.maafw.update.HotfixUpdateService
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.TransferRateMeter
 import com.aliothmoon.maafw.update.UpdateCheckFailure
@@ -86,6 +87,8 @@ class SettingsViewModel(
     private val isConfigurationLocked: () -> Boolean = { false },
     private val deviceConfigProbe: DeviceConfigProbe? = null,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
+    private val hotfixUpdateService: HotfixUpdateService? = null,
+    private val resetAllDefaultsUseCase: ResetAllDefaultsUseCase? = null,
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
@@ -109,6 +112,9 @@ class SettingsViewModel(
     /** 多账号开关串行防抖任务：快速连续切换时取消前序未落盘操作，避免竞态 */
     private var multiAccountToggleJob: Job? = null
 
+    /** 防止连点重复并发触发全量重置 */
+    private var resetDefaultsJob: Job? = null
+
     private data class FrozenUpdateCandidate(
         val source: UpdateSource,
         val channel: UpdateChannel,
@@ -123,6 +129,24 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch { startupUpdateCheck() }
+        hotfixUpdateService?.let { service ->
+            viewModelScope.launch {
+                checkStartupHotfixIfEnabled(
+                    hotfixUpdateService = service,
+                    appSettings = appSettings,
+                    projectRepository = projectRepository,
+                    fallbackVersion = currentVersion,
+                    ioDispatcher = ioDispatcher,
+                ) { candidate ->
+                    updateOperation.update { it.copy(availableHotfix = candidate) }
+                    effectChannel.trySend(
+                        SettingsEffect.ShowMessage(
+                            uiTextOf(R.string.hotfix_available_fmt, candidate.version, candidate.assetName),
+                        ),
+                    )
+                }
+            }
+        }
         // 填完 CDK 停一会儿就验一次；进设置页那次由界面发 VerifyCdk
         viewModelScope.launch {
             appSettings.loaded.first { it }
@@ -149,7 +173,7 @@ class SettingsViewModel(
         }
     }
 
-    // 使用集合版 combine 突破 Kotlin Flow 最多 5 参重载限制，统一聚合全部 7 个受管模型精度偏好。
+    // 使用集合版 combine 突破 Kotlin Flow 最多 5 参重载限制，统一聚合全部 9 个受管模型精度偏好。
     private val storedModelPrecisions = combine(
         listOf(
             appSettings.aiPrecisionCoastalSeg,
@@ -159,6 +183,8 @@ class SettingsViewModel(
             appSettings.aiPrecisionBeachSeg,
             appSettings.aiPrecisionBeachcombingDet,
             appSettings.aiPrecisionBeachcombingDetCrop,
+            appSettings.aiPrecisionChopTileSeg,
+            appSettings.aiPrecisionChopViewgenSeg,
         ),
     ) { values: Array<ModelPrecision> ->
         mapOf(
@@ -169,14 +195,17 @@ class SettingsViewModel(
             AiModelIds.BEACH_SEG to values[4],
             AiModelIds.BEACHCOMBING_DET to values[5],
             AiModelIds.BEACHCOMBING_DET_CROP to values[6],
+            AiModelIds.CHOP_TILE_SEG to values[7],
+            AiModelIds.CHOP_VIEWGEN_SEG to values[8],
         )
     }
 
     private val inferencePanel: Flow<InferenceSettingsUiState> = combine(
         appSettings.aiInferenceThreads,
+        appSettings.aiInferenceEp,
         storedModelPrecisions,
         scannedModelVariants,
-    ) { storedThreads, precisions, scanned ->
+    ) { storedThreads, inferenceEp, precisions, scanned ->
         val bounds = cpuBounds
         val clampedThreads = CpuTopologyProbe.clampConfiguredThreads(storedThreads, bounds.maxAllowedThreads)
         val scannedById = scanned.orEmpty().associateBy { it.spec.modelId }
@@ -200,6 +229,7 @@ class SettingsViewModel(
             realCpuCores = bounds.realCores,
             maxAllowedThreads = bounds.maxAllowedThreads,
             configuredThreads = clampedThreads,
+            inferenceEp = inferenceEp,
             models = models,
             scanned = scanned != null,
         )
@@ -292,6 +322,10 @@ class SettingsViewModel(
         base.copy(maxConsecutiveTaskFailures = maxFailures)
     }.combine(fishDetLutPanel) { base, lut ->
         base.copy(fishDetLut = lut)
+    }.combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
+        base.copy(experimentalTasksEnabled = expTasks)
+    }.combine(appSettings.volumeKeyEmergencyStop) { base, volumeEstop ->
+        base.copy(volumeKeyEmergencyStop = volumeEstop)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -389,6 +423,11 @@ class SettingsViewModel(
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 val clamped = CpuTopologyProbe.clampConfiguredThreads(intent.threads, cpuBounds.maxAllowedThreads)
                 appSettings.setAiInferenceThreads(clamped)
+            }
+
+            is SettingsIntent.SetInferenceEp -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setAiInferenceEp(intent.ep)
             }
 
             is SettingsIntent.SetModelPrecision -> viewModelScope.launch {
@@ -498,6 +537,41 @@ class SettingsViewModel(
             is SettingsIntent.SetFishDetLutUpdateInterval -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setFishDetLutUpdateInterval(intent.interval)
+            }
+
+            is SettingsIntent.SetExperimentalTasksEnabled -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setExperimentalTasksEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetVolumeKeyEmergencyStop -> viewModelScope.launch {
+                appSettings.setVolumeKeyEmergencyStop(intent.enabled)
+            }
+
+            SettingsIntent.ResetAllDefaults -> {
+                if (resetDefaultsJob?.isActive == true) return
+                val useCase = resetAllDefaultsUseCase ?: return
+                resetDefaultsJob = viewModelScope.launch {
+                    when (val outcome = useCase.execute()) {
+                        ResetAllDefaultsResult.Success -> {
+                            refreshAiModelVariants()
+                            refreshDeviceConfigReport()
+                            effectChannel.send(
+                                SettingsEffect.ShowMessage(uiTextOf(R.string.settings_reset_all_defaults_done)),
+                            )
+                        }
+
+                        ResetAllDefaultsResult.Busy -> {
+                            effectChannel.send(
+                                SettingsEffect.ShowMessage(uiTextOf(R.string.settings_reset_all_defaults_busy)),
+                            )
+                        }
+
+                        is ResetAllDefaultsResult.Failed -> {
+                            effectChannel.send(SettingsEffect.ShowMessage(outcome.message))
+                        }
+                    }
+                }
             }
 
             SettingsIntent.CheckUpdate -> {

@@ -19,7 +19,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 namespace {
 
@@ -98,16 +98,44 @@ petit::Image make_base_frame(int w, int h, bool idle_tag) {
     return img;
 }
 
+petit::Image make_issue16_bite_tpl() {
+    petit::Image tpl(26, 34, 3);
+    tpl.fill_bgr(50, 169, 218);
+    for (int y = 0; y < 34; ++y) {
+        for (int x = 0; x < 26; ++x) {
+            const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+            if (d <= 9.5) tpl.set_bgr(x, y, 104, 213, 243);
+        }
+    }
+    tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+    tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+    tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+    tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+    tpl.set_bgr(15, 8, 104, 213, 243);
+    return tpl;
+}
+
+petit::BiteDetector make_issue16_bite_detector() {
+    petit::BiteDetector det;
+    (void)det.set_template(make_issue16_bite_tpl());
+    return det;
+}
+
 void draw_bite_ring(petit::Image& img, const petit::CoordMapper& mapper) {
-    const petit::Point c = mapper.cast_stick_center();
-    const double s = mapper.scale();
-    const int rad = static_cast<int>(std::ceil(82.0 * s)) + 1;
-    for (int y = std::max(0, c.y - rad); y <= std::min(img.height() - 1, c.y + rad); ++y) {
-        for (int x = std::max(0, c.x - rad); x <= std::min(img.width() - 1, c.x + rad); ++x) {
-            const double d = std::hypot(static_cast<double>(x - c.x), static_cast<double>(y - c.y));
-            if (d >= 62.0 * s && d <= 80.0 * s) {
-                img.set_bgr(x, y, 75, 215, 248);
-            }
+    petit::Image tpl = make_issue16_bite_tpl();
+    const double s = std::max(0.25, mapper.scale());
+    if (std::abs(s - 1.0) > 1e-3) {
+        const int tw = std::max(8, static_cast<int>(std::lround(tpl.width() * s)));
+        const int th = std::max(8, static_cast<int>(std::lround(tpl.height() * s)));
+        tpl = petit::resize(tpl.view(), tw, th, petit::InterpMode::Bicubic);
+    }
+    const petit::Rect roi = mapper.roi("bite_search").clamped(img.width(), img.height());
+    const int ox = std::clamp(roi.x + roi.w / 2 - tpl.width() / 2, 0, std::max(0, img.width() - tpl.width()));
+    const int oy = std::clamp(roi.y + roi.h / 2 - tpl.height() / 2, 0, std::max(0, img.height() - tpl.height()));
+    for (int y = 0; y < tpl.height(); ++y) {
+        for (int x = 0; x < tpl.width(); ++x) {
+            const std::uint8_t* p = tpl.ptr(x, y);
+            img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
         }
     }
 }
@@ -208,7 +236,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         auto ocr = make_snap_ocr();
         std::vector<std::string> logs;
         int phase = 0; // 0=idle pre-cast, 1=wait_bite ring, 2=reeling, 3=idle_streak==1(snap flash), 4=idle faded
@@ -277,7 +305,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         auto ocr = make_snap_ocr();
         std::vector<std::string> logs;
         int phase = 0;
@@ -342,7 +370,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         auto ocr = make_snap_ocr();
         int phase = 0;
         double reel_t0 = -1.0;
@@ -398,7 +426,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         auto ocr = make_snap_ocr();
         std::vector<std::string> logs;
         int phase = 0;
@@ -458,7 +486,7 @@ PETIT_TEST(LineSnapWithoutToastWhenOcrEmptyOrDisabledFailsClosed) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         Issue16Ocr empty_ocr(nullptr);
         std::vector<std::string> logs;
         int stage = 0;
@@ -530,7 +558,7 @@ PETIT_TEST(RealCatchWithDelayedToastAndUnlistedFishNameSucceeds) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         std::vector<std::string> logs;
         int stage = 0;
         double reel_t0 = -1.0;
@@ -593,7 +621,7 @@ PETIT_TEST(RealCatchWithDelayedToastAndUnlistedFishNameSucceeds) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         std::vector<std::string> logs;
         int stage = 0;
         double reel_t0 = -1.0;
@@ -684,7 +712,7 @@ PETIT_TEST(Tablet16x10CenterToastBelow360AndMemoNoiseRejected) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         Issue16Hud hud;
         std::vector<std::string> logs;
         int stage = 0;
@@ -744,7 +772,7 @@ PETIT_TEST(PatrolFunnelAttributesEscapedToHookedLost) {
     Issue16Clock clk;
     Issue16Touch tb;
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::BiteDetector bite;
+    petit::BiteDetector bite = make_issue16_bite_detector();
     Issue16Hud hud;
     std::vector<std::string> logs;
 
@@ -974,7 +1002,7 @@ PETIT_TEST(FixedFishingAutoAimBagFullStillStopsCleanly) {
     Issue16Clock clk;
     Issue16Touch tb;
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::BiteDetector bite;
+    petit::BiteDetector bite = make_issue16_bite_detector();
     Issue16Hud hud;
 
     Issue16Frames frames([&](int) {
@@ -1036,7 +1064,7 @@ PETIT_TEST(SaturatedBaselineMemoDoesNotBlockRealToastPopIn) {
         Issue16Clock clk;
         Issue16Touch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::BiteDetector bite;
+        petit::BiteDetector bite = make_issue16_bite_detector();
         int stage = 0;
         double reel_t0 = -1.0;
 

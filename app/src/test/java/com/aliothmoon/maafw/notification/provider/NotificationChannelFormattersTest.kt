@@ -81,7 +81,7 @@ class NotificationChannelFormattersTest {
         qmsgHeaderFormat = "【%1\$s】",
         listSeparator = "、",
         colonSeparator = "：",
-        footerBrand = "MaaFwApp",
+        footerBrand = "PetitMeow",
         attachmentHint = "下方附带本次任务完成截图",
     )
 
@@ -281,10 +281,10 @@ class NotificationChannelFormattersTest {
     fun dingTalkUsesDoubleSpaceLineBreaksPreservesKeywordAndFits15Kb() {
         val payload = NotificationChannelFormatters.formatDingTalkMarkdown(adversarialReport(longLogCount = 350), zone)
 
-        assertTrue(payload.title.startsWith("[MaaFwApp]"))
+        assertTrue(payload.title.startsWith("[PetitMeow]"))
         assertTrue(payload.title.length <= 64)
         assertFalse('\n' in payload.title)
-        assertTrue(payload.markdownText.contains("[MaaFwApp]"))
+        assertTrue(payload.markdownText.contains("[PetitMeow]"))
         assertTrue("DingTalk single line breaks must use two trailing spaces", payload.markdownText.contains("  \n"))
         assertTrue(
             "dingtalk bytes=${payload.markdownText.encodeToByteArray().size}",
@@ -338,7 +338,7 @@ class NotificationChannelFormattersTest {
             deviceKey = "k".repeat(400),
             zoneId = zone,
         )
-        assertEquals("MaaFwApp", errPayload.group)
+        assertEquals("PetitMeow", errPayload.group)
         assertEquals("timeSensitive", errPayload.level)
         assertEquals(1, errPayload.isArchive)
         assertTrue("bark body bytes=${errPayload.body.encodeToByteArray().size}", errPayload.body.encodeToByteArray().size <= 2_400)
@@ -359,7 +359,7 @@ class NotificationChannelFormattersTest {
     fun qmsgPlainCardHasZeroRawMarkdownSyntaxAndFits1800Chars() {
         val cleanCard = NotificationChannelFormatters.formatQmsgPlainCard(sampleReport(), zone)
         assertTrue(cleanCard.length <= QMSG_MAX_MSG_LENGTH)
-        assertTrue(cleanCard.startsWith("【MaaFwApp"))
+        assertTrue(cleanCard.startsWith("【PetitMeow"))
         assertFalse("Qmsg should not emit Markdown headings", cleanCard.contains("### "))
         assertFalse("Qmsg should not emit Markdown bold markers", cleanCard.contains("**"))
         assertFalse("Qmsg should not emit Markdown code fences", cleanCard.contains("```"))

@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "chop_tile_ai.hpp"
+#include "../src/tasks/woodcutting/chop_tile_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/resource_resolver.hpp"
@@ -253,13 +253,13 @@ PETIT_TEST(ChopTileAiSplitSmallPeekSingleTrustOppositePairAndBehindReveal) {
     const auto peek_t2 = tracker.update_and_filter(peek_cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
     EXPECT_EQ(peek_t2.size(), static_cast<std::size_t>(1));
 
-    // 2) AI 单帧直信（30x25 = 750 px >= 650）-> 首帧即信任
+    // 2) AI 单帧直信（30x25 = 750 px，属于 [650, 1200) 半块砖）：is_partial=true 受 80px 近距约束，但在脚下行首帧即直信
     tracker.reset();
     Image ai_trust_mask(1280, 720, PixelFormat::Gray8, 0);
     fill_rect_gray(ai_trust_mask, 640 - 110, 380 - 10, 30, 25, 255);
     const auto trust_cands = extract_chop_tile_candidates(ai_trust_mask.view(), feet, heading, scale, /*using_ai=*/true);
     EXPECT_EQ(trust_cands.size(), static_cast<std::size_t>(1));
-    EXPECT_FALSE(trust_cands[0].is_partial);
+    EXPECT_TRUE(trust_cands[0].is_partial);
     const auto trust_t1 = tracker.update_and_filter(trust_cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
     EXPECT_EQ(trust_t1.size(), static_cast<std::size_t>(1));
 
@@ -280,13 +280,17 @@ PETIT_TEST(ChopTileAiSplitSmallPeekSingleTrustOppositePairAndBehindReveal) {
     EXPECT_TRUE(opp_pick.has_opposite_pair);
     EXPECT_EQ(opp_pick.side, 1);
 
-    // 4) #762 身后晚露点位选取与记忆保护
+    // 4) #762 身后晚露点位选取与上下文守卫
     ChopTileCandidate behind_c{};
     behind_c.side = -1;
     behind_c.along_720 = -130.0;
+    behind_c.across_720 = -100.0;
     behind_c.area_px_720 = 1600.0;
     behind_c.center = {540, 510};
-    const auto br = pick_behind_reveal_station({behind_c}, /*recently_chopped_behind=*/false);
+    BehindRevealContext br_ctx{};
+    br_ctx.behind_px_720 = 200.0;
+    br_ctx.leg_pos_px_720 = 200.0;
+    const auto br = pick_behind_reveal_station({behind_c}, br_ctx);
     EXPECT_TRUE(br.found);
     EXPECT_EQ(br.side, -1);
     EXPECT_TRUE(std::abs(br.back_dist_720 - 130.0) < 1e-6);
@@ -298,6 +302,212 @@ PETIT_TEST(ChopTileAiSplitSmallPeekSingleTrustOppositePairAndBehindReveal) {
     fill_rect_gray(joined, 85, 52, 6, 4, 255); // 细桥粘连，总宽 156 > 130
     const Image split = split_oversized_ai_blobs(joined.view(), 1.0);
     EXPECT_EQ(split.row(53)[87], 0);
+}
+
+PETIT_TEST(ChopTileAiPartial750At120RejectedByMaxDy80) {
+    using namespace petit;
+    const Point feet{640, 380};
+    const double heading = -std::numbers::pi / 2.0;
+
+    // 750 px (30x25) 在 AI 模式下属于 [650, 1200) 半块砖：在身后/前方 120px (> 80px) 必须被过滤，
+    // 而在脚下行 10px (<= 80px) 保留并单帧直信。
+    Image far_behind(1280, 720, PixelFormat::Gray8, 0);
+    fill_rect_gray(far_behind, 640 - 110, 380 + 108, 30, 25, 255); // center_y ≈ 500 -> along ≈ -120
+    EXPECT_TRUE(extract_chop_tile_candidates(far_behind.view(), feet, heading, 1.0, /*using_ai=*/true).empty());
+
+    Image far_ahead(1280, 720, PixelFormat::Gray8, 0);
+    fill_rect_gray(far_ahead, 640 + 80, 380 - 132, 30, 25, 255); // center_y ≈ 260 -> along ≈ +120
+    EXPECT_TRUE(extract_chop_tile_candidates(far_ahead.view(), feet, heading, 1.0, /*using_ai=*/true).empty());
+
+    Image near_feet(1280, 720, PixelFormat::Gray8, 0);
+    fill_rect_gray(near_feet, 640 + 80, 380 - 22, 30, 25, 255); // center_y ≈ 370 -> along ≈ +10
+    const auto cands = extract_chop_tile_candidates(near_feet.view(), feet, heading, 1.0, /*using_ai=*/true);
+    EXPECT_EQ(cands.size(), static_cast<std::size_t>(1));
+    EXPECT_TRUE(cands[0].is_partial);
+    ChopTileTrustTracker tracker;
+    const auto trusted = tracker.update_and_filter(cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_EQ(trusted.size(), static_cast<std::size_t>(1));
+}
+
+PETIT_TEST(ChopMemoryTrackerBoundsShiftAndCornerRotation) {
+    using namespace petit;
+
+    // 1. ChopMemoryTracker 记录、匹配、-320..600 遗忘边界与 0.75 前缩旋转
+    ChopMemoryTracker mem;
+    mem.record(-95.0, 170.0);
+    EXPECT_TRUE(mem.is_chopped(-90.0, 175.0));
+    EXPECT_FALSE(mem.is_chopped(95.0, 170.0)); // 对侧绝不误判已砍
+    mem.shift(0.0, 420.0); // dy -> 590 <= 600 保留
+    EXPECT_EQ(mem.size(), static_cast<std::size_t>(1));
+    EXPECT_TRUE(mem.is_chopped(-95.0, 590.0));
+    mem.shift(0.0, 20.0); // dy -> 610 > 600 遗忘
+    EXPECT_EQ(mem.size(), static_cast<std::size_t>(0));
+
+    mem.record(-95.0, -310.0);
+    mem.shift(0.0, -5.0); // dy -> -315 >= -320 保留
+    EXPECT_EQ(mem.size(), static_cast<std::size_t>(1));
+    mem.shift(0.0, -10.0); // dy -> -325 < -320 遗忘
+    EXPECT_EQ(mem.size(), static_cast<std::size_t>(0));
+
+    mem.record(90.0, -75.0); // gx=90, gy=-100 -> +90° 右转后 gx'=-100, gy'=-90 -> pred_dy=-67.5
+    mem.rotate_quarter_turns(1);
+    EXPECT_EQ(mem.size(), static_cast<std::size_t>(1));
+    EXPECT_TRUE(std::abs(mem.entries()[0].pred_dx_720 - (-100.0)) < 0.2);
+    EXPECT_TRUE(std::abs(mem.entries()[0].pred_dy_720 - (-67.5)) < 0.2);
+
+    // 2. ChopTileTrustTracker::rotate_quarter_turns 对齐上游 0.75 前缩与 [45, 170] / [-260, 85] 过滤
+    ChopTileTrustTracker tracker;
+    auto mk = [](int side, double across, double along) {
+        ChopTileCandidate c{};
+        c.side = side;
+        c.across_720 = across;
+        c.along_720 = along;
+        c.area_px_720 = 1600.0;
+        return c;
+    };
+    (void)tracker.update_and_filter({
+        mk(1, 90.0, 75.0),   // dy=-75 -> gx=-100 (保留在 [45, 170])
+        mk(1, 90.0, 0.0),    // dy=0   -> gx=0 (中心线，丢弃)
+        mk(1, 90.0, 15.0),   // dy=-15 -> gx=-20 (< 45，丢弃)
+        mk(1, 90.0, 160.0),  // dy=-160 -> gx=-213.3 (> 170 平行路，丢弃)
+    });
+    tracker.rotate_quarter_turns(1);
+    EXPECT_EQ(tracker.tracked_count(), static_cast<std::size_t>(1));
+    EXPECT_EQ(tracker.tracked_tiles()[0].side, -1);
+    EXPECT_TRUE(std::abs(tracker.tracked_tiles()[0].pred_across_720 - (-100.0)) < 0.2);
+    EXPECT_TRUE(std::abs(tracker.tracked_tiles()[0].pred_along_720 - 67.5) < 0.2);
+}
+
+PETIT_TEST(BehindRevealGuardsAndTwinRowPreRegister) {
+    using namespace petit;
+    auto mk = [](int side, double dy, double area = 2400.0) {
+        ChopTileCandidate c{};
+        c.side = side;
+        c.across_720 = (side < 0) ? -95.0 : 95.0;
+        c.along_720 = -dy;
+        c.area_px_720 = area;
+        c.center = {640 + static_cast<int>(c.across_720), 380 + static_cast<int>(dy)};
+        return c;
+    };
+
+    const auto t_ok = mk(-1, 170.0, 2400.0);
+    const auto t_far = mk(1, 230.0, 2400.0);
+    BehindRevealContext ctx{};
+    ctx.behind_px_720 = 260.0;
+    ctx.leg_pos_px_720 = 260.0;
+
+    // 正常择近选中左侧 170px
+    const auto picked = pick_behind_reveal_station({t_far, t_ok}, ctx);
+    EXPECT_TRUE(picked.found);
+    EXPECT_EQ(picked.side, -1);
+    EXPECT_TRUE(std::abs(picked.back_dist_720 - 170.0) < 1e-6);
+
+    // 边界拒绝：dy<=85、dy>260、半块(<1200)、身后白线不足(100 < 170-35)、转弯里程不足(180 < 170+20)
+    EXPECT_FALSE(pick_behind_reveal_station({mk(-1, 80.0)}, ctx).found);
+    EXPECT_FALSE(pick_behind_reveal_station({mk(-1, 280.0)}, BehindRevealContext{300.0, 350.0, {-1e9, -1e9}, nullptr}).found);
+    EXPECT_FALSE(pick_behind_reveal_station({mk(-1, 170.0, 800.0)}, ctx).found);
+    EXPECT_FALSE(pick_behind_reveal_station({t_ok}, BehindRevealContext{100.0, 260.0, {-1e9, -1e9}, nullptr}).found);
+    EXPECT_FALSE(pick_behind_reveal_station({t_ok}, BehindRevealContext{260.0, 180.0, {-1e9, -1e9}, nullptr}).found);
+
+    // 同侧记忆守卫 <= 85px 拦截同侧，但对侧记忆绝不拦截本侧
+    ChopMemoryTracker mem_same;
+    mem_same.record(-95.0, 110.0); // |110 - 170| = 60 <= 85
+    ctx.chop_memory = &mem_same;
+    EXPECT_FALSE(pick_behind_reveal_station({t_ok}, ctx).found);
+
+    ChopMemoryTracker mem_other;
+    mem_other.record(95.0, 170.0);
+    ctx.chop_memory = &mem_other;
+    EXPECT_TRUE(pick_behind_reveal_station({t_ok}, ctx).found);
+
+    // 分侧单调水位：仅拦截已清扫侧，允许同排/邻近对侧
+    BehindRevealContext wm_ctx{};
+    wm_ctx.behind_px_720 = 260.0;
+    wm_ctx.leg_pos_px_720 = 300.0;
+    wm_ctx.cleared_up_to_720[0] = 200.0; // 左侧 300-170=130 <= 200 拦截
+    wm_ctx.cleared_up_to_720[1] = -1e9;  // 右侧 300-230=70 > -1e9 放行
+    EXPECT_FALSE(pick_behind_reveal_station({t_ok}, wm_ctx).found);
+    const auto east_pick = pick_behind_reveal_station({t_ok, t_far}, wm_ctx);
+    EXPECT_TRUE(east_pick.found);
+    EXPECT_EQ(east_pick.side, 1);
+
+    // 同排对侧预登记（|twin.dy - dy| <= 45 -> hits=2, misses=0；超出 45px 不登记）
+    ChopTileTrustTracker tracker;
+    const auto twin_near = mk(1, 195.0, 2200.0); // |195-170|=25 <= 45
+    const auto twin_far = mk(1, 240.0, 2200.0);  // |240-170|=70 > 45
+    ctx.chop_memory = nullptr;
+    const int n_promoted = promote_behind_reveal_twins({t_ok, twin_near, twin_far}, picked, ctx, tracker);
+    EXPECT_EQ(n_promoted, 1);
+    EXPECT_EQ(tracker.tracked_count(), static_cast<std::size_t>(1));
+    EXPECT_EQ(tracker.tracked_tiles()[0].side, 1);
+    EXPECT_EQ(tracker.tracked_tiles()[0].hits, 2);
+    EXPECT_EQ(tracker.tracked_tiles()[0].misses, 0);
+}
+
+PETIT_TEST(UntrustedReadyTileConfirmDoesNotMutateTrustTracker) {
+    using namespace petit;
+    ChopTileTrustTracker tracker;
+    ChopMemoryTracker mem;
+
+    ChopTileCandidate east_real{};
+    east_real.side = 1;
+    east_real.across_720 = 95.0;
+    east_real.along_720 = 10.0;
+    east_real.area_px_720 = 1500.0;
+    east_real.center = {735, 370};
+
+    // 东侧真砖连续看到 2 帧后被树冠遮挡 2 帧 (misses=2)
+    (void)tracker.update_and_filter({east_real});
+    (void)tracker.update_and_filter({east_real});
+    (void)tracker.update_and_filter({});
+    (void)tracker.update_and_filter({});
+
+    ChopTileCandidate west_untrusted{};
+    west_untrusted.side = -1;
+    west_untrusted.across_720 = -90.0;
+    west_untrusted.along_720 = 5.0;
+    west_untrusted.area_px_720 = 320.0;
+    west_untrusted.is_partial = true;
+    west_untrusted.center = {550, 375};
+
+    ChopTileCandidate static_noise{};
+    static_noise.side = 1;
+    static_noise.across_720 = 110.0;
+    static_noise.along_720 = 150.0;
+    static_noise.area_px_720 = 300.0;
+    static_noise.is_partial = true;
+    static_noise.center = {750, 230};
+
+    // 常规循环推进一次：东侧遮挡砖达到 misses=3（仍存活），static_noise 为 hits=1
+    (void)tracker.update_and_filter({west_untrusted, static_noise}, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    auto find_track = [&](int side, double along) {
+        for (const auto& s : tracker.tracked_tiles()) {
+            if (s.side == side && std::abs(s.pred_along_720 - along) < 1.0) return s;
+        }
+        return ChopTileTrustTracker::SeenTile{};
+    };
+    EXPECT_EQ(find_track(1, 10.0).misses, 3);
+    EXPECT_EQ(find_track(1, 150.0).hits, 1);
+
+    // 原地复核帧西侧露角消失、仅剩 static_noise -> 返回 nullopt，且严禁改动 tracker 中任何 misses/hits
+    EXPECT_FALSE(confirm_untrusted_ready_tile(west_untrusted, {static_noise}, mem).has_value());
+    EXPECT_EQ(find_track(1, 10.0).misses, 3);
+    EXPECT_EQ(find_track(1, 150.0).hits, 1);
+    const auto hidden = tracker.find_hidden_ready({640, 380}, -std::numbers::pi / 2.0, 1.0, 54.0, &mem);
+    EXPECT_TRUE(hidden.has_value());
+    EXPECT_EQ(hidden->side, 1);
+
+    // 若西侧露角在 55px 内复现且不在已砍记忆中 -> 立即确认；加入已砍记忆后拒绝
+    ChopTileCandidate reseen = west_untrusted;
+    reseen.across_720 = -92.0;
+    reseen.along_720 = 2.0;
+    const auto ok = confirm_untrusted_ready_tile(west_untrusted, {reseen, static_noise}, mem);
+    EXPECT_TRUE(ok.has_value());
+    EXPECT_EQ(ok->side, -1);
+    EXPECT_EQ(find_track(1, 150.0).hits, 1);
+
+    mem.record(-90.0, -5.0);
+    EXPECT_FALSE(confirm_untrusted_ready_tile(west_untrusted, {reseen, static_noise}, mem).has_value());
 }
 
 int main() {

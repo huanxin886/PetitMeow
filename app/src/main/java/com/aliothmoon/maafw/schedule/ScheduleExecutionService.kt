@@ -148,12 +148,12 @@ class ScheduleExecutionService : Service() {
     }
 
     private suspend fun handleTrigger(strategyId: String, scheduledTimeMs: Long, retryCount: Int) {
-        val ready = withTimeoutOrNull(STORE_READY_TIMEOUT_MS) {
-            store.isLoaded.first { it }
-            // 设置读盘是异步的，投递前得等到位：runMode、分辨率、提权后端都在里面，
-            // 早一步拿到的是默认值——后台模式的用户会被当成前台模式拦下来
-            appSettings.loaded.first { it }
-        } != null
+        val ready = store.awaitLoaded(STORE_READY_TIMEOUT_MS) &&
+            withTimeoutOrNull(STORE_READY_TIMEOUT_MS) {
+                // 设置读盘是异步的，投递前得等到位：runMode、分辨率、提权后端都在里面，
+                // 早一步拿到的是默认值——后台模式的用户会被当成前台模式拦下来
+                appSettings.loaded.first { it }
+            } != null
         val now = System.currentTimeMillis()
         if (!ready) {
             handleDataUnavailable(strategyId, scheduledTimeMs, retryCount, now)

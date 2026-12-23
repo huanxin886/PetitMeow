@@ -1,0 +1,686 @@
+package com.aliothmoon.maafw.ui.flower
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.flower.BoundaryMode
+import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
+import com.aliothmoon.maafw.flower.FlowerCatalog
+import com.aliothmoon.maafw.flower.FlowerColorId
+import com.aliothmoon.maafw.flower.FlowerColorSwatch
+import com.aliothmoon.maafw.flower.FlowerDetailEntry
+import com.aliothmoon.maafw.flower.FlowerFamilyId
+import com.aliothmoon.maafw.flower.FlowerPlantCell
+import com.aliothmoon.maafw.flower.FlowerRecipe
+import com.aliothmoon.maafw.flower.MAX_FLOWER_STOCK
+import com.aliothmoon.maafw.flower.SolveObjective
+import com.aliothmoon.maafw.flower.SpaceMode
+import com.aliothmoon.maafw.flower.YieldEstimationMethod
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.handbook.HandbookFlowerIcon
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PlannerTabContent(
+    selectedFamily: FlowerFamilyId,
+    onSelectFamily: (FlowerFamilyId) -> Unit,
+    familyRecipes: List<FlowerRecipe>,
+    selectedRecipeIds: List<String>,
+    onToggleRecipe: (FlowerRecipe) -> Unit,
+    rows: Int,
+    cols: Int,
+    onRowsChange: (Int) -> Unit,
+    onColsChange: (Int) -> Unit,
+    spaceMode: SpaceMode,
+    onSpaceModeChange: (SpaceMode) -> Unit,
+    boundaryMode: BoundaryMode,
+    onBoundaryModeChange: (BoundaryMode) -> Unit,
+    objective: SolveObjective,
+    onObjectiveChange: (SolveObjective) -> Unit,
+    guestWaterCount: Int,
+    onGuestWaterChange: (Int) -> Unit,
+    npcWaterCount: Int,
+    onNpcWaterChange: (Int) -> Unit,
+    strictNoByproduct: Boolean,
+    onStrictNoByproductChange: (Boolean) -> Unit,
+    blockedCells: Set<Pair<Int, Int>>,
+    onToggleBlockedCell: (Int, Int) -> Unit,
+    solving: Boolean,
+    solvedBundle: SolvedUiBundle?,
+    details: Map<String, FlowerDetailEntry>,
+    onCopyPlacementJson: () -> Unit,
+) {
+    val representativeColor = remember(selectedFamily) {
+        resolveFamilyRepresentativeColor(selectedFamily)
+    }
+    val primaryTargetColor = remember(familyRecipes, selectedRecipeIds, representativeColor) {
+        familyRecipes.firstOrNull { it.id in selectedRecipeIds }?.result ?: representativeColor
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionCard(
+                title = stringResource(R.string.flower_workbench_step_family),
+                leading = {
+                    FlowerVariantBadgeIcon(
+                        familyId = selectedFamily,
+                        colorId = representativeColor,
+                        size = 24.dp,
+                        details = details,
+                    )
+                },
+            ) {
+                FlowerFamilySelectorChips(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = onSelectFamily,
+                    details = details,
+                )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = stringResource(R.string.flower_workbench_step_recipe),
+                leading = {
+                    FlowerVariantBadgeIcon(
+                        familyId = selectedFamily,
+                        colorId = primaryTargetColor,
+                        size = 24.dp,
+                        details = details,
+                    )
+                },
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    familyRecipes.forEach { recipe ->
+                        FlowerRecipeFormulaChip(
+                            recipe = recipe,
+                            selected = recipe.id in selectedRecipeIds,
+                            details = details,
+                            onClick = { onToggleRecipe(recipe) },
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_params)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StepperControl(stringResource(R.string.flower_workbench_rows), rows, 3, 9, onRowsChange)
+                    StepperControl(stringResource(R.string.flower_workbench_cols), cols, 3, 9, onColsChange)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StepperControl(stringResource(R.string.flower_workbench_guest_water), guestWaterCount, 0, 4, onGuestWaterChange)
+                    StepperControl(stringResource(R.string.flower_workbench_npc_water), npcWaterCount, 0, 4, onNpcWaterChange)
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = spaceMode == SpaceMode.CUSTOM,
+                        onClick = { onSpaceModeChange(SpaceMode.CUSTOM) },
+                        label = { Text(stringResource(R.string.flower_workbench_space_custom)) },
+                    )
+                    FilterChip(
+                        selected = spaceMode == SpaceMode.UNBOUNDED,
+                        onClick = { onSpaceModeChange(SpaceMode.UNBOUNDED) },
+                        label = { Text(stringResource(R.string.flower_workbench_space_unbounded)) },
+                    )
+                    FilterChip(
+                        selected = boundaryMode == BoundaryMode.OPEN_GRASS,
+                        onClick = { onBoundaryModeChange(BoundaryMode.OPEN_GRASS) },
+                        label = { Text(stringResource(R.string.flower_workbench_boundary_open_grass)) },
+                    )
+                    FilterChip(
+                        selected = boundaryMode == BoundaryMode.WALLED,
+                        onClick = { onBoundaryModeChange(BoundaryMode.WALLED) },
+                        label = { Text(stringResource(R.string.flower_workbench_boundary_walled)) },
+                    )
+                    FilterChip(
+                        selected = objective == SolveObjective.MAX_EXPECTED,
+                        onClick = { onObjectiveChange(SolveObjective.MAX_EXPECTED) },
+                        label = { Text(stringResource(R.string.flower_workbench_obj_max_expected)) },
+                    )
+                    FilterChip(
+                        selected = objective == SolveObjective.MAX_JUDGMENTS,
+                        onClick = { onObjectiveChange(SolveObjective.MAX_JUDGMENTS) },
+                        label = { Text(stringResource(R.string.flower_workbench_obj_max_judgments)) },
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.flower_workbench_strict_no_byproduct), style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = strictNoByproduct,
+                        onCheckedChange = onStrictNoByproductChange,
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_result)) {
+                if (solving) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.flower_workbench_solving))
+                    }
+                } else if (solvedBundle == null) {
+                    Text(
+                        stringResource(R.string.flower_workbench_select_recipe_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val res = solvedBundle.result
+                    val eval = solvedBundle.evaluation
+                    val y = solvedBundle.yieldEstimate
+                    val methodTag = when (y.estimationMethod) {
+                        YieldEstimationMethod.EXACT -> stringResource(R.string.flower_workbench_method_exact_dp)
+                        YieldEstimationMethod.MONTE_CARLO -> stringResource(R.string.flower_workbench_method_deterministic_mc)
+                    }
+                    val atLeastTwo = y.pmf.drop(2).sum().coerceIn(0.0, 1.0)
+                    val atLeastThree = y.pmf.drop(3).sum().coerceIn(0.0, 1.0)
+
+                    Text(
+                        text = stringResource(
+                            R.string.flower_workbench_yield_summary_fmt,
+                            y.expectedTargetYield,
+                            eval.plantedCount,
+                            eval.activeSpawnSlots,
+                            methodTag,
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.flower_workbench_yield_prob_fmt,
+                            y.atLeastOneProb * 100.0,
+                            atLeastTwo * 100.0,
+                            atLeastThree * 100.0,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (eval.byproductJudgments > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.flower_workbench_byproduct_warning_fmt, eval.byproductJudgments),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+
+                    // Garden Grid
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for (r in 0 until res.rows) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (c in 0 until res.cols) {
+                                    val idx = r * res.cols + c
+                                    val isBlocked = res.obstacles.getOrElse(idx) { false }
+                                    val cell = res.cells.getOrNull(idx)
+                                    val comp = eval.spawnCompetition.getOrElse(idx) { 0 }
+                                    val isSpawn = cell == null && !isBlocked && comp > 0
+                                    GardenGridCell(
+                                        cell = cell,
+                                        isBlocked = isBlocked,
+                                        isSpawn = isSpawn,
+                                        onClick = { onToggleBlockedCell(r, c) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // PMF bars
+                    if (y.pmf.size > 1) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(stringResource(R.string.flower_workbench_pmf_title), style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(4.dp))
+                        val maxK = minOf(y.pmf.size - 1, 6)
+                        for (k in 0..maxK) {
+                            val p = y.pmf[k].coerceIn(0.0, 1.0)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.flower_workbench_pmf_count_fmt, k),
+                                    modifier = Modifier.width(34.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { p.toFloat() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%4.1f%%", p * 100.0),
+                                    modifier = Modifier.width(46.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    MaaButton(
+                        onClick = onCopyPlacementJson,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.flower_workbench_copy_placement_json))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 计算排阵模拟格子的花色描边：极亮色与暗色主题下的极暗色自动兜底对比度。 */
+internal fun resolveGardenSwatchBorderColor(
+    swatch: FlowerColorSwatch,
+    isDarkSurface: Boolean,
+    outlineColor: Color,
+): Color {
+    val baseColor = Color(swatch.bgHex)
+    if (baseColor.luminance() > 0.85f) {
+        return outlineColor.copy(alpha = 0.55f)
+    }
+    if (isDarkSurface && baseColor.luminance() < 0.15f) {
+        val accentColor = swatch.accentHex?.let(::Color)
+        return if (accentColor != null && accentColor.luminance() >= 0.15f) {
+            accentColor.copy(alpha = 0.78f)
+        } else {
+            outlineColor.copy(alpha = 0.65f)
+        }
+    }
+    return baseColor.copy(alpha = 0.72f)
+}
+
+/** 排阵模拟单个格子：已种植格保留色板淡底并渲染真实花朵图标，离线无缝回退为实色块与 2 字色名。 */
+@Composable
+private fun GardenGridCell(
+    cell: FlowerPlantCell?,
+    isBlocked: Boolean,
+    isSpawn: Boolean,
+    onClick: () -> Unit,
+) {
+    val swatch = remember(cell) { cell?.let { FlowerCatalog.getSwatch(it.color) } }
+    val shape = RoundedCornerShape(7.dp)
+    val bgBrush = when {
+        isBlocked -> SolidColor(MaterialTheme.colorScheme.surfaceVariant)
+        swatch != null -> flowerSwatchBrush(swatch = swatch, alpha = 0.28f)
+        isSpawn -> SolidColor(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+        else -> SolidColor(MaterialTheme.colorScheme.surface)
+    }
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val borderColor = when {
+        isBlocked -> MaterialTheme.colorScheme.outline
+        swatch != null -> resolveGardenSwatchBorderColor(
+            swatch = swatch,
+            isDarkSurface = isDarkSurface,
+            outlineColor = MaterialTheme.colorScheme.outline,
+        )
+        isSpawn -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(shape)
+            .background(bgBrush)
+            .border(1.dp, borderColor, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (cell != null && swatch != null && !isBlocked) {
+            val colorNameZh = remember(cell) {
+                FlowerCatalog.getFlowerZhColorName(cell.family, cell.color)
+            }
+            val fullName = remember(cell) {
+                FlowerCatalog.getFlowerIconName(cell.family, cell.color)
+            }
+            HandbookFlowerIcon(
+                familyId = cell.family.id,
+                familyNameZh = cell.family.zhName,
+                colorId = cell.color.id,
+                colorNameZh = colorNameZh,
+                size = 26.dp,
+                contentDescription = fullName,
+                fallback = {
+                    // 离线或加载中时用实色色板承托原版高对比度 2 字色名，避免淡底配白字不可读且在大字号下留足边距
+                    Box(
+                        modifier = Modifier
+                            .requiredSize(34.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(flowerSwatchBrush(swatch = swatch, alpha = 1f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = colorNameZh.take(2),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(swatch.fgHex),
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
+                },
+            )
+        } else {
+            val label = when {
+                isBlocked -> "×"
+                isSpawn -> "·"
+                else -> ""
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun StockTabContent(
+    selectedFamily: FlowerFamilyId,
+    onSelectFamily: (FlowerFamilyId) -> Unit,
+    inventory: Map<String, Int>,
+    details: Map<String, FlowerDetailEntry>,
+    onUpdateInventory: (FlowerFamilyId, FlowerColorId, Int) -> Unit,
+    onOpenRecipeInPlanner: (FlowerRecipe) -> Unit,
+) {
+    val recommendations = remember(inventory) {
+        FlowerBoardAndJournal.buildBreedRecommendations(inventory).take(8)
+    }
+    val groupedTiers = remember(selectedFamily) {
+        FlowerCatalog.getFamilyColorTiers(selectedFamily)
+            .groupBy { it.second }
+            .toSortedMap()
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionCard(title = stringResource(R.string.flower_workbench_recommend_title)) {
+                if (recommendations.isEmpty()) {
+                    Text(
+                        stringResource(R.string.flower_workbench_recommend_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    recommendations.forEachIndexed { idx, rec ->
+                        if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        val famName = rec.family.zhName
+                        val targetName = FlowerCatalog.getFlowerZhColorName(rec.family, rec.result)
+                        val p1 = FlowerCatalog.getFlowerZhColorName(rec.family, rec.parentA)
+                        val p2 = FlowerCatalog.getFlowerZhColorName(rec.family, rec.parentB)
+                        val selfCrossSuffix = if (rec.selfCross) {
+                            stringResource(R.string.flower_workbench_self_cross_suffix)
+                        } else {
+                            ""
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FlowerVariantBadgeIcon(
+                                familyId = rec.family,
+                                colorId = rec.result,
+                                size = 32.dp,
+                                details = details,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "$famName · $targetName",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    stringResource(R.string.flower_workbench_recipe_fmt, p1, p2) + selfCrossSuffix,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            MaaOutlinedButton(onClick = { onOpenRecipeInPlanner(rec.recipe) }) {
+                                Text(stringResource(R.string.flower_workbench_go_solve))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.flower_workbench_stock_input_title)) {
+                FlowerFamilySelectorChips(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = onSelectFamily,
+                    details = details,
+                )
+                Spacer(Modifier.height(8.dp))
+                groupedTiers.forEach { (gen, pairs) ->
+                    Text(
+                        text = if (gen == 0) {
+                            stringResource(R.string.flower_workbench_base_colors)
+                        } else {
+                            stringResource(R.string.flower_workbench_gen_colors_fmt, gen)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    )
+                    pairs.forEach { (colorId, _) ->
+                        val key = FlowerCatalog.flowerKey(selectedFamily, colorId)
+                        val qty = inventory[key] ?: 0
+                        val hasStock = qty > 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                FlowerVariantBadgeIcon(
+                                    familyId = selectedFamily,
+                                    colorId = colorId,
+                                    size = 32.dp,
+                                    dimmed = !hasStock,
+                                    details = details,
+                                )
+                                Text(
+                                    text = FlowerCatalog.getFlowerZhColorName(selectedFamily, colorId),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (hasStock) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (hasStock) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                            StepperControl(
+                                label = "",
+                                value = qty,
+                                min = 0,
+                                max = MAX_FLOWER_STOCK,
+                                onChange = { next -> onUpdateInventory(selectedFamily, colorId, next) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SectionCard(
+    title: String,
+    leading: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (leading != null) {
+                    leading()
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun StepperControl(
+    label: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    onChange: (Int) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (label.isNotEmpty()) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+        }
+        MaaOutlinedButton(
+            onClick = { if (value > min) onChange(value - 1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            modifier = Modifier.height(32.dp),
+        ) {
+            Text("-")
+        }
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(28.dp),
+        )
+        MaaOutlinedButton(
+            onClick = { if (value < max) onChange(value + 1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            modifier = Modifier.height(32.dp),
+        ) {
+            Text("+")
+        }
+    }
+}

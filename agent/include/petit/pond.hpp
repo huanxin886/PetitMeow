@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit {
@@ -15,18 +17,17 @@ inline constexpr int kPondDeadEndConfirmTicks = 3;
 // 对齐上游 #547：模糊月卡/季卡遮挡连续 3 帧触发安全恢复（<= kMaxLostFrames，抢在丢线熔断前介入）。
 inline constexpr int kPondBlurredRodOccludedTicks = 3;
 
-// 白线/鱼塘可热重载调优配置：支持通过 MCP param_override 内联传入，或通过设备端 JSON 文件
-// （默认 Android: /sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json）
-// 在任务启动及运行期间按 mtime 定时热重载，免重建 APK 快速调参。
+// 白线/鱼塘可热重载调优配置：统一由 TaskProfile (fishing.json) 分层热更驱动，
+// 支持通过 MCP param_override 内联覆写；仅 Android Debug 构建保留本地 debug/pond_tuning.json 调试兜底。
 struct PondTuningConfig {
     // 1. 热重载控制
-    std::string tuning_file;               // 空串时 Android 默认检测 debug/pond_tuning.json；宿主单测默认不读盘
+    std::string tuning_file;               // Release 默认走 TaskProfile 单轨热更；仅 Debug 构建或显式路径读盘
     double hot_reload_interval_s = 1.0;    // 运行中 mtime 轮询热重载间隔（秒）
 
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
-    int water_watch_slice_ms = 40;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 38.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
+    int water_watch_slice_ms = 30;         // 巡航切片内水体抓帧间隔（ms）
+    double water_watch_min_score = 36.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
     double water_watch_false_brake_cooldown_s = 2.0;
     double water_watch_confirm_fail_cooldown_s = 1.2;
     bool water_watch_during_guide_back = true;
@@ -40,8 +41,9 @@ struct PondTuningConfig {
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 185.0;     // 白线高吞吐模式最小 720p Y（过滤上半池超抛距红球/clamped 死鱼；实测全部成功钓获 y>=204）
-    double wl_max_fish_dist_720 = 350.0;   // 白线高吞吐模式最大 720p 脚距（实测最大成功抛距 338.6px，避免超距 clamped 撤竿损耗）
+    double wl_min_fish_cy_720 = 195.0;     // 白线高吞吐模式最小 720p Y（对齐全屏拖拽实测可达上沿 cy≈211 并过滤对岸墙根）
+    double wl_max_fish_cy_720 = 590.0;     // 白线高吞吐模式最大 720p Y（通用下沿阈值，过滤底部边缘遮挡）
+    double wl_max_fish_dist_720 = 450.0;   // 白线高吞吐模式最大 720p 脚距（对齐全屏拖拽实测 537–587px 物理抛距并保留裕量）
     double confirm_settle_moving_s = 0.06;
     double confirm_settle_still_s = 0.02;
 
@@ -49,17 +51,21 @@ struct PondTuningConfig {
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.04;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认（0.04s 配合 ~400ms ONNX 形成 ~2.3Hz 闭环，防疾跑冲过 90° 拐角）
+    double cruise_step_s = 0.18;           // >0 时覆写直道巡航步长（秒；0.18s 兼顾提速与不冲过 90° 拐角）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
-    double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
+    double post_reel_wait_s = 0.35;        // 收线后 OCR/视觉补等上限（秒；正常已出提示 0ms 退出，仅覆盖快收延迟弹出的渔获提示）
 
     // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
     bool running_mode = false;
     int running_mode_target_laps = 0;      // >0 时按累计转角每 360° 计 1 圈，跑满后自动汇总停机
+
+    // 7. 单次任务/MCP 内联 JSON 原文（仅用于保证 profile < legacy_file < inline 覆写优先级）。
+    bool has_inline_override = false;
+    std::string inline_override_json;
 };
 
 struct PondFishingConfig {
@@ -70,8 +76,9 @@ struct PondFishingConfig {
     bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）
     bool trial_cast_mode = false;             // #793 七格鱼塘试投模式（默认关闭）
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
+    bool nn_white_line_fast_path = false;    // 低配防卡顿选项：true 时白线直道优先纯神经掩膜直通，false 默认走完整 CV+NN 融合保稳
     std::string custom_hsv;
-    bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
+    bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±28° 直道航向门控防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
@@ -84,6 +91,8 @@ struct PondFishingConfig {
 std::string normalize_inland_line_model(std::string_view raw);
 
 PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& cfg);
+
+struct PondNavProfile;
 
 namespace detail {
 
@@ -144,6 +153,27 @@ PondShoreFaceTurnPlan plan_pond_shore_face_turn(Point feet,
                                                 Size frame_size,
                                                 double scale = 1.0) noexcept;
 
+// Run 88：抛竿前 / 红球早停后的贴岸靠水步进计划。
+// 白线巡逻常沿距水岸 70-145px 的内陆砖道行走，直接举竿会被游戏判为内陆禁抛（起手红球）；
+// 基于水体掩膜多射线量取脚底距最近水缘距离，超过 trigger_px_720 时先垂直迈步贴上临水石坎。
+struct PondPreCastShoreApproachPlan {
+    std::optional<double> shore_dist_px_720;
+    bool needs_step = false;
+    double step_angle = 0.0;
+    double step_mag = 0.74;
+    double step_dur_s = 0.0;
+};
+
+PondPreCastShoreApproachPlan plan_pond_pre_cast_shore_approach(
+    Point feet,
+    Point fish,
+    const ImageView& water_mask,
+    Size frame_size,
+    double scale = 1.0,
+    std::optional<double> water_normal_ang = std::nullopt,
+    double trigger_px_720 = 58.0,
+    double target_px_720 = 36.0) noexcept;
+
 // #578 拐弯单调转向锁（带累计偏航预算 _pivot_cum_dx）：
 // 仅在对称 80-90° 水平线且预算未耗尽（cum_dx < 700, ticks <= 5）时防左右震荡；
 // 超出预算或 Z 字弯 / 过冲（|bearing| < 75°）立即解锁换向，杜绝 180° 过度自转。
@@ -180,6 +210,9 @@ struct PondPopupGuardState {
     bool hidden_hud_diag_logged = false;
     double last_call_check_s = -1e9;
     double next_popup_check_at = -1e9;
+    std::uint64_t frame_seq = 0;
+    services::OverlayGuard fallback_overlay_guard{};
+    services::DialogueService fallback_dialogue_service{};
 
     void reset_after_overlay() noexcept {
         consecutive_skip_ticks = 0;
@@ -198,13 +231,16 @@ enum class PondPopupGuardOutcome {
 };
 
 // #547 鱼塘巡逻遮挡/月卡/季卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘 M/Esc 依赖）。
-// out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用。
+// out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用；
+// overlay_guard / dialogue_service 应传入会话级实例，未传时自动复用 state 内置跨帧实例。
 PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
                                                 VirtualJoystick& stick,
                                                 const ImageView& frame,
                                                 PondPopupGuardState& state,
                                                 bool allow_blurred_rod_hint = true,
-                                                std::optional<bool>* out_rod_equipped = nullptr);
+                                                std::optional<bool>* out_rod_equipped = nullptr,
+                                                services::OverlayGuard* overlay_guard = nullptr,
+                                                services::DialogueService* dialogue_service = nullptr);
 
 // 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
 // land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。
@@ -224,7 +260,8 @@ std::vector<Point> find_inland_red_white_bobber(const ImageView& frame,
                                                 const CoordMapper& mapper,
                                                 Point feet,
                                                 std::optional<Point> landing_hint = std::nullopt,
-                                                double search_radius_720 = 0.0);
+                                                double search_radius_720 = 0.0,
+                                                const PondNavProfile* nav_profile = nullptr);
 
 // 双帧无歧义同品质鱼影匹配。
 std::optional<FishShadow> match_pond_fish(const FishShadow& target,

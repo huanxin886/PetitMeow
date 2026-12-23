@@ -5,9 +5,12 @@ import android.util.Log
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.io.BufferedOutputStream
@@ -15,13 +18,27 @@ import java.io.File
 import java.io.FileOutputStream
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 
-class AppLogWriter {
+class AppLogWriter internal constructor(
+    dispatcher: CoroutineDispatcher,
+    private val logDirProvider: () -> File,
+    queueCapacity: Int = QUEUE_CAPACITY,
+) {
 
-    private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO.limitedParallelism(1))
-    private val channel = Channel<String>(capacity = QUEUE_CAPACITY)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    constructor() : this(
+        dispatcher = MaaDispatchers.IO.limitedParallelism(1),
+        logDirProvider = { AppPaths.LOG_DIR },
+        queueCapacity = QUEUE_CAPACITY,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val channel = Channel<String>(capacity = queueCapacity.coerceAtLeast(1))
 
     private val timestampFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+    private val droppedTotal = AtomicLong(0L)
+    private val pendingDroppedNotice = AtomicLong(0L)
 
     private var stream: BufferedOutputStream? = null
 
@@ -31,20 +48,28 @@ class AppLogWriter {
     init {
         scope.launch {
             for (entry in channel) {
+                flushDroppedSummaryIfNeeded()
                 append(entry)
                 // 逐条 flush 等于每行一次 write 系统调用，下面那个 BufferedOutputStream 就白设了
-                while (true) append(channel.tryReceive().getOrNull() ?: break)
+                while (true) {
+                    val next = channel.tryReceive().getOrNull() ?: break
+                    flushDroppedSummaryIfNeeded()
+                    append(next)
+                }
                 flush()
             }
         }
     }
 
+    /** 队列满导致的累计丢弃条数，供诊断与单测观测（不再静默丢弃） */
+    fun droppedCount(): Long = droppedTotal.get()
+
     fun submit(priority: Int, tag: String?, message: String) {
-        channel.trySend(format(priority, tag, message))
+        enqueue(format(priority, tag, message))
     }
 
     fun setup() {
-        channel.trySend(
+        enqueue(
             buildString {
                 append("\n").append("=".repeat(60)).append("\n")
                 append("Startup time : ").append(ZonedDateTime.now().format(timestampFormat))
@@ -66,6 +91,26 @@ class AppLogWriter {
         )
     }
 
+    private fun enqueue(entry: String) {
+        if (!channel.trySend(entry).isSuccess) {
+            droppedTotal.incrementAndGet()
+            pendingDroppedNotice.incrementAndGet()
+        }
+    }
+
+    private fun flushDroppedSummaryIfNeeded() {
+        val dropped = pendingDroppedNotice.getAndSet(0L)
+        if (dropped > 0L) {
+            append(
+                format(
+                    Log.WARN,
+                    TAG,
+                    "Dropped $dropped log entries due to queue overflow (totalDropped=${droppedTotal.get()})",
+                ),
+            )
+        }
+    }
+
     private fun append(entry: String) {
         runCatching {
             rotateIfNeeded()
@@ -73,14 +118,14 @@ class AppLogWriter {
             openStream().write(bytes)
             writtenBytes += bytes.size
         }.onFailure {
-            Log.w(TAG, "Failed to write app log", it)
+            runCatching { Log.w(TAG, "Failed to write app log", it) }
             closeStream()
         }
     }
 
     private fun flush() {
         runCatching { stream?.flush() }.onFailure {
-            Log.w(TAG, "Failed to flush app log", it)
+            runCatching { Log.w(TAG, "Failed to flush app log", it) }
             closeStream()
         }
     }
@@ -108,7 +153,7 @@ class AppLogWriter {
         if (writtenBytes < MAX_FILE_BYTES) return
 
         closeStream()
-        val dir = AppPaths.LOG_DIR
+        val dir = logDirProvider()
         runCatching {
             File(dir, rotatedName(MAX_FILES - 1)).delete()
             for (index in MAX_FILES - 2 downTo 1) {
@@ -121,25 +166,33 @@ class AppLogWriter {
     }
 
     fun listFiles(): List<File> = runCatching {
-        AppPaths.LOG_DIR.listFiles()?.filter { it.isFile && FILE_PATTERN.matches(it.name) }
+        logDirProvider().listFiles()?.filter { it.isFile && FILE_PATTERN.matches(it.name) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
     }.getOrElse {
-        Log.w(TAG, "Failed to list app logs", it)
+        runCatching { Log.w(TAG, "Failed to list app logs", it) }
         emptyList()
     }
 
     fun purge(): Job = scope.launch {
         closeStream()
         runCatching { listFiles().forEach { it.delete() } }.onFailure {
-            Log.w(
-                TAG,
-                "Failed to clear app logs",
-                it
-            )
+            runCatching {
+                Log.w(
+                    TAG,
+                    "Failed to clear app logs",
+                    it
+                )
+            }
         }
     }
 
-    private fun file(): File = File(AppPaths.LOG_DIR.apply { mkdirs() }, CURRENT_FILE_NAME)
+    internal fun closeForTest() {
+        channel.close()
+        scope.cancel()
+        closeStream()
+    }
+
+    private fun file(): File = File(logDirProvider().apply { mkdirs() }, CURRENT_FILE_NAME)
 
     private fun rotatedName(index: Int): String = "app.$index.log"
 

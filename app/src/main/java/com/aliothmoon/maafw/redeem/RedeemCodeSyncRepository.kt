@@ -4,12 +4,11 @@ import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import java.io.ByteArrayOutputStream
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.File
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -492,7 +491,20 @@ class RedeemCodeSyncRepository internal constructor(
     }
 
     private fun readCachedCatalogLocked(): RedeemCatalogSnapshot? {
-        val raw = readFileWithBackupLocked(cacheFile) ?: return null
+        return when (
+            val read = AtomicFileStore.readText(
+                primaryFile = cacheFile,
+                nowEpochMs = clockMillis(),
+                decoder = ::decodeCachedCatalogStrict,
+            )
+        ) {
+            is AtomicReadResult.Loaded -> read.value
+            is AtomicReadResult.RecoveredFromBackup -> read.value
+            AtomicReadResult.NotFound, is AtomicReadResult.Corrupted -> null
+        }
+    }
+
+    private fun decodeCachedCatalogStrict(raw: String): RedeemCatalogSnapshot {
         val parsedFile = runCatching { JSON.decodeFromString<RedeemCacheFile>(raw) }.getOrNull()
         if (parsedFile != null && parsedFile.codes.isNotEmpty()) {
             val validEntries = sanitizeEntries(parsedFile.codes)
@@ -506,15 +518,17 @@ class RedeemCodeSyncRepository internal constructor(
                 )
             }
         }
-        val legacy = parseCatalogJson(raw) ?: return null
-        if (legacy.codes.isEmpty()) return null
-        return RedeemCatalogSnapshot(
-            author = legacy.author,
-            codes = legacy.codes,
-            source = RedeemCatalogSource.CACHE,
-            fetchedAt = legacy.updatedAt,
-            fetchedAtEpochMs = null,
-        )
+        val legacy = parseCatalogJson(raw)
+        if (legacy != null && legacy.codes.isNotEmpty()) {
+            return RedeemCatalogSnapshot(
+                author = legacy.author,
+                codes = legacy.codes,
+                source = RedeemCatalogSource.CACHE,
+                fetchedAt = legacy.updatedAt,
+                fetchedAtEpochMs = null,
+            )
+        }
+        throw IllegalArgumentException("Invalid or empty redeem cache JSON")
     }
 
     private fun readBundledCatalogLocked(): RedeemCatalogSnapshot {
@@ -536,9 +550,17 @@ class RedeemCodeSyncRepository internal constructor(
     }
 
     private fun readHistoryLocked(): RedeemAccountHistoryFile {
-        val raw = readFileWithBackupLocked(historyFile) ?: return RedeemAccountHistoryFile()
-        val parsed = runCatching { JSON.decodeFromString<RedeemAccountHistoryFile>(raw) }.getOrNull()
-            ?: return RedeemAccountHistoryFile()
+        val parsed = when (
+            val read = AtomicFileStore.readText(
+                primaryFile = historyFile,
+                nowEpochMs = clockMillis(),
+                decoder = { raw -> JSON.decodeFromString<RedeemAccountHistoryFile>(raw) },
+            )
+        ) {
+            is AtomicReadResult.Loaded -> read.value
+            is AtomicReadResult.RecoveredFromBackup -> read.value
+            AtomicReadResult.NotFound, is AtomicReadResult.Corrupted -> return RedeemAccountHistoryFile()
+        }
         // 严格二次净化键名，拒绝任何历史或手动篡改的明文裸 UID 桶键。
         val sanitizedBuckets = LinkedHashMap<String, RedeemAccountBucketFile>()
         for ((rawKey, bucket) in parsed.buckets) {
@@ -595,34 +617,15 @@ class RedeemCodeSyncRepository internal constructor(
         return snapshot
     }
 
-    private fun readFileWithBackupLocked(primary: File): String? {
-        val backup = File(primary.parentFile, "${primary.name}.bak")
-        for (candidate in listOf(primary, backup)) {
-            if (!candidate.isFile) continue
-            val text = runCatching { candidate.readText(Charsets.UTF_8) }.getOrNull()
-            if (!text.isNullOrBlank()) return text
-        }
-        return null
-    }
-
     private fun writeJsonAtomicallyLocked(target: File, content: String) {
-        val dir = target.parentFile ?: return
-        if (!dir.exists()) dir.mkdirs()
-        val tmp = File(dir, "${target.name}.tmp")
-        val bak = File(dir, "${target.name}.bak")
-        tmp.writeText(content, Charsets.UTF_8)
-        if (target.isFile) {
-            runCatching { target.copyTo(bak, overwrite = true) }
-        }
-        try {
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        val result = AtomicFileStore.writeTextAtomic(
+            target = target,
+            content = content,
+            maintainBackup = true,
+            existingValidator = { raw -> runCatching { JSON.parseToJsonElement(raw) }.isSuccess },
+        )
+        if (!result.ok) {
+            throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
         }
     }
 
@@ -692,16 +695,7 @@ class RedeemCodeSyncRepository internal constructor(
                 .map { it.value }
                 .maxByOrNull { it.length }
                 ?: return null
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest((HASH_SALT_PREFIX + digits).toByteArray(Charsets.UTF_8))
-            val hex = buildString(16) {
-                for (i in 0 until 8) {
-                    val b = digest[i].toInt() and 0xFF
-                    append(HEX_CHARS[b ushr 4])
-                    append(HEX_CHARS[b and 0x0F])
-                }
-            }
-            return "acct_$hex"
+            return "acct_${sha256ShortHex(HASH_SALT_PREFIX + digits, hexLength = 16)}"
         }
 
         /** 强制校验账号桶键，仅放行 `default` 或 `acct_<16位小写hex>`，彻底阻断明文 UID 落盘。 */
@@ -837,8 +831,6 @@ class RedeemCodeSyncRepository internal constructor(
         private fun formatUtc8Iso(epochMs: Long): String =
             Instant.ofEpochMilli(epochMs).atOffset(UTC_PLUS_8)
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT))
-
-        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 }
 

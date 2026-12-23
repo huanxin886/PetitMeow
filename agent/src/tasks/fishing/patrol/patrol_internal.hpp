@@ -1,0 +1,224 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "petit/coastal/coastal_contour_tracker.hpp"
+#include "petit/coastal/coastal_obstacle_avoidance.hpp"
+#include "petit/coastal/smooth_turn_servo.hpp"
+#include "petit/coastal_contour.hpp"
+#include "petit/fishing_funnel.hpp"
+#include "petit/nav/nav_session.hpp"
+#include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
+#include "petit/runtime_shot.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/virtual_joystick.hpp"
+#include "petit/water_vision.hpp"
+#include "../core/fishing_core.hpp"
+
+namespace petit {
+
+namespace detail {
+
+struct InlandEscapeFrameResult {
+    petit::coastal::InlandEscapeDecision decision{};
+    double grass_ratio = 0.0, snow_ratio = 0.0, inland_dx = 0.0, inland_dy = 0.0;
+};
+
+struct PatrolGroundMotionEval {
+    bool had_cam_yaw = false;
+    double curved_prog_px = 0.0;
+    bool genuine_fwd_scroll = false, curved_moving = false, confirmed_fwd_this_step = false;
+    bool land_stationary = false, pure_horiz_yaw_stall = false;
+};
+
+InlandNudgeBudget select_inland_nudge_budget_for_terrain(
+    bool use_contour_2d, int quick_stall_streak, double ocean_ratio, double walk_time_s,
+    double last_inland_nudge_walk_s, double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720, bool on_tidal_flat,
+    bool boulder_deadend_stall, double inland_grass_ratio, double cooldown_s = 20.0);
+double compute_deep_bay_inland_carve_rad(OceanSide side, double eff_bearing_deg, double ahead_corridor_water_ratio);
+bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr, const CoastalSceneSegment& scene,
+                                            double effective_ocean_ratio, bool blind_bridge_mode);
+double detect_front_star_grass_ratio(const ImageView& frame_bgr, const ImageView& ocean_mask,
+                                     const ImageView& pier_mask, const ImageView& tidal_mask);
+InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr, const ImageView& pier_mask,
+                                                    double fallback_angle_rad = -VirtualJoystick::kPi * 0.5,
+                                                    OceanSide last_known_side = OceanSide::None,
+                                                    bool include_night_teal_turf = false);
+HorizonCoastCandidate evaluate_horizon_coast_candidate(const ImageView& bgr_frame, const CoastalSceneSegment& scene,
+                                                       const CoordMapper* mapper);
+bool is_oblique_foot_travel_progress(bool boulder_blocking_front, int inliers, double dx_1280, double dy_1280, double eff_dt);
+bool should_clear_post_reseat_on_tidal_flow(bool on_tidal_flat, double tidal_ratio, bool boulder_blocking_front,
+                                            bool place_warned, bool joy_vis_idle, bool land_stationary,
+                                            int post_reseat_fwd_count, double last_confirmed_fwd_progress_t,
+                                            double place_reseat_wall_t);
+bool should_accept_tidal_bypass_ocean_turn(bool avoid_pier, const CoastalSceneSegment& sc,
+                                           const Close3DBoulderHit& b3d, OceanSide side);
+PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk, bool land_ok, double land_mad,
+                                                     double land_shift, double mot, double sdx, double sdy,
+                                                     double window_yaw_dx, double deg_per_px) noexcept;
+std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
+std::optional<FishShadow> update_river_fish_confirm_streak(int& streak, std::optional<Point>& last_pt,
+                                                           const std::vector<FishShadow>& fishes,
+                                                           double scale, double max_dist_720 = 160.0);
+std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr, const ImageView& cur_bgr, OceanSide side);
+int run_inland_bypass_with_recovery_for_test(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav,
+                                             OceanSide side, double desired_offset_px, int max_stages,
+                                             double min_ocean_ratio, const CoastalSegmenterAI* seg_ai,
+                                             bool continuous_sprint_active, bool avoid_pier);
+
+} // namespace detail
+
+namespace patrol_internal {
+
+constexpr double kAccessibilityPushDtS = 0.26;
+enum class GuardWalkStatus { Done, Ocean, OceanLost, Stalled, Pier, Stopped };
+enum class FishAttemptResult { Caught, Missed, OutOfRange, CastRejected, CompetitorAborted, StaminaStop, Aborted };
+enum class PatrolGuardAction { Ok, Continue, RecoveredNet, RecoveredOverlay, RodEquipped, Abort };
+
+struct PatrolTickGuardState {
+    double last_call_check_t = -1e9;
+    double last_friend_popup_t = -1e9;
+    double last_dlg_check_t = -1e9;
+    bool rod_checked = false;
+};
+
+struct ApproachFishResult {
+    bool reacquired = true, hit_waterline = false, stalled = false;
+    int steps_taken = 0, lost_steps = 0;
+    double final_dist_720 = 0.0;
+};
+
+struct NavMotionTracker {
+    nav::NavSession* nav = nullptr;
+    Image prev_frame;
+    double last_t = 0.0;
+    bool was_moving = false, was_pulse = false, was_sprinting = false;
+    double move_angle = -VirtualJoystick::kPi * 0.5, move_mag = 0.0, pending_cam_dx = 0.0;
+    int recovery_stalls = 0;
+    double recovery_cooldown_until = -1e9;
+    std::int64_t override_rev = 0;
+    bool prev_out_of_zone = false;
+
+    void init(nav::NavSession& session, double start_t);
+    void flush_yaw();
+    void reset(double now_s);
+    void begin_tick(const Image& cur_frame, double now_s, bool passive = false);
+    void end_tick(const VirtualJoystick& stick, bool discrete_step, bool commanded_walk,
+                  double walk_angle, double walk_mag, Image&& cur_frame, double now_s, bool sprinting = false);
+    void flush_final(double now_s);
+};
+
+// 地形与掩膜辅助
+const BeachSegmenterAI* resolve_patrol_beach_seg(const TaskContext& ctx, const CoastalSegmenterAI* seg_ai,
+                                                 bool allow_onnx = true) noexcept;
+inline CoastalSceneSegment segment_patrol_frame(const TaskContext& ctx, const ImageView& fv,
+                                                const CoastalSegmenterAI* seg_ai,
+                                                bool allow_onnx = true, bool force_beach_seg = false) {
+    // 独立抓帧子流程（扫海/绕桥/绕障等）若外层未绑定同帧缓存，就地挂接 ScopedFramePerception 共享 coastal_seg+beach_seg 降采样。
+    perception::FramePerception local_fp;
+    std::optional<perception::onnx::ScopedFramePerception> local_scope;
+    if (!fv.empty() && !perception::onnx::ScopedFramePerception::matches_frame(fv)) {
+        local_fp.reset_for_frame(fv, 0u);
+        local_scope.emplace(local_fp);
+    }
+    return segment_coastal_scene(fv, seg_ai, ctx.mapper, allow_onnx,
+                                 resolve_patrol_beach_seg(ctx, seg_ai, allow_onnx), force_beach_seg);
+}
+double compute_raised_ocean_scan_ratio(const ImageView& bgr_frame, const ImageView& ocean_mask,
+                                       double exclude_top_frac, const CoastalSceneSegment& scene);
+bool startup_onnx_coast_conflicts_with_land(const ImageView& frame, const CoastalSceneSegment& scene,
+                                            const CoordMapper* mapper);
+std::optional<double> compute_deep_sea_line_bearing_deg(const ImageView& raw_deep_mask, OceanSide side);
+void filter_pier_mask_by_texture(const ImageView& frame_bgr, CoastalSceneSegment& sc,
+                                 const PierBypassTuningConfig& tuning);
+double compute_surf_aware_shore_dist_px(const ImageView& frame_bgr, const ImageView& ocean_mask,
+                                        const ImageView& pier_mask, const CoordMapper* mapper,
+                                        double fallback_dist_px);
+double compute_corridor_water_ratio(const ImageView& mask_small, int x0_720, int x1_720, int y0_720, int y1_720);
+
+// 视觉位移与运动估计
+std::pair<double, double> estimate_inland_shift_720(const ImageView& prev_bgr, const ImageView& cur_bgr, OceanSide side);
+double inland_ground_motion_mad(const ImageView& prev_bgr, const ImageView& cur_bgr,
+                                const ImageView& water_mask_small, bool* out_valid = nullptr,
+                                bool trim_top_quarter = false);
+double symmetric_bypass_scene_motion(const ImageView& prev_bgr, const ImageView& cur_bgr,
+                                     OceanSide side, const ImageView& water_mask_small = {});
+
+// 巡逻通用帧前守卫与周期漏斗记账（河流/街市桥共享）
+PatrolGuardAction run_patrol_tick_guards(TaskContext& ctx, VirtualJoystick& stick, const PatrolFishingConfig& cfg,
+                                         const ImageView& fv, double now, NetworkReconnectGuard& net_guard,
+                                         PatrolTickGuardState& gs, PatrolFishingResult& res,
+                                         bool& session_interrupted, bool& network_fatal_triggered,
+                                         const char* mode_label_cn, bool check_rod_before_stamina = false,
+                                         bool* out_call_dismissed = nullptr);
+void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, const char* algo_name,
+                                      FishAttemptResult f_res, int delta_casts,
+                                      int d_hooked_lost, int d_bite_to, bool detail_miss_funnel,
+                                      double cycle_t0, double start_t, bool emit_periodic = false);
+
+// 选鱼/靠鱼/尝试抛竿
+const FishShadow* find_nearest_fish_shadow(const std::vector<FishShadow>& fishes, double ref_x, double ref_y,
+                                           double max_dist_px = 1e18,
+                                           std::optional<bool> require_gold = std::nullopt) noexcept;
+void center_camera_on_fish(TaskContext& ctx, VirtualJoystick& stick, FishShadow& target,
+                           const std::function<std::vector<FishShadow>(const ImageView&)>& detect_fn,
+                           double& out_total_cam_dx, double max_total_cam_dx = 520.0, int max_iters = 2,
+                           CastStrategy cast_strategy = CastStrategy::V034Classic,
+                           std::optional<double> calibrated_deg_per_px = std::nullopt,
+                           double* out_body_heading_screen_deg = nullptr);
+double estimate_topdown_fish_dist_720(const CoordMapper& mapper, Point fish_xy);
+ApproachFishResult approach_fish_in_topdown_view(
+    TaskContext& ctx, VirtualJoystick& stick, FishShadow& target,
+    const std::function<std::vector<FishShadow>(const ImageView&)>& detect_fn,
+    const std::function<Image(const ImageView&)>& water_mask_fn = {},
+    double trigger_dist_720 = 195.0, double ideal_dist_720 = 160.0, int max_steps = 3, double* io_cam_dx = nullptr);
+FishAttemptResult attempt_fish_with_stamina_retry(
+    TaskContext& ctx, VirtualJoystick& stick, const PatrolFishingConfig& cfg, IlluminantCache& illum,
+    PatrolFishingResult& res, double& last_call_check_t, FishShadow target, bool strict_hit, bool cancel_down,
+    OceanSide side, const std::function<std::vector<FishShadow>(const ImageView&)>& detect_fn,
+    bool guard_competitor = false, const ImageView& canal_mask_small = {}, double deadline_s = 1e18,
+    double* io_aim_cam_dx = nullptr, const std::function<std::vector<FishShadow>(const ImageView&)>& aim_detect_fn = {},
+    const std::function<void()>& refresh_aim_cache_fn = {},
+    const std::function<Image(const ImageView&)>& approach_water_mask_fn = {},
+    fishing_core::PatrolSessionStats* session_stats = nullptr,
+    std::optional<double> initial_body_heading_screen_deg = std::nullopt);
+
+// 寻岸/绕码头/内陆绕障控制器
+GuardWalkStatus walk_coastal_guarded(
+    TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double angle_rad, double duration_s,
+    OceanSide side, double desired_offset_px, bool stop_on_ocean, bool stop_on_front_ocean,
+    bool stop_on_shore_lane, bool stop_if_ocean_lost, double min_ocean_ratio = 0.075, double step_s = 0.18,
+    int stall_confirm_ticks = 3, double* out_elapsed_s = nullptr, bool stop_on_pier = false,
+    const CoastalSegmenterAI* seg_ai = nullptr, bool require_deep_ocean_stop = false, double move_mag = 1.0,
+    bool stop_on_inland_terrain = false, bool blind_bridge_terrain_guard = false,
+    bool* out_hit_inland_terrain = nullptr);
+bool scan_360_in_place(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double deadline,
+                       bool raised, OceanSide& out_side, double desired_offset_px = 165.0,
+                       const CoastalSegmenterAI* seg_ai = nullptr, bool require_turn = false,
+                       double deep_confirm_min = 0.025, double* out_net_yaw_dx = nullptr,
+                       double max_sweep_s = 0.0, double force_scan_sign = 0.0, bool startup_land_veto = false);
+bool bypass_pier_obstacle(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, OceanSide side,
+                          double desired_offset_px, double deadline, int initial_near_feet_px = 0,
+                          const CoastalSegmenterAI* seg_ai = nullptr, bool continuous_sprint_active = false,
+                          bool* out_hit_inland_boundary = nullptr, RuntimeShotThrottle* shot_throttle = nullptr,
+                          const PierBypassTuningConfig* tuning_opt = nullptr);
+bool return_seaward_after_bypass(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, OceanSide side,
+                                 double desired_offset_px, double max_duration_s,
+                                 const CoastalSegmenterAI* seg_ai = nullptr, double target_max_ocean_dist_px = 0.0,
+                                 bool stop_on_pier = false);
+int try_inland_bypass_with_recovery(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, OceanSide side,
+                                    double desired_offset_px, int max_stages = 3, double min_ocean_ratio = 0.12,
+                                    const CoastalSegmenterAI* seg_ai = nullptr,
+                                    bool continuous_sprint_active = false, bool avoid_pier = false);
+
+} // namespace patrol_internal
+
+} // namespace petit

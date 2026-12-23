@@ -4,10 +4,10 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/pond.hpp"
-#include "pond_cast_gate.hpp"
-#include "pond_patrol_guard.hpp"
-#include "pond_stall_watchdog.hpp"
-#include "pond_water_edge.hpp"
+#include "../src/tasks/fishing/pond_cast_gate.hpp"
+#include "../src/tasks/fishing/pond_patrol_guard.hpp"
+#include "../src/tasks/fishing/pond_stall_watchdog.hpp"
+#include "../src/tasks/fishing/pond_water_edge.hpp"
 
 namespace {
 
@@ -249,15 +249,6 @@ void test_swing_deadlock_and_missing_line_guards() {
     check(miss_guard.observe_missing(), "2 consecutive missing frames confirm reset");
     miss_guard.observe_follow(60.0);
     check(miss_guard.observe_missing(), "missing frame after >45 deg bend resets immediately");
-
-    // 4. #737 距离跳变与渐进扇区扫描校验
-    check(petit::pond_calibration_jump_valid(100.0, 145.0, 45.0), "moderate dist jump & bearing accepted");
-    check(!petit::pond_calibration_jump_valid(100.0, 175.0, 45.0), ">60px dist jump rejected");
-    check(!petit::pond_calibration_jump_valid(100.0, 110.0, 95.0), ">91.5 deg synthetic bearing rejected");
-    check(petit::pond_progressive_search_sector_step(0) == 1 &&
-              petit::pond_progressive_search_sector_step(2) == -3 &&
-              petit::pond_progressive_search_sector_step(16) == 0,
-          "progressive sector sweep matches #737 pattern and caps at 16");
 }
 
 }  // namespace

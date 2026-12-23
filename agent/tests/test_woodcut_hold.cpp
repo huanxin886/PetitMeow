@@ -10,7 +10,8 @@
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
-#include "../src/nav/woodcut_hold.hpp"
+#include "../src/tasks/woodcutting/woodcut_hold.hpp"
+#include "../src/tasks/woodcutting/woodcut_wl_hooks.hpp"
 
 namespace {
 
@@ -404,6 +405,354 @@ void test_pickup_pill_guard_excludes_neighbor_dialogue() {
     EXPECT_TRUE(std::abs(petit::nav::kWoodcutPickupRetryWaitS - 0.12) < 1e-6);
 }
 
+void test_low_angle_woodcutting_config_parsing() {
+    // Wave P1 交接：原 test_chop_viewgen_ai 中依赖 L3 AutoWoodcuttingConfig 的配置断言
+    const auto def_cfg = petit::nav::AutoWoodcuttingConfig::from_json(R"({})");
+    EXPECT_TRUE(def_cfg.valid);
+    EXPECT_EQ(def_cfg.route_style, std::string("white_line"));
+    EXPECT_TRUE(std::abs(def_cfg.low_angle_pitch_u - 0.55) < 1e-6);
+
+    const auto low_cfg = petit::nav::AutoWoodcuttingConfig::from_json(
+        R"({"route_style":"low_angle_backward","low_angle_pitch_u":"0.60"})");
+    EXPECT_TRUE(low_cfg.valid);
+    EXPECT_EQ(low_cfg.route_style, std::string("low_angle_backward"));
+    EXPECT_TRUE(std::abs(low_cfg.low_angle_pitch_u - 0.60) < 1e-6);
+
+    const auto bad_style = petit::nav::AutoWoodcuttingConfig::from_json(R"({"route_style":"zigzag"})");
+    EXPECT_TRUE(!bad_style.valid);
+
+    const auto bad_pitch = petit::nav::AutoWoodcuttingConfig::from_json(R"({"low_angle_pitch_u":0.05})");
+    EXPECT_TRUE(!bad_pitch.valid);
+}
+
+void test_woodcut_wl_hooks_custom_max_steps_and_clean_release() {
+    struct StraightRoadFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(55, 168, 72);
+            for (int k = 0; k < 5; ++k) {
+                const int gy = (80 + k * 130 + idx * 28) % 660;
+                img.fill_rect_bgr({220, gy, 36, 26}, 38, 128, 52);
+                img.fill_rect_bgr({1020, gy, 36, 26}, 38, 128, 52);
+            }
+            img.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+            img.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+            ++idx;
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+
+    FakeClock clock;
+    MockTouchBackend backend;
+    petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    StraightRoadFrames frames;
+    std::vector<std::string> logs;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    petit::nav::AutoWoodcuttingConfig cfg{};
+    cfg.line_detector = "cv";
+    cfg.auto_eat = false;
+    cfg.custom_stop = true;
+    cfg.custom_max_steps = 3;
+    cfg.max_steps_without_tree = 20;
+
+    EXPECT_TRUE(petit::run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
+    bool saw_max_steps_ok = false;
+    for (const auto& l : logs) {
+        if (l.find("已达单趟最大步数保护上限（3 步）") != std::string::npos) {
+            saw_max_steps_ok = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_max_steps_ok);
+}
+
+void test_woodcut_two_same_dir_corners_and_lost_clears_still() {
+    // 1. P1 #1：2 帧转角确认下连转 2 个同向 90° 拐角绝不双计 total_turn_ 误报「路线疑似成环」。
+    {
+        auto make_scene = [](int mode, int seq) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(55, 168, 72);
+            for (int k = 0; k < 4; ++k) {
+                const int gy = (80 + k * 140 + seq * 28) % 660;
+                img.fill_rect_bgr({220, gy, 36, 26}, 38, 128, 52);
+                img.fill_rect_bgr({1020, gy, 36, 26}, 38, 128, 52);
+            }
+            if (mode == 0) {
+                img.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+                img.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+            } else {
+                // 处于 Follow 态但主延伸折向右方（触发 State 1 连续 2 帧转角确认 -> 右转 90°）
+                img.fill_rect_bgr({600, 425, 80, 120}, 43, 85, 132);
+                img.fill_rect_bgr({636, 425, 8, 120}, 232, 232, 232);
+                img.fill_rect_bgr({640, 387, 360, 80}, 43, 85, 132);
+                img.fill_rect_bgr({640, 423, 360, 8}, 232, 232, 232);
+            }
+            return img;
+        };
+
+        struct CornerFrames final : public petit::IFrameSource {
+            int seq = 0;
+            int right_drags = 0;
+            int confirm_after_turn = 0;
+            int straight_after_turn1 = 0;
+            decltype(make_scene) painter;
+            explicit CornerFrames(decltype(make_scene) p) : painter(p) {}
+            petit::Result<petit::Image> capture() override {
+                const int s = seq++;
+                if (s == 0) return petit::Result<petit::Image>::success(painter(0, s));
+                if (right_drags == 0) return petit::Result<petit::Image>::success(painter(1, s));
+                if (right_drags == 1) {
+                    if (confirm_after_turn == 0) {
+                        ++confirm_after_turn;
+                        return petit::Result<petit::Image>::success(painter(0, s));
+                    }
+                    if (straight_after_turn1++ < 2) {
+                        return petit::Result<petit::Image>::success(painter(0, s));
+                    }
+                    return petit::Result<petit::Image>::success(painter(1, s));
+                }
+                return petit::Result<petit::Image>::success(painter(0, s));
+            }
+        };
+
+        struct CamTrackTouch final : public petit::ITouchBackend {
+            int cam_c = -1;
+            int x0 = 0;
+            int x1 = 0;
+            int* right_drags = nullptr;
+            bool touch_down(int c, int x, int, int) override {
+                if (x >= 500) {
+                    cam_c = c;
+                    x0 = x;
+                    x1 = x;
+                }
+                return true;
+            }
+            bool touch_move(int c, int x, int, int) override {
+                if (c == cam_c) x1 = x;
+                return true;
+            }
+            bool touch_up(int c) override {
+                if (c == cam_c) {
+                    if (x1 - x0 > 40 && right_drags != nullptr) ++(*right_drags);
+                    cam_c = -1;
+                }
+                return true;
+            }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+
+        FakeClock clock;
+        CornerFrames frames(make_scene);
+        CamTrackTouch touch_be;
+        touch_be.right_drags = &frames.right_drags;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::nav::AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.custom_stop = true;
+        cfg.custom_max_steps = 4;
+        cfg.max_steps_without_tree = 20;
+
+        petit::nav::WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        petit::nav::WhiteLineNavConfig nav_cfg{};
+        nav_cfg.task_label = "白线砍树双弯单测";
+        nav_cfg.line_detector = "cv";
+        nav_cfg.auto_lock_pitch = false;
+        nav_cfg.auto_jump = false;
+        nav_cfg.wood_stations = true;
+        nav_cfg.continuous_cruise = false;
+        nav_cfg.complete_on_timeout = true;
+        nav_cfg.use_stall_guard = false;
+        nav_cfg.use_route_step_primitive = true;
+        nav_cfg.allow_corner_turns = true;
+        nav_cfg.corner_cooldown_s = 0.0;
+        nav_cfg.post_turn_exit_steps = 0;
+        nav_cfg.straight_steer_clamp_deg = 0.0;
+        nav_cfg.hot_reload_path.clear();
+
+        petit::nav::WhiteLineNavigator nav(ctx, nav_cfg, &hooks);
+        const auto stats = nav.run();
+        EXPECT_TRUE(stats.completed);
+        EXPECT_TRUE(stats.corner_turns >= 2);
+        bool saw_loop_abort = false;
+        for (const auto& l : logs) {
+            if (l.find("路线疑似成环") != std::string::npos) {
+                saw_loop_abort = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(!saw_loop_abort);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. P2 #3：Lost 状态必须清零 WoodcutHooks::still_，避免后续单次 NoProgress 误报受阻。
+    {
+        FakeClock clock;
+        MockTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::nav::AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        petit::nav::WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+
+        // 构造两张带丰富固定纹理、仅角落 1 块微变的帧 -> route_frame_changed=true 但 VO 位移 ~0 (NoProgress)
+        auto make_textured = [](bool toggle) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(55, 168, 72);
+            for (int y = 120; y < 600; y += 60) {
+                for (int x = 160; x < 1120; x += 80) {
+                    img.fill_rect_bgr({x, y, 28, 28}, 40, 120, 60);
+                }
+            }
+            if (toggle) {
+                img.fill_rect_bgr({600, 320, 26, 26}, 200, 60, 60);
+            }
+            return img;
+        };
+        const petit::Image f_a = make_textured(false);
+        const petit::Image f_b = make_textured(true);
+        petit::Image blank_lost(1280, 720, 3);
+        blank_lost.fill_bgr(55, 168, 72);
+
+        const auto r1 = hooks.on_frame_motion(f_a.view(), f_b.view(), true, joy);
+        EXPECT_EQ(r1.decision, petit::nav::HookDecision::Continue);
+        clock.sleep_s(1.5);
+        const auto r2 = hooks.on_frame_motion(f_b.view(), f_a.view(), true, joy);
+        EXPECT_EQ(r2.decision, petit::nav::HookDecision::Continue);
+        clock.sleep_s(2.0);
+        // 触发一帧 Lost 感知 -> 清零 still_
+        const auto lost_snap = hooks.custom_observe(blank_lost.view(), -1.5707963267948966);
+        EXPECT_TRUE(lost_snap.has_value() && lost_snap->route.status == petit::RouteStatus::Lost);
+        // 再次 NoProgress 时 still_ 应从 1 起算，绝不能直接 >=3 误报受阻
+        const auto r3 = hooks.on_frame_motion(f_a.view(), f_b.view(), true, joy);
+        EXPECT_EQ(r3.decision, petit::nav::HookDecision::Continue);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+void test_post_eat_axe_double_check_and_stop_interrupt() {
+    // 1) 起按前补食后首帧斧头淡出 -> 等待 0.25s 重抓复核通过后正常完成
+    {
+        FakeClock clock;
+        MockTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+        ctx.clock = &clock;
+
+        petit::Image frame = make_dummy_frame();
+        petit::nav::HoldChopOptions opts{};
+        opts.duration_s = 1.0;
+        opts.poll_interval_s = 0.25;
+        opts.auto_eat = true;
+
+        int axe_checks = 0;
+        int captures = 0;
+        double eat_done_t = 0.0;
+        double second_axe_t = 0.0;
+        petit::nav::HoldChopCallbacks cb{};
+        cb.is_low_stamina = [&](const petit::ImageView&) { return eat_done_t == 0.0; };
+        cb.try_auto_eat = [&](petit::Image&) {
+            eat_done_t = clock.now_sec;
+            return true;
+        };
+        cb.capture_frame = [&]() {
+            ++captures;
+            return make_dummy_frame();
+        };
+        cb.is_axe_ready = [&](const petit::ImageView&) {
+            ++axe_checks;
+            if (axe_checks == 1) return false;
+            second_axe_t = clock.now_sec;
+            return true;
+        };
+        cb.has_trunk = [](const petit::ImageView&) { return true; };
+
+        const auto res = petit::nav::run_woodcut_hold_chop(ctx, joy, frame, opts, cb);
+        EXPECT_TRUE(res.ok());
+        EXPECT_EQ(axe_checks, 2);
+        EXPECT_TRUE(captures >= 1);
+        EXPECT_TRUE(second_axe_t - eat_done_t >= 0.24);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2) 长按中途补食恢复路径同样走 0.25s 斧头复核；若等待期间收到停机信号立即返回 Stopped
+    {
+        FakeClock clock;
+        MockTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+        ctx.clock = &clock;
+
+        petit::Image frame = make_dummy_frame();
+        petit::nav::HoldChopOptions opts{};
+        opts.duration_s = 1.5;
+        opts.poll_interval_s = 0.25;
+        opts.auto_eat = true;
+
+        int stamina_checks = 0;
+        int axe_checks = 0;
+        double resume_eat_t = -1.0;
+        petit::nav::HoldChopCallbacks cb{};
+        cb.is_stopped = [&]() {
+            return resume_eat_t > 0.0 && (clock.now_sec - resume_eat_t) >= 0.10;
+        };
+        cb.capture_frame = []() { return make_dummy_frame(); };
+        cb.has_trunk = [](const petit::ImageView&) { return true; };
+        cb.is_low_stamina = [&](const petit::ImageView&) { return (++stamina_checks) == 2; };
+        cb.try_auto_eat = [&](petit::Image&) {
+            resume_eat_t = clock.now_sec;
+            return true;
+        };
+        cb.is_axe_ready = [&](const petit::ImageView&) {
+            // 首次起按为 true，中途补食恢复后首检为 false 触发 0.25s 等待并在 0.10s 处被停机中断
+            return (++axe_checks) == 1;
+        };
+
+        const auto res = petit::nav::run_woodcut_hold_chop(ctx, joy, frame, opts, cb);
+        EXPECT_EQ(res.status, petit::nav::HoldChopStatus::Stopped);
+        EXPECT_EQ(axe_checks, 2); // 中断后严禁再次调用 is_axe_ready
+        EXPECT_TRUE(res.released_cleanly);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -416,6 +765,10 @@ int main() {
     test_hold_releases_safely_on_bag_full();
     test_hold_hit_feedback_distinguishes_air_swing_from_real_hit();
     test_pickup_pill_guard_excludes_neighbor_dialogue();
+    test_low_angle_woodcutting_config_parsing();
+    test_woodcut_wl_hooks_custom_max_steps_and_clean_release();
+    test_woodcut_two_same_dir_corners_and_lost_clears_still();
+    test_post_eat_axe_double_check_and_stop_interrupt();
     if (g_failed == 0) {
         std::printf("[PASS] test_woodcut_hold: all tests passed.\n");
         return 0;

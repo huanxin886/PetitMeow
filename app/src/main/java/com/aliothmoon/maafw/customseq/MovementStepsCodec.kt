@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw.customseq
 
-import kotlinx.serialization.json.Json
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -78,7 +78,7 @@ sealed class MovementStepsParseResult {
  * 兼容上游 #744 二元组 [["backward","0.7"],["right","1"]] 以及本仓 task_recovery.cpp:2784 的三/四元组与对象格式。
  */
 object MovementStepsCodec {
-    private val strictJson = Json { isLenient = false }
+    private val strictJson = AppJson.Strict
     private val strictDecimalRegex = Regex("^\\d+(?:\\.\\d{1,2})?$")
 
     fun parse(

@@ -28,7 +28,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
-import com.aliothmoon.maafw.domain.ProjectMetadata
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.settings.search.SearchCondition
 import com.aliothmoon.maafw.settings.search.SettingAnchors
@@ -47,8 +46,11 @@ import com.aliothmoon.maafw.ui.settings.search.SettingSearchResults
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
 import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -75,9 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.net.toUri
 import com.aliothmoon.maafw.BuildConfig
@@ -93,13 +93,10 @@ import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.ui.components.MaaDescriptionPanel
-import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
-import com.aliothmoon.maafw.ui.components.MaaLicenseDialog
+import com.aliothmoon.maafw.ui.components.MaaIndependentAndLicenseDialog
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.MaaTelemetryPrivacyDialog
-import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.pip.PipController
 import androidx.compose.material3.Surface
@@ -113,12 +110,10 @@ import com.aliothmoon.maafw.ui.components.maaVerticalScrollbar
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaValueSlider
 import timber.log.Timber
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Groups
 import com.aliothmoon.maafw.theme.MaaIcons
-import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
 import com.aliothmoon.maafw.ui.components.CardCollapse
 import com.aliothmoon.maafw.ui.components.CardExpand
@@ -151,6 +146,8 @@ fun SettingsScreen(
     onOpenAiSettings: () -> Unit,
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
+    onOpenRecipeWorkbench: () -> Unit = {},
+    onOpenRedeemCodes: () -> Unit = {},
     onStartGuidedTour: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
@@ -232,18 +229,23 @@ fun SettingsScreen(
                 },
                 verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
             ) {
-                // 0. 使用文档&引导（顶部默认折叠，内含跨页画框新手引导 + 6 篇内置指南页内展开）
+                // 0. 使用文档&引导（默认收起）
                 UserGuideSection(
                     onStartGuidedTour = onStartGuidedTour,
                 )
 
-                // 1. 运行与权限（后端、权限保持、焦点增益、虚拟屏分辨率、单轮时长上限、音量键急停）
+                // 1. 运行与权限（默认展开：启动模式、后台模式分辨率、Root 保权、虚拟屏焦点增强、音量键紧急急停）
                 RuntimeAndPermissionsSection(state, settingsState, onIntent, onSettingsIntent)
 
-                // 2. 项目任务设置（PI 全局/资源/控制器选项，自动按需显示）
-                TaskSettingsGroup(state, onIntent)
+                // 2. 任务设置（默认展开：PI 全局/资源/控制器选项、单轮超时自动停止、单任务失败继续队列）
+                TaskSettingsGroup(
+                    state = state,
+                    settingsState = settingsState,
+                    onIntent = onIntent,
+                    onSettingsIntent = onSettingsIntent,
+                )
 
-                // 3. 性能与推理（温控熔断、设备体检、推理线程/精度抽屉、内置 AI）
+                // 3. 性能、预览与推理（默认收起）
                 PerformanceAndInferenceSection(
                     state = state,
                     settingsState = settingsState,
@@ -251,14 +253,14 @@ fun SettingsScreen(
                     onOpenAiSettings = onOpenAiSettings,
                 )
 
-                // 3.5 实验性设置（默认收起：鱼影暗夜 LUT 预处理、抛竿倍率缓存、预览补帧）
+                // 4. 实验性设置（默认收起）
                 ExperimentalSettingsSection(
                     state = state,
                     settingsState = settingsState,
                     onSettingsIntent = onSettingsIntent,
                 )
 
-                // 4. 外观与通知提醒（主题抽屉、主题风格/页面缩放/语言抽屉、自定义背景、画中画与通知）
+                // 5. 外观与通知提醒（默认展开）
                 DisplaySection(
                     state = state,
                     settingsState = settingsState,
@@ -268,23 +270,32 @@ fun SettingsScreen(
                     onOpenNotificationSettings = onOpenNotificationSettings,
                 )
 
-                // 5. 数据、资源与备份（收获统计、多账号分桶、兑换码、资源管理、配置备份抽屉）
-                DataAndBackupSection(
+                // 6. 实用工具（默认展开：收获统计、多账号统计、杂交种花工作台、菜谱工作台、在线兑换码）
+                UtilityToolsSection(
+                    settingsState = settingsState,
+                    onSettingsIntent = onSettingsIntent,
+                    onOpenFishingStats = onOpenFishingStats,
+                    onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+                    onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+                    onOpenRedeemCodes = onOpenRedeemCodes,
+                )
+
+                // 7. 资源、配置与更新（默认展开：内置资源、应用自动更新、配置备份与恢复、重置全部默认配置）
+                ResourcesConfigUpdateSection(
                     state = state,
                     settingsState = settingsState,
                     onIntent = onIntent,
                     onSettingsIntent = onSettingsIntent,
-                    onOpenFishingStats = onOpenFishingStats,
-                    onOpenFlowerWorkbench = onOpenFlowerWorkbench,
                     onConfigBackup = onConfigBackup,
                 )
 
-                // 6. 日志与诊断（日志详细程度与调试图像抽屉、归档/错误日志、导出、遥测与隐私）
+                // 8. 日志与诊断（默认收起）
                 LogAndDiagnosticsSection(state, onIntent, onOpenRunLogArchive, onOpenAppLog, onExportLogs)
 
-                // 7. 更新、关于与默认收起的开发者模式
-                UpdateSection(settingsState, onSettingsIntent)
+                // 9. 关于（默认展开）
                 AboutSection(state)
+
+                // 10. 开发者模式（默认收起）
                 DeveloperModeSection(
                     state = state,
                     settingsState = settingsState,
@@ -292,7 +303,6 @@ fun SettingsScreen(
                     onSettingsIntent = onSettingsIntent,
                     onOpenMcpSettings = onOpenMcpSettings,
                 )
-                PoweredByFooter()
             }
         }
     }
@@ -311,6 +321,7 @@ private fun DisplaySection(
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_display_notifications),
         revealToken = sectionRevealToken(SettingsSections.DISPLAY),
+        initialExpanded = true,
     ) {
         SettingSearchTarget(SettingAnchors.THEME) {
             val modes = listOf(
@@ -521,6 +532,7 @@ private fun LogAndDiagnosticsSection(
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_log_diagnostics),
         revealToken = sectionRevealToken(SettingsSections.LOG),
+        initialExpanded = false,
     ) {
         MaaExpandableSettingRow(
             title = stringResource(R.string.settings_log_verbosity_title),
@@ -702,8 +714,8 @@ private fun LogAndDiagnosticsSection(
 }
 
 /**
- * 运行与权限：
- * 后端选择抽屉、Root 权限保持、虚拟屏焦点增益、虚拟屏分辨率抽屉、单轮运行超时上限与音量键急停。
+ * 运行与权限（默认展开）：
+ * 启动模式、后台模式分辨率、Root 保权兼容、虚拟屏防降帧焦点增强、音量键紧急急停。
  */
 @Composable
 private fun RuntimeAndPermissionsSection(
@@ -716,6 +728,7 @@ private fun RuntimeAndPermissionsSection(
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_runtime_permissions),
         revealToken = sectionRevealToken(SettingsSections.OTHER),
+        initialExpanded = true,
     ) {
         SettingSearchTarget(SettingAnchors.BACKEND) {
             val selectedBackend = settingsState.remoteAccess.configuredBackend
@@ -742,6 +755,32 @@ private fun RuntimeAndPermissionsSection(
                         AccessibilityBackendFooter()
                     }
                 }
+            }
+        }
+        SettingSearchTarget(SettingAnchors.RESOLUTION) {
+            var resExpanded by rememberSaveable { mutableStateOf(false) }
+            val resReveal = anchorRevealToken(SettingAnchors.RESOLUTION)
+            LaunchedEffect(resReveal) {
+                if (resReveal != null) resExpanded = true
+            }
+            MaaExpandableSettingRow(
+                title = stringResource(R.string.settings_resolution),
+                expanded = resExpanded,
+                onExpandedChange = { resExpanded = it },
+                icon = MaaIcons.Resolution,
+                value = stringResource(
+                    R.string.settings_resolution_detail,
+                    state.resolutionPreset.resolution.width,
+                    state.resolutionPreset.resolution.height,
+                    state.resolutionPreset.dpi,
+                ),
+            ) {
+                MaaSingleChoiceFlow(
+                    options = ResolutionPresets.available.map { it to it.label },
+                    selected = state.resolutionPreset,
+                    enabled = !locked,
+                    onSelect = { onIntent(SessionIntent.SetResolutionPreset(it)) },
+                )
             }
         }
         SettingSearchTarget(SettingAnchors.PRESERVE_ROOT_PRIVILEGE) {
@@ -776,115 +815,16 @@ private fun RuntimeAndPermissionsSection(
                 onCheckedChange = { onSettingsIntent(SettingsIntent.SetVirtualDisplayFocusBoost(it)) },
             )
         }
-        SettingSearchTarget(SettingAnchors.RESOLUTION) {
-            var resExpanded by rememberSaveable { mutableStateOf(false) }
-            val resReveal = anchorRevealToken(SettingAnchors.RESOLUTION)
-            LaunchedEffect(resReveal) {
-                if (resReveal != null) resExpanded = true
-            }
-            MaaExpandableSettingRow(
-                title = stringResource(R.string.settings_resolution),
-                expanded = resExpanded,
-                onExpandedChange = { resExpanded = it },
-                icon = MaaIcons.Resolution,
-                value = stringResource(
-                    R.string.settings_resolution_detail,
-                    state.resolutionPreset.resolution.width,
-                    state.resolutionPreset.resolution.height,
-                    state.resolutionPreset.dpi,
-                ),
-            ) {
-                MaaSingleChoiceFlow(
-                    options = ResolutionPresets.available.map { it to it.label },
-                    selected = state.resolutionPreset,
-                    enabled = !locked,
-                    onSelect = { onIntent(SessionIntent.SetResolutionPreset(it)) },
-                )
-            }
-        }
-        RunDurationRow(settingsState, onSettingsIntent)
-        QueueResilienceRow(settingsState, onSettingsIntent)
-        MaaSettingRow(
-            title = stringResource(R.string.settings_volume_estop),
-            icon = Icons.AutoMirrored.Outlined.ScreenShare,
-            info = stringResource(R.string.settings_volume_estop_desc),
-        )
-    }
-}
-
-/** 欢迎信息、联系方式、开源许可、项目仓库；排在版本号之后，每项一行 */
-@Composable
-private fun AboutLinks(
-    metadata: ProjectMetadata,
-    onOpenLicense: () -> Unit,
-    onOpenWelcome: () -> Unit,
-) {
-    val context = LocalContext.current
-    if (metadata.welcome.isNotEmpty()) {
-        MaaSettingNavRow(
-            title = stringResource(R.string.settings_about_welcome),
-            icon = MaaIcons.Announcement,
-            onClick = onOpenWelcome,
-        )
-    }
-    // 联系方式通常就几行链接或表格，直接摊开并铺满卡内宽（对齐 MXU），不再点进 sheet
-    metadata.contact?.let { body ->
-        MaaSettingRow(
-            title = stringResource(R.string.settings_about_contact),
-            icon = MaaIcons.Contact,
-            footerInset = false,
-            footer = {
-                MaaDescriptionPanel {
-                    MaaMarkdown(
-                        text = body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
-            },
-        )
-    }
-    // 始终提供开源许可入口：优先读取 PI 解包根 LICENSE，缺失时回落 APK 内置 assets/legal/ 完整副本
-    MaaSettingNavRow(
-        title = stringResource(R.string.settings_about_license),
-        icon = MaaIcons.License,
-        onClick = onOpenLicense,
-    )
-    metadata.github?.let { url ->
-        MaaSettingNavRow(
-            title = stringResource(R.string.settings_about_repository),
-            icon = MaaIcons.Repository,
-            onClick = { context.openLink(url) },
-            external = true,
-        )
-    }
-}
-
-/** 页底一行「Powered by MaaFwApp」（对齐 MXU 的页脚），点了打开外壳的仓库；放在关于分区外，收起关于时照样在 */
-@Composable
-private fun PoweredByFooter() {
-    val context = LocalContext.current
-    val appName = stringResource(R.string.app_name)
-    val text = stringResource(R.string.settings_about_powered_by, appName)
-    val linkColor = MaterialTheme.colorScheme.primary
-    val styled = remember(text, appName, linkColor) {
-        buildAnnotatedString {
-            append(text)
-            val start = text.indexOf(appName)
-            if (start >= 0) addStyle(SpanStyle(color = linkColor), start, start + appName.length)
+        SettingSearchTarget(SettingAnchors.VOLUME_ESTOP) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_volume_estop),
+                icon = Icons.AutoMirrored.Outlined.ScreenShare,
+                description = stringResource(R.string.settings_volume_estop_summary),
+                checked = settingsState.volumeKeyEmergencyStop,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetVolumeKeyEmergencyStop(it)) },
+            )
         }
     }
-    Text(
-        text = styled,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = MaaDesignTokens.Spacing.sm)
-            .maaClickable(indication = false) { context.openLink(APP_REPOSITORY_URL) }
-            .padding(vertical = MaaDesignTokens.Spacing.xs),
-    )
 }
 
 private fun Context.openLink(url: String) {
@@ -894,52 +834,15 @@ private fun Context.openLink(url: String) {
 }
 
 private const val APP_REPOSITORY_URL = "https://github.com/huanxin886/PetitMeow"
-
-/** 只剩启动自检与自动下载两个开关；源/渠道/CDK 与检查、下载入口在首页的更新卡 */
-@Composable
-private fun UpdateSection(
-    state: SettingsUiState,
-    onSettingsIntent: (SettingsIntent) -> Unit,
-) {
-    val update = state.update
-    // 下载过程中更新设置锁死，防止改到进行中那一轮的语义；VM 写入口有二次校验
-    val settingsEnabled = !update.downloading
-    MaaSettingsSection(
-        title = stringResource(R.string.settings_section_update),
-        revealToken = sectionRevealToken(SettingsSections.UPDATE),
-    ) {
-        SettingSearchTarget(SettingAnchors.AUTO_CHECK_UPDATE) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_update_auto_check),
-                icon = MaaIcons.Update,
-                checked = update.autoCheckUpdate,
-                enabled = settingsEnabled,
-                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoCheckUpdate(it)) },
-            )
-        }
-        SettingSearchTarget(SettingAnchors.AUTO_DOWNLOAD_UPDATE) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_update_auto_download),
-                icon = MaaIcons.Download,
-                info = stringResource(R.string.settings_update_auto_download_desc),
-                checked = update.autoDownloadUpdate,
-                enabled = update.autoCheckUpdate && settingsEnabled,
-                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoDownloadUpdate(it)) },
-            )
-        }
-    }
-}
+private const val ABOUT_QQ_GROUP_NUMBER = "152598498"
 
 @Composable
 private fun AboutSection(state: SessionUiState) {
     val context = LocalContext.current
     val metadata = state.projectMetadata
-    var licenseVisible by remember { mutableStateOf(false) }
+    var legalVisible by remember { mutableStateOf(false) }
     var welcomeVisible by remember { mutableStateOf(false) }
-    val okHttpClient: OkHttpClient = koinInject()
-    val contributorsRepository = remember(context, okHttpClient) {
-        ContributorsRepository(context, okHttpClient)
-    }
+    val contributorsRepository: ContributorsRepository = koinInject()
     var contributorsVisible by remember { mutableStateOf(false) }
     var contributorsTotalCount by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(contributorsRepository) {
@@ -952,34 +855,46 @@ private fun AboutSection(state: SessionUiState) {
     MaaSettingsSection(
         title = stringResource(R.string.settings_about),
         revealToken = sectionRevealToken(SettingsSections.ABOUT),
+        initialExpanded = true,
     ) {
         SettingSearchTarget(SettingAnchors.ABOUT) {
             AboutHeader(name = appLabel, icon = metadata.icon, description = metadata.description)
         }
-        // 空串 = 非子模块又没钉版本名，此时它和下面那行同值，不重复显示
-        if (BuildConfig.MAFW_PROJECT_VERSION.isNotEmpty()) {
-            VersionRow(
-                label = stringResource(R.string.settings_version_of, appLabel),
-                value = BuildConfig.MAFW_PROJECT_VERSION,
-                icon = MaaIcons.ProjectVersion,
+        if (metadata.welcome.isNotEmpty()) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.settings_about_welcome),
+                icon = MaaIcons.Announcement,
+                onClick = { welcomeVisible = true },
             )
         }
-        VersionRow(
-            label = stringResource(R.string.settings_version_of, stringResource(R.string.app_name)),
-            value = BuildConfig.MAFW_APP_VERSION,
-            icon = MaaIcons.AppVersion,
+        MaaSettingRow(
+            title = stringResource(R.string.settings_about_qq_group),
+            icon = MaaIcons.Contact,
+            onClick = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("qq_group", ABOUT_QQ_GROUP_NUMBER))
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.settings_about_qq_group_copied, ABOUT_QQ_GROUP_NUMBER),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            trailing = {
+                Text(
+                    text = ABOUT_QQ_GROUP_NUMBER,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            },
         )
-        if (BuildConfig.MAFW_FRAMEWORK_VERSION.isNotEmpty()) {
-            VersionRow(
-                label = stringResource(R.string.settings_version_of, stringResource(R.string.settings_framework)),
-                value = BuildConfig.MAFW_FRAMEWORK_VERSION,
-                icon = MaaIcons.FrameworkVersion,
-            )
-        }
-        AboutLinks(
-            metadata = metadata,
-            onOpenLicense = { licenseVisible = true },
-            onOpenWelcome = { welcomeVisible = true },
+        MaaSettingNavRow(
+            title = stringResource(R.string.settings_about_repository),
+            icon = MaaIcons.Repository,
+            onClick = { context.openLink(APP_REPOSITORY_URL) },
+            external = true,
         )
         MaaSettingNavRow(
             title = stringResource(R.string.settings_about_contributors),
@@ -989,17 +904,17 @@ private fun AboutSection(state: SessionUiState) {
             } ?: stringResource(R.string.settings_about_contributors_desc),
             onClick = { contributorsVisible = true },
         )
-        MaaSettingRow(
-            title = stringResource(R.string.settings_about_independent_title),
+        MaaSettingNavRow(
+            title = stringResource(R.string.settings_about_legal_title),
             icon = MaaIcons.License,
-            info = stringResource(R.string.settings_about_independent_notice),
+            onClick = { legalVisible = true },
         )
     }
 
-    if (licenseVisible) {
-        MaaLicenseDialog(
+    if (legalVisible) {
+        MaaIndependentAndLicenseDialog(
             fallbackLicense = metadata.license,
-            onDismiss = { licenseVisible = false },
+            onDismiss = { legalVisible = false },
         )
     }
     // 主动查看：以居中悬浮公告窗展示当前正文，不读也不写「已看过」指纹
@@ -1018,11 +933,6 @@ private fun AboutSection(state: SessionUiState) {
             onDismiss = { contributorsVisible = false },
         )
     }
-}
-
-@Composable
-private fun VersionRow(label: String, value: String, icon: ImageVector) {
-    MaaSettingRow(title = label, icon = icon, value = value)
 }
 
 /**

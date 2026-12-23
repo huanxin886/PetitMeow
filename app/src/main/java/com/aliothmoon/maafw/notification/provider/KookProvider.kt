@@ -1,13 +1,17 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.MultipartBody
@@ -22,6 +26,7 @@ import timber.log.Timber
 class KookProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "KOOK"
@@ -48,7 +53,24 @@ class KookProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val payload = NotificationChannelFormatters.formatKook(report)
         val sendPrimary: suspend () -> NotificationSendResult = {
@@ -58,15 +80,27 @@ class KookProvider(
         return sendPrimaryThenAttach(
             sendPrimary = sendPrimary,
             canAttachImage = canAttachImage,
-            attach = { sendImage(image, settings) },
+            deliveryGuard = deliveryGuard,
+            attach = { sendImage(image, settings, deliveryGuard) },
         )
     }
 
-    private suspend fun sendImage(image: NotificationImage, settings: NotificationSettings) {
-        val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() } ?: return
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.kookBotToken.trim().takeIf(String::isNotEmpty)
+
+    private suspend fun sendImage(
+        image: NotificationImage,
+        settings: NotificationSettings,
+        deliveryGuard: NotificationDeliveryGuard? = null,
+    ) {
+        val botToken = resolveBotToken(settings) ?: return
         val targetId = settings.kookTargetId.takeIf { it.isNotEmpty() } ?: return
         val headers = mapOf("Authorization" to "Bot $botToken")
         val url = uploadAsset(image, headers) ?: return
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(2)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val body = providerJson.encodeToString(
             KookRequest(type = MSG_TYPE_IMAGE, targetId = targetId, content = url),
         )
@@ -75,7 +109,7 @@ class KookProvider(
             val responseBody = response.body.string()
             val code = runCatching { providerJson.decodeFromString<KookResponse>(responseBody).code }.getOrDefault(-1)
             if (!response.isSuccessful || code != 0) {
-                Timber.w("KOOK image message rejected: HTTP %d, body=%s", response.code, responseBody)
+                Timber.w("KOOK image message rejected: HTTP %d, code=%d", response.code, code)
             }
         }
     }
@@ -88,11 +122,10 @@ class KookProvider(
             .build()
         return httpClient.postMultipart(ASSET_URL, upload, headers).use { response ->
             val responseBody = response.body.string()
-            val url = runCatching { providerJson.decodeFromString<KookAssetResponse>(responseBody) }
+            val parsedAsset = runCatching { providerJson.decodeFromString<KookAssetResponse>(responseBody) }
                 .getOrNull()
-                ?.takeIf { it.code == 0 }
-                ?.data?.url
-            if (url == null) Timber.w("KOOK asset upload rejected: HTTP %d, body=%s", response.code, responseBody)
+            val url = parsedAsset?.takeIf { it.code == 0 }?.data?.url
+            if (url == null) Timber.w("KOOK asset upload rejected: HTTP %d, code=%d", response.code, parsedAsset?.code ?: -1)
             url
         }
     }
@@ -102,7 +135,7 @@ class KookProvider(
         content: String,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_kook_token_empty),
             )
@@ -120,7 +153,7 @@ class KookProvider(
             ),
         )
 
-        return runCatching {
+        return try {
             httpClient.post(
                 url = if (direct) DIRECT_URL else CHANNEL_URL,
                 body = body,
@@ -134,35 +167,43 @@ class KookProvider(
                     response.isSuccessful && parsed?.code == 0 -> NotificationSendResult.Success
 
                     response.code == 429 || response.code >= 500 -> {
-                        Timber.w("KOOK transient: HTTP %d, body=%s", response.code, responseBody)
+                        Timber.w("KOOK transient: HTTP %d, code=%d", response.code, parsed?.code ?: -1)
                         NotificationSendResult.Transient(
                             uiTextOf(R.string.notification_err_http_status, response.code),
+                            evidenceOverride = DeliveryEvidence.Unknown,
                         )
                     }
 
                     // 鉴权失败、target 不存在都是 HTTP 200 + 业务码，只报 HTTP 码等于没报
                     parsed != null -> {
-                        Timber.w("KOOK rejected: HTTP %d, body=%s", response.code, responseBody)
+                        Timber.w("KOOK rejected: HTTP %d, code=%d", response.code, parsed.code)
                         NotificationSendResult.Failed(
                             uiTextOf(
                                 R.string.notification_err_kook_api,
                                 parsed.code,
                                 parsed.message.ifBlank { "-" },
                             ),
+                            evidenceOverride = DeliveryEvidence.Failed("kook_${parsed.code}"),
                         )
                     }
 
                     else -> {
-                        Timber.w("KOOK rejected: HTTP %d, body=%s", response.code, responseBody)
+                        Timber.w("KOOK rejected: HTTP %d (non-JSON)", response.code)
                         NotificationSendResult.Failed(
                             uiTextOf(R.string.notification_err_http_status, response.code),
+                            evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                         )
                     }
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "KOOK send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("KOOK send failed (%s)", t.javaClass.simpleName)
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 

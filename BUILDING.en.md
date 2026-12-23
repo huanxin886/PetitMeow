@@ -195,8 +195,8 @@ All paths are relative to `resource/` (extracted `<piRoot>`). Both packing and `
 
 | Path (relative to `<piRoot>`) | Role | Required | Size (Bytes) | SHA-256 | License |
 | :--- | :--- | :---: | ---: | :--- | :--- |
-| `resource/model/ocr/det.onnx` | PP-OCRv6 small text detection | Yes | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | `MIT AND Apache-2.0` |
-| `resource/model/ocr/rec.onnx` | PP-OCRv6 small text recognition | Yes | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | `MIT AND Apache-2.0` |
+| `resource/model/ocr/det.onnx` | PP-OCRv6 small text detection (FP16-B) | Yes | `4999074` | `6c19d45f5fd232647dca91ec4452ad6ca9470939b28aab0ae5189e9b174f4b72` | `MIT AND Apache-2.0` |
+| `resource/model/ocr/rec.onnx` | PP-OCRv6 small text recognition (FP16-B) | Yes | `10667565` | `6482e1316d2e6dc2f4ced622cbd4207b5e7b7bd227d8803731c3391c15dc5dd1` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 dictionary | Yes | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
 | `resource/model/detect/fishing/fish_det.onnx` | Primary fish/golden-fish detector v8 (multi-lighting style-augmented, Opset 13 + FP16-B) | No | `6404834` | `b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1` | `AGPL-3.0-only` |
 | `resource/model/detect/fishing/fish_det_int8.onnx` | Static QDQ U8S8 INT8 variant quantized from `fish_det.onnx` v8 | No | `3921885` | `5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354` | `AGPL-3.0-only` |

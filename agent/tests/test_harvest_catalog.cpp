@@ -1,4 +1,5 @@
 #include "petit/harvest_catalog.hpp"
+#include "petit/tasks.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -111,6 +112,12 @@ int main() {
             auto m = catalog.match(real_creature);
             expect_true(m.matched, (std::string("real creature must still match: ") + real_creature).c_str());
         }
+    }
+
+    // 7. Wave P1 交接：L3 繁体鱼名与图鉴查表归一验证
+    {
+        expect_eq_str(petit::normalize_fish_name("藍點銀鯧"), "蓝点银鲳", "normalize_fish_name_tw");
+        expect_eq_str(petit::HarvestCatalog::normalize_lookup_text("銀鯧 ×2"), "银鲳", "harvest_catalog_tw");
     }
 
     if (g_failures == 0) {

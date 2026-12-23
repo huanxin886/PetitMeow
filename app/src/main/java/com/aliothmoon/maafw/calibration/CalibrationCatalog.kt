@@ -5,6 +5,8 @@ import androidx.annotation.StringRes
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -151,18 +153,22 @@ object CalibrationStorage {
      * 4. 内置默认 Profile
      */
     fun loadProfile(piRoot: File, width: Int, height: Int): CalibrationProfile {
-        val candidates = listOf(
+        val overrideCandidates = listOf(
             profileFile(piRoot, width, height),
             File(File(PetitAgentEnv.overridesDir(piRoot), "profiles"), "default.json"),
-            File(piRoot, "resource/presets/default_anchors.json"),
         )
-        for (file in candidates) {
-            if (file.isFile) {
-                val parsed = runCatching {
-                    json.decodeFromString<CalibrationProfile>(file.readText(Charsets.UTF_8))
-                }.getOrNull()
-                if (parsed != null) return parsed
+        for (file in overrideCandidates) {
+            val read = AtomicFileStore.readText(primaryFile = file, decoder = ::decodeProfile)
+            when (read) {
+                is AtomicReadResult.Loaded -> return read.value
+                is AtomicReadResult.RecoveredFromBackup -> return read.value
+                AtomicReadResult.NotFound, is AtomicReadResult.Corrupted -> Unit
             }
+        }
+        val preset = File(piRoot, "resource/presets/default_anchors.json")
+        if (preset.isFile) {
+            val parsed = runCatching { decodeProfile(preset.readText(Charsets.UTF_8)) }.getOrNull()
+            if (parsed != null) return parsed
         }
         return CalibrationProfileDefaults.builtInDefaultProfile(name = "${width}x${height}")
     }
@@ -183,15 +189,21 @@ object CalibrationStorage {
             refHeight = CoordMath.REF_HEIGHT,
             scalingMode = "MatchHeight",
         )
-        val encoded = json.encodeToString(CalibrationProfile.serializer(), named)
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(encoded + "\n", Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(encoded + "\n", Charsets.UTF_8)
-            tmp.delete()
+        val encoded = json.encodeToString(CalibrationProfile.serializer(), named) + "\n"
+        val result = AtomicFileStore.writeTextAtomic(
+            target = target,
+            content = encoded,
+            maintainBackup = true,
+            existingValidator = { raw -> runCatching { decodeProfile(raw) }.isSuccess },
+        )
+        if (!result.ok) {
+            throw IOException(result.errorMessage ?: "Failed to save calibration profile ${target.name}", result.cause)
         }
         return target
     }
+
+    private fun decodeProfile(raw: String): CalibrationProfile =
+        json.decodeFromString<CalibrationProfile>(raw)
 
     /** 裁剪当前帧指定 ROI 并保存为 PNG 到 `<piRoot>/overrides/images/<relPath>`（带路径穿越校验） */
     @Throws(IOException::class)
@@ -306,16 +318,16 @@ object CalibrationStorage {
             val hadOverrides = overrides.exists()
             try {
                 if (hadOverrides) {
-                    moveDirectorySameVolume(overrides, backup)
+                    AtomicFileStore.moveEntryReplacing(overrides, backup)
                     movedOldToBackup = true
                 }
-                moveDirectorySameVolume(merged, overrides)
+                AtomicFileStore.moveEntryReplacing(merged, overrides)
                 committed = true
             } catch (t: Throwable) {
                 if (movedOldToBackup && !committed) {
                     rollbackSucceeded = runCatching {
                         if (overrides.exists()) overrides.deleteRecursively()
-                        moveDirectorySameVolume(backup, overrides)
+                        AtomicFileStore.moveEntryReplacing(backup, overrides)
                         true
                     }.getOrDefault(false)
                 }
@@ -329,14 +341,5 @@ object CalibrationStorage {
                 backup.deleteRecursively()
             }
         }
-    }
-
-    private fun moveDirectorySameVolume(src: File, dst: File) {
-        if (dst.exists()) dst.deleteRecursively()
-        if (src.renameTo(dst)) return
-        if (!src.copyRecursively(dst, overwrite = true)) {
-            throw IOException("Failed to move directory ${src.name} -> ${dst.name}")
-        }
-        src.deleteRecursively()
     }
 }

@@ -352,6 +352,76 @@ class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
         self.assertTrue(qom.meets_parity_gate("classify", {"top1_agreement": 0.995, "max_prob_abs_diff": 0.02})[0])
         self.assertFalse(qom.meets_parity_gate("classify", {"top1_agreement": 0.98, "max_prob_abs_diff": 0.02})[0])
 
+    def test_dataset_hygiene_exact_overlap_and_near_dup_mad(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            f_calib_a = root / "calib_a.bin"
+            f_calib_b = root / "calib_b.bin"
+            f_eval_dup = root / "eval_dup.bin"
+            f_eval_uniq = root / "eval_uniq.bin"
+            f_calib_a.write_bytes(b"frame-alpha-content")
+            f_calib_b.write_bytes(b"frame-beta-content")
+            f_eval_dup.write_bytes(b"frame-alpha-content")  # 与 calib_a 同内容不同路径
+            f_eval_uniq.write_bytes(b"frame-gamma-unique")
+
+            # 1) 纯 stdlib 精确路径与 SHA-256 重叠检测（不依赖 PIL/numpy）
+            h_exact = qom.check_dataset_hygiene(
+                [{"path": f_calib_a}, {"path": f_calib_b}],
+                [{"path": f_calib_a}, {"path": f_eval_dup}, {"path": f_eval_uniq}],
+                compute_visual=False,
+            )
+            self.assertEqual(h_exact["exact_path_overlap"], 1)
+            self.assertEqual(h_exact["exact_sha256_overlap"], 2)
+            self.assertIsNone(h_exact["near_dup_mad_lt_5_count"])
+
+            # 2) 若安装了 numpy + PIL，进一步验证 64x36 RGB 最近邻 MAD 近重复计数与阈值边界
+            try:
+                import numpy as np  # type: ignore[import-not-found]
+                from PIL import Image  # type: ignore[import-not-found]
+            except ImportError:
+                return
+
+            img_c = root / "c0.png"
+            img_near = root / "e_near.png"
+            img_far = root / "e_far.png"
+            base = np.full((72, 128, 3), 100, dtype=np.uint8)
+            near = np.full((72, 128, 3), 102, dtype=np.uint8)  # MAD == 2.0 < 5.0
+            far = np.full((72, 128, 3), 140, dtype=np.uint8)  # MAD == 40.0 >= 5.0
+            Image.fromarray(base).save(img_c)
+            Image.fromarray(near).save(img_near)
+            Image.fromarray(far).save(img_far)
+
+            h_vis = qom.check_dataset_hygiene([{"path": img_c}], [{"path": img_near}, {"path": img_far}])
+            self.assertEqual(h_vis["exact_path_overlap"], 0)
+            self.assertEqual(h_vis["exact_sha256_overlap"], 0)
+            self.assertEqual(h_vis["near_dup_mad_lt_5_count"], 1)
+            self.assertAlmostEqual(h_vis["min_cross_split_mad"], 2.0, places=2)
+
+            # 3) --strict-gate 在存在跨切分内容泄露时必须提前拦截（返回码 4）
+            calib_list = root / "calib.txt"
+            eval_list = root / "eval.txt"
+            calib_list.write_text(f"{img_c}\n", encoding="utf-8")
+            eval_list.write_text(f"{img_c}\n", encoding="utf-8")
+            fake_model = root / "fish_det.onnx"
+            fake_model.write_bytes(b"not-used-before-hygiene-fail")
+            buf_err = io.StringIO()
+            with contextlib.redirect_stderr(buf_err):
+                rc = qom.main(
+                    [
+                        "--input",
+                        str(fake_model),
+                        "--model-id",
+                        "fish_det",
+                        "--calib-list",
+                        str(calib_list),
+                        "--eval-list",
+                        str(eval_list),
+                        "--strict-gate",
+                    ]
+                )
+            self.assertEqual(rc, 4)
+            self.assertIn("cross-split dataset leakage", buf_err.getvalue())
+
     def test_numpy_preprocess_and_fp16_canonicalize_if_ml_present(self) -> None:
         try:
             import numpy as np  # type: ignore[import-not-found]

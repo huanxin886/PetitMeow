@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.constant.DisplayMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -129,6 +130,13 @@ data class AgentTaskResultWire(
     val enterClicks: Int = 0,
     val popupsDismissed: Int = 0,
     val message: String = "",
+    val domain: String? = null,
+    val maturity: String? = null,
+    val detail: String? = null,
+    val repeatCount: Int? = null,
+    val isFallback: Boolean = false,
+    val requestedEp: String? = null,
+    val actualEp: String? = null,
 )
 
 /** 派发端发往 App 侧的单任务权威终态 JSON（IMaaRunnerCallback.onTaskOutcomeJson）。 */
@@ -200,7 +208,4 @@ object PrepareFailureCode {
 }
 
 /** 线格式的编解码；宽容未知字段，便于 app 与特权进程版本短暂不一致时不至于直接崩 */
-val runPlanWireJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val runPlanWireJson: Json = AppJson.DefaultEncoded

@@ -502,6 +502,7 @@ object CapabilityFactory {
                     runMode = runMode,
                     piRoot = piRootProvider(),
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
+                    inferenceEp = appSettings.aiInferenceEp.value,
                     displayDpi = effectiveDpi,
                     displayShortSide = effectiveShortSide,
                     fishDetLut = appSettings.fishDetLutConfigSnapshot(),

@@ -82,6 +82,12 @@ enum class UpdateCheckFailure(val message: UiText) {
     INVALID_RESPONSE(uiTextOf(R.string.update_fail_invalid_response)),
     NO_MATCHING_ASSET(uiTextOf(R.string.update_fail_no_matching_asset)),
     VERSION_INVALID(uiTextOf(R.string.update_fail_version_invalid)),
+
+    /** 远端热更新清单缺少必需的 Ed25519 数字签名。 */
+    SIGNATURE_MISSING(uiTextOf(R.string.hotfix_err_signature_missing)),
+
+    /** 远端热更新清单 Ed25519 数字签名校验失败或密钥不受信任。 */
+    SIGNATURE_INVALID(uiTextOf(R.string.hotfix_err_signature_invalid)),
     UNKNOWN(uiTextOf(R.string.update_fail_unknown)),
 }
 

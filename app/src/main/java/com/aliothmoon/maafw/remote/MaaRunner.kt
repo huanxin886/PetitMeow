@@ -9,7 +9,6 @@ import com.aliothmoon.maafw.maa.MaaAgentClientLoader
 import com.aliothmoon.maafw.maa.MaaFrameworkLibrary
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaGlobalOption
-import com.aliothmoon.maafw.maa.MaaLoggingLevel
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
@@ -17,33 +16,34 @@ import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.AgentResultChannel
-import com.aliothmoon.maafw.runner.DispatchDecision
 import com.aliothmoon.maafw.runner.DispatchTaskSpec
+import com.aliothmoon.maafw.runner.MaaNativeHelpers
+import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.runner.PetitAgentEnv
-import com.aliothmoon.maafw.runner.PetitTaskDependencyRegistry
 import com.aliothmoon.maafw.runner.PrepareFailureCode
-import com.aliothmoon.maafw.runner.QueueResilienceAction
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
-import com.aliothmoon.maafw.runner.QueueResilienceTracker
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunOutcome
+import com.aliothmoon.maafw.runner.RunOutcomeMapper
 import com.aliothmoon.maafw.runner.RunPlanPayload
 import com.aliothmoon.maafw.runner.RunSummaryWire
+import com.aliothmoon.maafw.runner.SharedTaskQueueExecutor
+import com.aliothmoon.maafw.runner.SharedTaskQueueHooks
+import com.aliothmoon.maafw.runner.SharedTaskQueueItem
 import com.aliothmoon.maafw.runner.StopOrigin
 import com.aliothmoon.maafw.runner.TaskCategory
 import com.aliothmoon.maafw.runner.TaskOutcomeWire
 import com.aliothmoon.maafw.runner.runPlanWireJson
 import com.aliothmoon.maafw.third.Ln
-import com.sun.jna.Memory
 import com.sun.jna.Pointer
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -57,6 +57,8 @@ class MaaRunner(
     private val onRunFinished: () -> Unit = {},
     private val onReleaseTouches: (runId: String, displayId: Int) -> Boolean = { _, _ -> true },
     private val currentDisplayGeneration: () -> Long = { 0L },
+    idleAgentReleaseDelayMs: Long = MaaRunnerIdleMemoryReaper.DEFAULT_IDLE_TTL_MS,
+    private val frameworkLibraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library },
 ) {
 
     // agent child 由这条线程 fork，PDEATHSIG 认线程：线程被换掉时 child 一并收走，下一轮判不可复用重拉
@@ -66,6 +68,8 @@ class MaaRunner(
 
     /** Binder stop can arrive while the worker is still preparing native handles. */
     private val lifecycleLock = Any()
+    private val shuttingDown = AtomicBoolean(false)
+    internal val idleReaper = MaaRunnerIdleMemoryReaper(idleTtlMs = idleAgentReleaseDelayMs)
     private var running = false
     private var userStopRequested = false
     private var failureStopRequested = false
@@ -96,6 +100,9 @@ class MaaRunner(
 
     /** 已构建的 resource 对应的路径；变了就重建 */
     private var loadedResourcePaths: List<String> = emptyList()
+
+    /** 已构建的 resource 对应的热更包指纹（archiveSha256）；同路径热更从 v1 升 v2 时强制重建 */
+    private var loadedHotfixFingerprint: String? = null
 
     /**
      * 已建 controller 绑定的 display_id；变了必须重建
@@ -248,23 +255,8 @@ class MaaRunner(
     fun saveCachedImage(path: String): Boolean {
         val lib = MaaFrameworkLoader.library ?: return false
         val ctrl = controller ?: return false
-        val buffer = lib.MaaImageBufferCreate() ?: return false
-        return try {
-            if (lib.MaaControllerCachedImage(ctrl, buffer).toInt() == 0) return false
-            if (lib.MaaImageBufferIsEmpty(buffer).toInt() != 0) return false
-            val size = lib.MaaImageBufferGetEncodedSize(buffer)
-            if (size <= 0) return false
-            val data = lib.MaaImageBufferGetEncoded(buffer) ?: return false
-            val bytes = data.getByteArray(0, size.toInt())
-            val file = File(path)
-            file.parentFile?.mkdirs()
-            file.writeBytes(bytes)
-            true
-        } catch (e: Throwable) {
+        return MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
             Ln.w("MaaRunner: saveCachedImage failed: ${e.message}")
-            false
-        } finally {
-            lib.MaaImageBufferDestroy(buffer)
         }
     }
 
@@ -276,16 +268,14 @@ class MaaRunner(
      */
     fun applyGlobalOptions(logDir: String, debug: Boolean) {
         val lib = MaaFrameworkLoader.library ?: return
-        if (!setStringOption(lib, MaaGlobalOption.LOG_DIR, logDir)) {
-            Ln.w("MaaRunner: set LOG_DIR failed: $logDir")
-        }
-        setIntOption(
-            lib,
-            MaaGlobalOption.STDOUT_LEVEL,
-            if (debug) MaaLoggingLevel.INFO else MaaLoggingLevel.ERROR,
+        MaaNativeHelpers.applyGlobalOptions(
+            lib = lib,
+            logDir = logDir,
+            debug = debug,
+            saveOnError = saveOnError,
+            applyDebugModeFlag = false,
+            onLogDirFailed = { Ln.w("MaaRunner: set LOG_DIR failed: $it") },
         )
-        // 节点出错时自动存一张现场图，比事后复现便宜；SAVE_DRAW 会每次识别都写盘，暂不开
-        setBoolOption(lib, MaaGlobalOption.SAVE_ON_ERROR, saveOnError)
         // 日志目录确认可写时，将原子结果目录就近落于其子目录，避开部分设备 /data/local/tmp 清理策略
         val candidate = File(logDir, ".run-results")
         if ((candidate.isDirectory || candidate.mkdirs()) && candidate.canWrite()) {
@@ -297,28 +287,8 @@ class MaaRunner(
     /** binder 途径独立更新；立即生效，PipelineTask 每次出错时现读这个进程级单例 */
     fun setSaveOnError(enabled: Boolean) {
         saveOnError = enabled
-        MaaFrameworkLoader.library?.let { setBoolOption(it, MaaGlobalOption.SAVE_ON_ERROR, enabled) }
+        MaaFrameworkLoader.library?.let { MaaNativeHelpers.setBoolOption(it, MaaGlobalOption.SAVE_ON_ERROR, enabled) }
         Ln.i("MaaRunner: saveOnError=$enabled")
-    }
-
-    private fun setStringOption(lib: MaaFrameworkLibrary, key: Int, value: String): Boolean {
-        val bytes = value.toByteArray(Charsets.UTF_8)
-        // MaaFramework 按 val_size 截取，不看结尾 NUL；Memory 不能申请 0 字节
-        val memory = Memory(bytes.size.coerceAtLeast(1).toLong())
-        memory.write(0, bytes, 0, bytes.size)
-        return lib.MaaGlobalSetOption(key, memory, bytes.size.toLong()).toInt() != 0
-    }
-
-    private fun setIntOption(lib: MaaFrameworkLibrary, key: Int, value: Int): Boolean {
-        val memory = Memory(Int.SIZE_BYTES.toLong())
-        memory.setInt(0, value)
-        return lib.MaaGlobalSetOption(key, memory, Int.SIZE_BYTES.toLong()).toInt() != 0
-    }
-
-    private fun setBoolOption(lib: MaaFrameworkLibrary, key: Int, value: Boolean): Boolean {
-        val memory = Memory(1)
-        memory.setByte(0, if (value) 1 else 0)
-        return lib.MaaGlobalSetOption(key, memory, 1).toInt() != 0
     }
 
     fun isRunning(): Boolean = synchronized(lifecycleLock) { running }
@@ -347,7 +317,12 @@ class MaaRunner(
 
     /** 立即返回；执行进度与结果走 [IMaaRunnerCallback] */
     fun start(payloadJson: String): Boolean {
+        val runGen: Long
         synchronized(lifecycleLock) {
+            if (shuttingDown.get()) {
+                Ln.w("MaaRunner: ignoring start while shutting down")
+                return false
+            }
             if (running) {
                 Ln.w("MaaRunner: already running")
                 return false
@@ -357,20 +332,27 @@ class MaaRunner(
             failureStopRequested = false
             failureStopCode = null
             failureStopReason = null
+            runGen = idleReaper.onRunStarted()
         }
         val payload = runCatching { runPlanWireJson.decodeFromString<RunPlanPayload>(payloadJson) }
             .getOrElse {
                 synchronized(lifecycleLock) { running = false }
+                if (!shuttingDown.get()) scheduleIdleAgentRelease(runGen)
                 Ln.e("MaaRunner: bad payload: ${it.message}")
                 return false
             }
-        worker.execute { runPlan(payload) }
+        runCatching { worker.execute { runPlan(payload, runGen) } }
+            .onFailure { err ->
+                synchronized(lifecycleLock) { running = false }
+                Ln.w("MaaRunner: worker rejected start: ${err.message}")
+                return false
+            }
         return true
     }
 
     /** 幂等：未在跑时也返回 true，避免 app 侧为了停止先查状态 */
     fun stop(): Boolean {
-        val lib = MaaFrameworkLoader.library ?: return false
+        val lib = frameworkLibraryProvider() ?: return false
         return stopWithLibrary(lib)
     }
 
@@ -408,28 +390,27 @@ class MaaRunner(
         errorCode: String,
         reason: String = "",
     ): Boolean {
-        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
-        val normalizedReason = reason.trim()
+        val normalized = RunOutcomeMapper.normalizeFailureStop(errorCode, reason, StopOrigin.BUSINESS_FAILURE)
         synchronized(lifecycleLock) {
             if (!running) return true
             failureStopRequested = true
             if (failureStopCode.isNullOrBlank()) {
-                failureStopCode = normalizedCode
+                failureStopCode = normalized.errorCode
             }
-            if (failureStopReason.isNullOrBlank() && normalizedReason.isNotEmpty()) {
-                failureStopReason = normalizedReason
+            if (failureStopReason.isNullOrBlank() && normalized.reason.isNotEmpty()) {
+                failureStopReason = normalized.reason
             }
-            val effectiveCode = failureStopCode ?: normalizedCode
+            val effectiveCode = failureStopCode ?: normalized.errorCode
             val effectiveReason = failureStopReason.orEmpty()
             activeCoordinator?.markBusinessFailureStopRequested(
                 errorCode = effectiveCode,
                 reason = effectiveReason,
-                origin = StopOrigin.BUSINESS_FAILURE,
+                origin = normalized.stopOrigin,
             )
             val execId = activeCoordinator?.executionId.orEmpty()
             activeResultChannel.get()?.writeStopSignal(
                 executionId = execId,
-                stopOrigin = StopOrigin.BUSINESS_FAILURE.name,
+                stopOrigin = normalized.stopOrigin.name,
                 errorCode = effectiveCode,
                 reason = effectiveReason,
             )
@@ -456,7 +437,38 @@ class MaaRunner(
         }
     }
 
+    /**
+     * 响应跨进程 `onTrimMemory`：运行中严格忽略不打断任务，空闲时按分级释放 ORT 会话或全量原生句柄。
+     */
+    fun trimMemory(level: Int) {
+        val action: RemoteTrimAction
+        val snapshotGen: Long
+        synchronized(lifecycleLock) {
+            if (shuttingDown.get()) return
+            if (running) {
+                Ln.d("MaaRunner: trimMemory(level=$level) skipped while running")
+                return
+            }
+            action = classifyRemoteTrimAction(level = level, isRunning = false)
+            if (action == RemoteTrimAction.NONE) return
+            // 与 running 检查在同一把 lifecycleLock 内原子抓取代次快照，杜绝 TOCTOU 竞态
+            snapshotGen = idleReaper.currentGeneration()
+        }
+        runCatching {
+            worker.execute {
+                // worker 内二次核对空闲与代次，确认未跨轮后再代次敏感取消 pending 定时器并释放
+                if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(snapshotGen)) return@execute
+                if (!idleReaper.cancelPendingIfGeneration(snapshotGen)) return@execute
+                executeMemoryRelease(action = action, reason = "trimMemory(level=$level)")
+            }
+        }.onFailure { err ->
+            if (!shuttingDown.get()) Ln.w("MaaRunner: trimMemory dispatch failed: ${err.message}")
+        }
+    }
+
     fun destroy() {
+        shuttingDown.set(true)
+        idleReaper.close()
         // 跑着的那轮先叫停，worker 才腾得出手来拆
         stop()
         // 拆 native 排到 worker 上：handle 只归它管，而且它一退 child 就被 PDEATHSIG 收走，得拆完再停
@@ -472,7 +484,7 @@ class MaaRunner(
     internal fun isStrictDisplayVerification(payload: RunPlanPayload): Boolean =
         payload.displayMode == DisplayMode.BACKGROUND && payload.strictDisplayVerification
 
-    private fun runPlan(payload: RunPlanPayload) {
+    private fun runPlan(payload: RunPlanPayload, runGen: Long) {
         val executionId = payload.executionId.ifBlank { "remote-${System.nanoTime()}" }
         // Fail-closed: strict background mode stays enabled even if payload.displayGeneration <= 0L
         // so RunDispatchCoordinator blocks business tasks with DISPLAY_NOT_READY instead of fail-open.
@@ -489,7 +501,7 @@ class MaaRunner(
 
         var summary: RunSummaryWire? = null
         try {
-            val lib = MaaFrameworkLoader.library
+            val lib = frameworkLibraryProvider()
             if (lib == null) {
                 Ln.e("MaaRunner: libMaaFramework.so not loaded")
                 summary = coordinator.buildRunSummary(
@@ -596,6 +608,9 @@ class MaaRunner(
             agents.forEach { runCatching { it.flushOutput() } }
             notify { onRunSummaryJson(executionId, summaryJson) }
             notify { onFinished(finalSummary.runOutcome, finalSummary.reason) }
+            if (!shuttingDown.get()) {
+                scheduleIdleAgentRelease(runGen)
+            }
         }
     }
 
@@ -617,274 +632,86 @@ class MaaRunner(
         refreshTaskerBeforeTask: ((Pointer) -> Pointer?)? = null,
     ): RunSummaryWire {
         val executionId = coordinator.executionId
-        var userCancelledLoop = false
-        var activeTasker = currentTasker
-        val resilience = QueueResilienceTracker(
-            QueueResilienceConfig(
-                continueOnFailure = payload.continueOnFailure,
-                maxConsecutiveFailures = payload.maxConsecutiveFailures,
-            ),
-        )
-
-        for ((index, task) in payload.tasks.withIndex()) {
-            if (userCancelledLoop) break
-            syncStopStateToCoordinator(coordinator)
-            if (refreshTaskerBeforeTask != null) {
-                val refreshed = refreshTaskerBeforeTask(activeTasker)
-                if (refreshed == null) {
-                    return coordinator.buildRunSummary(
-                        fatalOutcome = RunOutcome.PREPARE_FAILED,
-                        fatalReason = PrepareFailureCode.CONTROLLER_CREATE,
-                        currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
-                    )
-                }
-                activeTasker = refreshed
-            }
-            val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
-            val spec = DispatchTaskSpec(
-                index = index,
+        val queueItems = payload.tasks.map { task ->
+            SharedTaskQueueItem(
                 taskName = task.taskName,
                 entry = task.entry,
-                taskInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName),
-                taskAttempt = task.taskAttempt.coerceAtLeast(1),
-                providesWorldReady = task.providesWorldReady || fallbackDep.providesWorldReady,
-                requiresWorldReady = task.requiresWorldReady || fallbackDep.requiresWorldReady,
+                pipelineOverrides = task.pipelineOverrides,
+                taskInstanceId = task.taskInstanceId,
+                taskAttempt = task.taskAttempt,
+                providesWorldReady = task.providesWorldReady,
+                requiresWorldReady = task.requiresWorldReady,
                 taskCategory = if (task.taskCategory != "business") {
                     TaskCategory.fromWire(task.taskCategory)
                 } else {
-                    fallbackDep.category
+                    TaskCategory.BUSINESS
                 },
             )
+        }
 
-            val activeGen = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
-            var decision = coordinator.evaluateBeforeDispatch(spec, activeGen)
-            if (decision is DispatchDecision.RequireLiveWorldProbe) {
-                decision = runLiveWorldProbe(
-                    lib = lib,
-                    currentTasker = activeTasker,
-                    spec = spec,
-                    coordinator = coordinator,
-                    resultChannel = resultChannel,
-                    resolveCurrentDisplayGeneration = {
-                        effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
-                    },
-                    hasAgents = hasAgents,
-                    flushAgents = flushAgents,
-                    receiptWaitMs = receiptWaitMs,
-                )
-            }
+        return SharedTaskQueueExecutor.execute(
+            lib = lib,
+            initialTasker = currentTasker,
+            tasks = queueItems,
+            resilienceConfig = QueueResilienceConfig(
+                continueOnFailure = payload.continueOnFailure,
+                maxConsecutiveFailures = payload.maxConsecutiveFailures,
+            ),
+            coordinator = coordinator,
+            resultChannel = resultChannel,
+            hasAgents = hasAgents,
+            receiptWaitMs = receiptWaitMs,
+            logTag = "MaaRunner",
+            hooks = object : SharedTaskQueueHooks {
+                override fun syncStopState(coordinator: RunDispatchCoordinator) {
+                    syncStopStateToCoordinator(coordinator)
+                }
 
-            when (decision) {
-                DispatchDecision.CancelRun -> {
+                override fun isAnyStopRequested(coordinator: RunDispatchCoordinator): Boolean =
+                    isStopRequested() ||
+                        coordinator.isUserStopRequested() ||
+                        coordinator.isFailureStopRequested()
+
+                override fun resolveDisplayGeneration(): Long =
+                    effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
+
+                override fun refreshTaskerBeforeTask(currentTasker: Pointer): Pointer? =
+                    refreshTaskerBeforeTask?.invoke(currentTasker) ?: currentTasker
+
+                override fun onTaskStarting(spec: DispatchTaskSpec, item: SharedTaskQueueItem, totalTasks: Int) {
+                    notify { onTaskStarted(spec.taskName, spec.index, totalTasks) }
+                }
+
+                override fun onBeforeTaskPost(spec: DispatchTaskSpec, item: SharedTaskQueueItem) {
+                    activeColdStartTask = spec.providesWorldReady ||
+                        spec.taskName in COLD_START_TASK_NAMES ||
+                        spec.entry in COLD_START_TASK_NAMES
+                }
+
+                override fun onAfterTaskWait(spec: DispatchTaskSpec) {
+                    activeColdStartTask = false
+                }
+
+                override fun onTaskSettled(spec: DispatchTaskSpec, item: SharedTaskQueueItem, outcome: TaskOutcomeWire) {
+                    emitTaskOutcome(executionId, outcome)
+                }
+
+                override fun releaseTouchesSafely(coordinator: RunDispatchCoordinator) {
                     releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-                    lib.MaaTaskerPostStop(activeTasker)
-                    userCancelledLoop = true
-                    break
                 }
 
-                is DispatchDecision.BlockTask -> {
-                    if (decision.needTouchCleanup) {
-                        releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-                    }
-                    // 零 MaaTaskerPostTask、零业务触控：直接回报 BLOCKED 与首因 causeEventId
-                    emitTaskOutcome(executionId, decision.outcome)
-                    continue
+                override fun flushAgents() {
+                    flushAgents.invoke()
                 }
 
-                DispatchDecision.ExecuteTask -> Unit
-                DispatchDecision.RequireLiveWorldProbe -> Unit
-            }
-
-            // Re-read live displayGeneration right before MaaTaskerPostTask in strict mode
-            // so any display loss/recreation during probe or dispatch setup fails closed via coordinator.
-            val dispatchGen = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
-            if (coordinator.strictDisplayGeneration && dispatchGen != activeGen) {
-                when (val recheck = coordinator.evaluateBeforeDispatch(spec, dispatchGen)) {
-                    DispatchDecision.CancelRun -> {
-                        releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-                        lib.MaaTaskerPostStop(activeTasker)
-                        userCancelledLoop = true
-                        break
-                    }
-
-                    is DispatchDecision.BlockTask -> {
-                        if (recheck.needTouchCleanup) {
-                            releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-                        }
-                        emitTaskOutcome(executionId, recheck.outcome)
-                        continue
-                    }
-
-                    DispatchDecision.ExecuteTask,
-                    DispatchDecision.RequireLiveWorldProbe,
-                    -> Unit
-                }
-            }
-
-            notify { onTaskStarted(task.taskName, index, payload.tasks.size) }
-
-            val resultFile = resultChannel.prepareForTask(
-                executionId = executionId,
-                taskInstanceId = spec.taskInstanceId,
-                taskAttempt = spec.taskAttempt,
-                displayGeneration = dispatchGen,
-                taskName = spec.taskName,
-                entry = spec.entry,
-            )
-
-            val overrides = JsonArray(task.pipelineOverrides).toString()
-            activeColdStartTask = spec.providesWorldReady ||
-                spec.taskName in COLD_START_TASK_NAMES ||
-                spec.entry in COLD_START_TASK_NAMES
-            val taskId = lib.MaaTaskerPostTask(activeTasker, task.entry, overrides)
-            if (taskId == INVALID_ID) {
-                activeColdStartTask = false
-                syncStopStateToCoordinator(coordinator)
-                val settled = coordinator.settlePostTaskRejected(
-                    spec,
-                    effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
-                )
-                if (settled.needTouchCleanup) releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-                emitTaskOutcome(executionId, settled.outcome)
-                if (settled.haltRemainingTasks || lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
-                    if (settled.haltRemainingTasks) userCancelledLoop = true
-                    break
-                }
-                continue
-            }
-            // v6.0 停机竞态防护（#1660 / 66ba63ed）：叫停若落在前置检查与 PostTask 之间，空闲 Tasker 已跑完旧停机请求，补发 PostStop
-            if (isStopRequested() || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
-                lib.MaaTaskerPostStop(activeTasker)
-            }
-
-            val status = try {
-                lib.MaaTaskerWait(activeTasker, taskId)
-            } finally {
-                activeColdStartTask = false
-            }
-            flushAgents()
-            syncStopStateToCoordinator(coordinator)
-            val receipt = resultChannel.readReceipt(
-                executionId = executionId,
-                taskInstanceId = spec.taskInstanceId,
-                taskAttempt = spec.taskAttempt,
-                resultFile = resultFile,
-                awaitIfMissing = spec.providesWorldReady && hasAgents,
-                maxWaitMs = receiptWaitMs,
-            )
-
-            val settled = coordinator.settleExecutedTask(
-                task = spec,
-                frameworkStatus = status,
-                receipt = receipt,
-                currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
-            )
-            if (settled.needTouchCleanup) {
-                releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
-            }
-            emitTaskOutcome(executionId, settled.outcome)
-
-            val resilienceAction = resilience.onTaskSettled(
-                outcome = settled.outcome,
-                userCancelled = coordinator.isUserStopRequested(),
-                displayInvalid = coordinator.stopOrigin == StopOrigin.DISPLAY_INVALID,
-            )
-            when (resilienceAction) {
-                is QueueResilienceAction.TripCircuitBreaker -> {
-                    Ln.w(
-                        "MaaRunner: queue circuit breaker tripped after " +
-                            "${resilienceAction.consecutiveFailures}/${resilienceAction.maxConsecutiveFailures} " +
-                            "consecutive failures (${resilienceAction.failedTasks.joinToString(", ")})",
-                    )
-                    userCancelledLoop = true
-                    break
+                override fun logWarn(message: String) {
+                    Ln.w(message)
                 }
 
-                is QueueResilienceAction.ContinueAfterFailure -> {
-                    Ln.w(
-                        "MaaRunner: task ${resilienceAction.taskName} failed " +
-                            "(${resilienceAction.consecutiveFailures}/${resilienceAction.maxConsecutiveFailures} consecutive), " +
-                            "continuing queue due to continueOnFailure",
-                    )
+                override fun logInfo(message: String) {
+                    Ln.i(message)
                 }
-
-                QueueResilienceAction.ResetAndContinue,
-                QueueResilienceAction.DefaultPolicy,
-                -> {
-                    if (settled.haltRemainingTasks) {
-                        userCancelledLoop = true
-                        break
-                    }
-                }
-            }
-
-            // 业务失败引起的 PostStop（如 PetitStartGame 超时）不改记为用户取消：
-            // 等待本次 Tasker 退出停止态后继续遍历，让所有后继 requiresWorldReady 任务明确标 BLOCKED 并引用首因。
-            if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
-                awaitTaskerStoppedHandle(lib, activeTasker)
-                if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
-                    userCancelledLoop = true
-                    break
-                }
-            }
-        }
-
-        return coordinator.buildRunSummary(
-            currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
-        )
-    }
-
-    private fun runLiveWorldProbe(
-        lib: MaaFrameworkLibrary,
-        currentTasker: Pointer,
-        spec: DispatchTaskSpec,
-        coordinator: RunDispatchCoordinator,
-        resultChannel: AgentResultChannel,
-        resolveCurrentDisplayGeneration: () -> Long,
-        hasAgents: Boolean,
-        flushAgents: () -> Unit,
-        receiptWaitMs: Long,
-    ): DispatchDecision {
-        val probeInstanceId = "${coordinator.executionId}:world_probe:${spec.index}"
-        val preProbeGen = resolveCurrentDisplayGeneration()
-        val resultFile = resultChannel.prepareForTask(
-            executionId = coordinator.executionId,
-            taskInstanceId = probeInstanceId,
-            taskAttempt = 1,
-            displayGeneration = preProbeGen,
-            taskName = WORLD_PROBE_ENTRY,
-            entry = WORLD_PROBE_ENTRY,
-        )
-        val taskId = lib.MaaTaskerPostTask(currentTasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
-        if (taskId == INVALID_ID) {
-            return coordinator.recordLiveWorldProbeResult(
-                task = spec,
-                probeTaskInstanceId = probeInstanceId,
-                frameworkStatus = MaaStatus.FAILED,
-                receipt = null,
-                currentDisplayGeneration = resolveCurrentDisplayGeneration(),
-            )
-        }
-        if (isStopRequested() || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
-            lib.MaaTaskerPostStop(currentTasker)
-        }
-        val status = lib.MaaTaskerWait(currentTasker, taskId)
-        flushAgents()
-        syncStopStateToCoordinator(coordinator)
-        val receipt = resultChannel.readReceipt(
-            executionId = coordinator.executionId,
-            taskInstanceId = probeInstanceId,
-            taskAttempt = 1,
-            resultFile = resultFile,
-            awaitIfMissing = hasAgents,
-            maxWaitMs = receiptWaitMs,
-        )
-        return coordinator.recordLiveWorldProbeResult(
-            task = spec,
-            probeTaskInstanceId = probeInstanceId,
-            frameworkStatus = status,
-            receipt = receipt,
-            currentDisplayGeneration = resolveCurrentDisplayGeneration(),
+            },
         )
     }
 
@@ -984,17 +811,15 @@ class MaaRunner(
     }
 
     private fun awaitTaskerStopped() {
-        val lib = MaaFrameworkLoader.library ?: return
+        val lib = frameworkLibraryProvider() ?: return
         val handle = synchronized(lifecycleLock) { tasker } ?: return
-        awaitTaskerStoppedHandle(lib, handle)
-    }
-
-    private fun awaitTaskerStoppedHandle(lib: MaaFrameworkLibrary, handle: Pointer) {
-        if (lib.MaaTaskerStopping(handle).toInt() == 0) return
-        val since = System.currentTimeMillis()
-        Ln.i("MaaRunner: tasker still stopping, waiting for the running task to exit")
-        while (lib.MaaTaskerStopping(handle).toInt() != 0) Thread.sleep(TASKER_STOP_POLL_MILLIS)
-        Ln.i("MaaRunner: tasker stopped after ${System.currentTimeMillis() - since}ms")
+        MaaNativeHelpers.awaitTaskerStopped(
+            lib = lib,
+            handle = handle,
+            pollMillis = TASKER_STOP_POLL_MILLIS,
+            onWaiting = { Ln.i("MaaRunner: tasker still stopping, waiting for the running task to exit") },
+            onStopped = { elapsed -> Ln.i("MaaRunner: tasker stopped after ${elapsed}ms") },
+        )
     }
 
     private fun applyStopStateLocked(coordinator: RunDispatchCoordinator) {
@@ -1056,10 +881,19 @@ class MaaRunner(
             } ?: return PrepareFailure.of(PrepareFailureCode.DISPLAY_NOT_STARTED, "virtual display not started")
         }
 
-        val effectiveResourcePaths = projectRoot
-            ?.let { PetitAgentEnv.appendOverridesLayer(File(it), payload.resourcePaths) }
+        val piRootFile = projectRoot?.let(::File)
+        val effectiveResourcePaths = piRootFile
+            ?.let { PetitAgentEnv.appendOverridesLayer(it, payload.resourcePaths) }
             ?: payload.resourcePaths
-        if (resource == null || loadedResourcePaths != effectiveResourcePaths) {
+        val currentHotfixFingerprint = piRootFile?.let(HotfixOverlayManager::combinedOverlayFingerprint)
+        if (shouldRebuildMaaResource(
+                hasResource = resource != null,
+                loadedResourcePaths = loadedResourcePaths,
+                effectiveResourcePaths = effectiveResourcePaths,
+                loadedHotfixFingerprint = loadedHotfixFingerprint,
+                currentHotfixFingerprint = currentHotfixFingerprint,
+            )
+        ) {
             releaseResource(lib)
             val res = lib.MaaResourceCreate()
                 ?: return PrepareFailure.of(PrepareFailureCode.RESOURCE_CREATE, "MaaResourceCreate failed")
@@ -1073,6 +907,7 @@ class MaaRunner(
             }
             resource = res
             loadedResourcePaths = effectiveResourcePaths
+            loadedHotfixFingerprint = currentHotfixFingerprint
         }
 
         prepareAgents(lib, payload)?.let { return it }
@@ -1391,20 +1226,12 @@ class MaaRunner(
         }
     }
 
-    /** identifier 走 MaaStringBuffer 出参；buffer 由调用方负责销毁 */
+    /** identifier 走 MaaStringBuffer 出参；委托 [MaaNativeHelpers.readIdentifier] 安全销毁 buffer */
     private fun readIdentifier(
         lib: MaaFrameworkLibrary,
         agentLib: MaaAgentClientLibrary,
         client: Pointer,
-    ): String? {
-        val buffer = lib.MaaStringBufferCreate() ?: return null
-        return try {
-            if (agentLib.MaaAgentClientIdentifier(client, buffer).toInt() == 0) null
-            else lib.MaaStringBufferGet(buffer)?.takeIf(String::isNotEmpty)
-        } finally {
-            lib.MaaStringBufferDestroy(buffer)
-        }
-    }
+    ): String? = MaaNativeHelpers.readIdentifier(lib, agentLib, client)
 
     private fun failAgents(started: List<ActiveAgent>, index: Int, detail: String): PrepareFailure {
         started.forEach { releaseAgent(it) }
@@ -1487,8 +1314,57 @@ class MaaRunner(
         }.toString()
     }
 
+    private fun scheduleIdleAgentRelease(runGen: Long) {
+        idleReaper.onRunFinished(runGen) { expiredGen ->
+            if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(expiredGen)) return@onRunFinished
+            runCatching {
+                worker.execute {
+                    if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(expiredGen)) return@execute
+                    executeMemoryRelease(action = RemoteTrimAction.RELEASE_AGENTS, reason = "idle_ttl")
+                }
+            }.onFailure { err ->
+                if (!shuttingDown.get()) Ln.w("MaaRunner: idle agent release dispatch failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun executeMemoryRelease(action: RemoteTrimAction, reason: String) {
+        val hadTasker = synchronized(lifecycleLock) { tasker != null }
+        val hadAgents = agents.isNotEmpty()
+        val hadController = controller != null
+        val hadResource = resource != null
+        val shouldRelease = when (action) {
+            RemoteTrimAction.NONE -> false
+            RemoteTrimAction.RELEASE_AGENTS -> hadTasker || hadAgents
+            RemoteTrimAction.RELEASE_ALL -> hadTasker || hadAgents || hadController || hadResource
+        }
+        if (!shouldRelease) return
+
+        Ln.i(
+            "MaaRunner: releasing native memory ($reason, action=$action, " +
+                "tasker=$hadTasker, agents=${agents.size}, controller=$hadController, resource=$hadResource)",
+        )
+        val lib = frameworkLibraryProvider()
+        if (lib != null) {
+            runCatching { releaseTasker(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseTasker failed: ${it.message}") }
+        }
+        runCatching { releaseAgents() }
+            .onFailure { Ln.w("MaaRunner: $reason releaseAgents failed: ${it.message}") }
+        if (action == RemoteTrimAction.RELEASE_ALL && lib != null) {
+            runCatching { releaseController(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseController failed: ${it.message}") }
+            runCatching { releaseResource(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseResource failed: ${it.message}") }
+        }
+    }
+
     private fun releaseNative() {
-        val lib = MaaFrameworkLoader.library ?: return
+        val lib = frameworkLibraryProvider()
+        if (lib == null) {
+            releaseAgents()
+            return
+        }
         releaseTasker(lib)
         releaseController(lib)
         releaseResource(lib)
@@ -1549,6 +1425,7 @@ class MaaRunner(
         resource?.let(lib::MaaResourceDestroy)
         resource = null
         loadedResourcePaths = emptyList()
+        loadedHotfixFingerprint = null
     }
 
     private inline fun notify(block: IMaaRunnerCallback.() -> Unit) {
@@ -1597,19 +1474,11 @@ class MaaRunner(
         const val AUTO_PORT: Short = 0
         const val DEFAULT_RESULT_DIR = "/data/local/tmp/petit-run-results"
         const val MAX_CACHED_SUMMARIES = 8
-        const val WORLD_PROBE_ENTRY = "PetitStartGame"
         private val COLD_START_TASK_NAMES = setOf("PetitStartApp", "PetitStartGame")
-        const val WORLD_PROBE_OVERRIDE_JSON =
-            """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
     }
 }
 
-internal enum class AgentConnectOutcome {
-    CONNECTED,
-    EXITED_EARLY,
-    CANCELLED,
-    TIMED_OUT,
-}
+internal typealias AgentConnectOutcome = com.aliothmoon.maafw.runner.AgentConnectOutcome
 
 /**
  * 判定是否需要销毁并重建 `MaaAndroidNativeController`：
@@ -1655,52 +1524,36 @@ internal fun canReuseLoadedAgents(
         allAlive()
 
 /**
- * 先轮询 [MaaAgentClientLibrary.MaaAgentClientAlive] 等 ZMQ 对端连上，再进阻塞的 `Connect` 走握手
- *
- * 直接调 `MaaAgentClientConnect(30s)` 的话，child 启动即退（退出码 1）或用户点停止都要白等满 30 秒，
- * 期间 `tasker` 还没建，`PostStop` 打断不了它；`Alive` 只是 0ms 的 `ZMQ_POLLOUT` 探针，不动已 bind 的端口
+ * 判定当前 [MaaRunner] 缓存的 `MaaResource` 是否必须销毁重建：
+ * 除资源句柄未就绪或路径列表变化外，当 `pi/hotfix` 的内容指纹（`archiveSha256`）从 v1 变更到 v2 或被回滚为 null 时，
+ * 即使 `effectiveResourcePaths` 字符串列表完全相同，也必须强制释放并重新加载 `MaaResource`。
  */
+internal fun shouldRebuildMaaResource(
+    hasResource: Boolean,
+    loadedResourcePaths: List<String>,
+    effectiveResourcePaths: List<String>,
+    loadedHotfixFingerprint: String?,
+    currentHotfixFingerprint: String?,
+): Boolean = !hasResource ||
+    loadedResourcePaths != effectiveResourcePaths ||
+    loadedHotfixFingerprint != currentHotfixFingerprint
+
+/** 透传至 [MaaNativeHelpers.awaitAgentConnect]，保持特权端既有包级调用面与回归单测零变动。 */
 internal fun awaitAgentConnect(
     agentLib: MaaAgentClientLibrary,
     client: Pointer,
     session: AgentSession,
     timeoutMillis: Long,
     stopRequested: () -> Boolean,
-    pollMillis: Long = AGENT_CONNECT_POLL_MILLIS,
-): AgentConnectOutcome {
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-    while (true) {
-        if (stopRequested()) return AgentConnectOutcome.CANCELLED
-        if (agentLib.MaaAgentClientAlive(client).toInt() != 0) {
-            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                .coerceAtLeast(MIN_HANDSHAKE_TIMEOUT_MILLIS)
-            agentLib.MaaAgentClientSetTimeout(client, remainingMs)
-            return if (agentLib.MaaAgentClientConnect(client).toInt() != 0) {
-                AgentConnectOutcome.CONNECTED
-            } else {
-                AgentConnectOutcome.TIMED_OUT
-            }
-        }
-        if (!session.isAlive()) {
-            // 兜住「最后一拍刚连上就退出」的极窄窗口；仍没连上就先等退出报告发完再返回，免得 close 截断 stderr
-            if (agentLib.MaaAgentClientAlive(client).toInt() != 0) continue
-            session.awaitExitReport()
-            return AgentConnectOutcome.EXITED_EARLY
-        }
-        val remainingNs = deadline - System.nanoTime()
-        if (remainingNs <= 0L) return AgentConnectOutcome.TIMED_OUT
-        val sleepMs = minOf(pollMillis, TimeUnit.NANOSECONDS.toMillis(remainingNs).coerceAtLeast(1L))
-        try {
-            Thread.sleep(sleepMs)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return AgentConnectOutcome.CANCELLED
-        }
-    }
-}
-
-private const val AGENT_CONNECT_POLL_MILLIS = 50L
-private const val MIN_HANDSHAKE_TIMEOUT_MILLIS = 1_000L
+    pollMillis: Long = MaaNativeHelpers.DEFAULT_AGENT_CONNECT_POLL_MILLIS,
+): AgentConnectOutcome = MaaNativeHelpers.awaitAgentConnect(
+    agentLib = agentLib,
+    client = client,
+    session = session,
+    timeoutMillis = timeoutMillis,
+    stopRequested = stopRequested,
+    pollMillis = pollMillis,
+)
 
 /**
  * 解析后台虚拟屏控制器分辨率：优先使用 [VirtualDisplayManager.ensureConfiguredDisplay] 实测确认尺寸，

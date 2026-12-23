@@ -142,10 +142,11 @@
     "custom_action_param": {
       "route_material": "white_line",
       "line_model": "v7",
+      "nn_white_line_fast_path": false,
       "sun_hours": "07:00-16:00",
       "max_catches": 20,
       "patrol_minutes": 15,
-      "enable_sprint": false,
+      "enable_sprint": true,
       "cast_strategy": "v034_classic",
       "target_quality": "all",
       "bite_timeout_s": 20,

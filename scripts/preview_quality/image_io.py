@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import hashlib
 import struct
+import sys
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _common import paeth_predictor as _paeth_predictor, png_chunk as _png_chunk  # noqa: E402
 from .color_math import linear_blend_srgb_rgb, rgb_to_rec709_luma
 
 RgbTuple = Tuple[int, int, int]
@@ -311,11 +317,6 @@ def load_ppm(path: Path, data_space: str = "srgb_full") -> RgbImage:
     return RgbImage(width, height, pixels, data_space=data_space)
 
 
-def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
-
-
 def save_png(image: RgbImage, path: Path) -> None:
     """Write a lossless 8-bit RGB PNG (filter 0, zlib compressed)."""
     ihdr = struct.pack(">IIBBBBB", image.width, image.height, 8, 2, 0, 0, 0)
@@ -335,18 +336,6 @@ def save_png(image: RgbImage, path: Path) -> None:
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png_bytes)
-
-
-def _paeth_predictor(a: int, b: int, c: int) -> int:
-    p = a + b - c
-    pa = abs(p - a)
-    pb = abs(p - b)
-    pc = abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
 
 
 def load_png(path: Path, data_space: str = "srgb_full") -> RgbImage:

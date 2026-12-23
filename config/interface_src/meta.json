@@ -1,0 +1,197 @@
+{
+  "interface_version": 2,
+  "name": "PetitMeow",
+  "label": "星布喵 (PetitMeow)",
+  "version": "0.3.11",
+  "mirrorchyan_rid": "PetitMeow",
+  "mirrorchyan_multiplatform": true,
+  "welcome": [
+    "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 48 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
+  ],
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 48 项任务。",
+  "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
+  "license": "LICENSE",
+  "github": "https://github.com/huanxin886/PetitMeow",
+  "telemetry": {
+    "sentry": {
+      "dsn": "",
+      "tracing": false,
+      "traces_sample_rate": "0.0",
+      "failure_attachments_sample_rate": "0.0",
+      "environment": "production"
+    }
+  },
+  "icon": "resource/icon.png",
+  "controller": [
+    {
+      "name": "petit_android",
+      "label": "Android（自动映射当前后端）",
+      "description": "由客户端自动映射到 Shizuku、Root 或无障碍前台控制器，基准短边 720px。",
+      "type": "Adb",
+      "display_short_side": 720
+    }
+  ],
+  "resource": [
+    {
+      "name": "default",
+      "label": "默认资源（简体中文 · 720P 基准）",
+      "description": "包含 50 张 720P 触屏视觉模板、18 点位与 33 识别框默认安全区锚点（1280×720）、内置公测兑换码清单、PP-OCRv6 small 模型与鱼影检测 ONNX v8 模型。",
+      "path": [
+        "./resource"
+      ],
+      "controller": [
+        "petit_android"
+      ]
+    },
+    {
+      "name": "hd_1080p",
+      "label": "高清资源（简体中文 · 1080P 基准）",
+      "description": "面向 1920×1080 后台虚拟屏与高分前台实机优化：叠加 50 张 1080P 高清触屏视觉模板与 1920×1080 原生安全区锚点预设，实现 1:1 无损视觉匹配，并自动联动虚拟屏 1080P 分辨率档位。",
+      "path": [
+        "./resource",
+        "./resource_1080p"
+      ],
+      "controller": [
+        "petit_android"
+      ]
+    }
+  ],
+  "agent": [
+    {
+      "child_exec": "libpetit_agent.so",
+      "child_args": []
+    }
+  ],
+  "global_option": [
+    "Game_ClientServer",
+    "Global_FootprintsUnifiedPolicy"
+  ],
+  "group": [
+    {
+      "name": "game_control",
+      "label": "游戏启停",
+      "description": "拉起《星布谷地》并等待进入主世界 HUD，或在挂机结束后自动关闭游戏。",
+      "default_expand": true
+    },
+    {
+      "name": "routine",
+      "label": "日常领取",
+      "description": "飞件箱、活动中心签到、络米足迹、万象收藏图鉴与同步、星空街市日常、星码拜访、礼包码、开流星、NPC 对话、商店采购、格连售鱼与体力补给。",
+      "default_expand": true
+    },
+    {
+      "name": "periodic",
+      "label": "自动钓鱼",
+      "description": "定点钓鱼、海岸与河道巡逻钓鱼、独立沿线鱼塘钓鱼以及星空街市绕桥钓鱼。",
+      "default_expand": true
+    },
+    {
+      "name": "gathering",
+      "label": "采集与赶海",
+      "description": "定时自动赶海、钳子赶海、自动捕虫、自动拾取/采集、白线自动砍树与白线自动采花。",
+      "default_expand": true
+    },
+    {
+      "name": "crafting",
+      "label": "制作与演奏",
+      "description": "主动自动烹饪、工作台手工制作、自动节拍演奏与星空街市循环节奏挑战。",
+      "default_expand": true
+    },
+    {
+      "name": "mapping",
+      "label": "地图与实用工具",
+      "description": "岛屿大地图初始化与增量更新、星球蓝图自动建设、信标寻路、自动复位脱困与自定义动作序列。",
+      "default_expand": true
+    },
+    {
+      "name": "assist",
+      "label": "常驻探索辅助",
+      "description": "纯伴随手动跑图辅助：综合常驻探索辅助、手动抛竿自动收线、零饥饿自动吃食与自动对话推进。",
+      "default_expand": true
+    },
+    {
+      "name": "developer",
+      "label": "开发与调试",
+      "description": "纯离线抓取当前帧诊断快照与 OCR 报告，以及 7 项独立实验性扩展日常子任务。",
+      "default_expand": false
+    }
+  ],
+  "$build": {
+    "task_files": [
+      "tasks/lifecycle.json",
+      "tasks/fishing.json",
+      "tasks/routine.json",
+      "tasks/craft_shop.json",
+      "tasks/explore.json",
+      "tasks/woodcutting.json",
+      "tasks/nav.json",
+      "tasks/blueprint.json",
+      "tasks/flower.json"
+    ],
+    "task_order": [
+      "PetitStartApp",
+      "PetitStopApp",
+      "PetitClaimMail",
+      "PetitClaimEvents",
+      "PetitClaimFootprints",
+      "PetitClaimEncyclopedia",
+      "PetitAlbumSync",
+      "PetitClaimBazaarDaily",
+      "PetitVisitStarCode",
+      "PetitRedeemCodes",
+      "PetitOpenMeteors",
+      "PetitNpcChat",
+      "PetitShopBulkBuy",
+      "PetitGlenSellDailyFish",
+      "PetitStaminaResupply",
+      "PetitFixedFishing",
+      "PetitCoastalFishing",
+      "PetitRiverFishing",
+      "PetitInlandLakeFishing",
+      "PetitBazaarBridgeFishing",
+      "PetitCoastalPickup",
+      "PetitAutoTongs",
+      "PetitAutoBugCatch",
+      "PetitAutoPickup",
+      "PetitAutoWoodcutting",
+      "PetitAutoFlowerPicking",
+      "PetitAutoCooking",
+      "PetitAssistCrafting",
+      "PetitAutoRhythm",
+      "PetitRhythmChallenge",
+      "PetitIslandMapInit",
+      "PetitIslandMapUpdate",
+      "PetitPlanetBlueprintBuild",
+      "PetitAutoNavigate",
+      "PetitAutoRecovery",
+      "PetitCustomSequence",
+      "PetitExplorationAssist",
+      "PetitAutoReel",
+      "PetitAutoEat",
+      "PetitAutoDialogue",
+      "PetitInspectUI",
+      "PetitExtStarAnchor",
+      "PetitExtYunguoCommission",
+      "PetitExtCropMarket",
+      "PetitExtPhoto78",
+      "PetitExtRebelStone",
+      "PetitExtNpcGift",
+      "PetitExtLucaTree"
+    ],
+    "presets_file": "presets.json",
+    "templates_file": "options/templates.json",
+    "option_files": [
+      "options/global_lifecycle.json",
+      "options/fishing.json",
+      "options/routine.json",
+      "options/craft_shop.json",
+      "options/explore.json",
+      "options/woodcutting.json",
+      "options/nav.json",
+      "options/blueprint.json",
+      "options/flower.json"
+    ]
+  }
+}

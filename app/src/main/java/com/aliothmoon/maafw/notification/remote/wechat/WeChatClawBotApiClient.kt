@@ -99,6 +99,7 @@ class WeChatClawBotApiClient(
         botToken: String,
         recipientId: String,
         text: String,
+        noRedirectNoRetry: Boolean = false,
     ): WeChatSendResult {
         val scalarCount = text.codePointCount(0, text.length)
         if (scalarCount > MAX_TEXT_SCALAR_COUNT) {
@@ -121,7 +122,12 @@ class WeChatClawBotApiClient(
         val headers = mapOf("Authorization" to "Bearer $botToken")
 
         return try {
-            httpClient.post(url = endpoint, body = payload, headers = headers).use { resp ->
+            val response = if (noRedirectNoRetry) {
+                httpClient.postNoRedirectNoRetry(url = endpoint, body = payload, headers = headers)
+            } else {
+                httpClient.post(url = endpoint, body = payload, headers = headers)
+            }
+            response.use { resp ->
                 val rawBody = resp.body.string()
                 if (!resp.isSuccessful) {
                     val isRevoked = resp.code == 401 || resp.code == 403 || rawBody.contains("REVOKED", ignoreCase = true)
@@ -231,7 +237,7 @@ class WeChatClawBotApiClient(
             revoked = false,
             httpCode = httpCode,
             errorCode = failureCode,
-            evidence = if (isSuccess) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(failureCode!!),
+            evidence = if (isSuccess) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(failureCode ?: "send_failed"),
         )
     }
 

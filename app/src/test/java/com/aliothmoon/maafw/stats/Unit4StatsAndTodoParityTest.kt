@@ -484,4 +484,58 @@ class Unit4StatsAndTodoParityTest {
         )
         assertEquals(1, reloaded.snapshot().summarize(HarvestKind.INSECT).totalCount)
     }
+
+    @Test
+    fun pickupTodoAndNeighborStoresRollbackOnPersistFailureAndAvoidDirtyCallback() {
+        val now = epochMs(2026, 12, 20, 10, 0)
+
+        // 1. PickupStatsStore: 写盘失败时 recordPickup / clearToday / clearAll 均回滚内存并返回 false
+        val pickupDir = tempDir("u4_pickup_rb")
+        val pickupStore = PickupStatsStore(
+            storageDir = pickupDir,
+            normalizerProvider = { PickupOcrNormalizer() },
+            clock = { now },
+            zoneId = shanghai,
+        )
+        assertTrue(pickupStore.recordPickup("获得 蓝莓 x2", PickupSource.PICKUP, timestampMs = now))
+        val pickupFile = File(pickupDir, PickupStatsStore.LEDGER_FILE_NAME)
+        assertTrue(pickupFile.delete())
+        assertTrue(pickupFile.mkdir())
+        assertFalse(pickupStore.recordPickup("获得 草莓 x3", PickupSource.PICKUP, timestampMs = now + 5_000L))
+        assertEquals(1, pickupStore.snapshot().query(dailyOnly = true).size)
+        assertFalse(pickupStore.clearToday())
+        assertEquals(1, pickupStore.snapshot().query(dailyOnly = true).size)
+        assertFalse(pickupStore.clearAll())
+        assertEquals(1, pickupStore.snapshot().query(dailyOnly = false).size)
+
+        // 2. SettledNeighborsStore: 写盘失败时回滚内存且绝不触发 onSettledChanged 脏联动
+        val nbDir = tempDir("u4_nb_rb")
+        var callbackCalls = 0
+        val nbStore = SettledNeighborsStore(
+            storageDir = nbDir,
+            clock = { now },
+            onSettledChanged = { callbackCalls++ },
+        )
+        assertTrue(nbStore.setSettled("glenn", true))
+        assertEquals(1, callbackCalls)
+        val nbFile = File(nbDir, SettledNeighborsStore.FILE_NAME)
+        assertTrue(nbFile.delete())
+        assertTrue(nbFile.mkdir())
+        assertFalse(nbStore.setSettled("morse", true))
+        assertEquals(1, callbackCalls)
+        assertFalse("morse" in nbStore.snapshot().settledIds)
+        assertFalse("morse" in nbStore.snapshot().metIds)
+
+        // 3. DailyTodoStore: 写盘失败时回滚内存并返回 null/false
+        val todoDir = tempDir("u4_todo_rb")
+        val todoStore = DailyTodoStore(storageDir = todoDir, clock = { now }, zoneId = shanghai)
+        val firstItem = todoStore.addCustomItem("初始待办", TodoCadence.DAILY)
+        assertNotNull(firstItem)
+        val todoFile = File(todoDir, DailyTodoStore.FILE_NAME)
+        assertTrue(todoFile.delete())
+        assertTrue(todoFile.mkdir())
+        assertNull(todoStore.addCustomItem("失败待办", TodoCadence.DAILY))
+        assertFalse(todoStore.toggleTodoItem(firstItem!!.id, true))
+        assertFalse(todoStore.snapshot().dailyItems.first { it.id == firstItem.id }.completed)
+    }
 }

@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.i18n.AppLocales
 import android.content.res.Configuration
 import android.app.Application
 import com.aliothmoon.maafw.ai.aiModule
+import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -26,6 +27,9 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.memory.AppMemoryTrimCoordinator
+import com.aliothmoon.maafw.bot.BotForegroundCoordinator
+import com.aliothmoon.maafw.bot.BotForegroundHost
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
@@ -37,6 +41,7 @@ import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PermissionManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -59,9 +64,13 @@ import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestCatalog
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import com.aliothmoon.maafw.stats.LegacyStatsRescueMigrator
+import io.github.huanxin886.petitmeow.core.storage.StorageMigrationEngine
+import io.github.huanxin886.petitmeow.core.storage.StorageMigrationResult
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
+import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -79,6 +88,7 @@ import org.koin.android.ext.android.inject
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
 import org.koin.core.Koin
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.logger.Level
 import org.koin.core.qualifier.named
@@ -88,6 +98,8 @@ class MaaFwApp : Application() {
 
     private val writer by inject<AppLogWriter>()
     private val settings by inject<AppSettingsManager>()
+    @Volatile
+    private var memoryTrimCoordinator: AppMemoryTrimCoordinator? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -133,6 +145,21 @@ class MaaFwApp : Application() {
         // 连接器的 context 必须先行注入（backendProvider 依赖设置加载，只能在 postCreate 里给）
         RemoteServiceManager.initializeConnectors(this)
         val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        // 严禁在 onTrimMemory 中通过 koin.getOrNull<T>() 解析惰性单例（会反向构造未初始化组件），
+        // 统一经各组件弱引用登记的 *IfCreated 入口按需回收，RemoteServiceManager 为既初始化对象直接转发。
+        memoryTrimCoordinator = AppMemoryTrimCoordinator(
+            clearAvatarCache = { ContributorsRepository.clearActiveMemoryCacheIfCreated() },
+            invalidateOfflineOcr = {
+                val engine = OfflineOcrEngine.activeInstanceIfCreated()
+                if (engine != null && engine.hasActiveSession()) {
+                    // 投递至 IO 线程等锁串行释放：既不中断进行中的 OCR，也不阻塞主线程 onTrimMemory 回调
+                    appScope.launch(Dispatchers.IO) {
+                        runCatching { engine.invalidate() }
+                            .onFailure { Timber.w(it, "AppMemoryTrimCoordinator: async OfflineOcrEngine.invalidate failed") }
+                    }
+                }
+            },
+        )
         appScope.launch {
             settings.loaded.first { it }
             withContext(Dispatchers.Main) { postCreate(koin) }
@@ -152,11 +179,42 @@ class MaaFwApp : Application() {
             runCatching { koin.get<RunSessionLogStore>().cleanup() }
                 .onFailure { Timber.w(it, "run session log cleanup failed") }
         }
-        // 启动阶段异步加载鱼获/采集持久化账本、多账号分账路由与离线兑换码缓存（零静默联网），不阻塞主线程 onCreate
+        // 启动阶段先执行链式存储迁移与旧账本无感救回，再初始化鱼获/收获/图鉴/多账号分账总线，不阻塞主线程 onCreate
         appScope.launch(Dispatchers.IO) {
-            val legacyFishingDir = File(AppPaths.ROOT, "fishing_stats")
-            val legacyHarvestDir = File(AppPaths.ROOT, "harvest_stats")
-            val statsRootDir = File(AppPaths.ROOT, "account_stats")
+            val layout = AppPaths.storageLayout()
+            runCatching {
+                val migrationEngine = StorageMigrationEngine(
+                    layout = layout,
+                    steps = listOf(LegacyStatsRescueMigrator.createMigrationStep()),
+                )
+                when (val result = migrationEngine.migrateToLatest()) {
+                    is StorageMigrationResult.Migrated -> {
+                        Timber.i(
+                            "Storage migration completed v%d->v%d: %s",
+                            result.fromVersion,
+                            result.toVersion,
+                            result.appliedSteps.joinToString(),
+                        )
+                    }
+                    is StorageMigrationResult.Failed -> {
+                        Timber.e(
+                            result.cause,
+                            "Storage migration failed [%s] step=%s rolledBack=%s: %s",
+                            result.errorCode,
+                            result.failedStep,
+                            result.rolledBack,
+                            result.message,
+                        )
+                    }
+                    is StorageMigrationResult.UpToDate -> Unit
+                }
+                // 幂等补救：即使版本已是最新，仍扫描可能由旧备份恢复或异常中断遗留的孤儿账本与 unrecognized/
+                LegacyStatsRescueMigrator.rescueIfNeeded(layout)
+            }.onFailure { Timber.w(it, "storage migration or legacy stats rescue failed") }
+
+            val legacyFishingDir = layout.legacyFishingStatsDir
+            val legacyHarvestDir = layout.legacyHarvestStatsDir
+            val statsRootDir = layout.accountStatsDir
             val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
             val pickupNormalizer = runCatching {
                 val json = app.assets.open("data/pickup_ocr_corrections.json").bufferedReader().use { it.readText() }
@@ -172,7 +230,7 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "harvest stats init failed") }
             runCatching {
                 AlbumProgressBus.initialize(
-                    storageDir = File(statsRootDir, "album_default"),
+                    storageDir = layout.defaultAlbumDir,
                     catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
@@ -206,6 +264,13 @@ class MaaFwApp : Application() {
                         com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(File(acctDir, "daily_todo"))
                         com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(File(acctDir, "neighbors"))
                     },
+                    onFirstRealAccountCreated = { accountKey, _, _, _ ->
+                        // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
+                        LegacyStatsRescueMigrator.rescueIfNeeded(
+                            layout = layout,
+                            targetAccountKeyOverride = accountKey,
+                        )
+                    },
                 )
                 AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)
             }.onFailure { Timber.w(it, "account scoped stats init failed") }
@@ -218,6 +283,23 @@ class MaaFwApp : Application() {
         super.onConfigurationChanged(newConfig)
         // 系统配置一变，Application 的 Resources 就被重置回系统语言
         AppLocales.syncApplicationResources(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val coordinator = memoryTrimCoordinator ?: return
+        if (GlobalContext.getOrNull() == null) return
+        runCatching { coordinator.onTrimMemory(level) }
+            .onFailure { Timber.w(it, "MaaFwApp.onTrimMemory(level=%d) failed", level) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        val coordinator = memoryTrimCoordinator ?: return
+        if (GlobalContext.getOrNull() == null) return
+        runCatching { coordinator.onLowMemory() }
+            .onFailure { Timber.w(it, "MaaFwApp.onLowMemory failed") }
     }
 
     fun postCreate(koin: Koin) {
@@ -243,11 +325,13 @@ class MaaFwApp : Application() {
         val discordCommandListener = koin.get<DiscordCommandListener>()
         val kookCommandListener = koin.get<KookCommandListener>()
         val weChatCommandListener = koin.get<WeChatCommandListener>()
+        val botForegroundCoordinator = koin.get<BotForegroundCoordinator>()
         val starOrderReminderScheduler = koin.get<StarOrderReminderScheduler>()
         telegramCommandListener.startWatching()
         discordCommandListener.startWatching()
         kookCommandListener.startWatching()
         weChatCommandListener.startWatching()
+        botForegroundCoordinator.start()
         starOrderReminderScheduler.startWatching()
         registerShutdownHooks(
             koin,
@@ -257,6 +341,7 @@ class MaaFwApp : Application() {
             discordCommandListener,
             kookCommandListener,
             weChatCommandListener,
+            botForegroundCoordinator,
             starOrderReminderScheduler,
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
@@ -271,11 +356,13 @@ class MaaFwApp : Application() {
         discordCommandListener: DiscordCommandListener,
         kookCommandListener: KookCommandListener,
         weChatCommandListener: WeChatCommandListener,
+        botForegroundCoordinator: BotForegroundCoordinator,
         starOrderReminderScheduler: StarOrderReminderScheduler,
     ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
         val screenSaver = koin.get<ScreenSaverOverlayManager>()
+        val pureBlackScreensaver = koin.get<PureBlackScreensaverManager>()
         val floatingMinimap = koin.get<FloatingMinimapController>()
         AppShutdownCoordinator.registerRuntimeHooks(
             AppShutdownCoordinator.RuntimeHooks(
@@ -285,6 +372,7 @@ class MaaFwApp : Application() {
                 },
                 stopMcpRuntime = {
                     mcpServerManager.shutdownRuntime()
+                    botForegroundCoordinator.shutdownRuntime()
                     qqBotGatewayManager.shutdownRuntime()
                     telegramCommandListener.stop()
                     discordCommandListener.stop()
@@ -301,10 +389,12 @@ class MaaFwApp : Application() {
                         runCatching { overlayController.hideAll() }
                         runCatching { floatingMinimap.dismiss() }
                         runCatching { screenSaver.hide() }
+                        runCatching { pureBlackScreensaver.hide() }
                     }
                 },
                 stopForegroundServices = {
                     McpControlBridgeService.stop(this)
+                    BotForegroundHost.stop(this)
                     QqBotGatewayService.stop(this)
                     RunForegroundService.stop(this)
                 },

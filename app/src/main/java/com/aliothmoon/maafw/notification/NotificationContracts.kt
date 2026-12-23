@@ -1,12 +1,14 @@
 package com.aliothmoon.maafw.notification
 
 import androidx.compose.runtime.Immutable
+import com.aliothmoon.maafw.bot.BotSessionSnapshot
 import com.aliothmoon.maafw.domain.EventNotificationLevel
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.live.LiveBackend
 import com.aliothmoon.maafw.notification.live.LiveCapability
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayState
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionSnapshot
+import io.github.huanxin886.petitmeow.core.notification.UnifiedNotificationPolicyConfig
 
 /**
  * 通知设置页的聚合态
@@ -29,22 +31,37 @@ data class NotificationUiState(
     val qqBotHasSecret: Boolean = false,
     /** QQ 官方 Bot 私聊指令 WebSocket 网关实时状态 */
     val qqBotGatewayState: QqBotGatewayState = QqBotGatewayState(),
+    /** Telegram / Discord / KOOK 是否已保存 Keystore 加密 Bot Token（绝不向 UI 回显明文） */
+    val telegramHasSecret: Boolean = false,
+    val discordHasSecret: Boolean = false,
+    val kookHasSecret: Boolean = false,
     /** Telegram 双向远程指令监听实时运行态 */
     val telegramListenerRunning: Boolean = false,
     /** Discord 双向远程指令监听实时运行态 */
     val discordListenerRunning: Boolean = false,
     /** KOOK 双向远程指令监听实时运行态 */
     val kookListenerRunning: Boolean = false,
+    /** Phase U4：五大 Bot 统一 8 态会话快照映射（`platformId -> BotSessionSnapshot`） */
+    val botSessions: Map<String, BotSessionSnapshot> = emptyMap(),
     /** 微信 ClawBot 脱敏会话快照（#1098 E4） */
     val wechatSession: WeChatSessionSnapshot = WeChatSessionSnapshot(),
     /** 星订单整点提醒实时运行态（#632） */
     val starOrderState: StarOrderReminderState = StarOrderReminderState(),
+    /** Phase U3：已解析的统一通知策略配置快照 */
+    val unifiedPolicy: UnifiedNotificationPolicyConfig = UnifiedNotificationPolicyConfig(),
+    /** Phase U3：来自 PI 工程目录的本地化任务展示名映射（`taskId -> displayLabel`） */
+    val taskCatalogLabels: Map<String, String> = emptyMap(),
 )
 
 sealed interface NotificationIntent {
     /** 改推送配置的任意字段；transform 在当前值上做 copy */
     data class UpdateSettings(val transform: NotificationSettings.() -> NotificationSettings) :
         NotificationIntent
+
+    /** Phase U3：原子更新统一通知策略（任务过滤/节流/免打扰/模板）并同步落盘镜像字段 */
+    data class UpdateUnifiedPolicy(
+        val transform: (UnifiedNotificationPolicyConfig) -> UnifiedNotificationPolicyConfig,
+    ) : NotificationIntent
 
     data class ToggleProvider(val id: String, val enabled: Boolean) : NotificationIntent
 
@@ -87,6 +104,15 @@ sealed interface NotificationIntent {
 
     /** 取消微信 ClawBot 换绑流程 */
     data object CancelWeChatRebind : NotificationIntent
+
+    /** Phase U4：保存并加密 Telegram / Discord / KOOK Bot Token 至 Keystore 加密库 */
+    data class SaveBotToken(val platformId: String, val token: String) : NotificationIntent
+
+    /** Phase U4：清除已保存的 Telegram / Discord / KOOK 加密 Bot Token */
+    data class ClearBotToken(val platformId: String) : NotificationIntent
+
+    /** Phase U4：手动触发指定平台 Bot 桥接重连 */
+    data class ReconnectBot(val platformId: String) : NotificationIntent
 }
 
 sealed interface NotificationEffect {

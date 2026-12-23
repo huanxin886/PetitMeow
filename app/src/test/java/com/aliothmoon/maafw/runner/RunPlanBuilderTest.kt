@@ -4,7 +4,9 @@ import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.domain.AgentDefinition
 import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.ControllerDefinition
+import com.aliothmoon.maafw.domain.InputFieldDefinition
 import com.aliothmoon.maafw.domain.OptionCaseDefinition
+import com.aliothmoon.maafw.domain.PipelineType
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.isResource
 import com.aliothmoon.maafw.domain.OptionDefinition
@@ -18,11 +20,16 @@ import com.aliothmoon.maafw.project.DirectoryProjectSource
 import com.aliothmoon.maafw.project.ProjectLoadResult
 import com.aliothmoon.maafw.project.ProjectLoader
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
+import com.aliothmoon.maafw.stats.AlbumProgressStore
+import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -389,7 +396,7 @@ class RunPlanBuilderTest {
     fun `redeemInjection merges online_codes, skip_codes, and deduplicated custom_codes for PetitRedeemCodes`() {
         val redeemBasePatch = JsonObject(
             mapOf(
-                "PetitRedeemCodes" to JsonObject(
+                RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
                     mapOf(
                         "custom_action_param" to JsonObject(
                             mapOf(
@@ -421,13 +428,285 @@ class RunPlanBuilderTest {
         ) as RunPlanResult.Success
 
         val runtimeTask = result.plan.tasks.single()
-        val cap = runtimeTask.pipelineOverrides.single()["PetitRedeemCodes"]!!
+        assertEquals("PetitRedeemCodes", runtimeTask.entry)
+        val cap = runtimeTask.pipelineOverrides.single()[RunPlanBuilder.REDEEM_ACTION_NODE]!!
             .jsonObject["custom_action_param"]!!
             .jsonObject
         assertEquals("true", cap["use_builtin"]!!.jsonPrimitive.content)
         assertEquals("ONLINE01,ONLINE02", cap["online_codes"]!!.jsonPrimitive.content)
         assertEquals("ONLINE01", cap["skip_codes"]!!.jsonPrimitive.content)
         assertEquals("MANUAL01,manual02,STORE03", cap["custom_codes"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `albumSyncCheckpoint patches PetitAlbumSync_ScanLoop while keeping entry PetitAlbumSync`() {
+        val albumBasePatch = JsonObject(
+            mapOf(
+                AlbumProgressStore.ALBUM_SYNC_SCAN_NODE to JsonObject(
+                    mapOf(
+                        "custom_action_param" to JsonObject(
+                            mapOf(
+                                "categories" to JsonPrimitive("all"),
+                                "overwrite" to JsonPrimitive(false),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val albumTaskDef = definition.task("启动游戏")!!.copy(
+            name = AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY,
+            entry = AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY,
+            optionNames = emptyList(),
+            pipelineOverride = albumBasePatch,
+        )
+        val defWithAlbum = definition.copy(tasks = definition.tasks + albumTaskDef)
+        val result = RunPlanBuilder.build(
+            definition = defWithAlbum,
+            config = configWith(ConfiguredTask(AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY)),
+            albumSyncCheckpoint = AlbumSyncCheckpoint(category = "fish", pageIndex = 4),
+        ) as RunPlanResult.Success
+
+        val runtimeTask = result.plan.tasks.single()
+        assertEquals("PetitAlbumSync", runtimeTask.entry)
+        val cap = runtimeTask.pipelineOverrides.single()[AlbumProgressStore.ALBUM_SYNC_SCAN_NODE]!!
+            .jsonObject["custom_action_param"]!!
+            .jsonObject
+        assertEquals("all", cap["categories"]!!.jsonPrimitive.content)
+        assertEquals("fish", cap["resume_category"]!!.jsonPrimitive.content)
+        assertEquals("4", cap["resume_page"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `hybrid declarative tasks merge options with basePipelineNodes and inject _petit_stamp onto action nodes`() {
+        val redeemUseBuiltin = OptionDefinition.Switch(
+            name = "Redeem_UseBuiltin",
+            label = "使用内置码",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition(
+                    name = "Yes",
+                    label = "开启",
+                    description = null,
+                    pipelineOverride = JsonObject(
+                        mapOf(
+                            RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
+                                mapOf("custom_action_param" to JsonObject(mapOf("use_builtin" to JsonPrimitive(true)))),
+                            ),
+                        ),
+                    ),
+                    childOptionNames = emptyList(),
+                ),
+                OptionCaseDefinition(
+                    name = "No",
+                    label = "关闭",
+                    description = null,
+                    pipelineOverride = JsonObject(
+                        mapOf(
+                            RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
+                                mapOf("custom_action_param" to JsonObject(mapOf("use_builtin" to JsonPrimitive(false)))),
+                            ),
+                        ),
+                    ),
+                    childOptionNames = emptyList(),
+                ),
+            ),
+            defaultCase = "Yes",
+        )
+        val redeemCustomCodes = OptionDefinition.Input(
+            name = "Redeem_CustomCodes",
+            label = "自定义码",
+            description = null,
+            fields = listOf(
+                InputFieldDefinition(
+                    name = "custom_codes",
+                    label = "自定义码",
+                    description = null,
+                    default = "",
+                    pipelineType = PipelineType.StringType,
+                    verify = null,
+                    patternMessage = null,
+                ),
+            ),
+            pipelineOverride = JsonObject(
+                mapOf(
+                    RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
+                        mapOf("custom_action_param" to JsonObject(mapOf("custom_codes" to JsonPrimitive("{custom_codes}")))),
+                    ),
+                ),
+            ),
+        )
+        val albumCategories = OptionDefinition.Select(
+            name = "AlbumSync_Categories",
+            label = "分类",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition(
+                    name = "creature",
+                    label = "生物",
+                    description = null,
+                    pipelineOverride = JsonObject(
+                        mapOf(
+                            AlbumProgressStore.ALBUM_SYNC_SCAN_NODE to JsonObject(
+                                mapOf("custom_action_param" to JsonObject(mapOf("categories" to JsonPrimitive("creature")))),
+                            ),
+                        ),
+                    ),
+                    childOptionNames = emptyList(),
+                ),
+            ),
+            defaultCase = "creature",
+        )
+        val baseTask = definition.task("启动游戏")!!
+        val redeemTaskDef = baseTask.copy(
+            name = "PetitRedeemCodes",
+            entry = "PetitRedeemCodes",
+            optionNames = listOf("Redeem_UseBuiltin", "Redeem_CustomCodes"),
+            pipelineOverride = JsonObject(emptyMap()),
+        )
+        val albumTaskDef = baseTask.copy(
+            name = AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY,
+            entry = AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY,
+            optionNames = listOf("AlbumSync_Categories"),
+            pipelineOverride = JsonObject(emptyMap()),
+        )
+        val defHybrid = definition.copy(
+            tasks = definition.tasks + redeemTaskDef + albumTaskDef,
+            options = definition.options + mapOf(
+                "Redeem_UseBuiltin" to redeemUseBuiltin,
+                "Redeem_CustomCodes" to redeemCustomCodes,
+                "AlbumSync_Categories" to albumCategories,
+            ),
+        )
+        val baseNodes = mapOf(
+            "PetitRedeemCodes" to JsonObject(
+                mapOf("recognition" to JsonPrimitive("DirectHit"), "action" to JsonPrimitive("DoNothing")),
+            ),
+            RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
+                mapOf(
+                    "recognition" to JsonPrimitive("DirectHit"),
+                    "action" to JsonPrimitive("Custom"),
+                    "custom_action" to JsonPrimitive("PetitRedeemCodes"),
+                    "custom_action_param" to JsonObject(
+                        mapOf("use_builtin" to JsonPrimitive(true), "custom_codes" to JsonPrimitive("")),
+                    ),
+                ),
+            ),
+            "PetitAlbumSync" to JsonObject(
+                mapOf("recognition" to JsonPrimitive("DirectHit"), "action" to JsonPrimitive("DoNothing")),
+            ),
+            AlbumProgressStore.ALBUM_SYNC_SCAN_NODE to JsonObject(
+                mapOf(
+                    "recognition" to JsonPrimitive("DirectHit"),
+                    "action" to JsonPrimitive("Custom"),
+                    "custom_action" to JsonPrimitive("PetitAlbumSync"),
+                    "custom_action_param" to JsonObject(
+                        mapOf(
+                            "categories" to JsonPrimitive("all"),
+                            "speed" to JsonPrimitive(1),
+                            "max_pages_per_category" to JsonPrimitive(36),
+                            "overwrite" to JsonPrimitive(false),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val result = RunPlanBuilder.build(
+            definition = defHybrid,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = "PetitRedeemCodes",
+                    optionValues = mapOf(
+                        "Redeem_UseBuiltin" to OptionValue.SingleCase("No"),
+                        "Redeem_CustomCodes" to OptionValue.Inputs(mapOf("custom_codes" to "OPT01")),
+                    ),
+                ),
+                ConfiguredTask(
+                    taskName = AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY,
+                    optionValues = mapOf("AlbumSync_Categories" to OptionValue.SingleCase("creature")),
+                ),
+            ),
+            basePipelineNodes = baseNodes,
+            redeemInjection = RedeemCodeRunInjection(
+                onlineCodesCsv = "ONLINE01",
+                customCodesCsv = "STORE02",
+                skipCodesCsv = "SKIP01",
+            ),
+            albumSyncCheckpoint = AlbumSyncCheckpoint(category = "insect", pageIndex = 5),
+        ) as RunPlanResult.Success
+
+        val stamps = RunPlanBuilder.buildTaskConfigStamps(
+            sessionId = "sess-h4",
+            plan = result.plan,
+            basePipelineNodes = baseNodes,
+        )
+        assertEquals(2, stamps.size)
+
+        // 1) PetitRedeemCodes：stamp 期待回执且注入到 PetitRedeemCodes_RunLoop，严禁落到 DoNothing 入口
+        val redeemTask = result.plan.tasks[0]
+        val redeemStamp = stamps[0]
+        assertEquals("PetitRedeemCodes", redeemStamp.entryNode)
+        assertEquals("PetitRedeemCodes", redeemStamp.action)
+        assertTrue(redeemStamp.expectsAck)
+        assertTrue(redeemStamp.semanticHash.isNotBlank())
+        val stampedRedeem = PiPipelineDeepMerger.injectStampIntoOverrides(
+            baseNodes = baseNodes,
+            entryNode = RunPlanBuilder.actionParamNodeForEntry(redeemTask.entry),
+            mergedOverrides = redeemTask.pipelineOverrides,
+            stamp = redeemStamp,
+        ).single()
+        assertNull(stampedRedeem["PetitRedeemCodes"])
+        val redeemCap = stampedRedeem[RunPlanBuilder.REDEEM_ACTION_NODE]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals(false, redeemCap["use_builtin"]!!.jsonPrimitive.boolean)
+        assertEquals("OPT01,STORE02", redeemCap["custom_codes"]!!.jsonPrimitive.content)
+        assertEquals("ONLINE01", redeemCap["online_codes"]!!.jsonPrimitive.content)
+        assertEquals("SKIP01", redeemCap["skip_codes"]!!.jsonPrimitive.content)
+        val redeemStampObj = redeemCap[PiPipelineDeepMerger.PETIT_STAMP_PARAM_KEY]!!.jsonObject
+        assertEquals("PetitRedeemCodes", redeemStampObj["action"]!!.jsonPrimitive.content)
+        assertEquals("PetitRedeemCodes", redeemStampObj["entryNode"]!!.jsonPrimitive.content)
+
+        // 2) PetitAlbumSync：保留基础 speed/max_pages_per_category，合并 option + 断点并注戳到 PetitAlbumSync_ScanLoop
+        val albumTask = result.plan.tasks[1]
+        val albumStamp = stamps[1]
+        assertEquals("PetitAlbumSync", albumStamp.entryNode)
+        assertEquals("PetitAlbumSync", albumStamp.action)
+        assertTrue(albumStamp.expectsAck)
+        assertTrue(albumStamp.semanticHash.isNotBlank())
+        val stampedAlbum = PiPipelineDeepMerger.injectStampIntoOverrides(
+            baseNodes = baseNodes,
+            entryNode = RunPlanBuilder.actionParamNodeForEntry(albumTask.entry),
+            mergedOverrides = albumTask.pipelineOverrides,
+            stamp = albumStamp,
+        ).single()
+        assertNull(stampedAlbum["PetitAlbumSync"])
+        val albumCap = stampedAlbum[AlbumProgressStore.ALBUM_SYNC_SCAN_NODE]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("creature", albumCap["categories"]!!.jsonPrimitive.content)
+        assertEquals("1", albumCap["speed"]!!.jsonPrimitive.content)
+        assertEquals("36", albumCap["max_pages_per_category"]!!.jsonPrimitive.content)
+        assertEquals("insect", albumCap["resume_category"]!!.jsonPrimitive.content)
+        assertEquals("5", albumCap["resume_page"]!!.jsonPrimitive.content)
+        val albumStampObj = albumCap[PiPipelineDeepMerger.PETIT_STAMP_PARAM_KEY]!!.jsonObject
+        assertEquals("PetitAlbumSync", albumStampObj["action"]!!.jsonPrimitive.content)
+        assertEquals("PetitAlbumSync", albumStampObj["entryNode"]!!.jsonPrimitive.content)
+
+        // 3) 畸形非对象 custom_action_param 落在 PetitRedeemCodes_RunLoop 时必须被前置拦截
+        val malformedTask = redeemTaskDef.copy(
+            optionNames = emptyList(),
+            pipelineOverride = JsonObject(
+                mapOf(
+                    RunPlanBuilder.REDEEM_ACTION_NODE to JsonObject(
+                        mapOf("custom_action_param" to JsonPrimitive("broken-not-object")),
+                    ),
+                ),
+            ),
+        )
+        val malformedResult = RunPlanBuilder.build(
+            definition = defHybrid.copy(tasks = definition.tasks + malformedTask),
+            config = configWith(ConfiguredTask("PetitRedeemCodes")),
+            basePipelineNodes = baseNodes,
+        )
+        assertTrue(malformedResult is RunPlanResult.Invalid)
     }
 
     @Test

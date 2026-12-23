@@ -1,13 +1,14 @@
 package com.aliothmoon.maafw.log
 
-import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
+import com.aliothmoon.maafw.domain.SECRET_MASK
+import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
+import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.util.Locale
-import java.util.zip.CRC32
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -15,9 +16,8 @@ import java.util.zip.ZipOutputStream
 /**
  * Bounded helpers for MaaFramework v6 `.log.gz` rotated backups:
  * - Strictly caps decompressed bytes and tail window to prevent OOM / gzip-bomb stalls.
- * - Stores already-compressed `.log.gz` with `ZipEntry.STORED` when no redaction is needed,
- *   avoiding redundant double compression.
- * - Decompresses and redacts line-by-line with a hard byte ceiling when secret redaction is active.
+ * - Always decompresses and redacts line-by-line via [UnifiedRedactor] with a hard byte ceiling
+ *   before writing into diagnostic/export ZIP archives, even when dynamic secrets are empty.
  */
 internal object GzipLogSupport {
 
@@ -116,44 +116,6 @@ internal object GzipLogSupport {
     }
 
     /**
-     * Copies a `.log.gz` file into [out] using `ZipEntry.STORED` to avoid redundant deflation.
-     */
-    fun copyStoredGzipEntry(file: File, entryName: String, out: ZipOutputStream) {
-        val crc = CRC32()
-        var size = 0L
-        val buffer = ByteArray(STREAM_BUFFER_SIZE)
-        FileInputStream(file).use { input ->
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                crc.update(buffer, 0, n)
-                size += n
-            }
-        }
-        val entry = ZipEntry(entryName).apply {
-            method = ZipEntry.STORED
-            time = file.lastModified()
-            this.size = size
-            compressedSize = size
-            this.crc = crc.value
-        }
-        out.putNextEntry(entry)
-        FileInputStream(file).use { input ->
-            var remaining = size
-            while (remaining > 0L) {
-                val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                if (n < 0) break
-                out.write(buffer, 0, n)
-                remaining -= n
-            }
-            if (remaining != 0L) {
-                throw IOException("File truncated during STORED copy: ${file.name}")
-            }
-        }
-        out.closeEntry()
-    }
-
-    /**
      * Decompresses a `.log.gz` file up to [maxDecompressedBytes], redacts secrets line-by-line,
      * and writes plain UTF-8 text into the currently open [ZipOutputStream] entry.
      *
@@ -179,8 +141,14 @@ internal object GzipLogSupport {
             fun flushLine() {
                 val line = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
                 lineBuf.reset()
-                val secretMasked = SecretRedaction.redact(line, secrets)
-                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+                writer.write(
+                    UnifiedRedactor.redactText(
+                        input = line,
+                        profile = RedactionProfile.LOCAL_DIAG,
+                        dynamicSecrets = secrets,
+                        dynamicSecretMask = SECRET_MASK,
+                    ),
+                )
                 writer.write("\n")
             }
 

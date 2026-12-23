@@ -83,23 +83,46 @@ class PondRoutePlanTest {
             assertEquals("07:00-16:00", p.getValue("sun_hours").jsonPrimitive.content)
             assertEquals("v034_classic", p.getValue("cast_strategy").jsonPrimitive.content)
             assertEquals("20", p.getValue("max_catches").jsonPrimitive.content)
-            assertEquals("false", p.getValue("enable_sprint").jsonPrimitive.content)
+            assertEquals("true", p.getValue("enable_sprint").jsonPrimitive.content)
+            assertEquals("false", p.getValue("nn_white_line_fast_path").jsonPrimitive.content)
         }
     }
 
     @Test
-    fun pondEnableSprintDefaultsOffAndWiresSwitchOnOff() {
+    fun pondEnableSprintDefaultsOnAndWiresSwitchOnOff() {
         val defTask = checkNotNull(definition.task(pond))
         assertTrue("Task $pond must bind PondFish_EnableSprint", "PondFish_EnableSprint" in defTask.optionNames)
 
         val defaultParam = parameters(pondPlan(emptyMap(), hd = false))
-        assertEquals("false", defaultParam.getValue("enable_sprint").jsonPrimitive.content)
+        assertEquals("true", defaultParam.getValue("enable_sprint").jsonPrimitive.content)
 
         val sprintOn = parameters(pondPlan(mapOf("PondFish_EnableSprint" to OptionValue.SingleCase("on")), hd = true))
         assertEquals("true", sprintOn.getValue("enable_sprint").jsonPrimitive.content)
 
         val sprintOff = parameters(pondPlan(mapOf("PondFish_EnableSprint" to OptionValue.SingleCase("off")), hd = false))
         assertEquals("false", sprintOff.getValue("enable_sprint").jsonPrimitive.content)
+    }
+
+    @Test
+    fun pondNnWhiteLineFastPathDefaultsOffAndWiresSwitchOnOff() {
+        val defTask = checkNotNull(definition.task(pond))
+        assertTrue(
+            "Task $pond must bind PondFish_NnWhiteLineFastPath",
+            "PondFish_NnWhiteLineFastPath" in defTask.optionNames,
+        )
+
+        val defaultParam = parameters(pondPlan(emptyMap(), hd = false))
+        assertEquals("false", defaultParam.getValue("nn_white_line_fast_path").jsonPrimitive.content)
+
+        val fastPathOn = parameters(
+            pondPlan(mapOf("PondFish_NnWhiteLineFastPath" to OptionValue.SingleCase("on")), hd = true),
+        )
+        assertEquals("true", fastPathOn.getValue("nn_white_line_fast_path").jsonPrimitive.content)
+
+        val fastPathOff = parameters(
+            pondPlan(mapOf("PondFish_NnWhiteLineFastPath" to OptionValue.SingleCase("off")), hd = false),
+        )
+        assertEquals("false", fastPathOff.getValue("nn_white_line_fast_path").jsonPrimitive.content)
     }
 
     @Test

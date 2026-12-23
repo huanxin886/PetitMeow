@@ -1,26 +1,35 @@
 package com.aliothmoon.maafw.telemetry
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
+import com.aliothmoon.maafw.media.ScreenshotPipeline
+import com.aliothmoon.maafw.media.ScreenshotProfile
+import com.aliothmoon.maafw.runner.mergeModelEpNotes
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
+import io.github.huanxin886.petitmeow.core.logging.ModelTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
+import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
+import io.github.huanxin886.petitmeow.core.media.UidMaskSpec
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import timber.log.Timber
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /** Per-task structured execution diagnostics stored inside `debug/runs/<run_id>/report.json`. */
 @OptIn(ExperimentalSerializationApi::class)
@@ -48,7 +57,19 @@ data class RunTaskDiagnostic(
     @SerialName("cause_event_id") val causeEventId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("late_callback_count") val lateCallbackCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("repeat_count") val repeatCount: Int? = null,
     @SerialName("route_timing_counters") val routeTimingCounters: Map<String, Double> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("op_timings") val opTimings: List<OpTimingEntry> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("model_timings") val modelTimings: List<ModelTimingSummary> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("slow_rounds") val slowRounds: List<RoundTimingSnapshot> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("fishing_funnel") val fishingFunnel: FishingFunnelSummary? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("total_rounds") val totalRounds: Int = 0,
 ) {
     companion object {
         const val STATUS_OK = "ok"
@@ -102,6 +123,14 @@ data class RunDiagnosticReport(
     @SerialName("display_generation") val displayGeneration: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("post_timeout_inputs") val postTimeoutInputs: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("inference_ep") val inferenceEp: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("model_ep_notes") val modelEpNotes: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("trace_id") val traceId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("span_id") val spanId: String? = null,
 ) {
     companion object {
         const val OUTCOME_OK = "ok"
@@ -152,13 +181,54 @@ data class RunDiagnosticReport(
                     status = status,
                     durationMs = t.durationMs ?: 0L,
                     errorCode = t.errorCode,
+                    errorMessage = if (status != RunTaskDiagnostic.STATUS_OK) {
+                        t.evidence["detail"]?.takeIf(String::isNotBlank)
+                    } else {
+                        null
+                    },
+                    failureStage = if (status != RunTaskDiagnostic.STATUS_OK) {
+                        t.evidence["lastStage"]?.takeIf(String::isNotBlank)
+                    } else {
+                        null
+                    },
                     taskInstanceId = t.taskInstanceId,
                     taskAttempt = t.currentAttempt,
                     retryCount = t.retryCount,
                     causeEventId = t.causeEventId,
                     lateCallbackCount = t.lateCallbacks.size.takeIf { it > 0 },
+                    repeatCount = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 },
                 )
             }
+            fun sanitizeSingleLine(raw: String?): String? =
+                raw?.replace("\r\n", " ")?.replace('\r', ' ')?.replace('\n', ' ')
+                    ?.trim()?.takeIf(String::isNotBlank)
+
+            val extractedEpNotes = snapshot.tasks.mapNotNull { t ->
+                val epCode = when {
+                    t.errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                        t.errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN -> t.errorCode
+                    else -> t.evidence["degradedErrorCode"]?.takeIf {
+                        it == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                            it == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+                    }
+                }
+                val model = sanitizeSingleLine(t.evidence["model"])
+                val actualEp = sanitizeSingleLine(
+                    t.evidence["actual_ep"] ?: t.evidence["active_ep"] ?: t.evidence["ep"],
+                )
+                val requestedEp = sanitizeSingleLine(t.evidence["requested_ep"])
+                if (epCode == null && actualEp == null) return@mapNotNull null
+                val detail = sanitizeSingleLine(t.evidence["fallback_reason"] ?: t.evidence["detail"])
+                val cleanTask = sanitizeSingleLine(t.taskName) ?: "model"
+                buildString {
+                    append('[').append(cleanTask).append("] ")
+                    append(epCode ?: "MODEL_EP")
+                    if (model != null) append(" model=").append(model)
+                    if (requestedEp != null) append(" requested_ep=").append(requestedEp)
+                    if (actualEp != null) append(" actual_ep=").append(actualEp)
+                    if (detail != null) append(" detail=").append(detail)
+                }
+            }.distinct()
             return RunDiagnosticReport(
                 runId = snapshot.executionId ?: snapshot.appSessionId,
                 startedAtMs = started,
@@ -183,6 +253,7 @@ data class RunDiagnosticReport(
                 diagnosticsIncomplete = snapshot.diagnosticsHealth.degraded.takeIf { it },
                 displayGeneration = snapshot.displaySummary?.displayGeneration,
                 postTimeoutInputs = snapshot.postTimeoutInputEvidenceCount,
+                modelEpNotes = extractedEpNotes,
             )
         }
     }
@@ -241,9 +312,15 @@ data class RunDiagnosticReport(
                         routeTimingCounters = local.routeTimingCounters,
                         matchScores = local.matchScores,
                         errorCode = authTask.errorCode ?: local.errorCode,
-                        errorMessage = local.errorMessage,
+                        errorMessage = local.errorMessage ?: authTask.errorMessage,
                         failureNode = local.failureNode,
-                        failureStage = local.failureStage,
+                        failureStage = local.failureStage ?: authTask.failureStage,
+                        repeatCount = authTask.repeatCount ?: local.repeatCount,
+                        opTimings = local.opTimings,
+                        modelTimings = local.modelTimings,
+                        slowRounds = local.slowRounds,
+                        fishingFunnel = local.fishingFunnel,
+                        totalRounds = local.totalRounds,
                     )
                 }
             }
@@ -254,6 +331,10 @@ data class RunDiagnosticReport(
             fpsP50 = fpsP50,
             fpsP95 = fpsP95,
             tasks = mergedTasks,
+            inferenceEp = inferenceEp ?: projected.inferenceEp,
+            modelEpNotes = mergeModelEpNotes(modelEpNotes, projected.modelEpNotes),
+            traceId = TraceContext.sanitizeTraceId(traceId) ?: projected.traceId,
+            spanId = TraceContext.sanitizeSpanId(spanId) ?: projected.spanId,
         )
     }
 }
@@ -425,12 +506,13 @@ class RunDiagnosticsStore(
         maxBytes: Int = MAX_SCREENSHOT_BYTES,
     ): File? {
         if (!sourceFile.isFile) return null
-        val decoded = decodeMaskedBitmap(sourceFile, maxSidePx = MAX_DECODE_SIDE_PX) ?: return null
-        return try {
-            saveMaskedScreenshot(runId, label, decoded, maxBytes)
-        } finally {
-            decoded.recycle()
-        }
+        val jpeg = ScreenshotPipeline.processFileToJpegBytes(
+            file = sourceFile,
+            profile = ScreenshotProfile.DIAGNOSTIC_FAILURE,
+            maskUid = true,
+            maxBytesOverride = maxBytes,
+        ) ?: return null
+        return writeMaskedScreenshotBytes(runId, label, jpeg)
     }
 
     private fun writeMaskedScreenshotBytes(runId: String, label: String, jpegBytes: ByteArray): File? {
@@ -565,12 +647,12 @@ class RunDiagnosticsStore(
             consentGrantedAtMs = consentGrantedAtMs,
         ) ?: return null
 
-        val masked = decodeMaskedBitmap(preferred.file, maxSidePx = MAX_DECODE_SIDE_PX) ?: return null
-        return try {
-            maskAndCompressToJpegBytes(masked, maxBytes)
-        } finally {
-            masked.recycle()
-        }
+        return ScreenshotPipeline.processFileToJpegBytes(
+            file = preferred.file,
+            profile = ScreenshotProfile.DIAGNOSTIC_FAILURE,
+            maskUid = true,
+            maxBytesOverride = maxBytes,
+        )
     }
 
     companion object {
@@ -583,25 +665,15 @@ class RunDiagnosticsStore(
         private const val DEBUG_DIR_NAME = "debug"
         private const val MAX_RUN_ID_LENGTH = 96
         private const val MAX_DECODE_SIDE_PX = 1600
-        private const val MIN_DOWNSCALE_SIDE_PX = 320
-        private const val DOWNSCALE_FACTOR = 0.75
-        private const val MAX_DOWNSCALE_ROUNDS = 5
         private const val DEFAULT_SNAPSHOT_LIMIT = 60
         private const val MAX_STORED_LOG_LINES = 80
         private const val MAX_STORED_STDERR_LINES = 60
-        private const val OPAQUE_BLACK_ARGB = 0xFF000000.toInt()
 
-        val JPEG_QUALITY_STEPS = intArrayOf(82, 68, 52)
-        private val EMERGENCY_QUALITY_STEPS = intArrayOf(40, 30)
+        val JPEG_QUALITY_STEPS = ScreenshotProfile.DIAGNOSTIC_FAILURE.qualitySteps
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
         private val SAFE_LABEL_RE = Regex("""[^A-Za-z0-9._-]""")
 
-        internal val STORE_JSON = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-            prettyPrint = true
-            encodeDefaults = true
-        }
+        internal val STORE_JSON = AppJson.Pretty
 
         /** Safely builds the default app store under `<filesDir>/debug/runs/`, or null if [AppPaths] is uninitialized. */
         fun defaultOrNull(): RunDiagnosticsStore? = runCatching {
@@ -639,129 +711,47 @@ class RunDiagnosticsStore(
                 '\u0000' !in name
 
         /**
-         * Pure-JVM ARGB pixel masker matching [UidMasker.uidRectPx] (`1010..1280, 675..720` scaled).
-         * Sets every pixel inside the bottom-right UID rectangle to opaque black (`0xFF000000`).
+         * Pure-JVM ARGB pixel masker delegating to [UidMaskSpec.maskArgbPixels] (`1010..1280, 675..720` scaled).
          */
-        fun maskPixelsBottomRightUid(pixels: IntArray, width: Int, height: Int): IntArray {
-            if (width <= 0 || height <= 0 || pixels.size < width * height) return pixels.copyOf()
-            val out = pixels.copyOf()
-            val rect = UidMasker.uidRectPx(width, height)
-            val rx = rect[0].coerceIn(0, width)
-            val ry = rect[1].coerceIn(0, height)
-            val rw = rect[2].coerceIn(0, width - rx)
-            val rh = rect[3].coerceIn(0, height - ry)
-            for (y in ry until (ry + rh)) {
-                val rowStart = y * width
-                for (x in rx until (rx + rw)) {
-                    out[rowStart + x] = OPAQUE_BLACK_ARGB
-                }
-            }
-            return out
-        }
+        fun maskPixelsBottomRightUid(pixels: IntArray, width: Int, height: Int): IntArray =
+            UidMaskSpec.maskArgbPixels(pixels, width, height)
 
         /**
-         * Iterative quality (`82 -> 68 -> 52`) + optional `0.75x` downscale selector enforcing `<= maxBytes`.
-         * Extracted for pure-JVM unit testing without requiring Robolectric.
+         * Iterative quality (`82 -> 68 -> 52`) + optional `0.75x` downscale selector delegating to [ScreenshotPipeline].
          */
         internal fun selectCompressedPayload(
             width: Int,
             height: Int,
             maxBytes: Int = MAX_SCREENSHOT_BYTES,
             encode: (targetW: Int, targetH: Int, quality: Int) -> ByteArray?,
-        ): ByteArray? {
-            if (width <= 0 || height <= 0 || maxBytes <= 0) return null
-            var curW = width
-            var curH = height
-            for (round in 0..MAX_DOWNSCALE_ROUNDS) {
-                for (q in JPEG_QUALITY_STEPS) {
-                    val bytes = encode(curW, curH, q) ?: continue
-                    if (bytes.isNotEmpty() && bytes.size <= maxBytes) return bytes
-                }
-                val minSide = minOf(curW, curH)
-                if (minSide <= MIN_DOWNSCALE_SIDE_PX) break
-                val nextW = max(1, (curW * DOWNSCALE_FACTOR).roundToInt())
-                val nextH = max(1, (curH * DOWNSCALE_FACTOR).roundToInt())
-                if (nextW == curW && nextH == curH) break
-                curW = nextW
-                curH = nextH
-            }
-            for (q in EMERGENCY_QUALITY_STEPS) {
-                val bytes = encode(curW, curH, q) ?: continue
-                if (bytes.isNotEmpty() && bytes.size <= maxBytes) return bytes
-            }
-            return null
-        }
+        ): ByteArray? = ScreenshotPipeline.selectCompressedPayload(
+            width = width,
+            height = height,
+            profile = ScreenshotProfile.DIAGNOSTIC_FAILURE,
+            maxBytesOverride = maxBytes,
+            capInitialLongSide = false,
+            encode = encode,
+        )
 
         /**
-         * Masks bottom-right UID using [UidMasker.maskBottomRightUid] and encodes JPEG strictly `<= maxBytes`.
-         * Never mutates or recycles the caller's original [bitmap] if a copy is made.
+         * Masks bottom-right UID and encodes JPEG strictly `<= maxBytes` via unified [ScreenshotPipeline].
          */
         fun maskAndCompressToJpegBytes(
             bitmap: Bitmap,
             maxBytes: Int = MAX_SCREENSHOT_BYTES,
-        ): ByteArray? {
-            if (bitmap.width <= 0 || bitmap.height <= 0) return null
-            val workingCopy = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return null
-            val masked = UidMasker.maskBottomRightUid(workingCopy)
-            var cachedScaleW = masked.width
-            var cachedScaleH = masked.height
-            var cachedScaled: Bitmap? = null
-            try {
-                return selectCompressedPayload(masked.width, masked.height, maxBytes) { targetW, targetH, quality ->
-                    val target = if (targetW == masked.width && targetH == masked.height) {
-                        masked
-                    } else {
-                        if (cachedScaled == null || cachedScaleW != targetW || cachedScaleH != targetH) {
-                            cachedScaled?.recycle()
-                            val scaled = Bitmap.createScaledBitmap(masked, targetW, targetH, true)
-                            cachedScaled = UidMasker.maskBottomRightUid(scaled)
-                            if (cachedScaled !== scaled) scaled.recycle()
-                            cachedScaleW = targetW
-                            cachedScaleH = targetH
-                        }
-                        cachedScaled
-                    }
-                    val baos = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
-                    val ok = target.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                    if (ok) baos.toByteArray() else null
-                }
-            } finally {
-                cachedScaled?.recycle()
-                if (masked !== workingCopy) masked.recycle()
-                workingCopy.recycle()
-            }
-        }
+        ): ByteArray? = ScreenshotPipeline.processBitmapToJpegBytes(
+            bitmap = bitmap,
+            profile = ScreenshotProfile.DIAGNOSTIC_FAILURE,
+            maskUid = true,
+            maxBytesOverride = maxBytes,
+        )
 
         /**
          * OOM-safe file decoder that caps longest side at [maxSidePx] and ALWAYS masks bottom-right UID
-         * via [UidMasker.maskBottomRightUid] before returning.
+         * via unified [ScreenshotPipeline].
          */
-        fun decodeMaskedBitmap(file: File, maxSidePx: Int = MAX_DECODE_SIDE_PX): Bitmap? {
-            if (!file.isFile) return null
-            val safeMax = maxSidePx.coerceIn(128, 2560)
-            return runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                val rawW = bounds.outWidth
-                val rawH = bounds.outHeight
-                if (rawW <= 0 || rawH <= 0) return@runCatching null
-                var sample = 1
-                while (max(rawW / sample, rawH / sample) > safeMax) {
-                    sample *= 2
-                }
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inMutable = true
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
-                val masked = UidMasker.maskBottomRightUid(decoded)
-                if (masked !== decoded) decoded.recycle()
-                masked
-            }.onFailure {
-                Timber.w(it, "Failed to decode masked snapshot: %s", file.name)
-            }.getOrNull()
-        }
+        fun decodeMaskedBitmap(file: File, maxSidePx: Int = MAX_DECODE_SIDE_PX): Bitmap? =
+            ScreenshotPipeline.decodeBitmapOomSafe(file = file, maxSidePx = maxSidePx, maskUid = true)
 
         /** Classifies error code / reason into a contextual remediation category for the UI inspector. */
         fun classifyErrorHint(
@@ -814,9 +804,25 @@ class RunDiagnosticsStore(
             val sb = StringBuilder()
             sb.append("PetitMeow Run Diagnostics (Redacted)\n")
             sb.append("run_id: ").append(scrubbed.runId).append('\n')
+            scrubbed.traceId?.let { sb.append("trace_id: ").append(it).append('\n') }
+            scrubbed.spanId?.let { sb.append("span_id: ").append(it).append('\n') }
             scrubbed.snapshotRevision?.let { sb.append("snapshot_revision: ").append(it).append('\n') }
             sb.append("outcome: ").append(scrubbed.outcome).append('\n')
-            scrubbed.primaryErrorCode?.let { sb.append("primary_error_code: ").append(it).append('\n') }
+            scrubbed.primaryErrorCode?.let { primaryCode ->
+                val causeId = scrubbed.primaryCauseEventId?.takeIf(String::isNotBlank)
+                val primaryTask = scrubbed.tasks.firstOrNull {
+                    it.status == RunTaskDiagnostic.STATUS_FAILED &&
+                        it.errorCode == primaryCode &&
+                        (causeId == null || it.causeEventId == null || it.causeEventId == causeId)
+                } ?: scrubbed.tasks.firstOrNull {
+                    it.status == RunTaskDiagnostic.STATUS_FAILED && it.errorCode == primaryCode
+                } ?: scrubbed.tasks.firstOrNull { it.errorCode == primaryCode }
+                val primaryRepeat = primaryTask?.repeatCount?.takeIf { it > 1 }
+                sb.append("primary_error_code: ")
+                    .append(primaryCode)
+                    .append(DiagnosticExportFormatter.formatRepeatSuffix(primaryRepeat))
+                    .append('\n')
+            }
             scrubbed.primaryCauseEventId?.let { sb.append("primary_cause_event_id: ").append(it).append('\n') }
             if (scrubbed.diagnosticsIncomplete == true) {
                 sb.append("diagnostics_incomplete: true\n")
@@ -826,6 +832,9 @@ class RunDiagnosticsStore(
             }
             sb.append("duration_ms: ").append(scrubbed.durationMs).append('\n')
             if (scrubbed.backend.isNotBlank()) sb.append("backend: ").append(scrubbed.backend).append('\n')
+            scrubbed.inferenceEp?.takeIf(String::isNotBlank)?.let {
+                sb.append("inference_ep: ").append(it).append('\n')
+            }
             if (scrubbed.displayMode.isNotBlank()) sb.append("display_mode: ").append(scrubbed.displayMode).append('\n')
             if (scrubbed.resolution.isNotBlank()) sb.append("resolution: ").append(scrubbed.resolution).append('\n')
             sb.append("safe_insets: ").append(scrubbed.safeInsets).append('\n')
@@ -846,7 +855,12 @@ class RunDiagnosticsStore(
                     sb.append(": status=").append(t.status)
                     sb.append(" duration_ms=").append(t.durationMs)
                     sb.append(" steps=").append(t.stepCount)
-                    t.errorCode?.let { sb.append(" error_code=").append(it) }
+                    val repeatSuffix = DiagnosticExportFormatter.formatRepeatSuffix(t.repeatCount)
+                    if (t.errorCode != null) {
+                        sb.append(" error_code=").append(t.errorCode).append(repeatSuffix)
+                    } else if (repeatSuffix.isNotEmpty()) {
+                        sb.append(" repeat=").append(repeatSuffix.trim())
+                    }
                     t.failureNode?.let { sb.append(" node=").append(it) }
                     t.failureStage?.let { sb.append('/').append(it) }
                     sb.append('\n')
@@ -868,7 +882,12 @@ class RunDiagnosticsStore(
                             .append(t.matchScores.entries.joinToString(", ") { (k, v) -> "$k=${String.format(Locale.ROOT, "%.3f", v)}" })
                             .append('\n')
                     }
+                    OpTimingTelemetrySupport.appendTaskTimingTables(sb, t)
                 }
+            }
+            if (scrubbed.modelEpNotes.isNotEmpty()) {
+                sb.append("\n[Model Execution Provider]\n")
+                scrubbed.modelEpNotes.forEach { sb.append("- ").append(it).append('\n') }
             }
             if (scrubbed.recentLogs.isNotEmpty()) {
                 sb.append("\n[Recent Logs]\n")
@@ -895,14 +914,17 @@ class RunDiagnosticsStore(
             resolution = TelemetryScrubber.scrubText(resolution, dynamicSecrets),
             safeInsets = TelemetryScrubber.scrubText(safeInsets, dynamicSecrets),
             tasks = tasks.map { t ->
-                t.copy(
-                    taskId = TelemetryScrubber.scrubText(t.taskId, dynamicSecrets),
-                    label = TelemetryScrubber.scrubText(t.label, dynamicSecrets),
-                    group = TelemetryScrubber.scrubText(t.group, dynamicSecrets),
-                    errorCode = t.errorCode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    errorMessage = t.errorMessage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    failureNode = t.failureNode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    failureStage = t.failureStage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                OpTimingTelemetrySupport.scrubTaskTimingFields(
+                    task = t.copy(
+                        taskId = TelemetryScrubber.scrubText(t.taskId, dynamicSecrets),
+                        label = TelemetryScrubber.scrubText(t.label, dynamicSecrets),
+                        group = TelemetryScrubber.scrubText(t.group, dynamicSecrets),
+                        errorCode = t.errorCode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        errorMessage = t.errorMessage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        failureNode = t.failureNode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        failureStage = t.failureStage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                    ),
+                    dynamicSecrets = dynamicSecrets,
                 )
             },
             recentLogs = recentLogs
@@ -911,21 +933,19 @@ class RunDiagnosticsStore(
             stderrTail = stderrTail
                 .takeLast(MAX_STORED_STDERR_LINES)
                 .map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            inferenceEp = inferenceEp?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            modelEpNotes = modelEpNotes.map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            traceId = TraceContext.sanitizeTraceId(traceId),
+            spanId = TraceContext.sanitizeSpanId(spanId),
             screenshots = mergedShots,
         )
 
         private fun writeAtomically(target: File, content: String) {
-            writeBytesAtomically(target, content.toByteArray(Charsets.UTF_8))
+            AtomicFileStore.writeTextAtomicOrThrow(target = target, content = content, maintainBackup = false)
         }
 
         private fun writeBytesAtomically(target: File, bytes: ByteArray) {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
-            }
+            AtomicFileStore.writeBytesAtomicOrThrow(target = target, bytes = bytes, maintainBackup = false)
         }
     }
 }

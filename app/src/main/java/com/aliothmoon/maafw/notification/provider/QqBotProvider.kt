@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.notification.provider
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
@@ -121,8 +122,14 @@ class QqBotProvider(
                 )
             ) {
                 is QqBotSendResult.Success -> NotificationSendResult.Success
-                is QqBotSendResult.Failed -> NotificationSendResult.Failed(result.message)
-                is QqBotSendResult.Transient -> NotificationSendResult.Transient(result.message)
+                is QqBotSendResult.Failed -> NotificationSendResult.Failed(
+                    message = result.message,
+                    evidenceOverride = DeliveryEvidence.Failed("qqbot_failed"),
+                )
+                is QqBotSendResult.Transient -> NotificationSendResult.Transient(
+                    message = result.message,
+                    evidenceOverride = DeliveryEvidence.Unknown,
+                )
             }
         } catch (e: DeliveryAbortedByGuardException) {
             throw e

@@ -1,128 +1,8 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.maa.MaaStatus
-import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import java.util.concurrent.atomic.AtomicBoolean
-
-/**
- * 任务依赖声明表：将 PetitMeow 28 项任务明确分为进游提供者、主世界业务任务、诊断与纯系统清理，
- * 避免一刀切阻断，同时对未知的非 PetitMeow PI 测试任务保持默认不阻断以维持壳层兼容。
- */
-object PetitTaskDependencyRegistry {
-
-    data class TaskDependency(
-        val providesWorldReady: Boolean,
-        val requiresWorldReady: Boolean,
-        val category: TaskCategory,
-    )
-
-    private val WORLD_PROVIDER_TASKS = setOf(
-        "PetitStartApp",
-        "PetitStartGame",
-    )
-
-    private val SYSTEM_CLEANUP_TASKS = setOf(
-        "PetitStopApp",
-    )
-
-    private val DIAGNOSTIC_TASKS = setOf(
-        "PetitInspectUI",
-        "PetitNoOp",
-    )
-
-    private val WORLD_DEPENDENT_TASKS = setOf(
-        "PetitClaimMail",
-        "PetitClaimEvents",
-        "PetitClaimFootprints",
-        "PetitClaimEncyclopedia",
-        "PetitClaimBazaarDaily",
-        "PetitRedeemCodes",
-        "PetitOpenMeteors",
-        "PetitNpcChat",
-        "PetitFixedFishing",
-        "PetitCoastalFishing",
-        "PetitRiverFishing",
-        "PetitInlandLakeFishing",
-        "PetitBazaarBridgeFishing",
-        "PetitCoastalPickup",
-        "PetitExplorationAssist",
-        // 注：PetitAutoCooking 在灶台烹饪界面直接启动（无主世界 HUD），不列入主世界强依赖，
-        // 避免与实时主世界探针形成「回主界面无烹饪界面、回烹饪无主界面」死锁；
-        // 任务内部 Preflight 已自带烹饪界面按钮/弹窗与网络断线守卫。
-        "PetitAutoPickup",
-        "PetitAutoBugCatch",
-        "PetitAutoTongs",
-        "PetitAutoRhythm",
-        "PetitAutoReel",
-        "PetitAutoEat",
-        "PetitAutoDialogue",
-        "PetitAutoNavigate",
-        "PetitIslandMapInit",
-        "PetitIslandMapUpdate",
-        "PetitAutoWoodcutting",
-        "PetitAutoFlowerPicking",
-    )
-
-    /**
-     * 允许在无常规主世界 HUD 画面下直接启动的自检型业务任务（如灶台烹饪界面、鱼塘贴边隐藏 HUD 的原地脱困）：
-     * 单独启动时跳过实时主世界 HUD 探针防死锁，但当前序进游或探针已明确失败（worldProviderFailed）时仍须级联阻断。
-     */
-    private val SELF_PREFLIGHT_BUSINESS_TASKS = setOf(
-        "PetitAutoCooking",
-        "PetitAutoRecovery",
-    )
-
-    fun blocksOnWorldProviderFailure(taskName: String, entry: String = taskName): Boolean {
-        val key = taskName.ifBlank { entry }
-        return key in WORLD_DEPENDENT_TASKS ||
-            entry in WORLD_DEPENDENT_TASKS ||
-            key in SELF_PREFLIGHT_BUSINESS_TASKS ||
-            entry in SELF_PREFLIGHT_BUSINESS_TASKS
-    }
-
-    fun resolve(taskName: String, entry: String = taskName): TaskDependency {
-        val key = taskName.ifBlank { entry }
-        return when {
-            key in WORLD_PROVIDER_TASKS || entry in WORLD_PROVIDER_TASKS ->
-                TaskDependency(
-                    providesWorldReady = true,
-                    requiresWorldReady = false,
-                    category = TaskCategory.WORLD_PROVIDER,
-                )
-
-            key in SYSTEM_CLEANUP_TASKS || entry in SYSTEM_CLEANUP_TASKS ->
-                TaskDependency(
-                    providesWorldReady = false,
-                    requiresWorldReady = false,
-                    category = TaskCategory.SYSTEM_CLEANUP,
-                )
-
-            key in DIAGNOSTIC_TASKS || entry in DIAGNOSTIC_TASKS ->
-                TaskDependency(
-                    providesWorldReady = false,
-                    requiresWorldReady = false,
-                    category = TaskCategory.DIAGNOSTIC,
-                )
-
-            key in WORLD_DEPENDENT_TASKS || entry in WORLD_DEPENDENT_TASKS ->
-                TaskDependency(
-                    providesWorldReady = false,
-                    requiresWorldReady = true,
-                    category = TaskCategory.BUSINESS,
-                )
-
-            else ->
-                TaskDependency(
-                    providesWorldReady = false,
-                    requiresWorldReady = false,
-                    category = TaskCategory.BUSINESS,
-                )
-        }
-    }
-}
 
 /** 派发端对单条计划任务的标准化输入（特权与无障碍双路径共用）。 */
 data class DispatchTaskSpec(
@@ -633,10 +513,19 @@ class RunDispatchCoordinator(
             evidence["staleReceiptIgnored"] = "true"
         }
         if (validReceipt != null) {
-            evidence["hudConfirmed"] = validReceipt.hudConfirmed.toString()
-            evidence["worldReady"] = validReceipt.worldReady.toString()
+            validReceipt.action.takeIf(String::isNotBlank)?.let { evidence["action"] = it }
+            if (task.providesWorldReady || validReceipt.worldReady || validReceipt.hudConfirmed) {
+                evidence["hudConfirmed"] = validReceipt.hudConfirmed.toString()
+                evidence["worldReady"] = validReceipt.worldReady.toString()
+            }
             validReceipt.elapsedMs?.let { evidence["elapsedMs"] = it.toString() }
             validReceipt.lastStage?.takeIf(String::isNotBlank)?.let { evidence["lastStage"] = it }
+            validReceipt.domain?.takeIf(String::isNotBlank)?.let { evidence["domain"] = it }
+            validReceipt.maturity?.takeIf(String::isNotBlank)?.let { evidence["maturity"] = it }
+            validReceipt.detail?.takeIf(String::isNotBlank)?.let { evidence["detail"] = it }
+            validReceipt.repeatCount?.takeIf { it > 1 }?.let { evidence["repeat_count"] = it.toString() }
+            validReceipt.requestedEp?.takeIf(String::isNotBlank)?.let { evidence["requested_ep"] = it }
+            validReceipt.actualEp?.takeIf(String::isNotBlank)?.let { evidence["actual_ep"] = it }
             if (validReceipt.stopRequested) evidence["agentPostStop"] = "true"
         }
 
@@ -786,6 +675,10 @@ class RunDispatchCoordinator(
                     finalOutcome = TaskOutcome.SUCCEEDED
                     errorCode = null
                     businessConfirmed = validReceipt?.success ?: true
+                    val receiptWarnCode = validReceipt?.errorCode?.takeIf(String::isNotBlank)
+                    if (receiptWarnCode != null && ObservabilityErrorCode.isDegradableOnly(receiptWarnCode)) {
+                        evidence["degradedErrorCode"] = receiptWarnCode
+                    }
                 }
             }
         }
@@ -813,7 +706,8 @@ class RunDispatchCoordinator(
             displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
             lastStage = validReceipt?.lastStage,
             stopOrigin = stopOrigin.name,
-            message = validReceipt?.message?.takeIf(String::isNotBlank)
+            message = validReceipt?.detail?.takeIf(String::isNotBlank)
+                ?: validReceipt?.message?.takeIf(String::isNotBlank)
                 ?: failureStopReason?.takeIf { !finalOutcome.isSuccess && !isCancelled && failureStopRequested.get() && it.isNotBlank() }
                 ?: errorCode
                 ?: fwText,
@@ -895,233 +789,3 @@ class RunDispatchCoordinator(
     }
 }
 
-/**
- * Runner 与 C++ Agent 之间的结构化业务结果通道。
- *
- * 主通道：写入 `PETIT_RESULT_DIR/active_task.json` -> Agent 在返回 MaaBool 前原子落盘 `<resultFile>`，
- * 具备天然 happens-before 顺序保证，无需静默 sleep 或解析人类日志。
- * 兜底通道：磁盘不可写时，由 Runner 的直接输出泵截获 `@@PETIT:TASK_RESULT@@ <json>`（绝不经过 DROP_OLDEST 流），
- * 并通过受限 CountDownLatch（<= 150ms）立即唤醒读取。
- */
-class AgentResultChannel(
-    private val resultDir: File,
-) {
-    private data class ResultKey(
-        val executionId: String,
-        val taskInstanceId: String,
-        val taskAttempt: Int,
-    )
-
-    private val memoryReceipts = ConcurrentHashMap<ResultKey, AgentTaskResultWire>()
-    private val waiters = ConcurrentHashMap<ResultKey, CountDownLatch>()
-
-    fun directoryPath(): String = resultDir.absolutePath
-
-    fun ensureReadyAndPrune() {
-        runCatching {
-            if (!resultDir.isDirectory) resultDir.mkdirs()
-            val files = resultDir.listFiles()
-                ?.filter {
-                    it.isFile &&
-                        it.name.endsWith(".json") &&
-                        it.name != ACTIVE_TASK_FILE &&
-                        it.name != STOP_SIGNAL_FILE
-                }
-                ?.sortedByDescending { it.lastModified() }
-                .orEmpty()
-            if (files.size > MAX_RETAINED_RESULT_FILES) {
-                files.drop(MAX_RETAINED_RESULT_FILES).forEach { runCatching { it.delete() } }
-            }
-        }
-    }
-
-    /** 投递单任务前写入原子 active_task.json 并清除同名旧回执。 */
-    fun prepareForTask(
-        executionId: String,
-        taskInstanceId: String,
-        taskAttempt: Int,
-        displayGeneration: Long,
-        taskName: String,
-        entry: String,
-    ): File? {
-        val key = ResultKey(executionId, taskInstanceId, taskAttempt)
-        memoryReceipts.remove(key)
-        waiters[key] = CountDownLatch(1)
-
-        val fileName = safeResultFileName(executionId, taskInstanceId, taskAttempt)
-        val resultFile = resolveSafeChild(fileName) ?: return null
-        runCatching { if (resultFile.exists()) resultFile.delete() }
-        clearStopSignal()
-
-        val descriptor = ActiveTaskDescriptorWire(
-            executionId = executionId,
-            taskInstanceId = taskInstanceId,
-            taskAttempt = taskAttempt,
-            displayGeneration = displayGeneration,
-            taskName = taskName,
-            entry = entry,
-            resultFile = fileName,
-        )
-        runCatching {
-            if (!resultDir.isDirectory) resultDir.mkdirs()
-            val target = resolveSafeChild(ACTIVE_TASK_FILE) ?: return resultFile
-            val tmp = File(resultDir, "$ACTIVE_TASK_FILE.tmp.${System.nanoTime()}")
-            tmp.writeText(runPlanWireJson.encodeToString(descriptor), Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
-        return resultFile
-    }
-
-    /** 在 MaaTaskerPostStop 前原子落盘停止来源，避免 Agent 将守护熔断/业务失败误报为用户取消。 */
-    fun writeStopSignal(
-        executionId: String,
-        stopOrigin: String,
-        errorCode: String,
-        reason: String = "",
-    ) {
-        val signal = StopSignalWire(
-            executionId = executionId,
-            stopOrigin = stopOrigin,
-            errorCode = errorCode,
-            reason = reason,
-        )
-        runCatching {
-            if (!resultDir.isDirectory) resultDir.mkdirs()
-            val target = resolveSafeChild(STOP_SIGNAL_FILE) ?: return
-            val tmp = File(resultDir, "$STOP_SIGNAL_FILE.tmp.${System.nanoTime()}")
-            tmp.writeText(runPlanWireJson.encodeToString(signal), Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
-    }
-
-    /** 清理本轮停止归因文件，防止跨任务/跨轮次残留。 */
-    fun clearStopSignal() {
-        runCatching {
-            val target = resolveSafeChild(STOP_SIGNAL_FILE) ?: return
-            if (target.exists()) target.delete()
-        }
-    }
-
-    /** 由 Agent stdout 泵线程直接调用，拦截结构化兜底协议行（绝不经 DROP_OLDEST _events）。 */
-    fun onDirectAgentOutput(chunk: String) {
-        if (!chunk.contains(TASK_RESULT_PREFIX)) return
-        chunk.lineSequence().forEach { rawLine ->
-            val trimmed = rawLine.trim()
-            if (!trimmed.startsWith(TASK_RESULT_PREFIX)) return@forEach
-            val payload = trimmed.removePrefix(TASK_RESULT_PREFIX).trim()
-            if (payload.isEmpty()) return@forEach
-            val parsed = runCatching {
-                runPlanWireJson.decodeFromString<AgentTaskResultWire>(payload)
-            }.getOrNull() ?: return@forEach
-            if (parsed.executionId.isBlank() || parsed.taskInstanceId.isBlank()) return@forEach
-            val key = ResultKey(parsed.executionId, parsed.taskInstanceId, parsed.taskAttempt)
-            memoryReceipts[key] = parsed
-            waiters[key]?.countDown()
-        }
-    }
-
-    /**
-     * MaaTaskerWait 返回后同步查询结果：
-     * 1. 先读原子落盘结果文件（0ms 等待）；
-     * 2. 缺文件时检查内存兜底回执；
-     * 3. 仅当 [awaitIfMissing] 为真且仍缺失时，在受限 [maxWaitMs]（默认 150ms）内等待回执到达。
-     */
-    fun readReceipt(
-        executionId: String,
-        taskInstanceId: String,
-        taskAttempt: Int,
-        resultFile: File?,
-        awaitIfMissing: Boolean,
-        maxWaitMs: Long = DEFAULT_RECEIPT_WAIT_MS,
-    ): AgentTaskResultWire? {
-        val key = ResultKey(executionId, taskInstanceId, taskAttempt)
-        try {
-            readFileReceipt(resultFile)?.let { return it }
-            memoryReceipts[key]?.let { return it }
-            if (awaitIfMissing && maxWaitMs > 0L) {
-                waiters[key]?.await(maxWaitMs, TimeUnit.MILLISECONDS)
-                readFileReceipt(resultFile)?.let { return it }
-                memoryReceipts[key]?.let { return it }
-            }
-            return null
-        } finally {
-            waiters.remove(key)
-            memoryReceipts.remove(key)
-        }
-    }
-
-    private fun readFileReceipt(file: File?): AgentTaskResultWire? {
-        if (file == null || !file.isFile) return null
-        val verified = resolveSafeChild(file.name) ?: return null
-        if (verified.canonicalPath != file.canonicalPath) return null
-        return runCatching {
-            val text = verified.readText(Charsets.UTF_8)
-            runPlanWireJson.decodeFromString<AgentTaskResultWire>(text)
-        }.getOrNull()
-    }
-
-    /** 仅允许普通文件名且 canonical 严格位于 [resultDir] 内，防路径穿越与符号链接逃逸。 */
-    internal fun resolveSafeChild(fileName: String): File? {
-        if (fileName.isBlank() || fileName.contains('/') || fileName.contains('\\') || fileName.contains("..")) {
-            return null
-        }
-        return runCatching {
-            val rootCanon = resultDir.canonicalFile
-            val candidate = File(rootCanon, fileName)
-            val candCanon = candidate.canonicalFile
-            val prefix = rootCanon.path.trimEnd(File.separatorChar) + File.separatorChar
-            if (candCanon.path.startsWith(prefix)) candCanon else null
-        }.getOrNull()
-    }
-
-    companion object {
-        const val ENV_RESULT_DIR = "PETIT_RESULT_DIR"
-        const val ACTIVE_TASK_FILE = "active_task.json"
-        const val STOP_SIGNAL_FILE = "stop_signal.json"
-        const val TASK_RESULT_PREFIX = "@@PETIT:TASK_RESULT@@"
-        const val DEFAULT_RECEIPT_WAIT_MS = 150L
-        private const val MAX_RETAINED_RESULT_FILES = 64
-
-        internal fun safeResultFileName(
-            executionId: String,
-            taskInstanceId: String,
-            taskAttempt: Int,
-        ): String {
-            fun clean(raw: String): String =
-                raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48).ifBlank { "x" }
-            return "res_${clean(executionId)}__${clean(taskInstanceId)}__a${taskAttempt}.json"
-        }
-    }
-}
-
-/** 将结构化线格式任务结果转为 App 权威 [TaskResult]。 */
-fun TaskOutcomeWire.toTaskResult(): TaskResult {
-    val parsedOutcome = TaskOutcome.fromWire(outcome)
-        ?: when {
-            cancelled -> TaskOutcome.CANCELLED
-            success -> TaskOutcome.SUCCEEDED
-            else -> TaskOutcome.FAILED
-        }
-    return TaskResult(
-        taskName = taskName,
-        success = parsedOutcome.isSuccess,
-        message = message,
-        taskInstanceId = taskInstanceId,
-        taskAttempt = taskAttempt,
-        outcome = parsedOutcome,
-        errorCode = errorCode,
-        causeEventId = causeEventId,
-        eventId = eventId,
-        frameworkStatus = frameworkStatus,
-        businessConfirmed = businessConfirmed,
-        displayGeneration = displayGeneration,
-        lastStage = lastStage,
-        evidence = evidence,
-    )
-}

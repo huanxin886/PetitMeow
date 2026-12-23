@@ -8,9 +8,8 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
-#include "petit/fish_onnx.hpp"
 #include "petit/image.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
 
@@ -196,6 +195,13 @@ Image build_hud_valid_mask_small(int w = 320,
                                  bool bazaar_layout = false,
                                  const CoordMapper* mapper = nullptr);
 
+// 构建内陆鱼塘专用 HUD 遮蔽掩膜（255=可分析区域, 0=HUD 屏蔽区）。
+// 保留顶栏、左上小地图与右侧动作/抛竿键遮罩不变，将左下角由整块 390×315 矩形收紧为精准圆形摇杆遮罩，
+// 释放摇杆圆外左下近岸水面，消除贴脚好鱼被矩形盲区静默吞噬。
+Image build_pond_hud_valid_mask_small(int w = 320,
+                                      int h = 180,
+                                      const CoordMapper* mapper = nullptr);
+
 // 将 320x180 水域掩膜放大到原始帧尺寸。
 Image upscale_water_mask(const ImageView& mask_small, int dst_w, int dst_h);
 
@@ -226,6 +232,11 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
                                                       const CoastalSegResult& seg,
                                                       const CoordMapper* mapper = nullptr,
                                                       const BeachSegResult* beach_seg_res = nullptr);
+
+// 仅按场景几何与帧率保护快路判断是否需要触发 beach_seg 协同（不要求 beach_seg 已加载，便于真按需懒加载）。
+bool needs_beach_seg_synergy(const ImageView& frame_bgr,
+                             const CoastalSceneSegment& base_scene,
+                             bool force_beach_seg = false);
 
 // 在已有 coastal_seg 场景上按帧率保护快路门控串行补跑 beach_seg（供双模型并行汇合后复用，严禁并发超核）。
 void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
@@ -389,7 +400,8 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
                                                bool strict_water_inside = false,
                                                bool bazaar_layout = false,
                                                double player_y_720 = 410.0,
-                                               const ImageView& exclusion_mask_small = {});
+                                               const ImageView& exclusion_mask_small = {},
+                                               bool pond_circular_joystick = false);
 
 // 瞄准期局部裁窗几何辅助：围绕目标上一帧锚点构造 720p 基准约 300x300 对齐缩放窗口，并判定是否触及窗口内缘。
 Rect compute_aim_local_crop_rect(Point anchor_xy,
@@ -416,6 +428,7 @@ struct LocalFishCropFilterOptions {
     double player_y_720 = 410.0;
     ImageView route_exclusion_mask{};
     ImageView non_fish_exclusion_mask{}; // 海钓浅滩/沙滩/码头硬排斥掩膜（320x180 单通道，命中即判无鱼）
+    bool pond_circular_joystick = false; // 内陆鱼塘启用精准圆形摇杆 HUD 有效区，不屏蔽摇杆外左下水域
 };
 
 // 瞄准期局部裁窗鱼影检测：在 crop_roi 内执行 ROI 推理并严格套用水域硬门禁映射回原图坐标。

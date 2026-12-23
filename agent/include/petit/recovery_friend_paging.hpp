@@ -63,9 +63,11 @@ bool rewind_friends_list_to_top(TaskContext& ctx,
                                 bool& out_has_pinned_banner,
                                 int max_scrolls = kMaxFriendScrolls);
 
-// PR #746：向上拖拽向下翻页，返回实际位移（> 0 表示成功露出新好友）及翻页后行列表。
+// PR #746：向上拖拽向下翻页，返回实际位移（> 0 表示成功露出新好友）及翻页后行列表；
+// 若提供 out_after_frame，则原样移交本次翻页后的同一帧供调用方复用，避免二次截屏产生帧漂移。
 std::optional<int> scroll_friends_list_down(TaskContext& ctx,
                                             const std::vector<FriendListRow>& before,
-                                            std::vector<FriendListRow>& out_after);
+                                            std::vector<FriendListRow>& out_after,
+                                            Image* out_after_frame = nullptr);
 
 } // namespace petit

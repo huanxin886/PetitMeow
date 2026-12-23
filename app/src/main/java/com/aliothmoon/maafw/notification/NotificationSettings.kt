@@ -14,8 +14,9 @@ import com.aliothmoon.preferences.PrefSchema
  * `@PrefSchema` 按字段类型选 preferencesKey，布尔以 "true"/"false" 文本落盘，
  * 改默认值不会让老数据变成非法值
  *
- * **凭据是明文**：与 `AppSettings.wakeCredential` 同一处境，加密只能把明文在内存里
- * 晚出现一会儿，挡不住能读到 app 私有目录的攻击者；导出配置时要清空这一整份
+ * **敏感凭据落盘加密**：渠道密钥、Token、密码与自定义 Webhook URL/Headers 经
+ * [com.aliothmoon.maafw.security.CredentialCipher]（Android Keystore AES-256-GCM）加密后落盘；
+ * QQ Bot 与微信 ClawBot 令牌另行隔离于独立加密 SharedPreferences；导出配置时仍须排除全部凭据。
  */
 @PrefSchema(name = "NotificationSettings")
 data class NotificationSettings(
@@ -47,6 +48,8 @@ data class NotificationSettings(
     @PrefKey(default = "false") val includeLogDetails: String = "false",
     /** 完成推送附带结束时的画面；默认关：屏上可能有账号信息 */
     @PrefKey(default = "false") val attachScreenshot: String = "false",
+    /** 完成推送附带截图时自动涂黑右下角游戏 UID；默认开，保护群聊场景隐私，开启时脱敏失败 fail-closed 绝不外发原图 */
+    @PrefKey(default = "true") val maskNotificationScreenshotUid: String = "true",
 
     /** 已启用渠道的 id，逗号分隔；顺序即发送顺序 */
     @PrefKey(default = "") val enabledProviders: String = "",
@@ -120,4 +123,20 @@ data class NotificationSettings(
     @PrefKey(default = "false") val starOrderQuietEnabled: String = "false",
     /** 星订单多段免打扰时段（#1268）：逗号分隔的 `from-until` 小时段（支持跨午夜，如 `23-8,12-14`） */
     @PrefKey(default = "23-8") val starOrderQuietPeriods: String = "23-8",
+    /** Phase U3：统一通知策略 JSON（任务白/黑名单、节流/合并、全局免打扰、单渠道覆写与模板配置） */
+    @PrefKey(default = "") val unifiedPolicyJson: String = "",
+    /** Phase U3：一轮任务启动时是否推送 RUN_STARTED 通知（默认关闭，兼容旧行为） */
+    @PrefKey(default = "false") val sendOnStart: String = "false",
+    /** Phase U3：看门狗/风控/过热告警是否同步外推（默认关闭，仅系统通知，兼容旧行为） */
+    @PrefKey(default = "false") val externalAlertPushEnabled: String = "false",
+    /** Phase U3：达到运行时长上限停机时是否同步外推（默认关闭，仅系统通知，兼容旧行为） */
+    @PrefKey(default = "false") val externalTimeLimitPushEnabled: String = "false",
+    /** Phase U3：统一通知品牌前缀（默认 PetitMeow，可由用户自定义） */
+    @PrefKey(default = "PetitMeow") val brandPrefix: String = "PetitMeow",
+    /** Phase U3：通用通知模板预设（default / compact / detailed / custom） */
+    @PrefKey(default = "default") val templatePreset: String = "default",
+    /** Phase U3：自定义标题模板（仅 preset=custom 时生效） */
+    @PrefKey(default = "") val customTitleTemplate: String = "",
+    /** Phase U3：自定义正文模板（仅 preset=custom 时生效） */
+    @PrefKey(default = "") val customBodyTemplate: String = "",
 )

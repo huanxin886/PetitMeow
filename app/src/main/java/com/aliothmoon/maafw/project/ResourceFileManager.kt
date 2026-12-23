@@ -3,6 +3,8 @@ package com.aliothmoon.maafw.project
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
+import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import timber.log.Timber
 import java.io.EOFException
 import java.io.File
@@ -274,9 +276,14 @@ class ResourceFileManager(
         ensureNoMedia(base)
         customBaseFile.delete()
         PiManifest.writeAtomically(installedManifestFile, bundled)
-        rootsFile.writeText(bundled.rootEntries.joinToString("\n"), Charsets.UTF_8)
-        sourceFile.writeText(PiInstaller.SOURCE_BUNDLED, Charsets.UTF_8)
-        markerFile.writeText(bundledMarker(), Charsets.UTF_8)
+        writePiMetadataAtomically(rootsFile, bundled.rootEntries.joinToString("\n"))
+        writePiMetadataAtomically(sourceFile, PiInstaller.SOURCE_BUNDLED)
+        writePiMetadataAtomically(markerFile, bundledMarker())
+        HotfixOverlayManager.retireIfSupersededByBundled(
+            baseDir = base,
+            currentBundledSha = bundled.manifestSha256,
+            currentBundledVersion = HotfixOverlayManager.readBundledVersionFromPiRoot(piRoot),
+        )
 
         ResourceOperationResult(
             action = ACTION_SYNC_BUNDLED,
@@ -339,15 +346,15 @@ class ResourceFileManager(
         val existingRoots = readRoots(rootsFile).toMutableSet()
         missingEntries.forEach { existingRoots += it.path.substringBefore('/') }
         if (existingRoots.isNotEmpty()) {
-            rootsFile.writeText(existingRoots.joinToString("\n"), Charsets.UTF_8)
+            writePiMetadataAtomically(rootsFile, existingRoots.joinToString("\n"))
         }
 
         val sourceAfter = if (sourceBefore == ResourceSource.CUSTOM) {
-            File(base, PiManifest.CUSTOM_BASE_VERSION_NAME).writeText(bundled.manifestSha256, Charsets.UTF_8)
+            writePiMetadataAtomically(File(base, PiManifest.CUSTOM_BASE_VERSION_NAME), bundled.manifestSha256)
             ResourceSource.CUSTOM
         } else if (sourceBefore == ResourceSource.NOT_INSTALLED && File(piRoot, INTERFACE_JSON).isFile) {
-            File(base, PiInstaller.PI_SOURCE_NAME).writeText(PiInstaller.SOURCE_BUNDLED, Charsets.UTF_8)
-            File(base, PiInstaller.PI_MARKER_NAME).writeText(bundledMarker(), Charsets.UTF_8)
+            writePiMetadataAtomically(File(base, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_BUNDLED)
+            writePiMetadataAtomically(File(base, PiInstaller.PI_MARKER_NAME), bundledMarker())
             ResourceSource.BUNDLED
         } else {
             sourceBefore
@@ -668,22 +675,20 @@ class ResourceFileManager(
     }
 
     private fun writeStreamAtomically(outFile: File, input: InputStream, buffer: ByteArray) {
-        outFile.parentFile?.mkdirs()
-        val tmp = File(outFile.parentFile, ".${outFile.name}.sync.tmp")
-        try {
-            tmp.outputStream().use { out ->
-                copyWithBuffer(input, out, buffer)
+        val res = AtomicFileStore.writeStreamAtomic(
+            target = outFile,
+            maintainBackup = false,
+            allowEmpty = true,
+        ) { out ->
+            copyWithBuffer(input, out, buffer)
+            true
+        }
+        if (!res.ok) {
+            when (val cause = res.cause) {
+                is IOException -> throw cause
+                is RuntimeException -> throw cause
+                else -> throw IOException(res.errorMessage ?: "Failed to write ${outFile.name}", cause)
             }
-            if (!tmp.renameTo(outFile)) {
-                outFile.delete()
-                if (!tmp.renameTo(outFile)) {
-                    tmp.copyTo(outFile, overwrite = true)
-                    tmp.delete()
-                }
-            }
-        } catch (t: Throwable) {
-            tmp.delete()
-            throw t
         }
     }
 
@@ -770,6 +775,12 @@ class ResourceFileManager(
                 val name = child.name
                 name.startsWith("pi.staging.") ||
                     name.startsWith("pi.backup.") ||
+                    name.startsWith("pi.hotfix.staging.") ||
+                    name.startsWith("pi.hotfix.backup.") ||
+                    name.startsWith("pi.hotfix.retire.") ||
+                    name.startsWith("pi.model-hotfix.staging.") ||
+                    name.startsWith("pi.model-hotfix.backup.") ||
+                    name.startsWith("pi.model-hotfix.retire.") ||
                     name == LEGACY_FINGERPRINT_NAME ||
                     (name.startsWith("pi.") && name.endsWith(".tmp"))
             }

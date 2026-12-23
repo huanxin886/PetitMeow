@@ -1,0 +1,117 @@
+{
+  "MapInit_TerrainSource": {
+    "$use": "map_terrain_source",
+    "$vars": {
+      "node": "PetitIslandMapInit"
+    }
+  },
+  "MapUpdate_TerrainSource": {
+    "$use": "map_terrain_source",
+    "$vars": {
+      "node": "PetitIslandMapUpdate"
+    },
+    "description": "同「初始化岛屿地图」的地形来源选项。",
+    "cases": [
+      {
+        "name": "a_plus_b",
+        "label": "A+B 扫图 + 缓存地形（推荐）"
+      },
+      {
+        "name": "a_only",
+        "label": "A 仅截图扫图"
+      },
+      {
+        "name": "b_only",
+        "label": "B 仅缓存地形（只能寻路）"
+      }
+    ]
+  },
+  "MapInit_SweepMode": {
+    "$use": "map_sweep_mode",
+    "$vars": {
+      "node": "PetitIslandMapInit"
+    }
+  },
+  "MapInit_PreserveOverrides": {
+    "$kind": "switch",
+    "label": "保留已有手动覆写",
+    "description": "重新初始化同一岛屿时保留用户已绘制的采集/排除区域与手动树木标注。",
+    "node": "PetitIslandMapInit",
+    "param": "preserve_overrides",
+    "labels": [
+      "开启（推荐）",
+      "关闭（重置覆写）"
+    ]
+  },
+  "MapInit_AssumeMinZoom": {
+    "$use": "map_assume_min_zoom",
+    "$vars": {
+      "node": "PetitIslandMapInit"
+    }
+  },
+  "MapInit_ManualZoomGraceS": {
+    "$use": "map_manual_zoom_grace_s",
+    "$vars": {
+      "node": "PetitIslandMapInit"
+    }
+  },
+  "MapInit_FallbackName": {
+    "$kind": "input",
+    "label": "岛屿默认名称（OCR 兜底）",
+    "description": "当大地图标题 OCR 未能识别出星球/岛屿名时使用的本地缓存默认名称，默认 island。",
+    "node": "PetitIslandMapInit",
+    "param": "fallback_island_name",
+    "input_label": "兜底名称",
+    "pipeline_type": "string",
+    "default": "island",
+    "verify": "^[a-zA-Z0-9_一-龥-]{1,32}$",
+    "pattern_msg": "请输入 1 到 32 位中英文、数字、下划线或短横线"
+  },
+  "MapInit_SaveDebugTiles": {
+    "$use": "map_save_debug_tiles",
+    "$vars": {
+      "node": "PetitIslandMapInit"
+    }
+  },
+  "MapUpdate_SaveDebugTiles": {
+    "$use": "map_save_debug_tiles",
+    "$vars": {
+      "node": "PetitIslandMapUpdate"
+    },
+    "description": "开启后将增量扫图捕获的每张原始分段截图及行列清单保存至岛屿缓存目录下的 debug_tiles 子目录。"
+  },
+  "MapUpdate_IslandId": {
+    "$kind": "input",
+    "label": "指定岛屿 ID（可选）",
+    "description": "留空则按当前大地图视觉指纹自动匹配已有缓存；填写时仅允许字母、数字、下划线或短横线。",
+    "node": "PetitIslandMapUpdate",
+    "param": "island_id",
+    "input_label": "岛屿 ID（留空自动识别）",
+    "pipeline_type": "string",
+    "default": "",
+    "verify": "^([a-zA-Z0-9_-]{1,64})?$",
+    "pattern_msg": "请留空或输入 1 到 64 位英文字母、数字、下划线或短横线"
+  },
+  "MapUpdate_SweepMode": {
+    "$use": "map_sweep_mode",
+    "$vars": {
+      "node": "PetitIslandMapUpdate"
+    },
+    "label": "更新扫图策略模式",
+    "description": "区域负荷最大放大逐格拼接（PR #54）自动开启右上角「区域负荷显示」、放大至最大档（+）并逐格拼接刷新；亦可切换为四边见海自适应扫图或固定行列蛇形扫图。"
+  },
+  "MapUpdate_AssumeMinZoom": {
+    "$use": "map_assume_min_zoom",
+    "$vars": {
+      "node": "PetitIslandMapUpdate"
+    },
+    "description": "仅影响无障碍单指模式：开启后跳过手动双指捏合等待直接扫图。"
+  },
+  "MapUpdate_ManualZoomGraceS": {
+    "$use": "map_manual_zoom_grace_s",
+    "$vars": {
+      "node": "PetitIslandMapUpdate"
+    },
+    "description": "无障碍单指模式下等待手动双指缩放大地图的秒数，范围 0–30，默认 8。"
+  }
+}

@@ -29,6 +29,7 @@ object SettingsSections {
     const val DURATION = "settings.duration"
     const val NOTIFICATION = "settings.notification"
     const val LOG = "settings.log"
+    const val TOOLS = "settings.tools"
     const val BACKUP = "settings.backup"
     const val PI = "settings.pi"
     const val MCP = "settings.mcp"
@@ -69,18 +70,26 @@ object SettingAnchors {
     const val EXPORT_CONFIG = "backup.export"
     const val IMPORT_CONFIG = "backup.import"
     const val IMPORT_SHARE_CODE = "backup.share_code"
+    const val RESET_ALL_DEFAULTS = "backup.reset_all_defaults"
     const val REINSTALL_PI = "pi.reinstall"
     const val MCP_SETTINGS = "mcp.entry"
     const val AI_SETTINGS = "ai.entry"
     const val DEVICE_CONFIG_CHECK = "ai.device_config_check"
+    const val AI_INFERENCE_EP = "ai.inference_ep"
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
+    const val EXPERIMENTAL_TASKS = "experimental.tasks"
     const val FISH_DET_LUT = "experimental.fish_det_lut"
     const val FISHING_STATS = "petit.fishing_stats"
+    const val MULTI_ACCOUNT_STATS = "tools.multi_account_stats"
+    const val FLOWER_WORKBENCH = "tools.flower_workbench"
+    const val RECIPE_WORKBENCH = "tools.recipe_workbench"
+    const val REDEEM_CODES = "tools.redeem_codes"
     const val BACKEND = "other.backend"
     const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
     const val VIRTUAL_DISPLAY_FOCUS_BOOST = "other.virtual_display_focus_boost"
     const val RESOLUTION = "other.resolution"
+    const val VOLUME_ESTOP = "other.volume_estop"
     const val PREVIEW_SMOOTHNESS = "other.preview_smoothness"
     const val PIP_ON_HOME = "other.pip"
     const val TELEMETRY = "other.telemetry"
@@ -160,16 +169,17 @@ object SettingSearchIndex {
     private fun section(key: String, titleRes: Int) = SettingLocation.Section(key, uiTextOf(titleRes))
 
     private val userGuide = section(SettingsSections.USER_GUIDE, R.string.settings_section_user_guide)
-    private val update = section(SettingsSections.UPDATE, R.string.settings_section_update)
     private val display = section(SettingsSections.DISPLAY, R.string.settings_section_display_notifications)
+    private val taskSettings = section(SettingsSections.DURATION, R.string.settings_group_task)
     private val log = section(SettingsSections.LOG, R.string.settings_section_log_diagnostics)
-    private val backup = section(SettingsSections.BACKUP, R.string.settings_section_data_backup)
-    private val pi = section(SettingsSections.PI, R.string.settings_section_pi)
-    private val mcp = section(SettingsSections.MCP, R.string.mcp_settings_title)
+    private val tools = section(SettingsSections.TOOLS, R.string.settings_section_tools)
+    private val backup = section(SettingsSections.BACKUP, R.string.settings_section_resources_config_update)
+    private val pi = section(SettingsSections.PI, R.string.settings_section_developer_mode)
+    private val mcp = section(SettingsSections.MCP, R.string.settings_section_developer_mode)
     private val ai = section(SettingsSections.AI, R.string.settings_section_performance_inference)
     private val experimental = section(SettingsSections.EXPERIMENTAL, R.string.settings_section_experimental)
     private val other = section(SettingsSections.OTHER, R.string.settings_section_runtime_permissions)
-    private val about = section(SettingsSections.ABOUT, R.string.settings_section_update_about)
+    private val about = section(SettingsSections.ABOUT, R.string.settings_about)
 
     private val notificationPage = SettingLocation.Page(
         Routes.NOTIFICATION_SETTINGS,
@@ -179,11 +189,6 @@ object SettingSearchIndex {
     private val wallpaperPage = SettingLocation.Page(
         Routes.WALLPAPER,
         listOf(uiTextOf(R.string.nav_settings), uiTextOf(R.string.wallpaper_title)),
-    )
-
-    private val fishingStatsPage = SettingLocation.Page(
-        Routes.FISHING_STATS,
-        listOf(uiTextOf(R.string.settings_petit_section), uiTextOf(R.string.fishing_stats_title)),
     )
 
     private fun entry(
@@ -204,27 +209,28 @@ object SettingSearchIndex {
 
     val staticEntries: List<SettingSearchEntry> = listOf(
         entry(R.string.settings_section_user_guide, userGuide, SettingAnchors.USER_GUIDE, keywordsRes = R.string.search_keywords_user_guide),
-        entry(R.string.settings_update_auto_check, about, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
-        entry(R.string.settings_update_auto_download, about, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
+        entry(R.string.settings_update_auto_check, backup, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
+        entry(R.string.settings_update_auto_download, backup, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
         entry(R.string.settings_log_debug, log, SettingAnchors.LOG_DEBUG, R.string.settings_log_debug_desc),
         entry(R.string.settings_log_info, log, SettingAnchors.LOG_INFO, R.string.settings_log_info_desc),
         entry(R.string.settings_log_warn, log, SettingAnchors.LOG_WARN, R.string.settings_log_warn_desc),
         entry(R.string.log_archive_title, log, SettingAnchors.RUN_LOG_ARCHIVE, R.string.settings_log_archive_desc),
         entry(R.string.app_log_title, log, SettingAnchors.APP_LOG, R.string.settings_log_error_desc),
         entry(R.string.log_export_title, log, SettingAnchors.EXPORT_LOGS, R.string.settings_log_export_desc),
-        entry(R.string.settings_debug_mode, log, SettingAnchors.DEBUG_MODE, R.string.settings_debug_mode_desc),
+        entry(R.string.settings_debug_mode, pi, SettingAnchors.DEBUG_MODE, R.string.settings_debug_mode_desc),
         entry(R.string.settings_save_on_error, log, SettingAnchors.SAVE_ON_ERROR),
         entry(R.string.settings_theme, display, SettingAnchors.THEME, keywordsRes = R.string.search_keywords_theme),
         entry(R.string.settings_theme_style, display, SettingAnchors.THEME_STYLE, R.string.ui_style_picker_hint, R.string.ui_style_search_keywords),
         entry(R.string.settings_ui_scale, display, SettingAnchors.UI_SCALE, R.string.settings_ui_scale_desc, R.string.search_keywords_ui_scale),
         entry(R.string.wallpaper_title, display, SettingAnchors.WALLPAPER, R.string.wallpaper_desc, R.string.search_keywords_wallpaper),
         entry(R.string.settings_language, display, SettingAnchors.LANGUAGE, keywordsRes = R.string.search_keywords_language),
-        entry(R.string.settings_duration_limit_enabled, other, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
-        entry(R.string.queue_resilience_continue_on_failure_title, other, SettingAnchors.CONTINUE_ON_FAILURE, R.string.queue_resilience_continue_on_failure_desc, R.string.search_keywords_continue_on_failure),
+        entry(R.string.settings_duration_limit_enabled, taskSettings, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
+        entry(R.string.queue_resilience_continue_on_failure_title, taskSettings, SettingAnchors.CONTINUE_ON_FAILURE, R.string.queue_resilience_continue_on_failure_desc, R.string.search_keywords_continue_on_failure),
         entry(R.string.notification_settings_title, display, SettingAnchors.NOTIFICATION_SETTINGS, keywordsRes = R.string.search_keywords_notification),
         entry(R.string.config_export_title, backup, SettingAnchors.EXPORT_CONFIG, R.string.config_export_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_title, backup, SettingAnchors.IMPORT_CONFIG, R.string.config_import_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_share_code_title, backup, SettingAnchors.IMPORT_SHARE_CODE, R.string.config_import_share_code_desc, R.string.search_keywords_backup),
+        entry(R.string.settings_reset_all_defaults, backup, SettingAnchors.RESET_ALL_DEFAULTS, R.string.settings_reset_all_defaults_summary, R.string.search_keywords_backup),
         entry(R.string.pi_reinstall_title, pi, SettingAnchors.REINSTALL_PI, R.string.pi_reinstall_desc),
         entry(R.string.mcp_settings_entry_title, mcp, SettingAnchors.MCP_SETTINGS, R.string.mcp_settings_entry_desc),
         entry(R.string.ai_settings_entry_title, ai, SettingAnchors.AI_SETTINGS, R.string.ai_settings_entry_desc),
@@ -234,6 +240,13 @@ object SettingSearchIndex {
             SettingAnchors.DEVICE_CONFIG_CHECK,
             R.string.settings_device_config_check_desc,
             R.string.search_keywords_device_config,
+        ),
+        entry(
+            R.string.settings_ai_ep_title,
+            ai,
+            SettingAnchors.AI_INFERENCE_EP,
+            R.string.settings_ai_ep_desc,
+            R.string.search_keywords_ai_inference,
         ),
         entry(
             R.string.settings_ai_threads_title,
@@ -250,13 +263,30 @@ object SettingSearchIndex {
             R.string.search_keywords_ai_inference,
         ),
         entry(
+            R.string.settings_experimental_tasks_title,
+            experimental,
+            SettingAnchors.EXPERIMENTAL_TASKS,
+            R.string.settings_experimental_tasks_desc,
+            R.string.search_keywords_experimental_tasks,
+        ),
+        entry(
             R.string.settings_fish_det_lut_title,
             experimental,
             SettingAnchors.FISH_DET_LUT,
             R.string.settings_fish_det_lut_enable_desc,
             R.string.search_keywords_fish_det_lut,
         ),
-        entry(R.string.fishing_stats_entry_title, fishingStatsPage, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
+        entry(R.string.fishing_stats_entry_title, tools, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
+        entry(R.string.account_multi_toggle_title, tools, SettingAnchors.MULTI_ACCOUNT_STATS, R.string.account_multi_toggle_desc),
+        entry(R.string.flower_workbench_title, tools, SettingAnchors.FLOWER_WORKBENCH, R.string.flower_workbench_summary),
+        entry(
+            R.string.recipe_workbench_title,
+            tools,
+            SettingAnchors.RECIPE_WORKBENCH,
+            R.string.recipe_workbench_subtitle,
+            R.string.recipe_workbench_search_keywords,
+        ),
+        entry(R.string.redeem_sync_entry_title, tools, SettingAnchors.REDEEM_CODES, R.string.redeem_sync_entry_desc),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),
         entry(
             R.string.settings_preserve_root_privilege,
@@ -273,6 +303,7 @@ object SettingSearchIndex {
             R.string.search_keywords_vd_focus_boost,
         ),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
+        entry(R.string.settings_volume_estop, other, SettingAnchors.VOLUME_ESTOP, R.string.settings_volume_estop_summary),
         entry(
             R.string.settings_preview_smoothness_title,
             experimental,
@@ -336,7 +367,7 @@ object SettingSearchIndex {
         }
         addOptions(
             globalOptions.filterNot { it.name in grouped },
-            SettingLocation.Section(SettingsSections.PI_GLOBAL, uiTextOf(R.string.settings_section_global_option)),
+            SettingLocation.Section(SettingsSections.PI_GLOBAL, uiTextOf(R.string.settings_group_task)),
             SettingsSections.PI_GLOBAL,
         )
         addOptions(

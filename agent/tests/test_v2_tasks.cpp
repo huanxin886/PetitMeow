@@ -28,7 +28,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
-#include "../src/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 namespace petit::detail {
 double reticle_deadbeat_axis(double stick_720, double err_720, double gain);
@@ -424,9 +424,10 @@ PETIT_TEST(TemplateHudProbeMobileRodCastGlyphFallback) {
     const petit::Point wheel = mapper.point("tool_wheel");
     const petit::Point cast = mapper.point("cast_button");
 
-    // 1) 正例：暗绿水面 + tool_wheel 米白底圆 + cast_button 分节弯竿(/)与顶部细鱼线
+    // 1) 正例：暗绿水面 + tool_wheel 米白底圆（含中心深色工具图标笔画）+ cast_button 分节弯竿(/)与顶部细鱼线
     petit::Image rod_frame = blank_frame(32, 62, 28);
     draw_disc(rod_frame, wheel.x, wheel.y, 42, 220, 236, 240);
+    draw_disc(rod_frame, wheel.x, wheel.y, 10, 62, 72, 82);
     // 顶部细鱼线 + 左上浮漂圆点
     draw_disc(rod_frame, cast.x - 34, cast.y - 30, 3, 226, 236, 238);
     draw_seg(rod_frame, cast.x - 34, cast.y - 26, cast.x - 16, cast.y - 20, 1);
@@ -447,9 +448,16 @@ PETIT_TEST(TemplateHudProbeMobileRodCastGlyphFallback) {
     EXPECT_FALSE(probe.is_rod_equipped(no_wheel.view(), mapper));
     EXPECT_FALSE(probe.is_idle_hud(no_wheel.view(), mapper));
 
-    // 3) 负例：tool_wheel 存在但 cast_button 为斜向 \ 双段斧头图标必须返回 false
+    // 3) 负例：tool_wheel 位置仅有纯米白波点圆（无内部深色图标笔画，模拟庭院米白地砖）必须返回 false
+    petit::Image polka_dot = rod_frame;
+    draw_disc(polka_dot, wheel.x, wheel.y, 42, 220, 236, 240);
+    EXPECT_FALSE(probe.is_rod_equipped(polka_dot.view(), mapper));
+    EXPECT_FALSE(probe.is_idle_hud(polka_dot.view(), mapper));
+
+    // 4) 负例：tool_wheel 存在（含深色图标）但 cast_button 为斜向 \ 双段斧头图标必须返回 false
     petit::Image axe_frame = blank_frame(32, 62, 28);
     draw_disc(axe_frame, wheel.x, wheel.y, 42, 220, 236, 240);
+    draw_disc(axe_frame, wheel.x, wheel.y, 10, 62, 72, 82);
     draw_seg(axe_frame, cast.x - 26, cast.y - 18, cast.x - 6, cast.y + 2, 10);
     draw_seg(axe_frame, cast.x + 4, cast.y + 6, cast.x + 28, cast.y + 30, 5);
     EXPECT_FALSE(probe.is_rod_equipped(axe_frame.view(), mapper));
@@ -1391,8 +1399,8 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(guard.active_count(), 0);
 
-        // 2. 单指浮标瞄准与干岸取消：在 Accessibility 单指模式下仅用 contact 0，
-        // 瞄准阶段留在 Anti-Windup 安全半径内，红圈取消阶段沿干岸半球探红（<= 142px）后安全松手。
+        // 2. 单指浮标瞄准与红球取消（Run 82）：在 Accessibility 单指模式下仅用 contact 0，
+        // 瞄准阶段留在 Anti-Windup 安全半径内，取消阶段平滑拖入 cast_cancel (1136,360)（半径 <= 172px）确认后安全松手。
         bool saw_down = false;
         bool saw_up = false;
         int move_count = 0;
@@ -1401,7 +1409,7 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
             if (e.op == "down") saw_down = true;
             if (e.op == "move") {
                 ++move_count;
-                EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= 145.0);
+                EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= 172.0);
             }
             if (e.op == "up") saw_up = true;
         }
@@ -1461,15 +1469,27 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
         EXPECT_EQ(starbay_misclicks, 0);
     }
 
-    // 2. 工具栏展开（(960,40,150,220) 帧差 >= 18）允许点击 wheel_rod；WaitBite 外圈金环兜底触发收线。
+    // 2. 工具栏展开（(960,40,150,220) 帧差 >= 18）允许点击 wheel_rod；WaitBite 由黄钩气泡图标触发收线。
     {
         FakeClock clock;
         MockTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
-        petit::BiteDetector bite; // 故意不加载模板，仅验证金环兜底！
+        petit::Image bite_tpl(21, 22, 3);
+        bite_tpl.fill_bgr(30, 45, 60);
+        for (int y = 2; y < 20; ++y) {
+            for (int x = 2; x < 19; ++x) {
+                const int r2 = (x - 10) * (x - 10) + (y - 11) * (y - 11);
+                if (r2 <= 64 && r2 >= 16) bite_tpl.set_bgr(x, y, 30, 200, 252);
+                else if (r2 < 16) bite_tpl.set_bgr(x, y, 20, 30, 45);
+            }
+        }
+        bite_tpl.fill_rect_bgr({8, 3, 5, 9}, 80, 230, 255);
+        bite_tpl.fill_rect_bgr({9, 14, 3, 3}, 15, 20, 30);
+        petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl, 1.0));
         UnequippedHud hud;
-        int stage = 0; // 0=pre, 1=expanded, 2=casting_done, 3=gold_ring_bite, 4..=caught_idle
+        int stage = 0; // 0=pre, 1=expanded, 2=casting_done, 3=icon_bite, 4..=caught_idle
         ScriptFrameSource frames{[&](int) {
             auto img = blank_frame(86, 63, 11);
             if (stage == 0) {
@@ -1489,10 +1509,10 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
             if (stage == 2) {
                 stage = 3;
                 img.set_bgr(0, 0, 0, 0, 0);
-                for (int y = 440; y <= 612; ++y) {
-                    for (int x = 1046; x <= 1218; ++x) {
-                        const double d = std::hypot(x - 1132, y - 526);
-                        if (d >= 69.0 && d <= 80.0) img.set_bgr(x, y, 75, 225, 252);
+                for (int y = 0; y < bite_tpl.height(); ++y) {
+                    for (int x = 0; x < bite_tpl.width(); ++x) {
+                        const auto* p = bite_tpl.ptr(x, y);
+                        img.set_bgr(620 + x, 310 + y, p[0], p[1], p[2]);
                     }
                 }
                 return img;
@@ -3259,9 +3279,9 @@ PETIT_TEST(V034ClassicPreservesP0RedReticleAnd1080pScale) {
     // 1080p (1.5x) 抛竿摇杆真实圆心对齐 #712 实测 (1132*1.5=1698, 526*1.5=789)
     EXPECT_NEAR(tb.downs.front().x, static_cast<int>(std::lround(1132.0 * 1.5)), 2.0);
     EXPECT_NEAR(tb.downs.front().y, static_cast<int>(std::lround(526.0 * 1.5)), 2.0);
-    // 暗红叉已属无效红圈：所有移动（若有）须留在 1080p 缩放后的干岸探红安全半径内，并干净松手。
+    // 暗红叉且盘内无强红球（<500px）：Run 82 取消段平滑拖入 1080p 缩放后的 cast_cancel 包络（<= 172*1.5px）并干净松手。
     for (const auto& m : tb.moves) {
-        EXPECT_TRUE(std::hypot(m.x - tb.downs.front().x, m.y - tb.downs.front().y) <= 145.0 * 1.5 + 2.0);
+        EXPECT_TRUE(std::hypot(m.x - tb.downs.front().x, m.y - tb.downs.front().y) <= 172.0 * 1.5 + 2.0);
     }
     EXPECT_EQ(guard.active_count(), 0);
 }
@@ -4552,7 +4572,7 @@ PETIT_TEST(R20ObliqueFootTravelProgressGuardLR) {
             EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
 
             // 先直接核验 0s 与 3.8s 合成帧经真实 ORB 匹配确呈“curved 弧线抵消 (<=14px/s) + 脚底高速斜移 (>=30px/s)”
-            // 手机端左上 HUD 与左下摇杆固定在左侧、动作键在右下，故左海取 430px、右海取 250px 使双侧有效海面均 >=16% 且留足 156px 斜移窗口。
+            // 手机端左上 HUD 与左下摇杆固定在左侧、动作键在右下，故左海取 430px、右海取 335px 使双侧有效海面均 >=16% 且留足 156px 斜移窗口。
             const int oblique_sea_w = (side == petit::OceanSide::Left) ? 430 : 250;
             {
                 const petit::Image f0 = make_transformed_shore(side, mapper, 0.0, 0.0, 0.0, 6, oblique_sea_w);

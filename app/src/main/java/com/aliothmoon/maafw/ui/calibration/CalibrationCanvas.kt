@@ -29,12 +29,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.calibration.CalibrationIconKind
 import com.aliothmoon.maafw.calibration.CalibrationOverlayShape
 import com.aliothmoon.maafw.calibration.CalibrationVisualCatalog
@@ -43,6 +45,7 @@ import com.aliothmoon.maafw.calibration.PixelRect
 import com.aliothmoon.maafw.calibration.SafeInsetsPx
 import com.aliothmoon.maafw.calibration.SlotKind
 import com.aliothmoon.maafw.calibration.SlotVisualSpec
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -119,24 +122,33 @@ fun CalibrationCanvas(
         return Triple(totalScale, originX, originY)
     }
 
+    val canvasDesc = stringResource(
+        R.string.a11y_calibration_canvas_desc,
+        latestSlotKind.name,
+        String.format(Locale.ROOT, "%.1f", zoom),
+    )
+    val zoomInLabel = stringResource(R.string.a11y_canvas_zoom_in)
+    val zoomOutLabel = stringResource(R.string.a11y_canvas_zoom_out)
+    val resetViewLabel = stringResource(R.string.a11y_canvas_reset_view)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF101216))
             .semantics {
                 // U10：为非触控无障碍服务提供标定画布语义描述与缩放/重置快捷动作
-                contentDescription = "Calibration canvas (${latestSlotKind.name}, zoom=${"%.1f".format(zoom)}x)"
+                contentDescription = canvasDesc
                 customActions = listOf(
-                    CustomAccessibilityAction("Zoom in") {
+                    CustomAccessibilityAction(zoomInLabel) {
                         zoom = (zoom * 1.25f).coerceIn(1f, 6f)
                         true
                     },
-                    CustomAccessibilityAction("Zoom out") {
+                    CustomAccessibilityAction(zoomOutLabel) {
                         zoom = (zoom / 1.25f).coerceIn(1f, 6f)
                         if (zoom <= 1.01f) pan = Offset.Zero
                         true
                     },
-                    CustomAccessibilityAction("Reset view") {
+                    CustomAccessibilityAction(resetViewLabel) {
                         zoom = 1f
                         pan = Offset.Zero
                         true

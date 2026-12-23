@@ -27,11 +27,7 @@ Result<std::filesystem::path> island_dir_path(const std::filesystem::path& pi_ro
 // 枚举 <piRoot>/cache/islands/ 下全部合法岛屿目录名（按字典序）。
 std::vector<std::string> list_cached_island_ids(const std::filesystem::path& pi_root);
 
-// 原子落盘（写同目录临时文件后替换目标，Windows/POSIX 均安全无半写入）。
-Result<bool> atomic_write_bytes(const std::filesystem::path& path,
-                                const std::uint8_t* data,
-                                std::size_t size);
-Result<bool> atomic_write_text(const std::filesystem::path& path, std::string_view text);
+// 原子替换临时文件至目标（薄委托 L0 common::atomic_replace_file）。
 Result<bool> atomic_replace_file(const std::filesystem::path& src,
                                  const std::filesystem::path& dst);
 

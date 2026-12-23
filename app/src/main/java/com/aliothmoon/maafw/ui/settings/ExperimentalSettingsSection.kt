@@ -84,6 +84,22 @@ internal fun ExperimentalSettingsSection(
         revealToken = sectionRevealToken(SettingsSections.EXPERIMENTAL),
         initialExpanded = false,
     ) {
+        SettingSearchTarget(SettingAnchors.EXPERIMENTAL_TASKS) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_experimental_tasks_title),
+                description = stringResource(R.string.settings_experimental_tasks_desc),
+                checked = settingsState.experimentalTasksEnabled,
+                enabled = !locked,
+                onCheckedChange = { enabled ->
+                    onSettingsIntent(
+                        SettingsIntent.SetExperimentalTasksEnabled(
+                            enabled = enabled,
+                            configurationLocked = locked,
+                        ),
+                    )
+                },
+            )
+        }
         SettingSearchTarget(SettingAnchors.FISH_DET_LUT) {
             MaaExpandableSettingRow(
                 title = stringResource(R.string.settings_fish_det_lut_title),

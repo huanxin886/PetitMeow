@@ -7,9 +7,7 @@ import android.content.Intent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.context.GlobalContext
 import timber.log.Timber
 
@@ -74,10 +72,7 @@ suspend fun resyncScheduleAlarms(
     alarms: ScheduleAlarmManager,
     reason: String,
 ) {
-    val loaded = withTimeoutOrNull(STORE_READY_TIMEOUT_MS) {
-        store.isLoaded.first { it }
-    }
-    if (loaded == null) {
+    if (!store.awaitLoaded(STORE_READY_TIMEOUT_MS)) {
         Timber.w("Timed out reading schedule rules; skipping reschedule (%s)", reason)
         return
     }

@@ -1,9 +1,15 @@
 package com.aliothmoon.maafw.notification
 
 import androidx.compose.runtime.Immutable
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.stats.serverGameDayKey
+import io.github.huanxin886.petitmeow.core.notification.DomainSection
+import io.github.huanxin886.petitmeow.core.notification.QuietPeriod
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * #1268 星订单单段免打扰时间窗（左闭右开 `[fromHour, untilHour)`，支持跨午夜如 `23..8`）。
@@ -29,7 +35,13 @@ data class StarOrderQuietPeriod(
 
     fun encode(): String = "$fromHour-$untilHour"
 
+    /** 升级转换为全局通用的 [QuietPeriod]，保持跨午夜时间窗语义完全一致。 */
+    fun toCoreQuietPeriod(): QuietPeriod = QuietPeriod(fromHour, untilHour)
+
     companion object {
+        fun fromCoreQuietPeriod(period: QuietPeriod): StarOrderQuietPeriod =
+            StarOrderQuietPeriod(period.fromHour, period.untilHour)
+
         fun parse(token: String): StarOrderQuietPeriod? {
             val parts = token.trim().split("-")
             if (parts.size != 2) return null
@@ -137,11 +149,72 @@ sealed interface StarOrderFilterOutcome {
     data class Matched(val quote: StarOrderQuote) : StarOrderFilterOutcome
 }
 
+/** 星订单报价本地化文案包（纯 Kotlin，可由 [ReportLabels] 与字符串资源解析，消除硬编码中文）。 */
+@Immutable
+data class StarOrderQuoteLabels(
+    val sectionTitle: String = "Star Order",
+    val unknownPlanet: String = "Unknown Planet",
+    val unknownDish: String = "Unknown Dish",
+    val unknownLabel: String = "Unknown",
+    val headerFormat: String = "Quota left %1\$d · Matched %2\$d",
+    val baseRewardFormat: String = "\uD83E\uDE99 Base %1\$d",
+    val bonusFeeFormat: String = "Bonus +%1\$d",
+    val minutesFormat: String = "\u23F1 %1\$d min",
+    val stockFormat: String = "Stock %1\$s",
+    val partialNotice: String = "(Partial scan only; more orders may be available)",
+    val fieldSeparator: String = "  ",
+    val localizedRenderer: ((UiText) -> String)? = null,
+) {
+    fun formatHeader(remainingQuota: Int, matchedCount: Int): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.star_order_quote_header_fmt, remainingQuota, matchedCount),
+        ) ?: safeFormat(headerFormat, remainingQuota, matchedCount)
+
+    fun formatBaseReward(baseReward: Int): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.star_order_quote_base_reward_fmt, baseReward),
+        ) ?: safeFormat(baseRewardFormat, baseReward)
+
+    fun formatBonusFee(bonusFee: Int): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.star_order_quote_bonus_fee_fmt, bonusFee),
+        ) ?: safeFormat(bonusFeeFormat, bonusFee)
+
+    fun formatMinutes(minutes: Int): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.star_order_quote_minutes_fmt, minutes),
+        ) ?: safeFormat(minutesFormat, minutes)
+
+    fun formatStock(stockBadge: String): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.star_order_quote_stock_fmt, stockBadge),
+        ) ?: safeFormat(stockFormat, stockBadge)
+
+    private fun safeFormat(pattern: String, vararg args: Any): String =
+        runCatching { String.format(Locale.US, pattern, *args) }
+            .getOrElse { "$pattern ${args.joinToString(" ")}" }
+
+    companion object {
+        fun resolve(
+            renderText: (UiText) -> String,
+            reportLabels: ReportLabels = ReportLabels.resolve(renderText),
+        ): StarOrderQuoteLabels = StarOrderQuoteLabels(
+            sectionTitle = renderText(uiTextOf(R.string.star_order_section_title)),
+            unknownPlanet = renderText(uiTextOf(R.string.star_order_quote_unknown_planet)),
+            unknownDish = renderText(uiTextOf(R.string.star_order_quote_unknown_dish)),
+            unknownLabel = reportLabels.labelUnknown,
+            partialNotice = renderText(uiTextOf(R.string.star_order_quote_partial_notice)),
+            fieldSeparator = "  ",
+            localizedRenderer = renderText,
+        )
+    }
+}
+
 /**
- * #1268 星订单过滤与文本格式化引擎：
+ * #1268 星订单过滤与结构化区块格式化引擎：
  * - 仅统计带「接单」按钮且基础报酬在 `[minBaseReward, 1000]` 范围内的订单（不含额外加成费）；
  * - 按基础报酬从高到低排序；无符合条件订单或当日接单次数用完时静默（返回 `Quiet`）；
- * - 未知料理（`接单后揭晓`）保留下单方，无法确认库存时显示 `❓`。
+ * - 输出标准 [DomainSection.ListBlock] 并按 [StarOrderQuoteLabels] / [ReportLabels] 本地化渲染。
  */
 object StarOrderFilterEngine {
     const val HIDDEN_DISH_MARKER = "接单后揭晓"
@@ -200,55 +273,68 @@ object StarOrderFilterEngine {
         )
     }
 
-    fun formatQuoteText(
+    /** 将星订单报价转换为统一通知内核 [DomainSection.ListBlock]，便于全渠道无侵入渲染。 */
+    fun toDomainSection(
         quote: StarOrderQuote,
+        labels: StarOrderQuoteLabels = StarOrderQuoteLabels(),
         displayNameMapper: (String) -> String = { it },
-    ): String {
-        val lines = quote.orders
+    ): DomainSection.ListBlock {
+        val entries = quote.orders
             .sortedByDescending { it.baseReward }
             .mapIndexed { idx, order ->
                 val mappedSender = displayNameMapper(order.senderName).ifBlank { order.senderName }
                 val sender = when {
-                    isUnknownPlanet(order.senderName) -> "未知星球"
-                    mappedSender.isBlank() -> "未知"
+                    isUnknownPlanet(order.senderName) -> labels.unknownPlanet
+                    mappedSender.isBlank() -> labels.unknownLabel
                     else -> mappedSender
                 }
                 val hidden = isHiddenDish(order.dishName)
                 val mappedDish = displayNameMapper(order.dishName).ifBlank { order.dishName }
                 val dish = when {
-                    hidden -> "未知料理"
-                    mappedDish.isBlank() -> "未知"
+                    hidden -> labels.unknownDish
+                    mappedDish.isBlank() -> labels.unknownLabel
                     else -> mappedDish
                 }
                 val stockBadge = when {
-                    hidden || order.dishName.isBlank() || order.stock == null -> "❓"
-                    order.stock > 0 -> "✅"
-                    else -> "❌"
+                    hidden || order.dishName.isBlank() || order.stock == null -> "\u2753"
+                    order.stock > 0 -> "\u2705"
+                    else -> "\u274C"
                 }
                 val num = if (idx < 20) String(Character.toChars(0x2460 + idx)) else "${idx + 1}."
                 val rewardParts = buildList {
-                    add("🪙 基础 ${order.baseReward}")
-                    if (order.bonusFee != null) add("加急 +${order.bonusFee}")
+                    add(labels.formatBaseReward(order.baseReward))
+                    if (order.bonusFee != null) add(labels.formatBonusFee(order.bonusFee))
                 }
                 val detailParts = buildList {
-                    if (order.minutes != null) add("⏱ ${order.minutes} 分钟")
-                    add("库存 $stockBadge")
+                    if (order.minutes != null) add(labels.formatMinutes(order.minutes))
+                    add(labels.formatStock(stockBadge))
                 }
                 listOf(
-                    "$num $sender · $dish",
-                    rewardParts.joinToString("　"),
-                    detailParts.joinToString("　"),
+                    "$num $sender \u00B7 $dish",
+                    rewardParts.joinToString(labels.fieldSeparator),
+                    detailParts.joinToString(labels.fieldSeparator),
                 ).joinToString("\n")
             }
-        val sections = buildList {
-            add("可接剩余 ${quote.remainingQuota} 次 · 符合条件 ${lines.size} 单")
-            addAll(lines)
+        val items = buildList {
+            add(labels.formatHeader(quote.remainingQuota, entries.size))
+            addAll(entries)
             if (quote.partial) {
-                add("（仅扫描部分列表，可能仍有更多订单）")
+                add(labels.partialNotice)
             }
         }
-        return sections.joinToString("\n\n")
+        return DomainSection.ListBlock(
+            id = "star_order_quote",
+            title = labels.sectionTitle,
+            items = items,
+            icon = "\u2B50",
+        )
     }
+
+    fun formatQuoteText(
+        quote: StarOrderQuote,
+        labels: StarOrderQuoteLabels = StarOrderQuoteLabels(),
+        displayNameMapper: (String) -> String = { it },
+    ): String = toDomainSection(quote, labels, displayNameMapper).items.joinToString("\n\n")
 }
 
 /**
@@ -261,18 +347,9 @@ class StarOrderDailyQuotaTracker(
 ) {
     private val exhaustedByDayAndAccount = LinkedHashMap<String, MutableSet<String>>()
 
-    fun gameDayKey(epochMs: Long): String {
-        val local = Instant.ofEpochMilli(epochMs).atZone(zoneId).minusHours(GAME_DAY_ROLLOVER_HOUR)
-        return DAY_FMT.format(local.toLocalDate())
-    }
+    fun gameDayKey(epochMs: Long): String = serverGameDayKey(epochMs, zoneId)
 
-    fun isKnownAccount(accountKey: String?): Boolean {
-        val trimmed = accountKey?.trim() ?: return false
-        if (trimmed.isEmpty() || trimmed.equals(PLACEHOLDER_ACCOUNT_ID, ignoreCase = true)) {
-            return false
-        }
-        return ACCOUNT_REGEX.matches(trimmed)
-    }
+    fun isKnownAccount(accountKey: String?): Boolean = normalizeKnownAccount(accountKey) != null
 
     /**
      * #1268 忽略空串与 `"default"` 占位账号，依次从主/备账号标识中解析有效账号。
@@ -289,8 +366,7 @@ class StarOrderDailyQuotaTracker(
     }
 
     fun isExhausted(accountKey: String?, epochMs: Long): Boolean {
-        if (!isKnownAccount(accountKey)) return false
-        val normalized = accountKey!!.trim()
+        val normalized = normalizeKnownAccount(accountKey) ?: return false
         val day = gameDayKey(epochMs)
         synchronized(this) {
             return exhaustedByDayAndAccount[day]?.contains(normalized) == true
@@ -298,8 +374,7 @@ class StarOrderDailyQuotaTracker(
     }
 
     fun markExhausted(accountKey: String?, epochMs: Long) {
-        if (!isKnownAccount(accountKey)) return
-        val normalized = accountKey!!.trim()
+        val normalized = normalizeKnownAccount(accountKey) ?: return
         val day = gameDayKey(epochMs)
         synchronized(this) {
             // 仅保留当日记录，切日自动清理过期状态
@@ -308,10 +383,16 @@ class StarOrderDailyQuotaTracker(
         }
     }
 
+    private fun normalizeKnownAccount(accountKey: String?): String? {
+        val trimmed = accountKey?.trim() ?: return null
+        if (trimmed.isEmpty() || trimmed.equals(PLACEHOLDER_ACCOUNT_ID, ignoreCase = true)) {
+            return null
+        }
+        return trimmed.takeIf { ACCOUNT_REGEX.matches(it) }
+    }
+
     companion object {
-        private const val GAME_DAY_ROLLOVER_HOUR: Long = 6L
         private const val PLACEHOLDER_ACCOUNT_ID: String = "default"
-        private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
         private val ACCOUNT_REGEX = Regex("^CN:[0-9]{6,32}$")
     }
 }

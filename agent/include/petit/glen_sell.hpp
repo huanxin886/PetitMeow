@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/harvest_catalog.hpp"
 #include "petit/image.hpp"
@@ -21,7 +22,7 @@ namespace petit {
 //
 // 硬性安全不变量：
 //   1. auto_confirm_sell 永久锁死 false（传入 true 时 config.valid=false 直接拒绝启动）
-//   2. FORBIDDEN_SELL_BUTTON_ROI (620, 625, 250, 90) @ 1280x720 在 safe_glen_click 中硬拦截
+//   2. FORBIDDEN_SELL_BUTTON_ROI 默认 (620, 625, 250, 90) @ 1280x720（支持 task_profiles/craft_shop.json 热更覆写）在 safe_glen_click 中硬拦截
 //   3. 保留件数按单格独立生效（严禁跨格池化），AllSpecies 模式强制 reserve >= 1
 //   4. 账本账号标识严格零 PII：仅接受 "default" 或 21 字符 "acct_<16小写hex>"
 // ============================================================================
@@ -159,10 +160,32 @@ struct GlenSliderQty {
     std::optional<int> total;
 };
 
+struct GlenSellProfile {
+    common::Rect720 forbidden_sell_rect_hardguard{620, 625, 250, 90};
+    common::Rect720 grid_roi{880, 35, 315, 610};
+    common::Rect720 undonated_badge_roi{545, 80, 105, 45};
+    common::Rect720 stars_roi{555, 115, 60, 75};
+    common::Rect720 slider_qty_roi{625, 424, 220, 48};
+    common::Rect720 bubble_name_roi{540, 120, 310, 120};
+    common::Rect720 overworld_hud_roi{820, 0, 460, 140};
+    common::Point720 slider_minus_pt{623.0, 455.0};
+    common::Point720 slider_plus_pt{845.0, 455.0};
+    common::Point720 slider_min_pt{658.0, 480.0};
+    std::string undonated_keyword = "未捐赠";
+    std::string radiant_keyword = "焕彩";
+    double click_sleep_s = 0.32;
+    double adj_sleep_s = 0.16;
+    double deselect_sleep_s = 0.25;
+
+    [[nodiscard]] static const GlenSellProfile& defaults();
+    [[nodiscard]] static GlenSellProfile from_view(common::TaskProfileView view);
+    [[nodiscard]] static GlenSellProfile load(const ResourceResolver* resolver);
+};
+
 // 格连出售界面视觉辅助与硬禁区点击守卫
 class GlenSellVision {
 public:
-    // 1280x720 硬禁区：「出售」确认按钮，任何情况下严禁落点
+    // 1280x720 默认硬禁区：「出售」确认按钮，任何情况下严禁落点（支持热更 JSON 自由调整）
     static constexpr double kForbiddenSellX720 = 620.0;
     static constexpr double kForbiddenSellY720 = 625.0;
     static constexpr double kForbiddenSellW720 = 250.0;
@@ -171,23 +194,33 @@ public:
     static constexpr int kGridCols = 4;
     static constexpr int kGridVisibleRows = 5;
 
-    static Rect forbidden_sell_button_roi(const CoordMapper& mapper);
-    static Rect bag_grid_roi(const CoordMapper& mapper);
-    static Rect undonated_badge_roi(const CoordMapper& mapper);
-    static Rect stars_roi(const CoordMapper& mapper);
-    static Rect slider_qty_roi(const CoordMapper& mapper);
-    static Rect bubble_name_roi(const CoordMapper& mapper);
+    static Rect forbidden_sell_button_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect bag_grid_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect undonated_badge_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect stars_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect slider_qty_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect bubble_name_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Rect overworld_hud_roi(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
 
-    static Point slider_minus_point(const CoordMapper& mapper);
-    static Point slider_plus_point(const CoordMapper& mapper);
-    static Point slider_min_point(const CoordMapper& mapper);
+    static Point slider_minus_point(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Point slider_plus_point(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
+    static Point slider_min_point(const CoordMapper& mapper, const GlenSellProfile* profile = nullptr);
 
-    static std::vector<Rect> compute_grid_slot_rects(const CoordMapper& mapper);
+    static std::vector<Rect> compute_grid_slot_rects(const CoordMapper& mapper,
+                                                     const GlenSellProfile* profile = nullptr);
 
-    static bool is_point_in_forbidden_sell_zone(Point pt, const CoordMapper& mapper);
-    static bool safe_glen_click(TaskContext& ctx, Point pt);
-    static bool safe_glen_swipe(TaskContext& ctx, Point from, Point to, int duration_ms = 320);
-    static Image compute_bag_grid_signature(const ImageView& frame_bgr, const CoordMapper& mapper);
+    static bool is_point_in_forbidden_sell_zone(Point pt,
+                                                const CoordMapper& mapper,
+                                                const GlenSellProfile* profile = nullptr);
+    static bool safe_glen_click(TaskContext& ctx, Point pt, const GlenSellProfile* profile = nullptr);
+    static bool safe_glen_swipe(TaskContext& ctx,
+                                Point from,
+                                Point to,
+                                int duration_ms = 320,
+                                const GlenSellProfile* profile = nullptr);
+    static Image compute_bag_grid_signature(const ImageView& frame_bgr,
+                                            const CoordMapper& mapper,
+                                            const GlenSellProfile* profile = nullptr);
 
     static bool is_tile_selected(const ImageView& frame_bgr,
                                  const Rect& tile_box,
@@ -195,13 +228,19 @@ public:
     static bool is_tile_occupied(const ImageView& frame_bgr, const Rect& tile_box);
     static bool detect_undonated_badge(const ImageView& frame_bgr,
                                        const std::vector<OcrHit>& bubble_ocr_hits,
-                                       const CoordMapper& mapper);
-    static int detect_golden_stars(const ImageView& frame_bgr, const CoordMapper& mapper);
+                                       const CoordMapper& mapper,
+                                       const GlenSellProfile* profile = nullptr);
+    static int detect_golden_stars(const ImageView& frame_bgr,
+                                   const CoordMapper& mapper,
+                                   const GlenSellProfile* profile = nullptr);
     static std::optional<GlenSliderQty> parse_slider_qty_pair(const std::vector<OcrHit>& ocr_hits,
-                                                              const CoordMapper& mapper);
+                                                              const CoordMapper& mapper,
+                                                              const GlenSellProfile* profile = nullptr);
     static std::optional<int> parse_slider_qty(const std::vector<OcrHit>& ocr_hits,
-                                               const CoordMapper& mapper);
-    static bool detect_radiant_text(const std::vector<OcrHit>& ocr_hits);
+                                               const CoordMapper& mapper,
+                                               const GlenSellProfile* profile = nullptr);
+    static bool detect_radiant_text(const std::vector<OcrHit>& ocr_hits,
+                                    const GlenSellProfile* profile = nullptr);
 };
 
 struct GlenSellResult {

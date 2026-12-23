@@ -1,0 +1,680 @@
+{
+  "Mail_DeleteRead": {
+    "$kind": "switch",
+    "label": "领完后删除已读飞件",
+    "description": "默认仅点击「领取全部」保留邮件记录；开启后会在领取完毕后顺带点击「删除已读」并确认。",
+    "labels": [
+      "开启（删除已读）",
+      "关闭（保留记录，推荐）"
+    ],
+    "default": "off",
+    "case_overrides": [
+      {
+        "PetitClaimMail_AfterSystem": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "PetitClaimMail_DeleteRead",
+            "PetitUi_ReturnWorldHud"
+          ]
+        }
+      },
+      {
+        "PetitClaimMail_AfterSystem": {
+          "next": [
+            "PetitUi_ReturnWorldHud"
+          ]
+        }
+      }
+    ]
+  },
+  "Events_MaxRounds": {
+    "$kind": "input",
+    "label": "最大领奖轮数",
+    "description": "单次活动页签遍历内最多执行的安全领奖轮数，范围 1–30，默认 6。",
+    "input_name": "max_rounds",
+    "input_label": "最大轮数（1–30）",
+    "default": "6",
+    "verify": "^([1-9]|[12][0-9]|30)$",
+    "pattern_msg": "请输入 1 到 30 之间的整数",
+    "pipeline_override": {
+      "PetitClaimEvents_ClaimLoop": {
+        "max_hit": "{max_rounds}"
+      }
+    }
+  },
+  "Footprints_Scope": {
+    "$kind": "select",
+    "label": "领取范围",
+    "description": "选择领取常驻成就与每日活跃全部奖励，或仅领取每日活跃奖励。",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "常驻 + 每日全部领取（默认）",
+        "pipeline_override": {
+          "PetitClaimFootprints_RouteScope": {
+            "next": [
+              "PetitClaimFootprints_SwitchPermanent",
+              "PetitClaimFootprints_PermanentLoop",
+              "PetitClaimFootprints_SwitchDaily",
+              "PetitClaimFootprints_DailyLoop",
+              "PetitUi_ReturnWorldHud"
+            ]
+          }
+        }
+      },
+      {
+        "name": "daily_only",
+        "label": "仅领每日活跃奖励",
+        "pipeline_override": {
+          "PetitClaimFootprints_RouteScope": {
+            "next": [
+              "PetitClaimFootprints_SwitchDaily",
+              "PetitClaimFootprints_DailyLoop",
+              "PetitUi_ReturnWorldHud"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "Footprints_MaxRounds": {
+    "$kind": "input",
+    "label": "最大领取轮数",
+    "description": "络米足迹手册常驻与分类页签最多尝试领取的轮数，范围 1–100，默认 40。",
+    "input_name": "max_rounds",
+    "input_label": "最大轮数（1–100）",
+    "default": "40",
+    "verify": "^([1-9]|[1-9][0-9]|100)$",
+    "pattern_msg": "请输入 1 到 100 之间的整数",
+    "pipeline_override": {
+      "PetitClaimFootprints_PermanentLoop": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_ClaimBadge": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_DailyLoop": {
+        "max_hit": "{max_rounds}"
+      },
+      "PetitClaimFootprints_DailyClaim": {
+        "max_hit": "{max_rounds}"
+      }
+    }
+  },
+  "Encyclopedia_MaxRounds": {
+    "$kind": "input",
+    "label": "最大领取轮数",
+    "description": "万象收藏图鉴最多尝试扫描角标与领取奖励的轮数，范围 1–100，默认 30。",
+    "node": "PetitClaimEncyclopedia_RunLoop",
+    "param": "max_rounds",
+    "input_label": "最大轮数（1–100）",
+    "default": "30",
+    "verify": "^([1-9]|[1-9][0-9]|100)$",
+    "pattern_msg": "请输入 1 到 100 之间的整数"
+  },
+  "AlbumSync_Categories": {
+    "$kind": "select",
+    "label": "同步图鉴分类",
+    "description": "选择要扫描同步的万象收藏分类，默认依次同步全部六大类（生物/植物/家具/服饰/菜肴/杂物）及其所有子分类。",
+    "node": "PetitAlbumSync_ScanLoop",
+    "param": "categories",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）"
+      },
+      {
+        "name": "creature",
+        "label": "仅生物（水生 / 陆地 / 海岸）"
+      },
+      {
+        "name": "fish",
+        "label": "仅水生生物"
+      },
+      {
+        "name": "insect",
+        "label": "仅陆地生物"
+      },
+      {
+        "name": "shore",
+        "label": "仅海岸生物"
+      },
+      {
+        "name": "plant",
+        "label": "仅植物"
+      },
+      {
+        "name": "furniture",
+        "label": "仅家具（含全部子分类与黑白解锁识别）"
+      },
+      {
+        "name": "clothing",
+        "label": "仅服饰"
+      },
+      {
+        "name": "dish",
+        "label": "仅菜肴"
+      },
+      {
+        "name": "misc",
+        "label": "仅杂物"
+      }
+    ]
+  },
+  "AlbumSync_Speed": {
+    "$kind": "select",
+    "label": "翻页速度档位",
+    "description": "控制图鉴翻页与 OCR 采样等待节奏；若设备较慢或出现漏识别，可下调为慢速或稳健。",
+    "node": "PetitAlbumSync_ScanLoop",
+    "param": "speed",
+    "default_case": "1",
+    "cases": [
+      {
+        "name": "0",
+        "label": "0 - 慢速（最稳）",
+        "value": 0
+      },
+      {
+        "name": "1",
+        "label": "1 - 标准（推荐）",
+        "value": 1
+      },
+      {
+        "name": "2",
+        "label": "2 - 较快",
+        "value": 2
+      },
+      {
+        "name": "3",
+        "label": "3 - 极速",
+        "value": 3
+      }
+    ]
+  },
+  "AlbumSync_Overwrite": {
+    "$kind": "switch",
+    "label": "覆盖已有手动标记",
+    "description": "默认采用增量并集合并（不丢失已同步与手动标记）；开启后本次全量同步将覆盖所选分类的旧记录。",
+    "node": "PetitAlbumSync_ScanLoop",
+    "param": "overwrite",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "增量合并（推荐）",
+      "覆盖所选分类"
+    ]
+  },
+  "BazaarDaily_MaxRounds": {
+    "$kind": "input",
+    "label": "最大领取轮数",
+    "description": "星空街市日常面板最多尝试领取的轮数，范围 1–50，默认 12。",
+    "input_name": "max_rounds",
+    "input_label": "最大轮数（1–50）",
+    "default": "12",
+    "verify": "^([1-9]|[1-4][0-9]|50)$",
+    "pattern_msg": "请输入 1 到 50 之间的整数",
+    "pipeline_override": {
+      "PetitClaimBazaarDaily_ClaimLoop": {
+        "max_hit": "{max_rounds}"
+      }
+    }
+  },
+  "ExtStarAnchor_Limit": {
+    "$kind": "select",
+    "label": "每日购买上限",
+    "description": "设置当日最多购买星锚的数量（默认 1 个，受游戏当日限购与防付费护栏约束）。",
+    "node": "PetitExtStarAnchor",
+    "default_case": "1",
+    "cases": [
+      {
+        "name": "1",
+        "label": "最多 1 个（默认）",
+        "params": {
+          "star_anchor_enabled": true,
+          "star_anchor_limit": 1
+        }
+      },
+      {
+        "name": "3",
+        "label": "最多 3 个",
+        "params": {
+          "star_anchor_enabled": true,
+          "star_anchor_limit": 3
+        }
+      }
+    ]
+  },
+  "ExtYunguo_MaxOrders": {
+    "$kind": "input",
+    "label": "最大交付单数",
+    "description": "单次云果委托任务最多交付的订单数量，范围 1–5，默认 2。",
+    "node": "PetitExtYunguoCommission",
+    "input_name": "yunguo_max_orders",
+    "input_label": "最大交付单数（1–5）",
+    "default": "2",
+    "verify": "^[1-5]$",
+    "pattern_msg": "请输入 1 到 5 之间的整数",
+    "params": {
+      "yunguo_commission_enabled": true,
+      "yunguo_max_orders": "{yunguo_max_orders}"
+    }
+  },
+  "ExtCropMarket_MinRatio": {
+    "$kind": "select",
+    "label": "最低溢价比例",
+    "description": "仅在当日作物行情达到设定溢价比例阈值时触发出售（默认 150%）。",
+    "node": "PetitExtCropMarket",
+    "default_case": "150",
+    "cases": [
+      {
+        "name": "150",
+        "label": "150% 及以上（默认）",
+        "params": {
+          "crop_market_enabled": true,
+          "crop_market_min_ratio": 150
+        }
+      },
+      {
+        "name": "200",
+        "label": "200% 及以上",
+        "params": {
+          "crop_market_enabled": true,
+          "crop_market_min_ratio": 200
+        }
+      }
+    ]
+  },
+  "ExtPhoto78_BrowseCount": {
+    "$kind": "input",
+    "label": "每日浏览次数",
+    "description": "单次七八照相与小角落浏览打卡的最多翻阅次数，范围 1–20，默认 5。",
+    "node": "PetitExtPhoto78",
+    "input_name": "photo_78_browse_count",
+    "input_label": "浏览次数（1–20）",
+    "default": "5",
+    "verify": "^([1-9]|1[0-9]|20)$",
+    "pattern_msg": "请输入 1 到 20 之间的整数",
+    "params": {
+      "photo_78_enabled": true,
+      "photo_78_browse_count": "{photo_78_browse_count}"
+    }
+  },
+  "StarVisit_Code": {
+    "$kind": "input",
+    "label": "目标星球星码",
+    "description": "输入 4–32 位字母数字星码；日志中自动脱敏，不输出明文。",
+    "input_name": "star_code",
+    "input_label": "星码（支持连字符）",
+    "pipeline_type": "string",
+    "default": "",
+    "pipeline_override": {
+      "PetitVisitStarCode_Input": {
+        "custom_action_param": {
+          "star_code": "{star_code}"
+        }
+      }
+    }
+  },
+  "StarVisit_SkipAnimation": {
+    "$kind": "switch",
+    "label": "自动跳过飞行动画",
+    "description": "拜访过场检测到跳过按钮时自动点击加速到达。",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启（默认）",
+      "关闭"
+    ],
+    "default": "Yes",
+    "case_overrides": [
+      {
+        "PetitVisitStarCode_WaitArrival": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "[JumpBack]PetitUi_GuardOverlay",
+            "[JumpBack]PetitVisitStarCode_SkipAnim",
+            "PetitVisitStarCode_ArrivedNotice",
+            "PetitVisitStarCode_OfflineOrFull",
+            "PetitUi_IsWorldHud"
+          ]
+        }
+      },
+      {
+        "PetitVisitStarCode_WaitArrival": {
+          "next": [
+            "[JumpBack]PetitUi_DismissRewardPopup",
+            "[JumpBack]PetitUi_GuardOverlay",
+            "PetitVisitStarCode_ArrivedNotice",
+            "PetitVisitStarCode_OfflineOrFull",
+            "PetitUi_IsWorldHud"
+          ]
+        }
+      }
+    ]
+  },
+  "Redeem_UseBuiltin": {
+    "$kind": "switch",
+    "label": "使用内置公测兑换码",
+    "description": "自动读取随包附带的 11 个公测兑换码逐一尝试兑换；关闭后仅兑换下方填写的自定义码。",
+    "node": "PetitRedeemCodes_RunLoop",
+    "param": "use_builtin",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅兑换自定义码）"
+    ]
+  },
+  "Redeem_CustomCodes": {
+    "$kind": "input",
+    "label": "自定义补充兑换码",
+    "description": "可选；支持一次填入多个兑换码，使用英文逗号、中文逗号或空格分隔，留空则不追加。",
+    "node": "PetitRedeemCodes_RunLoop",
+    "param": "custom_codes",
+    "input_label": "兑换码列表（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "NpcChat_Target": {
+    "$kind": "select",
+    "label": "快捷选择目标友邻",
+    "description": "从常见友邻中直接选择目标；若在下方填写了自定义友邻名称，则优先使用自定义名称。默认「任意附近友邻 / 下方自定义」会直接与当前身旁或对话中的友邻交互。",
+    "node": "PetitNpcChat",
+    "param": "target_preset",
+    "default_case": "any",
+    "cases": [
+      {
+        "name": "any",
+        "label": "任意附近友邻 / 下方自定义",
+        "value": ""
+      },
+      {
+        "name": "yunguo",
+        "label": "云果",
+        "value": "云果"
+      },
+      {
+        "name": "mianduoli",
+        "label": "绵朵莉",
+        "value": "绵朵莉"
+      },
+      {
+        "name": "huanxue",
+        "label": "幻雪",
+        "value": "幻雪"
+      },
+      {
+        "name": "yizuoqi",
+        "label": "伊佐奇",
+        "value": "伊佐奇"
+      },
+      {
+        "name": "duojielang",
+        "label": "多杰朗",
+        "value": "多杰朗"
+      },
+      {
+        "name": "manman",
+        "label": "蛮蛮",
+        "value": "蛮蛮"
+      },
+      {
+        "name": "rebeier",
+        "label": "热贝尔",
+        "value": "热贝尔"
+      },
+      {
+        "name": "heyu",
+        "label": "鹤玉",
+        "value": "鹤玉"
+      },
+      {
+        "name": "safeili",
+        "label": "萨飞里",
+        "value": "萨飞里"
+      },
+      {
+        "name": "hapeinuo",
+        "label": "哈佩诺",
+        "value": "哈佩诺"
+      },
+      {
+        "name": "tika",
+        "label": "缇卡",
+        "value": "缇卡"
+      },
+      {
+        "name": "naleina",
+        "label": "纳蕾娜",
+        "value": "纳蕾娜"
+      },
+      {
+        "name": "bayan",
+        "label": "巴彦",
+        "value": "巴彦"
+      },
+      {
+        "name": "aishashani",
+        "label": "艾莎莎尼",
+        "value": "艾莎莎尼"
+      },
+      {
+        "name": "mobai",
+        "label": "莫白",
+        "value": "莫白"
+      },
+      {
+        "name": "gelian",
+        "label": "格连",
+        "value": "格连"
+      },
+      {
+        "name": "moersi",
+        "label": "墨尔斯",
+        "value": "墨尔斯"
+      }
+    ]
+  },
+  "NpcChat_TargetName": {
+    "$kind": "input",
+    "label": "自定义友邻名称（覆盖上方预设）",
+    "description": "可选；填写后优先生效并匹配对应交互提示与名牌，留空则采用上方快捷选择或身旁任意友邻。",
+    "node": "PetitNpcChat",
+    "param": "target_name",
+    "input_label": "自定义友邻名称（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "NpcChat_NavMode": {
+    "$kind": "select",
+    "label": "友邻定位方式",
+    "description": "自动定位会先检查面前交互提示或当前对话，未找到再自动寻路前往；仅原地聊天不会移动角色，适合已在室内面对友邻时使用。",
+    "node": "PetitNpcChat",
+    "param": "nav_mode",
+    "default_case": "auto",
+    "cases": [
+      {
+        "name": "auto",
+        "label": "自动定位（先检面前或对话中，未找到再寻路）"
+      },
+      {
+        "name": "nearby_only",
+        "label": "仅原地聊天（适合室内）"
+      }
+    ]
+  },
+  "NpcChat_Rounds": {
+    "$kind": "select",
+    "label": "对话轮数",
+    "description": "连续发起并完成的对话次数：默认 5 次，最高可选 150 次，亦可选「无限（手动停止）」持续聊天直至手动停止。",
+    "node": "PetitNpcChat",
+    "param": "rounds",
+    "default_case": "rounds_5",
+    "cases": [
+      {
+        "name": "rounds_1",
+        "label": "1 次",
+        "value": 1
+      },
+      {
+        "name": "rounds_5",
+        "label": "5 次（推荐）",
+        "value": 5
+      },
+      {
+        "name": "rounds_10",
+        "label": "10 次",
+        "value": 10
+      },
+      {
+        "name": "rounds_20",
+        "label": "20 次",
+        "value": 20
+      },
+      {
+        "name": "rounds_50",
+        "label": "50 次",
+        "value": 50
+      },
+      {
+        "name": "rounds_100",
+        "label": "100 次",
+        "value": 100
+      },
+      {
+        "name": "rounds_150",
+        "label": "150 次",
+        "value": 150
+      },
+      {
+        "name": "rounds_infinite",
+        "label": "无限（手动停止）",
+        "value": 0
+      }
+    ]
+  },
+  "NpcChat_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitNpcChat"
+    },
+    "description": "寻找友邻时优先复用当前岛屿离线导航图与通行栅格规划路径；无缓存时自动静默降级为纯视觉寻路。"
+  },
+  "Meteor_Types": {
+    "$kind": "select",
+    "label": "流星类型",
+    "description": "选择要自动打开的流星类型：默认同时打开背包消耗品中的飞流星与漂流星。",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "全部（飞流星 + 漂流星）",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "all"
+            }
+          }
+        }
+      },
+      {
+        "name": "flying",
+        "label": "仅飞流星",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "flying"
+            }
+          }
+        }
+      },
+      {
+        "name": "drifting",
+        "label": "仅漂流星",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "custom_recognition_param": {
+              "meteor_types": "drifting"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "Meteor_MaxOpen": {
+    "$kind": "select",
+    "label": "单次打开上限",
+    "description": "设置单次任务最多打开的流星数量；默认全部打开（内置 500 个安全硬上限）。",
+    "default_case": "0",
+    "cases": [
+      {
+        "name": "0",
+        "label": "全部打开（不限）",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 500
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 499
+          }
+        }
+      },
+      {
+        "name": "10",
+        "label": "10 个",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 10
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 9
+          }
+        }
+      },
+      {
+        "name": "20",
+        "label": "20 个",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 20
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 19
+          }
+        }
+      },
+      {
+        "name": "50",
+        "label": "50 个",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 50
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 49
+          }
+        }
+      },
+      {
+        "name": "100",
+        "label": "100 个",
+        "pipeline_override": {
+          "PetitOpenMeteors_FindMeteor": {
+            "max_hit": 100
+          },
+          "PetitOpenMeteors_ContinueAfterClaim": {
+            "max_hit": 99
+          }
+        }
+      }
+    ]
+  }
+}

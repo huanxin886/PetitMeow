@@ -1,7 +1,10 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
@@ -22,6 +25,7 @@ import timber.log.Timber
 class DiscordProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "Discord"
@@ -44,7 +48,24 @@ class DiscordProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
         val attachedImage = image?.takeIf { canAttachImage?.invoke() != false }
         if (attachedImage == null) {
@@ -52,9 +73,11 @@ class DiscordProvider(
                 payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(report),
                 image = null,
                 settings = settings,
+                deliveryGuard = deliveryGuard,
             )
         }
         return sendPrimaryWithTextFallback(
+            deliveryGuard = deliveryGuard,
             sendWithImage = {
                 sendEmbedInternal(
                     payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(
@@ -63,6 +86,7 @@ class DiscordProvider(
                     ),
                     image = attachedImage,
                     settings = settings,
+                    deliveryGuard = deliveryGuard,
                 )
             },
             sendTextOnly = {
@@ -70,31 +94,46 @@ class DiscordProvider(
                     payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(report),
                     image = null,
                     settings = settings,
+                    deliveryGuard = deliveryGuard,
                 )
             },
         )
     }
 
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.discordBotToken.trim().takeIf(String::isNotEmpty)
+
     private suspend fun sendEmbedInternal(
         payloadJson: String,
         image: NotificationImage?,
         settings: NotificationSettings,
+        deliveryGuard: NotificationDeliveryGuard? = null,
     ): NotificationSendResult {
-        val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_token_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         val userId = settings.discordUserId.takeIf { it.isNotBlank() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_user_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
             )
         val channelId = when (val dm = createDmChannel(botToken, userId)) {
             is DmChannelResult.Success -> dm.channelId
             DmChannelResult.Rejected -> return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_dm_failed),
+                evidenceOverride = DeliveryEvidence.Failed("dm_channel_rejected"),
             )
             DmChannelResult.NetworkError ->
-                return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+                return NotificationSendResult.Transient(
+                    uiTextOf(R.string.notification_err_network),
+                    evidenceOverride = DeliveryEvidence.Unknown,
+                )
+        }
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
         }
         val url = "https://discord.com/api/v9/channels/$channelId/messages"
         return try {
@@ -111,19 +150,26 @@ class DiscordProvider(
                     if (response.code == 429 || response.code in 500..599) {
                         NotificationSendResult.Transient(
                             uiTextOf(R.string.notification_err_http_status, response.code),
+                            evidenceOverride = DeliveryEvidence.Unknown,
                         )
                     } else {
                         NotificationSendResult.Failed(
                             uiTextOf(R.string.notification_err_http_status, response.code),
+                            evidenceOverride = DeliveryEvidence.Failed("http_${response.code}"),
                         )
                     }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (abort: DeliveryAbortedByGuardException) {
+            throw abort
         } catch (t: Throwable) {
             Timber.w("Discord send failed: %s", t.javaClass.simpleName)
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+            NotificationSendResult.Transient(
+                uiTextOf(R.string.notification_err_network),
+                evidenceOverride = DeliveryEvidence.Unknown,
+            )
         }
     }
 
@@ -133,7 +179,7 @@ class DiscordProvider(
         image: NotificationImage?,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_token_empty),
             )

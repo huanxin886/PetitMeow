@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.OverlayViewModelOwner
 import com.aliothmoon.maafw.overlay.border.BorderOverlayManager
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -68,6 +69,15 @@ val overlayModule = module {
             focusDispatcher = get(),
             appSettings = get(),
             servicePort = get(),
+            onBeforeShow = { get<PureBlackScreensaverManager>().hide() },
+        )
+    }
+
+    single {
+        PureBlackScreensaverManager(
+            context = androidContext(),
+            appSettings = get(),
+            onBeforeShow = { get<ScreenSaverOverlayManager>().hide() },
         )
     }
 }

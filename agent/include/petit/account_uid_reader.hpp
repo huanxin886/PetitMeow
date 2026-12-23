@@ -57,8 +57,9 @@ public:
     // 与 Kotlin AccountScopedStats 保持字节级一致："acct_" + sha256(salt + ":" + uid).substr(0, 16)
     static std::string hash_uid_with_salt(std::string_view uid, std::string_view salt);
 
-    // 加载或生成本地随机 32 字节 hex salt（不落盘明文 UID）
-    static std::string load_or_create_local_salt(const std::filesystem::path& salt_file);
+    // 加载或生成本地随机 32 字节 hex salt（不落盘明文 UID；失败返空并通过 error_out 输出不含敏感值的错误原因）
+    static std::string load_or_create_local_salt(const std::filesystem::path& salt_file,
+                                                 std::string* error_out = nullptr);
 
     // 对当前帧右下角做一次 UID OCR 并在内存内直接哈希，返回 account_hash（绝不记录明文 UID）
     static AccountUidDetection detect_account_hash(TaskContext& ctx,

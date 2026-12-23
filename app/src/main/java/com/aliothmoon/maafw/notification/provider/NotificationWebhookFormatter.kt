@@ -1,8 +1,8 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
+import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -24,7 +24,6 @@ import kotlinx.serialization.json.putJsonObject
  */
 object NotificationWebhookFormatter {
 
-    private const val PREFIX = ExternalNotificationService.TITLE_PREFIX
     private const val CUSTOM_WEBHOOK_MAX_BYTES = 64 * 1024
     private val WEBHOOK_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
 
@@ -34,10 +33,19 @@ object NotificationWebhookFormatter {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
         val (plainTitle, plainContent) = report.toPlainText(zoneId)
-        val prefixedTitle = NotificationTextSanitizer.sanitizeHeaderLine("$PREFIX $plainTitle", 160)
+        val rawTitle = if (!report.customRenderedTitle.isNullOrBlank()) {
+            plainTitle
+        } else {
+            "${report.effectiveBrandPrefix()} $plainTitle"
+        }
+        val prefixedTitle = NotificationTextSanitizer.sanitizeHeaderLine(rawTitle, 160)
         val formattedTime = Instant.ofEpochMilli(report.timestampMs).atZone(zoneId).format(WEBHOOK_TIME_FMT)
         val statusCode = report.status.name.lowercase(Locale.US)
         val severityCode = report.severity.name.lowercase(Locale.US)
+        val brand = report.effectiveBrand()
+        val taskName = report.taskRef?.displayName.orEmpty()
+        val domain = report.taskRef?.domain.orEmpty()
+        val timingSummary = report.timingSummary.orEmpty()
 
         val summaryJson = buildSummaryJson(report, zoneId).toString()
         val reportJson = buildReportJson(report, zoneId, includeLogs = true).toString()
@@ -51,6 +59,10 @@ object NotificationWebhookFormatter {
                 "{status}" to statusCode,
                 "{severity}" to severityCode,
                 "{event_type}" to statusCode,
+                "{brand}" to brand,
+                "{task_name}" to taskName,
+                "{domain}" to domain,
+                "{timing_summary}" to timingSummary,
             ),
             rawJsonValues = mapOf(
                 "{summary_json}" to summaryJson,
@@ -72,6 +84,10 @@ object NotificationWebhookFormatter {
                 "{status}" to statusCode,
                 "{severity}" to severityCode,
                 "{event_type}" to statusCode,
+                "{brand}" to brand,
+                "{task_name}" to taskName,
+                "{domain}" to domain,
+                "{timing_summary}" to timingSummary,
             ),
             rawJsonValues = mapOf(
                 "{summary_json}" to summaryJson,
@@ -139,10 +155,14 @@ object NotificationWebhookFormatter {
     private fun buildSummaryJson(report: NotificationReport, zoneId: ZoneId): JsonObject = buildJsonObject {
         put("status", report.status.name.lowercase(Locale.US))
         put("severity", report.severity.name.lowercase(Locale.US))
+        put("brand", report.effectiveBrand())
         put("date_prefix", report.datePrefix)
         put("title", NotificationTextSanitizer.sanitizeInline(report.title, 140))
         put("summary", NotificationTextSanitizer.sanitizeMultiline(report.summary, 500))
         report.profileName?.let { put("profile", NotificationTextSanitizer.sanitizeInline(it, 60)) }
+        report.timingSummary?.takeIf(String::isNotBlank)?.let {
+            put("timing_summary", NotificationTextSanitizer.sanitizeInline(it, 180))
+        }
         report.timing?.let { t ->
             put("duration_secs", t.durationSecs)
             put("time_range", NotificationReport.formatTimeRange(t, zoneId))
@@ -161,8 +181,8 @@ object NotificationWebhookFormatter {
                 put("duration_secs", fish.durationSecs)
                 put("casts", fish.casts)
                 put("catches", fish.catches)
-                put("catch_rate_pct", fish.catchRatePct)
-                put("catches_per_hour", fish.catchesPerHour)
+                put("catch_rate_pct", fish.catchRatePct.takeIf(Double::isFinite) ?: 0.0)
+                put("catches_per_hour", fish.catchesPerHour.takeIf(Double::isFinite) ?: 0.0)
                 put("gold", fish.goldCount)
                 put("purple", fish.purpleCount)
                 put("normal", fish.normalCount)
@@ -183,6 +203,7 @@ object NotificationWebhookFormatter {
         put("event_type", report.status.name.lowercase(Locale.US))
         put("status", report.status.name.lowercase(Locale.US))
         put("severity", report.severity.name.lowercase(Locale.US))
+        put("brand", report.effectiveBrand())
         put("status_label", report.statusLabel)
         put("date_prefix", report.datePrefix)
         put("timestamp_ms", report.timestampMs)
@@ -190,6 +211,9 @@ object NotificationWebhookFormatter {
         put("summary", NotificationTextSanitizer.sanitizeMultiline(report.summary, 600))
         put("compact", report.compact)
         report.profileName?.let { put("profile", NotificationTextSanitizer.sanitizeInline(it, 60)) }
+        report.timingSummary?.takeIf(String::isNotBlank)?.let {
+            put("timing_summary", NotificationTextSanitizer.sanitizeInline(it, 180))
+        }
         report.timing?.let { t ->
             putJsonObject("timing") {
                 put("started_at_ms", t.startedAtMs)
@@ -228,8 +252,8 @@ object NotificationWebhookFormatter {
                 put("reel_timeouts", fish.reelTimeouts)
                 put("timeouts", fish.timeouts)
                 put("eats", fish.eats)
-                put("catches_per_hour", fish.catchesPerHour)
-                put("catch_rate_pct", fish.catchRatePct)
+                put("catches_per_hour", fish.catchesPerHour.takeIf(Double::isFinite) ?: 0.0)
+                put("catch_rate_pct", fish.catchRatePct.takeIf(Double::isFinite) ?: 0.0)
                 put("gold", fish.goldCount)
                 put("purple", fish.purpleCount)
                 put("normal", fish.normalCount)

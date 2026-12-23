@@ -32,6 +32,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import (  # noqa: E402
+    atomic_write_bytes as _atomic_write_bytes,
+    paeth_predictor as _paeth_predictor,
+    png_chunk as _pack_chunk,
+)
+
 try:
     import numpy as _np  # type: ignore[import-not-found]
     HAS_NUMPY = True
@@ -109,19 +119,6 @@ class OptimizationResult:
     @property
     def saved_bytes(self) -> int:
         return self.original_size - self.optimized_size
-
-
-def _pack_chunk(chunk_type: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(data, zlib.crc32(chunk_type)) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
-
-
-def _paeth_predictor(a: int, b: int, c: int) -> int:
-    p = a + b - c
-    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    return b if pb <= pc else c
 
 
 def parse_png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -677,19 +674,6 @@ def optimize_png_bytes(data: bytes) -> tuple[bytes, str, PngInfo, PngInfo]:
 
     opt_info = verify_optimized_png(data, orig_decoded, best_bytes)
     return best_bytes, best_strategy, orig_info, opt_info
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fp:
-            fp.write(data)
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        raise
 
 
 def optimize_file(path: Path, *, dry_run: bool = False, check_only: bool = False) -> OptimizationResult:

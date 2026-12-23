@@ -96,8 +96,8 @@ struct DockExitToCoastConfig {
     int pitch_passes = 5;
     bool align_camera_behind_spawn = true; // 落地/开局面向角色正面与大海时，先转镜 180° 对准角色背后看到码头桥
     bool force_turn_180_to_bridge = false; // 拜访返航刚落地标准出生点时强制先转 180° 对准角色背后（见绿树则跳过）
-    double align_bridge_step_s = 0.95;     // 从码头台阶斜切左前方(-PI/2 - 0.50 rad)绕过木箱堆对准码头桥中线
-    double exit_dock_forward_s = 2.00;     // 沿码头桥直行下桥进入开阔沙滩的固定步进时长（拆 2 段）
+    double align_bridge_step_s = 1.20;     // 从码头台阶微左前(-PI/2 - 0.175 rad)正中切入码头桥入口时长
+    double exit_dock_forward_s = 2.80;     // 沿码头桥直行下桥进入开阔沙滩的固定步进时长
     double lateral_buffer_s = 2.00;        // 下桥后沿开阔沙滩横向缓冲时长（优先西侧，遇阻切东侧，拆 4 段）
     double lateral_stall_mad = 4.5;        // 横向缓冲遇阻判据（连续 2 段帧差 MAD < 阈值即切另一侧）
     int max_sea_walk_steps = 6;            // 面向大海后的视觉闭环最大步数

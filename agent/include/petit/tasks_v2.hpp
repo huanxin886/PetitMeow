@@ -312,6 +312,9 @@ struct AimCastOutcome {
     bool stamina_exhausted = false;
     Point final_bobber{};
     Point final_fish{};
+    // 闭环物理朝向传感器：记录零杆输入时首次检出的默认抛竿白圈与同帧鱼位（反映角色真实 3D 面朝方向与镜头平移）。
+    std::optional<Point> initial_bobber;
+    std::optional<Point> initial_fish;
     Image last_frame;
 };
 
@@ -411,7 +414,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     CastStrategy cast_strategy = CastStrategy::V034Classic,
     const LocalFishDetectFn& local_fish_detect_fn = {},
     const std::function<bool(const ImageView&, Point)>& authorize_release = {},
-    bool use_onnx = true);
+    bool use_onnx = true,
+    std::optional<Point> player_feet = std::nullopt);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 
@@ -551,7 +555,8 @@ struct PierBypassTuningConfig {
 };
 
 PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfig& cfg,
-                                                     std::string* out_source = nullptr);
+                                                     std::string* out_source = nullptr,
+                                                     const ResourceResolver* resolver = nullptr);
 
 struct PatrolFishingConfig {
     int max_catches = 20;              // [1, 200] (0=不限)
@@ -568,6 +573,7 @@ struct PatrolFishingConfig {
     // #933 海岸钓鱼食物耗尽时自动触发格连采购+便携厨具烹饪补给（默认关闭）
     bool auto_resupply_food = false;
     std::string resupply_recipe = "肉饼蒸蛋";
+    bool has_explicit_resupply_recipe = false;
     int resupply_shop_loops = 10;          // [1, 50]
     std::string resupply_max_quality = "blue";
     int max_resupplies = 3;                // [1, 10]

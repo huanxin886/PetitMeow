@@ -128,18 +128,13 @@
     <string name="settings_section_global_option">通用</string>
     <string name="settings_section_resource_option">資源設定</string>
     <string name="settings_section_controller_option">控制器設定</string>
-    <string name="settings_section_display">顯示設定</string>
-    <string name="settings_section_duration_limit">運行時長上限</string>
     <string name="settings_duration_limit_enabled">單輪逾時后自動停止</string>
     <string name="settings_duration_limit_minutes">最長運行分鐘數</string>
     <string name="settings_duration_limit_hint">范圍 %1$d–%2$d 分鐘；運行中改動下一輪生效</string>
     <string name="queue_resilience_continue_on_failure_title">單任務失敗后繼續隊列</string>
     <string name="queue_resilience_continue_on_failure_desc">預設關閉。開啟后，單個任務失敗時略過該任務并繼續執行后續任務，連續失敗達到上限時自動熔斷停止</string>
-    <string name="queue_resilience_circuit_breaker_tripped">連續失敗已達上限（%1$d/%2$d），已熔斷停止剩余隊列</string>
-    <string name="queue_resilience_skipped_failed_summary">已略過失敗任務：%1$s</string>
     <string name="settings_max_consecutive_failures">連續失敗熔斷上限</string>
     <string name="settings_max_consecutive_failures_hint">范圍 %1$d–%2$d 次；達到上限將中止剩余隊列，改動下一輪生效</string>
-    <string name="settings_section_other">其他設定</string>
     <string name="settings_pip_on_home">背景運行時自動畫中畫</string>
     <string name="settings_pip_on_home_desc">背景模式任務運行中，停在任務頁時按 Home 或手勢回桌面，自動縮为畫中畫小窗繼續顯示畫面。小窗內無法操作目标應用</string>
     <string name="settings_theme">主題</string>
@@ -324,7 +319,6 @@
     <string name="schedule_add">新建規則</string>
     <string name="schedule_empty">暫無定時規則</string>
     <string name="schedule_empty_hint">新建規則后，到達設定時間會自動執行綁定的運行配置</string>
-    <string name="schedule_next_trigger">下次 %1$s</string>
     <string name="schedule_next_none">規則不完整，不會觸发</string>
     <string name="schedule_disabled">已停用</string>
     <string name="schedule_foreground_reminder_title">前台模式僅支持到點提醒功能</string>
@@ -557,7 +551,6 @@
     <string name="msg_reject_service_rejected">特權進程拒絕了本次執行</string>
 
     <!-- 资源切换与运行选项 -->
-    <string name="resource_switch_title">資源</string>
     <string name="runner_quick_options">快捷選項</string>
     <string name="quick_actions_title">快捷操作</string>
     <string name="quick_settings_title">自動設定</string>
@@ -672,12 +665,12 @@
     <string name="run_log_app_process_gone">目标應用進程未啟動或被異常關閉(%1$s)</string>
     <string name="run_log_app_unknown">未知應用</string>
     <string name="run_log_agent_flood_recovered">Agent 輸出已恢復正常</string>
+    <string name="run_log_agent_flood_recovered_with_count">Agent 輸出已恢復正常（已抑制 %1$d 行高頻輸出）</string>
     <string name="run_log_game_fps_low">目标應用畫面幀率僅 %1$d FPS，低于 30，辨識與操作可能出錯；可在該應用設定里開啟高幀率，并關閉系統省電模式</string>
     <string name="run_log_game_fps_degraded">目标應用畫面幀率 %1$d FPS，低于 50，對時機敏感的操作可能不准；可在該應用設定里開啟高幀率，并關閉系統省電模式</string>
     <string name="run_log_task_skipped">已略過任務「%1$s」：%2$s</string>
     <string name="run_log_adb_input_restricted">未開啟「USB 除錯（安全設定）」，系統會攔截觸控輸入，請在開发者選項中開啟（未生效可重启手機）</string>
     <string name="run_log_virtual_display_compat">兼容檔：不支持系統鎖屏，請用內置純黑屏保（目前背景虛擬屏缺少獨立顯示組或常亮免鎖權限，熄屏或鎖屏時任務會暫停，運行期間主屏可能失去輸入焦點）</string>
-    <string name="status_virtual_display_compat_lockscreen">兼容檔：不支持系統鎖屏，請用內置純黑屏保</string>
     <string name="run_log_smart_resolution_enabled">系統已開啟「智能分辨率」，背景模式下會導致辨識出錯，請在系統顯示設定中手動關閉</string>
     <string name="run_log_eye_protection_enabled">設備目前處于護眼/夜光模式 (%1$s)，可能影響正常圖像辨識，請手動關閉</string>
 
@@ -726,7 +719,6 @@
     <string name="log_export_subject">MaaFwApp 日誌</string>
 
     <!-- 设置页「日志」分组入口 -->
-    <string name="settings_section_log">日誌資訊</string>
     <string name="settings_section_log_diagnostics">日誌與診斷</string>
     <string name="settings_log_verbosity_title">日誌詳細程度</string>
     <string name="settings_log_verbosity_info">控制運行日誌顯示的級别，以及辨識失敗時是否儲存除錯圖像。僅影響日誌與排查，不會開啟開发者除錯模式。</string>
@@ -746,11 +738,17 @@
     <string name="settings_log_archive_desc">查看每次運行的執行日誌</string>
     <string name="settings_log_error_desc">查看應用異常和錯誤紀錄</string>
     <string name="settings_log_export_desc">打包所有日誌为 ZIP 檔案分享</string>
-    <string name="settings_section_backup">備份與恢復</string>
     <string name="config_export_title">匯出配置</string>
-    <string name="config_export_desc">儲存任務配置、定時與應用設定，不含密碼、CDK 與推送憑據</string>
+    <string name="config_export_desc">支援全量資料備份（.zip，含統計、校準、藍圖與實機框選圖）或僅匯出配置（.json），不含密碼、CDK、手勢與鹽值</string>
+    <string name="config_export_mode_title">選擇匯出方式</string>
+    <string name="config_export_mode_full_zip_title">全量資料備份（.zip，推薦）</string>
+    <string name="config_export_mode_full_zip_desc">包含任務配置、定時任務、應用設定、釣魚/採花/多帳號統計、花朵工作台、自訂序列、校準、藍圖與實機框選圖（不含密碼、CDK、手勢、鹽值與日誌）</string>
+    <string name="config_export_mode_full_zip_action">匯出全量備份（.zip）</string>
+    <string name="config_export_mode_config_json_title">僅配置檔案（.json）</string>
+    <string name="config_export_mode_config_json_desc">輕量儲存任務配置、定時任務與應用設定，方便跨人分享</string>
+    <string name="config_export_mode_config_json_action">僅匯出配置（.json）</string>
     <string name="config_import_title">匯入配置</string>
-    <string name="config_import_desc">支持本應用匯出的備份、MXU 的配置檔案（mxu-*.json）和 MXU 匯出的 txt</string>
+    <string name="config_import_desc">支援本應用匯出的全量備份（.zip）與配置（.json）、MXU 配置檔案（mxu-*.json）及 txt</string>
     <string name="config_import_share_code_title">貼上 MXU 分享碼</string>
     <string name="config_import_share_code_desc">在 MXU 里右鍵标签頁，選「匯出配置 → 匯出到剪貼板」，再貼上到這里</string>
     <string name="config_share_code_hint">MXU 分享碼</string>
@@ -769,7 +767,7 @@
     <string name="schedule_edit_hardware_screen_off_confirm_title">關閉螢幕電源？</string>
     <string name="schedule_edit_hardware_screen_off_confirm_message">螢幕會完全變黑但系統仍在運行，需要按電源鍵點亮。部分設備可能不生效，或點亮后需要再按一次</string>
     <string name="close_target_confirm_message">任務正在運行，關閉目标應用會讓這一輪中斷</string>
-    <string name="config_import_too_large">檔案超過 %1$d MB，不是配置檔案</string>
+    <string name="config_import_too_large">檔案超過大小上限（配置 %1$d MB / 全量備份 %2$d MB）</string>
     <string name="config_import_unrecognized">無法辨識的配置格式</string>
     <string name="config_import_project_mismatch">這是 %1$s 的配置，與目前項目 %2$s 不符</string>
     <string name="config_import_newer">該備份由更新版本的應用匯出，請先更新應用</string>
@@ -780,10 +778,13 @@
     <string name="config_import_done">配置已匯入</string>
     <string name="config_import_preview_title">匯入配置</string>
     <string name="config_import_source_backup">來自 %1$s 的備份，匯出于 %2$s</string>
+    <string name="config_import_source_data_only_zip">來自僅含用戶資料的備份包（.zip）</string>
     <string name="config_import_source_mxu_file">來自 MXU 配置檔案</string>
     <string name="config_import_source_mxu_share">來自 MXU 分享碼</string>
     <string name="config_import_restore_warning">目前的全部配置、定時和應用設定將被覆蓋，無法撤銷。</string>
+    <string name="config_import_data_only_warning">僅還原以下用戶資料檔案，不覆蓋目前的配置、定時與應用設定。</string>
     <string name="config_import_restore_counts">配置 %1$d 套 · 定時 %2$d 條 · 應用設定 %3$d 項</string>
+    <string name="config_import_full_data_counts">全量資料：統計/序列 %1$d 項 · 校準/地圖 %2$d 項 · 藍圖 %3$d 項 · 實機框選圖 %4$d 張</string>
     <string name="config_import_secrets_kept">密碼、CDK、解鎖 PIN 與推送憑據不會被匯入，本機已填寫的保持不變。</string>
     <string name="config_import_append_warning">以下配置將追加到現有配置之后；全局、資源與控制器選項中的同名設定將被覆蓋。</string>
     <string name="config_import_configuration_item">%1$s（%2$d 個任務）</string>
@@ -799,7 +800,7 @@
     <string name="config_picker_unavailable">沒有可用的系統檔案選擇器</string>
     <string name="config_import_confirm_restore">覆蓋匯入</string>
     <string name="config_import_confirm_append">匯入</string>
-    <string name="search_keywords_backup">備份 恢復 匯入 匯出 遷移 MXU 分享碼</string>
+    <string name="search_keywords_backup">備份 恢復 匯入 匯出 遷移 MXU 分享碼 全量 zip 藍圖 框選</string>
 
     <!-- 诊断文案；构造点在 domain/Diagnostics.kt 的 DiagnosticMessages -->
     <string name="diagnostic_severity_warning">警告</string>
@@ -896,13 +897,11 @@
     <string name="foreground_switch_action_migrate">遷回主屏并關閉虛擬屏</string>
     <string name="foreground_switch_action_keep_only">僅切換为前台模式</string>
     <string name="foreground_switch_kept_only_notice">已切換为前台模式，虛擬屏中的游戲暫保留，切回主屏或開始任務時將自動遷回</string>
-    <string name="preview_action_migrate_primary">切回主屏手操</string>
     <string name="msg_migrated_to_primary_manual">已將游戲切回主屏，可直接手動操作</string>
     <string name="msg_migrate_to_primary_failed">切回主屏失敗，請檢查特權服務狀態或手動切回游戲</string>
     <string name="run_mode_accessibility_foreground_only_hint">無障礙后端僅支持前台主屏運行</string>
 
     <!-- 设置页「通知」分组入口 -->
-    <string name="settings_section_notification">通知</string>
 
     <!-- 通知设置页 -->
     <string name="notification_settings_title">通知設定</string>
@@ -984,6 +983,8 @@
     <string name="notification_include_log_details">推送內容附帶運行日誌</string>
     <string name="notification_attach_screenshot">完成推送附帶截圖</string>
     <string name="notification_attach_screenshot_desc">任務全部完成時截取目标應用畫面一并推送，畫面里的帳號等資訊會发到推送渠道。僅 Telegram、Discord、Discord Webhook、SMTP、KOOK 支持</string>
+    <string name="notification_mask_screenshot_uid">附圖自動塗黑右下角 UID</string>
+    <string name="notification_mask_screenshot_uid_desc">預設開啟。推送前自動遮蓋右下角遊戲 UID，避免群聊洩露帳號資訊；若脫敏失敗將放棄附圖僅發文字</string>
     <string name="notification_section_test">測試推送</string>
     <string name="notification_test_title">測試通知</string>
     <string name="notification_test_message">這是一條來自 MaaFwApp 的測試通知</string>
@@ -1038,7 +1039,6 @@
     <string name="notification_placeholder_optional_signing_secret">可選，機器人選「加签」時填</string>
     <string name="notification_placeholder_optional_required_when_auth">開啟認證后必填</string>
     <string name="notification_placeholder_kook_target_id">私聊填用戶 ID，頻道填頻道 ID</string>
-    <string name="notification_supported_placeholders">可用占位符：{title} {content} {time}</string>
 
     <!-- 测试推送的逐条反馈 -->
     <string name="notification_feedback_no_channel">請先啟用至少一個推送渠道</string>
@@ -1193,15 +1193,12 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予螢幕錄制權限（MediaProjection），請先點擊授權</string>
 
     <string name="settings_about_independent_title">獨立開源聲明</string>
-    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基于 Aliothmoon/MaaFwApp 二次開发的獨立開源項目（AGPL-3.0-only），與上游項目及游戲官方無任何隶屬關系。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關后才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「說明我們優化」開關后，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖并打 ZIP 上報，隨時可關閉撤回。</string>
+    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於電腦版 MaaPetit 與 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
 
     <string name="settings_petit_section">星佈喵工具與安全</string>
     <string name="settings_calibration_mode">實機框選 / 採圖校准模式</string>
-    <string name="settings_calibration_mode_desc">凍結游戲畫面框選 6 個點位與 17 個 ROI、裁剪模板 PNG、離线匯入匯出校准包</string>
-    <string name="calib_reset_section_title">拋竿自適應校准</string>
     <string name="calib_reset_title">已學習的拋竿倍率快取</string>
     <string name="calib_reset_empty">尚未學習到拋竿倍率快取（下次釣魚將從預設參數起學）</string>
-    <string name="calib_reset_summary_fmt">已持久化 %1$d 條分辨率/策略倍率紀錄，變更分辨率或拋竿異常時可按需重設</string>
     <string name="calib_reset_badge_none">未學習</string>
     <string name="calib_reset_badge_count_fmt">%1$d 條</string>
     <string name="calib_reset_strategy_action">重設此策略</string>
@@ -1647,12 +1644,14 @@
     <string name="telemetry_dialog_screenshot_never_body">• 永遠停用 Sentry 自動截屏（未塗黑 UID）、界面層級（View Hierarchy）與預設 PII\n• 嚴禁留存或上傳未塗黑原圖、超過配額的無限積壓隊列、完整錄影或任何 UID / Token / IP\n• 關閉本開關或主遙測開關都會立即停止採集、取消在途上傳并清理待傳隊列</string>
     <string name="telemetry_dialog_status_screenshots_on">優化截圖包：已開啟</string>
     <string name="telemetry_dialog_status_screenshots_off">優化截圖包：已關閉</string>
-    <string name="tasks_category_game_control">游戲启停</string>
-    <string name="tasks_category_routine">日常領獎</string>
-    <string name="tasks_category_periodic">釣魚趕海</string>
-    <string name="tasks_category_mapping">地圖建圖</string>
-    <string name="tasks_category_assist">常駐輔助</string>
-    <string name="tasks_category_developer">開发除錯</string>
+    <string name="tasks_category_game_control">遊戲啟停</string>
+    <string name="tasks_category_routine">日常領取</string>
+    <string name="tasks_category_periodic">自動釣魚</string>
+    <string name="tasks_category_gathering">採集與趕海</string>
+    <string name="tasks_category_crafting">製作與演奏</string>
+    <string name="tasks_category_mapping">地圖與實用工具</string>
+    <string name="tasks_category_assist">常駐探索輔助</string>
+    <string name="tasks_category_developer">開發與除錯</string>
     <string name="tasks_group_collapse">收起分組</string>
     <string name="tasks_group_expand">展開分組</string>
     <string name="tasks_status_running">運行中</string>
@@ -1674,6 +1673,24 @@
     <string name="live_metrics_reprobes_fmt">重探 %1$d</string>
     <string name="live_metrics_match_fmt">%1$s %2$s</string>
     <string name="live_metrics_idle_task">最近一次運行</string>
+    <string name="live_phase_wait_bite">等待咬鉤</string>
+    <string name="live_phase_reel">收線拉桿</string>
+    <string name="live_phase_patrol">巡邏尋魚</string>
+    <string name="live_phase_aim_cast">瞄準拋竿</string>
+    <string name="live_phase_fish_start">釣魚開始</string>
+    <string name="live_phase_fish_catch">漁獲入袋</string>
+    <string name="live_phase_fish_end">釣魚結束</string>
+    <string name="live_phase_radiant_catch">煥彩漁獲</string>
+    <string name="live_phase_no_catch_alert">久未上鉤</string>
+    <string name="live_phase_album_sync">同步圖鑑</string>
+    <string name="live_phase_album_category_done">分類同步完成</string>
+    <string name="live_phase_album_done">圖鑑同步完成</string>
+    <string name="live_phase_album_skipped">略過圖鑑同步</string>
+    <string name="live_phase_harvest">收穫結算</string>
+    <string name="live_phase_pickup">採集拾取</string>
+    <string name="live_phase_redeem">禮包兌換</string>
+    <string name="live_phase_woodcutting">自動砍樹</string>
+    <string name="live_phase_idle">空閒</string>
     <string name="run_log_diagnose">排查</string>
     <string name="run_log_toggle_detail">展開或收起詳情</string>
     <string name="diag_sheet_title">運行診斷與排查</string>
@@ -1728,7 +1745,6 @@
     <string name="diag_export_zip_button">一鍵匯出離线除錯 ZIP</string>
     <string name="diag_refresh">重新整理診斷資料</string>
     <!-- map-ui (Wave 1) -->
-    <string name="map_cache_inconsistent_rebuild">地圖快取清單或高程檔案不一致，已拒用舊快取，請重新初始化建圖。</string>
     <string name="map_editor_title">島嶼地圖編輯</string>
     <string name="map_select_island">選擇島嶼</string>
     <string name="map_island_item_meta">%1$d 棵樹 · 修訂 #%2$d</string>
@@ -2110,14 +2126,22 @@
     <string name="account_last_catch_label">最近釣获</string>
     <string name="account_multi_toggle_title">啟用多帳號統計</string>
     <string name="account_multi_toggle_desc">按游戲帳號分桶紀錄魚获、採集與圖鑑進度；帳號标識僅在本地加鹽哈希儲存，明文 UID 不落盤也不外洩</string>
-    <string name="account_switcher_title">目前統計帳號</string>
-    <string name="account_default_label">預設賬本</string>
+    <string name="account_default_label">全部帳號</string>
     <string name="account_slot_label_fmt">帳號 %1$d</string>
     <string name="account_unrecognized_label">未辨識帳號</string>
     <string name="account_rename_action">重命名</string>
+    <string name="account_edit_action">修改帳號</string>
     <string name="account_remove_action">移除帳號</string>
     <string name="account_rename_dialog_title">修改帳號備注</string>
+    <string name="account_edit_dialog_title">修改帳號</string>
     <string name="account_rename_placeholder">備注名（留空恢復預設編號）</string>
+    <string name="account_avatar_name_label">帳號名稱</string>
+    <string name="account_avatar_pick_photo">從相簿選圖</string>
+    <string name="account_avatar_reset_default">恢復預設</string>
+    <string name="account_avatar_presets_label">內建圖示</string>
+    <string name="account_avatar_tap_change_cd">點擊更換帳號頭像</string>
+    <string name="account_avatar_invalid_image">無法讀取所選圖片，請選擇有效的常見格式圖片</string>
+    <string name="account_avatar_save_failed">儲存帳號資訊失敗，請稍後重試</string>
     <string name="account_remove_step1_title">確認移除該帳號？</string>
     <string name="account_remove_step1_msg">將移除「%1$s」并清理其關聯的全部魚获、採集與圖鑑分賬資料。</string>
     <string name="account_remove_continue">繼續</string>
@@ -2193,7 +2217,6 @@
     <string name="schedule_countdown_hours_minutes">%1$d小時%2$d分鐘后</string>
     <string name="schedule_countdown_minutes">%1$d分鐘后</string>
     <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
-    <string name="settings_section_performance_guard">性能與溫控守衛</string>
     <string name="settings_section_runtime_permissions">運行與權限</string>
     <string name="settings_section_performance_inference">性能、預覽與推理</string>
     <string name="settings_section_data_backup">資料、資源與備份</string>
@@ -2204,13 +2227,11 @@
     <string name="settings_thermal_tier_normal">溫度正常</string>
     <string name="settings_thermal_tier_throttle">高溫預警中</string>
     <string name="settings_thermal_tier_critical">高溫冷卻保護中</string>
-    <string name="settings_thermal_guard_desc_live">目前 %1$s°C（%2$s）｜%3$s</string>
     <string name="settings_section_developer_mode">開发者模式</string>
     <string name="settings_developer_mode_toggle_title">啟用開发者與高級調優工具</string>
     <string name="settings_developer_mode_toggle_desc">常規掛機自動適配全面屏與安全區，無需開啟；僅除錯 MCP、熱換資源包或手動覆寫錨點時展開</string>
     <string name="settings_calibration_mode_override_desc">僅異形屏自動適配異常時手動覆寫（預設運行時自動探測安全區與黑邊）</string>
     <string name="settings_section_display_notifications">外觀與通知提醒</string>
-    <string name="settings_section_backend_permissions">運行后端與權限</string>
     <string name="tasks_readiness_permission_needed">%1$s 運行權限未就緒，授權后即可直接发車</string>
     <string name="tasks_readiness_one_tap_fix">一鍵修复</string>
     <string name="tasks_readiness_granting">授權中…</string>
@@ -2362,15 +2383,8 @@
     <string name="tasks_detail_blueprint_desc">匯入 JSON / ZIP 藍圖包、查看 AI·MCP 生成的方案、切換目前激活包并查看 8 態差分預演。</string>
     <string name="map_action_blueprint_packs">管理 / 上傳藍圖包</string>
     <string name="fishing_stats_mode_pond">魚塘釣魚</string>
-    <string name="fishing_radiant_screenshot_label">煥彩魚获自動截圖</string>
-    <string name="fishing_radiant_screenshot_desc">辨識到煥彩個體魚获時自動儲存防覆蓋 PNG 截圖（獨立于魚種名稱統計，預設關閉）</string>
-    <string name="fishing_radiant_screenshot_dir_label">煥彩截圖儲存目錄</string>
-    <string name="fishing_radiant_screenshot_dir_desc">留空預設儲存在 overrides/fishing_screenshots，支持安全相對子目錄，禁止路徑遍历</string>
-    <string name="fishing_radiant_screenshot_mask_uid_label">遮擋截圖中的 UID</string>
-    <string name="fishing_radiant_screenshot_mask_uid_desc">儲存煥彩魚获截圖時自動塗黑右下角玩家 UID 水印（預設開啟）</string>
 
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
-    <string name="settings_ai_inference_title">本地視覺推理設定</string>
     <string name="settings_ai_inference_desc">按目前已安裝資源包與 overrides/ 實際包含的模型變體動態開放精度切換，缺失時自動回退預設版本</string>
     <string name="settings_ai_threads_title">推理线程上限</string>
     <string name="settings_ai_threads_summary">設備實測 %1$d 核 · 上限 %2$d 核（≤50%%）</string>
@@ -2385,6 +2399,8 @@
     <string name="settings_ai_model_beach_seg">沙灘與淺灘分割（beach_seg）</string>
     <string name="settings_ai_model_beachcombing_det">趕海全圖目标偵測（beachcombing_det）</string>
     <string name="settings_ai_model_beachcombing_det_crop">趕海局部复核偵測（beachcombing_det_crop）</string>
+    <string name="settings_ai_model_chop_tile_seg">砍樹點分割（chop_tile_seg）</string>
+    <string name="settings_ai_model_chop_viewgen_seg">低視角砍樹分割（chop_viewgen_seg）</string>
     <string name="settings_ai_model_ocr_managed">文字辨識（OCR）引擎由運行框架託管，如需替換模型可通過 overrides/model/ocr/ 覆寫</string>
     <string name="settings_ai_precision_single_variant">目前精度：%1$s（資源包僅含此版本）</string>
     <string name="settings_ai_precision_absent">未安裝模型（將自動退回純視覺算法）</string>
@@ -2402,7 +2418,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自動退回純視覺</string>
     <string name="settings_ai_precision_fixed_short">僅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 視覺 推理 核數 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop 內陸 白线 耕土 沙灘 趕海</string>
+    <string name="search_keywords_ai_inference">本地 視覺 推理 後端 加速 NNAPI XNNPACK EP 核數 執行緒 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop 內陸 白線 耕土 沙灘 趕海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">檢查本機配置</string>
@@ -2659,10 +2675,6 @@
     <string name="notification_event_bazaar_fishing_progress_body">已執行 %1$s · 目前任務：%2$s</string>
 
     <!-- explore-auto-sprint -->
-    <string name="auto_sprint_option_title">探索自動疾跑</string>
-    <string name="auto_sprint_option_desc">搖桿持續推至外圈后自動補點疾跑鍵，低體力、釣魚、對話或非主世界界面自動抑制（預設關閉）</string>
-    <string name="auto_sprint_status_active">自動疾跑已觸发</string>
-    <string name="auto_sprint_status_suppressed">自動疾跑已抑制（低體力/釣魚/對話/非主世界）</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">全部頁签</string>
@@ -2781,10 +2793,6 @@
     <string name="cook_plan_error_limit_fmt">計划最多支持 %1$d 道菜譜</string>
 
     <!-- p0-fps15-fix -->
-    <string name="preview_low_fps_migrate_hint_fmt">虛擬屏持續低幀（%1$d FPS），建議切回主屏手操</string>
-    <string name="preview_low_fps_migrate_hint_generic">虛擬屏持續低幀，建議切回主屏手操</string>
-    <string name="preview_low_fps_migrate_action">切回主屏</string>
-    <string name="preview_low_fps_hint_dismiss">關閉提示</string>
     <string name="preview_inactive_no_virtual_display">背景虛擬屏未啟動，目前無法觸控預覽</string>
     <string name="preview_inactive_migrated_primary">已切至主屏操作，目前無活躍背景虛擬屏</string>
 
@@ -2817,12 +2825,6 @@
     <string name="qqbot_info_field_binding">綁定狀態</string>
 
     <!-- WeChat ClawBot remote channel -->
-    <string name="wechat_channel_title">微信 ClawBot 遠程指令</string>
-    <string name="wechat_channel_desc">預設關閉且零靜默聯網；啟用后通過本地加密 Token 長輪詢接收斜杠指令，支持 REVOKED 自動掛起綁定。</string>
-    <string name="wechat_status_revoked">遠端綁定已撤銷，已自動掛起監聽</string>
-    <string name="wechat_field_base_url">網關基礎地址</string>
-    <string name="wechat_field_owner_id">管理員用戶 ID</string>
-    <string name="wechat_field_bot_token">Bot 訪問令牌（加密存儲）</string>
     <string name="qqbot_info_field_version">應用版本</string>
     <string name="qqbot_info_field_gateway">網關通道</string>
     <string name="qqbot_info_field_overview">運行概覽</string>
@@ -2920,7 +2922,7 @@
     <string name="qqbot_fgs_channel_desc">開啟 QQ 官方 Bot 私聊指令監聽時用于維持 WebSocket 長連線保活</string>
     <string name="qqbot_fgs_title">QQ 官方 Bot 指令監聽運行中</string>
     <string name="qqbot_fgs_body_connecting">正在連線 QQ Bot WebSocket 網關…</string>
-    <string name="qqbot_fgs_body_connected">已在线，可私聊发送 /選單、/狀態、/開始自動流 等指令</string>
+    <string name="qqbot_fgs_body_connected">已上線，可私訊傳送 /選單、/狀態、/開始自動流 等指令</string>
     <string name="qqbot_fgs_body_reconnecting">網路波動，正在嘗試重新連線…</string>
     <string name="qqbot_fgs_action_stop">停止監聽</string>
     <string name="qqbot_label_appid">機器人 AppID</string>
@@ -3066,8 +3068,6 @@
     <string name="qqbot_ctrl_no_tasks_in_profile_fmt">方案「%1$s」中沒有任何任務條目。</string>
     <string name="qqbot_ctrl_busy_cannot_modify_fmt">目前任務流「%1$s」正在運行，为避免隊列錯亂禁止修改方案，請先发送 /停止自動流。</string>
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">參數格式無效（%1$s）。請发送 /選單 查看正確指令用法。</string>
-    <string name="notification_report_table_metric">指标</string>
-    <string name="notification_report_table_value">數值</string>
     <string name="notification_remote_command_listener">雙向遠程指令監聽</string>
     <string name="notification_remote_listener_status_running">監聽狀態：運行中</string>
     <string name="notification_remote_listener_status_waiting">監聽狀態：已開啟（等待憑據或重連）</string>
@@ -3091,12 +3091,6 @@
     <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">光流補幀 120 FPS 屬于高風險高刷 GPU 渲染模式：僅在 90Hz 及以上螢幕生效（低刷屏自動回落 60 FPS 補幀），同源幀對內复用光流場并最多合成 3 幀子幀，會進一步增加 GPU 功耗與機身发熱（觸控預覽時仍保持 0ms 直通）。42°C 將自動先降級至 60 FPS 補幀，45°C、超出 GPU 預算或驅動異常將自動回退。隨時可切回「原畫直通」立即釋放顯存。</string>
     <string name="settings_preview_smoothness_confirm_action">了解風險并開啟</string>
     <string name="search_keywords_preview_smoothness">預覽 穩幀 補幀 插幀 光流 60fps 60幀 120fps 120幀 危險 gpu memc</string>
-    <string name="settings_dev_preview_telemetry_title">預覽管线 P0 遙測採集</string>
-    <string name="settings_dev_preview_telemetry_desc">預設關閉；僅用于開发者採集預覽幀節奏、丟幀原因與 GPU 耗時摘要，關閉后零開銷</string>
-    <string name="settings_dev_preview_telemetry_export_title">匯出預覽遙測摘要 JSON</string>
-    <string name="settings_dev_preview_telemetry_export_desc">複製目前特權端預覽管线遙測摘要 JSON 到剪貼板</string>
-    <string name="settings_dev_preview_telemetry_export_copied">已複製預覽遙測摘要 JSON 到剪貼板</string>
-    <string name="settings_dev_preview_telemetry_export_empty">暫無可匯出的預覽遙測摘要（請確認特權進程已連線）</string>
     <string name="preview_fps_tag_interp">補幀</string>
     <string name="preview_fps_tag_pacing">穩幀</string>
     <string name="preview_fps_tag_touch">觸控直通</string>
@@ -3208,6 +3202,140 @@
     <string name="notification_err_wechat_revoked">微信 ClawBot 授權已被伺服器撤銷，請重新綁定</string>
     <string name="notification_err_wechat_network">微信 ClawBot 網路請求逾時或異常</string>
     <string name="notification_err_wechat_send_failed">微信 ClawBot 傳送失敗：%1$s</string>
+
+    <!-- 任務成熟度分級與實驗性護欄 (M5) -->
+    <string name="task_maturity_badge_new">新功能</string>
+    <string name="task_maturity_badge_experimental">實驗</string>
+    <string name="task_maturity_filter_all">全部</string>
+    <string name="task_maturity_filter_stable">穩定</string>
+    <string name="task_maturity_filter_new">新功能</string>
+    <string name="task_maturity_filter_experimental">實驗</string>
+    <string name="task_maturity_filter_count_fmt">%1$s · %2$d</string>
+    <string name="task_maturity_filter_empty_title">目前篩選下暫無任務</string>
+    <string name="task_maturity_filter_empty_hint">試試切換到其他成熟度或恢復顯示全部任務</string>
+    <string name="task_maturity_filter_reset">顯示全部</string>
+    <string name="task_experimental_confirm_title">啟用實驗性任務</string>
+    <string name="task_experimental_confirm_body">「%1$s」屬於實驗性任務，流程或辨識策略仍在迭代，可能出現中斷或波動。建議先觀察執行日誌，再決定是否長期啟用。</string>
+    <string name="task_experimental_confirm_allow_once">本次允許</string>
+    <string name="task_experimental_confirm_enable_global">開啟總開關並允許</string>
+
+    <!-- 推理計算後端 (M2) -->
+    <string name="settings_ai_ep_title">推理</string>
+    <string name="settings_ai_ep_desc">自動模式在 Android 上優先對 NNAPI 做精度與速度自檢，通過後啟用，否則無感回退 XNNPACK</string>
+    <string name="settings_ai_ep_auto">自動（NNAPI / XNNPACK）</string>
+    <string name="settings_ai_ep_nnapi">NNAPI（硬體加速）</string>
+    <string name="settings_ai_ep_xnnpack">XNNPACK（CPU 最佳化）</string>
+    <string name="settings_ai_ep_cpu">CPU（基礎回退）</string>
+    <string name="settings_ai_ep_ncnn_legacy">NCNN（舊設定相容）</string>
+    <string name="settings_ai_ep_ncnn_migrate_hint">目前保留歷史設定 NCNN；點選下方任一檔位將切換至新推理後端</string>
+
+    <!-- 補齊繁體中文介面文案 -->
+    <string name="account_switcher_active_badge">目前</string>
+    <string name="account_switcher_tap_hint">點擊展開切換帳號</string>
+    <string name="album_extended_title">萬象收藏其他大類（已同步）</string>
+    <string name="album_item_separator">、</string>
+    <string name="album_major_clothing">服飾</string>
+    <string name="album_major_dish">菜餚</string>
+    <string name="album_major_furniture">家具</string>
+    <string name="album_major_misc">雜物</string>
+    <string name="album_major_plant">植物</string>
+    <string name="album_unlocked_count">%1$d 項已解鎖</string>
+    <string name="album_unlocked_more_suffix">\u0020等 %1$d 項</string>
+    <string name="album_unlocked_preview">已解鎖：%1$s%2$s</string>
+    <string name="config_backup_drawer_summary">匯出 / 匯入 / 分享碼</string>
+    <string name="config_backup_drawer_title">設定備份與還原</string>
+    <string name="custom_theme_accent_label">強調色</string>
+    <string name="custom_theme_bg_dark_label">深色背景</string>
+    <string name="custom_theme_bg_light_label">淺色背景</string>
+    <string name="custom_theme_border_alpha_label">卡片邊框透明度</string>
+    <string name="custom_theme_corner_radius_label">卡片圓角</string>
+    <string name="custom_theme_editor_title">自訂配色與外觀</string>
+    <string name="custom_theme_flat_surface_desc">關閉卡片描邊，使用類 Arc 的色階分層風格</string>
+    <string name="custom_theme_flat_surface_title">平鋪色階表面</string>
+    <string name="custom_theme_hex_hint">自訂 HEX 色值（如 #7C3AED）</string>
+    <string name="custom_theme_primary_label">主題色</string>
+    <string name="custom_theme_reset">恢復預設</string>
+    <string name="custom_theme_tabular_numbers_desc">統計數字與計時器對齊顯示，減少跳動</string>
+    <string name="custom_theme_tabular_numbers_title">等寬數字排版</string>
+    <string name="guided_tour_s10_body">所有設定項均支援頂部關鍵字直達；隨時可在「使用文件&amp;引導」中檢視各模組說明或重溫本引導。</string>
+    <string name="guided_tour_s10_title">設定搜尋與使用文件</string>
+    <string name="guided_tour_s1_body">《星布谷地》免費開源自動化助手，日常、釣魚、趕海、捕蟲一鍵託管。\n\n執行前需要 Shizuku、Root 或無障礙提供權限。接下來花一分鐘帶你認識各個核心區域。\n\n本軟體完全免費開源，如為付費購買請立刻退款並檢舉商家。</string>
+    <string name="guided_tour_s1_title">歡迎使用 星布喵 (PetitMeow)</string>
+    <string name="guided_tour_s2_body">這裡顯示螢幕解析度、應用程式版本、服務連線狀態與更新入口。\n服務連線就緒後才能正常開始執行任務。</string>
+    <string name="guided_tour_s2_title">狀態總覽</string>
+    <string name="guided_tour_s3_body">點擊此處進入「收穫統計」，可按全部帳號或單一帳號隔離檢視釣魚、趕海、捕蟲與圖鑑進度。</string>
+    <string name="guided_tour_s3_title">收穫統計</string>
+    <string name="guided_tour_s4_body">推薦開啟背景虛擬螢幕模式（需 Shizuku 或 Root），掛機不佔用主螢幕；無特權環境可切換至無障礙前景模式。</string>
+    <string name="guided_tour_s4_title">執行模式</string>
+    <string name="guided_tour_s5_body">在這裡檢查並授予 Shizuku / Root / 無障礙權限。建議同步開啟系統電池「無限制」白名單防止背景斷線。</string>
+    <string name="guided_tour_s5_title">權限管理</string>
+    <string name="guided_tour_s6_body">背景掛機時此處即時展示虛擬螢幕畫面，支援直觸操控、全螢幕放大以及喚出可拖曳貼邊懸浮鍵盤。</string>
+    <string name="guided_tour_s6_title">背景即時預覽</string>
+    <string name="guided_tour_s7_body">勾選要執行的任務或直接套用一鍵預設，點擊任務展開參數。\n\n釣魚提速建議：可選關閉「疾跑」和關閉「使用地圖尋路」，效率會大幅度增加！</string>
+    <string name="guided_tour_s7_title">任務佇列與釣魚提速技巧</string>
+    <string name="guided_tour_s8_body">點擊這裡開始或停止任務佇列；執行中隨時按手機「音量下鍵」即可一鍵急停。</string>
+    <string name="guided_tour_s8_title">一鍵啟動與急停</string>
+    <string name="guided_tour_s9_body">在「排程」頁可設定定時執行策略、息屏喚醒與前景應用黑名單，到點自動上線執行任務。</string>
+    <string name="guided_tour_s9_title">定時自動化</string>
+    <string name="guided_tour_skip">略過引導</string>
+    <string name="preview_keyboard_button_cd">虛擬螢幕輸入</string>
+    <string name="preview_text_input_close">關閉輸入列</string>
+    <string name="preview_text_input_failed">傳送失敗：請先點開虛擬螢幕中的輸入框（中文需開啟無障礙）</string>
+    <string name="preview_text_input_placeholder">輸入要傳送到虛擬螢幕的文字…</string>
+    <string name="preview_text_input_send">傳送</string>
+    <string name="screensaver_hardware_power_off_hint">硬體熄屏保活中 · 觸碰螢幕或按電源鍵點亮</string>
+    <string name="search_keywords_fish_det_lut">實驗 魚影 暗夜 夜間 LUT 預處理 gamma 白平衡 提亮 暗度 fish_det</string>
+    <string name="search_keywords_user_guide">文件 教學 指南 入門 說明 FAQ 常見問題 怎麼用 guide help</string>
+    <string name="settings_section_experimental">實驗性設定</string>
+    <string name="settings_experimental_badge">實驗</string>
+    <string name="settings_experimental_tasks_title">允許實驗性任務</string>
+    <string name="settings_experimental_tasks_desc">開啟後啟用實驗性任務不再彈出風險確認；關閉時已有設定中的實驗性任務仍可正常檢視與執行</string>
+    <string name="search_keywords_experimental_tasks">實驗 實驗性 任務 成熟度 護欄 確認 新功能 experimental maturity</string>
+    <string name="settings_fish_det_lut_dark_luma_title">暗度觸發閾值</string>
+    <string name="settings_fish_det_lut_enable_desc">針對極暗夜間水面，預設關閉防誤判</string>
+    <string name="settings_fish_det_lut_enable_title">啟用暗夜 LUT 預處理</string>
+    <string name="settings_fish_det_lut_gain_max_title">白平衡增益上限</string>
+    <string name="settings_fish_det_lut_gamma_min_title">暗部 Gamma 下限</string>
+    <string name="settings_fish_det_lut_info">對極暗夜間水面套用 3x256 LUT 亮度與可選白平衡預處理，僅作用於魚影偵測推理輸入。預設關閉，防止白天水面誤判或降檢出。</string>
+    <string name="settings_fish_det_lut_interval_frames_fmt">%1$d 幀</string>
+    <string name="settings_fish_det_lut_mode_custom">自訂</string>
+    <string name="settings_fish_det_lut_mode_night_gamma">極暗溫和 Gamma（推薦）</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_short">極暗溫和 Gamma</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_strong">極暗強提亮</string>
+    <string name="settings_fish_det_lut_mode_wb_and_gamma">白平衡 + Gamma</string>
+    <string name="settings_fish_det_lut_preset_title">預處理預設</string>
+    <string name="settings_fish_det_lut_status_off">已關閉</string>
+    <string name="settings_fish_det_lut_title">魚影暗夜 LUT 預處理</string>
+    <string name="settings_fish_det_lut_update_interval_title">統計重新整理間隔</string>
+    <string name="settings_fish_det_lut_wb_desc">白天青藍水體開啟可能降檢出，建議僅夜間偏色時開啟</string>
+    <string name="settings_fish_det_lut_wb_title">灰世界白平衡</string>
+    <string name="settings_section_update_about">更新與關於</string>
+    <string name="settings_section_user_guide">使用文件&amp;引導</string>
+    <string name="setup_guide_button_desc">自動跳轉各頁面並高亮框選核心功能區，像 MAA 一樣快速上手</string>
+    <string name="setup_guide_button_title">新手引導（畫框分步教學）</string>
+    <string name="setup_guide_finish">完成引導</string>
+    <string name="setup_guide_next">下一步</string>
+    <string name="setup_guide_prev">上一步</string>
+    <string name="ui_style_custom_desc">自由客製主題色、強調色、背景色與卡片外觀</string>
+    <string name="ui_style_custom_name">自訂風格</string>
+    <string name="user_guide_ch1_body">**首次執行只需 3 步：**\n\n1. **授權權限後端**：在「首頁」檢查權限狀態，推薦優先使用 **Shizuku** 或 **Root**（支援背景虛擬螢幕掛機，不佔用手機主螢幕）；若未啟動 Shizuku，也可切換至 **無障礙前景模式**。\n2. **勾選要跑的任務**：切到「任務」頁，可以直接套用頂部 **一鍵預設**（如日常清體力、海岸巡邏釣魚、定時趕海），或手動勾選所需任務並展開調整參數。\n3. **啟動與檢視進度**：點擊右下角 **開始** 即可執行。背景模式下，任務頁上方會即時顯示虛擬螢幕預覽與執行日誌；隨時可按 **音量下鍵** 一鍵急停。\n\n&gt; **免校準提示**：內建 720P / 1080P 雙套無損範本與安全區自適應錨點，絕大多數機型開箱即用，無需手動校準。</string>
+    <string name="user_guide_ch1_desc">授權後端、套用預設與啟動掛機流程</string>
+    <string name="user_guide_ch1_title">快速上手（3 分鐘入門）</string>
+    <string name="user_guide_ch2_body">**三種權限後端對比：**\n- **Shizuku（推薦）**：無需 Root，透過無線除錯啟動即可開啟背景虛擬螢幕，手機可正常切回通訊軟體、看影片或熄屏掛機。\n- **Root**：已 Root 裝置開箱即用，支援背景虛擬螢幕；雲手機若出現觸控無效，可在「執行與權限」中開啟 **雲手機 Root 保權觸控**。\n- **無障礙前景模式**：無需 Shizuku / Root，透過懸浮球在主螢幕直接執行，需要授予無障礙與錄影權限。\n\n**背景解析度與防降幀：**\n- **背景解析度**：預設 `1280×720`（720P）兼顧辨識精度與發熱；高規裝置可切至 `1920×1080` 並配合高畫質資源包獲得更清晰的預覽畫面。\n- **虛擬螢幕防降幀焦點增強**：部分 ColorOS / HyperOS 機型背景可能鎖 15 FPS，開啟後可嘗試維持更高幀率（停機自動歸還主螢幕焦點）。</string>
+    <string name="user_guide_ch2_desc">Shizuku / Root / 無障礙對比與虛擬螢幕設定</string>
+    <string name="user_guide_ch2_title">權限後端與背景掛機</string>
+    <string name="user_guide_ch3_body">- **日常領取**：一鍵串聯飛件箱、活動簽到、絡米足跡、萬象收藏、星空街市與友鄰對話，建議放在佇列最前。\n- **釣魚系列（定點 / 魚塘 / 海岸與河流巡邏 / 街市繞橋）**：\n  - 海岸巡邏內建本地視覺分割與魚影偵測模型，自動尋岸、拋竿、提竿與收魚。\n  - **提速建議**：在釣魚任務參數中，**可選關閉「疾跑」和關閉「使用地圖尋路」**，這樣效率會大幅度增加。\n  - 在「收穫統計」中開啟多帳號統計後，系統會自動按帳號隔離記錄釣獲、趕海、捕蟲與圖鑑進度。\n- **趕海與捕蟲**：定時巡航沙灘與島嶼點位，自動拾取貝類與揮網捕蟲。\n- **商店採購與禮包碼**：支援自訂多商品批次採購，以及從「資料、資源與備份」一鍵同步公測兌換碼。</string>
+    <string name="user_guide_ch3_desc">日常清體、巡邏釣魚、趕海捕蟲與多帳號分帳</string>
+    <string name="user_guide_ch3_title">核心任務與效率技巧</string>
+    <string name="user_guide_ch4_body">- **直觸操作**：背景執行時可直接點擊或滑動預覽畫面手動微調角色位置，任務暫停或閒置時即可當「小窗遠端操控」使用。\n- **貼邊懸浮鍵盤**：點擊預覽區快捷按鈕可喚出可拖曳貼邊的輸入鍵盤，方便在背景虛擬螢幕內輸入禮包碼或聊天文字。\n- **全螢幕預覽 &amp; 切回主螢幕**：點預覽右上角可放大全螢幕檢視；需要接管手操時，可一鍵將背景遊戲無損遷回主螢幕。\n- **子母畫面（PiP）與螢幕保護**：在「外觀與通知提醒」開啟回桌面自動進子母畫面，或在任務快捷選項中開啟執行期自動螢幕保護防誤觸省電。</string>
+    <string name="user_guide_ch4_desc">直觸操控、懸浮鍵盤、子母畫面與防誤觸螢幕保護</string>
+    <string name="user_guide_ch4_title">背景預覽與快捷互動</string>
+    <string name="user_guide_ch5_body">- **智慧溫控守衛**：預設開啟（42°C 降頻 / 45°C 暫停保護），長時間掛機建議保持開啟，防止過熱掉幀或損傷電池。\n- **本地視覺推理執行緒與精度**：預設自動按本機 CPU 核心數 50% 硬上限分配，避免搶佔遊戲主執行緒導致卡頓。\n- **實驗性設定（預設收合）**：\n  - **魚影暗夜 LUT 預處理**：僅在極暗夜間水面看不清魚影時按需開啟，白天建議保持關閉以防誤判。\n  - **拋竿倍率快取**：記錄自動學習到的拋竿距離修正倍率；更換解析度或模型後若拋竿偏近/偏遠，可在此一鍵重設。\n  - **預覽補幀 / 穩幀**：屬於高風險 GPU/驅動特性，預設關閉；僅在確認本機相容時開啟。</string>
+    <string name="user_guide_ch5_desc">溫控熔斷、推理執行緒、暗夜 LUT 與拋竿倍率快取</string>
+    <string name="user_guide_ch5_title">效能溫控與實驗性功能</string>
+    <string name="user_guide_ch6_body">**Q1：Shizuku 顯示未連線或中途斷開怎麼辦？**\n- 請檢查系統是否開啟了「暫停無線除錯」或背景省電限制，給 Shizuku 與本應用開啟「無限制」電池白名單並鎖定背景。\n\n**Q2：按鈕點擊偏位或辨識不到介面？**\n- 確認遊戲內畫質與 HUD 縮放未做極端改動；如確因特殊螢幕比例導致少量點位偏移，可開啟底部「開發者模式 → 實機校準模式」微調對應點位。\n\n**Q3：遇到異常如何回報？**\n- 進入「日誌與診斷 → 匯出日誌」，連同問題描述提交到官方 GitHub Issues（`huanxin886/PetitMeow`）。\n\n**Q4：本軟體是否收費？**\n- **完全免費開源！** 若您透過任何管道付費購買，請立即退款並檢舉倒賣商家。</string>
+    <string name="user_guide_ch6_desc">斷線排查、點位偏移、日誌匯出與防詐聲明</string>
+    <string name="user_guide_ch6_title">常見問題排查（FAQ）</string>
     <string name="flower_workbench_title">雜交種花工作台</string>
     <string name="flower_workbench_summary">多目標花圃排布求解、精確產出分佈預測、母本庫存推薦與自動擺陣參數匯出</string>
     <string name="flower_workbench_tab_planner">雜交求解</string>
@@ -3257,4 +3385,392 @@
     <string name="flower_workbench_gen_handbook_fmt">第 %1$d 代雜交圖鑑</string>
     <string name="flower_workbench_quality_fmt">品質 %1$s</string>
     <string name="flower_workbench_price_suffix_fmt"> · 售價 %1$d</string>
+
+    <!-- 畫布無障礙語意與快捷動作 -->
+    <string name="a11y_calibration_canvas_desc">校準畫布（%1$s，縮放 %2$sx）</string>
+    <string name="a11y_island_map_canvas_desc">島嶼地圖畫布（%1$s，縮放 %2$sx）</string>
+    <string name="a11y_canvas_zoom_in">放大</string>
+    <string name="a11y_canvas_zoom_out">縮小</string>
+    <string name="a11y_canvas_reset_view">重設檢視</string>
+
+    <!-- 操作耗時剖析與模型推理分桶診斷 -->
+    <string name="diag_op_timing_title">操作耗時剖析</string>
+    <string name="diag_op_timing_summary_fmt">瓶頸 %1$s (%2$s) · %3$d 輪</string>
+    <string name="diag_op_timing_summary_no_rounds_fmt">瓶頸 %1$s (%2$s)</string>
+    <string name="diag_op_timing_rounds_badge_fmt">總計 %1$d 輪 · 慢輪 %2$d</string>
+    <string name="diag_op_timing_row_metrics_fmt">次數 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
+    <string name="diag_op_timing_err_badge_fmt">錯 %1$d</string>
+    <string name="diag_op_timing_slow_rounds_title_fmt">慢輪明細（%1$d）</string>
+    <string name="diag_op_timing_slow_round_item_fmt">第 #%1$d 輪 · %2$s</string>
+    <string name="diag_trace_id_badge_fmt">Trace %1$s</string>
+    <string name="diag_trace_round_assoc_fmt">Trace %1$s · 第 #%2$d 輪</string>
+    <string name="diag_trace_total_rounds_fmt">Trace %1$s · 共 %2$d 輪</string>
+    <string name="diag_op_timing_funnel_title">釣魚漏斗</string>
+    <string name="diag_op_timing_funnel_line_fmt">拋竿 %1$d · 上鉤 %2$d · 咬前逃脫 %3$d · 脫鉤 %4$d · 空竿 %5$d · 校驗拒收 %6$d · 瞄準取消 %7$d</string>
+    <string name="diag_op_cat_round">單輪</string>
+    <string name="diag_op_cat_capture">擷幀</string>
+    <string name="diag_op_cat_inference">推理</string>
+    <string name="diag_op_cat_model_load">模型載入</string>
+    <string name="diag_op_cat_ocr">文字辨識</string>
+    <string name="diag_op_cat_navigation">尋路</string>
+    <string name="diag_op_cat_camera_turn">轉鏡</string>
+    <string name="diag_op_cat_joystick_move">搖桿</string>
+    <string name="diag_op_cat_touch">觸控</string>
+    <string name="diag_op_cat_guard_overlay">彈窗守衛</string>
+    <string name="diag_op_cat_guard_network">斷網守衛</string>
+    <string name="diag_op_cat_dialogue">對話</string>
+    <string name="diag_op_cat_auto_eat">補食</string>
+    <string name="diag_op_cat_tool_switch">切工具</string>
+    <string name="diag_op_cat_phone_menu">選單</string>
+    <string name="diag_op_cat_sleep_wait">等待</string>
+    <string name="diag_op_cat_action">業務動作</string>
+    <string name="diag_op_cat_other">其他</string>
+    <string name="diag_model_timing_title">模型推理分桶耗時</string>
+    <string name="diag_model_timing_summary_fmt">%1$d 個模型 · 最重 %2$s</string>
+    <string name="diag_model_timing_metrics_fmt">呼叫 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
+    <string name="diag_model_timing_cold_badge_fmt">冷啟 %1$d</string>
+    <string name="live_debug_round_header_fmt">第 #%1$d 輪 · %2$s</string>
+    <string name="live_debug_native_nodes_header_fmt">節點 %1$d 步 · 累計 %2$s</string>
+    <string name="live_debug_round_slow_badge">慢輪</string>
+
+    <!-- Phase U3: 統一通知管理、任務過濾、免打擾排程與通用範本引擎 -->
+    <string name="notification_report_field_timing_bottlenecks">耗時瓶頸</string>
+    <string name="notification_report_status_started">已啟動</string>
+    <string name="notification_event_run_started_title">任務佇列已啟動</string>
+    <string name="notification_event_run_started_body">設定「%1$s」已開始執行，共排定 %2$d 個任務</string>
+    <string name="notification_domain_woodcutting_count_label">累計砍伐</string>
+    <string name="star_order_quote_unknown_planet">未知星球</string>
+    <string name="star_order_quote_unknown_dish">未知料理</string>
+    <string name="star_order_quote_header_fmt">可接剩餘 %1$d 次 · 符合條件 %2$d 單</string>
+    <string name="star_order_quote_base_reward_fmt">🪙 基礎 %1$d</string>
+    <string name="star_order_quote_bonus_fee_fmt">加急 +%1$d</string>
+    <string name="star_order_quote_minutes_fmt">⏱ %1$d 分鐘</string>
+    <string name="star_order_quote_stock_fmt">庫存 %1$s</string>
+    <string name="star_order_quote_partial_notice">（僅掃描部分清單，可能仍有更多訂單）</string>
+
+    <string name="notification_send_on_start">任務啟動時推送</string>
+    <string name="notification_send_on_start_desc">每輪任務開始執行時外推一條啟動確認，預設關閉</string>
+    <string name="notification_external_alert_push">執行告警同步外推</string>
+    <string name="notification_external_alert_push_desc">將看門狗、風控熔斷或過熱保護告警同步傳送到外部管道，預設僅本機提醒</string>
+    <string name="notification_external_time_limit_push">時長上限停機同步外推</string>
+    <string name="notification_external_time_limit_push_desc">達到單次執行時長上限自動停止時同步傳送到外部管道，預設僅本機提醒</string>
+
+    <string name="notification_section_task_alerts">專項任務提醒與定時播報</string>
+    <string name="notification_no_catch_enabled">釣魚無漁獲異常提醒</string>
+    <string name="notification_no_catch_enabled_desc">連續 5 分鐘無漁獲時外推異常提醒（依任務獨立去重）</string>
+    <string name="notification_radiant_catch_enabled">璀璨魚即時外推提醒</string>
+    <string name="notification_radiant_catch_enabled_desc">釣獲璀璨稀有魚時立即推送（可搭配合併視窗防洗版）</string>
+    <string name="notification_woodcutting_interval_enabled">伐木定時進度播報</string>
+    <string name="notification_woodcutting_interval_enabled_desc">執行自動砍樹期間依間隔播報累計砍伐數，修改間隔立即重排生效</string>
+    <string name="notification_woodcutting_interval_label">伐木播報間隔</string>
+    <string name="notification_bazaar_fishing_interval_enabled">星海集市大橋釣魚定時播報</string>
+    <string name="notification_bazaar_fishing_interval_enabled_desc">執行星空街市繞橋釣魚期間依間隔播報進度與漁獲小結</string>
+    <string name="notification_bazaar_fishing_interval_label">集市釣魚播報間隔</string>
+
+    <string name="star_order_quiet_enabled_label">星訂單免打擾時段</string>
+    <string name="star_order_quiet_enabled_desc">命中靜默時段時同時抑制星訂單本機提示音與外部推送</string>
+    <string name="star_order_quiet_periods_label">免打擾小時段（最多 4 段）</string>
+    <string name="star_order_quiet_periods_hint">逗號分隔的 24 小時制區間，支援跨午夜，如 23-8,12-14</string>
+    <string name="notification_quiet_periods_error_format">格式無效：請填寫 0-23 小時區間（如 23-8,12-14），不會儲存非法內容</string>
+    <string name="notification_quiet_periods_error_max_count">最多支援 %1$d 個免打擾時段，請刪減後再儲存</string>
+
+    <string name="notification_section_task_filter">任務通知過濾</string>
+    <string name="notification_task_filter_desc">控制哪些任務或業務域允許外推通知，單任務可精準開關</string>
+    <string name="notification_task_filter_mode_all">全部任務通知</string>
+    <string name="notification_task_filter_mode_include">僅選定任務通知</string>
+    <string name="notification_task_filter_mode_exclude">排除選定任務</string>
+    <string name="notification_task_filter_domains_label">依業務域快速篩選</string>
+    <string name="notification_task_filter_tasks_label_fmt">依單任務勾選（已選 %1$d / %2$d）</string>
+    <string name="notification_task_filter_expand_tasks">展開全部任務清單</string>
+    <string name="notification_task_filter_collapse_tasks">收起任務清單</string>
+    <string name="notification_task_filter_clear">清空已選</string>
+    <string name="notification_domain_fishing">釣魚</string>
+    <string name="notification_domain_woodcutting">伐木</string>
+    <string name="notification_domain_flower">採花</string>
+    <string name="notification_domain_craft_shop">烹飪與商店</string>
+    <string name="notification_domain_routine">日常領取</string>
+    <string name="notification_domain_explore">探索與拾取</string>
+    <string name="notification_domain_mapping">地圖與藍圖</string>
+    <string name="notification_domain_lifecycle">啟停與除錯</string>
+
+    <string name="notification_section_schedule_and_quiet">通知頻率與全域免打擾</string>
+    <string name="notification_min_interval_label">同任務最小通知間隔</string>
+    <string name="notification_min_interval_desc">同一事件類型與任務在冷卻期內只發一次，防止異常迴圈洗版</string>
+    <string name="notification_channel_min_interval_label">單管道最小傳送間隔</string>
+    <string name="notification_coalesce_window_label">高頻事件合併視窗</string>
+    <string name="notification_coalesce_window_desc">開啟後將視窗內連續觸發的璀璨魚等高頻事件合併為單條摘要送出</string>
+    <string name="notification_interval_off">不限制</string>
+    <string name="notification_interval_seconds_fmt">%1$d 秒</string>
+    <string name="notification_interval_minutes_fmt">%1$d 分鐘</string>
+    <string name="notification_quiet_hours_enabled">啟用全域免打擾</string>
+    <string name="notification_quiet_hours_desc">全域免打擾時段內靜默一般進度與日常完成推送（支援跨午夜）</string>
+    <string name="notification_quiet_hours_periods_label">全域免打擾時段</string>
+    <string name="notification_quiet_hours_periods_hint">如 23-8 或 23-8,12-14（最多 4 段，左閉右開）</string>
+    <string name="notification_quiet_hours_bypass_error">允許嚴重錯誤穿透免打擾</string>
+    <string name="notification_quiet_hours_bypass_error_desc">任務失敗、服務中斷或風控過熱等 ERROR 等級通知不受免打擾攔截</string>
+
+    <string name="notification_section_template">通用通知範本</string>
+    <string name="notification_template_preset_label">範本預設</string>
+    <string name="notification_template_preset_default">標準</string>
+    <string name="notification_template_preset_compact">精簡</string>
+    <string name="notification_template_preset_detailed">詳細</string>
+    <string name="notification_template_preset_custom">自訂</string>
+    <string name="notification_template_brand_label">通知品牌名（{brand}）</string>
+    <string name="notification_template_brand_hint">預設 PetitMeow，用於跨管道標題前綴與頁尾</string>
+    <string name="notification_template_custom_title_label">自訂標題範本</string>
+    <string name="notification_template_custom_body_label">自訂內文範本</string>
+    <string name="notification_template_placeholders_hint">支援預留位置：{brand} {badge} {date} {time} {profile} {task_name} {domain} {status} {severity} {title} {summary} {duration} {queue} {timing_summary} {sections} {error_code} {stop_reason} {logs}</string>
+    <string name="notification_template_reset_default">還原預設範本</string>
+    <string name="notification_template_preview_title">即時渲染預覽</string>
+    <string name="notification_template_preview_sample_title">任務已全部完成</string>
+    <string name="notification_template_preview_sample_summary">共 3 個任務全部完成，已附帶效能瓶頸摘要</string>
+    <string name="notification_template_preview_sample_profile">日常掛機</string>
+    <string name="notification_template_preview_sample_task">海岸巡邏海釣</string>
+
+    <!-- Phase U4: 統一 Bot 橋接、多 Bot 前景保活、耗時瓶頸與加密憑證 -->
+    <string name="bot_fgs_channel_name">遠端 Bot 指令監聽</string>
+    <string name="bot_fgs_channel_desc">開啟任一遠端 Bot 指令監聽時用於維持長連線保活並動態顯示上線管道</string>
+    <string name="bot_fgs_title">遠端 Bot 指令監聽運作中</string>
+    <string name="bot_fgs_body_online_fmt">已上線：%1$s</string>
+    <string name="bot_fgs_body_reconnecting_fmt">正在重新連線：%1$s</string>
+    <string name="bot_fgs_body_connecting_fmt">正在連線：%1$s</string>
+    <string name="bot_fgs_body_mixed_fmt">已上線：%1$s · 同步中：%2$s</string>
+    <string name="bot_fgs_action_stop">全部停止</string>
+    <string name="bot_platform_qq">QQ Bot</string>
+    <string name="bot_platform_wechat">微信</string>
+    <string name="bot_platform_telegram">Telegram</string>
+    <string name="bot_platform_discord">Discord</string>
+    <string name="bot_platform_kook">KOOK</string>
+    <string name="bot_status_section_bottlenecks">關鍵耗時瓶頸</string>
+    <string name="bot_status_bottleneck_live_tag">本輪即時</string>
+    <string name="bot_status_bottleneck_last_run_tag">最近一輪</string>
+    <string name="bot_status_bottleneck_item_fmt">%1$s：獨佔 %2$sms（%3$d 次，均 %4$sms，P95 %5$sms）</string>
+    <string name="bot_secret_status_saved">已加密儲存</string>
+    <string name="bot_secret_status_empty">未設定</string>
+    <string name="bot_secret_input_hint">輸入 Bot Token（經 Keystore 加密儲存，不明文落盤）</string>
+    <string name="bot_secret_replace_hint">輸入新 Bot Token 以替換已存金鑰</string>
+    <string name="bot_secret_action_save">儲存權杖</string>
+    <string name="bot_secret_action_clear">清除權杖</string>
+    <string name="bot_token_saved_toast">Bot Token 已加密儲存</string>
+    <string name="bot_token_save_failed_toast">Bot Token 加密儲存失敗</string>
+    <string name="bot_token_cleared_toast">已清除 Bot Token</string>
+    <!-- Phase H1 獨立 Hotfix Overlay 輕量熱更新 -->
+    <string name="hotfix_section_title">設定與任務熱更新</string>
+    <string name="hotfix_status_label">目前熱更狀態</string>
+    <string name="hotfix_status_bundled">內建版（未疊加外部熱更）</string>
+    <string name="hotfix_status_installed_fmt">已安裝 v%1$s · %2$s · %3$d 個檔案</string>
+    <string name="hotfix_source_github">GitHub</string>
+    <string name="hotfix_source_local_zip">本地補丁包</string>
+    <string name="hotfix_available_fmt">發現可用熱更：%1$s（%2$s）</string>
+    <string name="hotfix_available_digest_missing">該遠端熱更包缺少 SHA-256 校驗值，已依安全原則禁止自動安裝</string>
+    <string name="hotfix_downloading_fmt">正在下載熱更包… %1$s</string>
+    <string name="hotfix_btn_check">檢查熱更</string>
+    <string name="hotfix_btn_install">安裝熱更</string>
+    <string name="hotfix_btn_import_local">匯入本地補丁包</string>
+    <string name="hotfix_btn_rollback">一鍵回滾內建</string>
+    <string name="hotfix_auto_check_title">啟動時檢查熱更</string>
+    <string name="hotfix_auto_check_desc">預設關閉（零靜默聯網）；開啟後僅檢查提示，不靜默替換內建模型</string>
+    <string name="hotfix_toast_up_to_date_fmt">熱更已是最新（%1$s）</string>
+    <string name="hotfix_toast_check_failed_fmt">檢查熱更失敗：%1$s</string>
+    <string name="hotfix_toast_install_success_fmt">熱更安裝成功：v%1$s（已疊加 %2$d 個檔案，內建模型與校準保持不變）</string>
+    <string name="hotfix_toast_install_failed_fmt">熱更安裝失敗：%1$s</string>
+    <string name="hotfix_toast_rollback_done">已一鍵回滾至純淨內建資源包</string>
+    <string name="hotfix_err_signature_missing">遠端熱更清單缺少 Ed25519 數位簽章，已依安全原則拒絕</string>
+    <string name="hotfix_err_signature_invalid">熱更清單 Ed25519 數位簽章驗證失敗，檔案可能已被竄改或簽章金鑰不受信任</string>
+    <!-- Phase H1 獨立 ONNX 模型熱更新（單模型與依組/多選分批） -->
+    <string name="model_hotfix_section_title">AI 模型熱更新</string>
+    <string name="model_hotfix_summary_bundled">全部使用內建模型（未疊加外部模型熱更）</string>
+    <string name="model_hotfix_summary_installed_fmt">已熱更 %1$d 個模型 · 共佔用 %2$s</string>
+    <string name="model_hotfix_btn_check">檢查模型更新</string>
+    <string name="model_hotfix_btn_batch_update">分批更新已選</string>
+    <string name="model_hotfix_btn_batch_update_fmt">分批更新已選 (%1$d)</string>
+    <string name="model_hotfix_btn_import_local">匯入本地模型 (.onnx/.zip)</string>
+    <string name="model_hotfix_btn_rollback_all">全部回滾內建</string>
+    <string name="model_hotfix_btn_select_group_updates">全選本組可更新</string>
+    <string name="model_hotfix_btn_clear_selection">清空已選</string>
+    <string name="model_hotfix_btn_update_single">更新</string>
+    <string name="model_hotfix_btn_rollback_single">回滾</string>
+    <string name="model_hotfix_btn_retry_failed_fmt">重試失敗項 (%1$d)</string>
+    <string name="model_hotfix_group_all">全部</string>
+    <string name="model_hotfix_group_fishing">釣魚</string>
+    <string name="model_hotfix_group_woodcutting">砍樹</string>
+    <string name="model_hotfix_group_explore">探索</string>
+    <string name="model_hotfix_group_ocr">OCR</string>
+    <string name="model_hotfix_badge_hotfixed">已熱更</string>
+    <string name="model_hotfix_badge_bundled">內建</string>
+    <string name="model_hotfix_badge_update_available">可更新</string>
+    <string name="model_hotfix_badge_up_to_date">最新</string>
+    <string name="model_hotfix_badge_incompatible_abi">需更新 App</string>
+    <string name="model_hotfix_batch_progress_fmt">分批更新進度 %1$d/%2$d · %3$s</string>
+    <string name="model_hotfix_batch_partial_fail_fmt">目前已熱更 %1$d 項，本批失敗 %2$d 項（已保留成功項，可點擊重試失敗項）</string>
+    <string name="model_hotfix_toast_check_done_fmt">模型清單檢查完成：共 %1$d 項，可更新 %2$d 項</string>
+    <string name="model_hotfix_toast_check_failed_fmt">檢查模型更新失敗：%1$s</string>
+    <string name="model_hotfix_toast_single_updated_fmt">模型已熱更：%1$s</string>
+    <string name="model_hotfix_toast_single_failed_fmt">模型熱更失敗：%1$s</string>
+    <string name="model_hotfix_toast_batch_done_fmt">分批更新完成：成功 %1$d 項，失敗 %2$d 項</string>
+    <string name="model_hotfix_toast_import_done_fmt">本地模型匯入完成：成功 %1$d 項，失敗 %2$d 項</string>
+    <string name="model_hotfix_toast_rollback_single_fmt">已回滾單模型：%1$s</string>
+    <string name="model_hotfix_toast_rollback_all_done">已全部回滾至內建模型</string>
+
+    <!-- 首頁更新與快捷入口、漆黑屏保、設定分組、全量預設設定重設及關於頁聲明 -->
+    <string name="home_builtin_resources">內置資源</string>
+    <string name="home_check_update">檢查更新</string>
+    <string name="home_update_channel">更新通道</string>
+    <string name="home_about_github_title">關於 GitHub</string>
+    <string name="home_about_github_body">從 GitHub 官方儲存庫下載資源。適合網路環境良好的使用者，可直接取得最新版本。</string>
+    <string name="home_about_mirror_title">關於 Mirror醬</string>
+    <string name="home_about_mirror_p1">Mirror醬 是一個第三方付費應用分發平台，提供高速穩定的下載通道，支援包括星佈喵在內的眾多開源專案。</string>
+    <string name="home_about_mirror_p2">需要說明的是，Mirror醬 並非由「星佈喵」收費，其營運成本由訂閱收入支撐，部分收益將回饋開源專案開發者。</string>
+    <string name="home_about_mirror_p3">歡迎前往官網訂閱 CDK 享受高速下載並支援專案持續開發；未填寫 CDK 時，可隨時切換至 GitHub 更新源免費下載。</string>
+    <string name="home_visit_official_site">前往官網</string>
+    <string name="home_resource_check_updates_available">偵測到 %1$d 項內置資源可更新</string>
+    <string name="home_resource_check_up_to_date">內置資源已是最新版本</string>
+    <string name="home_action_flower_workbench">種花工作台</string>
+    <string name="tasks_preview_collapse">收起預覽</string>
+    <string name="tasks_preview_expand">展開預覽</string>
+    <string name="tasks_black_screensaver">內置漆黑屏保</string>
+    <string name="tasks_black_screensaver_auto">運行中自動啟用漆黑屏保</string>
+    <string name="tasks_black_screensaver_hint">漆黑屏保運行中 · 保持亮屏防系統攔截 · 雙擊退出</string>
+    <string name="settings_section_tools">實用工具</string>
+    <string name="settings_section_resources_config_update">資源、設定與更新</string>
+    <string name="settings_app_auto_update">應用自動更新</string>
+    <string name="settings_app_auto_update_manual">手動檢查</string>
+    <string name="settings_app_auto_update_check">啟動檢查</string>
+    <string name="settings_app_auto_update_download">自動下載</string>
+    <string name="settings_volume_estop_summary">同時按音量 + / - 立即中止任務（需無障礙）</string>
+    <string name="settings_reset_all_defaults">重設全部預設設定</string>
+    <string name="settings_reset_all_defaults_summary">含全域設定、任務選項、外觀與實機框選校準</string>
+    <string name="settings_reset_all_defaults_dialog_title">重設全部預設設定？</string>
+    <string name="settings_reset_all_defaults_dialog_body">將把全部應用設定、任務選項與記住的參數、推理與 LUT 參數、主題/縮放/桌布、語言、拋竿校準快取、預覽版面及實機框選校準覆寫還原為出廠預設值。歷史釣魚與收穫統計、帳號檔案、藍圖與已填 Mirror醬 CDK 將完整保留。</string>
+    <string name="settings_reset_all_defaults_confirm">確認全部重設</string>
+    <string name="settings_reset_all_defaults_done">已重設全部預設設定（含實機框選校準）</string>
+    <string name="settings_reset_all_defaults_busy">任務運行中，請先停止任務再重設設定</string>
+    <string name="settings_reset_all_defaults_failed">重設全部預設設定失敗：%1$s</string>
+    <string name="settings_about_qq_group">交流QQ群</string>
+    <string name="settings_about_qq_group_copied">已複製交流QQ群號：%1$s</string>
+    <string name="settings_about_legal_title">獨立開源聲明與開源授權</string>
+    <string name="settings_about_legal_tab_all">全部內容</string>
+    <string name="settings_about_legal_tab_independent">獨立開源聲明</string>
+    <string name="settings_about_legal_tab_agpl">AGPL-3.0 開源授權</string>
+    <string name="settings_about_legal_tab_third_party">第三方元件授權</string>
+
+    <!-- 首頁精修（公告、運行模式說明、權限計數、內置資源簡寫）與任務頁子分頁/快捷工具 -->
+    <string name="home_announcement_button">公告</string>
+    <string name="home_run_mode_bg_desc">虛擬屏後台運行，不打斷前台使用手機</string>
+    <string name="home_run_mode_fg_desc">前台懸浮窗運行，直接操控當前屏幕畫面</string>
+    <string name="home_perm_summary_granted">%1$d / %2$d 已授權</string>
+    <string name="home_perm_summary_missing">%1$d / %2$d 缺項</string>
+    <string name="home_perm_battery_inline_warn">電源管理白名單未添加，息屏可能被殺</string>
+    <string name="home_perm_battery_inline_action">立即添加</string>
+    <string name="home_resource_lang_zh">ZH</string>
+    <string name="home_resource_lang_en">EN</string>
+    <string name="tasks_subtab_queue">任務佇列</string>
+    <string name="tasks_subtab_tools">快捷工具</string>
+    <string name="tasks_subtab_logs">日誌</string>
+    <string name="tasks_preview_mode_virtual">虛擬屏</string>
+    <string name="tasks_preview_mode_foreground">前台</string>
+    <string name="tasks_preview_collapsed_prefix">預覽已收起</string>
+    <string name="tasks_preview_enter_fullscreen">全螢幕互動</string>
+    <string name="tasks_tools_special_title">星布谷地專用工具</string>
+    <string name="tasks_tools_fishing_stats_title">收穫統計報表</string>
+    <string name="tasks_tools_fishing_stats_desc">趨勢圖 / 品質佔比</string>
+    <string name="tasks_tools_flower_title">雜交種花工作台</string>
+    <string name="tasks_tools_flower_desc">基因求解 / 擺陣</string>
+    <string name="tasks_tools_redeem_title">線上兌換碼同步</string>
+    <string name="tasks_tools_redeem_desc">公測可用碼一鍵領</string>
+    <string name="tasks_tools_blueprint_title">星球藍圖管理</string>
+    <string name="tasks_tools_blueprint_desc">匯入藍圖包 / 預演</string>
+    <string name="tasks_tools_minimap_title">即時島嶼小地圖</string>
+    <string name="tasks_tools_minimap_floating_toggle">懸浮小地圖顯示</string>
+    <string name="tasks_tools_open_map_editor">打開互動式地圖編輯器</string>
+
+    <!-- 魚類圖鑑詳情彈窗（階段 2B-1） -->
+    <string name="fish_detail_size_label">體長範圍</string>
+    <string name="fish_detail_size_fmt">%1$.1f–%2$.1f cm</string>
+    <string name="fish_detail_highlights_label">特別提示</string>
+    <string name="fish_detail_description_label">圖鑑描述</string>
+    <string name="fish_detail_filter_action">按此魚篩選</string>
+    <string name="fish_detail_clear_filter_action">取消魚種篩選</string>
+
+    <!-- 菜譜工作台（階段 2B-3） -->
+    <string name="recipe_workbench_title">菜譜工作台</string>
+    <string name="recipe_workbench_subtitle">全量菜譜檢索、食材配方與完美售價試算</string>
+    <string name="recipe_workbench_tile_title">菜譜工作台</string>
+    <string name="recipe_workbench_tile_desc">全菜譜檢索 / 售價試算</string>
+    <string name="recipe_workbench_back">返回</string>
+    <string name="recipe_workbench_count_fmt">%1$d / %2$d</string>
+    <string name="recipe_workbench_search_keywords">菜譜 烹飪 料理 食材 售價 試算 廚具 贈禮</string>
+    <string name="recipe_workbench_search_placeholder">搜尋菜名、英文名、食材、Buff 或標籤</string>
+    <string name="recipe_workbench_clear_search">清除搜尋</string>
+    <string name="recipe_workbench_reset_filters">重設篩選</string>
+    <string name="recipe_workbench_filter_all">全部</string>
+    <string name="recipe_workbench_filter_appliance_label">廚具</string>
+    <string name="recipe_workbench_appliance_pot">料理鍋</string>
+    <string name="recipe_workbench_appliance_oven">烤箱</string>
+    <string name="recipe_workbench_appliance_juicer">榨汁機</string>
+    <string name="recipe_workbench_appliance_any">任意</string>
+    <string name="recipe_workbench_filter_category_label">分類</string>
+    <string name="recipe_workbench_category_simple">簡餐</string>
+    <string name="recipe_workbench_category_signature">招牌</string>
+    <string name="recipe_workbench_category_banquet">宴席</string>
+    <string name="recipe_workbench_category_secret">秘製</string>
+    <string name="recipe_workbench_category_free">自由</string>
+    <string name="recipe_workbench_category_miracle">奇蹟</string>
+    <string name="recipe_workbench_category_mysterious">神秘</string>
+    <string name="recipe_workbench_filter_quality_label">品質</string>
+    <string name="recipe_workbench_quality_normal">普通</string>
+    <string name="recipe_workbench_quality_purple">紫品</string>
+    <string name="recipe_workbench_quality_gold">金品</string>
+    <string name="recipe_workbench_zero_rare_only">僅看零稀有食材</string>
+    <string name="recipe_workbench_sort_default">預設排序</string>
+    <string name="recipe_workbench_sort_stamina_desc">體力降序</string>
+    <string name="recipe_workbench_loading">正在載入菜譜目錄…</string>
+    <string name="recipe_workbench_empty_title">沒有符合條件的菜譜</string>
+    <string name="recipe_workbench_empty_desc">請調整搜尋關鍵字或篩選條件</string>
+    <string name="recipe_workbench_stamina_fmt">體力 +%1$d</string>
+    <string name="recipe_workbench_stamina_short_fmt">+%1$d 體力</string>
+    <string name="recipe_workbench_no_fixed_ingredients">無固定食材槽位</string>
+    <string name="recipe_workbench_detail_close">關閉</string>
+    <string name="recipe_workbench_detail_desc_section">菜品簡介與解鎖</string>
+    <string name="recipe_workbench_detail_unlock_label">解鎖條件</string>
+    <string name="recipe_workbench_detail_unlock_level_fmt">烹飪等級 Lv.%1$d</string>
+    <string name="recipe_workbench_detail_unlock_neighbor_fmt">友鄰 / 任務 · %1$s</string>
+    <string name="recipe_workbench_detail_unlock_neighbor_generic">友鄰或任務食譜</string>
+    <string name="recipe_workbench_detail_unlock_free">自由烹飪探索解鎖</string>
+    <string name="recipe_workbench_detail_unlock_unknown">暫無解鎖記錄</string>
+    <string name="recipe_workbench_detail_learn_xp_label">學習經驗</string>
+    <string name="recipe_workbench_detail_cook_xp_label">烹飪經驗</string>
+    <string name="recipe_workbench_detail_favor_label">好感增益</string>
+    <string name="recipe_workbench_detail_notes_label">補充說明</string>
+    <string name="recipe_workbench_detail_ingredients_section">食材配方清單</string>
+    <string name="recipe_workbench_detail_slot_fmt">槽位 %1$d</string>
+    <string name="recipe_workbench_detail_candidates_count_fmt">可選 %1$d 種</string>
+    <string name="recipe_workbench_detail_show_all_candidates">展開全部</string>
+    <string name="recipe_workbench_detail_collapse_candidates">收合列表</string>
+    <string name="recipe_workbench_detail_sale_section">互動售價試算器</string>
+    <string name="recipe_workbench_detail_sale_formula_hint">完美熟練度售價 = floor((原料總價 × 12 + 5) / 10)</string>
+    <string name="recipe_workbench_detail_sale_unavailable">該菜譜暫無固定食材定價資料</string>
+    <string name="recipe_workbench_detail_sale_pick_item">更換食材</string>
+    <string name="recipe_workbench_detail_sale_picker_title_fmt">選擇槽位 %1$d 食材</string>
+    <string name="recipe_workbench_detail_sale_picker_search">搜尋候選食材名稱</string>
+    <string name="recipe_workbench_detail_sale_star_fmt">%1$d★</string>
+    <string name="recipe_workbench_detail_sale_price_fmt">%1$d 碎錢</string>
+    <string name="recipe_workbench_detail_sale_raw_total">原料總價</string>
+    <string name="recipe_workbench_detail_sale_perfect_price">完美售價</string>
+    <string name="recipe_workbench_detail_sale_profit_fmt">淨增 +%1$d</string>
+    <string name="recipe_workbench_detail_sale_fixed_price_hint">固定單價</string>
+    <string name="recipe_workbench_detail_gifts_section">友鄰贈禮偏好</string>
+    <string name="recipe_workbench_gift_love">喜愛</string>
+    <string name="recipe_workbench_gift_like">好感</string>
+    <string name="recipe_workbench_gift_dislike">反感</string>
+    <string name="recipe_workbench_neighbor_dorjelang">多傑朗</string>
+    <string name="recipe_workbench_neighbor_harpeno">哈佩諾</string>
+    <string name="recipe_workbench_neighbor_heyu">鶴玉</string>
+    <string name="recipe_workbench_neighbor_isaki">伊佐奇</string>
+    <string name="recipe_workbench_neighbor_medowlyn">綿朵莉</string>
+    <string name="recipe_workbench_neighbor_msafiri">薩飛里</string>
+    <string name="recipe_workbench_neighbor_rebella">熱貝爾</string>
+    <string name="recipe_workbench_neighbor_tika">緹卡</string>
+    <string name="recipe_workbench_neighbor_yunguo">雲果</string>
+    <string name="recipe_workbench_neighbor_manna">蠻蠻</string>
 </resources>

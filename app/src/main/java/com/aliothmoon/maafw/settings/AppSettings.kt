@@ -46,6 +46,14 @@ data class AppSettings(
     @PrefKey(default = "false")
     val screenSaverEnabled: String = "false",
 
+    /** 任务运行期间同时按下音量 + / - 组合键紧急停止任务；默认开启，需启用无障碍服务 */
+    @PrefKey(default = "true")
+    val volumeKeyEmergencyStop: String = "true",
+
+    /** 运行期间自动启用内置漆黑屏保（纯黑 OLED 遮罩保持亮屏，绝不切断硬件电源）；默认关闭 */
+    @PrefKey(default = "false")
+    val blackScreensaverAutoEnabled: String = "false",
+
     /**
      * 跑完自动强停目标应用的**全局**开关；开了就一律关，含手动 Start 那轮
      *
@@ -245,6 +253,14 @@ data class AppSettings(
     @PrefKey(default = "0")
     val aiInferenceThreads: String = "0",
 
+    /**
+     * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
+     * `"auto"`（默认：Android NNAPI 自检通过启用、否则回退 XNNPACK）/ `"nnapi"` / `"xnnpack"` / `"cpu"`，
+     * 兼容读取旧配置 `"ncnn"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "auto")
+    val aiInferenceEp: String = "auto",
+
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionCoastalSeg: String = "auto",
@@ -272,6 +288,14 @@ data class AppSettings(
     /** `beachcombing_det_crop` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionBeachcombingDetCrop: String = "auto",
+
+    /** `chop_tile_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
+    @PrefKey(default = "auto")
+    val aiPrecisionChopTileSeg: String = "auto",
+
+    /** `chop_viewgen_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
+    @PrefKey(default = "auto")
+    val aiPrecisionChopViewgenSeg: String = "auto",
 
     /**
      * 启动前低配/风险设备警告「永不提示」标记；默认关闭（每次风险启动均提醒）。
@@ -351,4 +375,15 @@ data class AppSettings(
     /** 实验性设置：鱼影暗夜 LUT 统计刷新间隔帧数（30 / 45 / 60） */
     @PrefKey(default = "45")
     val fishDetLutUpdateInterval: String = "45",
+
+    /**
+     * 实验性设置：允许直接启用实验性任务（跳过首次勾选风险确认弹窗；默认关闭，严禁加入 PORTABLE_SETTINGS）。
+     * 关闭时老配置中已勾选的实验性任务依然可见、可运行、可取消勾选，绝不静默丢弃。
+     */
+    @PrefKey(default = "false")
+    val experimentalTasksEnabled: String = "false",
+
+    /** 启动时自动检查轻量热更新；默认关闭（零静默联网，严禁加入 PORTABLE_SETTINGS）。 */
+    @PrefKey(default = "false")
+    val autoCheckHotfix: String = "false",
 )

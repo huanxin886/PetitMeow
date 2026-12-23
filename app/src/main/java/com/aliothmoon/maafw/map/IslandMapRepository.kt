@@ -14,6 +14,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import timber.log.Timber
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -22,9 +24,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -116,7 +115,10 @@ class IslandMapRepository(
             .sortedBy { it.name }
         val result = ArrayList<IslandSummary>(dirs.size)
         for (dir in dirs) {
-            val hasAnyKnownFile = ALLOWED_ISLAND_FILES.any { File(dir, it).isFile }
+            val hasAnyKnownFile = ALLOWED_ISLAND_FILES.any {
+                val f = File(dir, it)
+                f.isFile || AtomicFileStore.backupFileFor(f).isFile
+            }
             if (!hasAnyKnownFile) continue
             val id = dir.name
             val meta = readMetaFile(File(dir, FILE_PANO_META), fallbackId = id)
@@ -164,12 +166,9 @@ class IslandMapRepository(
     ): DailyProgress {
         val dir = islandDirOrNull(islandId) ?: return DailyProgress(gameDay = expectedGameDay)
         val file = File(dir, FILE_DAILY_PROGRESS)
-        if (!file.isFile) return DailyProgress(gameDay = expectedGameDay)
-        val decoded = runCatching {
-            json.decodeFromString(DailyProgress.serializer(), file.readText(Charsets.UTF_8))
-        }.onFailure {
-            Timber.w(it, "Failed to parse %s for island %s", FILE_DAILY_PROGRESS, islandId)
-        }.getOrNull() ?: return DailyProgress(gameDay = expectedGameDay)
+        val decoded = readAtomicJsonOrNull(file, FILE_DAILY_PROGRESS, islandId) { raw ->
+            json.decodeFromString(DailyProgress.serializer(), raw)
+        } ?: return DailyProgress(gameDay = expectedGameDay)
         return if (decoded.gameDay == expectedGameDay) {
             decoded
         } else {
@@ -185,7 +184,7 @@ class IslandMapRepository(
             if (!src.isFile) return null
             val dst = File(dir, FILE_OVERRIDES_BACKUP)
             return runCatching {
-                atomicWriteBytes(dst, src.readBytes())
+                AtomicFileStore.writeBytesAtomicOrThrow(target = dst, bytes = src.readBytes(), maintainBackup = false)
                 dst
             }.onFailure {
                 Timber.w(it, "Failed to back up %s for island %s", FILE_USER_OVERRIDES, islandId)
@@ -196,12 +195,9 @@ class IslandMapRepository(
     fun loadCalibration(islandId: String): IslandNavCalibration? {
         val dir = islandDirOrNull(islandId) ?: return null
         val file = File(dir, FILE_CALIBRATION)
-        if (!file.isFile) return null
-        return runCatching {
-            json.decodeFromString(IslandNavCalibration.serializer(), file.readText(Charsets.UTF_8))
-        }.onFailure {
-            Timber.w(it, "Failed to parse %s for island %s", FILE_CALIBRATION, islandId)
-        }.getOrNull()
+        return readAtomicJsonOrNull(file, FILE_CALIBRATION, islandId) { raw ->
+            json.decodeFromString(IslandNavCalibration.serializer(), raw)
+        }
     }
 
     fun loadMinimapState(islandId: String): MinimapStateSnapshot? {
@@ -224,8 +220,12 @@ class IslandMapRepository(
             val dirName = dir.name
             if (dirName.startsWith(".") || !dir.isDirectory || !isSafeIslandId(dirName)) continue
             val stateFile = File(dir, FILE_MINIMAP_STATE)
-            if (!stateFile.isFile) continue
-            val mtime = stateFile.lastModified()
+            val backupFile = AtomicFileStore.backupFileFor(stateFile)
+            if (!stateFile.isFile && !backupFile.isFile) continue
+            val mtime = maxOf(
+                if (stateFile.isFile) stateFile.lastModified() else Long.MIN_VALUE,
+                if (backupFile.isFile) backupFile.lastModified() else Long.MIN_VALUE,
+            )
             if (mtime > maxLastModified) {
                 maxLastModified = mtime
             }
@@ -278,8 +278,12 @@ class IslandMapRepository(
             if (dirName == currentIslandId || dirName.startsWith(".") || !dir.isDirectory) continue
             if (!isSafeIslandId(dirName)) continue
             val candidateFile = File(dir, FILE_MINIMAP_STATE)
-            if (!candidateFile.isFile) continue
-            val mtime = candidateFile.lastModified()
+            val candidateBak = AtomicFileStore.backupFileFor(candidateFile)
+            if (!candidateFile.isFile && !candidateBak.isFile) continue
+            val mtime = maxOf(
+                if (candidateFile.isFile) candidateFile.lastModified() else Long.MIN_VALUE,
+                if (candidateBak.isFile) candidateBak.lastModified() else Long.MIN_VALUE,
+            )
             // 仅按文件 mtime 轻量剪枝：严格早于基线/水位线的历史目录无需读取 JSON
             if (mtime < effMinMtime) continue
             val parsed = readMinimapStateFile(candidateFile, logIslandId = dirName) ?: continue
@@ -302,14 +306,10 @@ class IslandMapRepository(
         return bestSibling ?: currentSnap
     }
 
-    private fun readMinimapStateFile(file: File, logIslandId: String): MinimapStateSnapshot? {
-        if (!file.isFile) return null
-        return runCatching {
-            json.decodeFromString(MinimapStateSnapshot.serializer(), file.readText(Charsets.UTF_8))
-        }.onFailure {
-            Timber.w(it, "Failed to parse %s for island %s", FILE_MINIMAP_STATE, logIslandId)
-        }.getOrNull()
-    }
+    private fun readMinimapStateFile(file: File, logIslandId: String): MinimapStateSnapshot? =
+        readAtomicJsonOrNull(file, FILE_MINIMAP_STATE, logIslandId) { raw ->
+            json.decodeFromString(MinimapStateSnapshot.serializer(), raw)
+        }
 
     fun loadGrid(islandId: String): IslandGridData? {
         val dir = islandDirOrNull(islandId) ?: return null
@@ -447,7 +447,7 @@ class IslandMapRepository(
                 throw IOException("Failed to create island cache directory: ${dir.name}")
             }
             val target = File(dir, FILE_USER_OVERRIDES)
-            val currentDisk = if (target.isFile) {
+            val currentDisk = if (target.isFile || AtomicFileStore.backupFileFor(target).isFile) {
                 readOverridesFile(target, fallbackId = islandId)
             } else {
                 UserMapOverrides(islandId = islandId, revision = 0L)
@@ -480,9 +480,15 @@ class IslandMapRepository(
                     .toList(),
                 runtimeFalsePositives = overrides.runtimeFalsePositives.distinct(),
             )
-            val payload = (json.encodeToString(UserMapOverrides.serializer(), sanitized) + "\n")
-                .toByteArray(Charsets.UTF_8)
-            atomicWriteBytes(target, payload)
+            val encoded = json.encodeToString(UserMapOverrides.serializer(), sanitized) + "\n"
+            AtomicFileStore.writeTextAtomicOrThrow(
+                target = target,
+                content = encoded,
+                maintainBackup = true,
+                existingValidator = { raw ->
+                    runCatching { json.decodeFromString(UserMapOverrides.serializer(), raw) }.isSuccess
+                },
+            )
             return sanitized
         }
     }
@@ -612,13 +618,13 @@ class IslandMapRepository(
     fun importIslandZip(
         input: InputStream,
         targetIslandIdOverride: String? = null,
-    ): ImportedIslandResult = importIslandZipInternal(input, targetIslandIdOverride, ::atomicWriteBytes)
+    ): ImportedIslandResult = importIslandZipInternal(input, targetIslandIdOverride, ::defaultWriteIslandFile)
 
     @Throws(IOException::class)
     internal fun importIslandZipInternal(
         input: InputStream,
         targetIslandIdOverride: String? = null,
-        writeFile: (File, ByteArray) -> Unit = ::atomicWriteBytes,
+        writeFile: (File, ByteArray) -> Unit = ::defaultWriteIslandFile,
     ): ImportedIslandResult = input.use { stream ->
         if (targetIslandIdOverride != null && !isSafeIslandId(targetIslandIdOverride)) {
             throw IllegalArgumentException("Unsafe target island_id rejected: $targetIslandIdOverride")
@@ -629,7 +635,6 @@ class IslandMapRepository(
         val staging = File(root, ".import_${UUID.randomUUID()}")
         staging.mkdirs()
         val canonStaging = staging.canonicalFile
-        val stagingPrefix = canonStaging.path.trimEnd(File.separatorChar) + File.separator
         val buffer = ByteArray(IO_BUFFER_SIZE)
         val extractedRelPaths = mutableListOf<String>()
         var entryCount = 0
@@ -646,13 +651,13 @@ class IslandMapRepository(
                     val rawName = entry.name
                     if (entry.isDirectory) {
                         if (rawName.trim('/', '\\').isNotEmpty()) {
-                            verifyCanonicalInside(canonStaging, stagingPrefix, rawName)
+                            ZipSafety.resolveSafeTarget(canonStaging, rawName)
                         }
                         zip.closeEntry()
                         continue
                     }
                     val clean = ZipSafety.sanitizeEntryName(rawName)
-                    val stagedDest = verifyCanonicalInside(canonStaging, stagingPrefix, clean)
+                    val stagedDest = ZipSafety.resolveSafeTarget(canonStaging, clean)
                     val segments = clean.split('/')
                     if (segments.firstOrNull() == "__MACOSX") {
                         zip.closeEntry()
@@ -714,7 +719,6 @@ class IslandMapRepository(
 
             val targetDir = resolveSafeIslandDir(root, resolvedId)
             val canonTargetDir = targetDir.canonicalFile
-            val targetPrefix = canonTargetDir.path.trimEnd(File.separatorChar) + File.separator
             val stagedMap = stagedFiles.toMap()
             val isFullMapReplace = FILE_PANO_META in stagedMap
 
@@ -729,7 +733,13 @@ class IslandMapRepository(
                     if (targetExisted) {
                         backupDir.mkdirs()
                         canonTargetDir.listFiles().orEmpty().filter { it.isFile }.forEach { existing ->
-                            atomicWriteBytes(File(backupDir, existing.name), existing.readBytes())
+                            val raw = existing.readBytes()
+                            val bakDst = File(backupDir, existing.name)
+                            if (raw.isNotEmpty()) {
+                                AtomicFileStore.writeBytesAtomicOrThrow(bakDst, raw, maintainBackup = false)
+                            } else {
+                                bakDst.writeBytes(raw)
+                            }
                         }
                     } else if (!canonTargetDir.mkdirs() && !canonTargetDir.isDirectory) {
                         throw IOException("Failed to create destination island directory")
@@ -737,10 +747,7 @@ class IslandMapRepository(
 
                     mutationStarted = true
                     for ((name, src) in stagedFiles) {
-                        val dest = File(canonTargetDir, name).canonicalFile
-                        if (!dest.path.startsWith(targetPrefix)) {
-                            throw UnsafeZipEntryException("Resolved import target escapes island directory: $name")
-                        }
+                        val dest = ZipSafety.resolveSafeTarget(canonTargetDir, name)
                         writeFile(dest, src.readBytes())
                         imported += name
                     }
@@ -749,7 +756,9 @@ class IslandMapRepository(
                         for (baseFile in BASE_MAP_FILES) {
                             if (baseFile !in stagedMap) {
                                 val obsolete = File(canonTargetDir, baseFile)
-                                if (obsolete.isFile && !obsolete.delete()) {
+                                if ((obsolete.isFile || AtomicFileStore.backupFileFor(obsolete).isFile) &&
+                                    !AtomicFileStore.deleteWithBackup(obsolete)
+                                ) {
                                     throw IOException("Failed to remove stale island file: $baseFile")
                                 }
                             }
@@ -935,7 +944,13 @@ class IslandMapRepository(
                     }
                 }
                 for (bak in backedUpFiles) {
-                    atomicWriteBytes(File(targetDir, bak.name), bak.readBytes())
+                    val raw = bak.readBytes()
+                    val dst = File(targetDir, bak.name)
+                    if (raw.isNotEmpty()) {
+                        AtomicFileStore.writeBytesAtomicOrThrow(dst, raw, maintainBackup = false)
+                    } else {
+                        dst.writeBytes(raw)
+                    }
                 }
                 true
             }
@@ -991,14 +1006,36 @@ class IslandMapRepository(
         }.getOrDefault(emptyList())
     }
 
-    private fun readOverridesFile(file: File, fallbackId: String): UserMapOverrides {
-        if (!file.isFile) return UserMapOverrides(islandId = fallbackId)
-        return runCatching {
-            val decoded = json.decodeFromString(UserMapOverrides.serializer(), file.readText(Charsets.UTF_8))
+    private fun readOverridesFile(file: File, fallbackId: String): UserMapOverrides =
+        readAtomicJsonOrNull(file, FILE_USER_OVERRIDES, fallbackId) { raw ->
+            val decoded = json.decodeFromString(UserMapOverrides.serializer(), raw)
             if (decoded.islandId.isBlank()) decoded.copy(islandId = fallbackId) else decoded
-        }.onFailure {
-            Timber.w(it, "Failed to parse %s for island %s", FILE_USER_OVERRIDES, fallbackId)
-        }.getOrDefault(UserMapOverrides(islandId = fallbackId))
+        } ?: UserMapOverrides(islandId = fallbackId)
+
+    /** 统一经 [AtomicFileStore.readText] 安全读取岛屿 JSON：主文件损坏时自动回退 `.bak` 并记录告警，双损坏隔离留证。 */
+    private fun <T> readAtomicJsonOrNull(
+        file: File,
+        label: String,
+        logIslandId: String,
+        decoder: (String) -> T,
+    ): T? = when (val read = AtomicFileStore.readText(primaryFile = file, decoder = decoder)) {
+        AtomicReadResult.NotFound -> null
+        is AtomicReadResult.Loaded -> read.value
+        is AtomicReadResult.RecoveredFromBackup -> {
+            Timber.w(read.primaryError, "Recovered %s from .bak for island %s: %s", label, logIslandId, read.message)
+            read.value
+        }
+        is AtomicReadResult.Corrupted -> {
+            Timber.e(
+                read.primaryError,
+                "Failed to parse %s for island %s (dual=%s): %s",
+                label,
+                logIslandId,
+                read.isDualCorruption,
+                read.message,
+            )
+            null
+        }
     }
 
     companion object {
@@ -1103,63 +1140,16 @@ class IslandMapRepository(
 
         private fun resolveSafeIslandDir(root: File, islandId: String): File {
             require(isSafeIslandId(islandId)) { "Unsafe island_id rejected: $islandId" }
-            val canonRoot = root.canonicalFile
-            val candidate = File(canonRoot, islandId).canonicalFile
-            val prefix = canonRoot.path.trimEnd(File.separatorChar) + File.separator
-            if (!candidate.path.startsWith(prefix)) {
-                throw SecurityException("island_id escapes cache/islands directory: $islandId")
+            return try {
+                ZipSafety.resolveSafeTarget(root, islandId)
+            } catch (e: UnsafeZipEntryException) {
+                throw SecurityException("island_id escapes cache/islands directory: $islandId", e)
             }
-            return candidate
-        }
-
-        private fun verifyCanonicalInside(
-            canonBase: File,
-            basePrefix: String,
-            rawEntryName: String,
-        ): File {
-            val clean = ZipSafety.sanitizeEntryName(rawEntryName)
-            val target = File(canonBase, clean).canonicalFile
-            if (!target.path.startsWith(basePrefix)) {
-                throw UnsafeZipEntryException("Zip entry escapes target directory: $rawEntryName")
-            }
-            return target
         }
 
         @Throws(IOException::class)
-        private fun atomicWriteBytes(target: File, data: ByteArray) {
-            val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.name}")
-            if (!parent.exists() && !parent.mkdirs()) {
-                throw IOException("Failed to create parent directory for ${target.name}")
-            }
-            val tmp = File(parent, "${target.name}.tmp")
-            var moved = false
-            try {
-                FileOutputStream(tmp).use { out ->
-                    out.write(data)
-                    out.flush()
-                    runCatching { out.fd.sync() }
-                }
-                try {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    // Android FUSE / SDCardFS 部分挂载点不支持 ATOMIC_MOVE，回退普通 REPLACE_EXISTING
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-                moved = true
-            } finally {
-                if (!moved && tmp.exists()) {
-                    tmp.delete()
-                }
-            }
+        private fun defaultWriteIslandFile(target: File, data: ByteArray) {
+            AtomicFileStore.writeBytesAtomicOrThrow(target = target, bytes = data, maintainBackup = false)
         }
 
         /**

@@ -9,7 +9,7 @@
 #include "petit/image.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/recovery_in_place.hpp"
+#include "../src/tasks/lifecycle/recovery_in_place.hpp"
 #include "test_framework.hpp"
 
 namespace {

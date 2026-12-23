@@ -62,17 +62,35 @@ endfunction()
 option(PETIT_BUILD_AGENT_BIN "Build libpetit_agent.so executable linked against MaaAgentServer" ON)
 option(PETIT_BUILD_TESTS "Build offline host unit tests" ON)
 option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemetry (enabled only for debug APK packaging)" OFF)
+option(PETIT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer for Linux/macOS host builds" OFF)
 set(MAA_SDK_INCLUDE_DIR "" CACHE PATH "Path to MaaFramework SDK include directory")
 set(MAA_SDK_LIB_DIR "" CACHE PATH "Path to directory containing libMaaAgentServer.so")
 
-# 轻量 JSON 公共基础库：由 petit_core 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
+if (PETIT_ENABLE_SANITIZERS)
+    if (ANDROID OR MSVC OR MINGW)
+        message(FATAL_ERROR "PETIT_ENABLE_SANITIZERS is only supported on Linux/macOS host GCC/Clang builds (unsupported on Android/MSVC/MinGW)")
+    endif()
+    if (PETIT_BUILD_AGENT_BIN)
+        message(FATAL_ERROR "PETIT_ENABLE_SANITIZERS is for offline host tests only; pass -DPETIT_BUILD_AGENT_BIN=OFF")
+    endif()
+    message(STATUS "petit_agent: enabling AddressSanitizer + UndefinedBehaviorSanitizer for host targets")
+    add_compile_options(
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -fno-sanitize-recover=undefined
+        -g
+    )
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+# 轻量 JSON 公共基础库：由 L0 petit_common 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
 add_library(petit_json_lite STATIC
-    src/json_lite.cpp
+    src/common/json/json_lite.cpp
 )
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122005)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -83,17 +101,175 @@ else()
 endif()
 petit_apply_android_release_lto(petit_json_lite)
 
-# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
+# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_tasks 或上层业务头。
+add_library(petit_common STATIC
+    src/common/io/atomic_file.cpp
+    src/common/io/npy_reader.cpp
+    src/common/text/sha256.cpp
+    src/common/text/zh_text.cpp
+    src/common/text/intl_lexicon.cpp
+    src/common/vision/morphology.cpp
+    src/common/vision/connected_components.cpp
+    src/common/vision/mask_ops.cpp
+    src/common/vision/resize_area.cpp
+    src/common/vision/image.cpp
+    src/common/vision/image_ops.cpp
+    src/common/vision/image_match.cpp
+    src/common/vision/png_loader.cpp
+    src/common/vision/illuminant.cpp
+    src/common/runtime/log.cpp
+    src/common/runtime/telemetry.cpp
+    src/common/runtime/telemetry_redact.cpp
+    src/common/runtime/coord_mapper.cpp
+    src/common/runtime/resource_resolver.cpp
+    src/common/runtime/task_profile.cpp
+    src/common/runtime/frame_stamp.cpp
+    src/common/runtime/model_metrics.cpp
+    src/common/runtime/op_tracer.cpp
+    src/common/runtime/op_span.cpp
+    src/common/input/touch_guard.cpp
+)
+target_include_directories(petit_common PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(petit_common PUBLIC petit_json_lite)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(petit_common PUBLIC PETIT_DEBUG_LOG=1)
+endif()
+# Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
+if (ANDROID)
+    target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+    target_link_libraries(petit_common PUBLIC z)
+else()
+    find_package(ZLIB QUIET)
+    if (ZLIB_FOUND)
+        target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+        target_link_libraries(petit_common PUBLIC ZLIB::ZLIB)
+    endif()
+endif()
+if (MSVC)
+    target_compile_options(petit_common PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_common PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_common PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_common)
+
+# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_services / petit_tasks。
+add_library(petit_perception STATIC
+    src/perception/lexicon/ui_lexicon.cpp
+    src/perception/frame_perception.cpp
+    src/perception/onnx/model_probe.cpp
+    src/perception/onnx/ep_policy.cpp
+    src/perception/onnx/ops.cpp
+    src/perception/onnx/ops_seg.cpp
+    src/perception/onnx/fish_fusion.cpp
+    src/perception/onnx/model_executor.cpp
+    src/perception/onnx/model_registry.cpp
+    src/perception/onnx/ort_session.cpp
+    src/perception/onnx/fish_det_lut.cpp
+    src/perception/onnx/coastal_ai.cpp
+    src/perception/onnx/coastal_seg_ai.cpp
+    src/perception/onnx/fish_beach_ai.cpp
+    src/perception/onnx/chop_tile_ai.cpp
+    src/perception/onnx/chop_viewgen_ai.cpp
+    src/perception/onnx/chop_viewgen_geometry.cpp
+    src/perception/dialogue_detector.cpp
+    src/perception/food_vision.cpp
+    src/perception/food_overlay_cues.cpp
+    src/perception/tongs_catch_detector.cpp
+    src/perception/exploration_vision.cpp
+    src/perception/claim_vision.cpp
+    src/perception/rhythm_vision.cpp
+    src/perception/bobber_vision.cpp
+    src/perception/coastal_contour.cpp
+    src/perception/beach_vision.cpp
+    src/perception/water_vision.cpp
+    src/perception/water_tidal_cross_light.cpp
+    src/perception/water_tidal_nearshore.cpp
+    src/perception/water_beach_synergy.cpp
+    src/perception/water_coastal_dispatch.cpp
+    src/perception/water_river_vision.cpp
+    src/perception/water_fish_vision.cpp
+    src/perception/fishing_audio.cpp
+    src/perception/flower/flower_npy_utils.cpp
+    src/perception/flower/flower_grid.cpp
+    src/perception/flower/flower_preview.cpp
+    src/perception/flower/flower_inventory.cpp
+    src/perception/rhythm/rhythm_audio_dsp.cpp
+    src/perception/rhythm/rhythm_audio_detector.cpp
+    src/perception/rhythm/rhythm_chart_library.cpp
+    src/perception/rhythm/rhythm_chart_grid.cpp
+    src/perception/rhythm/rhythm_chart_tracker.cpp
+    src/perception/rhythm/rhythm_song_card.cpp
+    src/perception/rhythm/rhythm_audio_runtime.cpp
+    src/perception/rhythm/rhythm_sign.cpp
+)
+target_include_directories(petit_perception PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_include_directories(petit_perception SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_link_libraries(petit_perception PUBLIC petit_common)
+if (ANDROID)
+    target_link_libraries(petit_perception PUBLIC dl)
+elseif (UNIX)
+    target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
+endif()
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+if (MSVC)
+    target_compile_options(petit_perception PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_perception PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_perception PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_perception)
+
+# L2 跨任务统一服务静态库（GuardPolicy / GuardArbiter / 对话 / 弹窗与断网守卫 / 手机菜单 / 工具与进食）：
+# 仅链 petit_perception + petit_common，从编译与链接期物理锁死零反向依赖 petit_tasks。
+add_library(petit_services STATIC
+    src/services/dialogue_service.cpp
+    src/services/overlay_guard.cpp
+    src/services/overlay_network.cpp
+    src/services/phone_menu.cpp
+    src/services/guard_arbiter.cpp
+    src/services/tool_service.cpp
+    src/services/tool_probe_ops.cpp
+    src/services/eat_service.cpp
+    src/services/eat_miracle_modal.cpp
+)
+target_include_directories(petit_services PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(petit_services PUBLIC petit_perception petit_common)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+if (MSVC)
+    target_compile_options(petit_services PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_services PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_services PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_services)
+
+# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），保持独立不依赖 petit_tasks。
 add_library(petit_blueprint_b0 STATIC
-    src/blueprint/world_grid_transform.cpp
-    src/blueprint/blueprint_snapshot.cpp
-    src/blueprint/task_blueprint_build.cpp
+    src/tasks/blueprint/world_grid_transform.cpp
+    src/tasks/blueprint/blueprint_snapshot.cpp
+    src/tasks/blueprint/task_blueprint_build.cpp
 )
 target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122005)
+target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -104,185 +280,273 @@ else()
 endif()
 petit_apply_android_release_lto(petit_blueprint_b0)
 
-add_library(petit_core STATIC
-    src/zh_text.cpp
-    src/axe_probe.cpp
-    src/eat_diagnostics.cpp
-    src/frame_stamp.cpp
-    src/line_route.cpp
-    src/water_mask_common.cpp
-    src/pond_water_edge.cpp
-    src/pond_inner_bank.cpp
-    src/pond_cast_gate.cpp
-    src/pond_cast_audit.cpp
-    src/pond_recheck_guard.cpp
-    src/pond_stall_watchdog.cpp
-    src/pond_patrol_guard.cpp
-    src/cast_adaptive_v2.cpp
-    src/paving.cpp
-    src/task_pond.cpp
-    src/image.cpp
-    src/image_ops.cpp
-    src/image_match.cpp
-    src/png_loader.cpp
-    src/coord_mapper.cpp
-    src/resource_resolver.cpp
-    src/touch_guard.cpp
-    src/virtual_joystick.cpp
-    src/pitch_control.cpp
-    src/illuminant.cpp
-    src/bite_detector.cpp
-    src/fishing_audio.cpp
-    src/reel_background.cpp
-    src/redline_detector.cpp
-    src/radiant_screenshot.cpp
-    src/food_vision.cpp
-    src/dialogue_detector.cpp
-    src/fish_onnx.cpp
-    src/ort_fish_engine.cpp
-    src/ort_session.cpp
-    src/fish_det_lut.cpp
-    src/coastal_ai.cpp
-    src/chop_tile_ai.cpp
-    src/chop_tile_ai_logic.cpp
-    src/chop_viewgen_ai.cpp
-    src/beach_vision.cpp
-    src/water_vision.cpp
-    src/water_river_vision.cpp
-    src/water_fish_vision.cpp
-    src/fish_tracker.cpp
-    src/coastal_contour.cpp
-    src/coastal/tongs_catch_detector.cpp
-    src/coastal/coastal_contour_tracker.cpp
-    src/coastal/coastal_obstacle_avoidance.cpp
-    src/coastal/large_dock_escape.cpp
-    src/coastal/smooth_turn_servo.cpp
-    src/coastal/mobile_cast_controller.cpp
-    src/coastal/coastal_micro_runner.cpp
-    src/bobber_vision.cpp
-    src/exploration_vision.cpp
-    src/crafting_vision.cpp
-    src/shop_vision.cpp
-    src/claim_vision.cpp
-    src/footprints_scheduler.cpp
-    src/fishing_funnel.cpp
-    src/movement_steps_common.cpp
-    src/task_custom_sequence_config.cpp
-    src/task_custom_sequence.cpp
-    src/rhythm_vision.cpp
-    src/rhythm_audio_dsp.cpp
-    src/rhythm_chart_tracker.cpp
-    src/rhythm_audio_runtime.cpp
-    src/flower_vision.cpp
-    src/task_flower_placement.cpp
-    src/probe_runner.cpp
-    src/probe_vision_ops.cpp
-    src/route_metrics.cpp
-    src/model_metrics.cpp
-    src/harvest_catalog.cpp
-    src/harvest_toast_ocr.cpp
-    src/account_uid_reader.cpp
-    src/task_album_sync.cpp
-    src/tasks.cpp
-    src/cast_calibration.cpp
-    src/task_fishing.cpp
-    src/task_fishing_aim.cpp
-    src/fixed_fishing_helper.cpp
-    src/task_start_game.cpp
-    src/task_routine.cpp
-    src/task_routine_extra.cpp
-    src/task_routine_ext.cpp
-    src/task_open_meteors.cpp
-    src/task_star_visit.cpp
-    src/intl_lexicon.cpp
-    src/task_patrol.cpp
-    src/task_patrol_pickup.cpp
-    src/task_assist.cpp
-    src/rhythm_sign.cpp
-    src/task_rhythm_challenge.cpp
-    src/explore_auto_sprint.cpp
-    src/task_cook.cpp
-    src/cooking_plan_runner.cpp
-    src/task_craft.cpp
-    src/task_shop.cpp
-    src/glen_sell.cpp
-    src/portable_appliance.cpp
-    src/stamina_resupply.cpp
-    src/task_recovery.cpp
-    src/recovery_friend_paging.cpp
-    src/recovery_in_place.cpp
-    src/visit_failure_reasons.cpp
-    src/recovery_star_code.cpp
-    src/network_recovery.cpp
-    src/reward_popup_guard.cpp
-    src/runtime_shot.cpp
-    src/nav/homography_stitch.cpp
-    src/nav/spherical_stitch.cpp
-    src/nav/spherical_graph.cpp
-    src/nav/spherical_affine.cpp
-    src/nav/spherical_blend.cpp
-    src/nav/spherical_grid.cpp
-    src/nav/flat_grid_stitch.cpp
-    src/nav/island_cache.cpp
-    src/nav/bpp_map_rebuild.cpp
-    src/nav/voxel_detector.cpp
-    src/nav/pose_estimator.cpp
-    src/nav/map_player_locator.cpp
-    src/nav/player_locator.cpp
-    src/nav/player_locator_offscreen.cpp
-    src/nav/player_locator_adaptive.cpp
-    src/nav/woodcutting_vision.cpp
-    src/nav/route_planner.cpp
-    src/nav/mobile_map_io.cpp
-    src/nav/nav_session.cpp
-    src/nav/coast_navigator.cpp
-    src/nav/map_sweep_calib.cpp
-    src/nav/task_nav_actions.cpp
-    src/nav/white_line_navigator.cpp
-    src/nav/task_woodcutting.cpp
-    src/nav/task_flower_picking.cpp
-    src/nav/woodcut_hold.cpp
-    src/nav/woodcut_orchard.cpp
-    src/nav/woodcut_side.cpp
+# L3 业务任务静态库（替代历史单一 petit_core）：
+# 仅单向依赖 L2 petit_services 与独立隔离库 petit_blueprint_b0（L0/L1 由 petit_services PUBLIC 传递），
+# 按 8 大业务域组织源码，并保留 petit_core ALIAS 兼容全部既有单测与脚本。
+add_library(petit_tasks STATIC
+    # Domain 1: lifecycle（启动/复位/断网恢复/弹窗守卫/离线探针）
+    src/tasks/lifecycle/task_start_game.cpp
+    src/tasks/lifecycle/task_recovery.cpp
+    src/tasks/lifecycle/recovery_modal_safety.cpp
+    src/tasks/lifecycle/recovery_hud_cues.cpp
+    src/tasks/lifecycle/recovery_post_home.cpp
+    src/tasks/lifecycle/recovery_visit_unstuck.cpp
+    src/tasks/lifecycle/recovery_dock_exit.cpp
+    src/tasks/lifecycle/recovery_friend_paging.cpp
+    src/tasks/lifecycle/recovery_in_place.cpp
+    src/tasks/lifecycle/recovery_star_code.cpp
+    src/tasks/lifecycle/visit_failure_reasons.cpp
+    src/tasks/lifecycle/network_recovery.cpp
+    src/tasks/lifecycle/reward_popup_guard.cpp
+    src/tasks/lifecycle/probe_runner.cpp
+    src/tasks/lifecycle/probe_vision_ops.cpp
+    src/tasks/lifecycle/task_inspect_ui.cpp
+
+    # Domain 2: fishing（定点/巡海/鱼塘/瞄准/白线/赶海巡逻控制器）
+    src/tasks/fishing/task_fishing.cpp
+    src/tasks/fishing/task_fishing_aim.cpp
+    src/tasks/fishing/task_auto_reel.cpp
+    src/tasks/fishing/task_pond.cpp
+    src/tasks/fishing/core/fishing_eat_rod.cpp
+    src/tasks/fishing/core/fishing_hud_probe.cpp
+    src/tasks/fishing/core/fishing_reel_loop.cpp
+    src/tasks/fishing/core/fishing_reel_visual.cpp
+    src/tasks/fishing/core/fishing_session_common.cpp
+    src/tasks/fishing/core/fishing_settle.cpp
+    src/tasks/fishing/core/fishing_wait_bite.cpp
+    src/tasks/fishing/aim/fish_trajectory.cpp
+    src/tasks/fishing/aim/aim_observe_step.cpp
+    src/tasks/fishing/aim/aim_recovery_helpers.cpp
+    src/tasks/fishing/aim/aim_verify_step.cpp
+    src/tasks/fishing/aim/aim_verify_classic.cpp
+    src/tasks/fishing/aim/aim_steer_step.cpp
+    src/tasks/fishing/aim/aim_exit_cancel.cpp
+    src/tasks/fishing/patrol/patrol_config.cpp
+    src/tasks/fishing/patrol/patrol_terrain.cpp
+    src/tasks/fishing/patrol/patrol_terrain_masks.cpp
+    src/tasks/fishing/patrol/patrol_motion.cpp
+    src/tasks/fishing/patrol/patrol_approach.cpp
+    src/tasks/fishing/patrol/patrol_fish_attempt.cpp
+    src/tasks/fishing/patrol/patrol_coast_scan.cpp
+    src/tasks/fishing/patrol/patrol_pier_bypass.cpp
+    src/tasks/fishing/patrol/patrol_inland_bypass.cpp
+    src/tasks/fishing/patrol/patrol_river.cpp
+    src/tasks/fishing/patrol/patrol_bazaar_bridge.cpp
+    src/tasks/fishing/patrol/patrol_coastal.cpp
+    src/tasks/fishing/patrol/coastal_recovery.cpp
+    src/tasks/fishing/patrol/coastal_dock_escape.cpp
+    src/tasks/fishing/patrol/coastal_turnaround.cpp
+    src/tasks/fishing/patrol/coastal_startup_step.cpp
+    src/tasks/fishing/patrol/coastal_fish_step.cpp
+    src/tasks/fishing/patrol/coastal_obstacle_step.cpp
+    src/tasks/fishing/patrol/coastal_contour_step.cpp
+    src/tasks/fishing/patrol/coastal_lost_coast.cpp
+    src/tasks/fishing/patrol/coastal_steer_pivot.cpp
+    src/tasks/fishing/patrol/coastal_steer_cruise.cpp
+    src/tasks/fishing/patrol/coastal_stall_step.cpp
+    src/tasks/fishing/patrol/coastal_stall_recover.cpp
+    src/tasks/fishing/pond/pond_vision_ops.cpp
+    src/tasks/fishing/pond/pond_vision_filters.cpp
+    src/tasks/fishing/pond/pond_config_guard.cpp
+    src/tasks/fishing/pond/pond_preamble_step.cpp
+    src/tasks/fishing/pond/pond_watch_reuse.cpp
+    src/tasks/fishing/pond/pond_align_stall.cpp
+    src/tasks/fishing/pond/pond_route_resolve.cpp
+    src/tasks/fishing/pond/pond_fish_confirm.cpp
+    src/tasks/fishing/pond/pond_cast_aim.cpp
+    src/tasks/fishing/pond/pond_cast_aim_recovery.cpp
+    src/tasks/fishing/pond/pond_reel_post.cpp
+    src/tasks/fishing/pond/pond_cruise_step.cpp
+    src/tasks/fishing/pond/pond_inner_bank_mask.cpp
+    src/tasks/fishing/pond/pond_inner_bank_geom.cpp
+    src/tasks/fishing/pond/pond_inner_bank_route.cpp
+    src/tasks/fishing/fixed_fishing_helper.cpp
+    src/tasks/fishing/bite_detector.cpp
+    src/tasks/fishing/reel_background.cpp
+    src/tasks/fishing/redline_detector.cpp
+    src/tasks/fishing/cast_adaptive_v2.cpp
+    src/tasks/fishing/cast_reticle_v2.cpp
+    src/tasks/fishing/cast_calibration.cpp
+    src/tasks/fishing/fish_tracker.cpp
+    src/tasks/fishing/fishing_funnel.cpp
+    src/tasks/fishing/fishing_tuning_profile.cpp
+    src/tasks/fishing/fishing_tuning_pond_hot.cpp
+    src/tasks/fishing/line_route.cpp
+    src/tasks/fishing/line_route_scene.cpp
+    src/tasks/fishing/line_route_station.cpp
+    src/tasks/fishing/line_route_corridor.cpp
+    src/tasks/fishing/line_route_control.cpp
+    src/tasks/fishing/line_route_yaw.cpp
+    src/tasks/fishing/paving.cpp
+    src/tasks/fishing/water_mask_common.cpp
+    src/tasks/fishing/pond_water_edge.cpp
+    src/tasks/fishing/pond_cast_gate.cpp
+    src/tasks/fishing/pond_cast_audit.cpp
+    src/tasks/fishing/pond_stall_watchdog.cpp
+    src/tasks/fishing/pond_patrol_guard.cpp
+    src/tasks/fishing/coastal/coastal_contour_tracker.cpp
+    src/tasks/fishing/coastal/coastal_obstacle_avoidance.cpp
+    src/tasks/fishing/coastal/large_dock_escape.cpp
+    src/tasks/fishing/coastal/pure_yaw_edge_pd.cpp
+    src/tasks/fishing/coastal/smooth_turn_servo.cpp
+    src/tasks/fishing/coastal/mobile_cast_controller.cpp
+    src/tasks/fishing/coastal/coastal_micro_runner.cpp
+
+    # Domain 3: routine（日常领取/图鉴同步/星码拜访/足迹/收获目录与 UID）
+    src/tasks/routine/routine_common.cpp
+    src/tasks/routine/task_claim_basic.cpp
+    src/tasks/routine/task_claim_footprints.cpp
+    src/tasks/routine/hud_footprints_claim.cpp
+    src/tasks/routine/task_claim_encyclopedia.cpp
+    src/tasks/routine/task_redeem_codes.cpp
+    src/tasks/routine/npc_chat_dialogue.cpp
+    src/tasks/routine/task_npc_chat.cpp
+    src/tasks/routine/task_routine_ext.cpp
+    src/tasks/routine/open_meteors_vision.cpp
+    src/tasks/routine/task_open_meteors.cpp
+    src/tasks/routine/album_sync_catalog.cpp
+    src/tasks/routine/task_album_sync.cpp
+    src/tasks/routine/task_star_visit.cpp
+    src/tasks/routine/footprints_scheduler.cpp
+    src/tasks/routine/harvest_catalog.cpp
+    src/tasks/routine/harvest_toast_ocr.cpp
+    src/tasks/routine/account_uid_reader.cpp
+
+    # Domain 4: craft_shop（做菜/烹饪计划/手工制作/商店采购/格连卖鱼/便携厨具/体力补给）
+    src/tasks/craft_shop/task_cook.cpp
+    src/tasks/craft_shop/cooking_vision.cpp
+    src/tasks/craft_shop/cooking_slot_vision.cpp
+    src/tasks/craft_shop/cooking_skip_controller.cpp
+    src/tasks/craft_shop/cooking_plan_inventory.cpp
+    src/tasks/craft_shop/cooking_plan_runner.cpp
+    src/tasks/craft_shop/cooking_recipe_selector.cpp
+    src/tasks/craft_shop/task_craft.cpp
+    src/tasks/craft_shop/task_shop.cpp
+    src/tasks/craft_shop/shop_nav_helpers.cpp
+    src/tasks/craft_shop/glen_sell_planner.cpp
+    src/tasks/craft_shop/glen_sell.cpp
+    src/tasks/craft_shop/portable_appliance.cpp
+    src/tasks/craft_shop/stamina_resupply.cpp
+    src/tasks/craft_shop/crafting_vision.cpp
+    src/tasks/craft_shop/shop_vision.cpp
+    src/tasks/craft_shop/radiant_screenshot.cpp
+
+    # Domain 5: explore（常驻探索辅助/节奏挑战/拾取/自定义序列/移动控制与运行期诊断）
+    src/tasks/explore/tasks.cpp
+    src/tasks/explore/task_assist.cpp
+    src/tasks/explore/task_assist_single.cpp
+    src/tasks/explore/task_rhythm_challenge.cpp
+    src/tasks/explore/resident_tracking.cpp
+    src/tasks/explore/task_auto_navigate.cpp
+    src/tasks/explore/task_patrol_pickup.cpp
+    src/tasks/explore/task_custom_sequence_config.cpp
+    src/tasks/explore/task_custom_sequence.cpp
+    src/tasks/explore/explore_auto_sprint.cpp
+    src/tasks/explore/movement_steps_common.cpp
+    src/tasks/explore/pitch_control.cpp
+    src/tasks/explore/eat_diagnostics.cpp
+    src/tasks/explore/route_metrics.cpp
+    src/tasks/explore/runtime_shot.cpp
+    src/tasks/explore/virtual_joystick.cpp
+
+    # Domain 6: woodcutting（白线砍树/低视角倒走/侧向平移/果园选树/长按挥斧/斧头探针）
+    src/tasks/woodcutting/task_woodcutting.cpp
+    src/tasks/woodcutting/woodcut_wl_hooks.cpp
+    src/tasks/woodcutting/woodcut_wl_startup.cpp
+    src/tasks/woodcutting/woodcut_low_angle.cpp
+    src/tasks/woodcutting/woodcut_hold.cpp
+    src/tasks/woodcutting/woodcutting_vision.cpp
+    src/tasks/woodcutting/woodcutting_tuning_profile.cpp
+    src/tasks/woodcutting/chop_tile_ai_logic.cpp
+    src/tasks/woodcutting/chop_tile_tracker.cpp
+    src/tasks/woodcutting/side/side_vision.cpp
+    src/tasks/woodcutting/side/side_tiles_motion.cpp
+    src/tasks/woodcutting/side/side_track_actions.cpp
+    src/tasks/woodcutting/side/side_runner.cpp
+    src/tasks/woodcutting/orchard/orchard_selection_terrain.cpp
+    src/tasks/woodcutting/orchard/orchard_route.cpp
+    src/tasks/woodcutting/orchard/orchard_receipts_ledger.cpp
+    src/tasks/woodcutting/orchard/orchard_runtime.cpp
+
+    # Domain 7: nav（岛屿地图建图/拼接/定位/路径规划与导航会话）
+    src/tasks/nav/homography_stitch.cpp
+    src/tasks/nav/spherical_stitch.cpp
+    src/tasks/nav/spherical_graph.cpp
+    src/tasks/nav/spherical_affine.cpp
+    src/tasks/nav/spherical_blend.cpp
+    src/tasks/nav/spherical_grid.cpp
+    src/tasks/nav/flat_grid_crop_hud.cpp
+    src/tasks/nav/flat_grid_chunk_rectify.cpp
+    src/tasks/nav/flat_grid_keystone.cpp
+    src/tasks/nav/flat_grid_match_pair.cpp
+    src/tasks/nav/flat_grid_match_9patch.cpp
+    src/tasks/nav/flat_grid_shading.cpp
+    src/tasks/nav/flat_grid_blend.cpp
+    src/tasks/nav/flat_grid_stitch.cpp
+    src/tasks/nav/island_cache.cpp
+    src/tasks/nav/bpp_map_tuning_profile.cpp
+    src/tasks/nav/bpp_map_io_parse.cpp
+    src/tasks/nav/bpp_map_snapshot_discovery.cpp
+    src/tasks/nav/bpp_map_snapshot_sync.cpp
+    src/tasks/nav/bpp_map_rasterize.cpp
+    src/tasks/nav/bpp_map_fusion.cpp
+    src/tasks/nav/bpp_map_chunk_rectify.cpp
+    src/tasks/nav/bpp_map_pano_align.cpp
+    src/tasks/nav/bpp_map_rebuild.cpp
+    src/tasks/nav/voxel_color_morph.cpp
+    src/tasks/nav/voxel_tree_fruit.cpp
+    src/tasks/nav/voxel_water_cliff.cpp
+    src/tasks/nav/voxel_classical_objects.cpp
+    src/tasks/nav/voxel_classical_grid.cpp
+    src/tasks/nav/voxel_detector.cpp
+    src/tasks/nav/pose_estimator.cpp
+    src/tasks/nav/map_player_locator.cpp
+    src/tasks/nav/player_locator.cpp
+    src/tasks/nav/player_locator_offscreen.cpp
+    src/tasks/nav/player_locator_adaptive.cpp
+    src/tasks/nav/route_planner.cpp
+    src/tasks/nav/mobile_map_io.cpp
+    src/tasks/nav/nav_session.cpp
+    src/tasks/nav/coast_navigator.cpp
+    src/tasks/nav/map_sweep_calib.cpp
+    src/tasks/nav/nav_bpp_align.cpp
+    src/tasks/nav/nav_map_init_action.cpp
+    src/tasks/nav/nav_map_update_action.cpp
+    src/tasks/nav/task_nav_actions.cpp
+    src/tasks/nav/camera_control.cpp
+    src/tasks/nav/white_line_vision.cpp
+    src/tasks/nav/white_line_yaw.cpp
+    src/tasks/nav/white_line_navigator.cpp
+
+    # Domain 8: flower（白线自动采花/自动花朵摆阵）
+    src/tasks/flower/task_flower_picking.cpp
+    src/tasks/flower/flower_placement_geometry.cpp
+    src/tasks/flower/flower_placement_inventory.cpp
+    src/tasks/flower/flower_placement_runner.cpp
 )
 
-target_include_directories(petit_core PUBLIC
+target_include_directories(petit_tasks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_include_directories(petit_core SYSTEM PRIVATE
+target_include_directories(petit_tasks SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
-# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026122005)
-if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
-endif()
+target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
+# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
 
 if (MSVC)
-    target_compile_options(petit_core PRIVATE /W4 /utf-8)
+    target_compile_options(petit_tasks PRIVATE /W4 /utf-8)
 else()
-    target_compile_options(petit_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(petit_tasks PRIVATE -Wall -Wextra -Wpedantic)
     if (CMAKE_BUILD_TYPE STREQUAL "Release")
-        target_compile_options(petit_core PRIVATE -O2 -ffunction-sections -fdata-sections)
+        target_compile_options(petit_tasks PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
-petit_apply_android_release_lto(petit_core)
+petit_apply_android_release_lto(petit_tasks)
 
-# Android NDK 原生自带 libz 与 libdl；宿主机若检测到 zlib 则优先使用，否则启用内置 DEFLATE 解压。
-if (ANDROID)
-    target_compile_definitions(petit_core PRIVATE PETIT_HAS_ZLIB=1)
-    target_link_libraries(petit_core PUBLIC z dl)
-else()
-    find_package(ZLIB QUIET)
-    if (ZLIB_FOUND)
-        target_compile_definitions(petit_core PRIVATE PETIT_HAS_ZLIB=1)
-        target_link_libraries(petit_core PUBLIC ZLIB::ZLIB)
-    endif()
-    if (UNIX AND NOT ANDROID)
-        target_link_libraries(petit_core PUBLIC ${CMAKE_DL_LIBS})
-    endif()
-endif()
+# 兼容所有既有单测与脚本的历史库名别名（L3 真实目标已收编为 petit_tasks）。
+add_library(petit_core ALIAS petit_tasks)
 
 if (PETIT_BUILD_AGENT_BIN)
     if (NOT MAA_SDK_INCLUDE_DIR OR NOT EXISTS "${MAA_SDK_INCLUDE_DIR}/MaaAgentServer/MaaAgentServerAPI.h")
@@ -298,6 +562,7 @@ if (PETIT_BUILD_AGENT_BIN)
         src/maa_agent_adapters.cpp
         src/maa_agent_runtime.cpp
         src/maa_agent_actions.cpp
+        src/maa_agent_recognitions.cpp
     )
     set_target_properties(petit_agent_inproc PROPERTIES
         OUTPUT_NAME "libpetit_agent_inproc"
@@ -310,7 +575,7 @@ if (PETIT_BUILD_AGENT_BIN)
         PETIT_INPROC_AGENT_EXPORTS=1
     )
     target_include_directories(petit_agent_inproc PRIVATE "${MAA_SDK_INCLUDE_DIR}")
-    target_link_libraries(petit_agent_inproc PRIVATE petit_core)
+    target_link_libraries(petit_agent_inproc PRIVATE petit_tasks)
     if (NOT MSVC)
         target_compile_options(petit_agent_inproc PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -461,758 +726,302 @@ if (PETIT_BUILD_TESTS)
         target_link_options(petit_probe PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
 
+    # 宿主机离线独立 CTest 统一注册函数：自动补齐 tests/ 头文件目录、编译告警、MinGW 静态链接与 CTest 资源环境。
+    function(petit_add_host_test target_name)
+        cmake_parse_arguments(ARG "" "COST" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+        if (NOT ARG_SOURCES)
+            set(ARG_SOURCES "tests/${target_name}.cpp")
+        endif()
+        if (NOT ARG_LIBS)
+            set(ARG_LIBS petit_core)
+        endif()
+        add_executable(${target_name} ${ARG_SOURCES})
+        target_link_libraries(${target_name} PRIVATE ${ARG_LIBS})
+        target_include_directories(${target_name} PRIVATE ${ARG_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        if (ARG_DEFINES)
+            target_compile_definitions(${target_name} PRIVATE ${ARG_DEFINES})
+        endif()
+        if (NOT MSVC)
+            target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        if (MINGW)
+            target_link_options(${target_name} PRIVATE -static-libgcc -static-libstdc++ -static)
+        endif()
+        add_test(NAME ${target_name} COMMAND ${target_name})
+        if (ARG_COST)
+            petit_configure_test_env(${target_name} ${ARG_COST})
+        else()
+            petit_configure_test_env(${target_name})
+        endif()
+    endfunction()
+
     # 星球蓝图 B0 离线隔离 CTest（仅链接 petit_blueprint_b0，零依赖 petit_core 与生产导航）
-    add_executable(test_bp_b0_grid tests/test_bp_b0_grid.cpp)
-    target_link_libraries(test_bp_b0_grid PRIVATE petit_blueprint_b0)
-    target_include_directories(test_bp_b0_grid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_bp_b0_grid PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_bp_b0_grid PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_bp_b0_grid COMMAND test_bp_b0_grid)
-    petit_configure_test_env(test_bp_b0_grid)
-
-    add_executable(test_bp_b0_snapshot tests/test_bp_b0_snapshot.cpp)
-    target_link_libraries(test_bp_b0_snapshot PRIVATE petit_blueprint_b0)
-    target_include_directories(test_bp_b0_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_bp_b0_snapshot PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_bp_b0_snapshot PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_bp_b0_snapshot COMMAND test_bp_b0_snapshot)
-    petit_configure_test_env(test_bp_b0_snapshot)
-
-    add_executable(test_bp_b0_action tests/test_bp_b0_action.cpp)
-    target_link_libraries(test_bp_b0_action PRIVATE petit_blueprint_b0)
-    target_include_directories(test_bp_b0_action PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_bp_b0_action PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_bp_b0_action PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_bp_b0_action COMMAND test_bp_b0_action)
-    petit_configure_test_env(test_bp_b0_action)
-
+    petit_add_host_test(test_bp_b0_grid LIBS petit_blueprint_b0)
+    petit_add_host_test(test_bp_b0_snapshot LIBS petit_blueprint_b0)
+    petit_add_host_test(test_bp_b0_action LIBS petit_blueprint_b0)
     # 运行期 6 类脱敏截图节流发射独立离线单测
-    add_executable(test_runtime_shot tests/test_runtime_shot.cpp)
-    target_link_libraries(test_runtime_shot PRIVATE petit_core)
-    target_include_directories(test_runtime_shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_runtime_shot PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_runtime_shot PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_runtime_shot COMMAND test_runtime_shot)
-    petit_configure_test_env(test_runtime_shot)
-
+    petit_add_host_test(test_runtime_shot)
     # 恒定像素速度转镜、DPI 补偿与抛竿扇区闭环独立离线单测
-    add_executable(test_cast_yaw_calib tests/test_cast_yaw_calib.cpp)
-    target_link_libraries(test_cast_yaw_calib PRIVATE petit_core)
-    target_include_directories(test_cast_yaw_calib PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_cast_yaw_calib PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_cast_yaw_calib PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_cast_yaw_calib COMMAND test_cast_yaw_calib)
-    petit_configure_test_env(test_cast_yaw_calib)
-
+    petit_add_host_test(test_cast_yaw_calib)
     # P1-3 手工制作与商店批量采购离线独立单测
-    add_executable(test_p1_shop_craft tests/test_p1_shop_craft.cpp)
-    target_link_libraries(test_p1_shop_craft PRIVATE petit_core)
-    target_include_directories(test_p1_shop_craft PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_shop_craft PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_shop_craft PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_shop_craft COMMAND test_p1_shop_craft)
-    petit_configure_test_env(test_p1_shop_craft)
-
-    # #789 格连每日渔获自动勾选（硬禁区、零PII账号、单格保留、物种/堆叠核对）独立离线单测
-    add_executable(test_glen_sell tests/test_glen_sell.cpp)
-    target_link_libraries(test_glen_sell PRIVATE petit_core)
-    target_include_directories(test_glen_sell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_glen_sell PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_glen_sell PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_glen_sell COMMAND test_glen_sell)
-    petit_configure_test_env(test_glen_sell)
-
+    petit_add_host_test(test_p1_shop_craft)
     # P1-1 主动 5 连做菜（配置解析、品质/炫彩守卫、5 份拉满、HQ 弹窗、#558 稳定性、奇迹盛宴截图）独立离线单测
-    add_executable(test_p1_autocook tests/test_p1_autocook.cpp)
-    target_link_libraries(test_p1_autocook PRIVATE petit_core)
-    target_include_directories(test_p1_autocook PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_autocook PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_autocook PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_autocook COMMAND test_p1_autocook)
-    petit_configure_test_env(test_p1_autocook)
-
-    add_executable(test_portable_stamina_resupply tests/test_portable_stamina_resupply.cpp)
-    target_link_libraries(test_portable_stamina_resupply PRIVATE petit_core)
-    target_include_directories(test_portable_stamina_resupply PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(test_portable_stamina_resupply PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if(MINGW)
-        target_link_options(test_portable_stamina_resupply PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_portable_stamina_resupply COMMAND test_portable_stamina_resupply)
-    petit_configure_test_env(test_portable_stamina_resupply)
-
+    petit_add_host_test(test_p1_autocook)
     # P1-2 FoodBag 防误开熔断与常驻探索防呆独立离线单测
-    add_executable(test_p1_food_explore tests/test_p1_food_explore.cpp)
-    target_link_libraries(test_p1_food_explore PRIVATE petit_core)
-    target_include_directories(test_p1_food_explore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_food_explore PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_food_explore PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_food_explore COMMAND test_p1_food_explore)
-    petit_configure_test_env(test_p1_food_explore)
-
+    petit_add_host_test(test_p1_food_explore)
     # 进食停止原因细分诊断独立离线单测
-    add_executable(test_eat_diagnostics tests/test_eat_diagnostics.cpp)
-    target_link_libraries(test_eat_diagnostics PRIVATE petit_core)
-    target_include_directories(test_eat_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if (NOT MSVC)
-        target_compile_options(test_eat_diagnostics PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_eat_diagnostics PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_eat_diagnostics COMMAND test_eat_diagnostics)
-    petit_configure_test_env(test_eat_diagnostics)
-
-    # 探索/伴随自动吃食体力吐司单次锁存器离线单测（#729）
-    add_executable(test_stamina_toast_latch tests/test_stamina_toast_latch.cpp)
-    target_link_libraries(test_stamina_toast_latch PRIVATE petit_core)
-    target_include_directories(test_stamina_toast_latch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if (NOT MSVC)
-        target_compile_options(test_stamina_toast_latch PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_stamina_toast_latch PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_stamina_toast_latch COMMAND test_stamina_toast_latch)
-    petit_configure_test_env(test_stamina_toast_latch)
-
+    petit_add_host_test(test_eat_diagnostics)
     # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
-    add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)
-    target_link_libraries(test_p1_footprints_and_funnel PRIVATE petit_core)
-    target_include_directories(test_p1_footprints_and_funnel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_footprints_and_funnel PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_footprints_and_funnel PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_footprints_and_funnel COMMAND test_p1_footprints_and_funnel)
-    petit_configure_test_env(test_p1_footprints_and_funnel)
-
+    petit_add_host_test(test_p1_footprints_and_funnel)
     # P1-4 抛竿稳定化/持久化/RouteRecast、巡海绕码头与安全停自救、触控回执与 Astra 收口独立离线单测
-    add_executable(test_p1_cast_patrol tests/test_p1_cast_patrol.cpp)
-    target_link_libraries(test_p1_cast_patrol PRIVATE petit_core)
-    target_include_directories(test_p1_cast_patrol PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_cast_patrol PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_cast_patrol PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_cast_patrol COMMAND test_p1_cast_patrol)
-    petit_configure_test_env(test_p1_cast_patrol)
-
+    petit_add_host_test(test_p1_cast_patrol)
     # P1-6 自研导航债（elevation/跳跃代价、NAV-04/08/12/14/15）、#414 光流俯仰控制器与 #385 回家自定义步进独立离线单测
-    add_executable(test_p1_nav_pitch tests/test_p1_nav_pitch.cpp)
-    target_link_libraries(test_p1_nav_pitch PRIVATE petit_core)
-    target_include_directories(test_p1_nav_pitch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_nav_pitch PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_nav_pitch PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_nav_pitch COMMAND test_p1_nav_pitch)
-    petit_configure_test_env(test_p1_nav_pitch 120)
-
+    petit_add_host_test(test_p1_nav_pitch COST 120)
     # P1-7B 日常/辅助 C++ Astra medium 专项修复（02-04/05/08/20/27）独立离线单测
-    add_executable(test_p1_routine_assist_fixes tests/test_p1_routine_assist_fixes.cpp)
-    target_link_libraries(test_p1_routine_assist_fixes PRIVATE petit_core)
-    target_include_directories(test_p1_routine_assist_fixes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_routine_assist_fixes PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_routine_assist_fixes PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_routine_assist_fixes COMMAND test_p1_routine_assist_fixes)
-    petit_configure_test_env(test_p1_routine_assist_fixes 80)
-
+    petit_add_host_test(test_p1_routine_assist_fixes COST 80)
     # Issue #16 钓鱼断线误判「未知渔获」与统一收竿结算器离线独立单测
-    add_executable(test_p1_issue16_line_snap tests/test_p1_issue16_line_snap.cpp)
-    target_link_libraries(test_p1_issue16_line_snap PRIVATE petit_core)
-    target_include_directories(test_p1_issue16_line_snap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p1_issue16_line_snap PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p1_issue16_line_snap PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p1_issue16_line_snap COMMAND test_p1_issue16_line_snap)
-    petit_configure_test_env(test_p1_issue16_line_snap 40)
-
+    petit_add_host_test(test_p1_issue16_line_snap COST 40)
     # 定点钓鱼鱼影模型识别、海钓策略复用与钓后纯镜头水面回正离线独立单测
-    add_executable(test_fixed_fishing_model_and_camera tests/test_fixed_fishing_model_and_camera.cpp)
-    target_link_libraries(test_fixed_fishing_model_and_camera PRIVATE petit_core)
-    target_include_directories(test_fixed_fishing_model_and_camera PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_fixed_fishing_model_and_camera PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_fixed_fishing_model_and_camera PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_fixed_fishing_model_and_camera COMMAND test_fixed_fishing_model_and_camera)
-    petit_configure_test_env(test_fixed_fishing_model_and_camera 40)
-
+    petit_add_host_test(test_fixed_fishing_model_and_camera COST 40)
     # 海岸巡逻平滑偏航与前向解耦控制器、假丢海复核、沙滩守护门控与起步防呆独立离线单测
-    add_executable(test_coastal_smooth_yaw tests/test_coastal_smooth_yaw.cpp)
-    target_link_libraries(test_coastal_smooth_yaw PRIVATE petit_core)
-    target_include_directories(test_coastal_smooth_yaw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_coastal_smooth_yaw PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_coastal_smooth_yaw PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_coastal_smooth_yaw COMMAND test_coastal_smooth_yaw)
-    petit_configure_test_env(test_coastal_smooth_yaw)
-
+    petit_add_host_test(test_coastal_smooth_yaw)
     # G-10 模型级推理耗时统计（per-model / per-action 分桶、p50/p95、冷启动计数与开关）离线独立单测
-    add_executable(test_model_metrics tests/test_model_metrics.cpp)
-    target_link_libraries(test_model_metrics PRIVATE petit_core)
-    target_include_directories(test_model_metrics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_model_metrics PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_model_metrics PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_model_metrics COMMAND test_model_metrics)
-    petit_configure_test_env(test_model_metrics)
-
+    petit_add_host_test(test_model_metrics)
     # 领奖弹窗左侧空白避让、「持有」误触自愈与返回键兜底离线单测
-    add_executable(test_reward_popup_guard tests/test_reward_popup_guard.cpp)
-    target_link_libraries(test_reward_popup_guard PRIVATE petit_core)
-    target_include_directories(test_reward_popup_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_reward_popup_guard PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_reward_popup_guard PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_reward_popup_guard COMMAND test_reward_popup_guard)
-    petit_configure_test_env(test_reward_popup_guard 30)
-
+    petit_add_host_test(test_reward_popup_guard COST 30)
     # 独立「自动复位」任务前置校验、原地脱困位移检测与提前中止离线单测
-    add_executable(test_recovery_in_place tests/test_recovery_in_place.cpp)
-    target_link_libraries(test_recovery_in_place PRIVATE petit_core)
-    target_include_directories(test_recovery_in_place PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_recovery_in_place PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_recovery_in_place PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_recovery_in_place COMMAND test_recovery_in_place)
-    petit_configure_test_env(test_recovery_in_place 30)
-
+    petit_add_host_test(test_recovery_in_place COST 30)
     # 317 种生物统一收获目录加载与 OCR 归一匹配离线单测
-    add_executable(test_harvest_catalog tests/test_harvest_catalog.cpp)
-    target_link_libraries(test_harvest_catalog PRIVATE petit_core)
-    target_include_directories(test_harvest_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_harvest_catalog PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_harvest_catalog PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_harvest_catalog COMMAND test_harvest_catalog)
-    petit_configure_test_env(test_harvest_catalog)
-
+    petit_add_host_test(test_harvest_catalog)
     # S6 公共移动步骤解析、校验与序列化独立离线单测（对齐上游 #744）
-    add_executable(test_movement_steps_common tests/test_movement_steps_common.cpp)
-    target_link_libraries(test_movement_steps_common PRIVATE petit_core)
-    target_include_directories(test_movement_steps_common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_movement_steps_common PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_movement_steps_common PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_movement_steps_common COMMAND test_movement_steps_common)
-    petit_configure_test_env(test_movement_steps_common)
-
+    petit_add_host_test(test_movement_steps_common)
     # S7 扩展日常子任务配置与算法离线独立单测
-    add_executable(test_daily_ext tests/test_daily_ext.cpp)
-    target_link_libraries(test_daily_ext PRIVATE petit_core)
-    target_include_directories(test_daily_ext PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_daily_ext PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_daily_ext PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_daily_ext COMMAND test_daily_ext)
-    petit_configure_test_env(test_daily_ext 40)
-
+    petit_add_host_test(test_daily_ext COST 40)
     # S7 独立星码拜访与国际化 OCR 词库结构离线独立单测
-    add_executable(test_star_visit_intl tests/test_star_visit_intl.cpp)
-    target_link_libraries(test_star_visit_intl PRIVATE petit_core)
-    target_include_directories(test_star_visit_intl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_star_visit_intl PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_star_visit_intl PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_star_visit_intl COMMAND test_star_visit_intl)
-    petit_configure_test_env(test_star_visit_intl 40)
-
-    # 进程内 Agent 动态符号派发、35 Action 注册/回滚与生命周期离线单测
-    add_executable(test_inproc_agent
-        tests/test_inproc_agent.cpp
-        src/maa_api_dispatch.cpp
-        src/maa_agent_adapters.cpp
-        src/maa_agent_runtime.cpp
-        src/maa_agent_actions.cpp
+    petit_add_host_test(test_star_visit_intl COST 40)
+    # 进程内 Agent 动态符号派发、46 Action + 3 Recognition 注册/回滚与生命周期离线单测
+    petit_add_host_test(test_inproc_agent
+        SOURCES
+            tests/test_inproc_agent.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
     )
-    target_compile_definitions(test_inproc_agent PRIVATE PETIT_INPROC_AGENT_STATIC=1)
-    target_link_libraries(test_inproc_agent PRIVATE petit_core)
-    target_include_directories(test_inproc_agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_inproc_agent PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_inproc_agent PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_inproc_agent COMMAND test_inproc_agent)
-    petit_configure_test_env(test_inproc_agent)
-
     # Astra 09-N 跨框架帧代次透传与旧帧拒绝离线单测
-    add_executable(test_frame_stamp tests/test_frame_stamp.cpp)
-    target_link_libraries(test_frame_stamp PRIVATE petit_core)
-    target_include_directories(test_frame_stamp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_frame_stamp PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_frame_stamp PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_frame_stamp COMMAND test_frame_stamp)
-    petit_configure_test_env(test_frame_stamp 40)
-
+    petit_add_host_test(test_frame_stamp COST 40)
     # 鱼塘贴岸水缘巡逻、出杆可达门控、真静止看门狗与摆头防锁离线独立单测
-    add_executable(test_pond_water_edge tests/test_pond_water_edge.cpp)
-    target_link_libraries(test_pond_water_edge PRIVATE petit_core)
-    target_include_directories(test_pond_water_edge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if (NOT MSVC)
-        target_compile_options(test_pond_water_edge PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_pond_water_edge PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_pond_water_edge COMMAND test_pond_water_edge)
-    petit_configure_test_env(test_pond_water_edge 40)
-
+    petit_add_host_test(test_pond_water_edge COST 40)
     # #739 砍树点 3 类语义分割模型、树冠遮挡半块砖两帧复核与拐角脚下白线锚定离线单测
-    add_executable(test_chop_tile_ai tests/test_chop_tile_ai.cpp)
-    target_link_libraries(test_chop_tile_ai PRIVATE petit_core)
-    target_include_directories(test_chop_tile_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if (NOT MSVC)
-        target_compile_options(test_chop_tile_ai PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_chop_tile_ai PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_chop_tile_ai COMMAND test_chop_tile_ai)
-    petit_configure_test_env(test_chop_tile_ai 60)
-
-    add_executable(test_chop_viewgen_ai tests/test_chop_viewgen_ai.cpp)
-    target_link_libraries(test_chop_viewgen_ai PRIVATE petit_core)
-    target_include_directories(test_chop_viewgen_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if(NOT MSVC)
-        target_compile_options(test_chop_viewgen_ai PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if(MINGW)
-        target_link_options(test_chop_viewgen_ai PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_chop_viewgen_ai COMMAND test_chop_viewgen_ai)
-    petit_configure_test_env(test_chop_viewgen_ai 60)
-
+    petit_add_host_test(test_chop_tile_ai COST 60)
     # 白线砍树长按连续挥斧离线独立单测
-    add_executable(test_woodcut_hold tests/test_woodcut_hold.cpp)
-    target_link_libraries(test_woodcut_hold PRIVATE petit_core)
-    target_include_directories(test_woodcut_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_woodcut_hold PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_woodcut_hold PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_woodcut_hold COMMAND test_woodcut_hold)
-    petit_configure_test_env(test_woodcut_hold)
-
+    petit_add_host_test(test_woodcut_hold)
     # 拜访失败原因公共词表与客户端版本不一致识别独立离线单测
-    add_executable(test_visit_failure_reasons tests/test_visit_failure_reasons.cpp)
-    target_link_libraries(test_visit_failure_reasons PRIVATE petit_core)
-    target_include_directories(test_visit_failure_reasons PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_visit_failure_reasons PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_visit_failure_reasons PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_visit_failure_reasons COMMAND test_visit_failure_reasons)
-    petit_configure_test_env(test_visit_failure_reasons)
-
+    petit_add_host_test(test_visit_failure_reasons)
     # 独立自动复位指定星空码拜访与零隐私泄漏离线单测
-    add_executable(test_recovery_star_code tests/test_recovery_star_code.cpp)
-    target_link_libraries(test_recovery_star_code PRIVATE petit_core)
-    target_include_directories(test_recovery_star_code PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_recovery_star_code PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_recovery_star_code PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_recovery_star_code COMMAND test_recovery_star_code)
-    petit_configure_test_env(test_recovery_star_code)
-
+    petit_add_host_test(test_recovery_star_code)
     # 拾取提示/Toast 物种 OCR 钩子与去重上报离线单测
-    add_executable(test_harvest_toast_ocr tests/test_harvest_toast_ocr.cpp)
-    target_link_libraries(test_harvest_toast_ocr PRIVATE petit_core)
-    target_include_directories(test_harvest_toast_ocr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_harvest_toast_ocr PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_harvest_toast_ocr PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_harvest_toast_ocr COMMAND test_harvest_toast_ocr)
-    petit_configure_test_env(test_harvest_toast_ocr)
-
+    petit_add_host_test(test_harvest_toast_ocr)
     # 右下角 UID OCR、严格 9 位截断保护与本地加盐 SHA-256 隐私哈希离线单测
-    add_executable(test_account_uid_reader tests/test_account_uid_reader.cpp)
-    target_link_libraries(test_account_uid_reader PRIVATE petit_core)
-    target_include_directories(test_account_uid_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_account_uid_reader PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_account_uid_reader PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_account_uid_reader COMMAND test_account_uid_reader)
-    petit_configure_test_env(test_account_uid_reader)
-
+    petit_add_host_test(test_account_uid_reader)
     # 万象收藏生物图鉴同步（翻页触底、断点续扫、指标上报）离线单测
-    add_executable(test_task_album_sync tests/test_task_album_sync.cpp)
-    target_link_libraries(test_task_album_sync PRIVATE petit_core)
-    target_include_directories(test_task_album_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_task_album_sync PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_task_album_sync PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_task_album_sync COMMAND test_task_album_sync)
-    petit_configure_test_env(test_task_album_sync)
-
+    petit_add_host_test(test_task_album_sync)
     # 常驻探索自动疾跑控制器（#146）与虚拟摇杆外圈驻留协同离线独立单测
-    add_executable(test_explore_auto_sprint tests/test_explore_auto_sprint.cpp)
-    target_link_libraries(test_explore_auto_sprint PRIVATE petit_core)
-    target_include_directories(test_explore_auto_sprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_explore_auto_sprint PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_explore_auto_sprint PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_explore_auto_sprint COMMAND test_explore_auto_sprint)
-    petit_configure_test_env(test_explore_auto_sprint)
-
+    petit_add_host_test(test_explore_auto_sprint)
     # S6 自定义动作序列执行器（MOVE/WAIT/TAP/OCR_TAP、Display #0 防护与 dry_run）独立离线单测
-    add_executable(test_custom_sequence tests/test_custom_sequence.cpp)
-    target_link_libraries(test_custom_sequence PRIVATE petit_core)
-    target_include_directories(test_custom_sequence PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_custom_sequence PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_custom_sequence PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
-    petit_configure_test_env(test_custom_sequence)
-
-    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、拐点斜率中位数与连钓/缓存复用）独立离线单测
-    add_executable(test_pond_whiteline_opt tests/test_pond_whiteline_opt.cpp)
-    target_link_libraries(test_pond_whiteline_opt PRIVATE petit_core)
-    target_include_directories(test_pond_whiteline_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_pond_whiteline_opt PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_pond_whiteline_opt PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_pond_whiteline_opt COMMAND test_pond_whiteline_opt)
-    petit_configure_test_env(test_pond_whiteline_opt)
-
-    # S8 Astra Low 批处理 C++ 专项（NAV-13/02-10/02-11/02-14/02-25/02-33/VIS-01/#836）离线单测
-    add_executable(test_s8_astra_low_cpp tests/test_s8_astra_low_cpp.cpp)
-    target_link_libraries(test_s8_astra_low_cpp PRIVATE petit_core)
-    target_include_directories(test_s8_astra_low_cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_s8_astra_low_cpp PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_s8_astra_low_cpp PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_s8_astra_low_cpp COMMAND test_s8_astra_low_cpp)
-    petit_configure_test_env(test_s8_astra_low_cpp)
-
-    # S8 自动复位友呼好友列表分页、切页重试与挚友置顶偏移离线单测
-    add_executable(test_recovery_friend_paging tests/test_recovery_friend_paging.cpp)
-    target_link_libraries(test_recovery_friend_paging PRIVATE petit_core)
-    target_include_directories(test_recovery_friend_paging PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_recovery_friend_paging PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_recovery_friend_paging PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_recovery_friend_paging COMMAND test_recovery_friend_paging)
-    petit_configure_test_env(test_recovery_friend_paging)
-
+    petit_add_host_test(test_custom_sequence)
+    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、水侧锁、碰钩音频、v040 与白线拐角）独立离线单测
+    petit_add_host_test(test_pond_whiteline_opt SOURCES tests/test_pond_whiteline_opt.cpp tests/test_pond_whiteline_opt_p2.cpp)
+    # Wave P2 协作体力耗尽词表与过期拒抛词清理离线单测
+    petit_add_host_test(test_coop_stamina COST 40)
+    # Wave P2 白线拐角直道斜率估计与前向余量离线单测
+    petit_add_host_test(test_pond_line_corner)
+    # Wave P2 分段环塘内岸与贴岸转身规划离线单测
+    petit_add_host_test(test_pond_inner_bank)
+    # Wave P2 4.0 自适应抛竿 / 独立准星与鱼塘走廊门控离线单测
+    petit_add_host_test(test_unit7_cast_and_pond)
+    # Wave P2 全时段通用白线寻路与滑窗受阻守卫离线单测
+    petit_add_host_test(test_white_line_navigator)
+    # PR #777 控制帧纯白线跳模、起步偏离/近分支/正交试探及 35° 大角偏斜闭环回正离线单测
+    petit_add_host_test(test_white_line_pr777)
+    # M0 宿主机全现役 8 个非 OCR ONNX 模型分阶段耗时与确定性输出黄金基线测试
+    petit_add_host_test(test_m0_model_baseline COST 60)
+    # M1 L0 独立静态库纯链接与接口回归（仅链接 petit_common，物理保证零向上依赖 petit_core）
+    petit_add_host_test(test_m1_common_l0 LIBS petit_common)
+    # Wave D1 L0 底座去重与 I/O 原语单测（仅链接 petit_common，物理验证 L0 零向上依赖）
+    petit_add_host_test(test_common_io_dedup LIBS petit_common COST 20)
+    # M1-A 全量基座单测：common 全模块、resize_area 精度对比、ErrorCode/Result/LogRateLimiter 与 37 Action TASK_RESULT
+    petit_add_host_test(test_m1_common_base
+        SOURCES
+            tests/test_m1_common_base.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 60
+    )
+    # M2 L1 感知缓存与单一真源词表单测（仅链接 petit_perception，物理验证 L1 零向上依赖）
+    petit_add_host_test(test_m2_perception_cache LIBS petit_perception COST 30)
+    # M2 L1 统一模型推理引擎、算子等价性、懒加载/空闲释放与 NNAPI 自检回退/熔断单测（仅链接 petit_perception）
+    petit_add_host_test(test_m2_perception_engine LIBS petit_perception COST 60)
+    # M3-A L2 统一服务与 GuardPolicy / GuardArbiter / 对话 / 弹窗断网守卫 / 手机菜单离线单测（仅链接 petit_services，物理验证零向上依赖）
+    petit_add_host_test(test_m3_services LIBS petit_services COST 30)
+    # M3-A L2 工具识别管理与统一进食策略服务离线单测（仅链接 petit_services，物理验证零向上依赖）
+    petit_add_host_test(test_m3_tools_and_eat LIBS petit_services COST 30)
+    # Wave D3 L0/L1/L2 统一 ToolService（手机端双段斧/暗树冠圆环/鱼竿多尺度/woodcutting_startup）与 AutoEatService 便携餐食包前置清理离线单测
+    petit_add_host_test(test_d3_l0l1l2_services LIBS petit_services COST 30)
+    # M5 L0 37 任务静态描述符表与 TASK_RESULT domain/maturity 透传单测（仅链接 petit_common）
+    petit_add_host_test(test_m5_task_descriptor LIBS petit_common COST 30)
+    # L0 统一低延迟触控调度层专项单测（仅链接 petit_common，验证零上层依赖与 bench21 流重置防吞）
+    petit_add_host_test(test_touch_scheduler LIBS petit_common COST 30)
+    # Wave P1 L0/L1 繁简文本归一化与多语言词表单测（仅链接 petit_perception，物理验证零向上依赖）
+    petit_add_host_test(test_zh_text LIBS petit_perception COST 20)
+    # Wave P1 L1 低视角倒走砍树 5 类分割模型与 ModelRegistry 集成单测（仅链接 petit_perception）
+    petit_add_host_test(test_chop_viewgen_ai LIBS petit_perception COST 40)
+    # Wave P1 L1 节拍音频/谱面追踪/曲目卡/碰钩声/展牌与种花视觉离线单测（仅链接 petit_perception）
+    petit_add_host_test(test_rhythm_audio LIBS petit_perception COST 40)
+    # ---- Wave P3 新增离线单测目标 ----
+    # #789 格连每日渔获自动勾选（硬禁区、零PII账号、单格保留、物种/堆叠核对）
+    petit_add_host_test(test_glen_sell)
     # S7 烹饪计划执行器与非 16:9 缩放单测
-    add_executable(test_cooking_plan_runner tests/test_cooking_plan_runner.cpp)
-    target_link_libraries(test_cooking_plan_runner PRIVATE petit_core)
-    target_include_directories(test_cooking_plan_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_cooking_plan_runner PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_cooking_plan_runner PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_cooking_plan_runner COMMAND test_cooking_plan_runner)
-    petit_configure_test_env(test_cooking_plan_runner 40)
-
-    # S7 联机生机耗尽停机与抛竿拒绝词清理单测
-    add_executable(test_coop_stamina tests/test_coop_stamina.cpp)
-    target_link_libraries(test_coop_stamina PRIVATE petit_core)
-    target_include_directories(test_coop_stamina PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_coop_stamina PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_coop_stamina PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_coop_stamina COMMAND test_coop_stamina)
-    petit_configure_test_env(test_coop_stamina 40)
-
-    # 繁体中文 OCR 归一化与地区术语别名表（#726）离线单测
-    add_executable(test_zh_text tests/test_zh_text.cpp)
-    target_link_libraries(test_zh_text PRIVATE petit_core)
-    target_include_directories(test_zh_text PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_zh_text PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_zh_text PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_zh_text COMMAND test_zh_text)
-    petit_configure_test_env(test_zh_text)
-
-    # S8 自动进食奇迹料理自动确认与瀑布岸壁好友弹窗防误判离线单测
-    add_executable(test_eat_popup_timeout tests/test_eat_popup_timeout.cpp)
-    target_link_libraries(test_eat_popup_timeout PRIVATE petit_core)
-    target_include_directories(test_eat_popup_timeout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_eat_popup_timeout PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_eat_popup_timeout PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_eat_popup_timeout COMMAND test_eat_popup_timeout)
-    petit_configure_test_env(test_eat_popup_timeout)
-
-    # S8 #758 鱼塘白线直角弯斜率中值与防早转/误停滞离线单测
-    add_executable(test_pond_line_corner tests/test_pond_line_corner.cpp)
-    target_link_libraries(test_pond_line_corner PRIVATE petit_core)
-    target_include_directories(test_pond_line_corner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_pond_line_corner PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_pond_line_corner PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_pond_line_corner COMMAND test_pond_line_corner)
-    petit_configure_test_env(test_pond_line_corner)
-
-    # Unit 4 #1031/#1099/#421 策略元数据、收获单调时间戳、空会话复位与拾取统计指标单测
-    add_executable(test_unit4_stats_metrics tests/test_unit4_stats_metrics.cpp)
-    target_link_libraries(test_unit4_stats_metrics PRIVATE petit_core)
-    target_include_directories(test_unit4_stats_metrics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_unit4_stats_metrics PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_unit4_stats_metrics PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_unit4_stats_metrics COMMAND test_unit4_stats_metrics)
-    petit_configure_test_env(test_unit4_stats_metrics)
-
-    # Unit 6 #885/#890/#900/#1006 分段环塘内岸巡逻、凸包凹岸、岔路恢复、靠岸钓位与贴岸转身单测
-    add_executable(test_pond_inner_bank tests/test_pond_inner_bank.cpp)
-    target_link_libraries(test_pond_inner_bank PRIVATE petit_core)
-    target_include_directories(test_pond_inner_bank PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_pond_inner_bank PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_pond_inner_bank PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_pond_inner_bank COMMAND test_pond_inner_bank)
-    petit_configure_test_env(test_pond_inner_bank)
-
-    # Unit 7 #793/#884/#887/#896/#905/#937/#983 甩狙2.0/独立标定/40px门禁/白线控制/OCR门控/试投单测
-    add_executable(test_unit7_cast_and_pond tests/test_unit7_cast_and_pond.cpp)
-    target_link_libraries(test_unit7_cast_and_pond PRIVATE petit_core)
-    target_include_directories(test_unit7_cast_and_pond PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_unit7_cast_and_pond PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_unit7_cast_and_pond PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_unit7_cast_and_pond COMMAND test_unit7_cast_and_pond)
-    petit_configure_test_env(test_unit7_cast_and_pond)
-
-    # Unit 8 #763/#1038/#1047/#1061 白线侧向平移、无 60 格上限、闭环灵敏度自适应转向、重连状态清理与路尽头亚像素边界单测
-    add_executable(test_woodcut_side_and_yaw tests/test_woodcut_side_and_yaw.cpp)
-    target_link_libraries(test_woodcut_side_and_yaw PRIVATE petit_core)
-    target_include_directories(test_woodcut_side_and_yaw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_woodcut_side_and_yaw PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_woodcut_side_and_yaw PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_woodcut_side_and_yaw COMMAND test_woodcut_side_and_yaw)
-    petit_configure_test_env(test_woodcut_side_and_yaw)
-
-    # Unit 9 #568/#584 林区地图选树、禁行标注、分段导航、逐棵核对木材到账与按账号日账本单测
-    add_executable(test_woodcut_orchard tests/test_woodcut_orchard.cpp)
-    target_link_libraries(test_woodcut_orchard PRIVATE petit_core)
-    target_include_directories(test_woodcut_orchard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_woodcut_orchard PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_woodcut_orchard PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_woodcut_orchard COMMAND test_woodcut_orchard)
-    petit_configure_test_env(test_woodcut_orchard)
-
-    # Unit 12 #145 节拍演奏音频识别（.npy 模板 / BlockCorrelator / 谱面追踪器 / 曲目卡 / 音频运行时）单测
-    add_executable(test_rhythm_audio tests/test_rhythm_audio.cpp)
-    target_link_libraries(test_rhythm_audio PRIVATE petit_core)
-    target_include_directories(test_rhythm_audio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_rhythm_audio PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_rhythm_audio PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_rhythm_audio COMMAND test_rhythm_audio)
-    petit_configure_test_env(test_rhythm_audio)
-
-    # Unit 13A 自动花朵摆阵（.npy 资源加载 / 网格与预览识别 / 几何与断点恢复 / 动作护栏）单测
-    add_executable(test_flower_placement tests/test_flower_placement.cpp)
-    target_link_libraries(test_flower_placement PRIVATE petit_core)
-    target_include_directories(test_flower_placement PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_flower_placement PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_flower_placement PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_flower_placement COMMAND test_flower_placement)
-    petit_configure_test_env(test_flower_placement)
-
-    # Unit A6 #1195/#1266 自动打开流星（双模板 WTA+NMS / OCR 复核 / 背包满阻断 / 全流程单测）
-    add_executable(test_open_meteors tests/test_open_meteors.cpp)
-    target_link_libraries(test_open_meteors PRIVATE petit_core)
-    target_include_directories(test_open_meteors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_open_meteors PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_open_meteors PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_open_meteors COMMAND test_open_meteors)
-    petit_configure_test_env(test_open_meteors)
-
-    # Unit C4 #992 星空街市循环节奏挑战（参数校验 / 展牌视觉搜索与回扫 / OCR 状态机 / 结算闭环）单测
-    add_executable(test_rhythm_challenge tests/test_rhythm_challenge.cpp)
-    target_link_libraries(test_rhythm_challenge PRIVATE petit_core)
-    target_include_directories(test_rhythm_challenge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_rhythm_challenge PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_rhythm_challenge PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_rhythm_challenge COMMAND test_rhythm_challenge)
-    petit_configure_test_env(test_rhythm_challenge)
-    # 白线自动采花（配置解析、原地侧向角度与拐角转镜几何）独立离线单测
-    add_executable(test_flower_picking tests/test_flower_picking.cpp)
-    target_link_libraries(test_flower_picking PRIVATE petit_core)
-    target_include_directories(test_flower_picking PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_flower_picking PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_flower_picking PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_flower_picking COMMAND test_flower_picking)
-    petit_configure_test_env(test_flower_picking)
-
-    add_executable(test_white_line_navigator tests/test_white_line_navigator.cpp)
-    target_link_libraries(test_white_line_navigator PRIVATE petit_core)
-    target_include_directories(test_white_line_navigator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_white_line_navigator PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_white_line_navigator PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_white_line_navigator COMMAND test_white_line_navigator)
-    petit_configure_test_env(test_white_line_navigator)
+    petit_add_host_test(test_cooking_plan_runner COST 40)
+    # 便携厨具放置/收起与自动体力食物补给单测
+    petit_add_host_test(test_portable_stamina_resupply)
+    # S8 Astra Low 批处理 C++ 专项（NAV-13/02-10/02-11/02-14/02-25/02-33/VIS-01/#836）
+    petit_add_host_test(test_s8_astra_low_cpp)
+    # S8 自动复位友呼好友列表分页、切页重试与挚友置顶偏移
+    petit_add_host_test(test_recovery_friend_paging)
+    # S8 自动进食奇迹料理自动确认与瀑布岸壁好友弹窗防误判
+    petit_add_host_test(test_eat_popup_timeout)
+    # Unit 4 #1031/#1099/#421 策略元数据、收获单调时间戳、空会话复位与拾取统计指标
+    petit_add_host_test(test_unit4_stats_metrics INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Unit 8 白线侧向平移、闭环转向、重连状态清理与路尽头亚像素边界
+    petit_add_host_test(test_woodcut_side_and_yaw INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Unit 9 林区地图选树、禁行标注、分段导航、逐棵核对木材到账与按账号日账本
+    petit_add_host_test(test_woodcut_orchard INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Unit 13A 自动花朵摆阵（.npy 资源加载 / 网格与预览识别 / 几何与断点恢复 / 动作护栏）
+    petit_add_host_test(test_flower_placement INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # 白线自动采花（配置解析、原地侧向角度与拐角转镜几何）
+    petit_add_host_test(test_flower_picking)
+    # Unit A6 #1195/#1266 自动打开流星（双模板 WTA+NMS / OCR 复核 / 背包满阻断 / 全流程）
+    petit_add_host_test(test_open_meteors INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Unit C4 #992 星空街市循环节奏挑战（参数校验 / 展牌视觉搜索与回扫 / OCR 状态机 / 结算闭环）
+    petit_add_host_test(test_rhythm_challenge INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # Phase U1 统一日志上下文、协议发射器收口与敏感参数递归脱敏回归单测
+    petit_add_host_test(test_u1_logging_redaction
+        SOURCES
+            tests/test_u1_logging_redaction.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 40
+    )
+    # Phase U2 L0 零堆分配每轮每项操作耗时追踪引擎纯 L0 链接隔离单测（仅链接 petit_common）
+    petit_add_host_test(test_u2_op_tracer_l0
+        SOURCES tests/test_u2_op_tracer.cpp
+        LIBS petit_common
+        COST 20
+    )
+    # Phase U2 操作耗时追踪引擎全量回归单测（含 FishingFunnel、bind_task_metrics 与 run_guarded_action 异常/早退顺序集成）
+    petit_add_host_test(test_u2_op_tracer
+        SOURCES
+            tests/test_u2_op_tracer.cpp
+            tests/test_u2_op_tracer_integration.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 40
+    )
+    # Phase U5 L0 原语补齐（binary_le / checked_math / timing UTC+8 & 日照解析）纯 L0 链接隔离单测
+    petit_add_host_test(test_u5_l0_primitives
+        SOURCES tests/test_u5_l0_primitives.cpp
+        LIBS petit_common
+        COST 20
+    )
+    # Phase U5 轻量组合 TaskServiceBundle、bag_backoff 自动双向同步、通用轮询与模板匹配原语回归单测
+    petit_add_host_test(test_u5_common_and_bundle
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        COST 30
+    )
+    # Phase U6 运行期动态日志级别、跨端 Trace/Span 上下文贯通与 L0 右下角 UID 涂黑规范回归单测
+    petit_add_host_test(test_u6_log_trace_uid_mask
+        SOURCES
+            tests/test_u6_log_trace_uid_mask.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 30
+    )
+    # Phase U7 统一模型加载层生命周期耗时日志、ModelLoad 遥测、推理保活与真按需懒加载回归单测
+    petit_add_host_test(test_u7_model_lifecycle_telemetry
+        SOURCES tests/test_u7_model_lifecycle_telemetry.cpp
+        COST 35
+    )
+    # Phase U8 单帧共享感知缓存全铺开、单体模块拆分与轻量 op_span 头文件解耦回归单测
+    petit_add_host_test(test_u8_frame_perception_and_split
+        SOURCES
+            tests/test_u8_frame_perception_and_split.cpp
+            tests/test_u8_op_span_standalone.cpp
+        COST 35
+    )
+    # Phase H1 独立热更叠加层（hotfix/resource & hotfix/resource_1080p）与 data_layer_paths 纯 L0 隔离单测
+    petit_add_host_test(test_h1_hotfix_resolver
+        SOURCES tests/test_h1_hotfix_resolver.cpp
+        LIBS petit_common
+        COST 15
+    )
+    # Phase H2 + R2 TaskProfileLoader 深度合并、指纹缓存失效、UiLexicon 并发安全及钓鱼/采花热更新剖面单测
+    # （纯 L0/L1 隔离继续由 test_h1_hotfix_resolver / test_m1_common_l0 / test_m2_perception_cache 及 Gate 3.1 物理锁定）
+    petit_add_host_test(test_h2_task_profiles
+        SOURCES
+            tests/test_h2_task_profiles.cpp
+            tests/test_h2_task_profiles_p3a.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        COST 20
+    )
+    # Phase H3 声明式 Pipeline 3 个薄 CustomRecognition 与 2 个薄 CustomAction 叶子回归单测
+    petit_add_host_test(test_h3_pipeline_leaves
+        SOURCES
+            tests/test_h3_pipeline_leaves.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 30
+    )
+    # 鱼塘高吞吐移植 Commit A：统一 TaskProfile 44 项热调参/越界诊断、Lab LUT、圆形摇杆 HUD、pre_fused 白线去重离线单测
+    petit_add_host_test(test_pond_commit_a_foundation COST 25)
+    # 鱼塘高吞吐移植 Commit B：动态碰钩超时、超时前双帧复检、收线防 9ms 与普通鱼单向锁、热调参拍频离线单测
+    petit_add_host_test(test_pond_commit_b_bite_reel COST 25)
+    # 鱼塘高吞吐移植 Commit C：瞄准护栏纯函数（R24/R27/R28/Run 78 坐标系隔离/cast_cancel 默认点位）离线单测
+    petit_add_host_test(test_aim_r24_guards INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
+    # 鱼塘高吞吐移植 Commit C：瞄准实线收心、镜头平移重标定、verify2 边缘稳定与热调参端到端离线单测
+    petit_add_host_test(test_aim_r24_e2e INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 30)
+    # 鱼塘高吞吐移植 Commit C：起手红球挽救、零检出 3 段防重按与 Run 78 坐标系隔离离线单测
+    petit_add_host_test(test_aim_recovery_p0 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit C：Run 82 取消前拖入红球取消区状态机离线单测
+    petit_add_host_test(test_aim_cancel_r82 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit D：白线可达带、拐角守卫与水侧法线钳制 P1 离线单测
+    petit_add_host_test(test_pond_p1_fixes INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
+    # 鱼塘高吞吐移植 Commit D：R24 Walk1/2/4/5 与 R28 统一热调参覆写/越界诊断回归单测（Part 1）
+    petit_add_host_test(test_pond_r24_opt_part1 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit D：预转向、限幅自愈、多鱼换鱼与 Run 67-81 复用/ONNX 门控回归单测（Part 2）
+    petit_add_host_test(test_pond_r24_opt_part2 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
 endif()

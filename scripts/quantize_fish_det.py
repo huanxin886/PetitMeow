@@ -27,6 +27,18 @@ import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import (  # noqa: E402
+    DEFAULT_ZIP_COMPRESS_LEVEL,
+    atomic_write_text_lf as _atomic_write_text_lf,
+    build_sequence_calib_reader,
+    measure_zip_deflate_size,
+    sha256_file,
+    sort_topo,
+)
+
 DEFAULT_INPUT_MODEL = REPO_ROOT / "resource" / "resource" / "model" / "detect" / "fishing" / "fish_det.onnx"
 
 # 与 agent/include/petit/coastal_ai.hpp (FishDetectorOnnx) 及 water_fish_vision.cpp:108 对齐。
@@ -36,7 +48,6 @@ LETTERBOX_PAD_VALUE = 114
 DEFAULT_CONF_FISH = 0.18
 DEFAULT_CONF_GOLD = 0.24
 DEFAULT_NMS_IOU = 0.45
-DEFAULT_ZIP_COMPRESS_LEVEL = 6
 DEFAULT_TARGET_OPSET = 13
 
 SUPPORTED_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
@@ -549,16 +560,13 @@ def identify_yolov8_exclude_nodes(
 
     chosen |= {n.strip() for n in extra_exclude if n and n.strip()}
 
-    def _sort_topo(items: Iterable[str]) -> List[str]:
-        return sorted(items, key=lambda n: (order_index.get(n, 10**9), n))
-
     return {
-        "exclude_nodes": _sort_topo(chosen),
-        "tail_nodes": _sort_topo(tail_set),
-        "head_final_convs": _sort_topo(head_final_convs),
-        "stem_convs": _sort_topo(stem_convs),
-        "early_stage_nodes": _sort_topo(early_stage_nodes),
-        "p3_cls_nodes": _sort_topo(p3_cls_nodes),
+        "exclude_nodes": sort_topo(chosen, order_index),
+        "tail_nodes": sort_topo(tail_set, order_index),
+        "head_final_convs": sort_topo(head_final_convs, order_index),
+        "stem_convs": sort_topo(stem_convs, order_index),
+        "early_stage_nodes": sort_topo(early_stage_nodes, order_index),
+        "p3_cls_nodes": sort_topo(p3_cls_nodes, order_index),
     }
 
 
@@ -630,39 +638,6 @@ def collect_image_paths(
             indices.sort()
         found = [found[i] for i in indices]
     return found
-
-
-def measure_zip_deflate_size(path: Path, compress_level: int = DEFAULT_ZIP_COMPRESS_LEVEL) -> Tuple[int, int]:
-    """返回 ``(raw_bytes, zip_deflate_bytes)``，与 Gradle/APK 资源包打包口径一致。"""
-    raw_bytes = int(path.stat().st_size)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=compress_level) as zf:
-        zf.write(path, arcname=path.name)
-        info = zf.getinfo(path.name)
-        return raw_bytes, int(info.compress_size)
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest().lower()
-
-
-def _atomic_write_text_lf(target: Path, text: str) -> None:
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=target.suffix or ".tmp", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(normalized.encode("utf-8"))
-            fh.flush()
-        os.replace(str(tmp_path), str(target))
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def evaluate_detection_parity(
@@ -946,24 +921,11 @@ def _convert_model_fp16_weights(model: Any) -> Any:
 
 
 def _build_calib_reader(input_name: str, image_paths: Sequence[Path], input_w: int, input_h: int) -> Any:
-    from onnxruntime.quantization import CalibrationDataReader  # type: ignore[import-not-found]
-
-    class _FishCalibReader(CalibrationDataReader):
-        def __init__(self) -> None:
-            self._paths = list(image_paths)
-            self._idx = 0
-
-        def get_next(self) -> Optional[Dict[str, Any]]:
-            if self._idx >= len(self._paths):
-                return None
-            tensor, _meta = load_image_letterbox(self._paths[self._idx], input_w=input_w, input_h=input_h)
-            self._idx += 1
-            return {input_name: tensor}
-
-        def rewind(self) -> None:
-            self._idx = 0
-
-    return _FishCalibReader()
+    return build_sequence_calib_reader(
+        input_name,
+        image_paths,
+        lambda path: load_image_letterbox(path, input_w=input_w, input_h=input_h)[0],
+    )
 
 
 def quantize_fish_model(

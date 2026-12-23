@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.util.long
 import com.aliothmoon.maafw.util.parseJsonObject
 import com.aliothmoon.maafw.util.string
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.Breadcrumb
 import io.sentry.ISpan
 import io.sentry.SentryLevel
@@ -98,6 +99,8 @@ internal class RunTracer(
         val group = resolveTaskGroup(progress.taskName)
         val span = trace.transaction.startChild(TASK_OP, progress.taskName).apply {
             setData("run_id", trace.executionId)
+            trace.tags["trace.id"]?.let { setData("trace_id", it) }
+            trace.tags["span.id"]?.let { setData("span_id", it) }
             setData("task", progress.taskName)
             if (group.isNotBlank()) setData("task_group", group)
             options.forEach { (key, value) -> setData("option.$key", value) }
@@ -107,7 +110,12 @@ internal class RunTracer(
             category = "maa.task",
             level = SentryLevel.INFO,
             message = "Task started: ${progress.taskName}",
-            data = mapOf("run_id" to executionId, "index" to progress.completed, "total" to progress.total),
+            data = buildMap {
+                put("run_id", executionId)
+                trace.tags["trace.id"]?.let { put("trace_id", it) }
+                put("index", progress.completed)
+                put("total", progress.total)
+            },
         )
     }
 
@@ -268,10 +276,18 @@ internal class RunTracer(
             ?.let { listOf("controller.name" to it.name, "controller.type" to it.type) }
             .orEmpty()
             .filter { (_, value) -> value.isNotBlank() }
-        val tags = mapOf("run.id" to executionId) + controller
+        val traceId = TraceContext.sanitizeTraceId(plan?.traceId)
+        val spanId = TraceContext.sanitizeSpanId(plan?.spanId)
+        val traceTags = buildList {
+            if (traceId != null) add("trace.id" to traceId)
+            if (spanId != null) add("span.id" to spanId)
+        }
+        val tags = mapOf("run.id" to executionId) + controller + traceTags
 
         val transaction = startTransaction(RUN_NAME, RUN_OP).apply {
             setData("run_id", executionId)
+            if (traceId != null) setData("trace_id", traceId)
+            if (spanId != null) setData("span_id", spanId)
             if (plan != null) {
                 setData("task_count", plan.tasks.size)
                 if (plan.tasks.isNotEmpty()) {

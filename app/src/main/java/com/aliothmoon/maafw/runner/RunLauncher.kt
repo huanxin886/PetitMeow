@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressBus
+import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -314,6 +315,8 @@ class RunLauncher(
             }.getOrDefault(emptyMap())
 
             val resilienceCfg = queueResilience()
+            val runTraceId = TraceContext.generateTraceId()
+            val runSpanId = TraceContext.generateSpanId()
             val built = RunPlanBuilder.build(
                 project.definition,
                 config,
@@ -327,6 +330,8 @@ class RunLauncher(
                 albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
                 continueOnFailure = resilienceCfg.continueOnFailure,
                 maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,
+                traceId = runTraceId,
+                spanId = runSpanId,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks
@@ -416,10 +421,11 @@ class RunLauncher(
             val dispatchPlan = plan.copy(
                 tasks = plan.tasks.mapIndexed { index, task ->
                     val stamp = stamps[index]
+                    val paramNode = RunPlanBuilder.actionParamNodeForEntry(task.entry)
                     task.copy(
                         pipelineOverrides = PiPipelineDeepMerger.injectStampIntoOverrides(
                             baseNodes = basePipelineNodes,
-                            entryNode = task.entry,
+                            entryNode = paramNode,
                             mergedOverrides = task.pipelineOverrides,
                             stamp = stamp,
                         ),
@@ -510,13 +516,14 @@ class RunLauncher(
                     detail = "Duplicate or blank taskInstanceId '${task.taskInstanceId}' on ${task.taskName}",
                 )
             }
+            val paramNode = RunPlanBuilder.actionParamNodeForEntry(task.entry)
             val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
                 baseNodes = basePipelineNodes,
-                entryNode = task.entry,
+                entryNode = paramNode,
                 mergedOverrides = task.pipelineOverrides,
             ) ?: return PreflightFailure(
                 errorCode = PiConfigErrorCode.CONFIG_INVALID_JSON,
-                detail = "custom_action_param for ${task.entry} (${task.taskInstanceId}) is not a valid JSON object",
+                detail = "custom_action_param for $paramNode (${task.taskInstanceId}) is not a valid JSON object",
             )
             if (task.entry != PiPipelineDeepMerger.ACTION_COASTAL_FISHING) continue
 

@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.util.Locale
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -63,10 +63,7 @@ data class PetitShot(
     val category: RuntimeShotCategory? = RuntimeShotCategory.fromRawEvent(event),
 )
 
-private val SHOT_JSON = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-}
+private val SHOT_JSON = AppJson.Lenient
 
 /** 前缀后必须跟空白才算采集行，避免 `@@PETIT:SHOT@@X` 这类畸形行被误认 */
 fun isPetitShotLine(line: String): Boolean {

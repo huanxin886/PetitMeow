@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.notification.qqbot
 
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.bot.BotControlResult
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.notification.NotificationSettings
@@ -549,20 +550,20 @@ class QqBotCommandAndFormatterTest {
         override suspend fun startProfile(oneBasedIndex: Int?): QqBotControlResult {
             startCalls += oneBasedIndex
             if (running) {
-                return QqBotControlResult.AlreadyRunning(profiles.firstOrNull { it.isRunning }?.name)
+                return BotControlResult.AlreadyRunning(profiles.firstOrNull { it.isRunning }?.name)
             }
-            if (profiles.isEmpty()) return QqBotControlResult.NoProfiles
+            if (profiles.isEmpty()) return BotControlResult.NoProfiles
             val idx = oneBasedIndex ?: 1
-            if (idx !in 1..profiles.size) return QqBotControlResult.InvalidIndex(idx, profiles.size)
+            if (idx !in 1..profiles.size) return BotControlResult.InvalidIndex(idx, profiles.size)
             running = true
-            return QqBotControlResult.Started(profiles[idx - 1].name, idx)
+            return BotControlResult.Started(profiles[idx - 1].name, idx)
         }
 
         override suspend fun stopCurrentRun(): QqBotControlResult {
             stopCalls++
-            if (!running) return QqBotControlResult.NotRunning
+            if (!running) return BotControlResult.NotRunning
             running = false
-            return QqBotControlResult.Stopped(profiles.firstOrNull()?.name, "CoastalFish")
+            return BotControlResult.Stopped(profiles.firstOrNull()?.name, "CoastalFish")
         }
     }
 

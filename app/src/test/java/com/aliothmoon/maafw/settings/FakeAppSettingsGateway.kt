@@ -10,10 +10,13 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
+import com.aliothmoon.maafw.theme.CustomThemeConfig
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.theme.UiScale
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -53,6 +56,18 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setScreenSaverEnabled(enabled: Boolean) {
         screenSaverEnabled.value = enabled
+    }
+
+    override val volumeKeyEmergencyStop = MutableStateFlow(true)
+
+    override suspend fun setVolumeKeyEmergencyStop(enabled: Boolean) {
+        volumeKeyEmergencyStop.value = enabled
+    }
+
+    override val blackScreensaverAutoEnabled = MutableStateFlow(false)
+
+    override suspend fun setBlackScreensaverAutoEnabled(enabled: Boolean) {
+        blackScreensaverAutoEnabled.value = enabled
     }
 
     override val closeAppAfterTask = MutableStateFlow(false)
@@ -109,6 +124,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         themeStyle.value = style
     }
 
+    override val customThemeConfig = MutableStateFlow(CustomThemeConfig.Default)
+
+    override suspend fun setCustomThemeConfig(config: CustomThemeConfig) {
+        customThemeConfig.value = config.normalized()
+    }
+
     override val uiScale = MutableStateFlow(UiScale.AUTO)
 
     override suspend fun setUiScale(scale: Int) {
@@ -137,6 +158,22 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setRunDurationLimitMinutes(minutes: Int) {
         runDurationLimitMinutes.value = RunDurationLimit.normalize(minutes)
+    }
+
+    override val continueOnTaskFailure = MutableStateFlow(false)
+
+    override suspend fun setContinueOnTaskFailure(enabled: Boolean) {
+        continueOnTaskFailure.value = enabled
+    }
+
+    override val maxConsecutiveTaskFailures =
+        MutableStateFlow(QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES)
+
+    override suspend fun setMaxConsecutiveTaskFailures(count: Int) {
+        maxConsecutiveTaskFailures.value = count.coerceIn(
+            QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+            QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+        )
     }
 
     override val telemetryEnabled = MutableStateFlow(false)
@@ -205,6 +242,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         aiInferenceThreads.value = CpuTopologyProbe.clampConfiguredThreads(threads, maxAllowedInferenceThreads)
     }
 
+    override val aiInferenceEp = MutableStateFlow(InferenceEp.AUTO)
+
+    override suspend fun setAiInferenceEp(ep: InferenceEp) {
+        aiInferenceEp.value = ep
+    }
+
     override val aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionFishDet = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.AUTO)
@@ -212,6 +255,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override val aiPrecisionBeachSeg = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionBeachcombingDet = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionBeachcombingDetCrop = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionChopTileSeg = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionChopViewgenSeg = MutableStateFlow(ModelPrecision.AUTO)
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) {
         when (modelId) {
@@ -222,6 +267,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
             AiModelIds.BEACH_SEG -> aiPrecisionBeachSeg.value = precision
             AiModelIds.BEACHCOMBING_DET -> aiPrecisionBeachcombingDet.value = precision
             AiModelIds.BEACHCOMBING_DET_CROP -> aiPrecisionBeachcombingDetCrop.value = precision
+            AiModelIds.CHOP_TILE_SEG -> aiPrecisionChopTileSeg.value = precision
+            AiModelIds.CHOP_VIEWGEN_SEG -> aiPrecisionChopViewgenSeg.value = precision
         }
     }
 
@@ -260,6 +307,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode) {
         previewSmoothnessMode.value = mode
+    }
+
+    override val multiAccountStatsEnabled = MutableStateFlow(true)
+
+    override suspend fun setMultiAccountStatsEnabled(enabled: Boolean) {
+        multiAccountStatsEnabled.value = enabled
     }
 
     override val fishDetLutEnabled = MutableStateFlow(false)
@@ -303,5 +356,83 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setFishDetLutUpdateInterval(interval: Int) {
         fishDetLutUpdateInterval.value = FishDetLutConfig.sanitizeUpdateInterval(interval)
+    }
+
+    override val experimentalTasksEnabled = MutableStateFlow(false)
+
+    override suspend fun setExperimentalTasksEnabled(enabled: Boolean) {
+        experimentalTasksEnabled.value = enabled
+    }
+
+    override val autoCheckHotfix = MutableStateFlow(false)
+
+    override suspend fun setAutoCheckHotfix(enabled: Boolean) {
+        autoCheckHotfix.value = enabled
+    }
+
+    var resetAllDefaultsCalls: Int = 0
+        private set
+
+    override suspend fun resetAllDefaults() {
+        resetAllDefaultsCalls++
+        autoCheckUpdate.value = false
+        autoDownloadUpdate.value = false
+        runMode.value = RunMode.BACKGROUND
+        overlayControlMode.value = OverlayControlMode.FLOAT_BALL
+        screenSaverEnabled.value = false
+        volumeKeyEmergencyStop.value = true
+        blackScreensaverAutoEnabled.value = false
+        closeAppAfterTask.value = false
+        touchPreviewEnabled.value = true
+        resolutionPreset.value = ResolutionPresets.builtIn.first()
+        resolutionPolicy.value = DisplayResolutionPolicy.FOLLOW_RESOURCE
+        lastVerifiedResolutionPreset.value = null
+        runLogVisibility.value = RunLogVisibility()
+        debugMode.value = false
+        saveOnError.value = true
+        themeStyle.value = ThemeStyle.DEFAULT
+        customThemeConfig.value = CustomThemeConfig.Default
+        uiScale.value = UiScale.AUTO
+        wakeUnlockType.value = UnlockCredential.TYPE_SWIPE
+        wakeCredential.value = ""
+        runDurationLimitEnabled.value = false
+        runDurationLimitMinutes.value = RunDurationLimit.DEFAULT_MINUTES
+        continueOnTaskFailure.value = false
+        maxConsecutiveTaskFailures.value = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
+        telemetryEnabled.value = false
+        telemetryAttachScreenshots.value = false
+        updateChannel.value = UpdateChannel.STABLE
+        updateSource.value = UpdateSource.GITHUB
+        pipOnHome.value = true
+        scheduleAppBlacklist.value = emptySet()
+        thermalGuardEnabled.value = true
+        developerModeEnabled.value = false
+        aiInferenceThreads.value = 0
+        aiInferenceEp.value = InferenceEp.AUTO
+        aiPrecisionCoastalSeg.value = ModelPrecision.AUTO
+        aiPrecisionFishDet.value = ModelPrecision.AUTO
+        aiPrecisionReticleCls.value = ModelPrecision.AUTO
+        aiPrecisionInlandSeg.value = ModelPrecision.AUTO
+        aiPrecisionBeachSeg.value = ModelPrecision.AUTO
+        aiPrecisionBeachcombingDet.value = ModelPrecision.AUTO
+        aiPrecisionBeachcombingDetCrop.value = ModelPrecision.AUTO
+        aiPrecisionChopTileSeg.value = ModelPrecision.AUTO
+        aiPrecisionChopViewgenSeg.value = ModelPrecision.AUTO
+        suppressDeviceConfigWarning.value = false
+        redeemAutoSyncBeforeRun.value = false
+        redeemSelectedAccountHash.value = "default"
+        preserveRootPrivilege.value = false
+        virtualDisplayFocusBoost.value = false
+        previewSmoothnessMode.value = PreviewSmoothnessMode.OFF
+        multiAccountStatsEnabled.value = true
+        fishDetLutEnabled.value = false
+        fishDetLutMode.value = FishDetLutConfig.MODE_NIGHT_GAMMA
+        fishDetLutDarkLumaThresholdPct.value = FishDetLutConfig.DEFAULT_DARK_LUMA_THRESHOLD_PCT
+        fishDetLutGammaMinPct.value = FishDetLutConfig.DEFAULT_GAMMA_MIN_PCT
+        fishDetLutWbEnabled.value = false
+        fishDetLutGainMaxPct.value = FishDetLutConfig.DEFAULT_GAIN_MAX_PCT
+        fishDetLutUpdateInterval.value = FishDetLutConfig.DEFAULT_UPDATE_INTERVAL
+        experimentalTasksEnabled.value = false
+        autoCheckHotfix.value = false
     }
 }

@@ -40,6 +40,10 @@ bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
 // PR #1062：判定 OCR 文本是否命中月卡/季卡每日福利弹窗（支持并排合并、拆行标题及英文季卡，拒绝裸推广页）。
 bool is_daily_card_overlay_texts(const std::vector<std::string>& texts);
+// PR #1062：判定单行 OCR 文本是否严格匹配月卡/季卡低天数续期提示行：(有效期|当前)?剩余<数字>天可?(前往)?续费。
+bool is_daily_card_low_days_renewal_line(std::string_view raw);
+// 仅在命中每日福利卡弹窗时过滤严格匹配的低天数续期提示行，保留其余全部文本用于完整付费护栏复核。
+std::vector<std::string> filter_daily_card_low_days_renewal_lines(const std::vector<std::string>& texts);
 // PR #1062：安全禁词守卫（始终拦截付费/退出硬禁词；仅在明确每日福利卡存在时豁免低天数「续费/前往」提醒）。
 bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts);
 // PR #1062：启动期登录/协议/更新/重启安全禁词守卫。
@@ -90,11 +94,11 @@ struct FriendSummaryHit {
     double score = 0.0;    // 亮字形与暗圆底对比分
 };
 
-// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720）。
-inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
-// 对齐 PR #828：放宽好友互动总结关闭按钮 ROI 至 (1010, 78, 114, 130)，适配宽屏/裁剪偏移。
-inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 370.0, -282.0, 114.0, 130.0};
-inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 422.0, -237.0};
+// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720，[115..640, 55..235] 完整包络左上标题 (138,68,225,38) 与副标题）。
+inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -525.0, -305.0, 525.0, 180.0};
+// 覆盖 720p [1020..1180, 45..190]：同时兼容 PC/历史布局 (1062,123) 与移动端 16:9 布局 (1125,86)。
+inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 380.0, -315.0, 160.0, 145.0};
+inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 485.0, -274.0};
 
 // 动态定位「好友互动总结」弹窗右上角深圆底白 X 关闭按钮（物理像素坐标）。
 std::optional<Point> locate_friend_summary_close_button(const ImageView& frame_bgr,

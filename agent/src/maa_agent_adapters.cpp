@@ -3,10 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <iostream>
 #include <string>
 #include <thread>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/frame_stamp.hpp"
 #include "petit/json_lite.hpp"
 
@@ -52,6 +52,7 @@ double SystemClock::now_s() const {
 
 void SystemClock::sleep_s(double seconds) {
     if (seconds <= 0.0) return;
+    PETIT_OP_SPAN(petit::common::OpCategory::SleepWait, "sleep");
     double remaining = seconds;
     while (remaining > 0.0 && !(rt_ && rt_->is_stop_requested())) {
         const double slice = std::min(remaining, 0.05);
@@ -61,33 +62,57 @@ void SystemClock::sleep_s(double seconds) {
 }
 
 bool MaaTouchBackend::touch_down(int contact, int x, int y, int pressure) {
-    if (!ctrl_) return false;
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "touch");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
     const MaaCtrlId id = api_.ControllerPostTouchDown(ctrl_, contact, x, y, pressure);
-    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    const bool ok = id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    if (!ok) op_span.mark_error();
+    return ok;
 }
 
 bool MaaTouchBackend::touch_move(int contact, int x, int y, int pressure) {
-    if (!ctrl_) return false;
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "touch");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
     const MaaCtrlId id = api_.ControllerPostTouchMove(ctrl_, contact, x, y, pressure);
-    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    const bool ok = id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    if (!ok) op_span.mark_error();
+    return ok;
 }
 
 bool MaaTouchBackend::touch_up(int contact) {
-    if (!ctrl_) return false;
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "touch");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
     const MaaCtrlId id = api_.ControllerPostTouchUp(ctrl_, contact);
-    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    const bool ok = id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    if (!ok) op_span.mark_error();
+    return ok;
 }
 
 bool MaaTouchBackend::click(int x, int y, int contact, int pressure) {
-    // 显式 down -> 按住 130ms -> up，确保普通游戏 UI 判定为有效点击而非悬停。
-    return click_short(x, y, 130, contact, pressure);
+    // Shizuku/Root 默认 75ms（30 FPS 稳跨 2 帧，低帧 <18 FPS 由 Android DriverClass/TapHoldPolicy 零叠加补齐）；
+    // 无障碍模式由运行时按 BackendCapability.ui_tap_hold_ms (110ms) 构造透传，兼顾低帧防吞与不触发长按。
+    return click_short(x, y, default_click_hold_ms_, contact, pressure);
 }
 
 bool MaaTouchBackend::click_short(int x, int y, int hold_ms, int contact, int pressure) {
-    if (!ctrl_) return false;
-    const int safe_hold_ms = std::clamp(hold_ms, 20, 130);
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "click");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
+    const int safe_hold_ms = std::clamp(hold_ms, 20, 200);
     const MaaCtrlId down_id = api_.ControllerPostTouchDown(ctrl_, contact, x, y, pressure);
     if (down_id == MaaInvalidId || api_.ControllerWait(ctrl_, down_id) != MaaStatus_Succeeded) {
+        op_span.mark_error();
         return false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(safe_hold_ms));
@@ -97,21 +122,34 @@ bool MaaTouchBackend::click_short(int x, int y, int hold_ms, int contact, int pr
         if (retry_up_id != MaaInvalidId) {
             (void)api_.ControllerWait(ctrl_, retry_up_id);
         }
+        op_span.mark_error();
         return false;
     }
     return true;
 }
 
 bool MaaTouchBackend::swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) {
-    if (!ctrl_) return false;
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "swipe");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
     const MaaCtrlId id = api_.ControllerPostSwipeV2(ctrl_, x1, y1, x2, y2, duration_ms, contact, pressure);
-    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    const bool ok = id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    if (!ok) op_span.mark_error();
+    return ok;
 }
 
 bool MaaTouchBackend::click_key(int keycode) {
-    if (!ctrl_) return false;
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Touch, "click");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return false;
+    }
     const MaaCtrlId id = api_.ControllerPostClickKey(ctrl_, keycode);
-    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    const bool ok = id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    if (!ok) op_span.mark_error();
+    return ok;
 }
 
 bool MaaTextInputProvider::input_text(std::string_view text) {
@@ -135,16 +173,25 @@ petit::Result<petit::Image> MaaFrameSource::capture() {
 }
 
 petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
-    if (!ctrl_) return petit::Result<petit::StampedFrame>::failure("MaaController 为空");
+    petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Capture, "frame");
+    if (!ctrl_) {
+        op_span.mark_error();
+        return petit::Result<petit::StampedFrame>::failure("MaaController 为空");
+    }
     const MaaCtrlId cid = api_.ControllerPostScreencap(ctrl_);
     if (cid == MaaInvalidId || api_.ControllerWait(ctrl_, cid) != MaaStatus_Succeeded) {
+        op_span.mark_error();
         return petit::Result<petit::StampedFrame>::failure("MaaControllerPostScreencap 失败");
     }
     MaaImageBuffer* buf = api_.ImageBufferCreate();
-    if (!buf) return petit::Result<petit::StampedFrame>::failure("MaaImageBufferCreate 返回空");
+    if (!buf) {
+        op_span.mark_error();
+        return petit::Result<petit::StampedFrame>::failure("MaaImageBufferCreate 返回空");
+    }
     const MaaBool ok = api_.ControllerCachedImage(ctrl_, buf);
     if (!ok || api_.ImageBufferIsEmpty(buf)) {
         api_.ImageBufferDestroy(buf);
+        op_span.mark_error();
         return petit::Result<petit::StampedFrame>::failure("MaaControllerCachedImage 为空");
     }
     const int32_t w = api_.ImageBufferWidth(buf);
@@ -153,7 +200,10 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
     const auto* raw = static_cast<const std::uint8_t*>(api_.ImageBufferGetRawData(buf));
     if (!raw || w <= 0 || h <= 0 || (c != 1 && c != 3 && c != 4)) {
         api_.ImageBufferDestroy(buf);
-        return petit::Result<petit::StampedFrame>::failure("MaaImageBuffer 几何或通道数不受支持");
+        op_span.mark_error();
+        return petit::Result<petit::StampedFrame>::failure(
+            petit::ErrorCode::PerceptionEmptyFrame,
+            "MaaImageBuffer 几何或通道数不受支持");
     }
     petit::Image img = petit::Image::from_raw(raw, w, h, c);
     api_.ImageBufferDestroy(buf);
@@ -166,6 +216,23 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
         petit::StampedFrame{std::move(img), stamp});
 }
 
+void MaaFrameSource::flush_suppressed_logs() noexcept {
+    if (!on_log_) {
+        return;
+    }
+    try {
+        const auto flushed = stale_log_limiter_.flush_suppressed(last_stale_now_s_, true);
+        for (const auto& rec : flushed) {
+            std::string msg = "[frame_stamp][" + rec.error_code + "] suppressed stale frame summary" +
+                              petit::common::LogRateLimiter::format_suppressed_suffix(rec.suppressed_count);
+            on_log_(msg);
+        }
+    } catch (...) {
+        // 析构/收口路径禁止抛离 noexcept 函数。
+        return;
+    }
+}
+
 petit::Result<petit::StampedFrame> MaaFrameSource::capture_fresh(
     std::int64_t now_monotonic_ns,
     const petit::FrameFreshnessPolicy& policy) {
@@ -174,12 +241,25 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_fresh(
     const auto verdict = petit::evaluate_frame_freshness(
         stamped.value.stamp, now_monotonic_ns, policy);
     if (!verdict.accepted()) {
-        std::cerr << "[frame_stamp] rejecting stale frame: reason="
-                  << petit::frame_freshness_name(verdict.status)
-                  << " gen=" << stamped.value.stamp.generation
-                  << " age_ns=" << verdict.age_ns
-                  << " seq=" << stamped.value.stamp.frame_seq << "\n";
+        if (on_log_) {
+            const double now_s = static_cast<double>(now_monotonic_ns) * 1e-9;
+            last_stale_now_s_ = now_s;
+            const auto dec = stale_log_limiter_.check(
+                "MaaFrameSource",
+                petit::ErrorCode::PerceptionStaleFrame,
+                now_s);
+            if (dec.emit) {
+                std::string msg = "[frame_stamp][PERCEPTION_STALE_FRAME] rejecting stale frame: reason=";
+                msg += petit::frame_freshness_name(verdict.status);
+                msg += " gen=" + std::to_string(stamped.value.stamp.generation);
+                msg += " age_ns=" + std::to_string(verdict.age_ns);
+                msg += " seq=" + std::to_string(stamped.value.stamp.frame_seq);
+                msg += petit::common::LogRateLimiter::format_repeat_suffix(dec.repeat_count);
+                on_log_(msg);
+            }
+        }
         return petit::Result<petit::StampedFrame>::failure(
+            petit::ErrorCode::PerceptionStaleFrame,
             std::string("stale_frame:") + petit::frame_freshness_name(verdict.status));
     }
     return stamped;
@@ -201,6 +281,8 @@ petit::FrameStamp MaaFrameSource::query_controller_frame_stamp() const {
 }
 
 std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame, const petit::Rect& roi) {
+    // 严格仅记录静态 tag "ocr"，严禁携带 OCR 识别文本以防 PII 泄漏。
+    PETIT_OP_SPAN(petit::common::OpCategory::Ocr, "ocr");
     std::vector<petit::OcrHit> out;
     if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
     const petit::Rect region = roi.clamped(frame.width(), frame.height());

@@ -24,6 +24,7 @@ import androidx.compose.animation.core.spring
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -451,10 +452,17 @@ internal fun LivePreview(
                 Rect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
             })
         }
+        val badgeStatus = resolvePreviewBadgeStatus(watchdogState, running)
         if (content == null) {
             MaaCardSurface(modifier = cardModifier.then(boundsReporting)) {
-                Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     LivePreviewIdleArt()
+                    WatchdogStatusBadge(
+                        status = badgeStatus,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(MaaDesignTokens.Spacing.sm),
+                    )
                 }
             }
             return@Box
@@ -467,7 +475,7 @@ internal fun LivePreview(
             Box(Modifier.fillMaxSize()) {
                 content()
                 WatchdogStatusBadge(
-                    status = resolvePreviewBadgeStatus(watchdogState, running),
+                    status = badgeStatus,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(MaaDesignTokens.Spacing.sm),
@@ -513,15 +521,25 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
         PreviewBadgeStatus.IDLE ->
             Color(0xFF9E9E9E) to stringResource(R.string.virtual_display_idle)
     }
-    Row(
-        modifier = modifier
-            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(MaaDesignTokens.CornerRadius.card))
-            .padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xD1121216),
+        border = BorderStroke(MaaDesignTokens.Separator.thickness, Color.White.copy(alpha = 0.14f)),
     ) {
-        Box(Modifier.size(MaaDesignTokens.IconSize.dotMd).clip(CircleShape).background(dotColor))
-        Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+        Row(
+            modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(MaaDesignTokens.IconSize.dotSm).clip(CircleShape).background(dotColor))
+            Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = Color(0xFFF5F5F7),
+                maxLines = 1,
+            )
+        }
     }
 }
 

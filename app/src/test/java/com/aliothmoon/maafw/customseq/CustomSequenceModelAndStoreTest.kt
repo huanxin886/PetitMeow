@@ -5,14 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class CustomSequenceModelAndStoreTest {
-
-    @get:Rule
-    val tempFolder = TemporaryFolder()
 
     @Test
     fun `movement steps codec matches upstream 744 parsing and summary`() {
@@ -111,32 +106,6 @@ class CustomSequenceModelAndStoreTest {
         for (bad in badDocs) {
             assertFalse(CustomSequenceValidator.validate(bad).isValid)
         }
-    }
-
-    @Test
-    fun `store isolates configs and task instances without cross-contamination`() {
-        val store = CustomSequenceStore(tempFolder.newFolder("custom_seq"), clockMs = { 1700000000000L })
-        val docA = CustomSequenceDocument(
-            name = "Profile A",
-            steps = listOf(CustomSequenceStep.Move("s1", CommonMoveDirection.FORWARD, 1500)),
-        )
-        val docB = CustomSequenceDocument(
-            name = "Profile B",
-            steps = listOf(CustomSequenceStep.Move("s1", CommonMoveDirection.RIGHT, 800)),
-        )
-
-        assertTrue(store.saveForInstance("cfg_1", "inst_1", docA).isSuccess)
-        assertTrue(store.saveForInstance("cfg_2", "inst_1", docB).isSuccess)
-
-        val loadedA = store.loadForInstance("cfg_1", "inst_1").getOrThrow()
-        val loadedB = store.loadForInstance("cfg_2", "inst_1").getOrThrow()
-        assertEquals(docA.steps, loadedA?.steps)
-        assertEquals(docB.steps, loadedB?.steps)
-
-        // 非法序列整组拒绝，不覆盖已有文件
-        val bad = CustomSequenceDocument(steps = listOf(CustomSequenceStep.Tap("bad", -0.1, 0.5)))
-        assertTrue(store.saveForInstance("cfg_1", "inst_1", bad).isFailure)
-        assertEquals(docA.steps, store.loadForInstance("cfg_1", "inst_1").getOrThrow()?.steps)
     }
 
     @Test

@@ -1,0 +1,586 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <vector>
+
+#include "petit/fishing_tuning_profile.hpp"
+#include "petit/image.hpp"
+#include "petit/water_vision.hpp"
+
+namespace petit {
+
+// Run 24 瞄准护栏常量（全部以 1280x720 为基准像素）。
+inline constexpr double kAimR24FirstSnapWindowPx720 = 360.0;
+inline constexpr double kAimR24FirstSnapEdgeMarginPx720 = 32.0;
+inline constexpr double kAimR24FirstSnapMaxPredJump720 = 120.0;
+inline constexpr double kAimR24FirstSnapCameraShiftMaxPred720 = 260.0;
+inline constexpr double kAimR24FirstSnapCameraShiftMaxBob720 = 340.0;
+inline constexpr double kAimR24OriginFollowMaxJump720 = 65.0;
+inline constexpr double kAimR24BobberNearFishOccl720 = 45.0;
+inline constexpr double kAimR24OcclMatchRadiusCap720 = 68.0;
+inline constexpr double kAimR24SolidOriginMaxDist720 = 68.0;
+inline constexpr double kAimR24SolidOriginMinConf = 0.88;
+inline constexpr double kAimR24SolidOriginFreshS = 1.8;
+inline constexpr double kAimR24RelocateGuardBobberDist720 = 55.0;
+inline constexpr double kAimR24RelocateGuardMinConf = 0.85;
+inline constexpr double kAimR24RelocateGuardFarNeighbor720 = 85.0;
+
+// Run 24 红球早退与近鱼内收脱红常量（面积阈值为 720p 归一化像素）。
+inline constexpr double kAimR24KnobRescueEarlyCheckS = 0.14;
+inline constexpr double kAimR24KnobRescueMinDropPx720 = 60.0;
+inline constexpr int kAimR24KnobRescueMinDropPx = 60;
+inline constexpr double kAimR24DraggedRedNearFish720 = 35.0;
+inline constexpr double kAimR24DraggedRedMinStick720 = 45.0;
+inline constexpr double kAimR24DraggedRedPullbackScale = 0.78;
+inline constexpr double kAimR24DraggedRedObserveMaxS = 0.18;
+
+// Run 82 取消前拖入红球区强红球豁免阈值（720p 归一化面积像素）。
+inline constexpr double kAimR82StrongKnobRedExemptPx720 = 500.0;
+
+// 平稳原锁锚点守卫：
+// 记录开瞄初锁鱼心，仅在单拍跳变 <= 65px@720p 的平滑观测下跟随更新，
+// 防止白圈压鱼遮挡原鱼时被 53..154px 外的邻鱼单帧跳锁污染锚点。
+class AimOriginAnchorGuard {
+public:
+    AimOriginAnchorGuard() noexcept = default;
+    explicit AimOriginAnchorGuard(Point initial_xy) noexcept
+        : anchor_xy_(initial_xy), has_anchor_(true) {}
+
+    void reset(Point initial_xy) noexcept {
+        anchor_xy_ = initial_xy;
+        has_anchor_ = true;
+    }
+
+    [[nodiscard]] bool has_anchor() const noexcept { return has_anchor_; }
+    [[nodiscard]] Point anchor() const noexcept { return anchor_xy_; }
+
+    // 仅接受与当前锚点距离 <= 65px*s 的连续平滑观测，返回是否采纳更新。
+    bool try_follow(Point observed_xy, double scale) noexcept {
+        if (!has_anchor_) {
+            reset(observed_xy);
+            return true;
+        }
+        const double s = std::max(0.25, scale);
+        const double jump_px = std::hypot(
+            static_cast<double>(observed_xy.x - anchor_xy_.x),
+            static_cast<double>(observed_xy.y - anchor_xy_.y));
+        if (jump_px <= kAimR24OriginFollowMaxJump720 * s) {
+            anchor_xy_ = observed_xy;
+            return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] double dist_720(Point pt, double scale) const noexcept {
+        if (!has_anchor_) {
+            return 1e9;
+        }
+        const double s = std::max(0.25, scale);
+        return std::hypot(
+                   static_cast<double>(pt.x - anchor_xy_.x),
+                   static_cast<double>(pt.y - anchor_xy_.y)) /
+               s;
+    }
+
+private:
+    Point anchor_xy_{};
+    bool has_anchor_ = false;
+};
+
+struct AimMatchRadiusInput {
+    bool first_live_snap = false;
+    bool fast_damped_first_jump = false;
+    bool solid_lock_active = false;
+    bool ever_saw_real_fish = false;
+    int fish_miss_ticks = 0;
+    double d_bob_to_pred_720 = 1e9;
+};
+
+// 外层鱼影匹配半径（返回 720p 归一化值）：
+// 当白圈已落到原鱼身附近 (<=45px) 进入遮挡高发区时，强制封顶 <=68px，
+// 严禁在 fish_miss_ticks>=2 时放大到 165px 抓取百像素外邻鱼。
+[[nodiscard]] inline double effective_aim_match_radius_720(const AimMatchRadiusInput& in) noexcept {
+    if (in.first_live_snap) {
+        return in.fast_damped_first_jump ? 260.0 : 250.0;
+    }
+    double r_720 = in.solid_lock_active
+        ? 75.0
+        : ((in.ever_saw_real_fish && in.fish_miss_ticks < 2) ? 88.0 : 165.0);
+    if (in.d_bob_to_pred_720 <= kAimR24BobberNearFishOccl720) {
+        r_720 = std::min(r_720, kAimR24OcclMatchRadiusCap720);
+    }
+    return r_720;
+}
+
+// 首帧静态重标定最优鱼选择：
+// 在沿用原有近浮标偏好打分的同时，施加 d_pred <= first_snap_pred_max_720*s 硬约束，
+// 防止刚预对准刷新过的目标被百像素外邻鱼劫持。
+[[nodiscard]] inline std::optional<FishShadow> select_first_live_snap_fish(
+    const std::vector<FishShadow>& fishes,
+    Point pred_pt,
+    Point bobber_pt,
+    bool bobber_is_hit,
+    bool bobber_is_miss,
+    double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    const double max_reach_r = bobber_is_hit ? (85.0 * s) : (215.0 * s);
+    const double max_pred_r = active_pond_hot_tuning().first_snap_pred_max_720 * s;
+    const FishShadow* best_f = nullptr;
+    double best_score = 1e18;
+    for (const auto& f : fishes) {
+        const double d_bob = std::hypot(
+            static_cast<double>(f.cx - bobber_pt.x),
+            static_cast<double>(f.cy - bobber_pt.y));
+        const double d_pred = std::hypot(
+            static_cast<double>(f.cx - pred_pt.x),
+            static_cast<double>(f.cy - pred_pt.y));
+        if (d_bob <= 18.0 * s && d_pred > 35.0 * s && bobber_is_miss) {
+            continue;
+        }
+        if (d_bob > max_reach_r || d_pred > max_pred_r) {
+            continue;
+        }
+        const double score = bobber_is_hit
+            ? d_bob
+            : (d_bob + 0.15 * std::min(d_pred, 180.0 * s));
+        if (score < best_score) {
+            best_score = score;
+            best_f = &f;
+        }
+    }
+    if (best_f != nullptr) {
+        return *best_f;
+    }
+    return std::nullopt;
+}
+
+// Run 27：首帧镜头拉远平移重标定兜底档。
+// 仅在 120px 严格首档未命中、浮标未压住原鱼遮挡区（d_bob_to_pred > 45px，除非已确认空水虚线）且非实线态时，
+// 从外层已过单岸可达过滤的 live_fish_detect_fn 候选中采纳平移后的真鱼（d_pred <= 260px 且 d_bob <= 340px），
+// 并优先采纳 fishes[0]（外层 task_pond::live 已重锁的 tracked 主鱼），保证内外锚点严格一致。
+[[nodiscard]] inline std::optional<FishShadow> select_first_live_snap_camera_shift_fish(
+    const std::vector<FishShadow>& fishes,
+    Point pred_pt,
+    Point bobber_pt,
+    bool bobber_is_hit,
+    bool bobber_is_miss,
+    double scale,
+    bool allow_when_near_pred = false) noexcept {
+    if (bobber_is_hit || fishes.empty()) {
+        return std::nullopt;
+    }
+    const double s = std::max(0.25, scale);
+    const double d_bob_to_pred = std::hypot(
+        static_cast<double>(bobber_pt.x - pred_pt.x),
+        static_cast<double>(bobber_pt.y - pred_pt.y));
+    if (!allow_when_near_pred && d_bob_to_pred <= kAimR24BobberNearFishOccl720 * s) {
+        return std::nullopt;
+    }
+    const auto& hot = active_pond_hot_tuning();
+    const double max_pred_r = hot.camera_shift_pred_max_720 * s;
+    const double max_bob_r = hot.camera_shift_bob_max_720 * s;
+    auto is_valid_candidate = [&](const FishShadow& f, double& out_d_pred) noexcept -> bool {
+        const double d_bob = std::hypot(
+            static_cast<double>(f.cx - bobber_pt.x),
+            static_cast<double>(f.cy - bobber_pt.y));
+        const double d_pred = std::hypot(
+            static_cast<double>(f.cx - pred_pt.x),
+            static_cast<double>(f.cy - pred_pt.y));
+        if (d_bob <= 18.0 * s && d_pred > 35.0 * s && bobber_is_miss) {
+            return false;
+        }
+        if (d_pred > max_pred_r || d_bob > max_bob_r) {
+            return false;
+        }
+        out_d_pred = d_pred;
+        return true;
+    };
+    double first_d_pred = 0.0;
+    if (is_valid_candidate(fishes.front(), first_d_pred)) {
+        return fishes.front();
+    }
+    const FishShadow* best_f = nullptr;
+    double best_d_pred = 1e18;
+    for (std::size_t i = 1; i < fishes.size(); ++i) {
+        double d_pred = 0.0;
+        if (!is_valid_candidate(fishes[i], d_pred)) {
+            continue;
+        }
+        if (d_pred < best_d_pred) {
+            best_d_pred = d_pred;
+            best_f = &fishes[i];
+        }
+    }
+    if (best_f != nullptr) {
+        return *best_f;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] inline double compute_solid_anchor_dist_720(
+    double d_bob_to_pred_720,
+    double d_bob_to_origin_720,
+    bool origin_fresh) noexcept {
+    if (!origin_fresh) {
+        return d_bob_to_pred_720;
+    }
+    return std::min(d_bob_to_pred_720, d_bob_to_origin_720);
+}
+
+struct AimSolidOriginProtectInput {
+    bool is_hit_state = false;
+    bool is_verified_solid = false;
+    bool ai_used = false;
+    double ai_confidence = 0.0;
+    double drift_720 = 1e9;
+    double max_drift_720 = 0.0;
+    double d_solid_anchor_720 = 1e9;
+    bool origin_fresh = false;
+};
+
+// 高置信实线原锚保护：
+// 当白圈实线高置信 (>=0.88) 且已停稳、且贴近原锚或预测鱼心 (<=68px) 时放行实线确认，
+// 拒绝在空水 (>68px) 或未过新鲜度检查时误放行（外层仍强制 2 帧实线确认及 !nudge_edge_saturated 门控）。
+[[nodiscard]] inline bool should_protect_solid_on_origin(
+    const AimSolidOriginProtectInput& in) noexcept {
+    return in.origin_fresh &&
+           in.is_hit_state &&
+           in.is_verified_solid &&
+           in.ai_used &&
+           in.ai_confidence >= kAimR24SolidOriginMinConf &&
+           in.drift_720 <= in.max_drift_720 &&
+           in.d_solid_anchor_720 <= kAimR24SolidOriginMaxDist720;
+}
+
+struct AimClampCheckInput {
+    bool is_hit_state = false;
+    bool is_verified_solid = false;
+    bool ai_used = false;
+    double ai_confidence = 0.0;
+    double approx_d_720 = 1e9;
+    double d_bob_to_origin_720 = 1e9;
+    bool origin_fresh = false;
+};
+
+// 外层限幅中止门控：
+// 沿用原有 <=38px 亮圈精调豁免，并叠加原锚高置信实线 (>=0.88 且距原锚 <=68px) 豁免，
+// 避免原鱼被白圈遮挡、tracker 被邻鱼拉偏后把已亮实线的原鱼误判 clamped 中止。
+[[nodiscard]] inline bool should_allow_clamp_check(const AimClampCheckInput& in) noexcept {
+    if (in.is_hit_state && in.approx_d_720 <= 38.0) {
+        return false;
+    }
+    if (in.origin_fresh &&
+        in.is_hit_state &&
+        in.is_verified_solid &&
+        in.ai_used &&
+        in.ai_confidence >= kAimR24SolidOriginMinConf &&
+        in.d_bob_to_origin_720 <= kAimR24SolidOriginMaxDist720) {
+        return false;
+    }
+    return true;
+}
+
+struct AimRelocateGuardInput {
+    bool is_hit_state = false;
+    double ai_confidence = 0.0;
+    double d_bob_to_origin_720 = 1e9;
+    double d_relocated_to_origin_720 = 0.0;
+    bool origin_fresh = false;
+};
+
+// v037 实线复核防邻鱼覆写 tracker：
+// 当白圈已贴近原锚 (<=55px) 且维持高置信实线 (>=0.85) 时，
+// 严禁被距原锚 >85px 的 relocated 邻鱼覆写追踪器。
+[[nodiscard]] inline bool should_block_relocate_overwrite(
+    const AimRelocateGuardInput& in) noexcept {
+    return in.origin_fresh &&
+           in.is_hit_state &&
+           in.ai_confidence >= kAimR24RelocateGuardMinConf &&
+           in.d_bob_to_origin_720 <= kAimR24RelocateGuardBobberDist720 &&
+           in.d_relocated_to_origin_720 > kAimR24RelocateGuardFarNeighbor720;
+}
+
+// Red-1 起手红球砖角无效拉杆早退判据（按 720p 归一化红球面积比对，跨分辨率一致）：
+// 拉杆 68px 经过 >=0.14s 后红球归一化面积下降不足 60px@720p，确认贴死砖角不可挽救，立刻提前结束 0.28s 观察窗。
+[[nodiscard]] inline bool should_early_abort_knob_red_rescue(
+    double elapsed_since_rescue_s,
+    double current_red_px_720,
+    double initial_red_px_720) noexcept {
+    return elapsed_since_rescue_s >= kAimR24KnobRescueEarlyCheckS &&
+           current_red_px_720 >= (initial_red_px_720 - kAimR24KnobRescueMinDropPx720);
+}
+
+struct DraggedRedPullbackInput {
+    bool dragged_into_red = false;
+    bool already_tried = false;
+    bool reticle_ever_seen = false;
+    bool has_prev_bobber = false;
+    Point prev_bobber{};
+    double pred_fish_x = 0.0;
+    double pred_fish_y = 0.0;
+    double stick_x = 0.0;
+    double stick_y = 0.0;
+    Point cast_pt{};
+    double scale = 1.0;
+    int safe_x0 = 0;
+    int safe_y0 = 0;
+    int safe_x1 = 0;
+    int safe_y1 = 0;
+    // 若拖红前刚命中过真实实线安全摇杆位（<=0.85s 内），优先直接回拉至该安全位救回实线鱼。
+    bool has_recent_solid_stick = false;
+    double recent_solid_sx = 0.0;
+    double recent_solid_sy = 0.0;
+};
+
+struct DraggedRedPullbackPlan {
+    bool should_pullback = false;
+    double next_stick_x = 0.0;
+    double next_stick_y = 0.0;
+    int target_ax = 0;
+    int target_ay = 0;
+};
+
+// Red-2 直岸 dragged_into_red 近鱼单次内收脱红计划：
+// 1) 若最近刚处于实线锁定态（has_recent_solid_stick=true）且当前摇杆已偏离 >=4px，优先直接回拉至最近实线安全摇杆位；
+// 2) 否则当上一帧有效浮标紧贴当前目标鱼心 (<=35px*s) 且摇杆外拉较深 (>=45px) 时，
+//    计算径向内收至 0.78*stick 的目标触控坐标，救回因外缘过拉数像素触发红球的准命中鱼。
+[[nodiscard]] inline DraggedRedPullbackPlan compute_dragged_red_pullback(
+    const DraggedRedPullbackInput& in) noexcept {
+    DraggedRedPullbackPlan plan{};
+    if (!in.dragged_into_red || in.already_tried || !in.reticle_ever_seen || !in.has_prev_bobber) {
+        return plan;
+    }
+    const double s = std::max(0.25, in.scale);
+    if (in.has_recent_solid_stick) {
+        const double delta_solid = std::hypot(in.stick_x - in.recent_solid_sx, in.stick_y - in.recent_solid_sy);
+        if (delta_solid >= 4.0) {
+            plan.should_pullback = true;
+            plan.next_stick_x = in.recent_solid_sx;
+            plan.next_stick_y = in.recent_solid_sy;
+            plan.target_ax = std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(in.cast_pt.x) + plan.next_stick_x * s)),
+                in.safe_x0, in.safe_x1);
+            plan.target_ay = std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(in.cast_pt.y) + plan.next_stick_y * s)),
+                in.safe_y0, in.safe_y1);
+            return plan;
+        }
+    }
+    const double d_prev_to_fish = std::hypot(
+        static_cast<double>(in.prev_bobber.x) - in.pred_fish_x,
+        static_cast<double>(in.prev_bobber.y) - in.pred_fish_y);
+    const double stick_r = std::hypot(in.stick_x, in.stick_y);
+    if (d_prev_to_fish > kAimR24DraggedRedNearFish720 * s ||
+        stick_r < kAimR24DraggedRedMinStick720) {
+        return plan;
+    }
+    plan.should_pullback = true;
+    plan.next_stick_x = in.stick_x * kAimR24DraggedRedPullbackScale;
+    plan.next_stick_y = in.stick_y * kAimR24DraggedRedPullbackScale;
+    plan.target_ax = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(in.cast_pt.x) + plan.next_stick_x * s)),
+        in.safe_x0, in.safe_x1);
+    plan.target_ay = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(in.cast_pt.y) + plan.next_stick_y * s)),
+        in.safe_y0, in.safe_y1);
+    return plan;
+}
+
+struct V040DashedNearSampleInput {
+    bool is_miss_state = false;
+    bool reticle_solid_verified = false;
+    bool ever_saw_real_fish = false;
+    bool jump_settling = false;
+    bool ai_used = false;
+    bool ai_label_is_miss = false;
+    double eff_p_solid = 0.0;
+    double d_body_720 = 1e9;
+    double elapsed_since_reticle_s = 0.0;
+};
+
+// 4.0 准星持续虚线计数门禁（Shift Left 不变量）：
+// 1) 尚未在实时帧完成平移锁鱼（!ever_saw_real_fish）时，严禁依据平移前旧坐标把空水虚线判死磕秒撤；
+// 2) 首跳滑行稳定期内或起手 <0.70s 内不计入虚线死磕，保证准星完成落地与近距微扫触鱼；
+// 3) 仅当准星已紧贴真实鱼心 (<=28px) 且 AI 确认纯虚线 (p_solid < 0.25) 才累计计数。
+[[nodiscard]] inline bool is_v040_dashed_near_sample(const V040DashedNearSampleInput& in) noexcept {
+    if (!in.is_miss_state || in.reticle_solid_verified) return false;
+    if (!in.ever_saw_real_fish || in.jump_settling) return false;
+    if (in.elapsed_since_reticle_s < 0.70) return false;
+    if (in.d_body_720 > 28.0) return false;
+    return !in.ai_used || (in.ai_label_is_miss && in.eff_p_solid < 0.25);
+}
+
+// 进瞄前后同目标鱼镜头平移上限（720p 归一化像素，下前方水域进瞄平移可达 160~234px）。
+inline constexpr double kMaxAimCameraPanPx720 = 240.0;
+
+struct AimCameraFeetEstimate {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 统一进瞄坐标系角色脚位还原（Run 78 Shift Left 单一真相源）：
+// 用同目标鱼在进瞄前后两帧的位移 (aim_fish - pre_aim_fish) 补偿镜头缩放/平移；
+// 严禁在平移超限 (>240px@720p) 时静默退回未补偿旧脚位，杜绝跨坐标系减法把远鱼误判为近脚鱼或算错扇区偏角。
+[[nodiscard]] inline std::optional<AimCameraFeetEstimate> estimate_aim_camera_feet(
+    Point pre_aim_feet,
+    Point pre_aim_fish,
+    Point aim_fish,
+    double scale) noexcept {
+    if (pre_aim_feet.x <= 0 || pre_aim_feet.y <= 0 || aim_fish.x <= 0 || aim_fish.y <= 0) {
+        return std::nullopt;
+    }
+    const double s = std::max(0.25, scale);
+    double fx = static_cast<double>(pre_aim_feet.x);
+    double fy = static_cast<double>(pre_aim_feet.y);
+    if (pre_aim_fish.x > 0 && pre_aim_fish.y > 0) {
+        const double sx = static_cast<double>(aim_fish.x - pre_aim_fish.x);
+        const double sy = static_cast<double>(aim_fish.y - pre_aim_fish.y);
+        if (std::hypot(sx, sy) > kMaxAimCameraPanPx720 * s) {
+            return std::nullopt;
+        }
+        fx += sx;
+        fy += sy;
+    }
+    return AimCameraFeetEstimate{fx, fy};
+}
+
+struct FirstLiveSnapCloseInput {
+    bool fast_damped_first_jump = false;
+    bool matched_this_frame = false;
+    bool bobber_is_hit = false;
+    bool ever_saw_real_fish = false;
+    double d_bob_to_pred_720 = 1e9;
+    double elapsed_since_reticle_s = 0.0;
+    double retry_window_s = 0.55;
+};
+
+// 首帧平移重标定窗口收口判据（Shift Left 单一真相源，消除前后两处重复判断分叉）：
+// 1) 必须自首次见到有效抛竿圈 (first_reticle_seen_t) 起算 retry_window_s，绝不可自按下前 started 起算导致举竿耗时耗尽 0.55s 重试窗；
+// 2) 未曾见过实时鱼影且当前准星非实线 Hit 时，白圈落在旧巡逻坐标 <=45px 空水上绝不可当成“遮挡已知鱼”提前收口。
+[[nodiscard]] inline bool should_close_first_live_snap(const FirstLiveSnapCloseInput& in) noexcept {
+    if (!in.fast_damped_first_jump || in.matched_this_frame) {
+        return true;
+    }
+    const bool bobber_occluding_known_fish =
+        (in.bobber_is_hit || in.ever_saw_real_fish) &&
+        (in.d_bob_to_pred_720 <= kAimR24BobberNearFishOccl720);
+    if (bobber_occluding_known_fish) {
+        return true;
+    }
+    return in.elapsed_since_reticle_s > in.retry_window_s;
+}
+
+// 首帧及全程未见实时鱼影期间的镜头平移重锁通路判定（Shift Left 单一真相源）：
+// 1) 快跳策略下，即使 0.55s 首窗已收口，只要全程尚未见过实时鱼影 (!ever_saw_real_fish) 且当前准星为虚线 Miss，
+//    仍走 select_first_live_snap_camera_shift_fish 重锁通路，杜绝跌入 <=45px 遮挡 68px 封顶后连续拒收真鱼；
+// 2) 第 1 拍 (fish_calls==0 且 <0.15s) 保留 <=45px 遮挡保护，自第 2 拍或 >=0.15s / 微扫后即放行平移兜底。
+[[nodiscard]] inline bool should_use_first_snap_camera_shift_path(bool fast_damped_first_jump,
+                                                                  bool was_first_live_snap,
+                                                                  bool ever_saw_real_fish,
+                                                                  bool bobber_is_miss) noexcept {
+    if (!fast_damped_first_jump) {
+        return false;
+    }
+    return was_first_live_snap || (!ever_saw_real_fish && bobber_is_miss);
+}
+
+[[nodiscard]] inline bool should_allow_camera_shift_near_pred(bool ever_saw_real_fish,
+                                                              bool bobber_is_miss,
+                                                              int occluded_sweep_steps,
+                                                              int fish_calls,
+                                                              double elapsed_since_reticle_s) noexcept {
+    return !ever_saw_real_fish && bobber_is_miss &&
+           (occluded_sweep_steps >= 1 || fish_calls >= 1 || elapsed_since_reticle_s >= 0.15);
+}
+
+// 顶边饱和高置信实线放行半径（遵循 3D 俯视 123x90 水平椭圆几何 rx≈61.5, ry≈45）：
+// 1) 当 AI 实线置信 >= 0.95 且纵向偏心贴近长轴（|dy| <= 32px）时，基于可热调基准 base 增加 +14px（默认 62->76px）；
+// 2) 当 AI 实线置信极高（>= 0.97）且纵向偏心仍在椭圆半短轴内（|dy| <= 45px）时，给予 +8px 对角余量（默认 62->70px）；
+// 3) 超出椭圆短轴（|dy| > 45px）或中低置信一律严格守住 base 基准，杜绝空竿。
+[[nodiscard]] inline double resolve_edge_saturated_solid_max_dist_720(double base_max_dist_720,
+                                                                      double ai_confidence,
+                                                                      double abs_dy_720) noexcept {
+    if (ai_confidence >= 0.95 && abs_dy_720 <= 32.0) {
+        return base_max_dist_720 + 14.0;
+    }
+    if (ai_confidence >= 0.97 && abs_dy_720 <= 45.0) {
+        return base_max_dist_720 + 8.0;
+    }
+    return base_max_dist_720;
+}
+
+struct FirstJumpGlideGuardInput {
+    bool fast_jump_done = false;
+    bool first_jump_was_clipped = false;
+    double elapsed_since_first_jump_s = 1e9;
+    double glide_guard_s = 0.50;
+    double last_bobber_step_720 = 0.0;
+};
+
+// 普适首跳物理滑行护栏：
+// 满幅裁剪直达首跳在 Unity 触控管线与弹簧阻尼下通常需 0.48~0.56s 才真正停稳；
+// 在滑行窗口内（或 +0.16s 内浮标仍在显著滑移 >8px/帧）禁止可达性预判或顶边连击提前误杀可达鱼。
+[[nodiscard]] inline bool should_guard_first_jump_glide(const FirstJumpGlideGuardInput& in) noexcept {
+    if (!in.fast_jump_done || !in.first_jump_was_clipped || in.elapsed_since_first_jump_s < 0.0) {
+        return false;
+    }
+    const double guard_s = std::clamp(in.glide_guard_s, 0.25, 0.80);
+    if (in.elapsed_since_first_jump_s < guard_s) {
+        return true;
+    }
+    return (in.elapsed_since_first_jump_s < guard_s + 0.16) && (in.last_bobber_step_720 > 8.0);
+}
+
+// 实线二阶段收心在途等待判定（Shift Left 纯函数）：
+// 当已用满本轮微调配额 (nudges_done > 0) 但刚发出的收心指令仍在途或浮标尚在滑行 (drift_720 > max_drift_720) 时，
+// 必须先让浮标落地停稳再评估 nearby_d 与放行/拒收，杜绝半空误计 far_release_rejects 导致亮实线误取消。
+[[nodiscard]] inline bool should_wait_verify2_nudge_settle(
+    int nudges_done,
+    bool inflight_settled,
+    double drift_720,
+    double max_drift_720,
+    int verify_pass,
+    int verify_max_passes,
+    double remain_s,
+    int settle_waits_used) noexcept {
+    return nudges_done > 0 &&
+           (!inflight_settled || drift_720 > max_drift_720) &&
+           settle_waits_used < 4 &&
+           verify_pass < (verify_max_passes - 1) &&
+           remain_s > 0.20;
+}
+
+// 实线二阶段远距拒收早停判定（Shift Left 纯函数）：
+// 1) 余时 <= 0.25s 时一律收口防超时；
+// 2) 摇杆已顶死物理边界 (nudge_edge_saturated=true) 时，连续 2 次远距拒收立即早停防死磕不可达鱼；
+// 3) 摇杆未顶边 (!nudge_edge_saturated) 且余时充裕时，允许至多 4 次重锚回到外层闭环继续向鱼心贴近再放竿。
+[[nodiscard]] inline bool should_abort_verify2_far_release(
+    int far_release_rejects,
+    bool nudge_edge_saturated,
+    double remain_s) noexcept {
+    if (remain_s <= 0.25) {
+        return true;
+    }
+    const int max_rejects = nudge_edge_saturated ? 2 : 4;
+    return far_release_rejects >= max_rejects;
+}
+
+// 顶边饱和高置信实线滑行等待判定（Shift Left 纯函数）：
+// 当摇杆已顶边且几何与置信度已满足顶边实线放行条件，仅因首跳余滑导致 drift_720 > max_drift_720 时，
+// 必须先等浮标停稳再放竿，严禁在滑行瞬间误计为 far_release_rejects 撤竿。
+[[nodiscard]] inline bool should_wait_verify2_edge_solid_settle(
+    double drift_720,
+    double max_drift_720,
+    int verify_pass,
+    int verify_max_passes,
+    double remain_s,
+    int settle_waits_used) noexcept {
+    return drift_720 > max_drift_720 &&
+           settle_waits_used < 4 &&
+           verify_pass < (verify_max_passes - 1) &&
+           remain_s > 0.20;
+}
+
+} // namespace petit
