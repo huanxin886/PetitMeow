@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "petit/common/runtime/error.hpp"
@@ -78,8 +79,45 @@ struct InferenceConfig {
     }
 };
 
+// 判断 PETIT_ORT_DISABLE_NNAPI 环境变量值是否显式禁用 NNAPI（支持 "1"/"true"/"yes"，忽略首尾空白与 ASCII 大小写）。
+[[nodiscard]] bool is_nnapi_disabled_env_value(std::string_view value) noexcept;
+
+// 判断在给定符号存在性、ABI 类型与环境开关下是否允许探测 Android NNAPI 系统库。
+[[nodiscard]] bool should_probe_android_nnapi(bool append_symbol_found,
+                                              bool is_x86_abi,
+                                              bool env_disabled) noexcept;
+
+// 线程安全的一次性惰性布尔探针：构造期零副作用，首次 evaluate() 通过 std::call_once 执行探针并缓存结果。
+class LazyOnceBool {
+public:
+    LazyOnceBool() noexcept = default;
+    LazyOnceBool(const LazyOnceBool&) = delete;
+    LazyOnceBool& operator=(const LazyOnceBool&) = delete;
+
+    template <typename ProbeFn>
+    [[nodiscard]] bool evaluate(ProbeFn&& probe_fn) const noexcept {
+        static_assert(std::is_nothrow_invocable_r_v<bool, ProbeFn&>,
+                      "LazyOnceBool::evaluate requires a noexcept callable returning bool-convertible");
+        std::call_once(once_, [&]() noexcept {
+            value_.store(static_cast<bool>(probe_fn()), std::memory_order_release);
+            evaluated_.store(true, std::memory_order_release);
+        });
+        return value_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool evaluated() const noexcept {
+        return evaluated_.load(std::memory_order_acquire);
+    }
+
+private:
+    mutable std::once_flag once_;
+    mutable std::atomic<bool> value_{false};
+    mutable std::atomic<bool> evaluated_{false};
+};
+
 // 跨平台 ONNX Runtime C API (v17) 进程级动态加载单例。
-// 同步通过 dlsym 动态探测内置 OrtSessionOptionsAppendExecutionProvider_Nnapi（零增包体）。
+// 构造期仅通过 dlsym 检查 OrtSessionOptionsAppendExecutionProvider_Nnapi 符号存在性，
+// 系统 libneuralnetworks.so 探针延迟到首次 nnapi_available() 调用时一次性执行。
 class OrtRuntime {
 public:
     static OrtRuntime& instance();
@@ -88,6 +126,9 @@ public:
     OrtRuntime& operator=(const OrtRuntime&) = delete;
 
     [[nodiscard]] bool available() const noexcept;
+    // 纯 dlsym 符号存在性检查（零副作用，绝不加载 libneuralnetworks.so 或拉起 HwBinder 线程）。
+    [[nodiscard]] bool nnapi_symbol_present() const noexcept;
+    // 惰性一次性探测 NNAPI 运行期可用性（经 std::call_once 缓存结果），仅在真正加载 Auto/Nnapi 模型时触发。
     [[nodiscard]] bool nnapi_available() const noexcept;
     // Shift Left：校验 NNAPI 运行期是否具备同 ABI 系统库、核心 C API 符号与可用设备（并排除无硬件 NPU 的 Android x86/x86_64），
     // 防止 libonnxruntime.so 仅导出符号却在缺失 libneuralnetworks.so 时解引用空函数指针触发 SIGSEGV。
