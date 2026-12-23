@@ -1,29 +1,11 @@
 package com.aliothmoon.maafw.ui.settings
 
 import android.content.Context
-import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.resolve
 import com.aliothmoon.maafw.project.HotfixRejectionCode
 import com.aliothmoon.maafw.project.ModelHotfixRejectionCode
-import com.aliothmoon.maafw.theme.MaaDesignTokens
-import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.update.UpdateCheckFailure
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -101,83 +83,4 @@ internal fun formatModelHotfixRejection(context: Context, code: ModelHotfixRejec
     ModelHotfixRejectionCode.MODEL_FILE_MISSING,
     ModelHotfixRejectionCode.IO_ERROR,
     -> fallbackDetail.ifBlank { code.name }
-}
-
-/** 配置热更与 AI 模型热更共用的 Mirror酱 RID 输入保存行。 */
-@Composable
-internal fun MirrorChyanRidInputRow(
-    ridInput: String,
-    storedRid: String,
-    enabled: Boolean,
-    @StringRes labelRes: Int,
-    @StringRes hintRes: Int,
-    onValueChange: (String) -> Unit,
-    onSave: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedTextField(
-            value = ridInput,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = true,
-            label = { Text(stringResource(labelRes)) },
-            placeholder = { Text(stringResource(hintRes)) },
-            textStyle = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(1f),
-        )
-        MaaOutlinedButton(
-            onClick = onSave,
-            enabled = enabled && ridInput.trim() != storedRid,
-        ) {
-            Text(stringResource(R.string.hotfix_btn_save_rid))
-        }
-    }
-}
-
-/** 配置热更包与 Mirror酱 模型合集包共用的候选提示与下载进度横幅。 */
-@Composable
-internal fun HotfixArchiveCandidateBanner(
-    titleText: String,
-    digestMissing: Boolean,
-    @StringRes digestMissingRes: Int,
-    @StringRes downloadingFmtRes: Int,
-    downloadProgress: Pair<Long, Long>?,
-) {
-    val containerColor = if (digestMissing) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
-    val contentColor = if (digestMissing) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer
-    Surface(color = containerColor, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
-        ) {
-            Text(text = titleText, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = contentColor)
-            if (digestMissing) {
-                Text(
-                    text = stringResource(digestMissingRes),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            if (downloadProgress != null) {
-                val (done, total) = downloadProgress
-                if (total > 0L) {
-                    LinearProgressIndicator(
-                        progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                Text(
-                    text = stringResource(downloadingFmtRes, formatTransferProgress(done, total)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-            }
-        }
-    }
 }

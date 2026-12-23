@@ -7,9 +7,6 @@ import com.aliothmoon.maafw.update.GitHubReleasesApi
 import com.aliothmoon.maafw.update.HotfixInstallOutcome
 import com.aliothmoon.maafw.update.HotfixUpdateCandidate
 import com.aliothmoon.maafw.update.HotfixUpdateService
-import com.aliothmoon.maafw.update.MirrorChyanLatestApi
-import com.aliothmoon.maafw.update.MirrorChyanModelBundleCandidate
-import com.aliothmoon.maafw.update.ModelBundleInstallOutcome
 import com.aliothmoon.maafw.update.ModelHotfixUpdateService
 import com.aliothmoon.maafw.update.ModelLocalSource
 import com.aliothmoon.maafw.update.ModelUpdateCheckResult
@@ -19,7 +16,6 @@ import com.aliothmoon.maafw.update.RemoteModelUpdateItem
 import com.aliothmoon.maafw.update.SingleModelUpdateOutcome
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateCheckFailure
-import com.aliothmoon.maafw.update.UpdateSource
 import com.aliothmoon.maafw.util.HttpClientHelper
 import io.github.huanxin886.petitmeow.core.crypto.HotfixCanonicalFileEntry
 import io.github.huanxin886.petitmeow.core.crypto.HotfixManifestSignature
@@ -202,7 +198,7 @@ class HotfixSignatureVerificationTest {
         try {
             HotfixOverlayManager.installFromFile(
                 zipFile = liteBypassZip,
-                source = HotfixSource.MIRRORCHYAN,
+                source = HotfixSource.GITHUB,
                 expectedArchiveSha256 = sha256Hex(liteBypassZip),
                 baseDir = base,
                 policy = strictPolicy,
@@ -321,7 +317,7 @@ class HotfixSignatureVerificationTest {
             ModelHotfixManager.installModelPackZip(
                 zipFile = unsignedPack,
                 expectedArchiveSha256 = sha256Hex(unsignedPack),
-                source = HotfixSource.MIRRORCHYAN,
+                source = HotfixSource.GITHUB,
                 baseDir = base,
                 policy = strictPolicy,
             )
@@ -381,7 +377,7 @@ class HotfixSignatureVerificationTest {
         val onlineReport = ModelHotfixManager.installModelPackZip(
             zipFile = signedPack,
             expectedArchiveSha256 = sha256Hex(signedPack),
-            source = HotfixSource.MIRRORCHYAN,
+            source = HotfixSource.GITHUB,
             baseDir = base,
             policy = strictPolicy,
         )
@@ -456,7 +452,6 @@ class HotfixSignatureVerificationTest {
             return ModelHotfixUpdateService(
                 helper = helper,
                 githubApi = GitHubReleasesApi(helper),
-                mirrorApi = MirrorChyanLatestApi(helper),
                 downloader = OkHttpUpdateDownloader(helper),
                 trustedPublicKeysSpec = keysSpec,
             )
@@ -468,7 +463,6 @@ class HotfixSignatureVerificationTest {
             githubRepository = "huanxin886/PetitMeow",
             channel = UpdateChannel.STABLE,
             baseDir = baseDir,
-            source = UpdateSource.GITHUB,
         )
         assertTrue(missingRes is ModelUpdateCheckResult.Failed)
         assertEquals(UpdateCheckFailure.SIGNATURE_MISSING, (missingRes as ModelUpdateCheckResult.Failed).reason)
@@ -484,7 +478,6 @@ class HotfixSignatureVerificationTest {
             githubRepository = "huanxin886/PetitMeow",
             channel = UpdateChannel.STABLE,
             baseDir = baseDir,
-            source = UpdateSource.GITHUB,
         )
         assertTrue(invalidRes is ModelUpdateCheckResult.Failed)
         assertEquals(UpdateCheckFailure.SIGNATURE_INVALID, (invalidRes as ModelUpdateCheckResult.Failed).reason)
@@ -499,7 +492,6 @@ class HotfixSignatureVerificationTest {
             githubRepository = "huanxin886/PetitMeow",
             channel = UpdateChannel.STABLE,
             baseDir = baseDir,
-            source = UpdateSource.GITHUB,
         )
         assertTrue(okRes is ModelUpdateCheckResult.Ready)
         val items = (okRes as ModelUpdateCheckResult.Ready).report.items
@@ -511,7 +503,6 @@ class HotfixSignatureVerificationTest {
             githubRepository = "huanxin886/PetitMeow",
             channel = UpdateChannel.STABLE,
             baseDir = baseDir,
-            source = UpdateSource.GITHUB,
         )
         assertTrue(fallbackRes is ModelUpdateCheckResult.Ready)
 
@@ -521,7 +512,6 @@ class HotfixSignatureVerificationTest {
                 githubRepository = "huanxin886/PetitMeow",
                 channel = UpdateChannel.STABLE,
                 baseDir = baseDir,
-                source = UpdateSource.GITHUB,
             )
         assertTrue(badKeyRingRes is ModelUpdateCheckResult.Failed)
         assertEquals(UpdateCheckFailure.SIGNATURE_INVALID, (badKeyRingRes as ModelUpdateCheckResult.Failed).reason)
@@ -616,7 +606,7 @@ class HotfixSignatureVerificationTest {
                 ModelHotfixManager.installModelPackStream(
                     input = stream,
                     expectedArchiveSha256 = null,
-                    source = HotfixSource.MIRRORCHYAN,
+                    source = HotfixSource.GITHUB,
                     baseDir = base,
                     policy = ModelHotfixInstallPolicy(trustedPublicKeysSpec = trustedKeysSpec),
                 )
@@ -627,10 +617,10 @@ class HotfixSignatureVerificationTest {
         }
     }
 
-    // ---- 5. 旧签包重放降级拦截（配置热更版本绑定 + 分组模型包外层 SHA 绑定 + Mirror 整包版本绑定） ----
+    // ---- 5. 旧签包重放降级拦截（配置热更版本绑定 + 分组模型包外层 SHA 绑定） ----
 
     @Test
-    fun `blocks signed old-package replay downgrades across config hotfix group model pack and mirror bundle`() = runTest {
+    fun `blocks signed old-package replay downgrades across config hotfix and group model pack`() = runTest {
         val base = temp.newFolder("replay_guard")
         val cache = temp.newFolder("replay_cache")
         every { AppPaths.ROOT } returns base
@@ -658,18 +648,15 @@ class HotfixSignatureVerificationTest {
         val hfService = HotfixUpdateService(
             helper = hfHelper,
             githubApi = GitHubReleasesApi(hfHelper),
-            mirrorApi = MirrorChyanLatestApi(hfHelper),
             downloader = OkHttpUpdateDownloader(hfHelper),
         )
         val hfReplayOutcome = hfService.downloadAndInstallHotfix(
             candidate = HotfixUpdateCandidate(
-                source = UpdateSource.GITHUB,
                 version = "v0.3.13",
                 assetName = "petitmeow-hotfix-v0.3.13.zip",
                 downloadUrl = hfUrl,
                 sha256 = oldHotfixSha,
             ),
-            currentVersion = "0.3.11",
             baseDir = base,
             policy = HotfixInstallPolicy(trustedPublicKeysSpec = trustedKeysSpec),
             downloadCacheDir = cache,
@@ -726,7 +713,6 @@ class HotfixSignatureVerificationTest {
         val mdlService = ModelHotfixUpdateService(
             helper = mdlHelper,
             githubApi = GitHubReleasesApi(mdlHelper),
-            mirrorApi = MirrorChyanLatestApi(mdlHelper),
             downloader = OkHttpUpdateDownloader(mdlHelper),
             trustedPublicKeysSpec = trustedKeysSpec,
         )
@@ -758,23 +744,5 @@ class HotfixSignatureVerificationTest {
         assertEquals(1, batchReplay.failed.size)
         assertEquals(ModelHotfixRejectionCode.SHA256_MISMATCH, batchReplay.failed.single().code)
         assertTrue(!File(base, "pi/model-hotfix/model/tree/chop_tile_seg_int8.onnx").exists())
-
-        // (c) Mirror酱 整包版本重放：候选声明 0.3.13，但下载包内层清单为 0.3.12 -> INVALID_MANIFEST 拦截
-        val mirrorReplay = mdlService.downloadAndInstallMirrorModelBundle(
-            candidate = MirrorChyanModelBundleCandidate(
-                version = "0.3.13",
-                rid = "PetitMeowModels",
-                assetName = "PetitMeowModels-0.3.13.zip",
-                downloadUrl = packUrl,
-                sha256 = oldPackSha,
-                isUpdateAvailable = true,
-                digestMissing = false,
-            ),
-            currentVersion = "0.3.11",
-            baseDir = base,
-            downloadCacheDir = cache,
-        )
-        assertTrue(mirrorReplay is ModelBundleInstallOutcome.ValidationFailed)
-        assertEquals(ModelHotfixRejectionCode.INVALID_MANIFEST, (mirrorReplay as ModelBundleInstallOutcome.ValidationFailed).code)
     }
 }

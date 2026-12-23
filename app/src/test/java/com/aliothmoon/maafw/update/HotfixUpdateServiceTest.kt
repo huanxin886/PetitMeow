@@ -59,7 +59,6 @@ class HotfixUpdateServiceTest {
     private fun createService(helper: HttpClientHelper): HotfixUpdateService = HotfixUpdateService(
         helper = helper,
         githubApi = GitHubReleasesApi(helper),
-        mirrorApi = MirrorChyanLatestApi(helper),
         downloader = OkHttpUpdateDownloader(helper),
     )
 
@@ -125,7 +124,6 @@ class HotfixUpdateServiceTest {
 
         val result = service.checkForHotfix(
             HotfixCheckRequest(
-                source = UpdateSource.GITHUB,
                 currentVersion = "0.3.11",
                 channel = UpdateChannel.STABLE,
                 githubRepository = "huanxin886/PetitMeow",
@@ -168,7 +166,6 @@ class HotfixUpdateServiceTest {
         val stableService = createService(RecordingHttpClientHelper(FakeHttpResponse(200, releasesJson)).mock)
         val stableRes = stableService.checkForHotfix(
             HotfixCheckRequest(
-                source = UpdateSource.GITHUB,
                 currentVersion = "0.3.11",
                 channel = UpdateChannel.STABLE,
                 githubRepository = "huanxin886/PetitMeow",
@@ -184,7 +181,6 @@ class HotfixUpdateServiceTest {
         val betaService = createService(betaRecording.mock)
         val betaRes = betaService.checkForHotfix(
             HotfixCheckRequest(
-                source = UpdateSource.GITHUB,
                 currentVersion = "0.3.11",
                 channel = UpdateChannel.BETA,
                 githubRepository = "huanxin886/PetitMeow",
@@ -219,7 +215,6 @@ class HotfixUpdateServiceTest {
 
         val checked = service.checkForHotfix(
             HotfixCheckRequest(
-                source = UpdateSource.GITHUB,
                 currentVersion = "0.3.11",
                 channel = UpdateChannel.STABLE,
                 githubRepository = "huanxin886/PetitMeow",
@@ -231,56 +226,9 @@ class HotfixUpdateServiceTest {
 
         val installOutcome = service.downloadAndInstallHotfix(
             candidate = checked.candidate,
-            currentVersion = "0.3.11",
             baseDir = temp.newFolder("no_digest_base"),
         ) as HotfixInstallOutcome.DownloadFailed
         assertEquals(UpdateDownloadFailure.INVALID_DIGEST, installOutcome.failure)
-    }
-
-    @Test
-    fun `mirrorchyan queries universal abi without arch param and validates sha256`() = runTest {
-        val mirrorSha = "c".repeat(64)
-        val mirrorJson = """
-            {
-              "code": 0,
-              "msg": "success",
-              "data": {
-                "version_name": "0.3.12",
-                "sha256": "$mirrorSha",
-                "release_note": "Mirror hotfix"
-              }
-            }
-        """.trimIndent()
-        val recording = RecordingHttpClientHelper(FakeHttpResponse(200, mirrorJson))
-        val service = createService(recording.mock)
-
-        // 未配置 RID 返回 MISSING_CONFIGURATION
-        val missing = service.checkForHotfix(
-            HotfixCheckRequest(
-                source = UpdateSource.MIRRORCHYAN,
-                currentVersion = "0.3.11",
-                mirrorchyanHotfixRid = "",
-            ),
-        ) as HotfixCheckResult.Failed
-        assertEquals(UpdateCheckFailure.MISSING_CONFIGURATION, missing.reason)
-
-        val available = service.checkForHotfix(
-            HotfixCheckRequest(
-                source = UpdateSource.MIRRORCHYAN,
-                currentVersion = "0.3.11",
-                channel = UpdateChannel.STABLE,
-                mirrorchyanHotfixRid = "PetitMeowHotfix",
-            ),
-        ) as HotfixCheckResult.Available
-
-        assertEquals("0.3.12", available.candidate.version)
-        assertEquals(mirrorSha, available.candidate.sha256)
-        assertFalse(available.candidate.digestMissing)
-        // AndroidAbi.UNIVERSAL 不带 arch 参数且匿名检查不带 cdk
-        val requestedUrl = recording.requests.single().first
-        assertTrue(requestedUrl.contains("/api/resources/PetitMeowHotfix/latest"))
-        assertFalse("UNIVERSAL hotfix query must not carry arch parameter", requestedUrl.contains("arch="))
-        assertFalse("Anonymous hotfix check must not carry cdk parameter", requestedUrl.contains("cdk="))
     }
 
     @Test
@@ -312,7 +260,6 @@ class HotfixUpdateServiceTest {
         val idleGateEntered = AtomicBoolean(false)
         val refreshCalled = AtomicBoolean(false)
         val candidate = HotfixUpdateCandidate(
-            source = UpdateSource.GITHUB,
             version = "0.3.12",
             assetName = "petitmeow-hotfix-v0.3.12.zip",
             downloadUrl = downloadUrl,
@@ -321,7 +268,6 @@ class HotfixUpdateServiceTest {
 
         val outcome = service.downloadAndInstallHotfix(
             candidate = candidate,
-            currentVersion = "0.3.11",
             baseDir = baseDir,
             baseBundledManifestSha256 = "base-sha-1",
             policy = HotfixInstallPolicy(currentAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV),
@@ -347,13 +293,9 @@ class HotfixUpdateServiceTest {
     fun `hotfix settings default to zero silent networking and stay excluded from portable export`() {
         val defaults = AppSettings()
         assertEquals("false", defaults.autoCheckHotfix)
-        assertEquals("", defaults.mirrorchyanHotfixRid)
-        assertEquals("", defaults.mirrorchyanModelRid)
 
         val portable = AppSettingsManager.portableSettingKeyNames()
         assertFalse(AppSettingsSchema.autoCheckHotfix.name in portable)
-        assertFalse(AppSettingsSchema.mirrorchyanHotfixRid.name in portable)
-        assertFalse(AppSettingsSchema.mirrorchyanModelRid.name in portable)
     }
 
     @Test
@@ -375,97 +317,5 @@ class HotfixUpdateServiceTest {
         assertEquals(hashBare, HotfixUpdateService.parseSha256Text(bareOnly, "petitmeow-hotfix-v0.3.12.zip"))
         val bareThenExact = "$hashBare\n$hashA  petitmeow-hotfix-v0.3.12.zip\n"
         assertEquals(hashA, HotfixUpdateService.parseSha256Text(bareThenExact, "petitmeow-hotfix-v0.3.12.zip"))
-    }
-
-    @Test
-    fun `mirrorchyan rejects illegal hotfix rid before making any network request`() = runTest {
-        val recording = RecordingHttpClientHelper(FakeHttpResponse(200, "{}"))
-        val service = createService(recording.mock)
-
-        for (badRid in listOf("../admin", "..", ".", "foo/bar", "rid?cdk=1", "rid with space", "a".repeat(65))) {
-            val res = service.checkForHotfix(
-                HotfixCheckRequest(
-                    source = UpdateSource.MIRRORCHYAN,
-                    currentVersion = "0.3.11",
-                    mirrorchyanHotfixRid = badRid,
-                ),
-            ) as HotfixCheckResult.Failed
-            assertEquals("Expected INVALID_RESPONSE for rid=$badRid", UpdateCheckFailure.INVALID_RESPONSE, res.reason)
-        }
-        assertTrue("Illegal RID must never trigger HTTP requests", recording.requests.isEmpty())
-    }
-
-    @Test
-    fun `mirrorchyan missing sha256 marks digestMissing and refuses installation`() = runTest {
-        val noShaJson = """
-            {
-              "code": 0,
-              "msg": "success",
-              "data": {
-                "version_name": "0.3.12",
-                "url": "https://mirror.example.com/hotfix.zip",
-                "sha256": ""
-              }
-            }
-        """.trimIndent()
-        val recording = RecordingHttpClientHelper(
-            FakeHttpResponse(200, noShaJson),
-            FakeHttpResponse(200, noShaJson),
-        )
-        val service = createService(recording.mock)
-
-        val checked = service.checkForHotfix(
-            HotfixCheckRequest(
-                source = UpdateSource.MIRRORCHYAN,
-                currentVersion = "0.3.11",
-                mirrorchyanHotfixRid = "PetitMeowHotfix",
-            ),
-        ) as HotfixCheckResult.Available
-        assertTrue(checked.candidate.digestMissing)
-        assertNull(checked.candidate.sha256)
-
-        val outcome1 = service.downloadAndInstallHotfix(
-            candidate = checked.candidate,
-            currentVersion = "0.3.11",
-            mirrorchyanHotfixRid = "PetitMeowHotfix",
-            mirrorchyanCdk = "test-cdk",
-            baseDir = temp.newFolder("mirror_nosha_1"),
-        ) as HotfixInstallOutcome.DownloadFailed
-        assertEquals(UpdateDownloadFailure.INVALID_DIGEST, outcome1.failure)
-
-        // 即便绕过 digestMissing 标记在 resolve 阶段再次缺 sha256 也必须拒装
-        val outcome2 = service.downloadAndInstallHotfix(
-            candidate = checked.candidate.copy(downloadUrl = null, digestMissing = false),
-            currentVersion = "0.3.11",
-            mirrorchyanHotfixRid = "PetitMeowHotfix",
-            mirrorchyanCdk = "test-cdk",
-            baseDir = temp.newFolder("mirror_nosha_2"),
-        ) as HotfixInstallOutcome.DownloadFailed
-        assertEquals(UpdateDownloadFailure.INVALID_DIGEST, outcome2.failure)
-    }
-
-    @Test
-    fun `mirrorchyan hotfix resolve requires cdk before calling network`() = runTest {
-        val recording = RecordingHttpClientHelper(FakeHttpResponse(200, "{}"))
-        val service = createService(recording.mock)
-        val candidate = HotfixUpdateCandidate(
-            source = UpdateSource.MIRRORCHYAN,
-            version = "0.3.12",
-            assetName = "PetitMeowHotfix-0.3.12.zip",
-            downloadUrl = null,
-            sha256 = "d".repeat(64),
-            digestMissing = false,
-        )
-
-        val outcome = service.downloadAndInstallHotfix(
-            candidate = candidate,
-            currentVersion = "0.3.11",
-            mirrorchyanHotfixRid = "PetitMeowHotfix",
-            mirrorchyanCdk = "",
-            baseDir = temp.newFolder("mirror_no_cdk"),
-        ) as HotfixInstallOutcome.Failed
-
-        assertEquals(UpdateCheckFailure.CDK_REQUIRED.message, outcome.message)
-        assertTrue(recording.requests.isEmpty())
     }
 }

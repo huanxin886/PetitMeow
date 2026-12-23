@@ -751,18 +751,18 @@ class PowerShellGuardrailTests(unittest.TestCase):
         ci_yml = (wf_dir / "ci.yml").read_text(encoding="utf-8")
         release_yml = (wf_dir / "release.yml").read_text(encoding="utf-8")
 
-        # 1) Mirror酱 主分发必须覆盖 arm64-v8a、x86_64、universal 与标准资源包，并支持独立配置与模型热更 rid
+        # 1) Mirror酱 主分发必须保留（arm64-v8a、x86_64、universal 与标准资源包），配置/模型 Mirror酱 热更 job 与输入必须已移除
         self.assertIn("PetitMeow-*-arm64-v8a.apk", mirror_yml)
         self.assertIn("PetitMeow-*-x86_64.apk", mirror_yml)
         self.assertIn("PetitMeow-*-universal.apk", mirror_yml)
         self.assertIn("petitmeow-resource-v!(*-lite).zip", mirror_yml)
-        self.assertIn("mirrorchyan-hotfix:", mirror_yml)
-        self.assertIn("MIRRORCHYAN_HOTFIX_RID", mirror_yml)
-        self.assertIn("petitmeow-hotfix-v!(*-720p|*-1080p).zip", mirror_yml)
-        self.assertIn("mirrorchyan-model-hotfix:", mirror_yml)
-        self.assertIn("MIRRORCHYAN_MODEL_RID", mirror_yml)
-        self.assertIn("inputs.sync_model == true", mirror_yml)
-        self.assertIn("petitmeow-model-pack-all-v*.zip", mirror_yml)
+        self.assertNotIn("mirrorchyan-hotfix:", mirror_yml)
+        self.assertNotIn("MIRRORCHYAN_HOTFIX_RID", mirror_yml)
+        self.assertNotIn("hotfix_rid", mirror_yml)
+        self.assertNotIn("mirrorchyan-model-hotfix:", mirror_yml)
+        self.assertNotIn("MIRRORCHYAN_MODEL_RID", mirror_yml)
+        self.assertNotIn("sync_model", mirror_yml)
+        self.assertNotIn("model_rid", mirror_yml)
 
         # 2) _build-and-check.yml 校验与打包必须纳入 -Hotfix 与 -ModelHotfix，且默认开启单测
         self.assertIn("build-resource-pack.ps1 -Hotfix -VerifyOnly", build_yml)
@@ -771,18 +771,20 @@ class PowerShellGuardrailTests(unittest.TestCase):
         self.assertIn("build-resource-pack.ps1 -ModelHotfix -ModelGroup", build_yml)
         self.assertRegex(build_yml, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*true\b")
 
-        # 3) ci.yml 与 release.yml 发版时默认执行单元测试并显式开启 sync_model=true
+        # 3) ci.yml 与 release.yml 发版时默认执行单元测试，保留 App 主程序 Mirror酱 分发，且不再透传 sync_model
         for name, text in (("ci.yml", ci_yml), ("release.yml", release_yml)):
             self.assertRegex(text, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*true\b", msg=name)
             self.assertIn("github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false", text, msg=name)
-            self.assertIn('sync_model=true', text, msg=name)
+            self.assertIn("mirrorchyan_release.yml", text, msg=name)
+            self.assertNotIn("sync_model", text, msg=name)
 
-        # 4) 独立 hotfix-release.yml 必须跑静态门禁、打配置热更包并按条件触发配置/模型热更同步
+        # 4) 独立 hotfix-release.yml 必须跑静态门禁、打配置热更包（仅走 GitHub Releases，不再触发 Mirror酱 同步）
         self.assertIn("scripts/check_pipeline_graph.py", hotfix_yml)
         self.assertIn("build-resource-pack.ps1 -Hotfix -HotfixVersion", hotfix_yml)
-        self.assertIn('sync_app=false', hotfix_yml)
-        self.assertIn("MIRRORCHYAN_MODEL_RID", hotfix_yml)
-        self.assertIn('sync_model=true', hotfix_yml)
+        self.assertNotIn("mirrorchyan_release.yml", hotfix_yml)
+        self.assertNotIn("MIRRORCHYAN_HOTFIX_RID", hotfix_yml)
+        self.assertNotIn("MIRRORCHYAN_MODEL_RID", hotfix_yml)
+        self.assertNotIn("sync_model", hotfix_yml)
         self.assertFalse((wf_dir / "hotfix-release.yml").read_bytes().startswith(b"\xef\xbb\xbf"))
 
 

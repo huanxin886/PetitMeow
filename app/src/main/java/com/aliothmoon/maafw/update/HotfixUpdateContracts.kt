@@ -4,18 +4,15 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.project.HotfixInstallResult
 import com.aliothmoon.maafw.project.HotfixRejectionCode
 
-/** 在线轻量热更检查请求；仅在用户主动触发或显式开启开关时发起，绝不静默联网。 */
+/** 在线轻量热更检查请求（固定使用 GitHub Releases）；仅在用户主动触发或显式开启开关时发起，绝不静默联网。 */
 data class HotfixCheckRequest(
-    val source: UpdateSource,
     val currentVersion: String,
     val channel: UpdateChannel = UpdateChannel.STABLE,
     val githubRepository: String? = null,
-    val mirrorchyanHotfixRid: String? = null,
 )
 
 /** 在线轻量热更候选版本与下载摘要信息。 */
 data class HotfixUpdateCandidate(
-    val source: UpdateSource,
     val version: String,
     val assetName: String,
     val downloadUrl: String?,
@@ -33,12 +30,10 @@ sealed interface HotfixCheckResult {
     data class Available(val candidate: HotfixUpdateCandidate) : HotfixCheckResult
 
     data class UpToDate(
-        val source: UpdateSource,
         val latestVersion: String,
     ) : HotfixCheckResult
 
     data class Failed(
-        val source: UpdateSource,
         val reason: UpdateCheckFailure,
         val detail: UiText? = null,
     ) : HotfixCheckResult

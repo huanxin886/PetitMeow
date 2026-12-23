@@ -31,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.resolve
-import com.aliothmoon.maafw.update.resolveEffectiveModelHotfixVersionAndSource
 import com.aliothmoon.maafw.project.ModelHotfixGroup
 import com.aliothmoon.maafw.project.ModelHotfixInstalledMeta
 import com.aliothmoon.maafw.project.ModelHotfixManager
@@ -44,17 +43,14 @@ import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
-import com.aliothmoon.maafw.update.MirrorChyanModelBundleCandidate
 import com.aliothmoon.maafw.update.ModelBatchPhase
 import com.aliothmoon.maafw.update.ModelBatchProgress
-import com.aliothmoon.maafw.update.ModelBundleInstallOutcome
 import com.aliothmoon.maafw.update.ModelHotfixUpdateService
 import com.aliothmoon.maafw.update.ModelUpdateCheckReport
 import com.aliothmoon.maafw.update.ModelUpdateCheckResult
 import com.aliothmoon.maafw.update.ModelUpdateStatus
 import com.aliothmoon.maafw.update.RemoteModelUpdateItem
 import com.aliothmoon.maafw.update.SingleModelUpdateOutcome
-import com.aliothmoon.maafw.update.UpdateChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,14 +58,8 @@ import org.koin.compose.koinInject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-private data class CheckedMirrorModelSnapshot(
-    val bundle: MirrorChyanModelBundleCandidate,
-    val channel: UpdateChannel,
-    val checkedVersion: String,
-)
-
 /**
- * 资源管理中心弹窗内的「AI 模型热更新」区域：
+ * 资源管理中心弹窗内的「AI 模型热更新」区域（GitHub Releases 源）：
  * - 展示已热更模型数与占用体积；
  * - 支持手动检查模型更新、按组筛选/全选、勾选多模型分批更新（含 done/total 进度条与失败重试）、
  *   单模型更新/单模型回滚、本地 `.onnx`/`.zip` 导入与全部回滚内置；
@@ -92,21 +82,16 @@ internal fun ModelHotfixSection(
     val runLauncher: RunLauncher = koinInject()
 
     val updateChannel by appSettings.updateChannel.collectAsState()
-    val storedModelRid by appSettings.mirrorchyanModelRid.collectAsState()
-    val mirrorCdk by appSettings.mirrorchyanCdk.collectAsState()
     val projectState by projectRepository.state.collectAsState()
 
     var installedMeta by remember { mutableStateOf<ModelHotfixInstalledMeta?>(null) }
     var checkReport by remember { mutableStateOf<ModelUpdateCheckReport?>(null) }
-    var mirrorSnapshot by remember { mutableStateOf<CheckedMirrorModelSnapshot?>(null) }
-    var ridInput by remember(storedModelRid) { mutableStateOf(storedModelRid) }
     var selectedGroup by remember { mutableStateOf<ModelHotfixGroup?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var failedRetryItems by remember { mutableStateOf<List<RemoteModelUpdateItem>>(emptyList()) }
     var batchSecurityError by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var batchProgress by remember { mutableStateOf<ModelBatchProgress?>(null) }
-    var mirrorDownloadProgress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
 
     val sectionBusy = busy || checking
     val actionWriteEnabled = writeEnabled && !checking
@@ -122,7 +107,7 @@ internal fun ModelHotfixSection(
         if (checkReport == null || repo.isNullOrBlank()) return
         scope.launch {
             val refreshed = modelUpdateService.checkModelUpdates(repo, updateChannel)
-            if (refreshed is ModelUpdateCheckResult.Ready && refreshed.report.mirrorBundle == null) {
+            if (refreshed is ModelUpdateCheckResult.Ready) {
                 checkReport = refreshed.report
             }
         }
@@ -135,7 +120,10 @@ internal fun ModelHotfixSection(
     }
 
     LaunchedEffect(refreshSignal) { reloadInstalledMeta() }
-    LaunchedEffect(updateChannel) { mirrorSnapshot = null }
+    LaunchedEffect(updateChannel) {
+        checkReport = null
+        selectedIds = emptySet()
+    }
 
     val installedMap = installedMeta?.installedModels.orEmpty()
     val allRows = remember(installedMap, checkReport) { buildModelRows(installedMap, checkReport) }
@@ -263,74 +251,6 @@ internal fun ModelHotfixSection(
 
         ModelHotfixSummaryCard(installedMap)
 
-        mirrorSnapshot?.let { snapshot ->
-            val bundle = snapshot.bundle
-            HotfixArchiveCandidateBanner(
-                titleText = stringResource(R.string.model_hotfix_mirror_available_fmt, bundle.version, bundle.assetName),
-                digestMissing = bundle.digestMissing,
-                digestMissingRes = R.string.model_hotfix_mirror_digest_missing,
-                downloadingFmtRes = R.string.model_hotfix_mirror_downloading_fmt,
-                downloadProgress = mirrorDownloadProgress,
-            )
-            MaaButton(
-                onClick = {
-                    if (bundle.digestMissing || !tryBeginWrite()) return@MaaButton
-                    mirrorDownloadProgress = 0L to -1L
-                    scope.launch {
-                        try {
-                            val outcome = modelUpdateService.downloadAndInstallMirrorModelBundle(
-                                candidate = bundle,
-                                currentVersion = snapshot.checkedVersion,
-                                channel = snapshot.channel,
-                                mirrorchyanCdk = mirrorCdk.trim().ifEmpty { null },
-                                onDownloadProgress = { done, total -> mirrorDownloadProgress = done to total },
-                                runUnderIdleGate = { block -> runLauncher.whenIdle { block() } },
-                                onInstalledRefresh = {
-                                    onRefreshAfterMutation()
-                                    reloadInstalledMeta()
-                                },
-                            )
-                            when (outcome) {
-                                is ModelBundleInstallOutcome.Installed -> {
-                                    mirrorSnapshot = null
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(
-                                            R.string.model_hotfix_toast_batch_done_fmt,
-                                            outcome.report.succeeded.size,
-                                            outcome.report.failed.size,
-                                        ),
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-
-                                is ModelBundleInstallOutcome.DownloadFailed -> {
-                                    val msg = formatHotfixCheckFailure(context, outcome.failure.message, outcome.detail)
-                                    Toast.makeText(context, context.getString(R.string.model_hotfix_toast_single_failed_fmt, msg), Toast.LENGTH_LONG).show()
-                                }
-
-                                is ModelBundleInstallOutcome.ValidationFailed -> {
-                                    val msg = formatModelHotfixRejection(context, outcome.code, outcome.detail)
-                                    Toast.makeText(context, context.getString(R.string.model_hotfix_toast_single_failed_fmt, msg), Toast.LENGTH_LONG).show()
-                                }
-
-                                is ModelBundleInstallOutcome.Failed -> {
-                                    Toast.makeText(context, context.getString(R.string.model_hotfix_toast_single_failed_fmt, outcome.message.resolve(context)), Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        } finally {
-                            mirrorDownloadProgress = null
-                            endWrite()
-                        }
-                    }
-                },
-                enabled = actionWriteEnabled && !bundle.digestMissing,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.model_hotfix_btn_install_mirror_bundle), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
         batchProgress?.let { prog ->
             ModelBatchProgressCard(prog)
         }
@@ -392,56 +312,28 @@ internal fun ModelHotfixSection(
                     scope.launch {
                         try {
                             val readyDef = (projectState as? ProjectState.Ready)?.definition
-                            val target = resolveEffectiveModelHotfixVersionAndSource(
-                                appSettings = appSettings,
-                                projectVersion = readyDef?.version,
-                                installedMeta = installedMeta,
-                                overrideRid = ridInput,
-                            )
-                            val checkChannel = updateChannel
                             val res = modelUpdateService.checkModelUpdates(
                                 githubRepository = readyDef?.metadata?.githubRepository,
-                                channel = checkChannel,
-                                source = target.source,
-                                mirrorchyanModelRid = target.mirrorchyanRid,
-                                currentVersion = target.effectiveVersion,
+                                channel = updateChannel,
                             )
                             when (res) {
                                 is ModelUpdateCheckResult.Ready -> {
                                     failedRetryItems = emptyList()
                                     batchSecurityError = null
-                                    val bundle = res.report.mirrorBundle
-                                    if (bundle != null) {
-                                        checkReport = null
-                                        selectedIds = emptySet()
-                                        if (bundle.isUpdateAvailable) {
-                                            mirrorSnapshot = CheckedMirrorModelSnapshot(bundle, checkChannel, target.effectiveVersion)
-                                        } else {
-                                            mirrorSnapshot = null
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.model_hotfix_toast_mirror_up_to_date_fmt, bundle.version),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    } else {
-                                        mirrorSnapshot = null
-                                        checkReport = res.report
-                                        val updatableCount = res.report.items.count { it.status == ModelUpdateStatus.UPDATE_AVAILABLE }
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(
-                                                R.string.model_hotfix_toast_check_done_fmt,
-                                                res.report.items.size,
-                                                updatableCount,
-                                            ),
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
+                                    checkReport = res.report
+                                    val updatableCount = res.report.items.count { it.status == ModelUpdateStatus.UPDATE_AVAILABLE }
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.model_hotfix_toast_check_done_fmt,
+                                            res.report.items.size,
+                                            updatableCount,
+                                        ),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
 
                                 is ModelUpdateCheckResult.Failed -> {
-                                    mirrorSnapshot = null
                                     checkReport = null
                                     selectedIds = emptySet()
                                     batchSecurityError = null
@@ -525,7 +417,6 @@ internal fun ModelHotfixSection(
                                     ok
                                 }
                                 if (removed) {
-                                    mirrorSnapshot = null
                                     checkReport = null
                                     selectedIds = emptySet()
                                     Toast.makeText(
@@ -551,30 +442,6 @@ internal fun ModelHotfixSection(
                 }
             }
         }
-
-        MirrorChyanRidInputRow(
-            ridInput = ridInput,
-            storedRid = storedModelRid,
-            enabled = !sectionBusy,
-            labelRes = R.string.model_hotfix_mirrorchyan_rid_label,
-            hintRes = R.string.model_hotfix_mirrorchyan_rid_hint,
-            onValueChange = { next ->
-                if (next != ridInput) {
-                    ridInput = next
-                    mirrorSnapshot = null
-                }
-            },
-            onSave = {
-                scope.launch {
-                    appSettings.setMirrorchyanModelRid(ridInput)
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.model_hotfix_toast_rid_saved),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            },
-        )
 
         // 分组快捷筛选与本组全选栏
         Row(
@@ -701,7 +568,6 @@ internal fun ModelHotfixSection(
                                     ok
                                 }
                                 if (rolledBack) {
-                                    mirrorSnapshot = null
                                     checkReport = null
                                     selectedIds = selectedIds - modelId
                                     Toast.makeText(

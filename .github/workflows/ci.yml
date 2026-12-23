@@ -388,7 +388,5 @@ jobs:
           TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           set -euo pipefail
-          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml \
-            -f "tag=${TAG}" \
-            -f "sync_model=true"
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml -f "tag=${TAG}"
           gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release_note.yml -f "tag=${TAG}"

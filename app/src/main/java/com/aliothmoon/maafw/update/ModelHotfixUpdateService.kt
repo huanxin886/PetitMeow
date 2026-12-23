@@ -25,7 +25,6 @@ import com.aliothmoon.maafw.project.PiManifest
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
-import io.github.huanxin886.petitmeow.core.crypto.normalizeSha256Hex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -35,203 +34,27 @@ import java.io.File
 import java.util.Locale
 
 /**
- * ONNX 单模型与按组/多选分批在线热更新服务（GitHub + Mirror酱 双源）：
- * - 严格复用共享 [HttpClientHelper]、[GitHubReleasesApi]、[MirrorChyanLatestApi] 与 [OkHttpUpdateDownloader]
+ * ONNX 单模型与按组/多选分批在线热更新服务（GitHub Releases 源）：
+ * - 严格复用共享 [HttpClientHelper]、[GitHubReleasesApi] 与 [OkHttpUpdateDownloader]
  *   （遵循系统 HTTP 代理，纯手动触发）；
- * - GitHub 源从 Release 检索 `petitmeow-models-manifest-v*.json` 并关联单模型 `.onnx` / 分组包 `.zip` 资产，
- *   对比远端 `sha256` 与本机生效文件（优先 `pi/model-hotfix/`，次选 `pi/resource/`），支持单模型与分批更新；
- * - Mirror酱 源在配置合法 `mirrorchyanModelRid` 时复用 [HotfixTransportHelper] 的 `AndroidAbi.UNIVERSAL` 探测与
- *   CDK 解析路径下载模型合集包并逐模型校验落盘，支持显式失败回退 GitHub。
+ * - 从 GitHub Release 检索 `petitmeow-models-manifest-v*.json` 并关联单模型 `.onnx` / 分组包 `.zip` 资产，
+ *   执行 Ed25519 清单验签，对比远端 `sha256` 与本机生效文件（优先 `pi/model-hotfix/`，次选 `pi/resource/`），
+ *   支持单模型与按组分批更新。
  */
 class ModelHotfixUpdateService internal constructor(
     private val helper: HttpClientHelper,
     private val githubApi: GitHubReleasesApi,
-    private val mirrorApi: MirrorChyanLatestApi,
     private val downloader: OkHttpUpdateDownloader,
     private val trustedPublicKeysSpec: String = BuildConfig.HOTFIX_ED25519_PUBLIC_KEYS,
 ) {
-    /**
-     * 手动检查远端模型更新：
-     * - [source] == [UpdateSource.GITHUB]：拉取远端模型清单并与本机生效模型比对差异，按 4 组返回；
-     * - [source] == [UpdateSource.MIRRORCHYAN]：按 `AndroidAbi.UNIVERSAL` 查询 Mirror酱 模型包版本；
-     *   当 [allowGitHubFallback] 为 true 且非非法 RID 语法时，Mirror酱 不可用自动回退至 GitHub 清单检查。
-     */
+    /** 手动检查 GitHub Releases 远端模型清单并与本机生效模型比对差异，按 4 组返回。 */
     suspend fun checkModelUpdates(
         githubRepository: String?,
         channel: UpdateChannel = UpdateChannel.STABLE,
         baseDir: File = AppPaths.ROOT,
         currentAgentAbiRev: Long = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
-        source: UpdateSource = UpdateSource.GITHUB,
-        mirrorchyanModelRid: String? = null,
-        currentVersion: String = BuildConfig.VERSION_NAME,
-        allowGitHubFallback: Boolean = false,
     ): ModelUpdateCheckResult = withContext(MaaDispatchers.Default) {
-        if (source == UpdateSource.MIRRORCHYAN) {
-            val mirrorRes = checkMirrorChyanModels(
-                mirrorchyanModelRid = mirrorchyanModelRid,
-                channel = channel,
-                currentVersion = currentVersion,
-            )
-            if (mirrorRes is ModelUpdateCheckResult.Ready) return@withContext mirrorRes
-            val failed = mirrorRes as ModelUpdateCheckResult.Failed
-            // 非法 RID 语法必须 fail-closed，严禁静默回退掩盖注入输入
-            val canFallback = allowGitHubFallback &&
-                failed.reason != UpdateCheckFailure.INVALID_RESPONSE &&
-                githubApi.parseRepository(githubRepository) != null
-            if (!canFallback) return@withContext failed
-            Timber.tag(LOG_TAG).w("MirrorChyan model check failed (%s); falling back to GitHub", failed.reason)
-        }
         checkGitHubModels(githubRepository, channel, baseDir, currentAgentAbiRev)
-    }
-
-    /** 下载 Mirror酱 模型合集包 -> 校验整包 SHA-256 -> 在空闲闸门内逐模型校验落盘并刷新。 */
-    suspend fun downloadAndInstallMirrorModelBundle(
-        candidate: MirrorChyanModelBundleCandidate,
-        currentVersion: String,
-        channel: UpdateChannel = UpdateChannel.STABLE,
-        mirrorchyanCdk: String? = null,
-        selectedModelIds: Set<String>? = null,
-        baseDir: File = AppPaths.ROOT,
-        policy: ModelHotfixInstallPolicy = ModelHotfixInstallPolicy(trustedPublicKeysSpec = trustedPublicKeysSpec),
-        downloadCacheDir: File? = null,
-        onDownloadProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-        runUnderIdleGate: suspend (suspend () -> Unit) -> Unit = { block -> block() },
-        onInstalledRefresh: suspend () -> Unit = {},
-    ): ModelBundleInstallOutcome {
-        if (candidate.digestMissing) {
-            return ModelBundleInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST)
-        }
-        val target = when (
-            val resolved = HotfixTransportHelper.resolveMirrorChyanDownload(
-                mirrorApi = mirrorApi,
-                candidateVersion = candidate.version,
-                rawRid = candidate.rid,
-                channel = channel,
-                currentVersion = currentVersion,
-                rawCdk = mirrorchyanCdk,
-                existingUrl = candidate.downloadUrl,
-                existingSha256 = candidate.sha256,
-                logTag = LOG_TAG,
-            )
-        ) {
-            is MirrorResolveOutcome.Ready -> resolved.update
-            is MirrorResolveOutcome.DownloadFailed ->
-                return ModelBundleInstallOutcome.DownloadFailed(resolved.failure, resolved.detail)
-
-            is MirrorResolveOutcome.CheckFailed ->
-                return ModelBundleInstallOutcome.Failed(
-                    reason = resolved.reason,
-                    message = HotfixTransportHelper.formatFailureUiText(resolved.reason, resolved.detail),
-                )
-        }
-
-        val normalizedSha = normalizeSha256Hex(target.sha256)
-            ?: return ModelBundleInstallOutcome.DownloadFailed(UpdateDownloadFailure.INVALID_DIGEST)
-        val cacheDir = HotfixTransportHelper.resolveDownloadCacheDir(downloadCacheDir, baseDir, DOWNLOAD_FALLBACK_DIR)
-        val safeVer = HotfixTransportHelper.safeFileSlug(target.version, 36, "mirror")
-        val tempFileName = "petit-model-mirror-$safeVer-${normalizedSha.take(12)}.zip"
-
-        return try {
-            when (
-                val staged = HotfixTransportHelper.downloadAndInstallUnderIdleGate(
-                    downloader = downloader,
-                    update = target.copy(sha256 = normalizedSha),
-                    cacheDir = cacheDir,
-                    tempFileName = tempFileName,
-                    onDownloadProgress = onDownloadProgress,
-                    runUnderIdleGate = { block -> HotfixTransportHelper.runInUnitIdleGate(runUnderIdleGate, block) },
-                ) { downloadedZip ->
-                    val report = withContext(MaaDispatchers.IO) {
-                        ModelHotfixManager.installModelPackZip(
-                            zipFile = downloadedZip,
-                            expectedArchiveSha256 = normalizedSha,
-                            selectedModelIds = selectedModelIds,
-                            source = HotfixSource.MIRRORCHYAN,
-                            baseDir = baseDir,
-                            policy = policy.copy(requireSha256 = true),
-                            expectedVersion = candidate.version,
-                        )
-                    }
-                    if (report.succeeded.isNotEmpty()) {
-                        onInstalledRefresh()
-                    }
-                    report
-                }
-            ) {
-                is StagedDownloadOutcome.DownloadFailed ->
-                    ModelBundleInstallOutcome.DownloadFailed(staged.failure, staged.detail)
-
-                is StagedDownloadOutcome.Installed ->
-                    ModelBundleInstallOutcome.Installed(staged.value)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ModelHotfixValidationException) {
-            Timber.tag(LOG_TAG).w(e, "MirrorChyan model bundle validation failed (%s)", e.code)
-            ModelBundleInstallOutcome.ValidationFailed(e.code, e.message ?: e.code.name)
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "MirrorChyan model bundle install failed")
-            ModelBundleInstallOutcome.Failed(message = uiTextFromFramework(e.message ?: e.javaClass.simpleName))
-        }
-    }
-
-    private suspend fun checkMirrorChyanModels(
-        mirrorchyanModelRid: String?,
-        channel: UpdateChannel,
-        currentVersion: String,
-    ): ModelUpdateCheckResult {
-        val rid = mirrorchyanModelRid?.trim()?.takeIf(String::isNotBlank)
-            ?: return ModelUpdateCheckResult.Failed(UpdateCheckFailure.MISSING_CONFIGURATION)
-        if (!HotfixTransportHelper.isValidHotfixRid(rid)) {
-            Timber.tag(LOG_TAG).w("Rejected illegal mirrorchyanModelRid syntax")
-            return ModelUpdateCheckResult.Failed(UpdateCheckFailure.INVALID_RESPONSE)
-        }
-        val currentParsed = UpdateVersion.parse(currentVersion)
-            ?: return ModelUpdateCheckResult.Failed(
-                UpdateCheckFailure.VERSION_INVALID,
-                uiTextFromFramework(currentVersion),
-            )
-        val latest = when (
-            val outcome = HotfixTransportHelper.queryMirrorChyanLatest(
-                mirrorApi = mirrorApi,
-                rawRid = rid,
-                channel = channel,
-                currentVersion = currentVersion,
-                cdk = null,
-                logTag = LOG_TAG,
-            )
-        ) {
-            is UpdateSourceOutcome.Failed -> return ModelUpdateCheckResult.Failed(outcome.reason, outcome.detail)
-            is UpdateSourceOutcome.Ok -> outcome.value
-        }
-        val latestVersion = UpdateVersion.parse(latest.version)
-            ?: return ModelUpdateCheckResult.Failed(
-                UpdateCheckFailure.VERSION_INVALID,
-                uiTextFromFramework(latest.version),
-            )
-        val isUpdateAvailable = latestVersion > currentParsed
-        val normalizedSha = normalizeSha256Hex(latest.sha256)
-        val assetName = "$rid-${latest.version}.zip"
-        val bundle = MirrorChyanModelBundleCandidate(
-            version = latest.version,
-            rid = rid,
-            assetName = assetName,
-            downloadUrl = latest.url,
-            sha256 = normalizedSha,
-            releaseNotes = latest.releaseNote,
-            isUpdateAvailable = isUpdateAvailable,
-            digestMissing = normalizedSha == null,
-        )
-        return ModelUpdateCheckResult.Ready(
-            ModelUpdateCheckReport(
-                releaseVersion = latest.version,
-                manifestAssetName = assetName,
-                items = emptyList(),
-                itemsByGroup = ModelHotfixGroup.entries.associateWith { emptyList() },
-                source = UpdateSource.MIRRORCHYAN,
-                mirrorBundle = bundle,
-            ),
-        )
     }
 
     private suspend fun checkGitHubModels(
@@ -341,7 +164,6 @@ class ModelHotfixUpdateService internal constructor(
                 manifestAssetName = manifestAsset.name,
                 items = items,
                 itemsByGroup = grouped,
-                source = UpdateSource.GITHUB,
             ),
         )
     } catch (e: CancellationException) {

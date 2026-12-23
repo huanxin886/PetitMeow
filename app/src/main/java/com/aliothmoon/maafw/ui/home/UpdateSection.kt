@@ -72,7 +72,6 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
-import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.CDK_EXPIRY_WARNING_DAYS
 import com.aliothmoon.maafw.settings.CdkStatus
 import com.aliothmoon.maafw.settings.SettingsIntent
@@ -227,7 +226,6 @@ internal fun UpdateSection(
     val scope = rememberCoroutineScope()
     val hotfixUpdateService: HotfixUpdateService = koinInject()
     val modelUpdateService: ModelHotfixUpdateService = koinInject()
-    val appSettings: AppSettingsGateway = koinInject()
 
     val settingsEnabled = !update.downloading
     var githubInfoVisible by remember { mutableStateOf(false) }
@@ -281,7 +279,6 @@ internal fun UpdateSection(
                     val outcome = checkHomeBuiltinResourceUpdates(
                         hotfixUpdateService = hotfixUpdateService,
                         modelUpdateService = modelUpdateService,
-                        appSettings = appSettings,
                         projectVersion = projectVersion,
                         githubRepository = githubRepository,
                         channel = update.channel,

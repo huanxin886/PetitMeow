@@ -13,21 +13,6 @@ on:
         default: true
         required: false
         type: boolean
-      hotfix_rid:
-        description: 配置热更新包在 Mirror酱 的独立 rid（留空自动读取仓库变量 vars.MIRRORCHYAN_HOTFIX_RID，均空则跳过）
-        default: ''
-        required: false
-        type: string
-      sync_model:
-        description: 是否同步 ONNX 模型全量热更新合集包至 Mirror酱 独立模型 rid（需目标 Release 包含 petitmeow-model-pack-all-v*.zip）
-        default: false
-        required: false
-        type: boolean
-      model_rid:
-        description: ONNX 模型热更新包在 Mirror酱 的独立 rid（留空自动读取仓库变量 vars.MIRRORCHYAN_MODEL_RID，均空则跳过）
-        default: ''
-        required: false
-        type: string
 
 jobs:
   mirrorchyan:
@@ -62,74 +47,6 @@ jobs:
 
           os: ${{ matrix.os }}
           arch: ${{ matrix.arch }}
-
-          owner: huanxin886
-          repo: PetitMeow
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-
-  mirrorchyan-hotfix:
-    # 配置热更新包使用独立 Mirror酱 rid，避免与主程序 universal APK 共用 (os=android, arch='') 槽位冲突，
-    # 且支持不重编 APK 独立秒发配置热更；需在仓库 Variables 配置 MIRRORCHYAN_HOTFIX_RID 或手动传入 hotfix_rid。
-    if: ${{ github.repository_owner == 'huanxin886' && (inputs.hotfix_rid != '' || vars.MIRRORCHYAN_HOTFIX_RID != '') }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: 上传配置热更新包至 Mirror酱
-        uses: MirrorChyan/uploading-action@v1
-        with:
-          filetype: latest-release
-          filename: 'petitmeow-hotfix-v!(*-720p|*-1080p).zip'
-          mirrorchyan_rid: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
-          tag: ${{ inputs.tag }}
-
-          # 对齐客户端 HotfixUpdateService + MirrorChyanLatestApi.latest(os="android", arch=空)
-          os: android
-          arch: ''
-
-          owner: huanxin886
-          repo: PetitMeow
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-
-      - name: 同步配置热更新说明至 Mirror酱
-        uses: MirrorChyan/release-note-action@v1
-        with:
-          mirrorchyan_rid: ${{ inputs.hotfix_rid || vars.MIRRORCHYAN_HOTFIX_RID }}
-          version_name: ${{ inputs.tag }}
-
-          owner: huanxin886
-          repo: PetitMeow
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-
-  mirrorchyan-model-hotfix:
-    # ONNX 模型热更新合集包使用独立 Mirror酱 rid，避免与主程序 universal APK / 配置热更包共用 (os=android, arch='') 槽位冲突；
-    # 需显式传入 sync_model=true（确保目标 Release 已打包 petitmeow-model-pack-all-v*.zip）且配置 MIRRORCHYAN_MODEL_RID 或 model_rid。
-    if: ${{ github.repository_owner == 'huanxin886' && inputs.sync_model == true && (inputs.model_rid != '' || vars.MIRRORCHYAN_MODEL_RID != '') }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: 上传 ONNX 模型热更新合集包至 Mirror酱
-        uses: MirrorChyan/uploading-action@v1
-        with:
-          filetype: latest-release
-          filename: 'petitmeow-model-pack-all-v*.zip'
-          mirrorchyan_rid: ${{ inputs.model_rid || vars.MIRRORCHYAN_MODEL_RID }}
-          tag: ${{ inputs.tag }}
-
-          # 对齐客户端 ModelHotfixUpdateService + MirrorChyanLatestApi.latest(os="android", arch=空)
-          os: android
-          arch: ''
-
-          owner: huanxin886
-          repo: PetitMeow
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-
-      - name: 同步 ONNX 模型热更新说明至 Mirror酱
-        uses: MirrorChyan/release-note-action@v1
-        with:
-          mirrorchyan_rid: ${{ inputs.model_rid || vars.MIRRORCHYAN_MODEL_RID }}
-          version_name: ${{ inputs.tag }}
 
           owner: huanxin886
           repo: PetitMeow

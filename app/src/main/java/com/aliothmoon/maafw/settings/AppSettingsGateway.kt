@@ -270,16 +270,6 @@ interface AppSettingsGateway {
         get() = DEFAULT_AUTO_CHECK_HOTFIX_FLOW
     suspend fun setAutoCheckHotfix(enabled: Boolean) = Unit
 
-    /** Mirror酱 轻量热更新 RID（选填）；为空时走 GitHub 源。 */
-    val mirrorchyanHotfixRid: StateFlow<String>
-        get() = DEFAULT_MIRRORCHYAN_HOTFIX_RID_FLOW
-    suspend fun setMirrorchyanHotfixRid(rid: String) = Unit
-
-    /** Mirror酱 ONNX 模型热更新 RID（选填）；为空时走 GitHub 源。 */
-    val mirrorchyanModelRid: StateFlow<String>
-        get() = DEFAULT_MIRRORCHYAN_MODEL_RID_FLOW
-    suspend fun setMirrorchyanModelRid(rid: String) = Unit
-
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -322,8 +312,6 @@ interface AppSettingsGateway {
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
         private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
         private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
-        private val DEFAULT_MIRRORCHYAN_HOTFIX_RID_FLOW = MutableStateFlow("")
-        private val DEFAULT_MIRRORCHYAN_MODEL_RID_FLOW = MutableStateFlow("")
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
     }

@@ -2408,7 +2408,7 @@
 
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
-    <string name="settings_ai_ep_title">Inference Backend (EP)</string>
+    <string name="settings_ai_ep_title">Inference</string>
     <string name="settings_ai_ep_desc">Auto mode probes Android NNAPI for accuracy and speed first, falling back seamlessly to XNNPACK if needed</string>
     <string name="settings_ai_ep_auto">Auto (NNAPI / XNNPACK)</string>
     <string name="settings_ai_ep_nnapi">NNAPI (Hardware)</string>
@@ -3565,7 +3565,6 @@
     <string name="hotfix_status_bundled">Bundled (no hotfix overlay)</string>
     <string name="hotfix_status_installed_fmt">Installed v%1$s · %2$s · %3$d files</string>
     <string name="hotfix_source_github">GitHub</string>
-    <string name="hotfix_source_mirrorchyan">MirrorChyan</string>
     <string name="hotfix_source_local_zip">Local Patch ZIP</string>
     <string name="hotfix_available_fmt">Hotfix available: %1$s (%2$s)</string>
     <string name="hotfix_available_digest_missing">Remote hotfix package is missing a valid SHA-256 checksum; installation is blocked by security policy</string>
@@ -3574,9 +3573,6 @@
     <string name="hotfix_btn_install">Install Hotfix</string>
     <string name="hotfix_btn_import_local">Import Local Patch</string>
     <string name="hotfix_btn_rollback">Rollback to Bundled</string>
-    <string name="hotfix_mirrorchyan_rid_label">MirrorChyan Hotfix RID (Optional)</string>
-    <string name="hotfix_mirrorchyan_rid_hint">Leave blank to use GitHub</string>
-    <string name="hotfix_btn_save_rid">Save</string>
     <string name="hotfix_auto_check_title">Check hotfix on startup</string>
     <string name="hotfix_auto_check_desc">Off by default (zero silent network access); notifies only when enabled</string>
     <string name="hotfix_toast_up_to_date_fmt">Hotfix is already up to date (%1$s)</string>
@@ -3584,7 +3580,6 @@
     <string name="hotfix_toast_install_success_fmt">Hotfix v%1$s installed (%2$d files overlaid; bundled models &amp; calibrations preserved)</string>
     <string name="hotfix_toast_install_failed_fmt">Hotfix installation failed: %1$s</string>
     <string name="hotfix_toast_rollback_done">Rolled back to clean bundled resources</string>
-    <string name="hotfix_toast_rid_saved">MirrorChyan hotfix RID saved</string>
     <string name="hotfix_err_signature_missing">Remote hotfix manifest is missing an Ed25519 signature and was rejected by security policy</string>
     <string name="hotfix_err_signature_invalid">Hotfix manifest Ed25519 signature verification failed; the package may be tampered or signed by an untrusted key</string>
     <!-- Phase H1 Independent ONNX Model Hotfix (Single & Group/Batch) -->
@@ -3621,14 +3616,6 @@
     <string name="model_hotfix_toast_import_done_fmt">Local model import complete: %1$d succeeded, %2$d failed</string>
     <string name="model_hotfix_toast_rollback_single_fmt">Rolled back model: %1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">Rolled back all hotfix models to bundled</string>
-    <string name="model_hotfix_mirrorchyan_rid_label">MirrorChyan Model RID (Optional)</string>
-    <string name="model_hotfix_mirrorchyan_rid_hint">Leave blank to use GitHub</string>
-    <string name="model_hotfix_toast_rid_saved">MirrorChyan model RID saved</string>
-    <string name="model_hotfix_mirror_available_fmt">MirrorChyan model pack available: %1$s (%2$s)</string>
-    <string name="model_hotfix_mirror_digest_missing">Remote model pack is missing a valid SHA-256 checksum; installation is blocked by security policy</string>
-    <string name="model_hotfix_mirror_downloading_fmt">Downloading model pack… %1$s</string>
-    <string name="model_hotfix_btn_install_mirror_bundle">Install MirrorChyan Pack</string>
-    <string name="model_hotfix_toast_mirror_up_to_date_fmt">MirrorChyan models are up to date (%1$s)</string>
 
     <!-- Home update dialogs, pure-black screensaver, settings categories, reset all defaults & legal modal -->
     <string name="home_builtin_resources">Built-in Resources</string>

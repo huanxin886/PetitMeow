@@ -1,15 +1,8 @@
 package com.aliothmoon.maafw.ui.settings
 
-import com.aliothmoon.maafw.project.HotfixSource
-import com.aliothmoon.maafw.project.InstalledHotfixModelEntry
-import com.aliothmoon.maafw.project.ModelHotfixInstalledMeta
-import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
-import com.aliothmoon.maafw.update.UpdateSource
-import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersionAndSource
-import com.aliothmoon.maafw.update.resolveEffectiveModelHotfixVersionAndSource
+import com.aliothmoon.maafw.update.resolveEffectiveHotfixVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,65 +41,30 @@ class HotfixUiHelpersTest {
     }
 
     @Test
-    fun `resolveEffectiveHotfixVersionAndSource and model counterpart prioritize installed version and RID`() {
-        val settings = FakeAppSettingsGateway()
-
-        val githubTarget = resolveEffectiveHotfixVersionAndSource(
-            appSettings = settings,
-            projectVersion = "0.3.11",
-            installedHotfixVersion = null,
-            fallbackVersion = "0.3.10",
-        )
-        assertEquals("0.3.11", githubTarget.effectiveVersion)
-        assertEquals(UpdateSource.GITHUB, githubTarget.source)
-        assertNull(githubTarget.mirrorchyanRid)
-
-        settings.mirrorchyanHotfixRid.value = "  PetitMeowHotfix  "
-        val mirrorTarget = resolveEffectiveHotfixVersionAndSource(
-            appSettings = settings,
-            projectVersion = "0.3.11",
-            installedHotfixVersion = "0.3.12",
-            fallbackVersion = "0.3.10",
-        )
-        assertEquals("0.3.12", mirrorTarget.effectiveVersion)
-        assertEquals(UpdateSource.MIRRORCHYAN, mirrorTarget.source)
-        assertEquals("PetitMeowHotfix", mirrorTarget.mirrorchyanRid)
-
-        // overrideRid 为空串时优先于已存储 RID，回退 GitHub
-        val clearedOverride = resolveEffectiveHotfixVersionAndSource(
-            appSettings = settings,
-            projectVersion = "0.3.11",
-            overrideRid = "   ",
-        )
-        assertEquals(UpdateSource.GITHUB, clearedOverride.source)
-        assertNull(clearedOverride.mirrorchyanRid)
-
-        // 模型基线版本：优先已安装 Mirror酱 模型的最高 semver，本地非 semver 或 GitHub 单模型不误抬升基线
-        settings.mirrorchyanModelRid.value = "PetitMeowModels"
-        val installedMeta = ModelHotfixInstalledMeta(
-            updatedAtUtc = "2026-12-22T00:00:00Z",
-            installedModels = mapOf(
-                "fish_det_int8" to InstalledHotfixModelEntry(
-                    id = "fish_det_int8",
-                    role = "fish_shadow_detector_int8",
-                    group = "fishing",
-                    relativePath = "model/detect/fishing/fish_det_int8.onnx",
-                    precision = "int8",
-                    version = "0.3.13",
-                    sizeBytes = 100L,
-                    sha256 = "a".repeat(64),
-                    source = HotfixSource.MIRRORCHYAN.wire,
-                    installedAtUtc = "2026-12-22T00:00:00Z",
-                ),
+    fun `resolveEffectiveHotfixVersion prioritizes installed version then project version then fallback`() {
+        assertEquals(
+            "0.3.11",
+            resolveEffectiveHotfixVersion(
+                projectVersion = "0.3.11",
+                installedHotfixVersion = null,
+                fallbackVersion = "0.3.10",
             ),
         )
-        val modelTarget = resolveEffectiveModelHotfixVersionAndSource(
-            appSettings = settings,
-            projectVersion = "0.3.11",
-            installedMeta = installedMeta,
+        assertEquals(
+            "0.3.12",
+            resolveEffectiveHotfixVersion(
+                projectVersion = "0.3.11",
+                installedHotfixVersion = "  0.3.12  ",
+                fallbackVersion = "0.3.10",
+            ),
         )
-        assertEquals("0.3.13", modelTarget.effectiveVersion)
-        assertEquals(UpdateSource.MIRRORCHYAN, modelTarget.source)
-        assertEquals("PetitMeowModels", modelTarget.mirrorchyanRid)
+        assertEquals(
+            "0.3.10",
+            resolveEffectiveHotfixVersion(
+                projectVersion = "   ",
+                installedHotfixVersion = "",
+                fallbackVersion = "0.3.10",
+            ),
+        )
     }
 }

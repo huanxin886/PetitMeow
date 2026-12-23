@@ -63,7 +63,7 @@ class SettingsViewModelHotfixTest {
         advanceUntilIdle()
 
         coVerify(exactly = 0) { hotfixService.checkForHotfix(any()) }
-        coVerify(exactly = 0) { hotfixService.downloadAndInstallHotfix(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { hotfixService.downloadAndInstallHotfix(any(), any(), any(), any(), any(), any(), any(), any()) }
         assertNull(vm.uiState.first().update.availableHotfix)
     }
 
@@ -72,7 +72,6 @@ class SettingsViewModelHotfixTest {
         runTest {
             val captured = mutableListOf<HotfixCheckRequest>()
             val candidate = HotfixUpdateCandidate(
-                source = UpdateSource.GITHUB,
                 version = "v0.3.12",
                 assetName = "petitmeow-hotfix-v0.3.12.zip",
                 downloadUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-hotfix-v0.3.12.zip",
@@ -95,7 +94,6 @@ class SettingsViewModelHotfixTest {
             advanceUntilIdle()
 
             assertEquals(1, captured.size)
-            assertEquals(UpdateSource.GITHUB, captured.single().source)
             assertEquals("0.3.11", captured.single().currentVersion)
             assertEquals(UpdateChannel.BETA, captured.single().channel)
             assertEquals("huanxin886/PetitMeow", captured.single().githubRepository)
@@ -105,22 +103,23 @@ class SettingsViewModelHotfixTest {
             assertNull(panel.errorPrompt)
             val msg = effects.filterIsInstance<SettingsEffect.ShowMessage>().singleOrNull()
             assertTrue("Expected hotfix_available_fmt ShowMessage", msg != null && msg.message.isResource(R.string.hotfix_available_fmt))
-            coVerify(exactly = 0) { hotfixService.downloadAndInstallHotfix(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { hotfixService.downloadAndInstallHotfix(any(), any(), any(), any(), any(), any(), any(), any()) }
             collectJob.cancel()
         }
 
     @Test
-    fun `enabled autoCheckHotfix with mirrorchyan rid uses mirror source and stays silent on failure`() = runTest {
+    fun `enabled autoCheckHotfix stays silent on github check failure even when app update source is mirrorchyan`() = runTest {
         val captured = mutableListOf<HotfixCheckRequest>()
         val hotfixService = mockk<HotfixUpdateService> {
             coEvery { checkForHotfix(any()) } coAnswers {
                 captured += firstArg<HotfixCheckRequest>()
-                HotfixCheckResult.Failed(UpdateSource.MIRRORCHYAN, UpdateCheckFailure.NETWORK)
+                HotfixCheckResult.Failed(UpdateCheckFailure.NETWORK)
             }
         }
         val settings = FakeAppSettingsGateway().apply {
             autoCheckHotfix.value = true
-            mirrorchyanHotfixRid.value = "PetitMeowHotfix"
+            updateSource.value = UpdateSource.MIRRORCHYAN
+            mirrorchyanCdk.value = "test-cdk"
         }
 
         val effects = mutableListOf<SettingsEffect>()
@@ -129,8 +128,8 @@ class SettingsViewModelHotfixTest {
         advanceUntilIdle()
 
         assertEquals(1, captured.size)
-        assertEquals(UpdateSource.MIRRORCHYAN, captured.single().source)
-        assertEquals("PetitMeowHotfix", captured.single().mirrorchyanHotfixRid)
+        assertEquals("0.3.11", captured.single().currentVersion)
+        assertEquals("huanxin886/PetitMeow", captured.single().githubRepository)
         val panel = vm.uiState.first().update
         assertNull(panel.availableHotfix)
         assertNull(panel.errorPrompt)

@@ -366,18 +366,6 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         autoCheckHotfix.value = enabled
     }
 
-    override val mirrorchyanHotfixRid = MutableStateFlow("")
-
-    override suspend fun setMirrorchyanHotfixRid(rid: String) {
-        mirrorchyanHotfixRid.value = rid.trim()
-    }
-
-    override val mirrorchyanModelRid = MutableStateFlow("")
-
-    override suspend fun setMirrorchyanModelRid(rid: String) {
-        mirrorchyanModelRid.value = rid.trim()
-    }
-
     var resetAllDefaultsCalls: Int = 0
         private set
 
@@ -440,7 +428,5 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         fishDetLutUpdateInterval.value = FishDetLutConfig.DEFAULT_UPDATE_INTERVAL
         experimentalTasksEnabled.value = false
         autoCheckHotfix.value = false
-        mirrorchyanHotfixRid.value = ""
-        mirrorchyanModelRid.value = ""
     }
 }

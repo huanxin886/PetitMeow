@@ -28,7 +28,6 @@ val updateModule = module {
         HotfixUpdateService(
             helper = get(),
             githubApi = get(),
-            mirrorApi = get(),
             downloader = get(),
         )
     }
@@ -36,7 +35,6 @@ val updateModule = module {
         ModelHotfixUpdateService(
             helper = get(),
             githubApi = get(),
-            mirrorApi = get(),
             downloader = get(),
         )
     }

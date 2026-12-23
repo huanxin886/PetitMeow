@@ -41,14 +41,12 @@ object HotfixConstants {
 /** 热更包安装来源。 */
 enum class HotfixSource(val wire: String) {
     GITHUB("github"),
-    MIRRORCHYAN("mirrorchyan"),
     LOCAL_ZIP("local_zip"),
     ;
 
     companion object {
         fun fromWire(raw: String?): HotfixSource = when (raw?.trim()?.lowercase()) {
             GITHUB.wire -> GITHUB
-            MIRRORCHYAN.wire -> MIRRORCHYAN
             else -> LOCAL_ZIP
         }
     }

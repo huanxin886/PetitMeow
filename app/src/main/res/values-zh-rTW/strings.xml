@@ -3209,7 +3209,7 @@
     <string name="task_experimental_confirm_enable_global">開啟總開關並允許</string>
 
     <!-- 推理計算後端 (M2) -->
-    <string name="settings_ai_ep_title">推理計算後端</string>
+    <string name="settings_ai_ep_title">推理</string>
     <string name="settings_ai_ep_desc">自動模式在 Android 上優先對 NNAPI 做精度與速度自檢，通過後啟用，否則無感回退 XNNPACK</string>
     <string name="settings_ai_ep_auto">自動（NNAPI / XNNPACK）</string>
     <string name="settings_ai_ep_nnapi">NNAPI（硬體加速）</string>
@@ -3549,7 +3549,6 @@
     <string name="hotfix_status_bundled">內建版（未疊加外部熱更）</string>
     <string name="hotfix_status_installed_fmt">已安裝 v%1$s · %2$s · %3$d 個檔案</string>
     <string name="hotfix_source_github">GitHub</string>
-    <string name="hotfix_source_mirrorchyan">Mirror醬</string>
     <string name="hotfix_source_local_zip">本地補丁包</string>
     <string name="hotfix_available_fmt">發現可用熱更：%1$s（%2$s）</string>
     <string name="hotfix_available_digest_missing">該遠端熱更包缺少 SHA-256 校驗值，已依安全原則禁止自動安裝</string>
@@ -3558,9 +3557,6 @@
     <string name="hotfix_btn_install">安裝熱更</string>
     <string name="hotfix_btn_import_local">匯入本地補丁包</string>
     <string name="hotfix_btn_rollback">一鍵回滾內建</string>
-    <string name="hotfix_mirrorchyan_rid_label">Mirror醬 熱更 RID（選填）</string>
-    <string name="hotfix_mirrorchyan_rid_hint">留空預設使用 GitHub 來源</string>
-    <string name="hotfix_btn_save_rid">儲存</string>
     <string name="hotfix_auto_check_title">啟動時檢查熱更</string>
     <string name="hotfix_auto_check_desc">預設關閉（零靜默聯網）；開啟後僅檢查提示，不靜默替換內建模型</string>
     <string name="hotfix_toast_up_to_date_fmt">熱更已是最新（%1$s）</string>
@@ -3568,7 +3564,6 @@
     <string name="hotfix_toast_install_success_fmt">熱更安裝成功：v%1$s（已疊加 %2$d 個檔案，內建模型與校準保持不變）</string>
     <string name="hotfix_toast_install_failed_fmt">熱更安裝失敗：%1$s</string>
     <string name="hotfix_toast_rollback_done">已一鍵回滾至純淨內建資源包</string>
-    <string name="hotfix_toast_rid_saved">已儲存 Mirror醬 熱更 RID</string>
     <string name="hotfix_err_signature_missing">遠端熱更清單缺少 Ed25519 數位簽章，已依安全原則拒絕</string>
     <string name="hotfix_err_signature_invalid">熱更清單 Ed25519 數位簽章驗證失敗，檔案可能已被竄改或簽章金鑰不受信任</string>
     <!-- Phase H1 獨立 ONNX 模型熱更新（單模型與依組/多選分批） -->
@@ -3605,14 +3600,6 @@
     <string name="model_hotfix_toast_import_done_fmt">本地模型匯入完成：成功 %1$d 項，失敗 %2$d 項</string>
     <string name="model_hotfix_toast_rollback_single_fmt">已回滾單模型：%1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">已全部回滾至內建模型</string>
-    <string name="model_hotfix_mirrorchyan_rid_label">Mirror醬 模型 RID（選填）</string>
-    <string name="model_hotfix_mirrorchyan_rid_hint">留空預設使用 GitHub 來源</string>
-    <string name="model_hotfix_toast_rid_saved">已儲存 Mirror醬 模型 RID</string>
-    <string name="model_hotfix_mirror_available_fmt">發現 Mirror醬 模型更新包：%1$s（%2$s）</string>
-    <string name="model_hotfix_mirror_digest_missing">該遠端模型更新包缺少 SHA-256 校驗值，已依安全原則禁止自動安裝</string>
-    <string name="model_hotfix_mirror_downloading_fmt">正在下載模型更新包… %1$s</string>
-    <string name="model_hotfix_btn_install_mirror_bundle">安裝 Mirror醬 模型包</string>
-    <string name="model_hotfix_toast_mirror_up_to_date_fmt">Mirror醬 模型已是最新（%1$s）</string>
 
     <!-- 首頁更新與快捷入口、漆黑屏保、設定分組、全量預設設定重設及關於頁聲明 -->
     <string name="home_builtin_resources">內置資源</string>
