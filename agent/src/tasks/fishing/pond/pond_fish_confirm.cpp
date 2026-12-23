@@ -51,35 +51,117 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         (chain_ready_now || tuning.allow_fish_during_turn ||
          (!guiding_back && !pivot_turn_active && !canopy_coasting));
     auto candidates = allow_fish_search
-                          ? pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false)
+                          ? (ts.pre_turn_scanned_fish.has_value()
+                                 ? std::move(*ts.pre_turn_scanned_fish)
+                                 : (ts.post_catch_pre_candidates.has_value()
+                                        ? std::move(*ts.post_catch_pre_candidates)
+                                        : pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(),
+                                                    /*confirming=*/false)))
                           : std::vector<FishShadow>{};
     const double pond_det_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
     if (allow_fish_search) {
         funnel.record_stage_s(FunnelStage::Recognition, pond_det_s);
     }
     skip_search_once = false;
-    if (early_water_fish_braked) {
-        if (candidates.empty()) {
-            // 轻量水体提前刹停未在全量找鱼中检出鱼影时，短冷却防止静态水纹/反光引发高频误刹。
-            water_watch_false_brake_until_s = ctx.clock->now_s() + tuning.water_watch_false_brake_cooldown_s;
-        }
-        early_water_fish_braked = false;
+    const bool braked_by_water_watch = early_water_fish_braked;
+    early_water_fish_braked = false;
+    if (braked_by_water_watch && candidates.empty()) {
+        // 轻量水体提前刹停未在全量找鱼中检出鱼影时，短冷却防止静态水纹/反光引发高频误刹。
+        water_watch_false_brake_until_s = ctx.clock->now_s() + tuning.water_watch_false_brake_cooldown_s;
     }
     if (!candidates.empty()) {
         const double gate_now_s = ctx.clock->now_s();
         const double gate_scale = ctx.mapper->scale();
         fail_skip_zone.prune(gate_now_s);
         const ImageView gate_water = scene.water.mask_small.view();
+        const ImageView gate_wl_mask =
+            !route.mask.empty() ? route.mask.view() : scene.white_line_mask.view();
         PondCastGateDecision first_reject{};
         bool has_reject = false;
+        bool ahead_near_bank_fish = false;
+        Point ahead_warn_pt{};
+        double ahead_warn_dist_720 = 1e9;
+        Point nearest_too_far_pt{};
+        double nearest_too_far_dist_720 = 1e9;
+        double nearest_too_far_cy_720 = 0.0;
+        const char* nearest_too_far_subreason = "";
+        const double route_heading_err_for_fish_deg =
+            (route.status == RouteStatus::Follow)
+                ? std::abs(std::remainder(route.heading - kHeadingForward, 2.0 * std::numbers::pi) *
+                           (180.0 / std::numbers::pi))
+                : 0.0;
         std::erase_if(candidates, [&](const FishShadow& fish) {
             const Point fpt = center(fish);
+            const double s_safe = std::max(0.25, gate_scale);
+            const double fcy_720 = static_cast<double>(fpt.y) / s_safe;
+            const double fdist_720 = distance(fpt, route.feet) / s_safe;
+            // Run 31 拐角异侧与极端反侧防红球守卫：
+            // 1) 未转正拐角时屏蔽保水反侧鱼（opp_dx > 45px），让主循环先转正对准新直道再抛；
+            // 2) 直道同样拦截极端反侧跨堤鱼（opp_dx > opposite_side_max_dx_720）。
+            if (cfg.route_material == "white_line" && cfg.auto_lock_pitch && locked_water_side != 0) {
+                const double opp_dx_720 =
+                    -static_cast<double>(fpt.x - route.feet.x) * static_cast<double>(locked_water_side) / s_safe;
+                const bool unturned_wrong_side =
+                    !chain_ready_now &&
+                    (opp_dx_720 > 45.0) &&
+                    (route_heading_err_for_fish_deg > hot_tuning.corner_wrong_side_block_heading_deg);
+                const bool extreme_wrong_side =
+                    (opp_dx_720 > hot_tuning.opposite_side_max_dx_720);
+                if (unturned_wrong_side || extreme_wrong_side) {
+                    cast_gate_stats.record(PondCastGateReason::AngleOutOfRange);
+                    (void)skip_audit.observe(
+                        PondSkipAuditReason::GateAngle, fpt, fish.is_gold, gate_now_s, gate_scale,
+                        unturned_wrong_side ? "corner_wrong_side" : "extreme_wrong_side");
+                    if (!has_reject) {
+                        first_reject = PondCastGateDecision{};
+                        first_reject.allowed = false;
+                        first_reject.reason = PondCastGateReason::AngleOutOfRange;
+                        first_reject.detail = unturned_wrong_side ? "拐角未转正暂避反侧鱼" : "极端反侧跨堤鱼";
+                        has_reject = true;
+                    }
+                    return true;
+                }
+            }
+            const bool cy_in_bounds = (fcy_720 >= tuning.wl_min_fish_cy_720 && fcy_720 <= tuning.wl_max_fish_cy_720);
+            const bool chain_same_side_ok =
+                chain_ready_now &&
+                (locked_water_side == 0 ||
+                 static_cast<double>(fpt.x - route.feet.x) * static_cast<double>(locked_water_side) >= -45.0 * s_safe) &&
+                (fcy_720 >= 210.0 && fcy_720 <= 625.0) &&
+                (fdist_720 <= tuning.wl_max_fish_dist_720 + 25.0) &&
+                pond_has_single_shore_from_dry_bank(gate_water, gate_wl_mask, scene.size, route.feet, fpt, gate_scale);
             const bool reachable_wl =
-                wl_fish_reachable_720(fish, route.feet, gate_scale, cfg, tuning) ||
-                (chain_ready_now &&
-                 (distance(fpt, route.feet) / std::max(0.25, gate_scale) <= tuning.wl_max_fish_dist_720 + 25.0));
+                wl_fish_reachable_effective(fish, route.feet, gate_scale, scene, gate_wl_mask) ||
+                (chain_ready_now && cy_in_bounds &&
+                 (fdist_720 <= tuning.wl_max_fish_dist_720 + 20.0)) ||
+                chain_same_side_ok;
             if (!reachable_wl) {
+                const char* subreason =
+                    (fcy_720 < tuning.wl_min_fish_cy_720)
+                        ? "cy_too_high"
+                        : ((fcy_720 > tuning.wl_max_fish_cy_720) ? "cy_too_low" : "dist_too_far");
+                if (cfg.route_material == "white_line" && fcy_720 >= 140.0 && fcy_720 <= 340.0) {
+                    const bool single_shore_ok = pond_has_single_shore_from_dry_bank(
+                        gate_water, gate_wl_mask, scene.size, route.feet, fpt, gate_scale);
+                    if (is_ahead_near_bank_fish_720(fpt, route.feet, gate_scale, tuning.wl_min_fish_cy_720,
+                                                    locked_water_side, single_shore_ok, gate_wl_mask,
+                                                    scene.size, tuning.wl_max_fish_dist_720)) {
+                        ahead_near_bank_fish = true;
+                        if (fdist_720 < ahead_warn_dist_720) {
+                            ahead_warn_dist_720 = fdist_720;
+                            ahead_warn_pt = fpt;
+                        }
+                    }
+                }
                 cast_gate_stats.record(PondCastGateReason::TooFar);
+                (void)skip_audit.observe(
+                    PondSkipAuditReason::GateTooFar, fpt, fish.is_gold, gate_now_s, gate_scale, subreason);
+                if (fdist_720 < nearest_too_far_dist_720) {
+                    nearest_too_far_dist_720 = fdist_720;
+                    nearest_too_far_pt = fpt;
+                    nearest_too_far_cy_720 = fcy_720;
+                    nearest_too_far_subreason = subreason;
+                }
                 if (!has_reject) {
                     first_reject = PondCastGateDecision{};
                     first_reject.allowed = false;
@@ -99,9 +181,8 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                 }
                 return true;
             }
-            const auto dec = evaluate_pond_cast_gate(
-                fish, geometry, route.feet, gate_water, gate_scale,
-                locked_water_side, water_edge_enabled);
+            const auto dec =
+                evaluate_pond_cast_gate_dry(fish, route.feet, scene, gate_wl_mask, gate_scale);
             cast_gate_stats.record(dec.reason);
             if (!dec.allowed) {
                 if (const auto line = skip_audit.observe(
@@ -142,12 +223,47 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                 return da < db;
             });
         }
+        if (ahead_near_bank_fish && nearest_too_far_dist_720 <= 300.0) {
+            recent_too_far_no_sprint_until_s = std::max(recent_too_far_no_sprint_until_s, gate_now_s + 0.8);
+        }
+        if (candidates.empty() && ahead_near_bank_fish) {
+            ahead_fish_slowdown_ticks = 3;
+            if (stick.last_visual_sprinting()) {
+                release_sprint_hold(TouchReleaseReason::NormalHold);
+            }
+            if (gate_now_s - last_ahead_slowdown_log_s >= 2.5) {
+                last_ahead_slowdown_log_s = gate_now_s;
+                detail::emit_info(
+                    ctx, "[近岸预制动] 本侧前方发现近岸预警鱼 fish=(" +
+                             std::to_string(ahead_warn_pt.x) + "," + std::to_string(ahead_warn_pt.y) +
+                             ") dist=" + std::to_string(static_cast<int>(std::lround(ahead_warn_dist_720))) +
+                             "px，切入缓步接鱼");
+            }
+        }
+        if (candidates.empty() && braked_by_water_watch) {
+            // Run 33：水体快检刹停后若全部候选被门控滤除，给 0.70s 短冷却防连续卡顿。
+            water_watch_false_brake_until_s = std::max(
+                water_watch_false_brake_until_s,
+                gate_now_s + std::min(tuning.water_watch_false_brake_cooldown_s, 0.70));
+        }
         if (candidates.empty() && has_reject && ctx.log) {
             if (gate_now_s - last_cast_gate_log_s >= 2.5) {
                 last_cast_gate_log_s = gate_now_s;
+                std::string extra_diag;
+                if (first_reject.reason == PondCastGateReason::TooFar && nearest_too_far_dist_720 < 1e8) {
+                    extra_diag = " fish=(" + std::to_string(nearest_too_far_pt.x) + "," +
+                                 std::to_string(nearest_too_far_pt.y) + ") feet=(" +
+                                 std::to_string(route.feet.x) + "," + std::to_string(route.feet.y) +
+                                 ") dist=" + std::to_string(static_cast<int>(std::lround(nearest_too_far_dist_720))) +
+                                 "px cy720=" + std::to_string(static_cast<int>(std::lround(nearest_too_far_cy_720))) +
+                                 " sub=" + nearest_too_far_subreason +
+                                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
+                                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720)));
+                }
                 ctx.log(std::string("【出杆可达门控】本帧候选鱼影均不可达，继续沿岸推进（原因=") +
                         pond_cast_gate_reason_name(first_reject.reason) +
-                        (first_reject.detail.empty() ? "" : ("，" + first_reject.detail)) + "）");
+                        (first_reject.detail.empty() ? "" : ("，" + first_reject.detail)) +
+                        extra_diag + "）");
             }
         }
     }
@@ -160,11 +276,12 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         reliable_still = 0;
         low_texture_steps = 0;
         const double scan_elapsed_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
-        const double confirm_wait_s = was_in_motion
-                                          ? tuning.confirm_settle_moving_s
-                                          : std::min(tuning.confirm_settle_still_s,
-                                                     compute_pond_chain_recheck_delay_s(
-                                                         scan_elapsed_s, cfg.fishing.cast_strategy));
+        // Run 24 Walk-1：静止态复核等待不低于 0.045s（跨过 30fps 的 33.3ms 帧周期），防 20ms 抓到同帧被判重吞鱼。
+        const double still_wait_s = std::max(
+            0.045,
+            std::min(tuning.confirm_settle_still_s,
+                     compute_pond_chain_recheck_delay_s(scan_elapsed_s, cfg.fishing.cast_strategy)));
+        const double confirm_wait_s = was_in_motion ? tuning.confirm_settle_moving_s : still_wait_s;
         ctx.clock->sleep_s(confirm_wait_s);
         if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
         auto confirm = ctx.frames->capture();
@@ -173,15 +290,34 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
             fail("pond_capture", "找鱼复核失败或显示区域发生变化");
             return PondFlow::BreakLoop;
         }
+        bool cf_changed = route_frame_changed(frame, confirm.value.view());
+        if (!cf_changed && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.15) {
+            ctx.clock->sleep_s(0.050);
+            if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
+            auto confirm_retry = ctx.frames->capture();
+            if (ctx.should_stop()) return PondFlow::BreakLoop;
+            if (!confirm_retry.ok() || !frame_geometry_ok(ctx, confirm_retry.value.view(), geometry, safe)) {
+                fail("pond_capture", "找鱼复核失败或显示区域发生变化");
+                return PondFlow::BreakLoop;
+            }
+            confirm = std::move(confirm_retry);
+            cf_changed = route_frame_changed(frame, confirm.value.view());
+        }
         auto cf = confirm.value.view();
-        if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
-            const bool fast_still_direct =
-                cfg.route_material == "white_line" &&
-                is_v037_or_newer(cfg.fishing.cast_strategy) &&
-                (tuning.direct_turn_to_fish_on_sight ||
-                 (!was_in_motion && tuning.skip_confirm_when_still)) &&
-                (candidates.front().is_gold ||
-                 fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
+        const bool fast_still_direct =
+            cfg.route_material == "white_line" &&
+            is_v037_or_newer(cfg.fishing.cast_strategy) &&
+            (tuning.direct_turn_to_fish_on_sight ||
+             (!was_in_motion && tuning.skip_confirm_when_still)) &&
+            (candidates.front().is_gold ||
+             fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
+        const bool rod_equipped_cf = ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper);
+        const bool still_direct_pass =
+            !cf_changed && !was_in_motion && fast_still_direct && ts.main_frame_fresh && rod_equipped_cf;
+        if ((cf_changed || still_direct_pass) && rod_equipped_cf) {
+            if (still_direct_pass) {
+                PETIT_DBG_LOG(ctx, "[鱼塘复核直通] 静止水面二次采帧仍无像素变化但主帧新鲜且持竿高分命中，直接放行锁鱼");
+            }
             detail::PondSceneSegment confirmed_scene{};
             LineObservation confirmed_route{};
             if (fast_still_direct) {
@@ -232,8 +368,16 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                                              : std::vector<FishShadow>{});
             if (!fast_still_direct && !confirmed_fish.empty()) {
                 const double c_scale = ctx.mapper->scale();
+                const double c_s_safe = std::max(0.25, c_scale);
                 std::erase_if(confirmed_fish, [&](const FishShadow& f) {
-                    return !wl_fish_reachable_720(f, confirmed_route.feet, c_scale, cfg, tuning);
+                    if (cfg.route_material == "white_line" && cfg.auto_lock_pitch && locked_water_side != 0) {
+                        const double opp_dx_720 =
+                            -static_cast<double>(f.cx - confirmed_route.feet.x) *
+                            static_cast<double>(locked_water_side) / c_s_safe;
+                        if (opp_dx_720 > hot_tuning.opposite_side_max_dx_720) return true;
+                    }
+                    return !wl_fish_reachable_effective(
+                        f, confirmed_route.feet, c_scale, confirmed_scene, confirmed_route.mask.view());
                 });
             }
             const double base_match_r =
@@ -293,8 +437,17 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                                     /*confirming=*/true);
                                 if (!fish2.empty()) {
                                     const double c2_scale = ctx.mapper->scale();
+                                    const double c2_s_safe = std::max(0.25, c2_scale);
                                     std::erase_if(fish2, [&](const FishShadow& f) {
-                                        return !wl_fish_reachable_720(f, route2.feet, c2_scale, cfg, tuning);
+                                        if (cfg.route_material == "white_line" && cfg.auto_lock_pitch &&
+                                            locked_water_side != 0) {
+                                            const double opp_dx_720 =
+                                                -static_cast<double>(f.cx - route2.feet.x) *
+                                                static_cast<double>(locked_water_side) / c2_s_safe;
+                                            if (opp_dx_720 > hot_tuning.opposite_side_max_dx_720) return true;
+                                        }
+                                        return !wl_fish_reachable_effective(
+                                            f, route2.feet, c2_scale, scene2, route2.mask.view());
                                     });
                                 }
                                 cf2_fish_n = fish2.size();
@@ -334,20 +487,19 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                 const double lock_now_s = ctx.clock->now_s();
                 const double lock_scale = ctx.mapper->scale();
                 fail_skip_zone.prune(lock_now_s);
-                const ImageView lock_water = confirmed_scene.water.mask_small.view();
                 for (const auto& sf : confirmed_fish) {
                     if (cfg.route_material == "white_line" && !sf.is_gold &&
                         fish_score_pct(sf) < tuning.confirm_min_score) {
                         continue;
                     }
-                    if (!wl_fish_reachable_720(sf, confirmed_route.feet, lock_scale, cfg, tuning)) {
+                    if (!wl_fish_reachable_effective(
+                            sf, confirmed_route.feet, lock_scale, confirmed_scene, confirmed_route.mask.view())) {
                         continue;
                     }
                     const Point fpt = center(sf);
                     if (fail_skip_zone.remaining_s(fpt, sf.is_gold, lock_now_s, lock_scale) > 0.0) continue;
-                    const auto dec = evaluate_pond_cast_gate(
-                        sf, geometry, confirmed_route.feet, lock_water, lock_scale,
-                        locked_water_side, water_edge_enabled);
+                    const auto dec = evaluate_pond_cast_gate_dry(
+                        sf, confirmed_route.feet, confirmed_scene, confirmed_route.mask.view(), lock_scale);
                     if (dec.allowed) {
                         locked = sf;
                         PETIT_DBG_LOG(ctx, "[见鱼即停] 停稳帧直接锁定合法鱼影，避免偏移/静止误丢");
@@ -386,13 +538,11 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                                 const double rev_now_s = ctx.clock->now_s();
                                 const double rev_scale = ctx.mapper->scale();
                                 fail_skip_zone.prune(rev_now_s);
-                                const ImageView rev_water = rev_scene.water.mask_small.view();
                                 for (const auto& rf : rev_fish) {
                                     const Point fpt = center(rf);
                                     if (fail_skip_zone.remaining_s(fpt, rf.is_gold, rev_now_s, rev_scale) > 0.0) continue;
-                                    const auto dec = evaluate_pond_cast_gate(
-                                        rf, geometry, rev_route.feet, rev_water, rev_scale,
-                                        locked_water_side, water_edge_enabled);
+                                    const auto dec = evaluate_pond_cast_gate_dry(
+                                        rf, rev_route.feet, rev_scene, rev_route.mask.view(), rev_scale);
                                     if (dec.allowed) {
                                         locked = rf;
                                         confirm = std::move(rev_cap);
@@ -424,7 +574,7 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                     cc.confirm_route_usable = confirm_route_usable;
                     return run_confirmed_fish_cast(ts, cc);
                 }
-            if (early_water_fish_braked) {
+            if (braked_by_water_watch) {
                 water_watch_false_brake_until_s = ctx.clock->now_s() + tuning.water_watch_confirm_fail_cooldown_s;
             }
             if (const auto line = skip_audit.observe(
@@ -452,6 +602,12 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
             cached_after_scene = std::move(confirmed_scene);
             if (confirm_route_direct) {
                 cached_after_route = std::move(confirmed_route);
+            }
+        } else {
+            if (!rod_equipped_cf) {
+                ++confirm_drop_stats.rod_off;
+            } else {
+                ++confirm_drop_stats.unchanged;
             }
         }
         after = std::move(confirm);

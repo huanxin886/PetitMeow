@@ -9,12 +9,15 @@
 #include "petit/image.hpp"
 #include "core/fishing_metrics.hpp"
 #include "pond_cast_gate.hpp"
+#include "pond_cast_reach.hpp"
+#include "pond_cast_recovery_guards.hpp"
 
 namespace petit {
 
 // 对齐上游 #773 鱼塘失败跳过区与未抛竿候选审计常量（1280x720 基准像素）。
 inline constexpr double kPondFailSkipRadiusPx720 = 75.0;
 inline constexpr double kPondFailSkipDefaultTtlS = 12.0;
+inline constexpr double kPondFailSkipStanceTtlS = 5.0;
 inline constexpr std::size_t kPondFailSkipMaxEntries = 16;
 
 inline constexpr double kPondAuditMatchRadiusPx720 = 110.0;
@@ -107,6 +110,21 @@ private:
     std::deque<double> emit_times_;
     PondSkipAuditCounts counts_{};
     int suppressed_ = 0;
+};
+
+// Run 24 Walk-1：鱼塘复核帧丢弃统计（画面未变/未持竿），写入任务收尾摘要，消除黑盒静默吞鱼。
+struct PondConfirmDropStats {
+    int unchanged = 0;
+    int rod_off = 0;
+
+    int total() const noexcept { return unchanged + rod_off; }
+
+    std::string format_summary_cn() const {
+        if (total() <= 0) return {};
+        return "【鱼塘复核过滤摘要】共丢弃 " + std::to_string(total()) +
+               " 次（画面未变=" + std::to_string(unchanged) +
+               ", 未持竿=" + std::to_string(rod_off) + "）";
+    }
 };
 
 }  // namespace petit

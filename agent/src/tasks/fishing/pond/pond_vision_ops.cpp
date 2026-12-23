@@ -287,6 +287,67 @@ double fish_score_pct(const FishShadow& fish) noexcept {
     return (s <= 1.0) ? (s * 100.0) : s;
 }
 
+// 统一干岸单岸直通校验：站在砖台边缘时若脚底单像素被水体分割渗色覆盖，
+// 或站在凸砖角尖处直线射线擦过 >8px 砖角导致近岸好鱼（<=235px）被误杀，
+// 在 feet 周围 ±18px 内寻找干燥且位于白线/路基上的备选起点复验单岸直通性，并返回通过校验的干岸起点；
+// 不放宽远鱼与跨陆桥门禁。
+std::optional<Point> resolve_dry_bank_single_shore_feet(const ImageView& water,
+                                                        const ImageView& route,
+                                                        Size scene_size,
+                                                        Point feet,
+                                                        Point target,
+                                                        double scale) {
+    if (water.empty()) {
+        return feet;
+    }
+    const double s = std::max(0.25, scale);
+    const int dry_r = std::max(6, static_cast<int>(std::lround(18.0 * s)));
+    static constexpr std::array<std::pair<int, int>, 8> kDryOffsets = {{
+        {0, 1}, {0, -1}, {1, 0}, {-1, 0}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+    }};
+    Point shore_feet = feet;
+    if (mask_at(water, scene_size, shore_feet) && !route.empty()) {
+        for (const auto& [ox, oy] : kDryOffsets) {
+            const Point cand{feet.x + ox * dry_r, feet.y + oy * dry_r};
+            if (cand.x >= 0 && cand.x < scene_size.width && cand.y >= 0 && cand.y < scene_size.height &&
+                !mask_at(water, scene_size, cand) && mask_at(route, scene_size, cand)) {
+                shore_feet = cand;
+                break;
+            }
+        }
+    }
+    if (detail::pond_has_single_shore(water, scene_size, shore_feet, target, scale)) {
+        return shore_feet;
+    }
+    if (distance(feet, target) <= 235.0 * s && !route.empty()) {
+        const int half_r = std::max(3, dry_r / 2);
+        for (const int rad : {half_r, dry_r}) {
+            for (const auto& [ox, oy] : kDryOffsets) {
+                const Point cand{feet.x + ox * rad, feet.y + oy * rad};
+                if (cand.x < 0 || cand.x >= scene_size.width || cand.y < 0 || cand.y >= scene_size.height) {
+                    continue;
+                }
+                if (cand.x == shore_feet.x && cand.y == shore_feet.y) continue;
+                if (!mask_at(water, scene_size, cand) && mask_at(route, scene_size, cand) &&
+                    detail::pond_has_single_shore(water, scene_size, cand, target, scale)) {
+                    return cand;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+bool pond_has_single_shore_from_dry_bank(const ImageView& water,
+                                         const ImageView& route,
+                                         Size scene_size,
+                                         Point feet,
+                                         Point target,
+                                         double scale) {
+    return !water.empty() &&
+           resolve_dry_bank_single_shore_feet(water, route, scene_size, feet, target, scale).has_value();
+}
+
 bool is_safe_target(const detail::PondSceneSegment& scene,
                     const CoordMapper& mapper,
                     Point feet,
@@ -307,27 +368,14 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     const bool blocked_by_road = mask_at(route, scene.size, target) && !mask_at(water, scene.size, target);
     const double base_cast_dist = (nav_profile != nullptr) ? nav_profile->cast_distance_720 : kCastDistance720;
     const double max_cast_dist_720 = base_cast_dist + std::max(0.0, cast_dist_hysteresis_720);
-    // 站在砖台边缘时若脚底单像素被水体分割渗色覆盖，而在 ±18px 邻域内存在干燥砖面/白线，
-    // 将单岸射线起点微移到最近干燥砖点，避免整帧所有真实鱼影被 pond_has_single_shore 误杀。
-    Point shore_feet = feet;
-    if (mask_at(water, scene.size, shore_feet) && !route.empty()) {
-        const int r = std::max(6, static_cast<int>(std::lround(18.0 * std::max(0.25, scale))));
-        static constexpr std::array<std::pair<int, int>, 8> kDryOffsets = {{
-            {0, 1}, {0, -1}, {1, 0}, {-1, 0}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
-        }};
-        for (const auto& [ox, oy] : kDryOffsets) {
-            const Point cand{feet.x + ox * r, feet.y + oy * r};
-            if (cand.x >= 0 && cand.x < scene.size.width && cand.y >= 0 && cand.y < scene.size.height &&
-                !mask_at(water, scene.size, cand) && mask_at(route, scene.size, cand)) {
-                shore_feet = cand;
-                break;
-            }
-        }
+    if (!pond_scene_water_valid(scene) || !mask_at(scene.hud_valid.view(), scene.size, target) ||
+        blocked_by_road) {
+        return false;
     }
-    return pond_scene_water_valid(scene) && mask_at(scene.hud_valid.view(), scene.size, target) &&
-           !blocked_by_road &&
-           distance(feet, target) <= max_cast_dist_720 * scale &&
-           detail::pond_has_single_shore(water, scene.size, shore_feet, target, scale);
+    if (distance(feet, target) > max_cast_dist_720 * scale) {
+        return false;
+    }
+    return pond_has_single_shore_from_dry_bank(water, route, scene.size, feet, target, scale);
 }
 
 std::vector<FishShadow> pond_fish(TaskContext& ctx,

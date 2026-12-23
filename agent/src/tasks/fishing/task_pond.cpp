@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <numbers>
 #include <string>
@@ -157,9 +158,20 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
         session.set_strategy_meta(std::move(strategy_meta));
     }
     stick.set_external_stop_probe([this] { return ctx.should_stop() || elapsed(ctx, deadline); });
-#if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
+#if defined(__ANDROID__)
     if (tuning_file_path.empty()) {
-        tuning_file_path = "/sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json";
+        bool allow_default_hot_file = false;
+#if defined(PETIT_DEBUG_LOG)
+        allow_default_hot_file = true;
+#else
+        if (const char* hot_env = std::getenv("PETIT_HOT_TUNING");
+            hot_env != nullptr && std::string_view(hot_env) == "1") {
+            allow_default_hot_file = true;
+        }
+#endif
+        if (allow_default_hot_file) {
+            tuning_file_path = "/sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json";
+        }
     }
 #endif
     maybe_hot_reload_tuning(/*force=*/true);
@@ -180,7 +192,8 @@ detail::PondSceneSegment PondPatrolSession::segment_frame(const ImageView& fv) c
 
 LineObservation PondPatrolSession::observe_pond_route(const ImageView& fv,
                                                       double cur_heading,
-                                                      const detail::PondSceneSegment& sc) {
+                                                      const detail::PondSceneSegment& sc,
+                                                      Image* cv_fused_cache) {
     last_inner_bank_rejoin_dx_720 = 0;
     if (inner_bank_enabled) {
         const ImageView wa_edge = pond_scene_water_valid(sc) ? sc.water.mask_small.view() : ImageView{};
@@ -229,19 +242,63 @@ LineObservation PondPatrolSession::observe_pond_route(const ImageView& fv,
                                : ImageView{};
     const ImageView nn_soil = (cfg.route_material == "white_line") ? sc.soil_mask.view() : ImageView{};
     const bool prefer_nn = (cfg.route_material == "white_line" && !nn_wl.empty() && !using_v4_line_model);
-    auto obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
-                             server_minute, cfg.sunrise, cfg.sunset, false, false,
-                             nn_wl, wa_m, nn_soil, prefer_nn);
+    Image local_cv_wl_cache;
+    Image* fused_cache = (cv_fused_cache != nullptr) ? cv_fused_cache : &local_cv_wl_cache;
+    auto resolve_cv_fused_wl = [&]() -> ImageView {
+        if (fused_cache->empty()) {
+            *fused_cache = nav::fuse_all_day_white_line_mask(fv, nn_wl, wa_m, ctx.mapper, nn_soil);
+        }
+        return fused_cache->view();
+    };
+    LineObservation obs{};
+    if (prefer_nn) {
+        if (active_pond_hot_tuning().nn_white_line_fast_path) {
+            // 低配直通模式（nn_white_line_fast_path=true）：直道优先用 4 类纯神经白线直通，
+            // 仅当未完整锁定直道前后双环 Follow 且偏角超限时才补算同帧至多 1 次全时段 CV+NN 融合。
+            const ImageView fast_wl = !fused_cache->empty() ? fused_cache->view() : nn_wl;
+            obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
+                                server_minute, cfg.sunrise, cfg.sunset, false, false,
+                                fast_wl, wa_m, nn_soil, /*prefer_nn=*/true, /*pre_fused_white_line=*/true);
+            const double fast_h_diff =
+                std::abs(std::remainder(obs.heading - cur_heading, 2.0 * std::numbers::pi));
+            if (obs.status == RouteStatus::Follow && obs.preview_xy.has_value() &&
+                !obs.bend && fast_h_diff <= 0.35) {
+                return obs;
+            }
+            if (fused_cache->empty()) {
+                const ImageView cached_wl = resolve_cv_fused_wl();
+                if (!cached_wl.empty()) {
+                    auto fused_obs = observe_route(
+                        fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
+                        server_minute, cfg.sunrise, cfg.sunset, false, false,
+                        cached_wl, wa_m, nn_soil, /*prefer_nn=*/true, /*pre_fused_white_line=*/true);
+                    if (fused_obs.status == RouteStatus::Follow || obs.status != RouteStatus::Follow) {
+                        obs = std::move(fused_obs);
+                    }
+                }
+            }
+        } else {
+            // 默认高稳模式（nn_white_line_fast_path=false）：全时段 CV+NN 融合白线掩膜 + 同帧缓存去重 + Lab 查表加速。
+            const ImageView cached_wl = resolve_cv_fused_wl();
+            const bool use_cached = !cached_wl.empty();
+            obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
+                                server_minute, cfg.sunrise, cfg.sunset, false, false,
+                                use_cached ? cached_wl : nn_wl, wa_m, nn_soil,
+                                /*prefer_nn=*/true, /*pre_fused_white_line=*/use_cached);
+        }
+    } else {
+        obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
+                            server_minute, cfg.sunrise, cfg.sunset, false, false,
+                            nn_wl, wa_m, nn_soil, prefer_nn);
+    }
     // 放宽白线脱线判定：常规 58px 挂线半径未命中时，自动用宽半径（104px）继续跟线，避免轻微贴边或过弯瞬移误判脱线。
     if (cfg.route_material == "white_line" && obs.status != RouteStatus::Follow) {
-        auto wide_obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
-                                      server_minute, cfg.sunrise, cfg.sunset, false, /*returning=*/true,
-                                      nn_wl, wa_m, nn_soil, prefer_nn);
-        if (wide_obs.status != RouteStatus::Follow && prefer_nn) {
-            wide_obs = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
-                                     server_minute, cfg.sunrise, cfg.sunset, false, /*returning=*/true,
-                                     nn_wl, wa_m, nn_soil, /*prefer_nn=*/false);
-        }
+        const ImageView retry_wl = prefer_nn ? resolve_cv_fused_wl() : nn_wl;
+        auto wide_obs = observe_route(
+            fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
+            server_minute, cfg.sunrise, cfg.sunset, false, /*returning=*/true,
+            !retry_wl.empty() ? retry_wl : nn_wl, wa_m, nn_soil,
+            prefer_nn, /*pre_fused_white_line=*/prefer_nn && !retry_wl.empty());
         if (wide_obs.status == RouteStatus::Follow) {
             const double s = std::max(0.25, ctx.mapper->scale());
             const double off_px_720 =
@@ -255,11 +312,6 @@ LineObservation PondPatrolSession::observe_pond_route(const ImageView& fv,
             }
             return wide_obs;
         }
-    } else if (prefer_nn && obs.status != RouteStatus::Follow) {
-        auto fused = observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
-                                   server_minute, cfg.sunrise, cfg.sunset, false, false,
-                                   nn_wl, wa_m, nn_soil, /*prefer_nn=*/false);
-        if (fused.status == RouteStatus::Follow) return fused;
     }
     return obs;
 }
@@ -369,10 +421,12 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
                 " max_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_cy_720))) +
                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720))) +
+                " opp_dx=" + std::to_string(static_cast<int>(std::lround(hot_tuning.opposite_side_max_dx_720))) +
                 " nn_fast=" + std::string(hot_tuning.nn_white_line_fast_path ? "1" : "0") +
-                " closest=" + std::string(tuning.prefer_closest_fish ? "1" : "0") +
-                " bite=" + std::to_string(static_cast<int>(std::lround(tuning.wl_fast_bite_timeout_s))) + "s" +
-                " vis_fb=" + std::string(tuning.allow_visual_toast_catch_fallback ? "1" : "0") + ")");
+                " edge_sat=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_edge_saturated_max_dist_720))) +
+                " zero_r=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dist_720))) +
+                " glide=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_glide_guard_s * 1000.0))) + "ms" +
+                " dx_wl=" + std::to_string(static_cast<int>(std::lround(hot_tuning.side_level_max_dx_wl_720))) + ")");
     }
 }
 
@@ -380,6 +434,8 @@ void PondPatrolSession::cache_water_scene(const detail::PondSceneSegment& src_sc
     if (!pond_scene_water_valid(src_scene)) return;
     detail::PondSceneSegment cached{};
     cached.size = src_scene.size;
+    cached.white_line_mask = src_scene.white_line_mask.empty() ? Image{} : src_scene.white_line_mask.clone();
+    cached.soil_mask = src_scene.soil_mask.empty() ? Image{} : src_scene.soil_mask.clone();
     cached.water.mask_small = src_scene.water.mask_small.clone();
     cached.water.mode = src_scene.water.mode;
     cached.water.river_area_720 = src_scene.water.river_area_720;
@@ -387,36 +443,11 @@ void PondPatrolSession::cache_water_scene(const detail::PondSceneSegment& src_sc
     cached.water.med_h = src_scene.water.med_h;
     cached.water.med_v = src_scene.water.med_v;
     cached.hud_valid = src_scene.hud_valid.clone();
+    cached.from_onnx = src_scene.from_onnx;
+    cached.water_px = src_scene.water_px;
+    cached.soil_px = src_scene.soil_px;
     last_valid_water_scene = std::move(cached);
     last_valid_route_mask = route_m.empty() ? Image{} : Image::from_view(route_m);
-}
-
-bool PondPatrolSession::water_watch_sees_fish(const ImageView& fv,
-                                              const detail::PondSceneSegment& watch_scene,
-                                              const ImageView& watch_route_m,
-                                              Point watch_feet,
-                                              bool bypass_enable_and_cooldown) {
-    if (tuning.running_mode || (!bypass_enable_and_cooldown && !tuning.water_watch_enabled)) return false;
-    if (!pond_scene_water_valid(watch_scene) || fv.empty()) return false;
-    const double now_s = ctx.clock->now_s();
-    if (!bypass_enable_and_cooldown && now_s < water_watch_false_brake_until_s) return false;
-    const double w_scale = ctx.mapper->scale();
-    fail_skip_zone.prune(now_s);
-    const ImageView watch_water = watch_scene.water.mask_small.view();
-    if (!bypass_enable_and_cooldown && feet_truly_wet_wl(watch_scene, watch_route_m, watch_feet, w_scale, cfg)) {
-        return false;
-    }
-    auto fast_cands = pond_fish_fast_water(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m);
-    for (const auto& fish : fast_cands) {
-        if (!fish.is_gold && fish_score_pct(fish) < tuning.water_watch_min_score) continue;
-        if (!wl_fish_reachable_720(fish, watch_feet, w_scale, cfg, tuning)) continue;
-        const Point fpt = center(fish);
-        if (fail_skip_zone.remaining_s(fpt, fish.is_gold, now_s, w_scale) > 0.0) continue;
-        const auto dec = evaluate_pond_cast_gate(
-            fish, geometry, watch_feet, watch_water, w_scale, locked_water_side, water_edge_enabled);
-        if (dec.allowed) return true;
-    }
-    return false;
 }
 
 void PondPatrolSession::clear_stale_turn_state() {
@@ -459,6 +490,7 @@ void PondPatrolSession::reset_stall_heal() {
     stall_bypass_remaining = 0;
     stall_bypass_side = 0;
     stall_bypass_backout_tried = false;
+    stall_bypass_wrap_after_backout = false;
     stall_bypass_narrow_rim = false;
     stall_progress_confirm = 0;
     need_stall_reseat = false;
@@ -620,6 +652,9 @@ void PondPatrolSession::run() {
     }
     if (const std::string audit_summary = skip_audit.format_summary_cn(); !audit_summary.empty()) {
         detail::emit_info(ctx, audit_summary);
+    }
+    if (const std::string drop_summary = confirm_drop_stats.format_summary_cn(); !drop_summary.empty()) {
+        detail::emit_info(ctx, drop_summary);
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"

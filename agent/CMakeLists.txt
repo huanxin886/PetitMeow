@@ -349,10 +349,12 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/pond/pond_vision_filters.cpp
     src/tasks/fishing/pond/pond_config_guard.cpp
     src/tasks/fishing/pond/pond_preamble_step.cpp
+    src/tasks/fishing/pond/pond_watch_reuse.cpp
     src/tasks/fishing/pond/pond_align_stall.cpp
     src/tasks/fishing/pond/pond_route_resolve.cpp
     src/tasks/fishing/pond/pond_fish_confirm.cpp
     src/tasks/fishing/pond/pond_cast_aim.cpp
+    src/tasks/fishing/pond/pond_cast_aim_recovery.cpp
     src/tasks/fishing/pond/pond_reel_post.cpp
     src/tasks/fishing/pond/pond_cruise_step.cpp
     src/tasks/fishing/pond/pond_inner_bank_mask.cpp
@@ -1012,4 +1014,10 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_aim_recovery_p0 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
     # 鱼塘高吞吐移植 Commit C：Run 82 取消前拖入红球取消区状态机离线单测
     petit_add_host_test(test_aim_cancel_r82 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit D：白线可达带、拐角守卫与水侧法线钳制 P1 离线单测
+    petit_add_host_test(test_pond_p1_fixes INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
+    # 鱼塘高吞吐移植 Commit D：R24 Walk1/2/4/5 与 R28 统一热调参覆写/越界诊断回归单测（Part 1）
+    petit_add_host_test(test_pond_r24_opt_part1 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit D：预转向、限幅自愈、多鱼换鱼与 Run 67-81 复用/ONNX 门控回归单测（Part 2）
+    petit_add_host_test(test_pond_r24_opt_part2 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
 endif()

@@ -76,7 +76,8 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     const ImageView safe_water =
         protected_water.empty() ? active_scene.water.mask_small.view() : protected_water.view();
     LineObservation move_step = step;
-    // 水体侧几何不变量校验：若水体落在 -locked_water_side 则立刻翻转 ±180°，消灭拐角 +180/-180 乒乓拉扯与掉头逆行。
+    // 水体侧几何不变量校验：连续 2 帧判错且距上次翻转 >=2.5s 才放行 180° 翻转，消除单帧噪声连环振荡。
+    bool water_side_flip_pending = false;
     if (cfg.route_material == "white_line" && !guiding_back && !bypass_step_active &&
         move_step.status == RouteStatus::Follow && locked_water_side != 0 && !safe_water.empty()) {
         const double step_feet_x_720 = static_cast<double>(move_step.feet.x) / std::max(0.25, cur_scale);
@@ -85,7 +86,8 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         const double fixed_angle = enforce_pond_water_side_angle_720(
             safe_water, geometry, cur_scale, step_feet_x_720, step_feet_y_720,
             move_step.angle, locked_water_side, &arm_flipped);
-        if (arm_flipped) {
+        const double flip_now_s = ctx.clock->now_s();
+        if (water_side_flip_guard.observe(flip_now_s, arm_flipped)) {
             constexpr double kRadToDeg = 180.0 / std::numbers::pi;
             const int old_err_deg = static_cast<int>(std::lround(
                 std::remainder(move_step.angle - kHeadingForward, 2.0 * std::numbers::pi) * kRadToDeg));
@@ -93,11 +95,22 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 std::remainder(fixed_angle - kHeadingForward, 2.0 * std::numbers::pi) * kRadToDeg));
             move_step.angle = fixed_angle;
             move_step.heading = std::remainder(move_step.heading + std::numbers::pi, 2.0 * std::numbers::pi);
+            corner_turn_guard.record_180_flip(flip_now_s);
+            corner_gate.cooldown_until_s = std::max(corner_gate.cooldown_until_s, flip_now_s + 1.25);
+            corner_gate.post_turn_forward_steps = std::max(corner_gate.post_turn_forward_steps, 2);
             detail::emit_info(
                 ctx,
                 std::string("白线航向与固定保水侧反向，已翻转 180° 对齐前进臂（偏角 ") +
                     std::to_string(old_err_deg) + "° -> " + std::to_string(new_err_deg) + "°）");
+        } else if (arm_flipped) {
+            // Run 47-A：首拍已检出保水侧反向但尚在 2 拍防抖等待期时，挂起本拍拐角校准转镜并稳直前行。
+            water_side_flip_pending = true;
+            if (std::abs(std::remainder(move_step.angle - kHeadingForward, 2.0 * std::numbers::pi)) > 2.1) {
+                move_step.angle = kHeadingForward;
+            }
         }
+    } else {
+        water_side_flip_guard.reset_streak();
     }
     bool water_edge_nudged = false;
     // 白线鱼塘岸边有实体碰撞不会落水，严禁在白线巡逻期间触发水缘避让扭偏或降速；
@@ -136,11 +149,47 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
             petit::common::wrap_rad_pi(move_step.heading - kHeadingForward) * kRadToDeg;
         const double fwd_err_deg =
             petit::common::wrap_rad_pi(move_step.angle - kHeadingForward) * kRadToDeg;
-        const double corner_trigger_deg = (gate.burst_steps > 0) ? 50.0 : 44.0;
-        const bool need_stop_turn =
-            !gate.in_cooldown(now_corner_s) && std::abs(heading_err_deg) > corner_trigger_deg;
+        const double corner_trigger_deg = (gate.burst_steps > 0) ? 56.0 : 48.0;
+        const bool in_corner_cooldown = gate.in_cooldown(now_corner_s);
+        // 若已恢复直道对齐（|heading_err_deg| < 25° 且距上次转镜 >= 3.5s），再清零连转拍数与暂缓计数。
+        if (std::abs(heading_err_deg) < 25.0) {
+            if (gate.burst_steps > 0 && (now_corner_s - gate.last_turn_s) >= 3.5) {
+                gate.burst_steps = 0;
+                gate.burst_deg = 0.0;
+            }
+            if (!ts.vertex_deferred_this_tick) {
+                corner_turn_defer_ticks = 0;
+            }
+        }
+        const bool raw_need_stop_turn =
+            !in_corner_cooldown && !water_side_flip_pending && std::abs(heading_err_deg) > corner_trigger_deg;
+        // Run 38：仅普通近岸预制动在切向偏角 <= corner_defer_max_heading_err_deg（默认 55°）时暂缓。
+        const bool defer_stop_turn_for_fish =
+            raw_need_stop_turn &&
+            (ahead_fish_slowdown_ticks > 0 &&
+             std::abs(heading_err_deg) <= std::clamp(hot_tuning.corner_defer_max_heading_err_deg, 20.0, 105.0)) &&
+            corner_turn_defer_ticks < 2;
+        if (defer_stop_turn_for_fish) {
+            ++corner_turn_defer_ticks;
+            move_step.bend = true;
+            detail::emit_info(
+                ctx, std::string("近岸预制动/红球补钓保护期暂缓拐角校准转镜（") +
+                         std::to_string(corner_turn_defer_ticks) + "/2 拍，切向偏角 " +
+                         std::to_string(static_cast<int>(std::lround(heading_err_deg))) + "°）");
+        }
+        const bool need_stop_turn = raw_need_stop_turn && !defer_stop_turn_for_fish;
         if (need_stop_turn) {
-            if (gate.burst_exhausted()) {
+            double planned_turn_deg = heading_err_deg;
+            if (std::abs(planned_turn_deg) >= 165.0) {
+                const int locked_turn_sign =
+                    (gate.last_turn_sign != 0) ? gate.last_turn_sign : -locked_water_side;
+                planned_turn_deg = static_cast<double>(locked_turn_sign) * 90.0;
+            } else if (std::abs(planned_turn_deg) > 135.0) {
+                planned_turn_deg = (planned_turn_deg >= 0.0 ? 1.0 : -1.0) * 90.0;
+            } else {
+                planned_turn_deg = std::clamp(planned_turn_deg, -95.0, 95.0);
+            }
+            if (should_block_pond_corner_turn_burst(gate.burst_steps, gate.burst_deg, planned_turn_deg)) {
                 detail::emit_info(
                     ctx,
                     std::string("拐角停步转镜已达单弯上限（连转 ") +
@@ -156,48 +205,106 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
             } else {
                 ++running_mode_backward_blocks;
                 release_sprint_hold(TouchReleaseReason::Interact);
-                double turn_deg = heading_err_deg;
-                if (std::abs(turn_deg) >= 165.0) {
-                    const int locked_turn_sign =
-                        (gate.last_turn_sign != 0) ? gate.last_turn_sign : -locked_water_side;
-                    turn_deg = static_cast<double>(locked_turn_sign) * 90.0;
-                } else if (std::abs(turn_deg) > 135.0) {
-                    turn_deg = (turn_deg >= 0.0 ? 1.0 : -1.0) * 90.0;
-                } else {
-                    turn_deg = std::clamp(turn_deg, -95.0, 95.0);
-                }
+                const double turn_deg = planned_turn_deg;
                 const double yaw_dx = nav::compute_linear_yaw_dx_720(turn_deg, 105.0, 1.89);
                 const int cand_turn_sign = (yaw_dx > 0.0) ? 1 : (yaw_dx < 0.0 ? -1 : 0);
-                if (std::abs(yaw_dx) >= 20.0 &&
-                    !gate.is_bounce_blocked(cand_turn_sign, now_corner_s, /*current_step=*/0)) {
-                    gate.record_turn(cand_turn_sign, now_corner_s, /*current_step=*/0, std::abs(turn_deg));
+                const bool concave_confirmed =
+                    corner_turn_guard.confirm_concave_turn(now_corner_s, cand_turn_sign, locked_water_side);
+                if (!concave_confirmed) {
                     detail::emit_info(
-                        ctx,
-                        std::string("拐角停步单次校准转镜（切向偏角 ") +
-                            std::to_string(static_cast<int>(std::lround(heading_err_deg))) +
-                            "°，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) +
-                            "，第 " + std::to_string(gate.burst_steps) +
-                            "/2 拍，保水" + (locked_water_side < 0 ? "左侧" : "右侧") + "）");
-                    nav::drag_camera_yaw_calibrated(
-                        stick, turn_deg, 105.0, 1.89,
-                        [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
-                        [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
-                    apply_camera_yaw_rotation(turn_deg);
-                    if (std::abs(turn_deg) >= 45.0) {
-                        fail_skip_zone.clear();
+                        ctx, std::string("拐角检测到水体侧反弯（切向偏角 ") +
+                                 std::to_string(static_cast<int>(std::lround(heading_err_deg))) +
+                                 "°），首帧暂缓转镜防单帧噪声误转入水");
+                    move_step.bend = true;
+                    const double hold_err_deg =
+                        (std::abs(fwd_err_deg) > 120.0)
+                            ? (static_cast<double>(-locked_water_side) * 12.0)
+                            : std::clamp(fwd_err_deg, -18.0, 18.0);
+                    move_step.angle = kHeadingForward + hold_err_deg * (std::numbers::pi / 180.0);
+                } else {
+                    const bool severe_overshoot_recovery = (std::abs(heading_err_deg) >= 115.0);
+                    const auto guard_block = corner_turn_guard.evaluate_with_recovery(
+                        now_corner_s, cand_turn_sign, locked_water_side, severe_overshoot_recovery);
+                    const bool bounce_locked = (guard_block != PondCornerTurnBlockReason::Allowed);
+                    if (std::abs(yaw_dx) >= 20.0 && !bounce_locked) {
+                        gate.record_turn(cand_turn_sign, now_corner_s, /*current_step=*/0, std::abs(turn_deg));
+                        gate.post_turn_forward_steps = std::clamp(hot_tuning.corner_turn_post_steps, 1, 4);
+                        detail::emit_info(
+                            ctx,
+                            std::string("拐角停步单次校准转镜（切向偏角 ") +
+                                std::to_string(static_cast<int>(std::lround(heading_err_deg))) +
+                                "°，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) +
+                                "，第 " + std::to_string(gate.burst_steps) +
+                                "/2 拍，保水" + (locked_water_side < 0 ? "左侧" : "右侧") + "）");
+                        nav::drag_camera_yaw_calibrated(
+                            stick, turn_deg, 105.0, 1.89,
+                            [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
+                            [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
+                        apply_camera_yaw_rotation(turn_deg);
+                        if (std::abs(turn_deg) >= 35.0) {
+                            fail_skip_zone.clear();
+                            skip_zone_walk_steps = 0;
+                        }
+                        const double post_turn_now_s = ctx.clock->now_s();
+                        corner_turn_defer_ticks = 0;
+                        water_side_flip_guard.reset_streak();
+                        corner_turn_guard.record_turn(post_turn_now_s, cand_turn_sign);
+                        gate.refresh_cooldown(
+                            post_turn_now_s, std::clamp(hot_tuning.corner_turn_cooldown_s, 0.20, 1.20));
+                        last_water_cam_align_s = post_turn_now_s;
+                        need_water_cam_realign = false;
+                        water_cam_tracker.reset();
+                        early_water_fish_braked = false;
+                        ctx.clock->sleep_s(0.04);
+                        return PondFlow::ContinueTick;
+                    } else if (bounce_locked) {
+                        const char* block_cn =
+                            (guard_block == PondCornerTurnBlockReason::BounceReversed)
+                                ? "7.5s内反向回转"
+                                : ((guard_block == PondCornerTurnBlockReason::BurstWindowLimit)
+                                       ? "12s内连转达上限"
+                                       : "180°翻转后冷却");
+                        detail::emit_info(
+                            ctx, std::string("拐角校准转镜触发防震荡保护（") + block_cn +
+                                     "，切向偏角 " + std::to_string(static_cast<int>(std::lround(heading_err_deg))) +
+                                     "°），强制正前迈步脱离拐角");
+                        gate.burst_steps = 0;
+                        gate.burst_deg = 0.0;
+                        gate.cooldown_until_s =
+                            std::max(gate.cooldown_until_s, now_corner_s + hot_tuning.corner_bounce_cooldown_s);
+                        gate.post_turn_forward_steps =
+                            std::max(gate.post_turn_forward_steps, hot_tuning.corner_bounce_forward_steps);
+                        const double escape_err_deg =
+                            (std::abs(fwd_err_deg) > 120.0)
+                                ? (static_cast<double>(-locked_water_side) * 12.0)
+                                : std::clamp(fwd_err_deg, -18.0, 18.0);
+                        move_step.angle = kHeadingForward + escape_err_deg * (std::numbers::pi / 180.0);
+                        // Run 28：窄堤拐角防震荡直接迈出单次果断脱角步（默认 320ms@0.72）。
+                        if (hot_tuning.corner_bounce_escape_step_s > 0.01 &&
+                            !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                            release_sprint_hold(TouchReleaseReason::NormalHold);
+                            if (stick.step_move(move_step.angle, 0.72, hot_tuning.corner_bounce_escape_step_s,
+                                                /*release_after=*/true)) {
+                                last_move_angle = move_step.angle;
+                                clear_motion_anchor();
+                                ctx.clock->sleep_s(0.04);
+                                return PondFlow::ContinueTick;
+                            }
+                        }
                     }
-                    const double post_turn_now_s = ctx.clock->now_s();
-                    gate.refresh_cooldown(post_turn_now_s, /*override_cooldown_s=*/0.90);
-                    last_water_cam_align_s = post_turn_now_s;
-                    need_water_cam_realign = false;
-                    water_cam_tracker.reset();
-                    // 停步转镜后等待 1 帧镜头画面稳定。
-                    ctx.clock->sleep_s(0.04);
-                    return PondFlow::ContinueTick;
                 }
             }
         } else {
-            gate.on_straight_step(std::abs(heading_err_deg), 25.0, 18.0);
+            if (std::abs(heading_err_deg) < 35.0) {
+                corner_turn_guard.reset_concave_confirm();
+            }
+            if (gate.post_turn_forward_steps > 0) {
+                --gate.post_turn_forward_steps;
+            } else if (corner_turn_guard.observe_straight_aligned(now_corner_s, std::abs(heading_err_deg))) {
+                gate.burst_steps = 0;
+                gate.burst_deg = 0.0;
+                gate.last_turn_sign = 0;
+            }
             // 正常巡逻摇杆始终保持正前（仅 ±18° 居中防偏微调），严禁用摇杆在拐角转弯。
             const double clamped_err =
                 (std::abs(fwd_err_deg) > 120.0)
@@ -220,8 +327,21 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     const bool continuous_hold = stick.is_multitouch();
     const bool gentle_mode =
         move_step.bend || upcoming_corner || pivot_turn_active || guiding_back || canopy_coasting ||
-        bypass_step_active || water_edge_nudged;
-    const bool want_sprint = cfg.enable_sprint && continuous_hold && !gentle_mode && dead_end_ticks == 0;
+        bypass_step_active || water_edge_nudged || (ahead_fish_slowdown_ticks > 0);
+    const double sprint_heading_err_deg =
+        std::remainder(move_step.heading - kHeadingForward, 2.0 * std::numbers::pi) * (180.0 / std::numbers::pi);
+    const double sprint_now_s = ctx.clock->now_s();
+    const bool in_corner_cooldown_sprint = corner_gate.in_cooldown(sprint_now_s);
+    // 直岸安全疾跑：在 !move_step.bend / !upcoming_corner / 非拐角冷却 / 无前方近岸预警鱼的严格前提下，
+    // 允许直线偏角 <= 28.0° 开启自动疾跑（适配钓后轻偏视角直岸转场）。
+    const bool straight_sprint_safe =
+        (cfg.route_material != "white_line") ||
+        (!in_corner_cooldown_sprint && std::abs(sprint_heading_err_deg) <= 28.0);
+    const bool want_sprint =
+        cfg.enable_sprint && continuous_hold && !gentle_mode && straight_sprint_safe &&
+        !in_corner_cooldown_sprint &&
+        (sprint_now_s >= recent_too_far_no_sprint_until_s) &&
+        dead_end_ticks == 0;
     const bool step_visual_sprinting =
         want_sprint ? detect_is_sprinting(step_frame, *ctx.mapper) : false;
     if (before_step.empty() || bypass_step_active || guiding_back ||
@@ -233,6 +353,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     last_move_angle = move_step.angle;
     last_move_mag = gentle_mode ? 0.86 : 1.0;
     bool slewed_camera_this_tick = false;
+    bool ahead_warn_set_in_cruise = false;
     auto nav_metric = route_metrics.measure(RoutePhase::Navigation);
     const double pond_nav_t0 = ctx.clock->now_s();
     if (continuous_hold) {
@@ -331,7 +452,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         const double sprint_dur_s = nav_profile.sprint_step_dur_s;
         const double gentle_slice_s =
             (tuning.cruise_step_s > 0.0)
-                ? std::min(bend_dur_s, tuning.cruise_step_s)
+                ? std::min(std::max(bend_dur_s, 0.16), tuning.cruise_step_s)
                 : ((cfg.route_material == "white_line" && tuning.water_watch_enabled)
                        ? std::max(bend_dur_s, 0.28)
                        : bend_dur_s);
@@ -362,19 +483,32 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 if (!route_frame_changed(step_frame, watch_cap.value.view())) {
                     continue;
                 }
+                bool watch_ahead_warn = false;
                 if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),
-                                          move_step.feet)) {
+                                          move_step.feet, &watch_ahead_warn)) {
                     release_sprint_hold(TouchReleaseReason::Interact);
+                    clear_motion_anchor();
                     early_water_fish_braked = true;
                     PETIT_DBG_LOG(ctx, "[水体连续找鱼] 巡航切片中命中水中鱼影，立即松杆刹停");
                     break;
                 }
+                if (watch_ahead_warn) {
+                    if (stick.last_visual_sprinting()) {
+                        release_sprint_hold(TouchReleaseReason::NormalHold);
+                    }
+                    stick.set_sprinting_state(false);
+                    ahead_fish_slowdown_ticks = std::max(ahead_fish_slowdown_ticks, 2);
+                    ahead_warn_set_in_cruise = true;
+                    PETIT_DBG_LOG(ctx, "[水体连续找鱼] 巡航切片发现本侧前方近岸预警鱼，立即断疾跑切入缓步接鱼");
+                    break;
+                }
             }
         }
-        // 多指连续持杆下正常弯道（move_step.bend）与白线水缘微调不再每拍松杆（避免 400ms 推理期原地刹车），
-        // 仅原地 pivot 或非白线水缘避让触发时松杆保安全。
+        // 多指连续持杆下正常弯道与白线水缘微调不再每拍松杆；
+        // 原地 pivot、脱线重获（guiding_back）、避障脱困（bypass_step_active）或非白线水缘避让必须步后松杆防过冲。
         const bool need_release_after_step =
-            pivot_turn_active || (water_edge_nudged && cfg.route_material != "white_line");
+            pivot_turn_active || guiding_back || bypass_step_active ||
+            (water_edge_nudged && cfg.route_material != "white_line");
         if (need_release_after_step && stick.is_move_held()) {
             release_sprint_hold(TouchReleaseReason::NormalHold);
         }
@@ -397,6 +531,20 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     if (!guiding_back && !bypass_step_active && move_step.status == RouteStatus::Follow) {
         ++running_mode_lap_move_steps;
         maybe_count_running_lap();
+        if (fail_skip_zone.size() > 0) {
+            ++skip_zone_walk_steps;
+            if (skip_zone_walk_steps >= 3) {
+                fail_skip_zone.clear();
+                skip_zone_walk_steps = 0;
+                PETIT_DBG_LOG(ctx, "[跳过区自动失效] 沿线正常直行满 3 步已换站位，清空旧屏幕跳过区");
+            }
+        }
+    }
+    if (ahead_fish_slowdown_ticks > 0 && !ahead_warn_set_in_cruise) {
+        --ahead_fish_slowdown_ticks;
+    }
+    if (red_retry_protect_ticks > 0) {
+        --red_retry_protect_ticks;
     }
     if (!continuous_hold) {
         ctx.clock->sleep_s(0.10);

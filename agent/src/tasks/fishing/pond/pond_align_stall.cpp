@@ -21,24 +21,8 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     auto& cur_feet = ts.cur_feet;
     auto& bypass_step_active = ts.bypass_step_active;
 
-    // 在执行 ~350-500ms 重型 inland_seg 之前，先用上一帧水体掩膜跑 ~5-15ms 轻量水体鱼影算法：
-    // 若正在正常巡航且水面已出现可达鱼影，立刻松杆刹停，避免边跑边分割导致 180-250px 过冲丢鱼；
-    // 处于回线恢复中（guide_back_steps > 0）时默认先完成回线，可通过热重载配置调整。
-    if (stick.is_move_held() && !skip_search_once &&
-        (tuning.water_watch_during_guide_back || guide_back_steps == 0) &&
-        last_valid_water_scene.has_value() &&
-        water_watch_sees_fish(frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                              route_feet(*ctx.mapper))) {
-        release_sprint_hold(TouchReleaseReason::Interact);
-        early_water_fish_braked = true;
-        PETIT_DBG_LOG(ctx, "[水体连续找鱼] 分割前命中水中鱼影，立即松杆刹停");
-    }
-
-    // budget == 1 严守串行：每帧先 1 核跑 4 类 inland_seg 拿到白线、水域与耕土，达标后再串行跑 fish_det。
-    ts.scene = segment_frame(frame);
-    ts.route = observe_pond_route(frame, heading, ts.scene);
-    ts.scene_water_view = pond_scene_water_valid(ts.scene) ? ts.scene.water.mask_small.view() : ImageView{};
-    cache_water_scene(ts.scene, ts.route.mask.view());
+    // 分割前 ONNX/CV 预刹、钓后同机位零位移缓存复用、白线同帧融合去重观测与水体场景缓存。
+    prepare_frame_scene_and_watch(ts);
     ts.cur_scale = ctx.mapper->scale();
     ts.cur_feet = route_feet(*ctx.mapper);
     const double cur_feet_x_720 = static_cast<double>(cur_feet.x) / std::max(0.25, cur_scale);
@@ -166,11 +150,13 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     auto pick_follow_route_from_candidates = [&](const double* candidates,
                                                  std::size_t count,
                                                  bool allow_side_fallback,
-                                                 double max_turn_rad = 0.0) -> CandidateFollowPick {
+                                                 double max_turn_rad = 0.0,
+                                                 double max_fallback_fwd_err_deg = 180.0) -> CandidateFollowPick {
         CandidateFollowPick pick{};
         std::optional<LineObservation> fallback_follow;
+        double best_fb_fwd_err_deg = max_fallback_fwd_err_deg;
         for (std::size_t i = 0; i < count; ++i) {
-            auto resolved = observe_pond_route(frame, candidates[i], scene);
+            auto resolved = observe_pond_route(frame, candidates[i], scene, &ts.frame_cv_wl_cache);
             if (resolved.status != RouteStatus::Follow) {
                 continue;
             }
@@ -188,8 +174,18 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 pick.preserved_water_side = true;
                 return pick;
             }
-            if (allow_side_fallback && !fallback_follow.has_value()) {
-                fallback_follow = std::move(resolved);
+            if (allow_side_fallback) {
+                if (max_fallback_fwd_err_deg < 179.0) {
+                    const double resolved_fwd_err_deg =
+                        std::abs(std::remainder(resolved.heading - kHeadingForward, 2.0 * std::numbers::pi) *
+                                 (180.0 / std::numbers::pi));
+                    if (resolved_fwd_err_deg <= best_fb_fwd_err_deg) {
+                        best_fb_fwd_err_deg = resolved_fwd_err_deg;
+                        fallback_follow = std::move(resolved);
+                    }
+                } else if (!fallback_follow.has_value()) {
+                    fallback_follow = std::move(resolved);
+                }
             }
         }
         if (allow_side_fallback && fallback_follow.has_value()) {
@@ -258,8 +254,9 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 std::remainder(-std::numbers::pi * 0.5 - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
                                2.0 * std::numbers::pi),
             };
+            // Run 33：绝不把 >125° 反向臂（如 +176°）收入 fallback_follow，避免钓后原地错转 90° 触发连转失线。
             auto pick = pick_follow_route_from_candidates(
-                cand_headings, std::size(cand_headings), route.status != RouteStatus::Follow);
+                cand_headings, std::size(cand_headings), route.status != RouteStatus::Follow, 0.0, 125.0);
             if (pick.route.has_value()) {
                 route = std::move(*pick.route);
                 heading = route.heading;
@@ -286,8 +283,10 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             std::remainder(heading - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
                            2.0 * std::numbers::pi),
         };
+        // Run 47-A：已锁定保水侧时，严禁兜底采纳偏离正前 >125° 的反向臂（防止反向臂诱发 -90° 面墙转镜大折返）。
         auto pick = pick_follow_route_from_candidates(
-            cand_headings, std::size(cand_headings), /*allow_side_fallback=*/true);
+            cand_headings, std::size(cand_headings), /*allow_side_fallback=*/true,
+            0.0, (locked_water_side != 0) ? 125.0 : 180.0);
         if (pick.route.has_value()) {
             route = std::move(*pick.route);
             heading = route.heading;
@@ -365,6 +364,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
         if (dry_side != 0 && remaining_budget > 0) {
             release_sprint_hold(TouchReleaseReason::Risk);
             stall_heal_stage = StallHealStage::Bypassing;
+            stall_bypass_wrap_after_backout = false;
             stall_bypass_side = dry_side;
             stall_bypass_base_angle = last_move_angle;
             stall_bypass_remaining = remaining_budget;
@@ -409,6 +409,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 release_sprint_hold(TouchReleaseReason::Risk);
                 stall_heal_stage = StallHealStage::Bypassing;
                 stall_bypass_backout_tried = true;
+                stall_bypass_wrap_after_backout = false;
                 stall_bypass_narrow_rim = narrow_rim_fallback;
                 stall_bypass_side = 1;
                 stall_bypass_base_angle = *backout_ang;
@@ -442,11 +443,19 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
 
     // 执行有界无水侧正交绕障微步（全部候选角逐一过严格涉水校验，完成后自然回归路线/回线重获）。
     if (stall_bypass_remaining > 0) {
+        const PondBypassStepMode step_mode = select_pond_bypass_step_mode(
+            stall_bypass_backout_tried, stall_bypass_wrap_after_backout, stall_bypass_remaining);
         const bool final_wrap_step = (stall_bypass_remaining == 1) || stall_bypass_backout_tried;
         std::optional<double> chosen_ang;
-        if (stall_bypass_backout_tried &&
-            (stall_bypass_narrow_rim ||
-             !ray_hits_water(scene_water_view, geometry, cur_feet, stall_bypass_base_angle, cur_scale, false))) {
+        if (step_mode == PondBypassStepMode::WrapAroundOriginalAfterBackout) {
+            const double orig_forward_ang =
+                std::remainder(stall_bypass_base_angle + std::numbers::pi, 2.0 * std::numbers::pi);
+            chosen_ang = pick_dry_bypass_angle(
+                scene_water_view, geometry, cur_feet, orig_forward_ang,
+                stall_bypass_side, /*final_wrap_step=*/true, cur_scale);
+        } else if (step_mode == PondBypassStepMode::BackoutDirect &&
+                   (stall_bypass_narrow_rim ||
+                    !ray_hits_water(scene_water_view, geometry, cur_feet, stall_bypass_base_angle, cur_scale, false))) {
             chosen_ang = stall_bypass_base_angle;
         } else {
             chosen_ang = pick_dry_bypass_angle(
@@ -494,16 +503,21 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                 if (ray_hits_water(scene_water_view, geometry, cur_feet, route.angle, cur_scale, false)) {
                     forward_blocked_now = true;
                 } else if (route.bend && cfg.route_material == "white_line") {
-                    Image check_wl;
+                    ImageView check_wl_view;
+                    Image check_wl_local;
                     if (!scene.white_line_mask.empty() || !scene.soil_mask.empty()) {
-                        check_wl = nav::fuse_all_day_white_line_mask(
-                            frame, scene.white_line_mask.view(), scene_water_view,
-                            ctx.mapper, scene.soil_mask.view());
+                        if (ts.frame_cv_wl_cache.empty()) {
+                            ts.frame_cv_wl_cache = nav::fuse_all_day_white_line_mask(
+                                frame, scene.white_line_mask.view(), scene_water_view,
+                                ctx.mapper, scene.soil_mask.view());
+                        }
+                        check_wl_view = ts.frame_cv_wl_cache.view();
                     } else {
-                        check_wl = nav::extract_adaptive_white_line_ridge(frame, scene_water_view, ctx.mapper);
+                        check_wl_local = nav::extract_adaptive_white_line_ridge(frame, scene_water_view, ctx.mapper);
+                        check_wl_view = check_wl_local.view();
                     }
-                    if (!check_wl.empty() &&
-                        !has_forward_route_continuation(check_wl.view(), route.nearest, route.heading, cur_scale)) {
+                    if (!check_wl_view.empty() &&
+                        !has_forward_route_continuation(check_wl_view, route.nearest, route.heading, cur_scale)) {
                         forward_blocked_now = true;
                     }
                 }
@@ -532,7 +546,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                         /*max_turn_rad=*/2.10)
                         .route;
                 if (!best_alt.has_value() && same_spot_ping_pong >= 2) {
-                    const auto rev_r = observe_pond_route(frame, *recent_gb_angle, scene);
+                    const auto rev_r = observe_pond_route(frame, *recent_gb_angle, scene, &ts.frame_cv_wl_cache);
                     if (rev_r.status == RouteStatus::Follow &&
                         !ray_hits_water(scene_water_view, geometry, cur_feet, rev_r.angle, cur_scale, false)) {
                         best_alt = rev_r;

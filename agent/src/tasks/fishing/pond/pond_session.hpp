@@ -59,12 +59,12 @@ constexpr double kPondTopDownDegPerPx720 = 0.48;
 
 inline nav::CornerTurnGateConfig make_pond_corner_turn_gate_config() noexcept {
     nav::CornerTurnGateConfig cfg{};
-    cfg.cooldown_s = 0.90;
-    cfg.opposite_bounce_lock_s = 4.0;
+    cfg.cooldown_s = 0.65;
+    cfg.opposite_bounce_lock_s = 7.5;
     cfg.opposite_bounce_min_steps = 0;
     cfg.repeat_spot_min_steps = 0;
-    cfg.post_turn_exit_steps = 3;
-    cfg.burst_reset_window_s = 4.2;
+    cfg.post_turn_exit_steps = 2;
+    cfg.burst_reset_window_s = 8.5;
     cfg.max_burst_steps = 2;
     cfg.max_burst_deg = 135.0;
     return cfg;
@@ -128,6 +128,18 @@ bool try_mobile_safe_overlay_dismiss_with_fp(TaskContext& ctx,
                                              services::OverlayGuard& ov_guard,
                                              const services::GuardPolicy& policy);
 double fish_score_pct(const FishShadow& fish) noexcept;
+std::optional<Point> resolve_dry_bank_single_shore_feet(const ImageView& water,
+                                                        const ImageView& route,
+                                                        Size scene_size,
+                                                        Point feet,
+                                                        Point target,
+                                                        double scale);
+bool pond_has_single_shore_from_dry_bank(const ImageView& water,
+                                         const ImageView& route,
+                                         Size scene_size,
+                                         Point feet,
+                                         Point target,
+                                         double scale);
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
                     const ImageView& route = {}, double cast_dist_hyst_720 = 0.0,
                     const PondNavProfile* nav_profile = nullptr);
@@ -178,9 +190,11 @@ private:
 struct PondTickState {
     Image frame_img;
     ImageView frame;
+    bool main_frame_fresh = false;
     bool pending_low_texture_verify = false;
     std::optional<bool> frame_rod_equipped;
     detail::PondSceneSegment scene{};
+    Image frame_cv_wl_cache;
     LineObservation route{};
     ImageView scene_water_view;
     double cur_scale = 1.0;
@@ -188,6 +202,9 @@ struct PondTickState {
     bool guiding_back = false;
     bool canopy_coasting = false;
     bool bypass_step_active = false;
+    bool vertex_deferred_this_tick = false;
+    std::optional<std::vector<FishShadow>> post_catch_pre_candidates;
+    std::optional<std::vector<FishShadow>> pre_turn_scanned_fish;
     std::optional<detail::PondSceneSegment> cached_after_scene;
     std::optional<LineObservation> cached_after_route;
 };
@@ -202,6 +219,28 @@ struct PondConfirmedCastCtx {
     std::vector<FishShadow> confirmed_fish;
     bool confirm_route_direct = false;
     bool confirm_route_usable = false;
+};
+
+// 单次锁鱼瞄准与同屏换鱼恢复共享上下文（贯通 pond_cast_aim.cpp 与 pond_cast_aim_recovery.cpp）。
+struct PondAimAttemptCtx {
+    PondConfirmedCastCtx& cc;
+    PondAimLiveAttemptState aim_live{};
+    double confirmed_fish_t = 0.0;
+    FishShadow tracked{};
+    Point initial_locked_pt{};
+    double initial_locked_t = 0.0;
+    Image last_live_frame;
+    Image pre_aim_frame;
+    detail::PondSceneSegment live_aim_scene{};
+
+    explicit PondAimAttemptCtx(PondConfirmedCastCtx& confirmed_ctx, double now_s)
+        : cc(confirmed_ctx),
+          confirmed_fish_t(now_s),
+          tracked(confirmed_ctx.locked),
+          initial_locked_pt(center(confirmed_ctx.locked)),
+          initial_locked_t(now_s),
+          last_live_frame(confirmed_ctx.confirm.value.clone()),
+          pre_aim_frame(confirmed_ctx.confirm.value.clone()) {}
 };
 
 struct PondPatrolSession {
@@ -226,9 +265,19 @@ struct PondPatrolSession {
     int last_inner_bank_rejoin_dx_720 = 0;
     PondCastGateStats cast_gate_stats{};
     PondFailSkipZone fail_skip_zone{};
+    int skip_zone_walk_steps = 0;
+    int ahead_fish_slowdown_ticks = 0;
+    int corner_turn_defer_ticks = 0;
+    int red_retry_protect_ticks = 0;
+    double recent_too_far_no_sprint_until_s = -1e9;
+    double last_ahead_slowdown_log_s = -1e9;
     PondSkipAuditTracker skip_audit{};
+    PondConfirmDropStats confirm_drop_stats{};
+    Image prev_main_frame;
     int wl_consec_red_knobs = 0;
     double wl_last_red_knob_t = -1e9;
+    int wl_consec_near_clamps = 0;
+    double wl_last_near_clamp_t = -1e9;
     double last_cast_gate_log_s = -1e9;
     PondFastAimWindow fast_aim_window{};
 
@@ -250,6 +299,8 @@ struct PondPatrolSession {
     int running_mode_lap_move_steps = 0, running_mode_laps = 0, running_mode_slew_count = 0;
     int running_mode_backward_blocks = 0;
     nav::CornerTurnGate corner_gate{make_pond_corner_turn_gate_config()};
+    PondCornerTurnGuard corner_turn_guard{};
+    PondWaterSideFlipGuard water_side_flip_guard{};
     detail::NoCatchAlertTracker pond_no_catch_alert{"PetitInlandLakeFishing", "pond"};
     bool moved = false, rod_select_attempted = false, rod_seen_once = false, has_prev_route = false;
     bool fishing_last_tick = false, skip_search_once = false, chain_fish_ready = false;
@@ -282,7 +333,8 @@ struct PondPatrolSession {
     PondReseatProgressGuard reseat_guard{};
     PondWaterCameraTracker water_cam_tracker{};
     bool need_water_cam_realign = true, just_water_cam_aligned = false, stall_bypass_backout_tried = false;
-    bool stall_bypass_narrow_rim = false, need_stall_reseat = false, need_stall_bypass_plan = false;
+    bool stall_bypass_wrap_after_backout = false, stall_bypass_narrow_rim = false;
+    bool need_stall_reseat = false, need_stall_bypass_plan = false;
     int stall_reseat_count = 0, stall_bypass_steps_total = 0, stall_bypass_remaining = 0;
     int stall_bypass_side = 0, stall_progress_confirm = 0;
     double last_water_cam_align_s = -1e9, stall_bypass_base_angle = kHeadingForward, stall_episode_since = 0.0;
@@ -309,14 +361,54 @@ struct PondPatrolSession {
 
     void fail(std::string code, std::string message);
     detail::PondSceneSegment segment_frame(const ImageView& fv) const;
-    LineObservation observe_pond_route(const ImageView& fv, double cur_heading, const detail::PondSceneSegment& sc);
+    LineObservation observe_pond_route(const ImageView& fv,
+                                       double cur_heading,
+                                       const detail::PondSceneSegment& sc,
+                                       Image* cv_fused_cache = nullptr);
     void clear_motion_anchor();
     void set_motion_anchor(const ImageView& img, const ImageView& water_m, double now_s, double move_ang);
     void maybe_hot_reload_tuning(bool force);
     void cache_water_scene(const detail::PondSceneSegment& src_scene, const ImageView& route_m);
-    bool water_watch_sees_fish(const ImageView& fv, const detail::PondSceneSegment& watch_scene,
-                               const ImageView& watch_route_m, Point watch_feet,
+    bool wl_fish_reachable_effective(const FishShadow& fish,
+                                     Point feet,
+                                     double scale,
+                                     const detail::PondSceneSegment& seg,
+                                     const ImageView& route_m) const;
+    PondCastGateDecision evaluate_pond_cast_gate_dry(const FishShadow& fish,
+                                                     Point feet,
+                                                     const detail::PondSceneSegment& seg,
+                                                     const ImageView& route_m,
+                                                     double scale) const;
+    bool water_watch_sees_fish(const ImageView& fv,
+                               const detail::PondSceneSegment& watch_scene,
+                               const ImageView& watch_route_m,
+                               Point watch_feet,
+                               bool* out_ahead_warn = nullptr,
                                bool bypass_enable_and_cooldown = false);
+    bool onnx_watch_sees_reachable_fish(const ImageView& fv,
+                                        const detail::PondSceneSegment& watch_scene,
+                                        const ImageView& watch_route_m,
+                                        Point watch_feet,
+                                        bool chain_relaxed,
+                                        std::vector<FishShadow>* out_candidates = nullptr);
+    void prepare_frame_scene_and_watch(PondTickState& ts);
+    PondFlow try_resolve_wl_corner_vertex(PondTickState& ts, const ImageView& reacquire_mask);
+    std::vector<FishShadow> detect_live_aim_fish(PondAimAttemptCtx& ac, const ImageView& fv);
+    bool authorize_pond_aim_release(PondAimAttemptCtx& ac, const ImageView& fv, Point bobber);
+    bool reacquire_fish_after_align(PondAimAttemptCtx& ac,
+                                    bool force_resegment = false,
+                                    bool resegment_on_retry = false,
+                                    bool relax_opp_dx = false,
+                                    bool* out_saw_any_raw_fish = nullptr);
+    LocalFishDetectFn make_pond_local_fish_fn(const PondAimAttemptCtx& ac) const;
+    AimCastOutcome invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
+                                           double base_timeout_s,
+                                           double& out_budget_s,
+                                           bool pass_player_feet = true);
+    void recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
+                                  AimCastOutcome& aim,
+                                  double aim_t0,
+                                  double aim_budget_s);
     void clear_stale_turn_state();
     void release_sprint_hold(TouchReleaseReason reason);
     void reset_guide_back_memory();

@@ -47,6 +47,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     ts.frame_img = std::move(cap.value);
     ts.frame = ts.frame_img.view();
     const auto frame = ts.frame;
+    const bool had_prev_main_frame = !prev_main_frame.empty();
+    ts.main_frame_fresh =
+        had_prev_main_frame && route_frame_changed(prev_main_frame.view(), frame);
+    prev_main_frame = ts.frame_img.clone();
     if (cfg.fishing.auto_jump && (ctx.clock->now_s() - last_auto_jump_s) >= 0.55 &&
         JumpPromptDetector::is_visible(frame, *ctx.mapper)) {
         (void)stick.tap_slot("jump_button", 0.04);
@@ -105,7 +109,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                 clear_motion_anchor();
             }
             const double stage_elapsed = observed_s - reliable_still_since;
-            const bool stage_stalled = (reliable_still >= 2 && stage_elapsed >= 0.9) || reliable_still >= 3;
+            const double min_stage_s =
+                (cfg.route_material == "white_line" && stall_heal_stage == StallHealStage::None) ? 0.70 : 0.90;
+            const bool stage_stalled = (reliable_still >= 2 && stage_elapsed >= min_stage_s) || reliable_still >= 3;
             if (stall_heal_stage == StallHealStage::None && stage_stalled) {
                 // 停滞自愈阶段 1：先标记待原位 reseat，延后至本帧通过遮挡/HUD/持竿与水体守卫后再执行。
                 need_stall_reseat = true;
@@ -123,10 +129,14 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                         if (cfg.route_material != "white_line" || locked_water_side == 0) {
                             heading = stall_bypass_base_angle;
                             stall_bypass_remaining = 2;
+                            stall_bypass_wrap_after_backout = false;
+                            stall_bypass_side = -stall_bypass_side;
                         } else {
-                            stall_bypass_remaining = 1;
+                            // 白线保水侧锁定下执行「第 1 步反向退离 + 第 2 步沿原阻塞前向向干侧斜绕」两步闭环，
+                            // 保持 stall_bypass_side 指向干侧不翻转，避免退离 1 步后再次直顶同一路缘连烧 5s+ 二次 reseat。
+                            stall_bypass_remaining = 2;
+                            stall_bypass_wrap_after_backout = true;
                         }
-                        stall_bypass_side = -stall_bypass_side;
                         reliable_still = 0;
                         reliable_still_since = observed_s;
                         release_sprint_hold(TouchReleaseReason::Risk);
@@ -166,7 +176,11 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             const double vo_norm_px = std::hypot(motion.vo_dx_px, motion.vo_dy_px);
             const double vo_norm_720 = vo_norm_px / std::max(0.25, ctx.mapper->scale());
             const bool real_step = reseat_guard.observe_moved(vo_norm_720);
-            if (!(stall_heal_stage == StallHealStage::Bypassing && stall_bypass_remaining == 0 && !real_step)) {
+            const bool npc_micro_jitter =
+                (cfg.route_material == "white_line" && stall_heal_stage == StallHealStage::None &&
+                 reliable_still > 0 && vo_norm_720 < 3.5);
+            if (!npc_micro_jitter &&
+                !(stall_heal_stage == StallHealStage::Bypassing && stall_bypass_remaining == 0 && !real_step)) {
                 reliable_still = 0;
             }
             low_texture_steps = 0;
@@ -210,6 +224,8 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         pivot_turn_active = false;
         turn_hint_sign = 0;
         turn_hint_ttl = 0;
+        corner_turn_defer_ticks = 0;
+        water_side_flip_guard.reset_streak();
         clear_motion_anchor();
         last_water_cam_align_s = -1e9;
         if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -298,15 +314,28 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     }
     ui_blocked_frames = 0;
     if (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
+        release_sprint_hold(TouchReleaseReason::Interact);
+        clear_motion_anchor();
+        reliable_still = 0;
         if (++non_idle_hud_ticks >= 2) {
             non_idle_hud_ticks = 0;
-            release_sprint_hold(TouchReleaseReason::Interact);
-            clear_motion_anchor();
-            reliable_still = 0;
+            // Run 34：收竿前先抓一帧新鲜画面二次确认仍为非空闲 HUD，避免旧线刚收回瞬间误点抛竿钮反甩空竿。
+            auto fresh_cap = ctx.frames->capture();
+            if (fresh_cap.ok() && !fresh_cap.value.empty() &&
+                ctx.hud_probe->is_idle_hud(fresh_cap.value.view(), *ctx.mapper)) {
+                return PondFlow::ContinueTick;
+            }
+            const ImageView retract_view =
+                (fresh_cap.ok() && !fresh_cap.value.empty()) ? fresh_cap.value.view() : frame;
             detail::emit_warn(ctx, "鱼塘巡逻检测到非空闲HUD（疑似残留鱼线），执行自动收竿恢复");
-            (void)retract_if_line_still_active(ctx, frame, 0.12);
+            (void)retract_if_line_still_active(ctx, retract_view, 0.12);
             return PondFlow::ContinueTick;
         }
+        // Run 34：首拍非空闲 HUD 绝不穿透至下方 ensure_rod_equipped 长按切工具栏（弱帧下会把单次收竿放大成死循环）。
+        if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+            ctx.clock->sleep_s(0.18);
+        }
+        return PondFlow::ContinueTick;
     } else {
         non_idle_hud_ticks = 0;
     }

@@ -555,7 +555,8 @@ double enforce_pond_water_side_angle_720(const ImageView& water_mask,
     }
 
     const double total_w = expected_w + wrong_w;
-    if (total_w >= 30.0 && wrong_w >= expected_w * 1.35) {
+    // Run 24 Walk-5：翻转门槛自 1.35× 提高至 1.60×，降低拐角双侧近似对称水体噪声触发假 180° 翻转概率。
+    if (total_w >= 30.0 && wrong_w >= expected_w * 1.60) {
         if (out_flipped != nullptr) {
             *out_flipped = true;
         }
@@ -599,31 +600,43 @@ bool detect_pond_upcoming_corner_720(const ImageView& line_mask,
         return line_mask.row(my)[mx] != 0;
     };
 
-    int far_hits = 0;
-    for (double f = 140.0; f <= 196.0; f += 8.0) {
-        for (double l = -28.0; l <= 28.0; l += 8.0) {
-            if (sample_hit(f, l)) {
-                ++far_hits;
+    auto count_fwd_hits = [&](double f0, double f1) noexcept -> int {
+        int hits = 0;
+        for (double f = f0; f <= f1; f += 8.0) {
+            for (double l = -28.0; l <= 28.0; l += 8.0) {
+                if (sample_hit(f, l)) {
+                    ++hits;
+                }
             }
         }
-    }
-    if (far_hits > 3) {
-        return false;
-    }
+        return hits;
+    };
+    auto max_side_arm_hits = [&](double f0, double f1) noexcept -> int {
+        int left_hits = 0;
+        int right_hits = 0;
+        for (double f = f0; f <= f1; f += 8.0) {
+            for (double l = 52.0; l <= 140.0; l += 8.0) {
+                if (sample_hit(f, -l)) {
+                    ++left_hits;
+                }
+                if (sample_hit(f, l)) {
+                    ++right_hits;
+                }
+            }
+        }
+        return std::max(left_hits, right_hits);
+    };
 
-    int left_hits = 0;
-    int right_hits = 0;
-    for (double f = 56.0; f <= 144.0; f += 8.0) {
-        for (double l = 52.0; l <= 140.0; l += 8.0) {
-            if (sample_hit(f, -l)) {
-                ++left_hits;
-            }
-            if (sample_hit(f, l)) {
-                ++right_hits;
-            }
-        }
+    // 1) 近距拐角（56~144px）：140~196px 正前方无直道白线延续且近距存在正交臂。
+    if (count_fwd_hits(140.0, 196.0) <= 3 && max_side_arm_hits(56.0, 144.0) >= 10) {
+        return true;
     }
-    return std::max(left_hits, right_hits) >= 10;
+    // 2) Run 24 Walk-5 远距前瞻（扩至 245px）：提前 ~0.4s 感知 128~196px 前方的 90° 拐点断疾跑，
+    //    要求更远端（208~245px）无直道延续且 128~196px 存在明显正交臂，防误伤直道或对岸远线遮蔽近弯。
+    if (count_fwd_hits(208.0, 245.0) <= 3 && max_side_arm_hits(128.0, 196.0) >= 10) {
+        return true;
+    }
+    return false;
 }
 
 }  // namespace petit
