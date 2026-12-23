@@ -79,7 +79,9 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 Point pt{};
             };
             std::vector<CancelRayCand> cands;
-            if (!canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0) {
+            const bool has_water_mask =
+                !canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0;
+            if (has_water_mask) {
                 const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
                 const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
                 auto is_dry_at = [&](double fx, double fy) -> bool {
@@ -94,13 +96,13 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                                               0, canal_mask_small.height() - 1);
                     return *canal_mask_small.ptr(mx, my) == 0;
                 };
-                // 8 向扫描距当前浮漂最近的可达陆地/墙面（连续 2 点无水），按相对摇杆实际有效拉回距离与屏缘截断评分。
+                // 8 向扫描距当前浮漂最近的可达陆地/墙面（延至 380px 覆盖宽池中心），按实际有效拉回距离与屏缘截断评分。
                 for (int i = 0; i < 8; ++i) {
                     const double cand_ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
                     const double ux = std::cos(cand_ang);
                     const double uy = std::sin(cand_ang);
                     double dry_dist = -1.0;
-                    for (double d720 = 28.0; d720 <= 260.0; d720 += 24.0) {
+                    for (double d720 = 28.0; d720 <= 380.0; d720 += 24.0) {
                         const bool d1 = is_dry_at(res.final_bobber.x + ux * d720 * s,
                                                   res.final_bobber.y + uy * d720 * s);
                         const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 32.0) * s,
@@ -111,7 +113,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                     }
                     if (dry_dist < 0.0) continue;
-                    const double req_stick_step = std::clamp((dry_dist + 75.0) / k_est, 110.0, 260.0);
+                    const double req_stick_step = std::clamp((dry_dist + 75.0) / k_est, 110.0, 320.0);
                     bool clipped = false;
                     double achieved_720 = 0.0;
                     const Point pt = make_clamped_pt(ux, uy, req_stick_step, clipped, achieved_720);
@@ -130,29 +132,41 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 for (std::size_t idx = 1; idx < cands.size(); ++idx) {
                     const double ang_diff =
                         std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
-                    if (ang_diff >= 1.0 &&
+                    if (ang_diff >= 0.75 &&
                         std::hypot(static_cast<double>(cands[idx].pt.x - cancel_pt.x),
                                    static_cast<double>(cands[idx].pt.y - cancel_pt.y)) >= 75.0 * s) {
                         secondary_cancel_pt = cands[idx].pt;
                         break;
                     }
                 }
+                // 有水陆掩膜但仅命中 1 个干岸方向时，沿该已验证干岸再深拉 +90px，严禁盲合成为左上开阔水面方向。
+                if (!secondary_cancel_pt.has_value()) {
+                    bool dummy_clip = false;
+                    double dummy_ach = 0.0;
+                    const Point deeper = make_clamped_pt(
+                        std::cos(cands.front().ang), std::sin(cands.front().ang), 360.0,
+                        dummy_clip, dummy_ach);
+                    if (std::hypot(static_cast<double>(deeper.x - cancel_pt.x),
+                                   static_cast<double>(deeper.y - cancel_pt.y)) >= 36.0 * s) {
+                        secondary_cancel_pt = deeper;
+                    }
+                }
             } else {
                 bool clipped = false;
                 double achieved_720 = 0.0;
                 cancel_pt = make_clamped_pt(std::cos(base_ang), std::sin(base_ang), 240.0, clipped, achieved_720);
-            }
-            if (!secondary_cancel_pt.has_value()) {
-                const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
-                const Point alt_pt{
-                    std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 280.0 : 220.0) * s)),
-                               drag_x0, drag_x1),
-                    std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 140.0 : 200.0) * s)),
-                               drag_y0, drag_y1),
-                };
-                if (std::hypot(static_cast<double>(alt_pt.x - cancel_pt.x),
-                               static_cast<double>(alt_pt.y - cancel_pt.y)) >= 80.0 * s) {
-                    secondary_cancel_pt = alt_pt;
+                if (!has_water_mask) {
+                    const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
+                    const Point alt_pt{
+                        std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 280.0 : 220.0) * s)),
+                                   drag_x0, drag_x1),
+                        std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 140.0 : 200.0) * s)),
+                                   drag_y0, drag_y1),
+                    };
+                    if (std::hypot(static_cast<double>(alt_pt.x - cancel_pt.x),
+                                   static_cast<double>(alt_pt.y - cancel_pt.y)) >= 80.0 * s) {
+                        secondary_cancel_pt = alt_pt;
+                    }
                 }
             }
             dynamic_dry_shore_cancel = true;

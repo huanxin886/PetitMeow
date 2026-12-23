@@ -327,14 +327,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
                     (nearby_d_720 <= 46.0) &&
                     (drift_720 <= eff_v037_release_max_drift_720);
+                const double nearby_dy_720 = std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s;
                 const bool inner_shore_edge_solid =
                     rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                     (rbh.ai_label == ReticleClass::Solid) && (rbh.ai_confidence >= 0.92) &&
+                    (nearby_dy_720 <= 42.0) &&
                     is_inner_shore_near_feet(rbh.center, Point{nearby->cx, nearby->cy}, nearby_d_720);
                 const double edge_sat_max_dist = resolve_edge_saturated_solid_max_dist_720(
-                    hot.solid_edge_saturated_max_dist_720,
-                    rbh.ai_confidence,
-                    std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s);
+                    hot.solid_edge_saturated_max_dist_720, rbh.ai_confidence, nearby_dy_720);
                 const double edge_sat_req_conf =
                     (nearby_d_720 > 62.0) ? 0.95 : ((nearby_d_720 > 52.0) ? 0.85 : 0.82);
                 const bool edge_sat_solid_geom_ok =
@@ -345,9 +345,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (rbh.ai_label == ReticleClass::Solid) &&
                     (((rbh.ai_confidence >= edge_sat_req_conf) && (nearby_d_720 <= edge_sat_max_dist)) ||
                      inner_shore_edge_solid);
-                // 物理顶边饱和检测：全屏解锁（420px）下浮漂可能先触碰游戏鱼竿真实极限距离而摇杆未达 420px；
-                // 若已执行 >=2 次微调（或 1 次微调已过稳定窗）但浮漂总位移 < 4px，标记 nudge_edge_saturated = true；
-                // 且在首微调尚未产生位移时禁止借 solid_protected_on_origin 抢跑放行。
+                // 物理顶边饱和检测：已微调但浮漂总位移 <4px 标记边沿饱和，且首微调未动前禁借 origin 抢跑。
                 const double total_nudge_move_720 = first_nudge_bobber.has_value()
                     ? (std::hypot(static_cast<double>(rbh.center.x - first_nudge_bobber->x),
                                   static_cast<double>(rbh.center.y - first_nudge_bobber->y)) / s)
@@ -362,8 +360,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 }
                 const bool nudge_unmoved_guard =
                     (v037_nudges >= 1) && first_nudge_bobber.has_value() && (total_nudge_move_720 < 4.0);
-                const double nearby_dy_720 =
-                    std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s;
+                // 当同帧已亲眼检出真实 nearby 鱼影时，origin 保护不得覆盖超宽距离或大纵向偏差（防切鱼伪速度误放空竿）。
+                const bool visible_origin_geom_ok =
+                    (nearby_d_720 <= hot.solid_wide_max_dist_720) && (nearby_dy_720 <= 36.0);
                 const bool zero_nudge_dy_ok = (nearby_dy_720 <= hot.solid_zero_nudge_max_dy_720);
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
@@ -381,7 +380,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             (!nudge_edge_saturated && rbh.ai_confidence >= 0.72 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
                             (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
                             (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                            (!nudge_edge_saturated && !nudge_unmoved_guard && solid_protected_on_origin) ||
+                            (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin) ||
                             inner_shore_edge_solid ||
                             (stick_pegged_or_sat && edge_sat_solid_geom_ok))
                          : (v037_nudges >= 1
@@ -389,7 +388,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                                   (!nudge_edge_saturated && !nudge_unmoved_guard && solid_protected_on_origin))
+                                   (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin))
                                 : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));

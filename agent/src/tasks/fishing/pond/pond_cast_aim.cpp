@@ -595,7 +595,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             }
         }
     }
-    if (!aligned_pushed && !last_cast_released_here && cfg.route_material == "white_line" &&
+    if (!aligned_pushed && cfg.route_material == "white_line" &&
         pond_scene_water_valid(confirmed_scene) && hot_tuning.shore_approach_trigger_px_720 > 0.0) {
         const std::optional<double> water_norm =
             (locked_water_side != 0)

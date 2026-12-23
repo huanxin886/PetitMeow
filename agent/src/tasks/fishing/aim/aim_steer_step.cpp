@@ -380,7 +380,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             return AimFlow::BreakLoop;
         }
         if (big_turn_or_flip) {
-            v040_extra_damp = (v040_dir_flips >= 2) ? 0.50 : 0.65;
+            v040_extra_damp = (v040_dir_flips >= 2) ? 0.42 : 0.60;
             if (!in_flight_moves.empty() && (now - in_flight_moves.back().ts) < 0.18) {
                 last_sent_dx = 0.0;
                 last_sent_dy = 0.0;

@@ -932,6 +932,74 @@ PETIT_TEST(Run90_PondDryCancel_PrimaryNoRedTriggersSecondaryDryFallback) {
     EXPECT_EQ(post_up_taps, 0);
 }
 
+// Run 91 测试：存在水陆掩膜且左上全为开阔水面、仅南岸为干地时，即使主方向未亮红，
+// 绝不允许盲目合成指向左上开阔水面 (-280,-140) 的二次拖拽（防 r=18 误抛入水）。
+PETIT_TEST(Run91_PondDryCancel_NeverSynthesizesOpenWaterFallbackWhenMaskExists) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 整片上方/左方全为水域 (y < 140 对应 720p y < 560)，仅最南边 y >= 560 为干地。
+    Image water_mask(320, 180, 1, 0);
+    for (int y = 0; y < 140; ++y) {
+        std::fill_n(water_mask.row(y), 320, std::uint8_t{255});
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{440, 360});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 440;
+        f.cy = 360;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{440, 360}, 0.20, 0.32, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 560});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+
+    // 验证所有取消拖拽均未向左上开阔水面 (x < cast_pt.x - 100 && y < cast_pt.y - 80) 盲拖。
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move") {
+            EXPECT_FALSE(ev.x < cast_pt.x - 100 && ev.y < cast_pt.y - 80);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
