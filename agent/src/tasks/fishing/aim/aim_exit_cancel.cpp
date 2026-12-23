@@ -232,10 +232,12 @@ bool AimSession::finalize_exit_release_or_cancel() {
         set_cancelled(AimCastStatus::CaptureFailed);
     } else if (res.clamped) {
         bool release_solid_clamped = false;
+        // Run 78 坐标系隔离：启用实时检鱼但全程未见过缩放帧真鱼时，严禁拿巡逻态 target_xy 与缩放后 final_bobber 直比放行。
+        const bool has_same_coord_fish_ref = !has_live_fish_fn || ever_saw_real_fish;
         const Point clamp_fish_ref =
             (res.final_fish.x > 0 && res.final_fish.y > 0) ? res.final_fish : target_xy;
         const double clamp_dist_720 =
-            (res.final_bobber.x > 0 && res.final_bobber.y > 0)
+            (has_same_coord_fish_ref && res.final_bobber.x > 0 && res.final_bobber.y > 0)
                 ? (std::hypot(static_cast<double>(res.final_bobber.x - clamp_fish_ref.x),
                               static_cast<double>(res.final_bobber.y - clamp_fish_ref.y)) /
                    std::max(0.5, s))
@@ -299,10 +301,12 @@ bool AimSession::finalize_exit_release_or_cancel() {
             (res.final_bobber.x == 0 && res.final_bobber.y == 0);
         bool precancel_solid_release = false;
         Image release_frame;
+        // Run 78 坐标系隔离：启用实时检鱼但全程未见过缩放帧真鱼时，禁止跨坐标系直比巡逻态 target_xy。
+        const bool has_same_coord_pre_ref = !has_live_fish_fn || ever_saw_real_fish;
         const Point pre_fish_ref =
             (res.final_fish.x > 0 && res.final_fish.y > 0) ? res.final_fish : target_xy;
         const double pre_dist_720 =
-            (res.final_bobber.x > 0 && res.final_bobber.y > 0)
+            (has_same_coord_pre_ref && res.final_bobber.x > 0 && res.final_bobber.y > 0)
                 ? (std::hypot(static_cast<double>(res.final_bobber.x - pre_fish_ref.x),
                               static_cast<double>(res.final_bobber.y - pre_fish_ref.y)) /
                    std::max(0.5, s))

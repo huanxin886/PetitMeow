@@ -158,20 +158,10 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
         session.set_strategy_meta(std::move(strategy_meta));
     }
     stick.set_external_stop_probe([this] { return ctx.should_stop() || elapsed(ctx, deadline); });
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
+    // Release 包严守 TaskProfile 单轨热更零旁路；仅 Debug 诊断构建保留本地覆盖路径兼容。
     if (tuning_file_path.empty()) {
-        bool allow_default_hot_file = false;
-#if defined(PETIT_DEBUG_LOG)
-        allow_default_hot_file = true;
-#else
-        if (const char* hot_env = std::getenv("PETIT_HOT_TUNING");
-            hot_env != nullptr && std::string_view(hot_env) == "1") {
-            allow_default_hot_file = true;
-        }
-#endif
-        if (allow_default_hot_file) {
-            tuning_file_path = "/sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json";
-        }
+        tuning_file_path = "/sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json";
     }
 #endif
     maybe_hot_reload_tuning(/*force=*/true);

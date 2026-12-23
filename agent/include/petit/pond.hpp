@@ -17,12 +17,11 @@ inline constexpr int kPondDeadEndConfirmTicks = 3;
 // 对齐上游 #547：模糊月卡/季卡遮挡连续 3 帧触发安全恢复（<= kMaxLostFrames，抢在丢线熔断前介入）。
 inline constexpr int kPondBlurredRodOccludedTicks = 3;
 
-// 白线/鱼塘可热重载调优配置：支持通过 MCP param_override 内联传入，或通过设备端 JSON 文件
-// （默认 Android: /sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json）
-// 在任务启动及运行期间按 mtime 定时热重载，免重建 APK 快速调参。
+// 白线/鱼塘可热重载调优配置：统一由 TaskProfile (fishing.json) 分层热更驱动，
+// 支持通过 MCP param_override 内联覆写；仅 Android Debug 构建保留本地 debug/pond_tuning.json 调试兜底。
 struct PondTuningConfig {
     // 1. 热重载控制
-    std::string tuning_file;               // 空串时 Android 默认检测 debug/pond_tuning.json；宿主单测默认不读盘
+    std::string tuning_file;               // Release 默认走 TaskProfile 单轨热更；仅 Debug 构建或显式路径读盘
     double hot_reload_interval_s = 1.0;    // 运行中 mtime 轮询热重载间隔（秒）
 
     // 2. 持续水体算法找鱼与刹停
@@ -79,7 +78,7 @@ struct PondFishingConfig {
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
     bool nn_white_line_fast_path = false;    // 低配防卡顿选项：true 时白线直道优先纯神经掩膜直通，false 默认走完整 CV+NN 融合保稳
     std::string custom_hsv;
-    bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±18° 直道门控防冲出岸线）
+    bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±28° 直道航向门控防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）

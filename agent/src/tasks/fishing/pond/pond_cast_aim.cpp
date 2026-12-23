@@ -243,10 +243,9 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
                           route_frame_changed(ac.last_live_frame.view(), fv);
     const double now_auth_s = ctx.clock->now_s();
     const double bob_d = same ? distance(center(*same), bobber) : distance(center(ac.tracked), bobber);
-    const double origin_bob_d = distance(ac.initial_locked_pt, bobber);
     const bool fresh_enough =
         (ac.aim_live.saw_live_fish && (now_auth_s - ac.aim_live.last_live_fish_t) <= 2.2) ||
-        ((now_auth_s - ac.confirmed_fish_t) <= 3.5);
+        (!ac.aim_live.saw_live_fish && (now_auth_s - ac.confirmed_fish_t) <= 3.5);
     if (same && bob_d <= auth_tol) {
         ac.tracked = *same;
         ac.aim_live.saw_live_fish = true;
@@ -254,20 +253,16 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
         ac.confirmed_fish_t = now_auth_s;
         ac.aim_live.release_verified = frame_ok;
     } else {
-        // 遮挡放行容差收紧至 125/115px，并辅以原锁鱼锚点保护 (<=3.5s && <=82px)。
+        // 遮挡放行容差收紧至 125/115px；严禁在已切入缩放瞄准态后回退比对巡逻视角 initial_locked_pt（Run 78 坐标系隔离）。
         const double occluded_tol =
             cfg.fishing.use_onnx
                 ? ((cfg.fishing.target_quality == "gold_only" ? 115.0 : 125.0) * ctx.mapper->scale())
                 : auth_tol;
-        const bool origin_anchor_ok =
-            ((now_auth_s - ac.initial_locked_t) <= 3.5) && (origin_bob_d <= auth_tol);
-        ac.aim_live.release_verified =
-            frame_ok && ((fresh_enough && bob_d <= occluded_tol) || origin_anchor_ok);
+        ac.aim_live.release_verified = frame_ok && fresh_enough && bob_d <= occluded_tol;
     }
     if (!ac.aim_live.release_verified) {
         PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] same=" + std::to_string(same ? 1 : 0) +
                                " d=" + std::to_string(static_cast<int>(std::lround(bob_d))) +
-                               " orig_d=" + std::to_string(static_cast<int>(std::lround(origin_bob_d))) +
                                " frame_ok=" + std::to_string(frame_ok ? 1 : 0) +
                                " saw_live=" + std::to_string(ac.aim_live.saw_live_fish ? 1 : 0) +
                                " age_ms=" + std::to_string(static_cast<int>(std::lround((now_auth_s - ac.confirmed_fish_t) * 1000.0))));
