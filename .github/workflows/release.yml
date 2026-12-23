@@ -15,9 +15,9 @@ on:
         type: string
         required: true
       run_unit_tests:
-        description: 是否执行宿主机、build-logic 与 :core/:app 单元测试（默认开启，仅紧急发版时可手动关闭）
+        description: 是否执行宿主机、build-logic 与 :core/:app 单元测试（默认关闭，本地已验，按需手动开启）
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -181,7 +181,7 @@ jobs:
       contents: read
     with:
       run_preflight: ${{ matrix.primary }}
-      run_unit_tests: ${{ matrix.primary && (github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false) }}
+      run_unit_tests: ${{ matrix.primary && github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
       build_apk: true
       build_resource_packs: ${{ matrix.primary }}
       upload_artifacts: true

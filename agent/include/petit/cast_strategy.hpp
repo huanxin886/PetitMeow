@@ -173,8 +173,10 @@ inline AntiWindupStickStep compute_reticle_anti_windup_step(
     const double kx_inv = (std::isfinite(k_inv_x) && k_inv_x > 1e-4) ? std::clamp(k_inv_x, 0.10, 1.25) : kReticleBaseInvGain720;
     const double ky_inv = (std::isfinite(k_inv_y) && k_inv_y > 1e-4) ? std::clamp(k_inv_y, 0.10, 1.25) : kReticleBaseInvGain720;
     const double cap = (std::isfinite(step_max_720) && step_max_720 > 0.0) ? step_max_720 : 24.0;
+    // 默认沿用 114px 防撞墙半径；允许调用方按全屏抛竿半径（如 420px@720p，上限 560px）显式覆盖，
+    // 避免首跳越过 114px 后在收心微调或闭环修正时被强行倒拉回 114px 引发偏下空竿与来回画圈。
     const double max_r = (std::isfinite(max_radius_720) && max_radius_720 > 0.0)
-                             ? std::min(max_radius_720, kCastStickAntiWindupRadius720)
+                             ? std::min(max_radius_720, 560.0)
                              : kCastStickAntiWindupRadius720;
 
     const double vx = std::clamp(ex * kx_inv, -cap, cap);

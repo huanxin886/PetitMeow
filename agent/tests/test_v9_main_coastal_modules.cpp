@@ -431,7 +431,10 @@ PETIT_TEST(v9_pi_config_ack_and_short_cycle_micro_runner) {
             "configHash": "a1b2c3d4e5f6"
         }
     })";
+    const bool prev_spin_disabled = petit::ort_allow_spinning_disabled();
+    petit::set_ort_allow_spinning_disabled_for_test(true);
     const auto ack_line = format_pi_config_ack_line("PetitCoastalFishing", param_json);
+    petit::set_ort_allow_spinning_disabled_for_test(prev_spin_disabled);
     EXPECT_TRUE(ack_line.has_value());
     EXPECT_EQ(ack_line->rfind(std::string(kPetitConfigAckPrefix), 0), std::size_t{0});
 
