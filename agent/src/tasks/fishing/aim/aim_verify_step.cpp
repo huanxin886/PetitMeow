@@ -679,7 +679,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (rbh.ai_confidence >= 0.87) &&
                     (rbh.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)] <= 0.10) &&
                     (drift_720 <= eff_v037_release_max_drift_720) &&
-                    (relocated_d_720 <= 210.0) &&
+                    (relocated_d_720 <= 210.0 && d_solid_anchor_720 <= hot.solid_zero_nudge_max_dist_720) &&
                     (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.2));
                 const bool solid_locked_on_school =
                     (inflight_done && !nudge_edge_saturated && solid_protected_on_origin) ||

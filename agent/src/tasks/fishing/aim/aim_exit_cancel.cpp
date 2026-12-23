@@ -54,22 +54,17 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             constexpr double kPi = 3.14159265358979323846;
             const double base_ang = std::atan2(raw_dy, raw_dx);
             const double k_est = std::clamp(0.5 * (active_kx() + active_ky()), 0.85, 1.35);
-            auto make_clamped_pt = [&](double ux, double uy, double step_stick_720,
-                                       bool& out_clipped, double& out_achieved_720) -> Point {
-                double raw_sx = stick_x + ux * step_stick_720;
-                double raw_sy = stick_y + uy * step_stick_720;
-                const double r = std::hypot(raw_sx, raw_sy);
-                if (r > max_stick_radius_720 && r > 1e-6) {
-                    const double scale_r = max_stick_radius_720 / r;
-                    raw_sx *= scale_r;
-                    raw_sy *= scale_r;
-                }
-                const double raw_tx = cast_pt.x + raw_sx * s;
-                const double raw_ty = cast_pt.y + raw_sy * s;
+            auto make_clamped_pt = [&](double ux, double uy, double abs_stick_r_720,
+                                       bool& out_clipped, double& out_abs_proj_720) -> Point {
+                // 基于 cast_pt 沿目标岸向给足全行程绝对拉杆半径（而非从深水端仅退小步），
+                // 避免从深水/顶边回拉半途停在池中央水面导致未变红误抛入水。
+                const double r_req = std::min(abs_stick_r_720, max_stick_radius_720);
+                const double raw_tx = cast_pt.x + ux * r_req * s;
+                const double raw_ty = cast_pt.y + uy * r_req * s;
                 const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
                 const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
-                out_achieved_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
-                out_clipped = (std::hypot(raw_tx - tx, raw_ty - ty) / s) > 28.0;
+                out_abs_proj_720 = ((tx - cast_pt.x) * ux + (ty - cast_pt.y) * uy) / s;
+                out_clipped = (std::hypot(raw_tx - tx, raw_ty - ty) / s) > 35.0;
                 return Point{tx, ty};
             };
 
@@ -113,14 +108,14 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                     }
                     if (dry_dist < 0.0) continue;
-                    const double req_stick_step = std::clamp((dry_dist + 80.0) / k_est, 120.0, 260.0);
+                    const double req_abs_r = std::clamp((dry_dist + 160.0) / k_est, 300.0, 390.0);
                     bool clipped = false;
-                    double achieved_720 = 0.0;
-                    const Point pt = make_clamped_pt(ux, uy, req_stick_step, clipped, achieved_720);
-                    if (achieved_720 < 70.0) continue;
-                    const double reach_bob_720 = achieved_720 * k_est;
+                    double abs_proj_720 = 0.0;
+                    const Point pt = make_clamped_pt(ux, uy, req_abs_r, clipped, abs_proj_720);
+                    if (abs_proj_720 < 100.0) continue;
+                    // 强惩罚右下屏幕死角裁边（可用绝对行程 <230px），优先无裁边满行程岸/墙方向。
                     const double clip_penalty =
-                        (reach_bob_720 < dry_dist * 0.88) ? 140.0 : (clipped ? 60.0 : 0.0);
+                        (abs_proj_720 < 230.0) ? 220.0 : (clipped ? 80.0 : 0.0);
                     const double score = dry_dist + clip_penalty + (i == 0 ? -10.0 : 15.0);
                     cands.push_back(CancelRayCand{score, cand_ang, pt, i});
                 }
@@ -128,7 +123,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             bool base_clipped = false;
             double base_ach = 0.0;
             const Point base_feet_pt = make_clamped_pt(
-                std::cos(base_ang), std::sin(base_ang), 250.0, base_clipped, base_ach);
+                std::cos(base_ang), std::sin(base_ang), 360.0, base_clipped, base_ach);
             auto try_append_extra = [&](Point pt, double min_sep_720 = 65.0) {
                 if (extra_cancel_pts.size() >= 2u) return;
                 if (std::hypot(static_cast<double>(pt.x - cancel_pt.x),
@@ -155,14 +150,14 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     }
                 }
                 // 确保角色脚下背水干岸（base_ang）也在最多 3 段干岸序列内（前提是行程足够），避免放弃真实脚岸。
-                if (cands.front().ray_idx != 0 && base_ach >= 70.0) {
+                if (cands.front().ray_idx != 0 && base_ach >= 100.0) {
                     try_append_extra(base_feet_pt, 70.0);
                 }
                 if (extra_cancel_pts.empty()) {
                     bool dummy_clip = false;
                     double dummy_ach = 0.0;
                     const Point deeper = make_clamped_pt(
-                        std::cos(cands.front().ang), std::sin(cands.front().ang), 360.0,
+                        std::cos(cands.front().ang), std::sin(cands.front().ang), max_stick_radius_720,
                         dummy_clip, dummy_ach);
                     try_append_extra(deeper, 36.0);
                 }
@@ -171,9 +166,9 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 if (!has_water_mask) {
                     const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
                     const Point alt_pt{
-                        std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 280.0 : 220.0) * s)),
+                        std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 320.0 : 260.0) * s)),
                                    drag_x0, drag_x1),
-                        std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 140.0 : 200.0) * s)),
+                        std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 180.0 : 240.0) * s)),
                                    drag_y0, drag_y1),
                     };
                     try_append_extra(alt_pt, 80.0);
@@ -262,7 +257,8 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 const bool cast_red = (dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
                                       (cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720);
                 bool frame_red = cast_red;
-                if (!frame_red) {
+                // 鱼塘动态干岸取消时红球仅钳位在 cast_pt 摇杆盘附近，严禁扫描 target_pt 防止右上角 HUD/场景红像素假阳性。
+                if (!frame_red && !dynamic_dry_shore_cancel) {
                     const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
                         rcap.value.view(), *ctx.mapper, target_pt);
                     frame_red = cancel_chk.is_red_invalid;

@@ -1086,6 +1086,171 @@ PETIT_TEST(Run92_PondDryCancel_RequiresTwoConsecutiveRedFramesBeforeLift) {
     EXPECT_TRUE(up_ts >= second_consec_red_ts);
 }
 
+// Run 93 测试 1：鱼塘动态干岸取消期间，target_pt 周边（如右上 HUD/红装饰）出现红像素绝不得被误判为红球早抬，
+// 仅以 cast_pt 摇杆盘周围真实红球为准（复现 Run 92 r=46#1 假阳性）。
+PETIT_TEST(Run93_PondDryCancel_IgnoresRedPixelsAtTargetPtAndConfirmsOnlyAtCastPt) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 仅西岸干地，拖杆会向左拉至 x ≈ cast_pt.x - 300..390（距 cast_pt > 280px）
+    Image water_mask(320, 180, 1, 0);
+    for (int y = 0; y < 180; ++y) {
+        std::fill_n(water_mask.row(y) + 140, 180, std::uint8_t{255});
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{700, 360});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 700;
+        f.cy = 360;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    int post_west_polls = 0;
+    double cast_pt_red_ts = -1.0;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        Point last_move{0, 0};
+        bool dragged_west = false;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") {
+                last_move = Point{ev.x, ev.y};
+                if (ev.x <= cast_pt.x - 240) dragged_west = true;
+            }
+        }
+        if (dragged_west) {
+            ++post_west_polls;
+            // 在远端 target_pt 放一大块红装饰（若误扫 target_pt 第 2 帧就会提前抬手），
+            // 而 cast_pt 摇杆盘直到第 4 帧才真正变红。
+            draw_filled_circle(img, last_move.x, last_move.y, 28, 25, 30, 235);
+            if (post_west_polls >= 3) {
+                draw_filled_circle(img, cast_pt.x - 95, cast_pt.y, 24, 25, 30, 235);
+                if (post_west_polls == 4 && cast_pt_red_ts < 0.0) {
+                    cast_pt_red_ts = clock.now_s();
+                }
+            }
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{700, 360}, 0.20, 0.32, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{520, 360});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(post_west_polls >= 4);
+    EXPECT_TRUE(cast_pt_red_ts > 0.0);
+
+    double up_ts = -1.0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "up") {
+            up_ts = ev.ts;
+            break;
+        }
+    }
+    EXPECT_TRUE(up_ts >= cast_pt_red_ts);
+}
+
+// Run 93 测试 2：右侧水面取消时必须以 cast_pt 为基准给足 >=280px 绝对干岸拉杆行程，
+// 避开右下屏幕死角，避免半途停在水面中央（复现 Run 92 r=105/r=117）。
+PETIT_TEST(Run93_PondDryCancel_FullStrokePullFromCastOriginAvoidsShortStopAndCornerClip) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 右侧全水，左侧 (x < 560 -> mask x < 140) 为干岸，南侧边缘也干地但会被右下屏幕裁边。
+    Image water_mask(320, 180, 1, 0);
+    for (int y = 0; y < 145; ++y) {
+        std::fill_n(water_mask.row(y) + 140, 180, std::uint8_t{255});
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{720, 340});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 720;
+        f.cy = 340;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    double max_west_pull = 0.0;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") {
+                max_west_pull = std::max(max_west_pull, static_cast<double>(cast_pt.x - ev.x));
+            }
+        }
+        if (max_west_pull >= 280.0) {
+            draw_filled_circle(img, cast_pt.x - 95, cast_pt.y, 24, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{720, 340}, 0.20, 0.32, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{540, 360});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(max_west_pull >= 280.0);
+}
+
 } // namespace
 
 int main() {
