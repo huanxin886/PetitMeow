@@ -181,7 +181,7 @@
       "PetitUi_IsWorldHud"
     ],
     "on_error": [
-      "PetitUi_GuardOverlayFallback"
+      "PetitUi_AbortAfterGuard"
     ]
   }
 }
