@@ -674,6 +674,44 @@ class LogExportService(
                 }
             }
 
+            // 收集 <logDir>/privileged_death/ 下最新 3 份 death_*.txt 特权进程死亡取证，
+            // 覆盖 CurrentRun / LatestFailure / Session 导出；目录不存在或无文件时优雅跳过，不记缺失错误。
+            if (scope != DiagnosticExportScope.AuthAndBoot) {
+                val deathFiles = LogExportCollector.collectPrivilegedDeathFiles(
+                    roots = roots(),
+                    limit = MAX_PRIVILEGED_DEATH_FILES,
+                )
+                val usedCrashEntries = HashSet<String>()
+                for (file in deathFiles) {
+                    val entryName = allocateUniqueZipEntryPath("crashes/${file.name}", usedCrashEntries)
+                    val boundedRawSize = minOf(file.length(), MAX_PRIVILEGED_DEATH_FILE_BYTES.toLong())
+                    val estimated = (boundedRawSize * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong().coerceAtLeast(1L)
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                        continue
+                    }
+                    runCatching {
+                        val raw = LogExportCollector.readBoundedHeadAndTail(
+                            file = file,
+                            maxBytes = MAX_PRIVILEGED_DEATH_FILE_BYTES,
+                            headBytes = MAX_PRIVILEGED_DEATH_FILE_BYTES / 2,
+                        )
+                        val clean = redactLocalText(raw, dynamicSecrets)
+                        val boundedClean = LogExportCollector.truncateUtf8HeadAndTail(
+                            text = clean,
+                            maxBytes = MAX_PRIVILEGED_DEATH_FILE_BYTES,
+                        )
+                        if (boundedClean.isNotEmpty()) {
+                            putTextEntry(entryName, boundedClean, "crashes")
+                        }
+                    }.onFailure {
+                        skippedUnreadableCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                    }
+                }
+            }
+
             // debugMode=true 或 CurrentRun / LatestFailure 时附带 debug/logcat/*（受独立体积预算与统一脱敏约束）
             if (debugMode() || scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
                 val logcatFiles = LogExportCollector.collectDebugLogcatFiles(
@@ -1058,6 +1096,8 @@ class LogExportService(
         private const val DIAGNOSTIC_BUNDLE_PREFIX = "petit_diag_"
         private const val DIAGNOSTIC_BUNDLE_SUFFIX = ".zip"
         private const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
+        private const val MAX_PRIVILEGED_DEATH_FILES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_LIMIT
+        private const val MAX_PRIVILEGED_DEATH_FILE_BYTES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_MAX_BYTES
         const val OVER_BUDGET = "over export size budget"
         const val MIN_RATIO_SAMPLE_BYTES = 64L * 1024
 

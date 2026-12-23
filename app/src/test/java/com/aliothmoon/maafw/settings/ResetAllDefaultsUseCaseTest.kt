@@ -107,7 +107,7 @@ class ResetAllDefaultsUseCaseTest {
                 telemetryEnabled.value = true
                 telemetryAttachScreenshots.value = true
                 aiInferenceThreads.value = 3
-                aiInferenceEp.value = InferenceEp.CPU
+                aiInferenceEp.value = InferenceEp.NNAPI
                 aiPrecisionFishDet.value = ModelPrecision.INT8
                 fishDetLutEnabled.value = true
                 experimentalTasksEnabled.value = true
@@ -189,7 +189,7 @@ class ResetAllDefaultsUseCaseTest {
             assertFalse(settings.telemetryEnabled.value)
             assertFalse(settings.telemetryAttachScreenshots.value)
             assertEquals(0, settings.aiInferenceThreads.value)
-            assertEquals(InferenceEp.AUTO, settings.aiInferenceEp.value)
+            assertEquals(InferenceEp.CPU, settings.aiInferenceEp.value)
             assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
             assertFalse(settings.fishDetLutEnabled.value)
             assertFalse(settings.experimentalTasksEnabled.value)

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.log
 
+import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import java.io.File
 
 /**
@@ -222,6 +223,101 @@ object LogExportCollector {
         return exact.maxByOrNull { it.lastModified() }
     }
 
+    /**
+     * 收集 `<logDir>/privileged_death/` 下按修改时间倒序的最新 `death_*.txt` 特权进程死亡取证文件。
+     * 目录不存在或无匹配文件时安静返回空列表，不视为缺失错误。
+     */
+    fun collectPrivilegedDeathFiles(
+        roots: List<File>,
+        limit: Int = DEFAULT_PRIVILEGED_DEATH_LIMIT,
+    ): List<File> {
+        val cap = limit.coerceAtLeast(1)
+        val seen = HashSet<String>()
+        val matches = mutableListOf<File>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            val candidateDirs = buildList {
+                if (root.name == AppStorageRegistry.DIR_PRIVILEGED_DEATH) add(root)
+                val direct = File(root, AppStorageRegistry.DIR_PRIVILEGED_DEATH)
+                if (direct.isDirectory) add(direct)
+                val underLog = File(File(root, AppStorageRegistry.DIR_LOG), AppStorageRegistry.DIR_PRIVILEGED_DEATH)
+                if (underLog.isDirectory) add(underLog)
+            }
+            for (dir in candidateDirs) {
+                if (!dir.isDirectory) continue
+                if (dir.invariantSeparatorsPath.contains("/$EXPORT_DIR_NAME/")) continue
+                dir.listFiles { file ->
+                    file.isFile &&
+                        file.length() > 0L &&
+                        file.name.startsWith(PRIVILEGED_DEATH_FILE_PREFIX) &&
+                        file.name.endsWith(PRIVILEGED_DEATH_FILE_SUFFIX, ignoreCase = true)
+                }.orEmpty().forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) matches += file
+                }
+            }
+        }
+        return matches
+            .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .take(cap)
+    }
+
+    /**
+     * 将脱敏后的取证文本严格裁剪在 [maxBytes] UTF-8 字节以内，保留首尾关键信号/堆栈行且绝不切断多字节字符。
+     */
+    fun truncateUtf8HeadAndTail(
+        text: String,
+        maxBytes: Int = DEFAULT_PRIVILEGED_DEATH_MAX_BYTES,
+    ): String {
+        if (text.isEmpty()) return text
+        val cap = maxBytes.coerceAtLeast(128)
+        if (text.toByteArray(Charsets.UTF_8).size <= cap) return text
+        val marker = "\n... [truncated] ...\n"
+        val markerBytes = marker.toByteArray(Charsets.UTF_8).size
+        val contentBudget = (cap - markerBytes).coerceAtLeast(0)
+        val headBudget = contentBudget / 2
+        val tailBudget = contentBudget - headBudget
+
+        fun utf8CharBytes(codePoint: Int): Int = when {
+            codePoint <= 0x7F -> 1
+            codePoint <= 0x7FF -> 2
+            codePoint <= 0xFFFF -> 3
+            else -> 4
+        }
+
+        var headEnd = 0
+        var headBytes = 0
+        var lastHeadNewline = -1
+        while (headEnd < text.length) {
+            val cp = text.codePointAt(headEnd)
+            val charLen = Character.charCount(cp)
+            val byteLen = utf8CharBytes(cp)
+            if (headBytes + byteLen > headBudget) break
+            headBytes += byteLen
+            headEnd += charLen
+            if (cp == '\n'.code) lastHeadNewline = headEnd
+        }
+        val cleanHeadEnd = if (lastHeadNewline > 0) lastHeadNewline else headEnd
+
+        var tailStart = text.length
+        var tailBytes = 0
+        var firstTailLineStart = -1
+        while (tailStart > cleanHeadEnd) {
+            val cp = text.codePointBefore(tailStart)
+            val charLen = Character.charCount(cp)
+            val byteLen = utf8CharBytes(cp)
+            if (tailBytes + byteLen > tailBudget) break
+            tailBytes += byteLen
+            tailStart -= charLen
+            if (cp == '\n'.code) firstTailLineStart = tailStart + charLen
+        }
+        val cleanTailStart = if (firstTailLineStart in tailStart..<text.length) firstTailLineStart else tailStart
+
+        val headPart = text.substring(0, cleanHeadEnd).trimEnd('\n')
+        val tailPart = text.substring(cleanTailStart).trimStart('\n')
+        return "$headPart$marker$tailPart"
+    }
+
     /** 定位最近的 `app.log`（用于脱敏尾部关键事件打包，排除 export/ 目录）。 */
     fun collectAppLogFile(roots: List<File>): File? {
         val candidates = mutableListOf<File>()
@@ -380,6 +476,10 @@ object LogExportCollector {
     private const val DEFAULT_LOGCAT_WINDOW_SLACK_MS = 10L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_SLACK_MS = 2L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_LIMIT = 8
+    const val DEFAULT_PRIVILEGED_DEATH_LIMIT = 3
+    const val DEFAULT_PRIVILEGED_DEATH_MAX_BYTES = 64 * 1024
+    private const val PRIVILEGED_DEATH_FILE_PREFIX = "death_"
+    private const val PRIVILEGED_DEATH_FILE_SUFFIX = ".txt"
     const val DEFAULT_DEBUG_LOGCAT_LIMIT = 6
     const val DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES = 512 * 1024
     const val DEFAULT_DEBUG_LOGCAT_HEAD_BYTES = 64 * 1024

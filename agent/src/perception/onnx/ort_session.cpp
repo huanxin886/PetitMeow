@@ -680,7 +680,63 @@ namespace {
 // 零会话冷启动态（纯视觉任务或 ACK 抢跑在 prepare_for_action 前发射）保持无违约，避免误杀。
 std::atomic<bool> g_ort_spinning_violation{false};
 std::atomic<std::uint64_t> g_ort_sessions_created{0};
+// 进程级一次性 XNNPACK 降级提示锁存，避免多模型依次加载时每模型刷屏，也不静默吞掉注册错误。
+std::atomic<bool> g_xnnpack_fallback_logged{false};
 } // namespace
+
+std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
+                                                        bool allow_ep_fallback,
+                                                        bool nnapi_available,
+                                                        bool xnnpack_disabled) {
+    // - allow_ep_fallback == false 时严格仅尝试指定后端（用于 NNAPI 探针，严禁静默回退自比）；
+    // - allow_ep_fallback == true 时：Cpu 仅 CPU；Nnapi 按 NNAPI -> XNNPACK -> CPU；
+    //   Auto / Xnnpack / Ncnn 均按 XNNPACK -> CPU（严禁包含 NNAPI）。
+    if (ep == InferenceEp::Cpu) {
+        return {ActiveExecutionProvider::Cpu};
+    }
+    if (ep == InferenceEp::Nnapi) {
+        if (!allow_ep_fallback) {
+            return nnapi_available ? std::vector<ActiveExecutionProvider>{ActiveExecutionProvider::Nnapi}
+                                   : std::vector<ActiveExecutionProvider>{};
+        }
+        std::vector<ActiveExecutionProvider> chain;
+        if (nnapi_available) {
+            chain.push_back(ActiveExecutionProvider::Nnapi);
+        }
+        if (!xnnpack_disabled) {
+            chain.push_back(ActiveExecutionProvider::Xnnpack);
+        }
+        chain.push_back(ActiveExecutionProvider::Cpu);
+        return chain;
+    }
+    if (ep == InferenceEp::Xnnpack && !allow_ep_fallback) {
+        return xnnpack_disabled ? std::vector<ActiveExecutionProvider>{}
+                                : std::vector<ActiveExecutionProvider>{ActiveExecutionProvider::Xnnpack};
+    }
+    std::vector<ActiveExecutionProvider> chain;
+    if (!xnnpack_disabled) {
+        chain.push_back(ActiveExecutionProvider::Xnnpack);
+    }
+    chain.push_back(ActiveExecutionProvider::Cpu);
+    return chain;
+}
+
+bool emit_xnnpack_fallback_log_once(std::string_view raw_error) {
+    if (g_xnnpack_fallback_logged.exchange(true, std::memory_order_acq_rel)) {
+        return false;
+    }
+    const std::string detail = perception::onnx::sanitize_and_truncate_ep_error(raw_error);
+    std::string msg = "当前 libonnxruntime.so 不支持或注册 XNNPACK EP 失败，将降级使用 CPU 后端（进程内仅提示一次）";
+    if (!detail.empty()) {
+        msg += ": " + detail;
+    }
+    perception::onnx::ModelDiagnostics::instance().emit_log(common::LogLevel::Warn, msg);
+    return true;
+}
+
+void reset_xnnpack_fallback_log_once_for_test() noexcept {
+    g_xnnpack_fallback_logged.store(false, std::memory_order_release);
+}
 
 bool ort_allow_spinning_disabled() noexcept {
     return !g_ort_spinning_violation.load(std::memory_order_acquire);
@@ -876,47 +932,30 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         return next;
     };
 
-    // 构建后端尝试链：
-    // - allow_ep_fallback == false 时严格仅尝试指定后端（用于 NNAPI 探针，严禁静默回退自比）；
-    // - allow_ep_fallback == true 时：Cpu 仅 CPU；Nnapi 按 NNAPI -> XNNPACK -> CPU；其余按 XNNPACK -> CPU。
-    std::vector<ActiveExecutionProvider> ep_chain;
-    if (ep == InferenceEp::Cpu) {
-        ep_chain = {ActiveExecutionProvider::Cpu};
-    } else if (ep == InferenceEp::Nnapi) {
-        if (!allow_ep_fallback) {
-            if (!runtime.nnapi_available()) {
-                return Result<void>::failure(ErrorCode::ModelEpFallback,
-                                             "NNAPI execution provider unavailable");
-            }
-            ep_chain = {ActiveExecutionProvider::Nnapi};
-        } else {
-            if (runtime.nnapi_available()) {
-                ep_chain.push_back(ActiveExecutionProvider::Nnapi);
-            }
-            if (!is_xnnpack_disabled_by_env()) {
-                ep_chain.push_back(ActiveExecutionProvider::Xnnpack);
-            }
-            ep_chain.push_back(ActiveExecutionProvider::Cpu);
+    // 构建后端尝试链：仅显式 InferenceEp::Nnapi 允许查询 runtime.nnapi_available()，
+    // Auto / Xnnpack / Cpu / Ncnn 绝不触发 NNAPI 硬件探测，XNNPACK 不可用时干净落地 CPU。
+    const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
+    const bool nnapi_ready = (ep == InferenceEp::Nnapi) && runtime.nnapi_available();
+    const std::vector<ActiveExecutionProvider> ep_chain =
+        build_ort_ep_chain(ep, allow_ep_fallback, nnapi_ready, xnnpack_disabled);
+    if (ep_chain.empty()) {
+        if (ep == InferenceEp::Nnapi) {
+            return Result<void>::failure(ErrorCode::ModelEpFallback, "NNAPI execution provider unavailable");
         }
-    } else if (ep == InferenceEp::Xnnpack && !allow_ep_fallback) {
-        if (is_xnnpack_disabled_by_env()) {
-            return Result<void>::failure(ErrorCode::ModelEpFallback, "XNNPACK disabled by environment");
-        }
-        ep_chain = {ActiveExecutionProvider::Xnnpack};
-    } else {
-        if (!is_xnnpack_disabled_by_env()) {
-            ep_chain.push_back(ActiveExecutionProvider::Xnnpack);
-        }
-        ep_chain.push_back(ActiveExecutionProvider::Cpu);
+        return Result<void>::failure(ErrorCode::ModelEpFallback, "XNNPACK disabled by environment");
     }
 
     std::unique_ptr<Impl> created_impl;
     std::string last_err;
+    std::string xnnpack_fail_err;
     for (ActiveExecutionProvider cand : ep_chain) {
         std::string attempt_err;
         created_impl = try_create(cand, attempt_err);
         if (created_impl != nullptr) {
             break;
+        }
+        if (cand == ActiveExecutionProvider::Xnnpack && !attempt_err.empty()) {
+            xnnpack_fail_err = attempt_err;
         }
         if (!attempt_err.empty()) {
             if (!last_err.empty()) last_err += "; ";
@@ -929,6 +968,9 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
             (!allow_ep_fallback && ep == InferenceEp::Nnapi) ? ErrorCode::ModelEpFallback : ErrorCode::ModelLoadFailed;
         return Result<void>::failure(fail_code,
                                      last_err.empty() ? "failed to create ORT session" : last_err);
+    }
+    if (created_impl->active_ep == ActiveExecutionProvider::Cpu && !xnnpack_fail_err.empty()) {
+        (void)emit_xnnpack_fallback_log_once(xnnpack_fail_err);
     }
 
     {

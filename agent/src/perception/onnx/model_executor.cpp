@@ -432,7 +432,10 @@ void ModelRegistry::prepare_for_action(std::string_view action_name,
     std::size_t failed = 0u;
     for (ModelId id : needed) {
         int threads = 0;
-        if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model()) {
+        if (id == ModelId::ReticleCls) {
+            // #836: reticle_cls 为极小分类网络，懒加载路径与非懒加载路径一致封顶 2 线程以降低线程池同步开销。
+            threads = std::min(2, cfg_snap.inference.single_model_threads());
+        } else if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model()) {
             if (id == ModelId::CoastalSeg) threads = cfg_snap.inference.parallel_seg_threads();
             else if (id == ModelId::FishDet) threads = cfg_snap.inference.parallel_fish_threads();
         }

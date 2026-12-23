@@ -139,6 +139,13 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             return resolved.takeIf { it != stored }
         }
 
+        /** 磁盘存在已下线（auto/xnnpack/ncnn）或非规范推理后端名时返回待写回的规范 wire 值；有效或空串返回 null */
+        internal fun inferenceEpSelfHealTarget(stored: String): String? {
+            if (stored.isEmpty()) return null
+            val resolved = InferenceEp.fromWire(stored).wire
+            return resolved.takeIf { it != stored }
+        }
+
         /** 便携导入写盘前的泛化净化，避免把已下线样式名带入新设备 DataStore */
         internal fun sanitizePortableImportValue(key: Preferences.Key<String>, raw: String): String =
             if (key == AppSettingsSchema.themeStyle) resolveThemeStyle(raw).name else raw
@@ -541,6 +548,24 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _aiInferenceThreads.value =
             CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
         _aiInferenceEp.value = InferenceEp.fromWire(s.aiInferenceEp)
+        if (allowSelfHeal) {
+            inferenceEpSelfHealTarget(s.aiInferenceEp)?.let { healed ->
+                // 异步自愈清理历史 auto/xnnpack/ncnn 或非法推理后端值，避免老配置残留
+                scope.launch {
+                    try {
+                        context.dataStore.edit { prefs ->
+                            if (prefs[AppSettingsSchema.aiInferenceEp] == s.aiInferenceEp) {
+                                prefs[AppSettingsSchema.aiInferenceEp] = healed
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "Failed to self-heal retired aiInferenceEp")
+                    }
+                }
+            }
+        }
         _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
         _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
         _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
@@ -866,8 +891,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     }
 
     override suspend fun setAiInferenceEp(ep: InferenceEp): Unit = with(AppSettingsSchema) {
-        context.dataStore.edit { it[aiInferenceEp] = ep.wire }
-        _aiInferenceEp.value = ep
+        val normalized = ep.toSelectable()
+        context.dataStore.edit { it[aiInferenceEp] = normalized.wire }
+        _aiInferenceEp.value = normalized
     }
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision): Unit = with(AppSettingsSchema) {

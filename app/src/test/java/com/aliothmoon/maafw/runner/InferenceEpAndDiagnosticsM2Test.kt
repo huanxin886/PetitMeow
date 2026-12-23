@@ -58,18 +58,18 @@ class InferenceEpAndDiagnosticsM2Test {
     val temp = TemporaryFolder()
 
     @Test
-    fun `InferenceEp parses all M2 modes plus legacy ncnn and stays excluded from portable settings`() {
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(null))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(""))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("  AUTO "))
+    fun `InferenceEp restricts selectable options to CPU and NNAPI, maps legacy values to CPU, and stays non-portable`() {
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(null))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(""))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("  AUTO "))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire("nnapi"))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire(" NNAPI "))
-        assertEquals(InferenceEp.XNNPACK, InferenceEp.fromWire("xnnpack"))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("xnnpack"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("CPU"))
-        assertEquals(InferenceEp.NCNN, InferenceEp.fromWire(" ncnn "))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("cuda"))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(" ncnn "))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("cuda"))
         assertEquals(
-            listOf(InferenceEp.AUTO, InferenceEp.NNAPI, InferenceEp.XNNPACK, InferenceEp.CPU),
+            listOf(InferenceEp.CPU, InferenceEp.NNAPI),
             InferenceEp.SELECTABLE_OPTIONS,
         )
         assertFalse(
@@ -83,9 +83,16 @@ class InferenceEpAndDiagnosticsM2Test {
     }
 
     @Test
-    fun `PETIT_INFERENCE_EP propagates through PetitAgentEnv and resolveEffectivePiEnv and invalidates agent reuse on change`() {
+    fun `PETIT_INFERENCE_EP normalizes legacy EPs to cpu, propagates through PetitAgentEnv and resolveEffectivePiEnv, and invalidates agent reuse on change`() {
         val piRoot = temp.newFolder("pi_m2_ep")
-        val autoEnv = PetitAgentEnv.build(
+        val cpuEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            inferenceEp = InferenceEp.CPU,
+        )
+        val legacyAutoEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
             runMode = RunMode.BACKGROUND,
             piRoot = piRoot,
@@ -99,7 +106,8 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.NNAPI,
         )
-        assertEquals("auto", autoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("cpu", legacyAutoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
         assertEquals("nnapi", nnapiEnv[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val plan = RunPlan(
@@ -111,7 +119,7 @@ class InferenceEpAndDiagnosticsM2Test {
             tasks = emptyList(),
             agents = listOf(AgentDefinition("libpetit_agent.so", listOf("--mode", "default"))),
         )
-        val effectiveEnv = resolveEffectivePiEnv(
+        val effectiveEnvFromLegacy = resolveEffectivePiEnv(
             plan = plan,
             backend = RemoteBackend.ACCESSIBILITY,
             runMode = RunMode.FOREGROUND,
@@ -120,7 +128,18 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.XNNPACK,
         )
-        assertEquals("xnnpack", effectiveEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("cpu", effectiveEnvFromLegacy[PetitAgentEnv.KEY_INFERENCE_EP])
+
+        val effectiveEnvNnapi = resolveEffectivePiEnv(
+            plan = plan,
+            backend = RemoteBackend.ACCESSIBILITY,
+            runMode = RunMode.FOREGROUND,
+            localPiRoot = piRoot,
+            effectivePiRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            inferenceEp = InferenceEp.NNAPI,
+        )
+        assertEquals("nnapi", effectiveEnvNnapi[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val agents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = listOf("--mode", "default")))
         val resultDir = File("/data/local/tmp/petit-run-results")
@@ -131,7 +150,7 @@ class InferenceEpAndDiagnosticsM2Test {
                 requestedAgents = agents,
                 loadedResultDir = resultDir,
                 requestedResultDir = resultDir,
-                loadedPiEnv = autoEnv,
+                loadedPiEnv = cpuEnv,
                 requestedPiEnv = nnapiEnv,
                 activeCount = agents.size,
                 allAlive = { true },

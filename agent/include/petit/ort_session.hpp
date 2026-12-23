@@ -155,7 +155,7 @@ public:
     [[nodiscard]] bool available() const noexcept;
     // 纯 dlsym 符号存在性检查（零副作用，绝不加载 libneuralnetworks.so 或拉起 HwBinder 线程）。
     [[nodiscard]] bool nnapi_symbol_present() const noexcept;
-    // 惰性一次性探测 NNAPI 运行期可用性（经 std::call_once 缓存结果），仅在真正加载 Auto/Nnapi 模型时触发。
+    // 惰性一次性探测 NNAPI 运行期可用性（经 std::call_once 缓存结果），仅在显式请求 InferenceEp::Nnapi 时触发。
     [[nodiscard]] bool nnapi_available() const noexcept;
     // Shift Left：校验 NNAPI 运行期是否具备同 ABI 系统库、核心 C API 符号与可用设备（并排除无硬件 NPU 的 Android x86/x86_64），
     // 防止 libonnxruntime.so 仅导出符号却在缺失 libneuralnetworks.so 时解引用空函数指针触发 SIGSEGV。
@@ -251,6 +251,17 @@ private:
     void* outcome_ctx_ = nullptr;
     mutable std::mutex mutex_;
 };
+
+// 按请求 EP 策略、是否允许回退与运行期能力构建 ORT 后端尝试链：
+// Auto / Xnnpack / Ncnn 严禁包含 NNAPI（仅 XNNPACK -> CPU），仅显式 InferenceEp::Nnapi 允许尝试 NNAPI。
+[[nodiscard]] std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
+                                                                      bool allow_ep_fallback,
+                                                                      bool nnapi_available,
+                                                                      bool xnnpack_disabled);
+
+// 进程级一次性记录 XNNPACK 注册失败降级至 CPU 的日志（避免多模型重复刷屏，也不静默吞错）。
+bool emit_xnnpack_fallback_log_once(std::string_view raw_error);
+void reset_xnnpack_fallback_log_once_for_test() noexcept;
 
 // 查询进程级 ORT 线程自旋合规状态：
 // - 默认 true（尚未创建任何 ORT 会话，或全部已创建会话均成功关闭 session.*_op.allow_spinning=0）；

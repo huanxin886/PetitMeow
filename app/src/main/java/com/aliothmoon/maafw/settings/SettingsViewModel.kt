@@ -433,7 +433,7 @@ class SettingsViewModel(
 
             is SettingsIntent.SetInferenceEp -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
-                appSettings.setAiInferenceEp(intent.ep)
+                appSettings.setAiInferenceEp(intent.ep.toSelectable())
             }
 
             is SettingsIntent.SetModelPrecision -> viewModelScope.launch {

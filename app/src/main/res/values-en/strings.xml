@@ -2426,13 +2426,9 @@
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_ep_title">Inference</string>
-    <string name="settings_ai_ep_desc">Auto mode probes Android NNAPI for accuracy and speed first, falling back seamlessly to XNNPACK if needed</string>
-    <string name="settings_ai_ep_auto">Auto (NNAPI / XNNPACK)</string>
-    <string name="settings_ai_ep_nnapi">NNAPI (Hardware)</string>
-    <string name="settings_ai_ep_xnnpack">XNNPACK (CPU Fast)</string>
-    <string name="settings_ai_ep_cpu">CPU (Fallback)</string>
-    <string name="settings_ai_ep_ncnn_legacy">NCNN (Legacy)</string>
-    <string name="settings_ai_ep_ncnn_migrate_hint">Keeping legacy NCNN setting; select any option below to migrate to the new backend</string>
+    <string name="settings_ai_ep_desc">Uses CPU inference by default (stable, zero cold-start probe delay); NNAPI is experimental hardware acceleration and some vendor drivers may crash (auto-falls back to CPU on crash)</string>
+    <string name="settings_ai_ep_cpu">CPU (Recommended, Default)</string>
+    <string name="settings_ai_ep_nnapi">NNAPI (Experimental HW Accel)</string>
     <string name="settings_ai_threads_title">Inference Thread Cap</string>
     <string name="settings_ai_threads_summary">Detected %1$d cores · Cap %2$d (≤50%%)</string>
     <string name="settings_ai_threads_auto">Auto (Cap %1$d)</string>

@@ -255,11 +255,11 @@ data class AppSettings(
 
     /**
      * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
-     * `"auto"`（默认：Android NNAPI 自检通过启用、否则回退 XNNPACK）/ `"nnapi"` / `"xnnpack"` / `"cpu"`，
-     * 兼容读取旧配置 `"ncnn"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     * `"cpu"`（默认：稳定、零冷启探针等待）/ `"nnapi"`（实验性硬件加速，遇崩自动回退 CPU）；
+     * 历史配置 `"auto"` / `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"cpu"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
-    @PrefKey(default = "auto")
-    val aiInferenceEp: String = "auto",
+    @PrefKey(default = "cpu")
+    val aiInferenceEp: String = "cpu",
 
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")

@@ -3229,13 +3229,9 @@
 
     <!-- 推理計算後端 (M2) -->
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自動模式在 Android 上優先對 NNAPI 做精度與速度自檢，通過後啟用，否則無感回退 XNNPACK</string>
-    <string name="settings_ai_ep_auto">自動（NNAPI / XNNPACK）</string>
-    <string name="settings_ai_ep_nnapi">NNAPI（硬體加速）</string>
-    <string name="settings_ai_ep_xnnpack">XNNPACK（CPU 最佳化）</string>
-    <string name="settings_ai_ep_cpu">CPU（基礎回退）</string>
-    <string name="settings_ai_ep_ncnn_legacy">NCNN（舊設定相容）</string>
-    <string name="settings_ai_ep_ncnn_migrate_hint">目前保留歷史設定 NCNN；點選下方任一檔位將切換至新推理後端</string>
+    <string name="settings_ai_ep_desc">預設使用 CPU 推理（穩定、零冷啟探針等待）；NNAPI 為實驗性硬體加速，部分機型廠商驅動可能觸發閃退（遇崩自動回退 CPU）</string>
+    <string name="settings_ai_ep_cpu">CPU（推薦·預設）</string>
+    <string name="settings_ai_ep_nnapi">NNAPI（實驗性硬體加速）</string>
 
     <!-- 補齊繁體中文介面文案 -->
     <string name="account_switcher_active_badge">目前</string>

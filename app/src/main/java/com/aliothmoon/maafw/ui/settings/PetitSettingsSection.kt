@@ -435,12 +435,10 @@ private fun LocalVisionInferenceRows(
     locked: Boolean,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
-    val epValue = when (inference.inferenceEp) {
-        InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+    val selectedEp = inference.inferenceEp.toSelectable()
+    val epValue = when (selectedEp) {
         InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
-        InferenceEp.XNNPACK -> stringResource(R.string.settings_ai_ep_xnnpack)
-        InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
-        InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_ncnn_legacy)
+        else -> stringResource(R.string.settings_ai_ep_cpu)
     }
     var epExpanded by rememberSaveable { mutableStateOf(false) }
     val epRevealToken = anchorRevealToken(SettingAnchors.AI_INFERENCE_EP)
@@ -460,23 +458,16 @@ private fun LocalVisionInferenceRows(
             value = epValue,
             enabled = true,
         ) {
-            val epOptions = listOf(
-                InferenceEp.AUTO to stringResource(R.string.settings_ai_ep_auto),
-                InferenceEp.NNAPI to stringResource(R.string.settings_ai_ep_nnapi),
-                InferenceEp.XNNPACK to stringResource(R.string.settings_ai_ep_xnnpack),
-                InferenceEp.CPU to stringResource(R.string.settings_ai_ep_cpu),
-            )
-            if (inference.inferenceEp == InferenceEp.NCNN) {
-                Text(
-                    text = stringResource(R.string.settings_ai_ep_ncnn_migrate_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = MaaDesignTokens.Spacing.xs),
-                )
+            val epOptions = InferenceEp.SELECTABLE_OPTIONS.map { ep ->
+                val label = when (ep) {
+                    InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
+                    else -> stringResource(R.string.settings_ai_ep_cpu)
+                }
+                ep to label
             }
             MaaSingleChoiceFlow(
                 options = epOptions,
-                selected = inference.inferenceEp,
+                selected = selectedEp,
                 enabled = !locked,
                 onSelect = { selected ->
                     onSettingsIntent(

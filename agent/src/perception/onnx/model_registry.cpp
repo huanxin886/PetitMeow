@@ -350,7 +350,8 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             active_resolver = &resolver_copy;
         }
         const int budget = cfg_snap.inference.effective_budget();
-        target_threads = (thread_override > 0) ? std::clamp(thread_override, 1, budget) : budget;
+        const int default_threads = (id == ModelId::ReticleCls) ? std::min(2, budget) : budget;
+        target_threads = (thread_override > 0) ? std::clamp(thread_override, 1, budget) : default_threads;
         const ModelPrecision desired_prec = parse_model_precision(cfg_snap.precision_prefs[idx]);
         if (is_model_ready_slot(id) &&
             model_threads_slot(id) == target_threads &&
@@ -442,117 +443,103 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
                                  " 不可用(" + primary.fallback_reason + ")，已回退 " + primary.filename);
     }
 
-    // 决定最终执行后端（严格位于 mutex_ 外）：仅在请求 Auto/Nnapi 且运行时支持 NNAPI 时触发 NnapiProbeCache 自检门禁。
+    // 决定最终执行后端（严格位于 mutex_ 外）：仅显式请求 InferenceEp::Nnapi 时进入缓存前置决策与探针门禁；
+    // Auto / Xnnpack / Cpu / Ncnn 一律跳过 rt.nnapi_available()，杜绝默认路径触碰 libneuralnetworks.so。
     auto choose_effective_ep = [&](const std::filesystem::path& model_path,
                                    std::string_view fname,
-                                   std::string& out_fp,
-                                   double& out_ref_ms,
-                                   double& out_probe_ms,
-                                   bool& out_probe_hit_cache) -> InferenceEp {
-        out_fp.clear();
-        out_ref_ms = 0.0;
+                                   double& out_probe_ms) -> NnapiEpResolution {
         out_probe_ms = 0.0;
-        out_probe_hit_cache = false;
-        if (cfg_snap.inference_ep == InferenceEp::Cpu) return InferenceEp::Cpu;
-        if (cfg_snap.inference_ep == InferenceEp::Xnnpack || cfg_snap.inference_ep == InferenceEp::Ncnn) {
-            return InferenceEp::Xnnpack;
-        }
         const auto& rt = OrtRuntime::instance();
-        const bool want_nnapi = (cfg_snap.inference_ep == InferenceEp::Nnapi ||
-                                 cfg_snap.inference_ep == InferenceEp::Auto);
-        if (!want_nnapi || !rt.nnapi_available()) {
-            if (cfg_snap.inference_ep == InferenceEp::Nnapi) {
+        return resolve_nnapi_ep_with_cache(
+            cfg_snap.inference_ep,
+            desc.name,
+            nnapi_cache_,
+            [&]() {
+                const auto file_desc = inspect_onnx_model_descriptor(model_path);
+                return NnapiProbeCache::make_fingerprint(fname, file_desc.size_bytes, rt.version_string());
+            },
+            [&]() { return rt.nnapi_available(); },
+            [&](std::string_view fp) -> NnapiProbeVerdict {
                 const auto emitter = ModelDiagnostics::instance().emitter_copy();
-                ModelDiagnostics::emit_ep_fallback(emitter, desc.name, InferenceEp::Nnapi,
-                                                   ActiveExecutionProvider::Xnnpack, "nnapi_unavailable");
-            }
-            return InferenceEp::Xnnpack;
-        }
+                // 缓存未命中时对基线与 NNAPI 各仅建 1 个临时会话并复用跑完 warmup + iters：
+                // - NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强检 using_nnapi()）；
+                // - 基线会话记录真实 active_ep（CPU 或 XNNPACK），跑完即释放再建 NNAPI，防双会话峰值内存并存。
+                const int probe_total_runs =
+                    std::max(0, cfg_snap.nnapi_probe.probe_warmup) + std::max(1, cfg_snap.nnapi_probe.probe_iters);
+                struct ProbeSessionBundle {
+                    OrtSession session;
+                    std::vector<int64_t> in_shape;
+                    std::vector<float> input;
+                    std::string in_name;
+                };
+                auto probe_runner = [&](InferenceEp target_ep) -> ProbeBackendRunner {
+                    return make_reused_probe_runner<ProbeSessionBundle>(
+                        probe_total_runs,
+                        [model_path, target_threads, target_ep, id](ProbeSessionBundle& b) -> Result<void> {
+                            auto lr = b.session.load_result(
+                                model_path, target_threads, target_ep, 0u, target_ep != InferenceEp::Nnapi);
+                            if (!lr.ok()) return lr;
+                            if (target_ep == InferenceEp::Nnapi && !b.session.using_nnapi()) {
+                                return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi fell back during probe");
+                            }
+                            b.in_shape = b.session.input_shape(0);
+                            b.input = make_deterministic_probe_input(b.in_shape);
+                            if (b.input.empty()) {
+                                return Result<void>::failure(ErrorCode::ModelShapeMismatch, "dynamic or empty input shape");
+                            }
+                            b.in_name = b.session.input_name(0);
+                            if (b.in_name.empty()) b.in_name = default_input_name_for_model(id);
+                            return Result<void>::success();
+                        },
+                        [id](ProbeSessionBundle& b) -> Result<ProbeRunOutput> {
+                            ProbeRunOutput out{};
+                            out.active_ep = b.session.active_ep();
+                            auto rr = b.session.run_float_into_result(
+                                b.in_name.c_str(), b.input.data(), b.in_shape,
+                                output_tensor_name_for_model(id), out.tensor, out.shape, &out.elapsed_ms);
+                            return rr.ok() ? Result<ProbeRunOutput>::success(std::move(out))
+                                           : Result<ProbeRunOutput>::failure(rr.code, rr.error);
+                        },
+                        [](ProbeSessionBundle& b) noexcept {
+                            b.session.reset(); b.input.clear(); b.in_shape.clear(); b.in_name.clear();
+                        });
+                };
 
-        const auto file_desc = inspect_onnx_model_descriptor(model_path);
-        out_fp = NnapiProbeCache::make_fingerprint(fname, file_desc.size_bytes, rt.version_string());
-        if (const auto cached = nnapi_cache_.lookup(desc.name, out_fp); cached.has_value()) {
-            out_probe_hit_cache = true;
-            out_ref_ms = cached->xnnpack_p50_ms;
-            return cached->enable_nnapi ? InferenceEp::Nnapi : InferenceEp::Xnnpack;
-        }
-
-        const auto emitter = ModelDiagnostics::instance().emitter_copy();
-
-        // 若缓存未命中，对 XNNPACK 与 NNAPI 分别仅创建 1 个临时会话并复用跑完 warmup + iters 计时：
-        // - NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强制校验 using_nnapi()），杜绝 XNNPACK 自比误存 enable_nnapi=true；
-        // - XNNPACK 跑满全部轮次或遇错后立即释放会话，再创建 NNAPI 会话，避免双会话峰值内存驻留与重复建毁抖动。
-        const int probe_total_runs =
-            std::max(0, cfg_snap.nnapi_probe.probe_warmup) + std::max(1, cfg_snap.nnapi_probe.probe_iters);
-        struct ProbeSessionBundle {
-            OrtSession session;
-            std::vector<int64_t> in_shape;
-            std::vector<float> input;
-            std::string in_name;
-        };
-        auto probe_runner = [&](InferenceEp target_ep) -> ProbeBackendRunner {
-            return make_reused_probe_runner<ProbeSessionBundle>(
-                probe_total_runs,
-                [model_path, target_threads, target_ep, id](ProbeSessionBundle& b) -> Result<void> {
-                    auto lr = b.session.load_result(
-                        model_path, target_threads, target_ep, 0u, target_ep != InferenceEp::Nnapi);
-                    if (!lr.ok()) return lr;
-                    if (target_ep == InferenceEp::Nnapi && !b.session.using_nnapi()) {
-                        return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi fell back during probe");
-                    }
-                    b.in_shape = b.session.input_shape(0);
-                    b.input = make_deterministic_probe_input(b.in_shape);
-                    if (b.input.empty()) return Result<void>::failure(ErrorCode::ModelShapeMismatch, "dynamic or empty input shape");
-                    b.in_name = b.session.input_name(0);
-                    if (b.in_name.empty()) b.in_name = default_input_name_for_model(id);
-                    return Result<void>::success();
-                },
-                [id](ProbeSessionBundle& b) -> Result<ProbeRunOutput> {
-                    ProbeRunOutput out{};
-                    auto rr = b.session.run_float_into_result(
-                        b.in_name.c_str(), b.input.data(), b.in_shape,
-                        output_tensor_name_for_model(id), out.tensor, out.shape, &out.elapsed_ms);
-                    return rr.ok() ? Result<ProbeRunOutput>::success(std::move(out))
-                                   : Result<ProbeRunOutput>::failure(rr.code, rr.error);
-                },
-                [](ProbeSessionBundle& b) noexcept {
-                    b.session.reset(); b.input.clear(); b.in_shape.clear(); b.in_name.clear();
-                });
-        };
-
-        const std::string probe_tag = common::normalize_op_tag(std::string("probe_") + desc.name, "model_probe");
-        const auto probe_t0 = std::chrono::steady_clock::now();
-        NnapiProbeVerdict verdict{};
-        {
-            common::ScopedOpSpan probe_span(common::OpCategory::ModelLoad, probe_tag);
-            verdict = nnapi_cache_.probe_or_get(
-                desc.name, out_fp,
-                probe_runner(InferenceEp::Xnnpack),
-                probe_runner(InferenceEp::Nnapi),
-                cfg_snap.nnapi_probe, &emitter, desc.mask_num_classes);
-            probe_span.set_inference_meta(verdict.enable_nnapi ? "NNAPI" : "XNNPACK", /*cold=*/true);
-        }
-        out_probe_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe_t0).count();
-        out_ref_ms = verdict.xnnpack_p50_ms;
-        return verdict.enable_nnapi ? InferenceEp::Nnapi : InferenceEp::Xnnpack;
+                const std::string probe_tag = common::normalize_op_tag(std::string("probe_") + desc.name, "model_probe");
+                const auto probe_t0 = std::chrono::steady_clock::now();
+                NnapiProbeVerdict verdict{};
+                {
+                    common::ScopedOpSpan probe_span(common::OpCategory::ModelLoad, probe_tag);
+                    verdict = nnapi_cache_.probe_or_get(
+                        desc.name, fp,
+                        probe_runner(InferenceEp::Xnnpack),
+                        probe_runner(InferenceEp::Nnapi),
+                        cfg_snap.nnapi_probe, &emitter, desc.mask_num_classes);
+                    probe_span.set_inference_meta(
+                        verdict.enable_nnapi ? "NNAPI" : upper_ep_tag(verdict.baseline_ep), /*cold=*/true);
+                }
+                out_probe_ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe_t0).count();
+                return verdict;
+            });
     };
 
     double total_probe_ms = 0.0;
     auto try_variant = [&](const ResolvedModelVariant& variant,
                            bool is_fallback_variant,
                            std::string& err_accum) -> bool {
-        std::string fp;
-        double ref_ms = 0.0;
         double probe_ms = 0.0;
-        bool probe_hit_cache = false;
-        const InferenceEp eff_ep =
-            choose_effective_ep(variant.path, variant.filename, fp, ref_ms, probe_ms, probe_hit_cache);
+        NnapiEpResolution ep_res = choose_effective_ep(variant.path, variant.filename, probe_ms);
         total_probe_ms += probe_ms;
         std::string load_err;
         ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Cpu;
         const auto session_t0 = std::chrono::steady_clock::now();
-        if (!load_model_path_unlocked(id, variant.path, target_threads, eff_ep, &load_err, &actual_ep)) {
+        if (!load_model_path_unlocked(id, variant.path, target_threads, ep_res.effective_ep, &load_err, &actual_ep)) {
+            if (ep_res.emit_unavailable_fallback && !is_fallback_variant) {
+                const auto emitter = ModelDiagnostics::instance().emitter_copy();
+                ModelDiagnostics::emit_ep_fallback(emitter, desc.name, InferenceEp::Nnapi,
+                                                   ActiveExecutionProvider::Cpu, "nnapi_unavailable");
+            }
             if (!err_accum.empty()) err_accum += "; ";
             err_accum += (is_fallback_variant ? ("fallback(" + variant.filename + "): ") : std::string{}) + load_err;
             return false;
@@ -588,9 +575,9 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             std::lock_guard<std::mutex> meta_lock(mutex_);
             statuses_[idx] = st;
             loaded_paths_[idx] = variant.path;
-            loaded_fingerprints_[idx] = std::move(fp);
+            loaded_fingerprints_[idx] = std::move(ep_res.fingerprint);
             const double slow_limit = std::max(cfg_snap.nnapi_probe.circuit_slow_floor_ms,
-                                               ref_ms * cfg_snap.nnapi_probe.circuit_slow_multiplier);
+                                               ep_res.baseline_p50_ms * cfg_snap.nnapi_probe.circuit_slow_multiplier);
             breakers_[idx].configure(cfg_snap.nnapi_probe.circuit_failure_threshold,
                                      cfg_snap.nnapi_probe.circuit_slow_threshold,
                                      slow_limit);
@@ -602,8 +589,12 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         telem.session_ms = session_ms;
         telem.probe_ms = total_probe_ms;
         telem.reused = false;
-        telem.nnapi_probe_hit_cache = probe_hit_cache;
+        telem.nnapi_probe_hit_cache = ep_res.probe_hit_cache;
         const auto emitter = ModelDiagnostics::instance().emitter_copy();
+        if (ep_res.emit_unavailable_fallback) {
+            ModelDiagnostics::emit_ep_fallback(emitter, desc.name, InferenceEp::Nnapi,
+                                               actual_ep, "nnapi_unavailable");
+        }
         ModelDiagnostics::emit_ep_summary(emitter, desc.name, cfg_snap.inference_ep, actual_ep,
                                           target_threads, variant.filename, &telem);
         const common::LogLevel log_lvl = st.fell_back ? common::LogLevel::Warn : common::LogLevel::Info;

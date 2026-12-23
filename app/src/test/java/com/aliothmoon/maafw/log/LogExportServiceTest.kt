@@ -14,6 +14,7 @@ import com.aliothmoon.maafw.telemetry.AgentDiagTailBus
 import com.aliothmoon.maafw.telemetry.LocalRunState
 import com.aliothmoon.maafw.telemetry.TelemetryStdoutRouter
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportManifest
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
@@ -570,6 +571,184 @@ class LogExportServiceTest {
                 val body = archive.getInputStream(diagEntry).readBytes().decodeToString()
                 assertTrue(body.contains("ModelRegistry 懒加载已就绪"))
                 assertFalse("Persisted fallback must still redact UID", body.contains("11223344"))
+            }
+        }
+
+    @Test
+    fun `exportDiagnosticBundle collects newest 3 redacted bounded privileged_death files into crashes and manifest across scopes`() =
+        runTest {
+            val deathDir = File(base, "log/privileged_death").apply { mkdirs() }
+            val baseTime = 1_766_100_000_000L
+
+            // 放 5 份 death_*.txt 与 1 份无关文件，验证仅按 mtime 倒序收最新 3 份
+            val files = (1..5).map { idx ->
+                val f = File(deathDir, "death_20261223_10000${idx}_${1000 + idx}.txt")
+                if (idx == 5) {
+                    // 最新一份构造超过 64 KiB 的大日志，验证首尾信号/堆栈保留、字节上限 <= 64 KiB 且明文 UID/Token/动态密钥均脱敏
+                    val head = buildString {
+                        append("# privileged process pid=1005 died, fetched 2s later\n")
+                        append("HEAD_SIGNAL_MARKER: signal 11 (SIGSEGV), code 1 (SEGV_MAPERR) fault addr 0x0\n")
+                        append("UID: 987654321 Authorization: Bearer secret_bearer_token_abc123456\n")
+                        append("api_key=sk-live1234567890abcdef custom=DynCrashSecret999\n")
+                    }
+                    val middle = (1..1400).joinToString("\n") { lineNo ->
+                        "mid_frame_$lineNo filler=" + "a".repeat(64)
+                    }
+                    val tail = buildString {
+                        append("\nbacktrace:\n")
+                        append("  #00 pc 0000000000123456 /data/app/libonnxruntime.so (OrtRun+128)\n")
+                        append("TAIL_STACK_MARKER: uid=1122334455 token=DynCrashSecret999\n")
+                    }
+                    f.writeText(head + middle + tail)
+                } else {
+                    f.writeText(
+                        "# privileged process pid=${1000 + idx} died\n" +
+                            "UID: 55667788$idx secret=DynCrashSecret999\n" +
+                            "backtrace: #00 frame_$idx\n",
+                    )
+                }
+                f.setLastModified(baseTime + idx * 10_000L)
+                f
+            }
+            File(deathDir, "unrelated_note.txt").apply {
+                writeText("should not be collected")
+                setLastModified(baseTime + 999_000L)
+            }
+
+            val snap = AuthoritativeRunSnapshot(
+                appSessionId = "app-session-crash",
+                executionId = "exec-crash-1",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                diagnosticsHealth = DiagnosticsHealth(),
+                updatedAtEpochMs = baseTime + 60_000L,
+            )
+            var tick = baseTime + 100_000L
+            val svc = LogExportService(
+                context = mockk<Context>(),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "device snapshot" },
+                secrets = { listOf("DynCrashSecret999") },
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = {
+                    tick += 2_000L
+                    tick
+                },
+            )
+
+            val expectedNames = files.takeLast(3).map { "crashes/${it.name}" }.toSet()
+            val excludedNames = files.take(2).map { "crashes/${it.name}" }.toSet()
+
+            for (scope in listOf(
+                DiagnosticExportScope.LatestFailure,
+                DiagnosticExportScope.CurrentRun,
+                DiagnosticExportScope.Session("exec-crash-1"),
+            )) {
+                val zip = svc.exportDiagnosticBundle(
+                    scope = scope,
+                    includeEvidence = false,
+                    includeFrameworkLogs = false,
+                )
+                assertNotNull("Expected bundle for scope=${scope.label}", zip)
+                ZipFile(zip!!).use { archive ->
+                    val crashEntries = archive.entries().toList()
+                        .map { it.name }
+                        .filter { it.startsWith("crashes/") }
+                        .toSet()
+                    assertEquals("Scope ${scope.label} must contain newest 3 death files", expectedNames, crashEntries)
+                    assertTrue(excludedNames.none { it in crashEntries })
+                    assertFalse("crashes/unrelated_note.txt" in crashEntries)
+
+                    // 校验超 64 KiB 大文件的字节上限、首尾保留与脱敏
+                    val bigName = "crashes/${files[4].name}"
+                    val bigBytes = archive.getInputStream(archive.getEntry(bigName)).readBytes()
+                    assertTrue(
+                        "Crash forensics file must be <= 64 KiB, got ${bigBytes.size}",
+                        bigBytes.size <= LogExportCollector.DEFAULT_PRIVILEGED_DEATH_MAX_BYTES,
+                    )
+                    val bigText = bigBytes.decodeToString()
+                    assertTrue("Must preserve head signal marker: $bigText", "HEAD_SIGNAL_MARKER" in bigText)
+                    assertTrue("Must preserve tail stack marker: $bigText", "TAIL_STACK_MARKER" in bigText)
+                    assertFalse("Must redact UID 987654321", "987654321" in bigText)
+                    assertFalse("Must redact UID 1122334455", "1122334455" in bigText)
+                    assertFalse("Must redact Bearer token", "secret_bearer_token_abc123456" in bigText)
+                    assertFalse("Must redact sk- token", "sk-live1234567890abcdef" in bigText)
+                    assertFalse("Must redact dynamic secret", "DynCrashSecret999" in bigText)
+
+                    // 校验 manifest.json 中登记了 crashes/* 且无缺失报错
+                    val manifestText = archive.getInputStream(archive.getEntry("manifest.json")).readBytes().decodeToString()
+                    val manifest = Json.decodeFromString(DiagnosticExportManifest.serializer(), manifestText)
+                    val manifestCrashFiles = manifest.files
+                        .filter { it.category == "crashes" }
+                        .map { it.path }
+                        .toSet()
+                    assertEquals(expectedNames, manifestCrashFiles)
+                    val missingPaths = manifest.missingFiles.map { it.path }
+                    assertTrue(
+                        "missingFiles must not report crash errors: $missingPaths",
+                        missingPaths.none { it.startsWith("crashes/") },
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun `exportDiagnosticBundle skips gracefully without missing error when privileged_death directory is absent or empty`() =
+        runTest {
+            val snap = AuthoritativeRunSnapshot(
+                appSessionId = "app-session-no-crash",
+                executionId = "exec-no-crash",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                diagnosticsHealth = DiagnosticsHealth(),
+                updatedAtEpochMs = 2_000L,
+            )
+            val svc = LogExportService(
+                context = mockk<Context>(),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "device snapshot" },
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+            )
+
+            // 1. 目录不存在
+            val zipAbsent = svc.exportDiagnosticBundle(
+                scope = DiagnosticExportScope.LatestFailure,
+                includeEvidence = false,
+                includeFrameworkLogs = false,
+            )!!
+            ZipFile(zipAbsent).use { archive ->
+                assertTrue(archive.entries().toList().none { it.name.startsWith("crashes/") })
+                val manifest = Json.decodeFromString(
+                    DiagnosticExportManifest.serializer(),
+                    archive.getInputStream(archive.getEntry("manifest.json")).readBytes().decodeToString(),
+                )
+                val missingPaths = manifest.missingFiles.map { it.path }
+                assertTrue(missingPaths.none { it.startsWith("crashes/") || "privileged_death" in it })
+            }
+
+            // 2. 目录存在但为空
+            File(base, "log/privileged_death").mkdirs()
+            val zipEmpty = svc.exportDiagnosticBundle(
+                scope = DiagnosticExportScope.CurrentRun,
+                includeEvidence = false,
+                includeFrameworkLogs = false,
+            )!!
+            ZipFile(zipEmpty).use { archive ->
+                assertTrue(archive.entries().toList().none { it.name.startsWith("crashes/") })
+                val manifest = Json.decodeFromString(
+                    DiagnosticExportManifest.serializer(),
+                    archive.getInputStream(archive.getEntry("manifest.json")).readBytes().decodeToString(),
+                )
+                val missingPaths = manifest.missingFiles.map { it.path }
+                assertTrue(missingPaths.none { it.startsWith("crashes/") || "privileged_death" in it })
             }
         }
 

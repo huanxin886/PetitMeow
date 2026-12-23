@@ -2,10 +2,12 @@ package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +17,7 @@ class AppSettingsDefaultsAndExportTest {
     fun `inference settings default to auto threads and auto per-model precision`() {
         val defaults = AppSettings()
         assertEquals("0", defaults.aiInferenceThreads)
+        assertEquals("cpu", defaults.aiInferenceEp)
         assertEquals("auto", defaults.aiPrecisionCoastalSeg)
         assertEquals("auto", defaults.aiPrecisionFishDet)
         assertEquals("auto", defaults.aiPrecisionReticleCls)
@@ -47,6 +50,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "aiInferenceThreads is hardware-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.aiInferenceThreads.name in portableKeys,
+        )
+        assertFalse(
+            "aiInferenceEp is hardware-specific and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.aiInferenceEp.name in portableKeys,
         )
         assertFalse(AppSettingsSchema.aiPrecisionCoastalSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionFishDet.name in portableKeys)
@@ -205,8 +212,34 @@ class AppSettingsDefaultsAndExportTest {
         gateway.setAutoFetchAnnouncements(false)
         assertFalse(gateway.autoFetchAnnouncements.value)
         gateway.resetAllDefaults()
+        assertEquals(InferenceEp.CPU, gateway.aiInferenceEp.value)
         assertTrue(gateway.volumeKeyEmergencyStop.value)
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
         assertTrue(gateway.autoFetchAnnouncements.value)
+    }
+
+    @Test
+    fun `aiInferenceEp defaults to cpu, exposes only CPU and NNAPI, and self-heals legacy values`() {
+        assertEquals("cpu", AppSettings().aiInferenceEp)
+        assertEquals(listOf(InferenceEp.CPU, InferenceEp.NNAPI), InferenceEp.SELECTABLE_OPTIONS)
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(null))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(""))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("auto"))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("xnnpack"))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("ncnn"))
+        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("cpu"))
+        assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire("nnapi"))
+        assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire(" NNAPI "))
+
+        // 自愈写回：有效规范值或空串无需写回，历史下线值或非规范大小写自动规整
+        assertNull(AppSettingsManager.inferenceEpSelfHealTarget(""))
+        assertNull(AppSettingsManager.inferenceEpSelfHealTarget("cpu"))
+        assertNull(AppSettingsManager.inferenceEpSelfHealTarget("nnapi"))
+        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("auto"))
+        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("xnnpack"))
+        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("ncnn"))
+        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("CPU"))
+        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("cuda"))
+        assertEquals("nnapi", AppSettingsManager.inferenceEpSelfHealTarget(" NNAPI "))
     }
 }

@@ -70,6 +70,27 @@ const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept {
     }
 }
 
+const char* active_ep_to_upper_string(ActiveExecutionProvider ep) noexcept {
+    switch (ep) {
+    case ActiveExecutionProvider::Nnapi: return "NNAPI";
+    case ActiveExecutionProvider::Xnnpack: return "XNNPACK";
+    case ActiveExecutionProvider::Cpu:
+    default: return "CPU";
+    }
+}
+
+ActiveExecutionProvider parse_active_ep(std::string_view text, ActiveExecutionProvider fallback) noexcept {
+    const std::string_view trimmed = common::trim_ascii_view(text);
+    if (trimmed.empty()) {
+        return fallback;
+    }
+    const std::string low = common::to_lower_ascii(trimmed);
+    if (low == "cpu") return ActiveExecutionProvider::Cpu;
+    if (low == "xnnpack") return ActiveExecutionProvider::Xnnpack;
+    if (low == "nnapi") return ActiveExecutionProvider::Nnapi;
+    return fallback;
+}
+
 namespace perception::onnx {
 namespace {
 
@@ -80,6 +101,22 @@ double steady_now_seconds() noexcept {
 
 double compute_median(std::vector<double> values) {
     return common::median_small(values);
+}
+
+bool is_pending_or_crashed_verdict(const NnapiProbeVerdict& v) noexcept {
+    return v.pending_probe || v.reason == "pending_probe" || v.reason == "probe_crashed";
+}
+
+void normalize_crashed_sentinel(NnapiProbeVerdict& v) {
+    if (is_pending_or_crashed_verdict(v)) {
+        v.enable_nnapi = false;
+        v.pending_probe = false;
+        v.reason = "probe_crashed";
+    }
+}
+
+double resolve_baseline_ms(const NnapiProbeVerdict& v) noexcept {
+    return (v.baseline_p50_ms > 0.0) ? v.baseline_p50_ms : v.xnnpack_p50_ms;
 }
 
 double compute_mask_agreement(const std::vector<float>& ref,
@@ -138,6 +175,30 @@ double round3(double v) noexcept {
 }
 
 } // namespace
+
+std::string sanitize_and_truncate_ep_error(std::string_view raw, std::size_t max_bytes) {
+    if (raw.empty()) {
+        return {};
+    }
+    const std::string single = common::sanitize_single_line(raw);
+    const std::string redacted = common::sanitize_sensitive_text(single);
+    const std::string_view trimmed = common::trim_ascii_view(redacted);
+    if (trimmed.empty()) {
+        return {};
+    }
+    const std::size_t limit = std::max<std::size_t>(16u, max_bytes);
+    if (trimmed.size() <= limit) {
+        return std::string(trimmed);
+    }
+    // 避开在 UTF-8 多字节字符中间截断：回退尾部所有 continuation bytes (10xxxxxx)。
+    std::size_t cut = limit;
+    while (cut > 0u && (static_cast<unsigned char>(trimmed[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    std::string out(trimmed.substr(0u, cut));
+    out.append("...");
+    return out;
+}
 
 NnapiProbeCache::NnapiProbeCache(std::filesystem::path cache_path)
     : cache_path_(std::move(cache_path)) {}
@@ -206,12 +267,26 @@ Result<void> NnapiProbeCache::load_from_disk() {
         v.probed = true;
         v.from_cache = true;
         if (const auto* f = obj.find("enable_nnapi"); f && f->is_bool()) v.enable_nnapi = f->as_bool();
+        if (const auto* f = obj.find("pending_probe"); f && f->is_bool()) v.pending_probe = f->as_bool();
+        if (const auto* f = obj.find("baseline_ep"); f && f->is_string()) {
+            v.baseline_ep = parse_active_ep(f->as_string(), ActiveExecutionProvider::Xnnpack);
+        }
         if (const auto* f = obj.find("reason"); f && f->is_string()) v.reason = f->as_string();
         if (const auto* f = obj.find("fingerprint"); f && f->is_string()) v.fingerprint = f->as_string();
         if (const auto* f = obj.find("max_abs_diff"); f && f->is_number()) v.max_abs_diff = static_cast<float>(f->as_double());
         if (const auto* f = obj.find("mask_agreement"); f && f->is_number()) v.mask_agreement = f->as_double();
         if (const auto* f = obj.find("nnapi_p50_ms"); f && f->is_number()) v.nnapi_p50_ms = f->as_double();
         if (const auto* f = obj.find("xnnpack_p50_ms"); f && f->is_number()) v.xnnpack_p50_ms = f->as_double();
+        if (const auto* f = obj.find("baseline_p50_ms"); f && f->is_number()) {
+            v.baseline_p50_ms = f->as_double();
+            if (v.xnnpack_p50_ms <= 0.0) {
+                v.xnnpack_p50_ms = v.baseline_p50_ms;
+            }
+        } else {
+            v.baseline_p50_ms = v.xnnpack_p50_ms;
+        }
+        // 重启后若发现上次探针留下的 pending_probe 哨兵（或已标记 probe_crashed），一律判定永久降级防重启死循环。
+        normalize_crashed_sentinel(v);
         entries_[model_id] = std::move(v);
     }
     return Result<void>::success();
@@ -236,13 +311,17 @@ Result<void> NnapiProbeCache::save_to_disk() const {
     JsonValue entries_obj = JsonValue::object();
     for (const auto& [model_id, v] : entries_) {
         JsonValue item = JsonValue::object();
+        const double base_ms = resolve_baseline_ms(v);
         item.set("enable_nnapi", v.enable_nnapi);
+        item.set("pending_probe", v.pending_probe);
+        item.set("baseline_ep", active_ep_to_string(v.baseline_ep));
         item.set("reason", v.reason);
         item.set("fingerprint", v.fingerprint);
         item.set("max_abs_diff", round3(static_cast<double>(v.max_abs_diff)));
         item.set("mask_agreement", round3(v.mask_agreement));
         item.set("nnapi_p50_ms", round3(v.nnapi_p50_ms));
-        item.set("xnnpack_p50_ms", round3(v.xnnpack_p50_ms));
+        item.set("baseline_p50_ms", round3(base_ms));
+        item.set("xnnpack_p50_ms", round3(base_ms));
         entries_obj.set(model_id, std::move(item));
     }
     root.set("entries", std::move(entries_obj));
@@ -267,7 +346,38 @@ std::optional<NnapiProbeVerdict> NnapiProbeCache::lookup(std::string_view model_
     }
     NnapiProbeVerdict copy = it->second;
     copy.from_cache = true;
+    if (copy.baseline_p50_ms <= 0.0 && copy.xnnpack_p50_ms > 0.0) {
+        copy.baseline_p50_ms = copy.xnnpack_p50_ms;
+    } else if (copy.xnnpack_p50_ms <= 0.0 && copy.baseline_p50_ms > 0.0) {
+        copy.xnnpack_p50_ms = copy.baseline_p50_ms;
+    }
+    normalize_crashed_sentinel(copy);
     return copy;
+}
+
+Result<void> NnapiProbeCache::mark_pending_probe(std::string_view model_id,
+                                                 std::string_view fingerprint,
+                                                 ActiveExecutionProvider baseline_ep,
+                                                 double baseline_p50_ms) {
+    NnapiProbeVerdict sentinel{};
+    sentinel.probed = true;
+    sentinel.enable_nnapi = false;
+    sentinel.from_cache = false;
+    sentinel.pending_probe = true;
+    sentinel.baseline_ep = baseline_ep;
+    sentinel.reason = "pending_probe";
+    sentinel.baseline_p50_ms = baseline_p50_ms;
+    sentinel.xnnpack_p50_ms = baseline_p50_ms;
+    sentinel.fingerprint = std::string(fingerprint);
+    store(model_id, sentinel);
+    auto save_res = save_to_disk();
+    if (!save_res.ok()) {
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Warn,
+            "NNAPI 探针防崩溃哨兵落盘失败: model=" + std::string(model_id) +
+                " err=" + sanitize_and_truncate_ep_error(save_res.error));
+    }
+    return save_res;
 }
 
 void NnapiProbeCache::store(std::string_view model_id, const NnapiProbeVerdict& verdict) {
@@ -303,19 +413,32 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
         return std::string(buf);
     };
 
-    auto finalize_fallback = [&](std::string reason) -> NnapiProbeVerdict {
+    auto finalize_fallback = [&](std::string reason, std::string_view raw_error = {}) -> NnapiProbeVerdict {
         verdict.enable_nnapi = false;
+        verdict.pending_probe = false;
         verdict.reason = std::move(reason);
+        const double base_ms = resolve_baseline_ms(verdict);
+        verdict.baseline_p50_ms = base_ms;
+        verdict.xnnpack_p50_ms = base_ms;
         store(model_id, verdict);
         (void)save_to_disk();
-        const std::string log_msg =
-            "NNAPI 首次自检回退 XNNPACK: model=" + std::string(model_id) +
+        const char* base_ep_upper = active_ep_to_upper_string(verdict.baseline_ep);
+        const char* base_ep_lower = active_ep_to_string(verdict.baseline_ep);
+        std::string log_msg =
+            "NNAPI 首次自检回退 " + std::string(base_ep_upper) + ": model=" + std::string(model_id) +
             " reason=" + verdict.reason +
+            " baseline_ep=" + std::string(base_ep_lower) +
             " nnapi_p50=" + format_ms(verdict.nnapi_p50_ms) + "ms" +
-            " xnnpack_p50=" + format_ms(verdict.xnnpack_p50_ms) + "ms";
+            " baseline_p50=" + format_ms(base_ms) + "ms";
+        if (!raw_error.empty()) {
+            const std::string clean_err = sanitize_and_truncate_ep_error(raw_error);
+            if (!clean_err.empty()) {
+                log_msg += " err=" + clean_err;
+            }
+        }
         if (emitter != nullptr && emitter->valid()) {
             ModelDiagnostics::emit_ep_fallback(*emitter, model_id, InferenceEp::Nnapi,
-                                               ActiveExecutionProvider::Xnnpack, verdict.reason, &verdict);
+                                               verdict.baseline_ep, verdict.reason, &verdict);
         }
         // 人类可读探针日志统一走全局 ModelDiagnostics 日志通道，避免污染调用方传入的纯指标 emitter。
         ModelDiagnostics::instance().emit_log(common::LogLevel::Warn, log_msg);
@@ -329,32 +452,44 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
     const int warmup = std::max(0, cfg.probe_warmup);
     const int iters = std::max(1, cfg.probe_iters);
 
-    // 1. 先跑 XNNPACK 参考基线。
+    // 1. 先跑基线后端（XNNPACK 或 CPU），拿到真实基线 EP 与参考张量/耗时。
     ProbeRunOutput ref_out{};
-    std::vector<double> xnn_times;
-    xnn_times.reserve(static_cast<std::size_t>(iters));
+    std::vector<double> base_times;
+    base_times.reserve(static_cast<std::size_t>(iters));
     for (int i = 0; i < warmup + iters; ++i) {
         auto r = xnnpack_runner();
         if (!r.ok() || r.value.tensor.empty()) {
-            return finalize_fallback("xnnpack_ref_failed");
+            const std::string ref_err = !r.ok() ? r.error : std::string("empty baseline output tensor");
+            return finalize_fallback("xnnpack_ref_failed", ref_err);
+        }
+        if (i == 0) {
+            verdict.baseline_ep = r.value.active_ep;
         }
         if (i >= warmup) {
-            xnn_times.push_back(r.value.elapsed_ms);
+            base_times.push_back(r.value.elapsed_ms);
             if (ref_out.tensor.empty()) {
                 ref_out = std::move(r.value);
+                verdict.baseline_ep = ref_out.active_ep;
             }
         }
     }
-    verdict.xnnpack_p50_ms = compute_median(std::move(xnn_times));
+    const double base_p50 = compute_median(std::move(base_times));
+    verdict.baseline_p50_ms = base_p50;
+    verdict.xnnpack_p50_ms = base_p50;
 
-    // 2. 再跑 NNAPI 候选。
+    // 2. 即将进入 NNAPI 探针前先落盘 "pending_probe" 哨兵：若厂商 NNAPI 驱动原生崩溃杀死进程，
+    //    下次重启读盘直接识别为 probe_crashed 并永久跳过该模型 NNAPI 探针，彻底阻断重启死循环。
+    (void)mark_pending_probe(model_id, fingerprint, verdict.baseline_ep, base_p50);
+
+    // 3. 再跑 NNAPI 候选。
     ProbeRunOutput nnapi_out{};
     std::vector<double> nnapi_times;
     nnapi_times.reserve(static_cast<std::size_t>(iters));
     for (int i = 0; i < warmup + iters; ++i) {
         auto r = nnapi_runner();
         if (!r.ok() || r.value.tensor.empty()) {
-            return finalize_fallback("probe_failed");
+            const std::string nnapi_err = !r.ok() ? r.error : std::string("empty nnapi output tensor");
+            return finalize_fallback("probe_failed", nnapi_err);
         }
         if (i >= warmup) {
             nnapi_times.push_back(r.value.elapsed_ms);
@@ -365,7 +500,7 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
     }
     verdict.nnapi_p50_ms = compute_median(std::move(nnapi_times));
 
-    // 3. 形状与有限值校验（同时校验元素数与张量维度序列）。
+    // 4. 形状与有限值校验（同时校验元素数与张量维度序列）。
     if (nnapi_out.tensor.size() != ref_out.tensor.size() || nnapi_out.shape != ref_out.shape) {
         return finalize_fallback("shape_or_nan");
     }
@@ -384,27 +519,29 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
     verdict.max_abs_diff = max_diff;
     verdict.mask_agreement = compute_mask_agreement(ref_out.tensor, nnapi_out.tensor, ref_out.shape, mask_num_classes);
 
-    // 4. 精度门禁（最大绝对误差 & 掩膜一致率）。
+    // 5. 精度门禁（最大绝对误差 & 掩膜一致率）。
     if (verdict.max_abs_diff > cfg.max_abs_diff_limit ||
         verdict.mask_agreement < cfg.min_mask_agreement) {
         return finalize_fallback("accuracy_exceeded");
     }
 
-    // 5. 速度门禁（必须确实不慢于 XNNPACK）。
-    const double speed_limit_ms = verdict.xnnpack_p50_ms * std::max(0.1, cfg.max_latency_ratio);
-    if (verdict.xnnpack_p50_ms > 0.0 && verdict.nnapi_p50_ms > speed_limit_ms) {
+    // 6. 速度门禁（必须确实不慢于基线后端）。
+    const double speed_limit_ms = verdict.baseline_p50_ms * std::max(0.1, cfg.max_latency_ratio);
+    if (verdict.baseline_p50_ms > 0.0 && verdict.nnapi_p50_ms > speed_limit_ms) {
         return finalize_fallback("slower_than_xnnpack");
     }
 
     verdict.enable_nnapi = true;
+    verdict.pending_probe = false;
     verdict.reason = "approved";
     store(model_id, verdict);
     (void)save_to_disk();
     {
         const std::string log_msg =
             "NNAPI 首次自检通过: model=" + std::string(model_id) +
+            " baseline_ep=" + std::string(active_ep_to_string(verdict.baseline_ep)) +
             " nnapi_p50=" + format_ms(verdict.nnapi_p50_ms) + "ms" +
-            " xnnpack_p50=" + format_ms(verdict.xnnpack_p50_ms) + "ms";
+            " baseline_p50=" + format_ms(verdict.baseline_p50_ms) + "ms";
         ModelDiagnostics::instance().emit_log(common::LogLevel::Info, log_msg);
     }
     return verdict;
@@ -420,6 +557,7 @@ void NnapiProbeCache::mark_circuit_demoted(std::string_view model_id,
     v.probed = true;
     v.from_cache = false;
     v.enable_nnapi = false;
+    v.pending_probe = false;
     v.fingerprint = std::string(fingerprint);
     v.reason = reason.empty() ? std::string("circuit_open") : std::string(reason);
     store(model_id, v);
@@ -569,10 +707,13 @@ void ModelDiagnostics::emit_ep_fallback(const common::ProtocolEmitter& emitter,
     obj.set("fallback_reason", std::string(reason));
     obj.set("reason", std::string(reason));
     if (verdict != nullptr) {
+        const double base_ms = resolve_baseline_ms(*verdict);
+        obj.set("baseline_ep", active_ep_to_string(verdict->baseline_ep));
         obj.set("max_abs_diff", round3(static_cast<double>(verdict->max_abs_diff)));
         obj.set("mask_agreement", round3(verdict->mask_agreement));
         obj.set("nnapi_ms", round3(verdict->nnapi_p50_ms));
-        obj.set("xnnpack_ms", round3(verdict->xnnpack_p50_ms));
+        obj.set("baseline_ms", round3(base_ms));
+        obj.set("xnnpack_ms", round3(base_ms));
     }
     emitter.emit_metric_json(obj);
 }

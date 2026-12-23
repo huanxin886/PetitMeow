@@ -45,8 +45,18 @@ enum class ActiveExecutionProvider : std::uint8_t {
 };
 
 [[nodiscard]] const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept;
+[[nodiscard]] const char* active_ep_to_upper_string(ActiveExecutionProvider ep) noexcept;
+[[nodiscard]] ActiveExecutionProvider parse_active_ep(
+    std::string_view text,
+    ActiveExecutionProvider fallback = ActiveExecutionProvider::Xnnpack) noexcept;
 
 namespace perception::onnx {
+
+// 仅用户显式选择 InferenceEp::Nnapi 时才允许触发 NNAPI 硬件探测与探针；
+// Auto / Xnnpack / Cpu / Ncnn 一律跳过，杜绝默认路径 dlopen("libneuralnetworks.so")。
+[[nodiscard]] constexpr bool should_attempt_nnapi_for_policy(InferenceEp ep) noexcept {
+    return ep == InferenceEp::Nnapi;
+}
 
 // NNAPI 首次自检与精度/耗时门禁配置。
 struct NnapiProbeConfig {
@@ -65,11 +75,14 @@ struct NnapiProbeVerdict {
     bool probed = false;
     bool enable_nnapi = false;
     bool from_cache = false;
-    std::string reason; // "approved" | "probe_failed" | "shape_or_nan" | "accuracy_exceeded" | "slower_than_xnnpack" | "circuit_open" | "nnapi_unavailable"
+    bool pending_probe = false;
+    ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Xnnpack;
+    std::string reason; // "approved" | "probe_failed" | "shape_or_nan" | "accuracy_exceeded" | "slower_than_xnnpack" | "circuit_open" | "nnapi_unavailable" | "pending_probe" | "probe_crashed"
     float max_abs_diff = 0.0f;
     double mask_agreement = 1.0;
     double nnapi_p50_ms = 0.0;
-    double xnnpack_p50_ms = 0.0;
+    double xnnpack_p50_ms = 0.0;  // 与 baseline_p50_ms 保持同步，兼容既有字段读取方
+    double baseline_p50_ms = 0.0; // 基线后端（CPU/XNNPACK）实测中位耗时
     std::string fingerprint;
 };
 
@@ -77,6 +90,7 @@ struct ProbeRunOutput {
     std::vector<float> tensor;
     std::vector<int64_t> shape;
     double elapsed_ms = 0.0;
+    ActiveExecutionProvider active_ep = ActiveExecutionProvider::Xnnpack;
 };
 
 // 可注入后端推理回调，使宿主机单测可 100% 覆测 NNAPI 通过/误差超标/慢于 XNNPACK/崩溃回退全分支。
@@ -173,7 +187,15 @@ public:
     void store(std::string_view model_id, const NnapiProbeVerdict& verdict);
     void clear();
 
-    // 对单模型执行 NNAPI vs XNNPACK 离线自检（先查缓存，未命中则双跑校验并落盘；
+    // 在即将执行 NNAPI 探针前落盘防死循环崩溃哨兵：
+    // 若探针中途被厂商 NNAPI 驱动 SIGSEGV/SIGABRT 杀进程，下次启动读到该记录将直接视为 probe_crashed 并永久跳过探针。
+    [[nodiscard]] Result<void> mark_pending_probe(
+        std::string_view model_id,
+        std::string_view fingerprint,
+        ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Cpu,
+        double baseline_p50_ms = 0.0);
+
+    // 对单模型执行 NNAPI vs 基线后端（XNNPACK/CPU）离线自检（先查缓存，未命中则落盘哨兵后双跑校验并覆盖落盘；
     // 回退时通过 emitter 上报 MODEL_EP_FALLBACK）。
     [[nodiscard]] NnapiProbeVerdict probe_or_get(std::string_view model_id,
                                                  std::string_view fingerprint,
@@ -199,6 +221,78 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, NnapiProbeVerdict> entries_;
 };
+
+// 显式 NNAPI 缓存前置决策结果（供 ModelRegistry 与宿主机单测共享同一真源）。
+struct NnapiEpResolution {
+    InferenceEp effective_ep = InferenceEp::Xnnpack;
+    double baseline_p50_ms = 0.0;
+    bool probe_hit_cache = false;
+    bool ran_probe = false;
+    bool emit_unavailable_fallback = false;
+    ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Xnnpack;
+    std::string fingerprint;
+};
+
+// 统一 EP 决策入口：
+// 1) 仅 requested_ep == InferenceEp::Nnapi 允许触碰缓存/硬件探测/探针；
+//    Auto / Xnnpack / Ncnn / Cpu 均短路直返，绝不调用 hw_available_fn() 或探针。
+// 2) requested_ep == InferenceEp::Nnapi 时严格先查 cache.lookup(model_id, fp) 再调 hw_available_fn()：
+//    - 缓存命中且 enable_nnapi == false（含上次崩溃留下的 pending_probe / probe_crashed）时直接跳过硬件探测；
+//    - 缓存命中且 enable_nnapi == true 时复核 hw_available_fn()，可用则直启 NNAPI，否则回退；
+//    - 缓存未命中时先复核 hw_available_fn()，可用才执行带哨兵的双跑探针。
+template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
+[[nodiscard]] inline NnapiEpResolution resolve_nnapi_ep_with_cache(
+    InferenceEp requested_ep,
+    std::string_view model_id,
+    NnapiProbeCache& cache,
+    FingerprintFn&& fingerprint_fn,
+    HwAvailableFn&& hw_available_fn,
+    RunProbeFn&& run_probe_fn) {
+    NnapiEpResolution res{};
+    if (requested_ep == InferenceEp::Cpu) {
+        res.effective_ep = InferenceEp::Cpu;
+        res.baseline_ep = ActiveExecutionProvider::Cpu;
+        return res;
+    }
+    if (!should_attempt_nnapi_for_policy(requested_ep)) {
+        res.effective_ep = InferenceEp::Xnnpack;
+        return res;
+    }
+
+    res.fingerprint = fingerprint_fn();
+    if (const auto cached = cache.lookup(model_id, res.fingerprint); cached.has_value()) {
+        res.probe_hit_cache = true;
+        res.baseline_p50_ms = (cached->baseline_p50_ms > 0.0) ? cached->baseline_p50_ms : cached->xnnpack_p50_ms;
+        res.baseline_ep = cached->baseline_ep;
+        if (!cached->enable_nnapi) {
+            res.effective_ep = InferenceEp::Xnnpack;
+            return res;
+        }
+        if (!hw_available_fn()) {
+            res.emit_unavailable_fallback = true;
+            res.effective_ep = InferenceEp::Xnnpack;
+            return res;
+        }
+        res.effective_ep = InferenceEp::Nnapi;
+        return res;
+    }
+
+    if (!hw_available_fn()) {
+        res.emit_unavailable_fallback = true;
+        res.effective_ep = InferenceEp::Xnnpack;
+        return res;
+    }
+
+    res.ran_probe = true;
+    const NnapiProbeVerdict verdict = run_probe_fn(res.fingerprint);
+    res.baseline_p50_ms = (verdict.baseline_p50_ms > 0.0) ? verdict.baseline_p50_ms : verdict.xnnpack_p50_ms;
+    res.baseline_ep = verdict.baseline_ep;
+    res.effective_ep = verdict.enable_nnapi ? InferenceEp::Nnapi : InferenceEp::Xnnpack;
+    return res;
+}
+
+// 供日志输出的错误文本脱敏与 UTF-8 安全单行截断辅助。
+[[nodiscard]] std::string sanitize_and_truncate_ep_error(std::string_view raw, std::size_t max_bytes = 240u);
 
 // NNAPI 运行期熔断器：追踪连续推理失败或连续慢帧，触发时返回 true 并要求切换回 XNNPACK。
 class EpCircuitBreaker {

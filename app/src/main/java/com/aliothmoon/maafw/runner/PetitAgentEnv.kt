@@ -259,7 +259,8 @@ object PetitAgentEnv {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
             }
             if (inferenceEp != null) {
-                put(KEY_INFERENCE_EP, inferenceEp.wire)
+                // 双重防御：即便上游传入历史枚举（AUTO/XNNPACK/NCNN），注入给 Agent 的仍规整为真实可选档位
+                put(KEY_INFERENCE_EP, inferenceEp.toSelectable().wire)
             }
             // 始终注入持久化 NNAPI 探针缓存路径：未显式覆写时默认落 `<piRoot>/cache/petit_nnapi_probe_cache.json`。
             val effectiveNnapiProbeCache = nnapiProbeCacheFile?.trim()?.takeIf(String::isNotEmpty)

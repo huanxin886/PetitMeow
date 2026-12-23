@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.settings.AppSettings
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -337,5 +338,46 @@ class PetitAgentEnvTest {
             every { resources } returns mockk { every { displayMetrics } returns portraitMetrics }
         }
         assertEquals(1264, PetitAgentEnv.readForegroundDisplayShortSide(portraitCtx))
+    }
+
+    @Test
+    fun `默认推理后端为cpu且历史auto_xnnpack_ncnn配置均规整注入cpu绝不触发nnapi`() {
+        val piRoot = temp.newFolder("pi_ep_compat")
+        val defaultEp = InferenceEp.fromWire(AppSettings().aiInferenceEp)
+        assertEquals(InferenceEp.CPU, defaultEp)
+        assertEquals(listOf(InferenceEp.CPU, InferenceEp.NNAPI), InferenceEp.SELECTABLE_OPTIONS)
+
+        for (legacyRaw in listOf("auto", "AUTO", "xnnpack", "XNNPACK", "ncnn", "NCNN", "cpu", "", "unknown")) {
+            val resolved = InferenceEp.fromWire(legacyRaw)
+            assertEquals("legacy raw '$legacyRaw' must map to CPU", InferenceEp.CPU, resolved)
+            val env = PetitAgentEnv.build(
+                backend = RemoteBackend.SHIZUKU,
+                runMode = RunMode.BACKGROUND,
+                piRoot = piRoot,
+                foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+                inferenceEp = resolved,
+            )
+            assertEquals("cpu", env[PetitAgentEnv.KEY_INFERENCE_EP])
+        }
+
+        // 即使直接传入历史枚举常量，PetitAgentEnv.build 仍兜底输出 cpu，只有 NNAPI 才注入 nnapi
+        for (legacyEnum in listOf(InferenceEp.AUTO, InferenceEp.XNNPACK, InferenceEp.NCNN, InferenceEp.CPU)) {
+            val env = PetitAgentEnv.build(
+                backend = RemoteBackend.SHIZUKU,
+                runMode = RunMode.BACKGROUND,
+                piRoot = piRoot,
+                foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+                inferenceEp = legacyEnum,
+            )
+            assertEquals("cpu", env[PetitAgentEnv.KEY_INFERENCE_EP])
+        }
+        val nnapiEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            inferenceEp = InferenceEp.fromWire("nnapi"),
+        )
+        assertEquals("nnapi", nnapiEnv[PetitAgentEnv.KEY_INFERENCE_EP])
     }
 }

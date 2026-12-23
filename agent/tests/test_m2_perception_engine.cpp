@@ -898,6 +898,364 @@ PETIT_TEST(M2EndToEndCircuitBreakerReloadAndCoastalAiBundleFacade) {
     fs::remove(tmp_cache, ec);
 }
 
+PETIT_TEST(M2PlanANnapiPolicyCacheFirstPendingSentinelAndErrorLogging) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. 默认 Auto 与 Cpu / Xnnpack / Ncnn 彻底切断 NNAPI 硬件探测与探针，且 ORT 回退链不含 NNAPI。
+    EXPECT_FALSE(should_attempt_nnapi_for_policy(InferenceEp::Auto));
+    EXPECT_FALSE(should_attempt_nnapi_for_policy(InferenceEp::Cpu));
+    EXPECT_FALSE(should_attempt_nnapi_for_policy(InferenceEp::Xnnpack));
+    EXPECT_FALSE(should_attempt_nnapi_for_policy(InferenceEp::Ncnn));
+    EXPECT_TRUE(should_attempt_nnapi_for_policy(InferenceEp::Nnapi));
+
+    {
+        const auto auto_chain = build_ort_ep_chain(InferenceEp::Auto, true, /*nnapi_available=*/true, /*xnnpack_disabled=*/false);
+        EXPECT_EQ(auto_chain.size(), std::size_t{2});
+        EXPECT_EQ(auto_chain[0], ActiveExecutionProvider::Xnnpack);
+        EXPECT_EQ(auto_chain[1], ActiveExecutionProvider::Cpu);
+
+        const auto auto_strict = build_ort_ep_chain(InferenceEp::Auto, false, /*nnapi_available=*/true, /*xnnpack_disabled=*/false);
+        EXPECT_EQ(auto_strict.size(), std::size_t{2});
+        EXPECT_EQ(auto_strict[0], ActiveExecutionProvider::Xnnpack);
+        EXPECT_EQ(auto_strict[1], ActiveExecutionProvider::Cpu);
+
+        const auto auto_no_xnn = build_ort_ep_chain(InferenceEp::Auto, true, /*nnapi_available=*/true, /*xnnpack_disabled=*/true);
+        EXPECT_EQ(auto_no_xnn.size(), std::size_t{1});
+        EXPECT_EQ(auto_no_xnn[0], ActiveExecutionProvider::Cpu);
+
+        const auto nnapi_chain = build_ort_ep_chain(InferenceEp::Nnapi, true, /*nnapi_available=*/true, /*xnnpack_disabled=*/false);
+        EXPECT_EQ(nnapi_chain.size(), std::size_t{3});
+        EXPECT_EQ(nnapi_chain[0], ActiveExecutionProvider::Nnapi);
+    }
+
+    {
+        NnapiProbeCache cache;
+        for (InferenceEp ep : {InferenceEp::Auto, InferenceEp::Cpu, InferenceEp::Xnnpack, InferenceEp::Ncnn}) {
+            int fp_calls = 0;
+            int hw_calls = 0;
+            int probe_calls = 0;
+            const auto res = resolve_nnapi_ep_with_cache(
+                ep, "coastal_seg", cache,
+                [&]() { ++fp_calls; return std::string("fp_unused"); },
+                [&]() { ++hw_calls; return true; },
+                [&](std::string_view) {
+                    ++probe_calls;
+                    return NnapiProbeVerdict{};
+                });
+            EXPECT_EQ(fp_calls, 0);
+            EXPECT_EQ(hw_calls, 0);
+            EXPECT_EQ(probe_calls, 0);
+            EXPECT_FALSE(res.ran_probe);
+            EXPECT_EQ(res.effective_ep, (ep == InferenceEp::Cpu) ? InferenceEp::Cpu : InferenceEp::Xnnpack);
+        }
+    }
+
+    // 2. 显式 InferenceEp::Nnapi 查缓存先于硬件探测：命中 enable_nnapi=false（含 probe_crashed）时零硬件探测。
+    {
+        NnapiProbeCache cache;
+        NnapiProbeVerdict demoted{};
+        demoted.probed = true;
+        demoted.enable_nnapi = false;
+        demoted.reason = "probe_crashed";
+        demoted.baseline_ep = ActiveExecutionProvider::Cpu;
+        demoted.baseline_p50_ms = 9.5;
+        demoted.xnnpack_p50_ms = 9.5;
+        demoted.fingerprint = "fp_demoted";
+        cache.store("inland_seg_v7", demoted);
+
+        int hw_calls = 0;
+        int probe_calls = 0;
+        const auto res = resolve_nnapi_ep_with_cache(
+            InferenceEp::Nnapi, "inland_seg_v7", cache,
+            []() { return std::string("fp_demoted"); },
+            [&]() { ++hw_calls; return true; },
+            [&](std::string_view) { ++probe_calls; return NnapiProbeVerdict{}; });
+        EXPECT_TRUE(res.probe_hit_cache);
+        EXPECT_EQ(hw_calls, 0);
+        EXPECT_EQ(probe_calls, 0);
+        EXPECT_EQ(res.effective_ep, InferenceEp::Xnnpack);
+        EXPECT_FALSE(res.emit_unavailable_fallback);
+        EXPECT_NEAR(res.baseline_p50_ms, 9.5, 1e-6);
+
+        // 缓存命中 enable_nnapi=true 时仅复核硬件开关，不复跑探针。
+        NnapiProbeVerdict ok_v{};
+        ok_v.probed = true;
+        ok_v.enable_nnapi = true;
+        ok_v.reason = "approved";
+        ok_v.fingerprint = "fp_ok";
+        cache.store("fish_det", ok_v);
+
+        int hw_ok_calls = 0;
+        int probe_ok_calls = 0;
+        const auto res_ok = resolve_nnapi_ep_with_cache(
+            InferenceEp::Nnapi, "fish_det", cache,
+            []() { return std::string("fp_ok"); },
+            [&]() { ++hw_ok_calls; return true; },
+            [&](std::string_view) { ++probe_ok_calls; return NnapiProbeVerdict{}; });
+        EXPECT_TRUE(res_ok.probe_hit_cache);
+        EXPECT_EQ(hw_ok_calls, 1);
+        EXPECT_EQ(probe_ok_calls, 0);
+        EXPECT_EQ(res_ok.effective_ep, InferenceEp::Nnapi);
+
+        // 缓存未命中且硬件不可用时，不执行探针并要求上报 nnapi_unavailable。
+        int hw_miss_calls = 0;
+        int probe_miss_calls = 0;
+        const auto res_unavail = resolve_nnapi_ep_with_cache(
+            InferenceEp::Nnapi, "beach_seg", cache,
+            []() { return std::string("fp_miss"); },
+            [&]() { ++hw_miss_calls; return false; },
+            [&](std::string_view) { ++probe_miss_calls; return NnapiProbeVerdict{}; });
+        EXPECT_FALSE(res_unavail.probe_hit_cache);
+        EXPECT_EQ(hw_miss_calls, 1);
+        EXPECT_EQ(probe_miss_calls, 0);
+        EXPECT_TRUE(res_unavail.emit_unavailable_fallback);
+        EXPECT_EQ(res_unavail.effective_ep, InferenceEp::Xnnpack);
+    }
+
+    // 3. "pending_probe" 哨兵落盘后模拟崩溃重启：下次启动直接判定 probe_crashed 永久跳过，且旧版 JSON 100% 兼容。
+    {
+        struct SimulatedNnapiCrash {};
+        ScopedTempDir tmp("pending_sentinel");
+        const fs::path crash_cache_file = tmp.path / "crash_cache.json";
+        NnapiProbeCache cache(crash_cache_file);
+        NnapiProbeConfig cfg{};
+        cfg.probe_warmup = 0;
+        cfg.probe_iters = 1;
+
+        auto cpu_baseline = []() -> Result<ProbeRunOutput> {
+            return Result<ProbeRunOutput>::success(
+                ProbeRunOutput{{1.0f, 2.0f}, {1, 2}, 11.0, ActiveExecutionProvider::Cpu});
+        };
+        bool saw_pending_on_disk_before_crash = false;
+        auto crashing_nnapi = [&]() -> Result<ProbeRunOutput> {
+            std::ifstream ifs(crash_cache_file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            saw_pending_on_disk_before_crash =
+                raw.find("\"pending_probe\":true") != std::string::npos &&
+                raw.find("\"reason\":\"pending_probe\"") != std::string::npos &&
+                raw.find("\"enable_nnapi\":false") != std::string::npos &&
+                raw.find("\"baseline_ep\":\"cpu\"") != std::string::npos;
+            throw SimulatedNnapiCrash{};
+        };
+
+        bool caught_crash = false;
+        try {
+            (void)cache.probe_or_get("crash_model", "fp_crash_1", cpu_baseline, crashing_nnapi, cfg, nullptr, 0);
+        } catch (const SimulatedNnapiCrash&) {
+            caught_crash = true;
+        }
+        EXPECT_TRUE(caught_crash);
+        EXPECT_TRUE(saw_pending_on_disk_before_crash);
+
+        // 模拟进程重启重新加载磁盘缓存。
+        NnapiProbeCache restarted(crash_cache_file);
+        EXPECT_TRUE(restarted.load_from_disk().ok());
+        const auto after_restart = restarted.lookup("crash_model", "fp_crash_1");
+        EXPECT_TRUE(after_restart.has_value());
+        EXPECT_FALSE(after_restart->enable_nnapi);
+        EXPECT_FALSE(after_restart->pending_probe);
+        EXPECT_EQ(after_restart->reason, std::string("probe_crashed"));
+        EXPECT_EQ(after_restart->baseline_ep, ActiveExecutionProvider::Cpu);
+
+        int hw_calls = 0;
+        int runner_calls = 0;
+        const auto ep_after = resolve_nnapi_ep_with_cache(
+            InferenceEp::Nnapi, "crash_model", restarted,
+            []() { return std::string("fp_crash_1"); },
+            [&]() { ++hw_calls; return true; },
+            [&](std::string_view) { ++runner_calls; return NnapiProbeVerdict{}; });
+        EXPECT_TRUE(ep_after.probe_hit_cache);
+        EXPECT_EQ(hw_calls, 0);
+        EXPECT_EQ(runner_calls, 0);
+        EXPECT_EQ(ep_after.effective_ep, InferenceEp::Xnnpack);
+
+        // 旧版 JSON 缓存文件（无 pending_probe / baseline_ep / baseline_p50_ms）100% 向后兼容读取。
+        const fs::path legacy_file = tmp.path / "legacy_cache.json";
+        {
+            std::ofstream ofs(legacy_file, std::ios::binary | std::ios::trunc);
+            ofs << R"({"schema_version":1,"entries":{"reticle_cls":{"enable_nnapi":true,"reason":"approved","fingerprint":"fp_old","max_abs_diff":0.01,"mask_agreement":1.0,"nnapi_p50_ms":3.2,"xnnpack_p50_ms":6.4}}})";
+        }
+        NnapiProbeCache legacy(legacy_file);
+        EXPECT_TRUE(legacy.load_from_disk().ok());
+        const auto legacy_v = legacy.lookup("reticle_cls", "fp_old");
+        EXPECT_TRUE(legacy_v.has_value());
+        EXPECT_TRUE(legacy_v->enable_nnapi);
+        EXPECT_FALSE(legacy_v->pending_probe);
+        EXPECT_EQ(legacy_v->reason, std::string("approved"));
+        EXPECT_EQ(legacy_v->baseline_ep, ActiveExecutionProvider::Xnnpack);
+        EXPECT_NEAR(legacy_v->baseline_p50_ms, 6.4, 1e-6);
+        EXPECT_NEAR(legacy_v->xnnpack_p50_ms, 6.4, 1e-6);
+    }
+
+    // 4. 探针正常完成覆盖哨兵为真实结果。
+    {
+        ScopedTempDir tmp("sentinel_overwrite");
+        const fs::path ok_cache_file = tmp.path / "ok_cache.json";
+        NnapiProbeCache cache(ok_cache_file);
+        NnapiProbeConfig cfg{};
+        cfg.probe_warmup = 0;
+        cfg.probe_iters = 2;
+
+        bool saw_sentinel_during_probe = false;
+        auto base_runner = []() -> Result<ProbeRunOutput> {
+            return Result<ProbeRunOutput>::success(
+                ProbeRunOutput{{2.0f, -1.0f}, {1, 2}, 14.0, ActiveExecutionProvider::Cpu});
+        };
+        auto ok_nnapi = [&]() -> Result<ProbeRunOutput> {
+            std::ifstream ifs(ok_cache_file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            if (raw.find("\"reason\":\"pending_probe\"") != std::string::npos) {
+                saw_sentinel_during_probe = true;
+            }
+            return Result<ProbeRunOutput>::success(
+                ProbeRunOutput{{1.98f, -0.99f}, {1, 2}, 5.5, ActiveExecutionProvider::Nnapi});
+        };
+        const auto v = cache.probe_or_get("ok_model", "fp_ok_2", base_runner, ok_nnapi, cfg, nullptr, 0);
+        EXPECT_TRUE(saw_sentinel_during_probe);
+        EXPECT_TRUE(v.enable_nnapi);
+        EXPECT_FALSE(v.pending_probe);
+        EXPECT_EQ(v.reason, std::string("approved"));
+        EXPECT_EQ(v.baseline_ep, ActiveExecutionProvider::Cpu);
+        EXPECT_NEAR(v.baseline_p50_ms, 14.0, 1e-6);
+
+        NnapiProbeCache reloaded(ok_cache_file);
+        EXPECT_TRUE(reloaded.load_from_disk().ok());
+        const auto rv = reloaded.lookup("ok_model", "fp_ok_2");
+        EXPECT_TRUE(rv.has_value());
+        EXPECT_TRUE(rv->enable_nnapi);
+        EXPECT_FALSE(rv->pending_probe);
+        EXPECT_EQ(rv->reason, std::string("approved"));
+        EXPECT_EQ(rv->baseline_ep, ActiveExecutionProvider::Cpu);
+        EXPECT_NEAR(rv->nnapi_p50_ms, 5.5, 1e-3);
+        EXPECT_NEAR(rv->baseline_p50_ms, 14.0, 1e-3);
+    }
+
+    // 5. probe_failed 日志携带真实脱敏截断错误原文与真实回退后端名（CPU），且 XNNPACK 降级日志进程内仅打一次。
+    {
+        const auto prev_lvl = common::runtime_log_level();
+        common::set_runtime_log_level(common::LogLevel::Info);
+        std::vector<std::string> diag_lines;
+        std::vector<std::string> metric_lines;
+        ModelDiagnostics::instance().set_emitter(
+            common::ProtocolEmitter([&](std::string_view line) { diag_lines.emplace_back(line); }));
+        common::ProtocolEmitter metric_emitter([&](std::string_view line) { metric_lines.emplace_back(line); });
+
+        NnapiProbeCache cache;
+        NnapiProbeConfig cfg{};
+        cfg.probe_warmup = 0;
+        cfg.probe_iters = 1;
+        const std::string long_tail(320u, 'Z');
+        const std::string raw_err =
+            "NNAPI compile failed\nBearer secret_nnapi_tok_999888 detail=" + long_tail;
+
+        auto cpu_runner = []() -> Result<ProbeRunOutput> {
+            return Result<ProbeRunOutput>::success(
+                ProbeRunOutput{{0.2f, 0.8f}, {1, 2}, 10.0, ActiveExecutionProvider::Cpu});
+        };
+        auto fail_nnapi = [&]() -> Result<ProbeRunOutput> {
+            return Result<ProbeRunOutput>::failure(ErrorCode::ModelInferFailed, raw_err);
+        };
+        const auto v = cache.probe_or_get("fail_model", "fp_fail_err", cpu_runner, fail_nnapi, cfg, &metric_emitter, 0);
+        EXPECT_FALSE(v.enable_nnapi);
+        EXPECT_EQ(v.reason, std::string("probe_failed"));
+        EXPECT_EQ(v.baseline_ep, ActiveExecutionProvider::Cpu);
+
+        EXPECT_EQ(metric_lines.size(), std::size_t{1});
+        EXPECT_TRUE(metric_lines[0].find("\"actual_ep\":\"cpu\"") != std::string::npos);
+        EXPECT_TRUE(metric_lines[0].find("\"baseline_ep\":\"cpu\"") != std::string::npos);
+
+        bool saw_cpu_fallback_log = false;
+        for (const auto& line : diag_lines) {
+            if (line.find("NNAPI 首次自检回退 CPU: model=fail_model") != std::string::npos) {
+                saw_cpu_fallback_log = true;
+                EXPECT_TRUE(line.find("reason=probe_failed") != std::string::npos);
+                EXPECT_TRUE(line.find("baseline_ep=cpu") != std::string::npos);
+                EXPECT_TRUE(line.find("err=") != std::string::npos);
+                EXPECT_TRUE(line.find("[REDACTED_SECRET]") != std::string::npos);
+                EXPECT_TRUE(line.find("secret_nnapi_tok_999888") == std::string::npos);
+                EXPECT_TRUE(line.find('\n') == std::string::npos);
+                EXPECT_TRUE(line.find("...") != std::string::npos);
+            }
+        }
+        EXPECT_TRUE(saw_cpu_fallback_log);
+
+        // XNNPACK 注册失败降级至 CPU 的一次性提示：连续触发 3 次仅打印 1 条日志。
+        diag_lines.clear();
+        reset_xnnpack_fallback_log_once_for_test();
+        EXPECT_TRUE(emit_xnnpack_fallback_log_once("XNNPACK EP unavailable\nBearer tok_abc_123456"));
+        EXPECT_FALSE(emit_xnnpack_fallback_log_once("second call suppressed"));
+        EXPECT_FALSE(emit_xnnpack_fallback_log_once("third call suppressed"));
+        EXPECT_EQ(diag_lines.size(), std::size_t{1});
+        EXPECT_TRUE(diag_lines[0].find("XNNPACK") != std::string::npos);
+        EXPECT_TRUE(diag_lines[0].find("CPU") != std::string::npos);
+        EXPECT_TRUE(diag_lines[0].find("[REDACTED_SECRET]") != std::string::npos);
+        EXPECT_TRUE(diag_lines[0].find("tok_abc_123456") == std::string::npos);
+
+        ModelDiagnostics::instance().clear_emitter();
+        common::set_runtime_log_level(prev_lvl);
+    }
+}
+
+PETIT_TEST(M2PlanAReticleClsLazyThreadCapAndAutoNoNnapiProbe) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 6. 懒加载 prepare_for_action 下 ReticleCls 线程数严格 <= 2（含无模型文件离线状态与真实 ORT 双验证）。
+    {
+        ResourceResolver empty_res;
+        ModelRegistry reg_8c;
+        ModelRegistryConfig cfg_8c{};
+        cfg_8c.inference = InferenceConfig::from_cores(8, 0); // single_model_threads == 4
+        cfg_8c.inference_ep = InferenceEp::Auto;
+        reg_8c.configure(empty_res, cfg_8c);
+        reg_8c.prepare_for_action("PetitFixedFishing", 10.0);
+        EXPECT_EQ(reg_8c.status(ModelId::ReticleCls).intra_threads, 2);
+        EXPECT_EQ(reg_8c.status(ModelId::FishDet).intra_threads, 4);
+
+        ModelRegistry reg_1c;
+        ModelRegistryConfig cfg_1c{};
+        cfg_1c.inference = InferenceConfig::from_cores(1, 0);
+        cfg_1c.inference_ep = InferenceEp::Auto;
+        reg_1c.configure(empty_res, cfg_1c);
+        reg_1c.prepare_for_action("PetitFixedFishing", 10.0);
+        EXPECT_EQ(reg_1c.status(ModelId::ReticleCls).intra_threads, 1);
+    }
+
+    const fs::path repo_res = resolve_repo_res_dir();
+    if (repo_res.empty() || !OrtRuntime::instance().available()) {
+        return;
+    }
+
+    ResourceResolver resolver(repo_res, fs::path{});
+    ModelRegistry reg;
+    ModelRegistryConfig cfg{};
+    cfg.inference = InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/0);
+    cfg.inference_ep = InferenceEp::Auto;
+    for (auto& p : cfg.precision_prefs) p = "fp32";
+    reg.configure(resolver, cfg);
+
+    reg.prepare_for_action("PetitFixedFishing", 10.0);
+    EXPECT_TRUE(reg.is_loaded(ModelId::ReticleCls));
+    EXPECT_TRUE(reg.is_loaded(ModelId::FishDet));
+    EXPECT_EQ(reg.status(ModelId::ReticleCls).intra_threads, 2);
+    EXPECT_TRUE(reg.status(ModelId::ReticleCls).active_ep != ActiveExecutionProvider::Nnapi);
+    EXPECT_NEAR(reg.status(ModelId::ReticleCls).last_probe_ms, 0.0, 1e-9);
+    EXPECT_EQ(reg.status(ModelId::FishDet).intra_threads, 4);
+
+    reg.prepare_for_action("PetitCoastalFishing", 20.0);
+    EXPECT_TRUE(reg.is_loaded(ModelId::ReticleCls));
+    EXPECT_EQ(reg.status(ModelId::ReticleCls).intra_threads, 2);
+    EXPECT_EQ(reg.status(ModelId::CoastalSeg).intra_threads, 2);
+    EXPECT_EQ(reg.status(ModelId::FishDet).intra_threads, 2);
+
+    // 直接通过 get_reticle() 懒加载同样受 #836 2 线程封顶保护。
+    reg.release_all();
+    auto* reticle = reg.get_reticle(30.0);
+    EXPECT_TRUE(reticle != nullptr && reticle->ready());
+    EXPECT_EQ(reticle->intra_threads(), 2);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
