@@ -318,7 +318,6 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
         return false;
     }
     if (is_map_overlay_frame(frame) ||
-        BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper) ||
         (ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value())) {
         return false;
     }
@@ -394,10 +393,9 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
     ecfg.require_idle_hud = true;
 
     services::ServiceContext sctx = detail::make_service_context(ctx);
-    // 组合地图遮挡、主按钮黄波与咬钩状态作为空闲 HUD 前置门槛，避免 L2 反向依赖 BiteDetector/地图检测。
+    // 组合地图遮挡与黄钩咬钩图标作为空闲 HUD 前置门槛，避免 L2 反向依赖 BiteDetector/地图检测。
     sctx.is_idle_hud = [&ctx](const ImageView& f, const CoordMapper& m) {
         if (is_map_overlay_frame(f) ||
-            BiteDetector::detect_cast_button_gold_ring(f, m) ||
             (ctx.bite != nullptr && ctx.bite->detect(f, m).has_value())) {
             return false;
         }

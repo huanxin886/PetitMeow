@@ -465,8 +465,9 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
     const bool has_jump = JumpPromptDetector::is_visible(fv, mapper);
     const bool sprinting = detect_is_sprinting(fv, mapper);
     const bool has_bite = bite.ready() && bite.detect(fv, mapper).has_value();
-    const double gold_ratio = BiteDetector::cast_button_gold_ring_ratio(fv, mapper);
-    const bool has_gold_ring = BiteDetector::detect_cast_button_gold_ring(fv, mapper);
+    // 兼容历史 detect_game_state JSON 协议键（摇杆黄波/金环已退役，统一由黄钩气泡图标检测）。
+    const double gold_ratio = 0.0;
+    const bool has_gold_ring = false;
 
     const auto yellow_cands = (yellow.has_tongs_template() || yellow.has_bug_template())
                                   ? YellowIconCatchDetector::find_yellow_candidates(fv, mapper)

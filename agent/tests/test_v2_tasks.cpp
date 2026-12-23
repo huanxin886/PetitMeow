@@ -1469,15 +1469,27 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
         EXPECT_EQ(starbay_misclicks, 0);
     }
 
-    // 2. 工具栏展开（(960,40,150,220) 帧差 >= 18）允许点击 wheel_rod；WaitBite 外圈金环兜底触发收线。
+    // 2. 工具栏展开（(960,40,150,220) 帧差 >= 18）允许点击 wheel_rod；WaitBite 由黄钩气泡图标触发收线。
     {
         FakeClock clock;
         MockTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
-        petit::BiteDetector bite; // 故意不加载模板，仅验证金环兜底！
+        petit::Image bite_tpl(21, 22, 3);
+        bite_tpl.fill_bgr(30, 45, 60);
+        for (int y = 2; y < 20; ++y) {
+            for (int x = 2; x < 19; ++x) {
+                const int r2 = (x - 10) * (x - 10) + (y - 11) * (y - 11);
+                if (r2 <= 64 && r2 >= 16) bite_tpl.set_bgr(x, y, 30, 200, 252);
+                else if (r2 < 16) bite_tpl.set_bgr(x, y, 20, 30, 45);
+            }
+        }
+        bite_tpl.fill_rect_bgr({8, 3, 5, 9}, 80, 230, 255);
+        bite_tpl.fill_rect_bgr({9, 14, 3, 3}, 15, 20, 30);
+        petit::BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(bite_tpl, 1.0));
         UnequippedHud hud;
-        int stage = 0; // 0=pre, 1=expanded, 2=casting_done, 3=gold_ring_bite, 4..=caught_idle
+        int stage = 0; // 0=pre, 1=expanded, 2=casting_done, 3=icon_bite, 4..=caught_idle
         ScriptFrameSource frames{[&](int) {
             auto img = blank_frame(86, 63, 11);
             if (stage == 0) {
@@ -1497,10 +1509,10 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
             if (stage == 2) {
                 stage = 3;
                 img.set_bgr(0, 0, 0, 0, 0);
-                for (int y = 440; y <= 612; ++y) {
-                    for (int x = 1046; x <= 1218; ++x) {
-                        const double d = std::hypot(x - 1132, y - 526);
-                        if (d >= 69.0 && d <= 80.0) img.set_bgr(x, y, 75, 225, 252);
+                for (int y = 0; y < bite_tpl.height(); ++y) {
+                    for (int x = 0; x < bite_tpl.width(); ++x) {
+                        const auto* p = bite_tpl.ptr(x, y);
+                        img.set_bgr(620 + x, 310 + y, p[0], p[1], p[2]);
                     }
                 }
                 return img;

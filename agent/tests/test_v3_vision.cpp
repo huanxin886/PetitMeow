@@ -349,27 +349,24 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
     petit::Image calm_sea(1280, 720, 3);
     calm_sea.fill_bgr(165, 130, 60);
 
-    // 1. 空海（有/无 bobber_hint）：均不触发且严格 < 2,000 px。
-    const auto g_none = petit::evaluate_bite_gate(calm_sea.view(), mapper);
-    EXPECT_FALSE(g_none.triggered);
-    EXPECT_TRUE(g_none.sampled_pixels > 0);
-    EXPECT_TRUE(g_none.sampled_pixels < 2000);
+    const petit::Image tpl = make_v3_bite_tpl(1.0);
+    petit::BiteDetector bite_probe;
+    EXPECT_TRUE(bite_probe.set_template(tpl, 1.0));
 
-    const auto g_hint = petit::evaluate_bite_gate(calm_sea.view(), mapper, petit::Point{610, 335});
-    EXPECT_FALSE(g_hint.triggered);
-    EXPECT_TRUE(g_hint.sampled_pixels > 0);
-    EXPECT_TRUE(g_hint.sampled_pixels < 2000);
+    // 1. 空海（有/无 bobber_hint）：均零误报且零模板搜索开销。
+    petit::BiteDetectStats st_calm{};
+    EXPECT_FALSE(bite_probe.detect(calm_sea.view(), mapper, &st_calm).has_value());
+    EXPECT_EQ(st_calm.searched_area_px, 0);
 
-    // 2. 满屏亮金沙滩：门控拒绝每帧触发（交给 3Hz safety refine）。
+    // 2. 满屏亮金沙滩：直接零误报、零全图全分辨率回退。
     petit::Image solid_gold(1280, 720, 3);
     solid_gold.fill_bgr(40, 215, 255);
-    const auto g_solid = petit::evaluate_bite_gate(solid_gold.view(), mapper);
-    EXPECT_FALSE(g_solid.triggered);
-    EXPECT_FALSE(g_solid.ring_confirmed);
-    EXPECT_TRUE(g_solid.sampled_pixels < 2000);
+    petit::BiteDetectStats st_solid{};
+    EXPECT_FALSE(bite_probe.detect(solid_gold.view(), mapper, &st_solid).has_value());
+    EXPECT_FALSE(st_solid.used_full_frame_full_res);
+    EXPECT_EQ(st_solid.searched_area_px, 0);
 
-    // 3. 浮标上方亮金咬钩图标：有 hint 与无 hint 均立即触发。
-    const petit::Image tpl = make_v3_bite_tpl(1.0);
+    // 3. 浮标上方亮金咬钩图标：有 hint 与无 hint 均立即精准命中。
     petit::Image bite_img = calm_sea.clone();
     for (int y = 0; y < tpl.height(); ++y) {
         for (int x = 0; x < tpl.width(); ++x) {
@@ -377,45 +374,10 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
             bite_img.set_bgr(600 + x, 300 + y, p[0], p[1], p[2]);
         }
     }
-    const auto g_bite_hint = petit::evaluate_bite_gate(bite_img.view(), mapper, petit::Point{610, 335});
-    EXPECT_TRUE(g_bite_hint.triggered);
-    EXPECT_TRUE(g_bite_hint.bobber_triggered);
-    EXPECT_TRUE(g_bite_hint.sampled_pixels < 2000);
+    EXPECT_TRUE(bite_probe.detect(bite_img.view(), mapper, nullptr, nullptr, nullptr, petit::Point{610, 335}).has_value());
+    EXPECT_TRUE(bite_probe.detect(bite_img.view(), mapper).has_value());
 
-    const auto g_bite_global = petit::evaluate_bite_gate(bite_img.view(), mapper);
-    EXPECT_TRUE(g_bite_global.triggered);
-    EXPECT_TRUE(g_bite_global.sampled_pixels < 2000);
-
-    // 4. Cast button 外圈半环金光（非闭合像素圈）必须拒绝，只有完整 4 象限闭合金环才触发。
-    petit::Image half_ring = calm_sea.clone();
-    const int rcx = 1132, rcy = 526;
-    for (int y = rcy - 90; y <= rcy + 90; ++y) {
-        for (int x = rcx; x <= rcx + 90; ++x) { // 仅右半圆，非完整闭合像素圈
-            const double d = std::hypot(x - rcx, y - rcy);
-            if (d >= 71.0 && d <= 80.0) {
-                half_ring.set_bgr(x, y, 60, 225, 252);
-            }
-        }
-    }
-    const auto g_half = petit::evaluate_bite_gate(half_ring.view(), mapper);
-    EXPECT_FALSE(g_half.ring_triggered);
-    EXPECT_FALSE(g_half.ring_confirmed);
-
-    petit::Image full_ring = calm_sea.clone();
-    for (int y = rcy - 90; y <= rcy + 90; ++y) {
-        for (int x = rcx - 90; x <= rcx + 90; ++x) { // 完整闭合 360° 金色像素圈
-            const double d = std::hypot(x - rcx, y - rcy);
-            if (d >= 71.0 && d <= 80.0) {
-                full_ring.set_bgr(x, y, 60, 225, 252);
-            }
-        }
-    }
-    const auto g_full = petit::evaluate_bite_gate(full_ring.view(), mapper);
-    EXPECT_TRUE(g_full.ring_triggered);
-    EXPECT_TRUE(g_full.triggered);
-    EXPECT_TRUE(g_full.ring_confirmed);
-
-    // 5. task_fishing WaitBite + Reel 遥测 @@PETIT:METRIC@@ JSON 结构校验。
+    // 4. task_fishing WaitBite + Reel 遥测 @@PETIT:METRIC@@ JSON 结构校验。
     V3SimClock clock;
     V3TouchBackend tb;
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));

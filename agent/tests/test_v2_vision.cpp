@@ -674,42 +674,12 @@ PETIT_TEST(ExplorationVisionCookingPickupYellowJumpClaimBeaconAndRhythm30Fps) {
 }
 
 PETIT_TEST(HudValidMaskJoystickAndBiteGoldRingGuard) {
-    // 1. 左下固定摇杆屏蔽区扩至等效 1280x720 的 (x <= 390, y >= 405)。
+    // 左下固定摇杆屏蔽区扩至等效 1280x720 的 (x <= 390, y >= 405)。
     const petit::Image m = petit::build_hud_valid_mask_small(1280, 720, false);
     EXPECT_EQ(m.row(405)[390], std::uint8_t{0});
     EXPECT_EQ(m.row(719)[0], std::uint8_t{0});
     EXPECT_EQ(m.row(405)[391], std::uint8_t{255});
     EXPECT_EQ(m.row(404)[390], std::uint8_t{255});
-
-    // 2. BiteDetector::detect_cast_button_gold_ring：空心金环命中，实心铺屏/深蓝待机拒绝。
-    petit::CoordMapper mapper(1280, 720);
-    petit::Image idle(1280, 720, 3);
-    idle.fill_bgr(86, 63, 11);
-    EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(idle.view(), mapper));
-
-    petit::Image solid_gold(1280, 720, 3);
-    solid_gold.fill_bgr(75, 237, 255);
-    EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(solid_gold.view(), mapper));
-
-    auto draw_ring = [](int cx, int cy, double r_min, double r_max) {
-        petit::Image img(1280, 720, 3);
-        img.fill_bgr(86, 63, 11);
-        for (int y = std::max(0, cy - 100); y < std::min(720, cy + 100); ++y) {
-            for (int x = std::max(0, cx - 100); x < std::min(1280, cx + 100); ++x) {
-                const double d = std::hypot(x - cx, y - cy);
-                if (d >= r_min && d <= r_max) {
-                    img.set_bgr(x, y, 75, 225, 252);
-                }
-            }
-        }
-        return img;
-    };
-    const petit::Image pulse_ring = draw_ring(1132, 526, 69.0, 80.0);
-    EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(pulse_ring.view(), mapper));
-    EXPECT_TRUE(petit::BiteDetector::cast_button_gold_ring_ratio(pulse_ring.view(), mapper) >= 0.95);
-
-    const petit::Image centered_ring = draw_ring(1136, 546, 80.0, 88.0);
-    EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(centered_ring.view(), mapper));
 }
 
 // 锁定 CookingDetector 4 档品质底色与安卓解包实证均值（<=4 BGR 误差）的一致性及 +-4 扰动鲁棒性。

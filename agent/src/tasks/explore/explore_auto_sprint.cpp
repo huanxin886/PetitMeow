@@ -345,10 +345,9 @@ ExploreAutoSprintDecision ExploreAutoSprintController::step_assist_frame(
     const double effective_dlg_exit = std::max(dlg_exit_t, last_dialogue_seen_s_);
     obs.in_dialogue_guard = dialogue_now || ((now_s - effective_dlg_exit) < cfg_.dialogue_guard_s);
 
-    // 2. 钓鱼抑制：不依赖仅匹配持竿图标的 hud_probe，改用抛竿金环/咬钩模板与收鱼刚结束保护期。
+    // 2. 钓鱼抑制：不依赖仅匹配持竿图标的 hud_probe，改用黄钩咬钩模板与收鱼刚结束保护期。
     obs.is_fishing =
         ((now_s - last_fish_t) < 0.80) ||
-        (ctx.mapper != nullptr && BiteDetector::detect_cast_button_gold_ring(frame_bgr, *ctx.mapper)) ||
         (ctx.bite != nullptr && ctx.mapper != nullptr && ctx.bite->ready() &&
          ctx.bite->detect(frame_bgr, *ctx.mapper).has_value());
 

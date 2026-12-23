@@ -395,11 +395,10 @@ PETIT_TEST(H2RepoFishingAndFlowerProfilesMatchCppDefaults) {
     EXPECT_EQ(fish->pond_white_line.up_straight_guard_px, def_fish.pond_white_line.up_straight_guard_px);
 
     // bite_detect
-    EXPECT_TRUE(near_eq(fish->bite_detect.cast_btn.tier1_min_ratio, def_fish.bite_detect.cast_btn.tier1_min_ratio));
-    EXPECT_EQ(fish->bite_detect.cast_btn.tier2_confirm_frames, def_fish.bite_detect.cast_btn.tier2_confirm_frames);
     EXPECT_TRUE(near_eq(fish->bite_detect.thresholds.cc_threshold, def_fish.bite_detect.thresholds.cc_threshold));
-    EXPECT_TRUE(near_eq(fish->bite_detect.thresholds.gold_ring_ratio_threshold,
-                        def_fish.bite_detect.thresholds.gold_ring_ratio_threshold));
+    EXPECT_TRUE(near_eq(fish->bite_detect.thresholds.sq_threshold, def_fish.bite_detect.thresholds.sq_threshold));
+    EXPECT_TRUE(near_eq(fish->bite_detect.thresholds.audio_relax_margin,
+                        def_fish.bite_detect.thresholds.audio_relax_margin));
     EXPECT_TRUE(near_eq(fish->bite_detect.calm_baseline_delay_s, def_fish.bite_detect.calm_baseline_delay_s));
     EXPECT_TRUE(near_eq(fish->bite_detect.patrol_calm_baseline_delay_s, def_fish.bite_detect.patrol_calm_baseline_delay_s));
     EXPECT_TRUE(near_eq(fish->bite_detect.wait_bite_fast_poll_s, def_fish.bite_detect.wait_bite_fast_poll_s));

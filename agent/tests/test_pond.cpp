@@ -546,15 +546,28 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
         EXPECT_EQ(res.casts_attempted, 1);
     }
 
-    // 3. 鱼塘抛竿后 0.15s 早咬钩：浮漂确认期并发按钮黄波监测在 < 0.25s 内直接中断浮漂等待并提竿，无需苦等 350ms + 2 轮 ONNX！
+    // 3. 鱼塘抛竿后 0.15s 早咬钩：浮漂确认期并发黄钩咬钩图标监测在 < 0.25s 内直接中断浮漂等待并提竿，无需苦等 350ms + 2 轮 ONNX！
     {
         PondFixture f;
+        Image bite_tpl(26, 34, 3);
+        bite_tpl.fill_bgr(50, 169, 218);
+        for (int y = 0; y < 34; ++y) {
+            for (int x = 0; x < 26; ++x) {
+                const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+                if (d <= 9.5) bite_tpl.set_bgr(x, y, 104, 213, 243);
+            }
+        }
+        bite_tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+        bite_tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+        bite_tpl.set_bgr(15, 8, 104, 213, 243);
+        EXPECT_TRUE(f.bite.set_template(bite_tpl));
         f.ctx.fish_detector = &f.fish_det;
         f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
         f.hud.idle_fn = [&] { return f.backend.releases == 0; };
         f.hud.rod_fn = [&] { return f.backend.releases == 0; };
         const Image base = make_water_and_line();
-        const Point btn_c = f.mapper.cast_stick_center();
         int frame_seq = 0;
         double cast_release_t = -1.0;
         double lift_t = -1.0;
@@ -572,13 +585,13 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
                 }
                 const double since_release = f.clock.now_s() - cast_release_t;
                 if (since_release >= 0.15) {
-                    // 绘制实机暗光咬钩双环（不画浮漂，验证未等浮漂确认即由早咬直通提竿）
-                    for (int y = btn_c.y - 110; y <= btn_c.y + 110; ++y) {
-                        for (int x = btn_c.x - 110; x <= btn_c.x + 110; ++x) {
-                            if (x < 0 || x >= 1280 || y < 0 || y >= 720) continue;
-                            const double d = std::hypot(x - btn_c.x, y - btn_c.y);
-                            if (d >= 58.0 && d <= 76.0) cur.set_bgr(x, y, 75, 164, 174);
-                            else if (d >= 100.0 && d <= 108.0) cur.set_bgr(x, y, 78, 144, 137);
+                    // 在鱼钩落点上方绘制黄钩咬钩图标（不画浮漂，验证未等浮漂确认即由早咬直通提竿）
+                    const int ox = 762;
+                    const int oy = 310;
+                    for (int y = 0; y < bite_tpl.height(); ++y) {
+                        for (int x = 0; x < bite_tpl.width(); ++x) {
+                            const std::uint8_t* p = bite_tpl.ptr(x, y);
+                            cur.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
                         }
                     }
                 }

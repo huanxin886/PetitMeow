@@ -157,7 +157,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     CraftingSkipController craft_ctrl(craft_vision);
 
     int ticks = 0;
-    CastButtonWatcher fish_btn_watcher;
     bool assist_fish_active = false;
     bool assist_last_hud_idle = true;
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
@@ -330,7 +329,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             if (ctx.food->bag_backoff().paused()) {
                 res.food_bag_circuit_broken = true;
             } else if ((eat_svc.toast_latch().consumed() || now >= eat_svc.cooldown_until_s()) &&
-                       !is_map_overlay_frame(fv) && !BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) &&
+                       !is_map_overlay_frame(fv) &&
                        !(ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value())) {
                 const services::GuardPolicy eat_policy = services::GuardPolicy::standard();
                 const auto verdict = bundle.evaluate_stamina_synced(eat_policy, now);
@@ -381,26 +380,16 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             return hud_idle_val;
         };
 
-        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护）。
+        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护，纯黄钩气泡图标主检测）。
         assist_fish_active = false;
         if (cfg.enable_auto_reel && ctx.bite && !in_eat_guard && (now - last_fish_t) >= 0.80) {
-            const CastButtonWatchResult btn = fish_btn_watcher.step(fv, *ctx.mapper, now);
             const bool safety_refine = (((ticks - 1) % 6) == 0);
-            const bool bite_by_ring = btn.triggered && !get_hud_idle();
-            bool bite_by_icon = false;
-            if (!bite_by_ring && ctx.bite->ready()) {
-                const BiteGateResult gate =
-                    BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, std::nullopt, /*sample_cast_ring=*/false);
-                if (gate.bobber_triggered || btn.candidate || safety_refine) {
-                    bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
-                }
-            }
-            if (bite_by_ring || bite_by_icon) {
-                PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger ring=" + std::to_string(bite_by_ring ? 1 : 0) +
-                                       " icon=" + std::to_string(bite_by_icon ? 1 : 0));
+            const bool bite_by_icon =
+                ctx.bite->ready() && ctx.bite->detect(fv, *ctx.mapper).has_value() && !get_hud_idle();
+            if (bite_by_icon) {
+                PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=1");
                 FixedFishingConfig fcfg{};
                 const auto rr = run_reel_loop(ctx, fcfg, illum);
-                fish_btn_watcher.reset();
                 if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
                     detail::SettleReelOptions sopts{};
                     sopts.ocr_catch_name = (ctx.ocr != nullptr);

@@ -594,7 +594,6 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                     DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
             }
             diag.cast_active =
-                BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
                 (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value());
             diag.has_hud_probe = (ctx.hud_probe != nullptr);
             if (const auto& cached_hud = fp.cached_hud(); cached_hud.has_value()) {

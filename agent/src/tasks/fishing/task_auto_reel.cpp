@@ -48,10 +48,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     const double start_t = ctx.clock->now_s();
     double last_activity = start_t;
     double last_hb = start_t;
-    int wait_frame_idx = 0;
     int radiant_catches = 0;
-    constexpr int kSafetyRefineStride = 6;
-    CastButtonWatcher btn_watcher;
     detail::emit_info(ctx, "开始自动提竿收线监听（目标=" +
                                (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + " 条") : std::string("持续")) +
                                "，请手动抛竿）");
@@ -62,7 +59,11 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             return fishing_core::make_fixed_session_end_metric(res, radiant_catches);
         });
 
+    constexpr int kAutoEatCheckStride = 4;
+    int poll_idx = 0;
+
     while (!ctx.should_stop()) {
+        const int cur_frame_idx = poll_idx++;
         const double iter_start_s = ctx.clock->now_s();
         const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
@@ -88,24 +89,18 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             break;
         }
         const ImageView fv = cap.value.view();
-        const double post_cap_t = ctx.clock->now_s();
         // 咬钩检测优先于补食，避免鱼已上钩时强行点食物槽既吞食又错过提竿。
-        const int cur_frame_idx = wait_frame_idx++;
-        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
-        const fishing_core::BiteFrameEval ev =
-            fishing_core::evaluate_bite_frame(ctx, fv, btn_watcher, post_cap_t, safety_refine);
+        const fishing_core::BiteFrameEval ev = fishing_core::evaluate_bite_frame(ctx, fv);
         if (ev.got_bite()) {
             ++res.casts_attempted;
             last_activity = ctx.clock->now_s();
             last_hb = last_activity;
-            detail::emit_info(ctx, ev.bite_by_ring ? "主按钮小 ROI 黄波命中咬钩！开始自动收线控线……"
-                                                   : "检测到咬钩！开始自动收线控线……");
+            detail::emit_info(ctx, "黄钩图标命中咬钩！开始自动收线控线……");
             FixedFishingConfig fcfg{};
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
             fcfg.ocr_catch_name = cfg.ocr_catch_name;
             ReelResult rr = run_reel_loop(ctx, fcfg, illum);
-            btn_watcher.reset();
             res.red_events += rr.red_events;
             res.pulse_taps += rr.pulse_taps;
             if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
@@ -165,7 +160,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             ctx.clock->sleep_s(0.35);
             continue;
         }
-        if (cfg.auto_eat && ctx.food && (cur_frame_idx % kSafetyRefineStride) == 0 &&
+        if (cfg.auto_eat && ctx.food && (cur_frame_idx % kAutoEatCheckStride) == 0 &&
             is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {

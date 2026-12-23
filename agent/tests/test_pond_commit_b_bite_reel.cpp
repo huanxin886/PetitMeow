@@ -161,22 +161,34 @@ void draw_yellow_ripple_button(Image& img) {
     }
 }
 
-void draw_bite_gold_ring(Image& img, const CoordMapper& mapper) {
-    // CastButtonWatcher 以 cast_stick_center() 为圆心检查内圆守卫环外的金黄外环与波纹环
-    const Point cp = mapper.cast_stick_center();
-    const int y0 = std::max(0, cp.y - 82);
-    const int y1 = std::min(img.height() - 1, cp.y + 82);
-    const int x0 = std::max(0, cp.x - 82);
-    const int x1 = std::min(img.width() - 1, cp.x + 82);
-    for (int y = y0; y <= y1; ++y) {
-        std::uint8_t* row = img.row(y);
-        for (int x = x0; x <= x1; ++x) {
-            const int d2 = (x - cp.x) * (x - cp.x) + (y - cp.y) * (y - cp.y);
-            if (d2 >= 50 * 50 && d2 <= 76 * 76) {
-                row[x * 3 + 0] = 75;
-                row[x * 3 + 1] = 211;
-                row[x * 3 + 2] = 248;
+Image make_test_bite_icon() {
+    Image tpl(26, 34, 3);
+    tpl.fill_bgr(50, 169, 218); // 外金环 RGB(218,169,50)
+    for (int y = 0; y < 34; ++y) {
+        for (int x = 0; x < 26; ++x) {
+            const double d = std::hypot(static_cast<double>(x - 13), static_cast<double>(y - 14));
+            if (d <= 9.5) {
+                tpl.set_bgr(x, y, 104, 213, 243); // 内淡黄圆 RGB(243,213,104)
             }
+        }
+    }
+    // 深棕鱼钩主体（RGB(109,88,59)）
+    tpl.fill_rect_bgr({14, 7, 3, 12}, 59, 88, 109);
+    tpl.fill_rect_bgr({9, 17, 7, 3}, 59, 88, 109);
+    tpl.fill_rect_bgr({8, 13, 3, 6}, 59, 88, 109);
+    tpl.fill_rect_bgr({12, 6, 6, 4}, 59, 88, 109);
+    tpl.set_bgr(15, 8, 104, 213, 243);
+    return tpl;
+}
+
+void draw_bite_yellow_hook_icon(Image& img, const CoordMapper&) {
+    const Image tpl = make_test_bite_icon();
+    const int ox = 560;
+    const int oy = 270;
+    for (int y = 0; y < tpl.height(); ++y) {
+        for (int x = 0; x < tpl.width(); ++x) {
+            const std::uint8_t* p = tpl.ptr(x, y);
+            img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
         }
     }
 }
@@ -383,6 +395,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
         CoordMapper mapper(1280, 720);
         IlluminantCache illum;
         BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
         VisionBundle vb;
         ScriptedKnockGate knock;
         knock.clock = &clock;
@@ -397,7 +410,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
             img.fill_bgr(110, 95, 75);
             const double rel = clock.now_s() - t0;
             if (rel >= 13.45 && rel <= 13.95) {
-                draw_bite_gold_ring(img, mapper);
+                draw_bite_yellow_hook_icon(img, mapper);
             }
             return img;
         });
@@ -435,7 +448,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
         EXPECT_EQ(timeouts, 0);
     }
 
-    // Subcase B: 无音频门控，刚好卡在超时边界后的复检帧亮起黄波 -> 复检捕获转入收线，bite_timeouts == 0
+    // Subcase B: 无音频门控，刚好卡在超时边界后的复检帧亮起黄钩咬钩图标 -> 复检捕获转入收线，bite_timeouts == 0
     {
         FakeClock clock;
         RecordingTouch touch;
@@ -444,6 +457,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
         CoordMapper mapper(1280, 720);
         IlluminantCache illum;
         BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
         VisionBundle vb;
 
         const double t0 = clock.now_s();
@@ -453,9 +467,9 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
             Image img(1280, 720, 3);
             img.fill_bgr(110, 95, 75);
             const double rel = clock.now_s() - t0;
-            // 在刚好超过 10.5s 后的复检帧（10.50..10.95s）连续亮起按钮黄波
+            // 在刚好超过 10.5s 后的复检帧（10.50..10.95s）连续亮起黄钩咬钩图标
             if (rel >= 10.50 && rel <= 10.95) {
-                draw_bite_gold_ring(img, mapper);
+                draw_bite_yellow_hook_icon(img, mapper);
             }
             return img;
         });
@@ -472,7 +486,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
         ctx.vision = &vb;
         ctx.log = [&](std::string_view msg) {
             if (msg.find("检测到咬钩") != std::string_view::npos) saw_bite_log = true;
-            if (msg.find("等咬超时前复检帧捕获延迟咬钩信号") != std::string_view::npos) {
+            if (msg.find("等咬超时前复检帧捕获延迟黄钩咬钩图标") != std::string_view::npos) {
                 saw_pre_retract_rescue_log = true;
             }
         };
@@ -550,16 +564,7 @@ PETIT_TEST(P0_1_PondKnockDynamicTimeout_AndPreRetractCheck) {
 }
 
 PETIT_TEST(CommitB_PatrolBiteIconFallbackAndBoundedIdleVeto) {
-    // 1. should_run_patrol_bite_icon_fallback 纯函数门控全分支验证（含 pond_cast_audit.hpp 转发可见性）
-    EXPECT_TRUE(should_run_patrol_bite_icon_fallback(false, false, false, 0, 9.0, false));
-    EXPECT_FALSE(should_run_patrol_bite_icon_fallback(true, false, false, 0, 9.0, true));
-    EXPECT_TRUE(should_run_patrol_bite_icon_fallback(true, true, false, 0, 9.0, false));
-    EXPECT_TRUE(should_run_patrol_bite_icon_fallback(true, false, true, 0, 9.0, false));
-    EXPECT_TRUE(should_run_patrol_bite_icon_fallback(true, false, false, 1, 2.0, true));
-    EXPECT_FALSE(should_run_patrol_bite_icon_fallback(true, false, false, 1, 2.0, false));
-    EXPECT_FALSE(should_run_patrol_bite_icon_fallback(true, false, false, 1, 5.0, true));
-
-    // 2. should_veto_patrol_idle_hud_by_knock 有界 12 帧否决纯函数验证
+    // 1. should_veto_patrol_idle_hud_by_knock 有界 12 帧否决纯函数验证
     EXPECT_TRUE(should_veto_patrol_idle_hud_by_knock(true, 3));
     EXPECT_TRUE(should_veto_patrol_idle_hud_by_knock(true, 11));
     EXPECT_FALSE(should_veto_patrol_idle_hud_by_knock(true, 12));

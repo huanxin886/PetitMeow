@@ -52,13 +52,12 @@ struct PatrolSessionStats {
 enum class CastReelOutcome { Caught, Escaped, Miss, CastRejected, StaminaExhausted, Stopped, CaptureFailed };
 enum class PatrolNetAction { Ok, Recovered, Abort };
 
-// 30Hz 等咬钩单帧评估结果：整合音频咬钩、主按钮黄波极速门控、按需空闲 HUD 校验与咬钩模板精搜。
+// 30Hz 等咬钩单帧评估结果：纯黄钩气泡图标主检测 + 按需空闲 HUD 校验（音频初报可辅助放宽同帧图标门槛）。
 struct BiteFrameEval {
-    CastButtonWatchResult btn{};
-    BiteGateResult gate{};
     std::optional<BiteHit> bite_hit;
-    bool idle_checked = false, idle_now = false, bite_by_audio = false, bite_by_ring = false, bite_by_icon = false;
-    bool got_bite() const noexcept { return bite_by_audio || bite_by_ring || bite_by_icon; }
+    double detect_ms = 0.0;
+    bool idle_checked = false, idle_now = false, bite_by_audio = false, bite_by_icon = false;
+    bool got_bite() const noexcept { return bite_by_audio || bite_by_icon; }
 };
 
 // ---- 会话指标与总结公共工具 ----
@@ -123,8 +122,10 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx, VirtualJoystick& stick, const Im
 bool claim_footprints_after_catch(TaskContext& ctx, detail::HudFootprintsClaimState& fp_state,
                                   int& out_footprints_claimed, bool* out_triggered = nullptr);
 
-BiteFrameEval evaluate_bite_frame(TaskContext& ctx, const ImageView& fv, CastButtonWatcher& btn_watcher,
-                                  double now_t, bool safety_refine, std::optional<Point> bobber_hint = std::nullopt);
+BiteFrameEval evaluate_bite_frame(TaskContext& ctx,
+                                  const ImageView& fv,
+                                  std::optional<Point> bobber_hint = std::nullopt,
+                                  const BiteDetectThresholds* thresholds = nullptr);
 
 // 30Hz 等咬钩统一轮询配置与结果（定点/巡逻/鱼塘共享）。
 enum class WaitBiteOutcome {
@@ -141,13 +142,11 @@ struct WaitBiteOptions {
     double calm_baseline_delay_s = 0.20;
     bool calm_baseline_delay_explicit = false;
     int cast_number = 0;
-    CastButtonWatcher* io_btn_watcher = nullptr;
 };
 struct WaitBiteResult {
     WaitBiteOutcome outcome = WaitBiteOutcome::Timeout;
     double wait_s = 0.0;
     bool bite_by_audio = false;
-    bool bite_by_ring = false;
     Image early_frame, stamina_frame, calm_button_baseline;
     std::string bite_perf_log;
     std::string error_msg;

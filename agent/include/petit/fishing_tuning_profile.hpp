@@ -47,7 +47,6 @@ struct WhiteLineTuningProfile {
 
 // 等咬钩检测与主循环节拍热更新配置（对应 fishing.json:bite_detect）。
 struct BiteDetectProfile {
-    CastButtonWatchConfig cast_btn{};
     BiteDetectThresholds thresholds{};
     double fast_bite_full_scan_interval_s = 0.20;
     int safety_refine_stride = 6;

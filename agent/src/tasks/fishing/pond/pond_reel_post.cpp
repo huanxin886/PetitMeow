@@ -44,9 +44,9 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         Image previous = aim.last_frame.clone();
         Image last_poll_frame;
 
-        // 缩短前置抬竿盲等并在浮漂确认窗口并发运行按钮小 ROI 黄波监视，早咬钩可即时中断浮漂确认直接提竿。
+        // 缩短前置抬竿盲等并在浮漂确认窗口并发运行高速黄钩气泡检测，早咬钩可即时中断浮漂确认直接提竿。
         const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
-        CastButtonWatcher pond_btn_watcher(fishing_prof->bite_detect.cast_btn);
+        const BiteDetectThresholds& bite_thr = fishing_prof->bite_detect.thresholds;
         const double fast_poll_s = fishing_prof->bite_detect.wait_bite_fast_poll_s;
         bool early_bite_hit = false;
         const double confirm_start_s = ctx.clock->now_s();
@@ -72,13 +72,13 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             const double now_confirm_s = ctx.clock->now_s();
             last_poll_frame = cast_frame.value.clone();
 
-            // 每帧并发运行 <0.05ms 按钮黄波检测，捕获抛竿后早期咬钩无需苦等 2 轮 inland_seg ONNX。
-            const CastButtonWatchResult btn =
-                pond_btn_watcher.step(cast_view, *ctx.mapper, now_confirm_s);
-            if (btn.triggered && !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper)) {
+            // 每帧并发运行高速黄钩气泡检测（< 2-3ms），捕获抛竿后早期咬钩无需苦等 2 轮 inland_seg ONNX。
+            if (ctx.bite != nullptr && ctx.bite->ready() &&
+                ctx.bite->detect(cast_view, *ctx.mapper, nullptr, nullptr, &bite_thr, aim.final_bobber).has_value() &&
+                !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper)) {
                 early_bite_hit = true;
                 real_float = aim.final_bobber;
-                detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期按钮黄波咬钩，直接提竿收线");
+                detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期黄钩咬钩图标，直接提竿收线");
                 break;
             }
 

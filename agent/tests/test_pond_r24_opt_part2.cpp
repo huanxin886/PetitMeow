@@ -310,20 +310,7 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
     check(select_pond_bypass_step_mode(true, false, 1) == PondBypassStepMode::BackoutDirect,
           "non-white-line or narrow-rim backout without wrap must stay BackoutDirect");
 
-    // 6. Run 69 回归：音频在线期间黄钩图标兜底、空闲 HUD 有界否决、无平移限幅换鱼局部去重
-    check(should_run_patrol_bite_icon_fallback(false, false, false, 0, 9.0, false),
-          "without audio stream, bite icon fallback must stay enabled");
-    check(!should_run_patrol_bite_icon_fallback(true, false, false, 0, 9.0, true),
-          "with audio active and zero knock/candidate cue, icon fallback stays silent to prevent false early reel");
-    check(should_run_patrol_bite_icon_fallback(true, true, false, 0, 9.0, false),
-          "raw audio bite cue must immediately enable icon fallback even when cast button gold ring misses");
-    check(should_run_patrol_bite_icon_fallback(true, false, true, 0, 9.0, false),
-          "cast button yellow candidate must enable icon fallback");
-    check(should_run_patrol_bite_icon_fallback(true, false, false, 1, 2.0, true),
-          "post-knock window (<4.5s) on safety_refine tick must enable icon fallback (Run 69 02:37)");
-    check(!should_run_patrol_bite_icon_fallback(true, false, false, 1, 5.0, true),
-          "stale knock (>=4.5s silent) must not trigger icon fallback");
-
+    // 6. Run 69 回归：空闲 HUD 有界否决、无平移限幅换鱼局部去重
     check(should_veto_patrol_idle_hud_by_knock(true, 3),
           "short 3-frame idle glitch during knock window stays vetoed");
     check(!should_veto_patrol_idle_hud_by_knock(true, 12),

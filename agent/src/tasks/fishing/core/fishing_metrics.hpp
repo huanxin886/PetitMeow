@@ -584,27 +584,6 @@ private:
 
 namespace petit {
 
-// 音频监听在线期间的视觉黄钩图标兜底门控（Shift Left 纯函数）：
-// 1) 无音频流时保持原逻辑始终放行视觉黄钩检测；
-// 2) 音频在线时，空等阶段继续静默避免瀑布/误触早收，但在音频咬钩初报 (bite_by_audio_raw)、
-//    右下主按钮出现黄波候选 (btn_candidate) 或刚闻碰钩声 (<4.5s) 的复核拍 (safety_refine / icon_fast_poll) 时，
-//    放行轻量局部黄钩图标兜底，根治「画面黄钩已亮却因主按钮金环未过阈而漏咬」。
-[[nodiscard]] inline bool should_run_patrol_bite_icon_fallback(
-    bool audio_avail_now,
-    bool bite_by_audio_raw,
-    bool btn_candidate,
-    int knock_logged_count,
-    double knock_silent_s,
-    bool safety_refine) noexcept {
-    if (!audio_avail_now) {
-        return true;
-    }
-    if (bite_by_audio_raw || btn_candidate) {
-        return true;
-    }
-    return knock_logged_count > 0 && knock_silent_s < 4.5 && safety_refine;
-}
-
 // 碰钩声保护下空闲 HUD 退出的有界否决（Shift Left 纯函数）：
 // 短期 3~11 帧空闲误判仍由碰钩声保护防误撤；若连续 >=12 帧（~0.55s）持续检出空闲主界面 HUD，
 // 说明浮漂确已由游戏回收/脱钩，立即结束等咬避免在空闲态白跑重复 OCR。

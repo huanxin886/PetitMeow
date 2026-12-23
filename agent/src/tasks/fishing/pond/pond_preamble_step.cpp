@@ -277,16 +277,14 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         const bool is_map = is_map_overlay_frame(frame);
         const bool has_call = !is_map && detect_incoming_call_popup(frame, *ctx.mapper).has_value();
         const bool has_friend = !is_map && !has_call && detect_friend_summary_popup(frame, *ctx.mapper).has_value();
-        const bool has_gold_ring =
-            !is_map && !has_call && !has_friend && BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper);
-        const bool has_bite = !is_map && !has_call && !has_friend && !has_gold_ring &&
+        const bool has_bite = !is_map && !has_call && !has_friend &&
                               ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value();
         const bool active_line_signal =
             !is_map && !has_call && !has_friend &&
-            (has_gold_ring || has_bite ||
+            (has_bite ||
              (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)));
         if (active_line_signal && (ui_blocked_frames == 2 || ui_blocked_frames == 6)) {
-            detail::emit_warn(ctx, "鱼塘巡逻检测到活动鱼线/黄波信号，执行自动收竿恢复");
+            detail::emit_warn(ctx, "鱼塘巡逻检测到活动鱼线/黄钩咬钩信号，执行自动收竿恢复");
             (void)retract_if_line_still_active(ctx, frame, 0.08);
             ctx.clock->sleep_s(0.18);
             return PondFlow::ContinueTick;
@@ -302,7 +300,6 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                 : has_friend ? "friend"
                 : (ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) ? "dialogue"
                 : DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper) ? "cream_bubble"
-                : has_gold_ring ? "gold_ring"
                 : has_bite ? "bite"
                 : "other";
             detail::emit_warn(ctx, "鱼塘主世界 HUD 连续被遮挡（reason=" + block_reason + "）");

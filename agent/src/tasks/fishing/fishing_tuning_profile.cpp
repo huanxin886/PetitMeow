@@ -118,33 +118,11 @@ void parse_white_line(TaskProfileView sec, WhiteLineTuningProfile& dst) {
 
 void parse_bite_detect(TaskProfileView sec, BiteDetectProfile& dst) {
     if (!sec.valid()) return;
-    auto& b = dst.cast_btn;
-    b.baseline_settle_min_s = sec.read_double("baseline_settle_min_s", b.baseline_settle_min_s, 0.02, 2.0);
-    b.baseline_stable_l1_max = sec.read_double("baseline_stable_l1_max", b.baseline_stable_l1_max, 2.0, 60.0);
-    b.baseline_stable_frames = sec.read_int("baseline_stable_frames", b.baseline_stable_frames, 1, 10);
-    b.tier1_min_ratio = sec.read_double("tier1_min_ratio", b.tier1_min_ratio, 0.20, 0.98);
-    b.tier1_transient_full_ratio =
-        sec.read_double("tier1_transient_full_ratio", b.tier1_transient_full_ratio, 0.30, 0.99);
-    b.tier1_max_inner_ratio = sec.read_double("tier1_max_inner_ratio", b.tier1_max_inner_ratio, 0.05, 0.80);
-    b.tier2_min_ratio = sec.read_double("tier2_min_ratio", b.tier2_min_ratio, 0.10, 0.95);
-    b.wave_min_ratio = sec.read_double("wave_min_ratio", b.wave_min_ratio, 0.10, 0.95);
-    b.base_clean_ring_max = sec.read_double("base_clean_ring_max", b.base_clean_ring_max, 0.05, 0.60);
-    b.delta_warm_min_ratio = sec.read_double("delta_warm_min_ratio", b.delta_warm_min_ratio, 0.10, 0.95);
-    b.wave_delta_warm_min_ratio = sec.read_double("wave_delta_warm_min_ratio", b.wave_delta_warm_min_ratio, 0.10, 0.95);
-    b.max_inner_ratio = sec.read_double("max_inner_ratio", b.max_inner_ratio, 0.05, 0.80);
-    b.spool_white_reject_ratio = sec.read_double("spool_white_reject_ratio", b.spool_white_reject_ratio, 0.10, 0.95);
-    b.env_warm_static_block_ratio =
-        sec.read_double("env_warm_static_block_ratio", b.env_warm_static_block_ratio, 0.05, 0.90);
-    b.env_shift_l1_threshold = sec.read_double("env_shift_l1_threshold", b.env_shift_l1_threshold, 4.0, 80.0);
-    b.tier2_confirm_frames = sec.read_int("tier2_confirm_frames", b.tier2_confirm_frames, 1, 8);
-
     auto& t = dst.thresholds;
     t.cc_threshold = sec.read_double("cc_threshold", t.cc_threshold, 0.40, 0.98);
     t.sq_threshold = sec.read_double("sq_threshold", t.sq_threshold, 0.30, 0.98);
     t.coarse_margin = sec.read_double("coarse_margin", t.coarse_margin, 0.02, 0.40);
-    t.gold_ring_ratio_threshold = sec.read_double("gold_ring_ratio_threshold", t.gold_ring_ratio_threshold, 0.20, 0.95);
-    t.gold_ring_gate_threshold = sec.read_double("gold_ring_gate_threshold", t.gold_ring_gate_threshold, 0.05, 0.80);
-    t.gold_ring_max_inner_ratio = sec.read_double("gold_ring_max_inner_ratio", t.gold_ring_max_inner_ratio, 0.05, 0.80);
+    t.audio_relax_margin = sec.read_double("audio_relax_margin", t.audio_relax_margin, 0.0, 0.20);
 
     dst.fast_bite_full_scan_interval_s =
         sec.read_double("fast_bite_full_scan_interval_s", dst.fast_bite_full_scan_interval_s, 0.05, 2.0);
