@@ -573,6 +573,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
     while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
 
     bool aligned_pushed = false;
+    bool shore_step_pushed = false;
     if (inner_bank_enabled && inner_bank_route.inward != 0 && pond_scene_water_valid(confirmed_scene)) {
         if (const auto stance = compute_inner_bank_position(
                 ac.tracked, confirmed_scene.water.mask_small.view(), geometry,
@@ -589,6 +590,31 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                              std::to_string(static_cast<int>(std::lround(stride_dur * 1000.0))) +
                              "ms）");
             }
+        }
+    }
+    if (!aligned_pushed && !last_cast_released_here && cfg.route_material == "white_line" &&
+        pond_scene_water_valid(confirmed_scene) && hot_tuning.shore_approach_trigger_px_720 > 0.0) {
+        const std::optional<double> water_norm =
+            (locked_water_side != 0)
+                ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))
+                : std::nullopt;
+        const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
+            confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
+            confirmed_scene.size, ctx.mapper->scale(), water_norm,
+            hot_tuning.shore_approach_trigger_px_720, hot_tuning.shore_approach_target_px_720);
+        if (shore_plan.needs_step &&
+            stick.step_move(shore_plan.step_angle, shore_plan.step_mag, shore_plan.step_dur_s,
+                            /*release_after=*/true)) {
+            aligned_pushed = true;
+            shore_step_pushed = true;
+            last_move_angle = shore_plan.step_angle;
+            if (!ctx.should_stop()) ctx.clock->sleep_s(0.05);
+            detail::emit_info(
+                ctx, "抛竿前距水岸较远（" +
+                         std::to_string(static_cast<int>(std::lround(shore_plan.shore_dist_px_720.value_or(0.0)))) +
+                         "px），先贴近水缘石坎（" +
+                         std::to_string(static_cast<int>(std::lround(shore_plan.step_dur_s * 1000.0))) +
+                         "ms@" + std::to_string(shore_plan.step_mag).substr(0, 4) + "）再抛竿");
         }
     }
     if (!aligned_pushed && cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
@@ -695,7 +721,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
     if (aligned_pushed) {
         bool saw_raw_post_fish = false;
         const bool post_align_ok = reacquire_fish_after_align(
-            ac, /*force_resegment=*/inner_bank_enabled, /*resegment_on_retry=*/true,
+            ac, /*force_resegment=*/(inner_bank_enabled || shore_step_pushed), /*resegment_on_retry=*/true,
             /*relax_opp_dx=*/true, &saw_raw_post_fish);
         if (frames.failed() || ctx.should_stop() || elapsed(ctx, deadline)) {
             return PondFlow::BreakLoop;

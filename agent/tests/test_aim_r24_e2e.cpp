@@ -787,6 +787,64 @@ PETIT_TEST(Run85_MultiFishSchool_HighConfSolidOccludedReleasesWithoutHijack) {
     EXPECT_TRUE(std::abs(ar.final_bobber.x - 642) <= 10);
 }
 
+PETIT_TEST(Run88_VerticalDyExceeds24px_PerformsCenterNudgeBeforeRelease) {
+    BobberHookResetGuard hook_guard;
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point fish_pt{640, 280};
+    bool nudged_up = false;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "move" && ev.y < mapper.cast_stick_center().y - 5) {
+                    nudged_up = true;
+                }
+            }
+            // 初始落点在鱼正下方 dy=+36px（|dy|=36 > 24px），虽 hypot=36<=44 且 96% 实线，
+            // 必须先向上纵向微调压近鱼心（dy=+6px）再 2 帧确认松手。
+            const Point pos = nudged_up ? Point{640, 286} : Point{640, 316};
+            BobberHit h = make_solid_ai_bobber(pos, 0.96);
+            h.ai_probs = {0.02, 0.02, 0.96, 0.0};
+            return h;
+        });
+
+    auto full_fn = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = fish_pt.x;
+        f.cy = fish_pt.y;
+        f.score = 78.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, fish_pt, 0.20, 2.5, true, true, OceanSide::None, false, {},
+        full_fn, std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_TRUE(nudged_up);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(std::abs(ar.final_bobber.y - fish_pt.y) <= 12);
+}
+
 } // namespace
 
 int main() {

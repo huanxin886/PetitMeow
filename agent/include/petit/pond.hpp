@@ -153,6 +153,27 @@ PondShoreFaceTurnPlan plan_pond_shore_face_turn(Point feet,
                                                 Size frame_size,
                                                 double scale = 1.0) noexcept;
 
+// Run 88：抛竿前 / 红球早停后的贴岸靠水步进计划。
+// 白线巡逻常沿距水岸 70-145px 的内陆砖道行走，直接举竿会被游戏判为内陆禁抛（起手红球）；
+// 基于水体掩膜多射线量取脚底距最近水缘距离，超过 trigger_px_720 时先垂直迈步贴上临水石坎。
+struct PondPreCastShoreApproachPlan {
+    std::optional<double> shore_dist_px_720;
+    bool needs_step = false;
+    double step_angle = 0.0;
+    double step_mag = 0.74;
+    double step_dur_s = 0.0;
+};
+
+PondPreCastShoreApproachPlan plan_pond_pre_cast_shore_approach(
+    Point feet,
+    Point fish,
+    const ImageView& water_mask,
+    Size frame_size,
+    double scale = 1.0,
+    std::optional<double> water_normal_ang = std::nullopt,
+    double trigger_px_720 = 58.0,
+    double target_px_720 = 36.0) noexcept;
+
 // #578 拐弯单调转向锁（带累计偏航预算 _pivot_cum_dx）：
 // 仅在对称 80-90° 水平线且预算未耗尽（cum_dx < 700, ticks <= 5）时防左右震荡；
 // 超出预算或 Z 字弯 / 过冲（|bearing| < 75°）立即解锁换向，杜绝 180° 过度自转。

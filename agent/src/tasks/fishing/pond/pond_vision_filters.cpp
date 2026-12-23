@@ -216,4 +216,80 @@ detail::PondShoreFaceTurnPlan detail::plan_pond_shore_face_turn(Point feet,
     return plan;
 }
 
+detail::PondPreCastShoreApproachPlan detail::plan_pond_pre_cast_shore_approach(
+    Point feet,
+    Point fish,
+    const ImageView& water_mask,
+    Size frame_size,
+    double scale,
+    std::optional<double> water_normal_ang,
+    double trigger_px_720,
+    double target_px_720) noexcept {
+    PondPreCastShoreApproachPlan plan{};
+    if (water_mask.empty() || water_mask.channels() != 1 || frame_size.empty() || trigger_px_720 <= 0.0) {
+        return plan;
+    }
+    const double s = std::max(0.25, scale);
+    const double fish_ang =
+        std::atan2(static_cast<double>(fish.y - feet.y), static_cast<double>(fish.x - feet.x));
+    auto ray_dist_720 = [&](double angle_rad) -> std::optional<double> {
+        constexpr double kStep720 = 4.0;
+        constexpr double kMaxScan720 = 260.0;
+        const double ux = std::cos(angle_rad);
+        const double uy = std::sin(angle_rad);
+        for (double d = 4.0; d <= kMaxScan720; d += kStep720) {
+            const Point pt{
+                feet.x + static_cast<int>(std::lround(ux * d * s)),
+                feet.y + static_cast<int>(std::lround(uy * d * s)),
+            };
+            if (pt.x < 0 || pt.x >= frame_size.width || pt.y < 0 || pt.y >= frame_size.height) {
+                break;
+            }
+            if (pond_internal::mask_at(water_mask, frame_size, pt)) {
+                return d;
+            }
+        }
+        return std::nullopt;
+    };
+
+    double best_d = 1e9;
+    double best_ang = fish_ang;
+    auto consider_ray = [&](double cand_ang, double bias_px) {
+        if (std::cos(cand_ang - fish_ang) < -0.15) return;
+        if (const auto d = ray_dist_720(cand_ang); d.has_value()) {
+            const double eff = *d + bias_px;
+            if (eff < best_d) {
+                best_d = eff;
+                best_ang = cand_ang;
+                plan.shore_dist_px_720 = *d;
+            }
+        }
+    };
+    if (water_normal_ang.has_value()) {
+        consider_ray(*water_normal_ang, -2.0);
+    }
+    consider_ray(fish_ang, 0.0);
+    constexpr double kDeg25 = 25.0 * (std::numbers::pi / 180.0);
+    constexpr double kDeg50 = 50.0 * (std::numbers::pi / 180.0);
+    consider_ray(fish_ang + kDeg25, 1.0);
+    consider_ray(fish_ang - kDeg25, 1.0);
+    consider_ray(fish_ang + kDeg50, 2.0);
+    consider_ray(fish_ang - kDeg50, 2.0);
+    for (double card : {0.0, std::numbers::pi, -std::numbers::pi * 0.5, std::numbers::pi * 0.5}) {
+        consider_ray(card, 2.0);
+    }
+    if (!plan.shore_dist_px_720.has_value()) {
+        return plan;
+    }
+    const double d720 = *plan.shore_dist_px_720;
+    if (d720 > trigger_px_720 && d720 <= 210.0) {
+        const double delta = std::max(0.0, d720 - target_px_720);
+        plan.needs_step = true;
+        plan.step_angle = best_ang;
+        plan.step_mag = 0.74;
+        plan.step_dur_s = std::clamp(delta / 280.0 + 0.06, 0.14, 0.44);
+    }
+    return plan;
+}
+
 } // namespace petit

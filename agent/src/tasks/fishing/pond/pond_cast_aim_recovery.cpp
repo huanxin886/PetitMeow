@@ -234,11 +234,12 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
         }
     }
 
-    // 4. 多鱼同屏原地换鱼（单停点至多换 1~2 条，优先于移步离池）。
+    // 4. 多鱼同屏原地换鱼（单停点至多换 1~2 条，优先于移步离池；白线起手红球说明站位偏内陆，先贴水边不原地连红）。
     const bool can_try_same_spot_alt =
         !aim.cast_released && !frames.failed() && !ctx.should_stop() &&
         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
         !aim.stamina_exhausted && !wl_force_skip_red &&
+        !(cfg.route_material == "white_line" && aim.invalid_knob_early_abort) &&
         (aim.status != AimCastStatus::CastRejected || aim.invalid_knob_early_abort) &&
         deadline - ctx.clock->now_s() >= 1.2;
     if (can_try_same_spot_alt) {
@@ -458,13 +459,51 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
                 detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向大步 750ms@0.80 脱困并拉黑当前阻挡鱼位");
             } else {
-                if (stick.step_move(heading, 0.75, 0.52, /*release_after=*/true)) {
-                    last_move_angle = heading;
+                // Run 88：白线首遇起手红球且非砖角时，先测脚底距水缘距离；若仍偏内陆（>42px），
+                // 垂直朝水缘石坎贴步并立即补抛 1 次，避免平行白线空走继续连红。
+                bool stepped_to_shore_retry = false;
+                if (!is_corner_red && pond_scene_water_valid(confirmed_scene)) {
+                    const std::optional<double> water_norm =
+                        (locked_water_side != 0)
+                            ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))
+                            : std::nullopt;
+                    const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
+                        confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
+                        confirmed_scene.size, ctx.mapper->scale(), water_norm,
+                        /*trigger_px_720=*/42.0, /*target_px_720=*/24.0);
+                    if (shore_plan.needs_step) {
+                        const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
+                        if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {
+                            stepped_to_shore_retry = true;
+                            last_move_angle = shore_plan.step_angle;
+                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.06);
+                            detail::emit_info(
+                                ctx, "白线红球早停距水岸较远（" +
+                                         std::to_string(static_cast<int>(std::lround(shore_plan.shore_dist_px_720.value_or(0.0)))) +
+                                         "px），朝水缘石坎贴近 " +
+                                         std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
+                                         "ms 后立即补钓");
+                            const bool rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
+                            ac.aim_live.reset_for_new_attempt();
+                            ac.confirmed_fish_t = ctx.clock->now_s();
+                            if (!rematched) ac.initial_locked_t = -1e9;
+                            if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
+                                double retry_budget_s = 0.0;
+                                aim = invoke_pond_aim_attempt(ac, 2.4, retry_budget_s, /*pass_player_feet=*/true);
+                            }
+                        }
+                    }
                 }
-                red_retry_protect_ticks = 0;
-                detail::emit_info(ctx, is_corner_red
-                                           ? "白线砖角处红球早停，沿巡逻方向前推 520ms@0.75 绕角继续巡逻"
-                                           : "白线直岸红球早停，沿巡逻方向前推 520ms@0.75 绕离石埂");
+                if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
+                    (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
+                    if (stick.step_move(heading, 0.75, 0.52, /*release_after=*/true)) {
+                        last_move_angle = heading;
+                    }
+                    red_retry_protect_ticks = 0;
+                    detail::emit_info(ctx, is_corner_red
+                                               ? "白线砖角处红球早停，沿巡逻方向前推 520ms@0.75 绕角继续巡逻"
+                                               : "白线直岸红球早停，沿巡逻方向前推 520ms@0.75 绕离石埂");
+                }
             }
         } else {
             const double turn_ang = std::atan2(

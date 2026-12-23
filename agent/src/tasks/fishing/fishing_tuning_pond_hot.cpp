@@ -94,6 +94,7 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "solid_zero_nudge_max_dist_720", 18.0, 65.0, dst.solid_zero_nudge_max_dist_720, report);
     read_double_field(obj, "solid_zero_nudge_low_conf_dist_720", 14.0, 50.0,
                       dst.solid_zero_nudge_low_conf_dist_720, report);
+    read_double_field(obj, "solid_zero_nudge_max_dy_720", 12.0, 60.0, dst.solid_zero_nudge_max_dy_720, report);
     read_double_field(obj, "solid_one_nudge_max_dist_720", 28.0, 80.0, dst.solid_one_nudge_max_dist_720, report);
     read_double_field(obj, "solid_wide_max_dist_720", 40.0, 100.0, dst.solid_wide_max_dist_720, report);
     read_double_field(obj, "solid_edge_saturated_max_dist_720", 30.0, 100.0,
@@ -118,6 +119,8 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "pre_cast_turn_min_mag", 0.40, 0.85, dst.pre_cast_turn_min_mag, report);
     read_double_field(obj, "pre_cast_turn_large_dur_s", 0.12, 0.30, dst.pre_cast_turn_large_dur_s, report);
     read_double_field(obj, "pre_cast_turn_settle_s", 0.02, 0.20, dst.pre_cast_turn_settle_s, report);
+    read_double_field(obj, "shore_approach_trigger_px_720", 0.0, 180.0, dst.shore_approach_trigger_px_720, report);
+    read_double_field(obj, "shore_approach_target_px_720", 12.0, 90.0, dst.shore_approach_target_px_720, report);
     read_double_field(obj, "sector_clamp_realign_min_deg", 12.0, 90.0, dst.sector_clamp_realign_min_deg, report);
     read_double_field(obj, "inner_blind_zone_max_dist_720", 110.0, 200.0, dst.inner_blind_zone_max_dist_720, report);
     read_bool_field(obj, "enable_sector_clamp_realign", dst.enable_sector_clamp_realign, report);

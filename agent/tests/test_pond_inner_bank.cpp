@@ -247,6 +247,37 @@ void test_audit_regressions() {
           "sloped divider bridge interpolates to lower_lip at bottom row");
 }
 
+void test_run88_pre_cast_shore_approach() {
+    const Size fsz{1280, 720};
+    const Point feet{640, 450};
+
+    // 1. 角色踩在内陆棕砖（左岸水面距脚 96px > 58px），鱼影在左上方 -> 必须垂直向左迈步贴上临水石坎
+    Image wm_inland = make_small_water();
+    fill_rect(wm_inland, 10, 35, 136, 155, 255);  // x<=544px -> 距脚 96px
+    const Point left_fish{380, 310};
+    const auto p_inland = petit::detail::plan_pond_pre_cast_shore_approach(
+        feet, left_fish, wm_inland.view(), fsz, 1.0, std::numbers::pi, 58.0, 36.0);
+    check(p_inland.needs_step, "Run88: inland stance (96px > 58px) triggers shore approach step");
+    check(p_inland.shore_dist_px_720.has_value() && *p_inland.shore_dist_px_720 > 80.0,
+          "Run88: measures accurate shore distance >80px");
+    check(std::cos(p_inland.step_angle - std::numbers::pi) > 0.85,
+          "Run88: steps straight left toward water curb (pi rad)");
+    check(p_inland.step_dur_s >= 0.14 && p_inland.step_dur_s <= 0.44,
+          "Run88: step duration bounded in [0.14, 0.44]s");
+
+    // 2. 角色已踩上临水白石坎（距水面 36px <= 58px）-> 0 步零开销直抛
+    Image wm_curb = make_small_water();
+    fill_rect(wm_curb, 10, 35, 151, 155, 255);  // x<=604px -> 距脚 36px
+    const auto p_curb = petit::detail::plan_pond_pre_cast_shore_approach(
+        feet, left_fish, wm_curb.view(), fsz, 1.0, std::numbers::pi, 58.0, 36.0);
+    check(!p_curb.needs_step, "Run88: already on curb (36px <= 58px) skips shore step");
+
+    // 3. 热更新将 trigger 设为 0.0 -> 禁用靠岸步进
+    const auto p_off = petit::detail::plan_pond_pre_cast_shore_approach(
+        feet, left_fish, wm_inland.view(), fsz, 1.0, std::numbers::pi, 0.0, 36.0);
+    check(!p_off.needs_step, "Run88: trigger=0 disables shore approach via hot tuning");
+}
+
 }  // namespace
 
 int main() {
@@ -256,6 +287,7 @@ int main() {
     test_inner_bank_fish_ordering_position_and_memory();
     test_pr900_shore_face_turn_before_early_exit();
     test_audit_regressions();
+    test_run88_pre_cast_shore_approach();
     if (g_failed == 0) {
         std::cout << "test_pond_inner_bank: ALL PASSED\n";
         return 0;
