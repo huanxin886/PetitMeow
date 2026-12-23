@@ -102,6 +102,7 @@ EXPECTED_MODIFIED_OPTIONS = {
     "Wood_HoldChopSeconds",
     "Wood_AutoEat",
     "PondFish_CastStrategy",
+    "PondFish_EnableSprint",
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
     # Phase H3：7 大日常任务切为 MaaFramework 声明式 Pipeline 后，对应选项的 pipeline_override 绑定目标同步升级
@@ -144,6 +145,7 @@ EXPECTED_ADDED_OPTIONS = {
     "PondFish_FootprintsPeriodicInterval",
     "PondFish_UseKnockAudio",
     "PondFish_FastBite",
+    "PondFish_NnWhiteLineFastPath",
     "ShopBuy_AutoNavigate",
     "GlenSell_QuotaMode",
     "GlenSell_ExcludeUndonated",
@@ -230,7 +232,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 316})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 317})
 
         # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -259,13 +261,13 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 316)
+        self.assertEqual(len(disk_opts), 317)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 252 个基线选项必须 100% 深度相等（其余日常基线选项已按 Phase H3/H4 迁入声明式 pipeline_override）
+        # 未变更的 251 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4 与鱼塘高吞吐迁移升级）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 252)
+        self.assertEqual(len(unchanged_keys), 251)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 
@@ -412,6 +414,18 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(fast_bite["default_case"], "off")
         self.assertEqual(
             {c["name"]: c["pipeline_override"]["PetitInlandLakeFishing"]["custom_action_param"]["fast_bite"] for c in fast_bite["cases"]},
+            {"off": False, "on": True},
+        )
+        pond_sprint = disk_opts["PondFish_EnableSprint"]
+        self.assertEqual(pond_sprint["default_case"], "on")
+        self.assertEqual(
+            {c["name"]: c["pipeline_override"]["PetitInlandLakeFishing"]["custom_action_param"]["enable_sprint"] for c in pond_sprint["cases"]},
+            {"off": False, "on": True},
+        )
+        nn_fast = disk_opts["PondFish_NnWhiteLineFastPath"]
+        self.assertEqual(nn_fast["default_case"], "off")
+        self.assertEqual(
+            {c["name"]: c["pipeline_override"]["PetitInlandLakeFishing"]["custom_action_param"]["nn_white_line_fast_path"] for c in nn_fast["cases"]},
             {"off": False, "on": True},
         )
         self.assertEqual(disk_opts["PondFish_PatrolSource"]["default_case"], "white_line")
@@ -602,7 +616,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitFixedFishing": (["Fishing_UseKnockAudio"], None),
             "PetitCoastalFishing": (["CoastalFish_UseKnockAudio"], None),
             "PetitRiverFishing": (["RiverFish_UseKnockAudio"], None),
-            "PetitInlandLakeFishing": (["PondFish_UseKnockAudio", "PondFish_FastBite"], None),
+            "PetitInlandLakeFishing": (["PondFish_NnWhiteLineFastPath", "PondFish_UseKnockAudio", "PondFish_FastBite"], None),
             "PetitBazaarBridgeFishing": (["BazaarFish_UseKnockAudio"], None),
             "PetitExplorationAssist": (["Explore_EnableRhythmAudio"], None),
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),

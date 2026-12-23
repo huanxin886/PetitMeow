@@ -620,9 +620,10 @@
   "PondFish_EnableSprint": {
     "$kind": "switch",
     "label": "鱼塘巡逻直道疾跑",
-    "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认关闭，窄弯小路建议保持关闭防冲出岸线）。",
+    "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认开启，配合弯前降速与直道航向门控防冲出岸线）。",
     "node": "PetitInlandLakeFishing",
     "param": "enable_sprint",
+    "default_case": "on",
     "values": [
       false,
       true
@@ -632,8 +633,8 @@
       "on"
     ],
     "labels": [
-      "关闭（默认）",
-      "开启（直道自动疾跑）"
+      "关闭",
+      "开启（默认，直道自动疾跑）"
     ]
   },
   "PondFish_PatrolSource": {
@@ -701,6 +702,26 @@
         "name": "v4",
         "label": "三类轻量经典 v4（320×192，量化版）"
       }
+    ]
+  },
+  "PondFish_NnWhiteLineFastPath": {
+    "$kind": "switch",
+    "label": "白线纯神经直通加速（低配防卡顿）",
+    "description": "默认关闭：全时段使用完整 CV+神经融合白线掩膜与同帧缓存，拐角稳定性最高；低配设备若巡逻掉帧卡顿可开启，直道优先走纯神经白线直通省去每帧 CV 掩膜合并（拐角或失锁时仍自动补跑融合）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "nn_white_line_fast_path",
+    "default_case": "off",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认，完整融合最稳）",
+      "开启（低配直道纯神经加速）"
     ]
   },
   "PondFish_RouteMaterial": {

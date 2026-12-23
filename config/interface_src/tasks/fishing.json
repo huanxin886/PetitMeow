@@ -120,6 +120,7 @@
       "PondFish_PatrolSource",
       "PondFish_RouteMaterial",
       "PondFish_LineModel",
+      "PondFish_NnWhiteLineFastPath",
       "PondFish_SunHours",
       "PondFish_MaxCatches",
       "PondFish_PatrolMinutes",

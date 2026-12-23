@@ -467,6 +467,7 @@
         "PondFish_PatrolSource",
         "PondFish_RouteMaterial",
         "PondFish_LineModel",
+        "PondFish_NnWhiteLineFastPath",
         "PondFish_SunHours",
         "PondFish_MaxCatches",
         "PondFish_PatrolMinutes",
@@ -6473,12 +6474,12 @@
     "PondFish_EnableSprint": {
       "type": "switch",
       "label": "鱼塘巡逻直道疾跑",
-      "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认关闭，窄弯小路建议保持关闭防冲出岸线）。",
-      "default_case": "off",
+      "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认开启，配合弯前降速与直道航向门控防冲出岸线）。",
+      "default_case": "on",
       "cases": [
         {
           "name": "off",
-          "label": "关闭（默认）",
+          "label": "关闭",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -6489,7 +6490,7 @@
         },
         {
           "name": "on",
-          "label": "开启（直道自动疾跑）",
+          "label": "开启（默认，直道自动疾跑）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -6617,6 +6618,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "line_model": "v4"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_NnWhiteLineFastPath": {
+      "type": "switch",
+      "label": "白线纯神经直通加速（低配防卡顿）",
+      "description": "默认关闭：全时段使用完整 CV+神经融合白线掩膜与同帧缓存，拐角稳定性最高；低配设备若巡逻掉帧卡顿可开启，直道优先走纯神经白线直通省去每帧 CV 掩膜合并（拐角或失锁时仍自动补跑融合）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认，完整融合最稳）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "nn_white_line_fast_path": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（低配直道纯神经加速）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "nn_white_line_fast_path": true
               }
             }
           }
