@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.config.backup.ConfigBackupService
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
@@ -18,6 +19,7 @@ import com.aliothmoon.maafw.stats.NeighborHandbookBus
 import com.aliothmoon.maafw.stats.PickupStatsBus
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
+import timber.log.Timber
 
 val scheduleModule = module {
     // 定时：两个 receiver 与 FGS 都从 GlobalContext 取，必须是 single
@@ -59,6 +61,9 @@ val scheduleModule = module {
                 // 若顺序反转会用恢复前内存里的旧待办覆写刚还原的 daily_todo.json。
                 DailyTodoBus.reload()
                 NeighborHandbookBus.reload()
+                // 恢复完好蓝图索引后重新读盘：解除此前因 index.json 主备双损坏触发的写阻断并清错
+                runCatching { get<BlueprintPackStore>().loadIndex() }
+                    .onFailure { Timber.w(it, "Failed to reload BlueprintPackStore index after full backup restore") }
             },
         )
     }

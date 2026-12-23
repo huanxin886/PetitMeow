@@ -739,9 +739,16 @@
     <string name="settings_log_error_desc">查看應用異常和錯誤紀錄</string>
     <string name="settings_log_export_desc">打包所有日誌为 ZIP 檔案分享</string>
     <string name="config_export_title">匯出配置</string>
-    <string name="config_export_desc">儲存任務配置、定時與應用設定，不含密碼、CDK 與推送憑據</string>
+    <string name="config_export_desc">支援全量資料備份（.zip，含統計、校準、藍圖與實機框選圖）或僅匯出配置（.json），不含密碼、CDK、手勢與鹽值</string>
+    <string name="config_export_mode_title">選擇匯出方式</string>
+    <string name="config_export_mode_full_zip_title">全量資料備份（.zip，推薦）</string>
+    <string name="config_export_mode_full_zip_desc">包含任務配置、定時任務、應用設定、釣魚/採花/多帳號統計、花朵工作台、自訂序列、校準、藍圖與實機框選圖（不含密碼、CDK、手勢、鹽值與日誌）</string>
+    <string name="config_export_mode_full_zip_action">匯出全量備份（.zip）</string>
+    <string name="config_export_mode_config_json_title">僅配置檔案（.json）</string>
+    <string name="config_export_mode_config_json_desc">輕量儲存任務配置、定時任務與應用設定，方便跨人分享</string>
+    <string name="config_export_mode_config_json_action">僅匯出配置（.json）</string>
     <string name="config_import_title">匯入配置</string>
-    <string name="config_import_desc">支持本應用匯出的備份、MXU 的配置檔案（mxu-*.json）和 MXU 匯出的 txt</string>
+    <string name="config_import_desc">支援本應用匯出的全量備份（.zip）與配置（.json）、MXU 配置檔案（mxu-*.json）及 txt</string>
     <string name="config_import_share_code_title">貼上 MXU 分享碼</string>
     <string name="config_import_share_code_desc">在 MXU 里右鍵标签頁，選「匯出配置 → 匯出到剪貼板」，再貼上到這里</string>
     <string name="config_share_code_hint">MXU 分享碼</string>
@@ -760,7 +767,7 @@
     <string name="schedule_edit_hardware_screen_off_confirm_title">關閉螢幕電源？</string>
     <string name="schedule_edit_hardware_screen_off_confirm_message">螢幕會完全變黑但系統仍在運行，需要按電源鍵點亮。部分設備可能不生效，或點亮后需要再按一次</string>
     <string name="close_target_confirm_message">任務正在運行，關閉目标應用會讓這一輪中斷</string>
-    <string name="config_import_too_large">檔案超過 %1$d MB，不是配置檔案</string>
+    <string name="config_import_too_large">檔案超過大小上限（配置 %1$d MB / 全量備份 %2$d MB）</string>
     <string name="config_import_unrecognized">無法辨識的配置格式</string>
     <string name="config_import_project_mismatch">這是 %1$s 的配置，與目前項目 %2$s 不符</string>
     <string name="config_import_newer">該備份由更新版本的應用匯出，請先更新應用</string>
@@ -771,10 +778,13 @@
     <string name="config_import_done">配置已匯入</string>
     <string name="config_import_preview_title">匯入配置</string>
     <string name="config_import_source_backup">來自 %1$s 的備份，匯出于 %2$s</string>
+    <string name="config_import_source_data_only_zip">來自僅含用戶資料的備份包（.zip）</string>
     <string name="config_import_source_mxu_file">來自 MXU 配置檔案</string>
     <string name="config_import_source_mxu_share">來自 MXU 分享碼</string>
     <string name="config_import_restore_warning">目前的全部配置、定時和應用設定將被覆蓋，無法撤銷。</string>
+    <string name="config_import_data_only_warning">僅還原以下用戶資料檔案，不覆蓋目前的配置、定時與應用設定。</string>
     <string name="config_import_restore_counts">配置 %1$d 套 · 定時 %2$d 條 · 應用設定 %3$d 項</string>
+    <string name="config_import_full_data_counts">全量資料：統計/序列 %1$d 項 · 校準/地圖 %2$d 項 · 藍圖 %3$d 項 · 實機框選圖 %4$d 張</string>
     <string name="config_import_secrets_kept">密碼、CDK、解鎖 PIN 與推送憑據不會被匯入，本機已填寫的保持不變。</string>
     <string name="config_import_append_warning">以下配置將追加到現有配置之后；全局、資源與控制器選項中的同名設定將被覆蓋。</string>
     <string name="config_import_configuration_item">%1$s（%2$d 個任務）</string>
@@ -790,7 +800,7 @@
     <string name="config_picker_unavailable">沒有可用的系統檔案選擇器</string>
     <string name="config_import_confirm_restore">覆蓋匯入</string>
     <string name="config_import_confirm_append">匯入</string>
-    <string name="search_keywords_backup">備份 恢復 匯入 匯出 遷移 MXU 分享碼</string>
+    <string name="search_keywords_backup">備份 恢復 匯入 匯出 遷移 MXU 分享碼 全量 zip 藍圖 框選</string>
 
     <!-- 诊断文案；构造点在 domain/Diagnostics.kt 的 DiagnosticMessages -->
     <string name="diagnostic_severity_warning">警告</string>
