@@ -30,6 +30,9 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import kotlin.math.roundToInt
@@ -200,10 +203,19 @@ class OfflineOcrEngine(
     )
 
     private val lock = Any()
+    @Volatile
     private var cachedSession: Session? = null
+    private val inFlightRecognitions = AtomicInteger(0)
     private val json = AppJson.Lenient
 
+    init {
+        activeInstanceRef.set(WeakReference(this))
+    }
+
     fun isLibraryAvailable(): Boolean = runCatching { libraryLoader() != null }.getOrDefault(false)
+
+    /** 当前是否持有已加载会话或正在执行识别（用于内存压力回调避免无谓创建后台清理任务）。 */
+    internal fun hasActiveSession(): Boolean = cachedSession != null || inFlightRecognitions.get() > 0
 
     /** 销毁当前缓存会话；下次识别时自动按最新资源与 overrides 重建 */
     fun invalidate() = synchronized(lock) {
@@ -236,16 +248,21 @@ class OfflineOcrEngine(
             }
             val (frameW, frameH) = readImageDimensions(bytes) ?: (UidMasker.REF_WIDTH to UidMasker.REF_HEIGHT)
 
-            synchronized(lock) {
-                val session = getOrCreateSessionLocked()
-                val detailJsonText = runRecognitionLocked(session, bytes, roi, patterns)
-                val hits = parseAndFilterHits(detailJsonText, frameW, frameH)
-                buildJsonObject {
-                    put("image_path", file.absolutePath)
-                    put("roi", buildJsonArray { roi.forEach { add(JsonPrimitive(it)) } })
-                    put("count", hits.size)
-                    put("hits", JsonArray(hits))
+            inFlightRecognitions.incrementAndGet()
+            try {
+                synchronized(lock) {
+                    val session = getOrCreateSessionLocked()
+                    val detailJsonText = runRecognitionLocked(session, bytes, roi, patterns)
+                    val hits = parseAndFilterHits(detailJsonText, frameW, frameH)
+                    buildJsonObject {
+                        put("image_path", file.absolutePath)
+                        put("roi", buildJsonArray { roi.forEach { add(JsonPrimitive(it)) } })
+                        put("count", hits.size)
+                        put("hits", JsonArray(hits))
+                    }
                 }
+            } finally {
+                inFlightRecognitions.decrementAndGet()
             }
         }
     }
@@ -449,6 +466,15 @@ class OfflineOcrEngine(
 
         @Volatile
         private var cachedLib: CapabilityOcrMaaLibrary? = null
+        private val activeInstanceRef = AtomicReference<WeakReference<OfflineOcrEngine>?>(null)
+
+        /** 仅返回已创建且仍存活的离线 OCR 引擎实例；未创建时返回 `null`，绝不触发惰性构造。 */
+        internal fun activeInstanceIfCreated(): OfflineOcrEngine? = activeInstanceRef.get()?.get()
+
+        /** 仅供单元测试重置静态弱引用登记。 */
+        internal fun clearActiveInstanceForTest() {
+            activeInstanceRef.set(null)
+        }
 
         private fun loadDefaultLibrary(cacheDir: File): CapabilityOcrMaaLibrary? {
             cachedLib?.let { return it }

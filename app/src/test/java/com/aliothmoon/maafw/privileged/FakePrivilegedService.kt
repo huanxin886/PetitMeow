@@ -420,6 +420,13 @@ open class FakePrivilegedService : RemoteService {
         migrateAppToPrimaryDisplayCalls += packageName
         return migrateAppToPrimaryDisplayHandler?.invoke(packageName) ?: migrateAppToPrimaryDisplayResult
     }
+
+    var trimMemoryCalls: MutableList<Int> = mutableListOf()
+        private set
+
+    override fun trimMemory(level: Int) {
+        trimMemoryCalls += level
+    }
 }
 
 /** [service] 为 null 即「特权进程没连上」，收尾路径要走这条 */

@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -74,4 +75,6 @@ val coreModule = module {
     single { WallpaperStore(androidContext(), get()) }
 
     single { LocalizedTextRenderer(androidContext()) }
+    // 贡献者仓库单例化，便于主进程 onTrimMemory 统一回收内存头像缓存且避免设置页重复构造客户端
+    single { ContributorsRepository(androidContext(), get()) }
 }

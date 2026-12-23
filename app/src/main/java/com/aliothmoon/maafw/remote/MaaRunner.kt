@@ -43,6 +43,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -56,6 +57,8 @@ class MaaRunner(
     private val onRunFinished: () -> Unit = {},
     private val onReleaseTouches: (runId: String, displayId: Int) -> Boolean = { _, _ -> true },
     private val currentDisplayGeneration: () -> Long = { 0L },
+    idleAgentReleaseDelayMs: Long = MaaRunnerIdleMemoryReaper.DEFAULT_IDLE_TTL_MS,
+    private val frameworkLibraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library },
 ) {
 
     // agent child 由这条线程 fork，PDEATHSIG 认线程：线程被换掉时 child 一并收走，下一轮判不可复用重拉
@@ -65,6 +68,8 @@ class MaaRunner(
 
     /** Binder stop can arrive while the worker is still preparing native handles. */
     private val lifecycleLock = Any()
+    private val shuttingDown = AtomicBoolean(false)
+    internal val idleReaper = MaaRunnerIdleMemoryReaper(idleTtlMs = idleAgentReleaseDelayMs)
     private var running = false
     private var userStopRequested = false
     private var failureStopRequested = false
@@ -312,7 +317,12 @@ class MaaRunner(
 
     /** 立即返回；执行进度与结果走 [IMaaRunnerCallback] */
     fun start(payloadJson: String): Boolean {
+        val runGen: Long
         synchronized(lifecycleLock) {
+            if (shuttingDown.get()) {
+                Ln.w("MaaRunner: ignoring start while shutting down")
+                return false
+            }
             if (running) {
                 Ln.w("MaaRunner: already running")
                 return false
@@ -322,20 +332,27 @@ class MaaRunner(
             failureStopRequested = false
             failureStopCode = null
             failureStopReason = null
+            runGen = idleReaper.onRunStarted()
         }
         val payload = runCatching { runPlanWireJson.decodeFromString<RunPlanPayload>(payloadJson) }
             .getOrElse {
                 synchronized(lifecycleLock) { running = false }
+                if (!shuttingDown.get()) scheduleIdleAgentRelease(runGen)
                 Ln.e("MaaRunner: bad payload: ${it.message}")
                 return false
             }
-        worker.execute { runPlan(payload) }
+        runCatching { worker.execute { runPlan(payload, runGen) } }
+            .onFailure { err ->
+                synchronized(lifecycleLock) { running = false }
+                Ln.w("MaaRunner: worker rejected start: ${err.message}")
+                return false
+            }
         return true
     }
 
     /** 幂等：未在跑时也返回 true，避免 app 侧为了停止先查状态 */
     fun stop(): Boolean {
-        val lib = MaaFrameworkLoader.library ?: return false
+        val lib = frameworkLibraryProvider() ?: return false
         return stopWithLibrary(lib)
     }
 
@@ -420,7 +437,38 @@ class MaaRunner(
         }
     }
 
+    /**
+     * 响应跨进程 `onTrimMemory`：运行中严格忽略不打断任务，空闲时按分级释放 ORT 会话或全量原生句柄。
+     */
+    fun trimMemory(level: Int) {
+        val action: RemoteTrimAction
+        val snapshotGen: Long
+        synchronized(lifecycleLock) {
+            if (shuttingDown.get()) return
+            if (running) {
+                Ln.d("MaaRunner: trimMemory(level=$level) skipped while running")
+                return
+            }
+            action = classifyRemoteTrimAction(level = level, isRunning = false)
+            if (action == RemoteTrimAction.NONE) return
+            // 与 running 检查在同一把 lifecycleLock 内原子抓取代次快照，杜绝 TOCTOU 竞态
+            snapshotGen = idleReaper.currentGeneration()
+        }
+        runCatching {
+            worker.execute {
+                // worker 内二次核对空闲与代次，确认未跨轮后再代次敏感取消 pending 定时器并释放
+                if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(snapshotGen)) return@execute
+                if (!idleReaper.cancelPendingIfGeneration(snapshotGen)) return@execute
+                executeMemoryRelease(action = action, reason = "trimMemory(level=$level)")
+            }
+        }.onFailure { err ->
+            if (!shuttingDown.get()) Ln.w("MaaRunner: trimMemory dispatch failed: ${err.message}")
+        }
+    }
+
     fun destroy() {
+        shuttingDown.set(true)
+        idleReaper.close()
         // 跑着的那轮先叫停，worker 才腾得出手来拆
         stop()
         // 拆 native 排到 worker 上：handle 只归它管，而且它一退 child 就被 PDEATHSIG 收走，得拆完再停
@@ -436,7 +484,7 @@ class MaaRunner(
     internal fun isStrictDisplayVerification(payload: RunPlanPayload): Boolean =
         payload.displayMode == DisplayMode.BACKGROUND && payload.strictDisplayVerification
 
-    private fun runPlan(payload: RunPlanPayload) {
+    private fun runPlan(payload: RunPlanPayload, runGen: Long) {
         val executionId = payload.executionId.ifBlank { "remote-${System.nanoTime()}" }
         // Fail-closed: strict background mode stays enabled even if payload.displayGeneration <= 0L
         // so RunDispatchCoordinator blocks business tasks with DISPLAY_NOT_READY instead of fail-open.
@@ -453,7 +501,7 @@ class MaaRunner(
 
         var summary: RunSummaryWire? = null
         try {
-            val lib = MaaFrameworkLoader.library
+            val lib = frameworkLibraryProvider()
             if (lib == null) {
                 Ln.e("MaaRunner: libMaaFramework.so not loaded")
                 summary = coordinator.buildRunSummary(
@@ -560,6 +608,9 @@ class MaaRunner(
             agents.forEach { runCatching { it.flushOutput() } }
             notify { onRunSummaryJson(executionId, summaryJson) }
             notify { onFinished(finalSummary.runOutcome, finalSummary.reason) }
+            if (!shuttingDown.get()) {
+                scheduleIdleAgentRelease(runGen)
+            }
         }
     }
 
@@ -760,7 +811,7 @@ class MaaRunner(
     }
 
     private fun awaitTaskerStopped() {
-        val lib = MaaFrameworkLoader.library ?: return
+        val lib = frameworkLibraryProvider() ?: return
         val handle = synchronized(lifecycleLock) { tasker } ?: return
         MaaNativeHelpers.awaitTaskerStopped(
             lib = lib,
@@ -1263,8 +1314,57 @@ class MaaRunner(
         }.toString()
     }
 
+    private fun scheduleIdleAgentRelease(runGen: Long) {
+        idleReaper.onRunFinished(runGen) { expiredGen ->
+            if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(expiredGen)) return@onRunFinished
+            runCatching {
+                worker.execute {
+                    if (shuttingDown.get() || isRunning() || !idleReaper.isCurrentGeneration(expiredGen)) return@execute
+                    executeMemoryRelease(action = RemoteTrimAction.RELEASE_AGENTS, reason = "idle_ttl")
+                }
+            }.onFailure { err ->
+                if (!shuttingDown.get()) Ln.w("MaaRunner: idle agent release dispatch failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun executeMemoryRelease(action: RemoteTrimAction, reason: String) {
+        val hadTasker = synchronized(lifecycleLock) { tasker != null }
+        val hadAgents = agents.isNotEmpty()
+        val hadController = controller != null
+        val hadResource = resource != null
+        val shouldRelease = when (action) {
+            RemoteTrimAction.NONE -> false
+            RemoteTrimAction.RELEASE_AGENTS -> hadTasker || hadAgents
+            RemoteTrimAction.RELEASE_ALL -> hadTasker || hadAgents || hadController || hadResource
+        }
+        if (!shouldRelease) return
+
+        Ln.i(
+            "MaaRunner: releasing native memory ($reason, action=$action, " +
+                "tasker=$hadTasker, agents=${agents.size}, controller=$hadController, resource=$hadResource)",
+        )
+        val lib = frameworkLibraryProvider()
+        if (lib != null) {
+            runCatching { releaseTasker(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseTasker failed: ${it.message}") }
+        }
+        runCatching { releaseAgents() }
+            .onFailure { Ln.w("MaaRunner: $reason releaseAgents failed: ${it.message}") }
+        if (action == RemoteTrimAction.RELEASE_ALL && lib != null) {
+            runCatching { releaseController(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseController failed: ${it.message}") }
+            runCatching { releaseResource(lib) }
+                .onFailure { Ln.w("MaaRunner: $reason releaseResource failed: ${it.message}") }
+        }
+    }
+
     private fun releaseNative() {
-        val lib = MaaFrameworkLoader.library ?: return
+        val lib = frameworkLibraryProvider()
+        if (lib == null) {
+            releaseAgents()
+            return
+        }
         releaseTasker(lib)
         releaseController(lib)
         releaseResource(lib)

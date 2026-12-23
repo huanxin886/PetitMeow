@@ -28,6 +28,14 @@ struct OnnxScratch {
     std::vector<float> input_nchw;
     std::vector<float> output_buf;
     std::vector<int64_t> output_shape;
+
+    // 通过空容器 swap 归还堆容量而非仅 clear()，供进程内反注册与空闲内存回收调用。
+    void release_memory() noexcept {
+        resized_bgr = Image{};
+        std::vector<float>().swap(input_nchw);
+        std::vector<float>().swap(output_buf);
+        std::vector<int64_t>().swap(output_shape);
+    }
 };
 
 [[nodiscard]] inline OnnxScratch& tls_onnx_scratch() {

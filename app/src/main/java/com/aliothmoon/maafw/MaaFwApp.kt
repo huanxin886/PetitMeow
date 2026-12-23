@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.i18n.AppLocales
 import android.content.res.Configuration
 import android.app.Application
 import com.aliothmoon.maafw.ai.aiModule
+import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -26,6 +27,7 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.memory.AppMemoryTrimCoordinator
 import com.aliothmoon.maafw.bot.BotForegroundCoordinator
 import com.aliothmoon.maafw.bot.BotForegroundHost
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
@@ -68,6 +70,7 @@ import io.github.huanxin886.petitmeow.core.storage.StorageMigrationResult
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
+import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -85,6 +88,7 @@ import org.koin.android.ext.android.inject
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
 import org.koin.core.Koin
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.logger.Level
 import org.koin.core.qualifier.named
@@ -94,6 +98,8 @@ class MaaFwApp : Application() {
 
     private val writer by inject<AppLogWriter>()
     private val settings by inject<AppSettingsManager>()
+    @Volatile
+    private var memoryTrimCoordinator: AppMemoryTrimCoordinator? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -139,6 +145,21 @@ class MaaFwApp : Application() {
         // 连接器的 context 必须先行注入（backendProvider 依赖设置加载，只能在 postCreate 里给）
         RemoteServiceManager.initializeConnectors(this)
         val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        // 严禁在 onTrimMemory 中通过 koin.getOrNull<T>() 解析惰性单例（会反向构造未初始化组件），
+        // 统一经各组件弱引用登记的 *IfCreated 入口按需回收，RemoteServiceManager 为既初始化对象直接转发。
+        memoryTrimCoordinator = AppMemoryTrimCoordinator(
+            clearAvatarCache = { ContributorsRepository.clearActiveMemoryCacheIfCreated() },
+            invalidateOfflineOcr = {
+                val engine = OfflineOcrEngine.activeInstanceIfCreated()
+                if (engine != null && engine.hasActiveSession()) {
+                    // 投递至 IO 线程等锁串行释放：既不中断进行中的 OCR，也不阻塞主线程 onTrimMemory 回调
+                    appScope.launch(Dispatchers.IO) {
+                        runCatching { engine.invalidate() }
+                            .onFailure { Timber.w(it, "AppMemoryTrimCoordinator: async OfflineOcrEngine.invalidate failed") }
+                    }
+                }
+            },
+        )
         appScope.launch {
             settings.loaded.first { it }
             withContext(Dispatchers.Main) { postCreate(koin) }
@@ -262,6 +283,23 @@ class MaaFwApp : Application() {
         super.onConfigurationChanged(newConfig)
         // 系统配置一变，Application 的 Resources 就被重置回系统语言
         AppLocales.syncApplicationResources(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val coordinator = memoryTrimCoordinator ?: return
+        if (GlobalContext.getOrNull() == null) return
+        runCatching { coordinator.onTrimMemory(level) }
+            .onFailure { Timber.w(it, "MaaFwApp.onTrimMemory(level=%d) failed", level) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        val coordinator = memoryTrimCoordinator ?: return
+        if (GlobalContext.getOrNull() == null) return
+        runCatching { coordinator.onLowMemory() }
+            .onFailure { Timber.w(it, "MaaFwApp.onLowMemory failed") }
     }
 
     fun postCreate(koin: Koin) {

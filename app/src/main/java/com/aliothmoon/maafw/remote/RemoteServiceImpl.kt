@@ -524,6 +524,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
     )
 
     override fun isRunning(): Boolean = runner.isRunning()
+
+    override fun trimMemory(level: Int) {
+        if (destroyed.get() || !runnerDelegate.isInitialized()) return
+        runner.trimMemory(level)
+    }
     override fun saveCachedImage(path: String?): Boolean = !path.isNullOrBlank() && runner.saveCachedImage(path)
     override fun saveDisplayFrame(path: String?): Boolean = RemoteDisplayControlHelper.saveDisplayFrame(path)
     override fun captureFrameJpeg(quality: Int): ByteArray? = RemoteDisplayControlHelper.captureFrameJpeg(quality)

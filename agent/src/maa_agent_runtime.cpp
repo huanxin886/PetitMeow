@@ -30,6 +30,7 @@
 #include "petit/ort_session.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/ops.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/rhythm_audio.hpp"
 #include "petit/task_metric_stream.hpp"
@@ -976,6 +977,9 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
                               " 个自定义 Recognition");
     petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
     petit::common::Logger::instance().clear_sink();
+    // 显式先析构 session（卸载全部 ORT Session 与工作线程），再回收当前调用线程的 TLS 推理暂存堆容量。
+    session.reset();
+    petit::perception::onnx::tls_onnx_scratch().release_memory();
 }
 
 PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle) {

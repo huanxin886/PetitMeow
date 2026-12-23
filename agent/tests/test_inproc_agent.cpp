@@ -9,6 +9,7 @@
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/ops.hpp"
 
 #define EXPECT_TRUE(cond)                                                                              \
     do {                                                                                               \
@@ -308,6 +309,60 @@ void test_empty_env_json_clears_previous_managed_env() {
     petit_agent_inproc_unregister(h2);
 }
 
+void test_onnx_scratch_release_memory() {
+    EXPECT_TRUE(petit_agent_inproc_action_count() == 46);
+
+    // 1. 直接验证 OnnxScratch::release_memory() 真正通过空容器 swap 归还堆容量（capacity() == 0）
+    petit::perception::onnx::OnnxScratch local_scratch;
+    local_scratch.resized_bgr = petit::Image(64, 64, 3, 128);
+    local_scratch.input_nchw.assign(1024u, 0.5f);
+    local_scratch.output_buf.assign(2048u, 0.25f);
+    local_scratch.output_shape = {1, 8, 256};
+    EXPECT_TRUE(!local_scratch.resized_bgr.empty());
+    EXPECT_TRUE(local_scratch.resized_bgr.data() != nullptr);
+    EXPECT_TRUE(local_scratch.input_nchw.capacity() >= 1024u);
+    EXPECT_TRUE(local_scratch.output_buf.capacity() >= 2048u);
+    EXPECT_TRUE(local_scratch.output_shape.capacity() >= 3u);
+
+    local_scratch.release_memory();
+    EXPECT_TRUE(local_scratch.resized_bgr.empty());
+    EXPECT_TRUE(local_scratch.resized_bgr.byte_size() == 0u);
+    EXPECT_TRUE(local_scratch.resized_bgr.data() == nullptr);
+    EXPECT_TRUE(local_scratch.input_nchw.empty() && local_scratch.input_nchw.capacity() == 0u);
+    EXPECT_TRUE(local_scratch.output_buf.empty() && local_scratch.output_buf.capacity() == 0u);
+    EXPECT_TRUE(local_scratch.output_shape.empty() && local_scratch.output_shape.capacity() == 0u);
+
+    // 2. 验证 petit_agent_inproc_unregister 析构 session 后顺手释放当前线程 TLS 暂存缓冲堆容量
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 88;
+    void* handle = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle != nullptr);
+
+    auto& tls = petit::perception::onnx::tls_onnx_scratch();
+    tls.resized_bgr = petit::Image(32, 32, 3, 64);
+    tls.input_nchw.assign(512u, 1.0f);
+    tls.output_buf.assign(512u, 2.0f);
+    tls.output_shape = {1, 4, 128};
+    EXPECT_TRUE(tls.input_nchw.capacity() >= 512u);
+    EXPECT_TRUE(tls.output_buf.capacity() >= 512u);
+    EXPECT_TRUE(tls.output_shape.capacity() >= 3u);
+
+    petit_agent_inproc_unregister(handle);
+    EXPECT_TRUE(tls.resized_bgr.empty());
+    EXPECT_TRUE(tls.resized_bgr.data() == nullptr);
+    EXPECT_TRUE(tls.input_nchw.empty() && tls.input_nchw.capacity() == 0u);
+    EXPECT_TRUE(tls.output_buf.empty() && tls.output_buf.capacity() == 0u);
+    EXPECT_TRUE(tls.output_shape.empty() && tls.output_shape.capacity() == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -315,6 +370,7 @@ int main() {
     test_action_count_and_lifecycle();
     test_partial_registration_rollback();
     test_empty_env_json_clears_previous_managed_env();
+    test_onnx_scratch_release_memory();
     std::cout << "[test_inproc_agent] ALL PASSED (46 actions + 3 recognitions verified)\n";
     return 0;
 }

@@ -115,7 +115,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Groups
 import com.aliothmoon.maafw.theme.MaaIcons
-import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
 import com.aliothmoon.maafw.ui.components.CardCollapse
 import com.aliothmoon.maafw.ui.components.CardExpand
@@ -842,10 +841,7 @@ private fun AboutSection(state: SessionUiState) {
     val metadata = state.projectMetadata
     var legalVisible by remember { mutableStateOf(false) }
     var welcomeVisible by remember { mutableStateOf(false) }
-    val okHttpClient: OkHttpClient = koinInject()
-    val contributorsRepository = remember(context, okHttpClient) {
-        ContributorsRepository(context, okHttpClient)
-    }
+    val contributorsRepository: ContributorsRepository = koinInject()
     var contributorsVisible by remember { mutableStateOf(false) }
     var contributorsTotalCount by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(contributorsRepository) {

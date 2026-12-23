@@ -35,6 +35,11 @@ private val iconCache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) 
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().byteCount
 }
 
+/** 供内存压力回调清空已缓存的应用图标位图，不破坏既有组件公开 API。 */
+internal fun clearMaaAppIconMemoryCache() {
+    iconCache.evictAll()
+}
+
 /** 已装应用的图标；IO 线程解码，解出来之前占同样大小的空位 */
 @Composable
 fun MaaAppIcon(

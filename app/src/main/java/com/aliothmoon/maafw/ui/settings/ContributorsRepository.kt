@@ -21,8 +21,10 @@ import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 data class ContributorsPayload(
@@ -172,6 +174,10 @@ class ContributorsRepository internal constructor(
     private val cacheWriteMutex = Mutex()
     private val avatarMemoryCache = AvatarMemoryLruCache()
 
+    init {
+        activeInstanceRef.set(WeakReference(this))
+    }
+
     /**
      * 离线即时读取贡献者快照：优先读取本地磁盘缓存，无缓存或缓存损坏时回落 APK 内置快照。
      * 不触发任何网络请求。
@@ -304,9 +310,14 @@ class ContributorsRepository internal constructor(
         }
     }
 
+    /** 清空内存中的贡献者头像位图缓存（磁盘缓存保留，供内存压力回调使用）。 */
+    internal fun clearMemoryCache() {
+        avatarMemoryCache.clear()
+    }
+
     /** 仅用于测试验证磁盘命中与冷启动行为时清空内存缓存。 */
     internal fun clearMemoryAvatarCacheForTest() {
-        avatarMemoryCache.clear()
+        clearMemoryCache()
     }
 
     private fun readCachedSnapshot(): ContributorsSnapshot? {
@@ -377,6 +388,22 @@ class ContributorsRepository internal constructor(
         }
 
         private val jsonCodec = AppJson.Lenient
+        private val activeInstanceRef = AtomicReference<WeakReference<ContributorsRepository>?>(null)
+
+        /**
+         * 仅清理已创建且存活实例的内存头像缓存；若尚未实例化直接返回 `false`，
+         * 彻底避免内存压力回调经 Koin 反向构造惰性单例或触碰磁盘/OkHttp。
+         */
+        internal fun clearActiveMemoryCacheIfCreated(): Boolean {
+            val instance = activeInstanceRef.get()?.get() ?: return false
+            instance.clearMemoryCache()
+            return true
+        }
+
+        /** 仅供单元测试重置静态弱引用登记。 */
+        internal fun clearActiveInstanceForTest() {
+            activeInstanceRef.set(null)
+        }
 
         internal fun decodeAndNormalizePayload(raw: String): ContributorsPayload? {
             if (raw.isBlank()) return null
