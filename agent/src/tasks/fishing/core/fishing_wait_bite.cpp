@@ -24,6 +24,9 @@ BiteFrameEval evaluate_bite_frame(TaskContext& ctx,
                                   std::optional<Point> bobber_hint,
                                   const BiteDetectThresholds* thresholds) {
     BiteFrameEval ev{};
+    if (is_map_overlay_frame(fv)) {
+        return ev;
+    }
     if (ctx.bite != nullptr && ctx.bite->ready()) {
         const double det_t0 = ctx.clock ? ctx.clock->now_s() : 0.0;
         ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, thresholds, bobber_hint);

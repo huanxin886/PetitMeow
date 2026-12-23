@@ -29,10 +29,39 @@ inline bool is_dim_bite_gold_bgr(int b, int g, int r) noexcept {
     return r >= 142 && g >= 105 && (r - b) >= 44 && (g - b) >= 20 && (r - g) <= 72 && (g - r) <= 20;
 }
 
-// 气泡内部深棕鱼钩像素判据（实测鱼钩 RGB=(109,88,59)，luma≈91；兼顾暗色描边/阴影钩核）。
+// 气泡内部深棕鱼钩像素判据（实测鱼钩 RGB=(109,88,59)，R-B=+50、R-G=+21；
+// 即使 0.55x 暗夜仍有 R-B=+28、R-G=+12；严格排除任务方向信标 beacon_bullseye 的中性炭灰圆心 RGB=(71,69,64)，R-B=5..7）。
 inline bool is_dark_hook_core_bgr(int b, int g, int r) noexcept {
     const int luma = fast_luma_bgr(b, g, r);
-    return luma < 165 && r >= (b - 10);
+    return luma < 165 && (r - b) >= 16 && (r - g) >= 4;
+}
+
+// 任务方向信标（beacon_bullseye）中性炭灰圆心判据：暗灰且无明显暖棕偏红特征。
+inline bool is_neutral_charcoal_bgr(int b, int g, int r) noexcept {
+    const int luma = fast_luma_bgr(b, g, r);
+    return luma >= 25 && luma <= 115 && std::abs(r - b) <= 12 && std::abs(g - b) <= 12;
+}
+
+// 四角 HUD 排除区（左上任务/手机区、右上菜单区、左下摇杆区、右下抛竿/动作键区；720p 基准缩放）。
+// 鱼钩咬钩气泡仅出现在水面落点上方，绝不会落于屏幕四角 HUD 控件内。
+inline bool is_in_hud_corner_exclusion(int fx, int fy, const CoordMapper& mapper) noexcept {
+    const Rect safe = mapper.safe_rect();
+    if (safe.empty()) return false;
+    const double sx = static_cast<double>(safe.w) / 1280.0;
+    const double sy = static_cast<double>(safe.h) / 720.0;
+    const int tl_x1 = safe.x + static_cast<int>(std::lround(230.0 * sx));
+    const int tl_y1 = safe.y + static_cast<int>(std::lround(145.0 * sy));
+    if (fx < tl_x1 && fy < tl_y1) return true;
+    const int tr_x0 = safe.right() - static_cast<int>(std::lround(250.0 * sx));
+    const int tr_y1 = safe.y + static_cast<int>(std::lround(125.0 * sy));
+    if (fx >= tr_x0 && fy < tr_y1) return true;
+    const int bl_x1 = safe.x + static_cast<int>(std::lround(260.0 * sx));
+    const int bl_y0 = safe.bottom() - static_cast<int>(std::lround(220.0 * sy));
+    if (fx < bl_x1 && fy >= bl_y0) return true;
+    const int br_x0 = safe.right() - static_cast<int>(std::lround(270.0 * sx));
+    const int br_y0 = safe.bottom() - static_cast<int>(std::lround(240.0 * sy));
+    if (fx >= br_x0 && fy >= br_y0) return true;
+    return false;
 }
 
 struct GridBlob {
@@ -100,13 +129,15 @@ std::vector<GridBlob> extract_grid_blobs(const std::vector<std::uint8_t>& grid,
 }
 
 // 5x5 内部结构快筛（仅读 25 个像素，耗时 ~1us）：
-// 真实咬钩气泡/模板内部必含深棕鱼钩核与亮黄底衬；纯色沙块/反光光斑暗像素为 0，直接拦截免进模板匹配。
+// 真实咬钩气泡/模板内部必含暖棕深色鱼钩核与亮黄底衬；
+// 纯色沙块/反光光斑（暗像素为 0）与任务方向信标（中性炭灰圆心 + 0 暖棕钩核）在此直接拦截免进模板匹配。
 bool has_dark_hook_interior_structure(const ImageView& crop, int x0, int y0, int x1, int y1) noexcept {
     const int bw = x1 - x0;
     const int bh = y1 - y0;
     if (bw < 8 || bh < 8) return false;
     const int sc = crop.channels();
-    int dark_hits = 0;
+    int warm_dark_hits = 0;
+    int neutral_charcoal_hits = 0;
     int min_luma = 255;
     int max_luma = 0;
     for (int iy = 0; iy < 5; ++iy) {
@@ -121,11 +152,19 @@ bool has_dark_hook_interior_structure(const ImageView& crop, int x0, int y0, int
             if (luma < min_luma) min_luma = luma;
             if (luma > max_luma) max_luma = luma;
             if (is_dark_hook_core_bgr(b, g, r)) {
-                ++dark_hits;
+                ++warm_dark_hits;
+            } else if (is_neutral_charcoal_bgr(b, g, r)) {
+                ++neutral_charcoal_hits;
             }
         }
     }
-    return dark_hits >= 1 && (max_luma - min_luma) >= 35;
+    if (warm_dark_hits < 1 || (max_luma - min_luma) < 35) {
+        return false;
+    }
+    if (neutral_charcoal_hits >= 2 && neutral_charcoal_hits > warm_dark_hits * 2) {
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -428,6 +467,10 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
             const int ry0 = b.gy0 * step;
             const int rx1 = std::min(cw, (b.gx1 + 1) * step);
             const int ry1 = std::min(ch, (b.gy1 + 1) * step);
+            if (override_search_roi == nullptr &&
+                is_in_hud_corner_exclusion(search_roi.x + (rx0 + rx1) / 2, search_roi.y + (ry0 + ry1) / 2, mapper)) {
+                continue;
+            }
             const int sx0 = std::max(0, rx0 - pad);
             const int sy0 = std::max(0, ry0 - pad);
             const int sx1 = std::min(cw, rx1 + pad);
@@ -487,6 +530,10 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
         }
         const double aspect = static_cast<double>(bw) / std::max(1.0, static_cast<double>(bh));
         if (aspect < 0.42 || aspect > 1.85) {
+            continue;
+        }
+        if (override_search_roi == nullptr &&
+            is_in_hud_corner_exclusion(search_roi.x + (rx0 + rx1) / 2, search_roi.y + (ry0 + ry1) / 2, mapper)) {
             continue;
         }
         if (!has_dark_hook_interior_structure(crop, rx0, ry0, rx1, ry1)) {

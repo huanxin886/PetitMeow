@@ -867,8 +867,9 @@ PETIT_TEST(BiteDetectorRealBubbleNegativeIconsAndBobberPriority) {
         EXPECT_TRUE(hit1080->sq_score >= 0.85);
     }
 
-    // 2. 同色系暖金气泡负样本（bug_catch_icon.png / tongs_catch_icon.png，原生及 720p 缩放）必须 0 误报。
-    for (const char* neg_rel : {"exploration/bug_catch_icon.png", "exploration/tongs_catch_icon.png"}) {
+    // 2. 同色系暖金气泡负样本（bug_catch_icon.png / tongs_catch_icon.png / nav/beacon_bullseye.png）必须 0 误报。
+    for (const char* neg_rel :
+         {"exploration/bug_catch_icon.png", "exploration/tongs_catch_icon.png", "nav/beacon_bullseye.png"}) {
         const auto neg_path = res_root / "image" / neg_rel;
         if (!std::filesystem::is_regular_file(neg_path)) continue;
         auto neg_img = petit::load_png_file(neg_path);
@@ -888,6 +889,36 @@ PETIT_TEST(BiteDetectorRealBubbleNegativeIconsAndBobberPriority) {
             blit_bgr(neg_frame, *cand, 600, 300);
             EXPECT_FALSE(det.detect(neg_frame.view(), mapper).has_value());
         }
+    }
+
+    // 3. 实机任务方向信标（亮黄外环 RGB(255,233,114) + 中性炭灰圆心 RGB(71,69,64) + 白点 + 下三角）
+    //    必须在 Stage 2A 阶段直接拦截（candidate_boxes == 0），即使叠加音频放宽门槛也绝不误报！
+    {
+        petit::Image beacon_frame(1280, 720, 3);
+        beacon_frame.fill_bgr(96, 112, 128);
+        const int qx = 674, qy = 614;
+        draw_disk_bgr(beacon_frame, qx, qy, 16.0, 114, 233, 255); // 外黄环 BGR(114,233,255)
+        draw_disk_bgr(beacon_frame, qx, qy, 9.0, 64, 69, 71);     // 中性炭灰圆心 BGR(64,69,71)
+        draw_disk_bgr(beacon_frame, qx, qy, 3.0, 214, 231, 234);  // 中心白点
+        beacon_frame.fill_rect_bgr({qx - 5, qy + 20, 11, 8}, 114, 233, 255); // 底部方向三角
+        petit::BiteDetectStats qst{};
+        petit::BiteDetectThresholds relaxed{};
+        relaxed.cc_threshold = 0.66;
+        relaxed.sq_threshold = 0.58;
+        EXPECT_FALSE(det.detect(beacon_frame.view(), mapper, &qst, nullptr, &relaxed).has_value());
+        EXPECT_EQ(qst.candidate_boxes, 0);
+    }
+
+    // 4. 位于四角 HUD 排除区（如左上任务/罐子区 (150, 50)）的黄色图标也必须被屏蔽，绝不触发咬钩。
+    {
+        petit::Image hud_frame(1280, 720, 3);
+        hud_frame.fill_bgr(77, 143, 77);
+        draw_disk_bgr(hud_frame, 150, 75, 23.0, 50, 169, 218);
+        draw_disk_bgr(hud_frame, 150, 75, 16.0, 104, 213, 243);
+        blit_bgr(hud_frame, tpl_720, 150 - tpl_720.width() / 2, 75 - tpl_720.height() / 2);
+        petit::BiteDetectStats hst{};
+        EXPECT_FALSE(det.detect(hud_frame.view(), mapper, &hst).has_value());
+        EXPECT_EQ(hst.candidate_boxes, 0);
     }
 }
 
