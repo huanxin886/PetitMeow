@@ -1,6 +1,7 @@
 // S8 Astra Low 批处理 C++ 专项离线单测：
 // 覆盖 NAV-13、02-10、02-11、02-14、02-25、02-33、VIS-01 与 #836。
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -296,6 +297,41 @@ void test_vis01_idle_hud_decoupled_from_rod_equipped() {
     check(idle, "VIS-01 main-world corner icons + tool wheel make is_idle_hud true");
     check(!rod, "VIS-01 absent rod icon keeps is_rod_equipped false");
     check(idle && !rod, "VIS-01 is_idle_hud && !is_rod_equipped is reachable");
+
+    // 场景 B3（Run 71 回归）：等咬态无真实 tool_wheel，但在 dy=-16 处存在浅黄高饱和石边 + 暗影，
+    // 其外缘中位数虽擦线达到 190，但 16 射线均匀米白占比极低，必须判为非空闲 HUD（严禁锁死浮漂校验与安全收竿）。
+    petit::Image hud_false_stone = hud_fishing_active.clone();
+    const petit::Point shifted_wheel{wheel.x, wheel.y - 16};
+    for (int dy = -38; dy <= 38; ++dy) {
+        for (int dx = -38; dx <= 38; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 36 * 36) continue;
+            const int px = shifted_wheel.x + dx;
+            const int py = shifted_wheel.y + dy;
+            if (px < 0 || py < 0 || px >= 1280 || py >= 720) continue;
+            std::uint8_t* p = hud_false_stone.row(py) + px * 3;
+            if (d2 <= 10 * 10) {
+                p[0] = 95; p[1] = 110; p[2] = 100; // 模拟树影暗斑
+            } else if (dx >= 0) {
+                // 半侧暖黄石边：luma≈195 但饱和度约 62（超米白 UI 饱和上限）
+                p[0] = 148; p[1] = 200; p[2] = 210;
+            } else {
+                // 另一侧暗草地/阴影：luma≈120
+                p[0] = 95; p[1] = 128; p[2] = 112;
+            }
+        }
+    }
+    check(!probe.is_idle_hud(hud_false_stone.view(), mapper),
+          "Run 71 regression: half-bright warm stone edge at tool_wheel dy=-16 must NOT trigger is_idle_hud");
+
+    const std::array<int, 16> real_rim_luma{224, 224, 225, 226, 224, 223, 224, 225, 224, 223, 225, 226, 224, 222, 102, 110};
+    const std::array<int, 16> real_rim_sat{35, 34, 36, 35, 33, 35, 36, 34, 35, 35, 34, 36, 35, 36, 40, 42};
+    check(petit::TemplateHudProbe::is_tool_wheel_cream_rim_uniform(real_rim_luma, real_rim_sat),
+          "real tool_wheel with 14/16 uniform cream rim rays must pass");
+    const std::array<int, 16> fake_rim_luma{195, 198, 200, 196, 194, 192, 191, 190, 190, 145, 120, 119, 118, 116, 114, 113};
+    const std::array<int, 16> fake_rim_sat{54, 58, 62, 55, 53, 52, 56, 54, 53, 70, 82, 85, 86, 87, 84, 80};
+    check(!petit::TemplateHudProbe::is_tool_wheel_cream_rim_uniform(fake_rim_luma, fake_rim_sat),
+          "stone-edge rim with median=190 but only 0/16 low-sat cream rays must be rejected");
 }
 
 void test_836_reticle_cls_threads_capped_at_2() {

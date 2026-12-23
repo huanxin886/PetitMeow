@@ -52,13 +52,13 @@ struct PatrolSessionStats {
 enum class CastReelOutcome { Caught, Escaped, Miss, CastRejected, StaminaExhausted, Stopped, CaptureFailed };
 enum class PatrolNetAction { Ok, Recovered, Abort };
 
-// 30Hz 等咬钩单帧评估结果：整合主按钮黄波极速门控、按需空闲 HUD 校验与咬钩模板精搜。
+// 30Hz 等咬钩单帧评估结果：整合音频咬钩、主按钮黄波极速门控、按需空闲 HUD 校验与咬钩模板精搜。
 struct BiteFrameEval {
     CastButtonWatchResult btn{};
     BiteGateResult gate{};
     std::optional<BiteHit> bite_hit;
-    bool idle_checked = false, idle_now = false, bite_by_ring = false, bite_by_icon = false;
-    bool got_bite() const noexcept { return bite_by_ring || bite_by_icon; }
+    bool idle_checked = false, idle_now = false, bite_by_audio = false, bite_by_ring = false, bite_by_icon = false;
+    bool got_bite() const noexcept { return bite_by_audio || bite_by_ring || bite_by_icon; }
 };
 
 // ---- 会话指标与总结公共工具 ----
@@ -141,10 +141,12 @@ struct WaitBiteOptions {
     double calm_baseline_delay_s = 0.20;
     bool calm_baseline_delay_explicit = false;
     int cast_number = 0;
+    CastButtonWatcher* io_btn_watcher = nullptr;
 };
 struct WaitBiteResult {
     WaitBiteOutcome outcome = WaitBiteOutcome::Timeout;
     double wait_s = 0.0;
+    bool bite_by_audio = false;
     bool bite_by_ring = false;
     Image early_frame, stamina_frame, calm_button_baseline;
     std::string bite_perf_log;

@@ -23,11 +23,37 @@ inline constexpr std::size_t kKnockBaselineMinFrames = 12;  // 最小本底帧�
 inline constexpr double kKnockZMin = 8.0;                   // 稳健 MAD Z 分数阈值
 inline constexpr double kKnockRefractoryS = 0.28;           // 280 ms 不应期（抑制单次水花/金鱼闪光连发）
 inline constexpr double kKnockMinDurationMs = 8.0;          // 峰值后 >0.2*peak 最小持续时长
+inline constexpr double kKnockMaxDurationMs = 26.0;         // 峰值后 >0.2*peak 最大持续时长（过滤 40-70ms 宽带大水花/瀑布/长环境音）
+inline constexpr double kKnockAbsPeakMin = 0.010;           // 2.5-6kHz 带通包络峰值绝对底噪门限（防静音段微小杂音被 MAD 放大）
 inline constexpr double kKnockBounceMin = 0.40;             // 峰值后 3..25 ms 二次弹跳比值下限
-inline constexpr double kKnockSilenceSeconds = 5.5;         // 连续静默超时提前收竿（对齐 Next f36ea2c9，已闻碰钩声仍沿用延长窗口）
+inline constexpr double kKnockValleyMax = 0.55;             // 主峰与二次弹跳之间必须先回落形成波谷（<= 0.55*peak，过滤平坦持续音）
+inline constexpr double kKnockSpectralCrestMin = 6.5;       // 2.5-6kHz 谱峰因子下限（max/mean >= 6.5，过滤宽带平坦瀑布/水花噪声）
+inline constexpr double kKnockHi2OverKnockMax = 0.50;       // 6-12kHz / 2.5-6kHz 振幅比上限（过滤高频嘶嘶声与环境水滴）
+inline constexpr double kKnockSilenceSeconds = 7.5;         // 连续静默超时提前收竿（防慢游鱼 ~5.5-6.0s 才游近咬钩被误杀，已闻碰钩声仍沿用延长窗口）
 inline constexpr double kKnockIgnoreAfterReleaseS = 0.9;    // 抛钩入水飞溅屏蔽期
 inline constexpr double kKnockSignalRmsMin = 1e-5;          // 判定音频非静音的最小 RMS
 inline constexpr double kKnockSignalGraceS = 1.0;           // 音频流断流宽限期
+
+// 咬钩入水大水花声检测 DSP 常量（真机 48kHz 音频标定：
+// 真实咬钩为 500-12000Hz 宽带白水飞溅，在 2.5-6kHz (hi1 >= 9x) 与 6-12kHz (hi2 >= 6.5x) 同步剧烈爆发，
+// 且 B/H1 严格落在 [1.15, 6.0]，可在瀑布/钢琴 BGM/碰钩声下高召回零误报，并具音量尺度不变性）：
+inline constexpr double kBiteBandLowHz = 500.0;             // 咬钩主水花频段下限
+inline constexpr double kBiteMid1HighHz = 1200.0;           // 咬钩中低频核心上限
+inline constexpr double kBiteBandHighHz = 2500.0;           // 咬钩主水花频段上限
+inline constexpr double kBiteHi2LowHz = 6000.0;             // 咬钩高频水花嘶嘶声下限（过滤钢琴/低中频水声）
+inline constexpr double kBiteHi2HighHz = 12000.0;           // 咬钩高频水花嘶嘶声上限
+inline constexpr std::size_t kBiteSmoothHops = 6;           // 30 ms 持续滑动平均窗（6 * 5 ms）
+inline constexpr std::size_t kBiteBaselineFrames = 240;     // 1.2 s 稳健本底窗口
+inline constexpr std::size_t kBiteBaselineMinFrames = 40;   // 0.2 s 最小平静本底帧数
+inline constexpr double kBiteAbsEnergyMin = 0.20;           // 绝对能量底噪门限（防纯静音误触）
+inline constexpr double kBiteZMin = 8.0;                    // 500-2500Hz 稳健 MAD Z 分数下限
+inline constexpr double kBiteRatioMin = 3.5;                // 500-2500Hz 相对本底倍率下限
+inline constexpr double kBiteMid1RatioMin = 2.5;            // 500-1200Hz 相对本底倍率下限
+inline constexpr double kBiteHiRatioMin = 9.0;              // 2500-6000Hz 同步宽带水花倍率下限（过滤 BGM 起伏与轻水波）
+inline constexpr double kBiteHi2RatioMin = 6.5;             // 6000-12000Hz 同步高频白水花倍率下限（过滤钢琴/短促碰钩）
+inline constexpr double kBiteMidOverHiMin = 1.15;           // 500-2500Hz 主水花必须强于 2500-6000Hz（过滤低底噪下高频碰钩旁瓣）
+inline constexpr double kBiteMidOverHiMax = 6.0;            // 500-2500Hz 不得远强于 2500-6000Hz（过滤低中频钢琴/闷水声误触）
+inline constexpr double kBiteBaselineStartAfterReleaseS = 0.65; // 抛竿入水飞溅衰减后开始采样平静本底
 
 // 等咬钩阶段音频门控抽象接口（支持生产实时音频采集与离线单测 Mock 注入）。
 class IKnockGate {
@@ -45,18 +71,27 @@ public:
 
     // 距最近一次有效碰钩声（若尚未听到则距屏蔽期结束）经过的静默秒数。
     virtual double silent_seconds(double now_s) const = 0;
+
+    // 自本次 arm() 屏蔽期结束后是否已检测到真实咬钩大水花声（零延迟主触发信号）。
+    virtual bool bite_detected() const { return false; }
 };
 
-// 纯 C++ 实时碰钩声检测器（复刻 MaaPetit PR #964 KnockDetector 算法，零第三方依赖）。
+// 纯 C++ 实时碰钩声 + 咬钩水花声联合检测器（复用同一 5ms 步进 512 点汉宁 FFT，零额外 FFT 开销）。
 class KnockDetector {
 public:
     explicit KnockDetector(int sample_rate_hz = kKnockSampleRateHz);
 
     void reset();
+    void reset_bite_state();
+    void set_bite_gate(bool allow_baseline, bool allow_trigger) noexcept {
+        bite_allow_baseline_ = allow_baseline;
+        bite_allow_trigger_ = allow_trigger;
+    }
 
     // 喂入单声道 float32 PCM（[-1, 1]），返回本批确认的碰钩事件时间戳（单位：流内秒，或相对 now_s）。
     std::vector<double> feed(const float* samples, std::size_t count);
 
+    bool bite_detected() const noexcept { return bite_detected_; }
     int sample_rate_hz() const noexcept { return sample_rate_; }
     double stream_time_s() const noexcept { return static_cast<double>(total_samples_) / sample_rate_; }
 
@@ -87,9 +122,22 @@ private:
     std::deque<double> baseline_;
     std::deque<PendingCandidate> pending_;
     double last_knock_stream_s_ = -1e9;
+
+    // 咬钩大水花声检测状态（30ms 滑动均值 + 1.2s 平静本底）
+    bool bite_allow_baseline_ = true;
+    bool bite_allow_trigger_ = true;
+    bool bite_detected_ = false;
+    std::deque<double> bite_smooth_m1_;
+    std::deque<double> bite_smooth_band_;
+    std::deque<double> bite_smooth_hi1_;
+    std::deque<double> bite_smooth_hi2_;
+    std::deque<double> bite_base_m1_;
+    std::deque<double> bite_base_band_;
+    std::deque<double> bite_base_hi1_;
+    std::deque<double> bite_base_hi2_;
 };
 
-// 线程安全实时碰钩声门控（承接 Android AudioRecord / MediaProjection PCM 推送）。
+// 线程安全实时碰钩声 + 咬钩声门控（承接 Android AudioRecord / MediaProjection PCM 推送）。
 class AudioKnockGate final : public IKnockGate {
 public:
     AudioKnockGate() = default;
@@ -102,6 +150,7 @@ public:
     bool available(double now_s) const override;
     int knocks() const override;
     double silent_seconds(double now_s) const override;
+    bool bite_detected() const override;
 
     bool stream_active() const;
     double last_rms() const;
@@ -120,6 +169,7 @@ private:
     double ignore_until_s_ = 0.0;
     double last_knock_s_ = -1e9;
     int knock_count_ = 0;
+    bool bite_detected_ = false;
 };
 
 // 进程内全局碰钩声门控单例（Android 侧经 petit_agent_inproc_feed_audio_pcm16 推流）。

@@ -85,19 +85,20 @@ bool has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mappe
         const int wout_med = wout_vals[kRays / 2];
         const int wsat_med = wsat_vals[kRays / 2];
         if (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55) {
-            // 防止庭院米白波点地砖误判为空闲态 tool_wheel 圆钮：
+            // 防止庭院米白波点地砖及自然界浅黄石边误判为空闲态 tool_wheel 圆钮：
             // 真实 tool_wheel 内部必有深色工具图标笔画（r<=18 内至少 10% 像素比底色暗 >=40 且 luma<=175），
-            // 且外缘米白圆环（r=30）亮度 >= 190；波点地砖内部平滑无图标（dark_frac≈0）。
+            // 且外缘米白圆环（r=30）16 射线呈均匀高亮低饱和圆环；波点地砖内部平滑无图标，石边单侧亮且饱和高。
             const double r_rim = 30.0 * scale;
             std::array<int, kRays> rim_vals{};
+            std::array<int, kRays> rim_sats{};
             for (int i = 0; i < kRays; ++i) {
                 const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
                 const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
                 const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
                 rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
+                rim_sats[static_cast<std::size_t>(i)] = hud_sat_at(frame, rx, ry);
             }
-            std::ranges::sort(rim_vals);
-            if (rim_vals[kRays / 2] < 190) {
+            if (!TemplateHudProbe::is_tool_wheel_cream_rim_uniform(rim_vals, rim_sats)) {
                 continue;
             }
             const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
@@ -299,6 +300,24 @@ bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMap
 }
 
 } // namespace
+
+bool TemplateHudProbe::is_tool_wheel_cream_rim_uniform(const std::array<int, 16>& rim_luma,
+                                                       const std::array<int, 16>& rim_sat) noexcept {
+    std::array<int, 16> sorted_luma = rim_luma;
+    std::ranges::sort(sorted_luma);
+    if (sorted_luma[8] < 190) {
+        return false;
+    }
+    // 真实 UI 工具轮圆钮呈旋转对称纯米白圆环（即使上方角标遮挡 1~2 射线仍有 >=13/16 射线高亮低饱和）；
+    // 自然界石边/草地仅单侧亮或饱和偏高（命中通常 1~6/16），用 >=12/16 均匀圆环不变量彻底排斥误判。
+    int cream_rays = 0;
+    for (std::size_t i = 0; i < 16; ++i) {
+        if (rim_luma[i] >= 188 && rim_sat[i] <= 50) {
+            ++cream_rays;
+        }
+    }
+    return cream_rays >= 12;
+}
 
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
     if (!rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {

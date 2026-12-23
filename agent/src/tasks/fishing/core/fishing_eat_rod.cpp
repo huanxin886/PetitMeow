@@ -157,14 +157,14 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；将首拍窗口设为 2.25s
-        // （配合 0.10s 早退轮询），确保一拍收竿稳定命中空闲态，杜绝 1.55s 提前超时触发第 2 次误复抛入水。
+        // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；保持 2.25s 安全首拍窗口
+        // （配合 0.06s 早退轮询降低尾延迟），确保一拍收竿稳定命中空闲态，杜绝提前超时触发第 2 次误复抛入水。
         const double deadline = ctx.clock->now_s() + 2.25;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
             }
-            ctx.clock->sleep_s(0.10);
+            ctx.clock->sleep_s(0.06);
             auto cap = ctx.frames->capture();
             if (cap.ok() && is_idle_hud(ctx, cap.value.view())) {
                 return true;

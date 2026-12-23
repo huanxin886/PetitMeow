@@ -310,6 +310,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/core/fishing_eat_rod.cpp
     src/tasks/fishing/core/fishing_hud_probe.cpp
     src/tasks/fishing/core/fishing_reel_loop.cpp
+    src/tasks/fishing/core/fishing_reel_visual.cpp
     src/tasks/fishing/core/fishing_session_common.cpp
     src/tasks/fishing/core/fishing_settle.cpp
     src/tasks/fishing/core/fishing_wait_bite.cpp
@@ -998,4 +999,6 @@ if (PETIT_BUILD_TESTS)
     )
     # 鱼塘高吞吐移植 Commit A：统一 TaskProfile 44 项热调参/越界诊断、Lab LUT、圆形摇杆 HUD、pre_fused 白线去重离线单测
     petit_add_host_test(test_pond_commit_a_foundation COST 25)
+    # 鱼塘高吞吐移植 Commit B：动态碰钩超时、超时前双帧复检、收线防 9ms 与普通鱼单向锁、热调参拍频离线单测
+    petit_add_host_test(test_pond_commit_b_bite_reel COST 25)
 endif()

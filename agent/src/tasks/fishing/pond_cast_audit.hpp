@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "petit/image.hpp"
+#include "core/fishing_metrics.hpp"
 #include "pond_cast_gate.hpp"
 
 namespace petit {

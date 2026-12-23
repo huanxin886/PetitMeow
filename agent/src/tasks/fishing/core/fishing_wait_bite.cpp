@@ -67,7 +67,9 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             ? bd.calm_baseline_delay_s
             : opts.calm_baseline_delay_s;
 
-    CastButtonWatcher btn_watcher(bd.cast_btn);
+    CastButtonWatcher local_btn_watcher(bd.cast_btn);
+    CastButtonWatcher& btn_watcher =
+        (opts.io_btn_watcher != nullptr) ? *opts.io_btn_watcher : local_btn_watcher;
     const double wait_start = ctx.clock->now_s();
     IKnockGate* knock_gate = opts.use_knock_audio ? ctx.knock_gate : nullptr;
     bool knock_was_available = false;
@@ -147,22 +149,35 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         prev_frame_t = now_t;
 
         bool knock_protects_visual = false;
+        bool audio_avail_now = false;
+        bool bite_by_audio_raw = false;
+        double knock_silent_now = 1e9;
         if (knock_gate != nullptr) {
             const bool avail = knock_gate->available(now_t);
+            audio_avail_now = avail;
             if (avail) {
                 knock_was_available = true;
+                bite_by_audio_raw = knock_gate->bite_detected();
                 const int k_cnt = knock_gate->knocks();
                 const double k_silent = knock_gate->silent_seconds(now_t);
+                knock_silent_now = k_silent;
                 if (k_cnt > knock_logged_count) {
                     knock_logged_count = k_cnt;
                     detail::emit_info(ctx, "检测到碰钩声（第 " + std::to_string(k_cnt) + " 次），继续等咬钩");
                 }
                 if (k_cnt > 0 && k_silent < kKnockSilenceSeconds) {
                     knock_protects_visual = true;
-                    effective_bite_timeout_s =
-                        std::max(effective_bite_timeout_s, std::min(16.0, opts.timeout_s + 4.0));
-                } else if (k_silent >= kKnockSilenceSeconds) {
-                    detail::emit_info(ctx, "连续 5.5 秒未闻碰钩声，判定未入鱼口提前收竿");
+                    if (k_silent < 3.5) {
+                        const double last_knock_elapsed = std::max(0.0, (now_t - wait_start) - k_silent);
+                        const double cap = (k_cnt >= 2)
+                                               ? std::min(17.5, std::max(opts.timeout_s + 4.5,
+                                                                         last_knock_elapsed + 6.0))
+                                               : std::min(14.5, std::max(opts.timeout_s + 3.0,
+                                                                         last_knock_elapsed + 5.5));
+                        effective_bite_timeout_s = std::max(effective_bite_timeout_s, cap);
+                    }
+                } else if (k_silent >= kKnockSilenceSeconds && !bite_by_audio_raw) {
+                    detail::emit_info(ctx, "连续 7.5 秒未闻碰钩声，判定未入鱼口提前收竿");
                     if (opts.retract_with_wait_on_knock_silence) {
                         (void)retract_cast_and_wait(ctx);
                     } else {
@@ -193,8 +208,19 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             }
             return ev.idle_now;
         };
-        ev.bite_by_ring = ev.btn.triggered && !check_idle_once();
-        if (!ev.bite_by_ring && ctx.bite != nullptr && ctx.bite->ready()) {
+        // 音频咬钩声需配合主按钮黄波候选/触发确认（防止鱼塘瀑布白噪声在灰白按钮态误触音频咬钩导致空收脱钩），
+        // 主按钮小 ROI 黄波/金环为独立主兜底；音频在线期间若已闻碰钩声/音频咬钩初报/黄波候选，启用局部黄钩图标兜底防漏咬。
+        ev.bite_by_audio = bite_by_audio_raw && (ev.btn.candidate || ev.btn.triggered) && !check_idle_once();
+        ev.bite_by_ring = !ev.bite_by_audio && ev.btn.triggered && !check_idle_once();
+        // 音频在线且已闻碰钩声期间，用每 2 帧（~66ms）轻量局部 ROI 轮询黄钩图标，
+        // 将提竿响应延迟由 safety_refine 6 帧 (~200ms) 压缩 3 倍，杜绝短咬钩窗擦边脱钩。
+        const bool icon_fast_poll = ((cur_frame_idx % 2) == 0);
+        const bool allow_icon_fallback = should_run_patrol_bite_icon_fallback(
+            audio_avail_now, bite_by_audio_raw, ev.btn.candidate,
+            knock_logged_count, knock_silent_now, icon_fast_poll);
+        if (!ev.bite_by_audio && !ev.bite_by_ring && allow_icon_fallback &&
+            ctx.bite != nullptr && ctx.bite->ready() &&
+            (!audio_avail_now || !check_idle_once())) {
             if (opts.fast_bite && opts.bobber_hint.has_value()) {
                 // #1068：快速咬钩识别优先在浮漂 240x240 局部 ROI 匹配，每 0.20s 回退一次全区扫描保底。
                 const double det_t0 = ctx.clock->now_s();
@@ -216,7 +242,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             } else {
                 ev.gate = BiteDetector::evaluate_bite_gate(
                     fv, *ctx.mapper, opts.bobber_hint, /*sample_cast_ring=*/false, &bd.thresholds);
-                if (ev.gate.bobber_triggered || ev.btn.candidate || safety_refine) {
+                if (ev.gate.bobber_triggered || ev.btn.candidate || safety_refine || bite_by_audio_raw) {
                     const double det_t0 = ctx.clock->now_s();
                     ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds);
                     ev.bite_by_icon = ev.bite_hit.has_value();
@@ -231,22 +257,32 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         const double total_gate_ms = ev.btn.elapsed_ms + ev.gate.elapsed_ms;
 
         if (ev.got_bite()) {
+            out.bite_by_audio = ev.bite_by_audio;
             out.bite_by_ring = ev.bite_by_ring;
             if (opts.emit_metrics_and_shots) {
                 emit_wait_bite_metric(ctx, total_gate_ms, best_gold_ratio, ev.bite_hit ? ev.bite_hit->cc_score : 0.0,
                                       cur_fps, ev.btn.candidate || ev.gate.bobber_triggered, safety_refine);
                 JsonValue shot_meta = JsonValue::object();
                 shot_meta.set("elapsed_ms", total_gate_ms);
+                shot_meta.set("by_audio", ev.bite_by_audio);
                 shot_meta.set("by_ring", ev.bite_by_ring);
                 shot_meta.set("cc_score", ev.bite_hit ? ev.bite_hit->cc_score : 0.0);
                 shot_meta.set("cast", opts.cast_number);
-                detail::emit_shot(ctx, "bite", ev.bite_by_ring ? "ring" : "icon", "bite", &shot_meta);
-                if (ev.bite_by_ring) {
+                detail::emit_shot(
+                    ctx, "bite", ev.bite_by_audio ? "audio" : (ev.bite_by_ring ? "ring" : "icon"), "bite", &shot_meta);
+                if (ev.bite_by_audio) {
+                    detail::emit_info(ctx, "第 " + std::to_string(opts.cast_number) +
+                                               " 竿由音频咬钩声极速命中咬钩");
+                } else if (ev.bite_by_ring) {
                     detail::emit_info(ctx, "第 " + std::to_string(opts.cast_number) +
                                                " 竿由主按钮小 ROI 黄波极速命中咬钩");
                 }
+            } else if (ev.bite_by_audio) {
+                detail::emit_info(ctx, "由音频咬钩声极速命中咬钩");
             } else if (ev.bite_by_ring) {
                 detail::emit_info(ctx, "由主按钮小 ROI 黄波极速命中咬钩");
+            } else if (audio_avail_now) {
+                detail::emit_info(ctx, "由视觉黄钩图标兜底命中咬钩");
             }
             return finish(WaitBiteOutcome::Bite);
         }
@@ -287,7 +323,9 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                                     return finish(WaitBiteOutcome::StaminaExhausted);
                                 }
                             }
-                            if (ctx.ocr != nullptr) {
+                            if (ctx.ocr != nullptr &&
+                                (idle_streak == 3 ||
+                                 !should_veto_patrol_idle_hud_by_knock(knock_protects_visual, idle_streak))) {
                                 const auto texts = ocr_texts(ctx, fv, ctx.mapper->roi("center_toast"));
                                 if (is_no_stamina_texts(texts)) {
                                     out.stamina_frame = std::move(cap.value);
@@ -299,14 +337,14 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                                 }
                             }
                         }
-                        if (knock_protects_visual) {
+                        if (should_veto_patrol_idle_hud_by_knock(knock_protects_visual, idle_streak)) {
                             if (!knock_veto_logged) {
                                 knock_veto_logged = true;
                                 detail::emit_info(
                                     ctx, "已检测到碰钩声（" + std::to_string(knock_logged_count) +
                                              " 次），暂停视觉提前收竿，继续等咬钩");
                             }
-                            idle_streak = 0;
+                            detail::sleep_until_deadline(ctx.clock, next_tick_s);
                             continue;
                         }
                         return finish(WaitBiteOutcome::CastCancelled);
@@ -355,6 +393,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     std::string bite_perf_log;
     double bite_wait_s = 0.0;
 
+    const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+    CastButtonWatcher btn_watcher(fishing_prof->bite_detect.cast_btn);
+    IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
+
     if (!already_bitten) {
         WaitBiteOptions wopts{};
         wopts.timeout_s = cfg.bite_timeout_s;
@@ -364,10 +406,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         wopts.strict_pond_result = strict_pond_result;
         wopts.check_stamina_hot = true;
         wopts.use_knock_audio = cfg.use_knock_audio;
-        const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
         wopts.fast_bite = fast_bite;
         wopts.calm_baseline_delay_s = fishing_prof->bite_detect.patrol_calm_baseline_delay_s;
         wopts.calm_baseline_delay_explicit = true;
+        wopts.io_btn_watcher = &btn_watcher;
         WaitBiteResult wr = wait_for_bite_30hz(ctx, wopts, last_call_check_t);
         bite_wait_s = wr.wait_s;
         calm_button_baseline = std::move(wr.calm_button_baseline);
@@ -417,6 +459,60 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     [[maybe_unused]] const double bite_wait_ms = bite_wait_s * 1000.0;
     if (FishingFunnel* af = active_fishing_funnel()) {
         af->record_stage_s(FunnelStage::WaitBite, bite_wait_s);
+    }
+
+    bool pond_timeout_non_idle_hud = false;
+    if (!got_early_dialogue && !got_bite && strict_pond_result) {
+        if (can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
+            auto frame_ok = [&](const Image& f) {
+                return can_start_pond() && !f.empty() && f.width() == ctx.mapper->frame_width() &&
+                       f.height() == ctx.mapper->frame_height();
+            };
+            auto check_last_chance_bite = [&](Image& frame) -> bool {
+                const ImageView fv_chk = frame.view();
+                const double now_chk = ctx.clock->now_s();
+                if (is_non_choice_dialogue(ctx.dialogue, fv_chk, *ctx.mapper)) {
+                    got_early_dialogue = true;
+                    early_frame = std::move(frame);
+                    detail::emit_info(ctx, "等咬超时前复检帧捕获渔获对话，转入正常结算");
+                    return true;
+                }
+                bool bite_by_audio_chk = false;
+                if (knock_gate != nullptr && knock_gate->available(now_chk)) {
+                    bite_by_audio_chk = knock_gate->bite_detected();
+                }
+                const CastButtonWatchResult btn_chk = btn_watcher.step(fv_chk, *ctx.mapper, now_chk);
+                const bool idle_chk = (ctx.hud_probe != nullptr) &&
+                                      ctx.hud_probe->is_idle_hud(fv_chk, *ctx.mapper);
+                const bool audio_hit = bite_by_audio_chk && (btn_chk.candidate || btn_chk.triggered) && !idle_chk;
+                const bool ring_hit = !audio_hit && btn_chk.triggered && !idle_chk;
+                if (audio_hit || ring_hit) {
+                    got_bite = true;
+                    detail::emit_info(ctx, "等咬超时前复检帧捕获延迟咬钩信号，直接进入收线");
+                    return true;
+                }
+                return false;
+            };
+            auto first = ctx.frames->capture();
+            if (first.ok() && frame_ok(first.value)) {
+                if (!check_last_chance_bite(first.value)) {
+                    const bool first_non_idle =
+                        (ctx.hud_probe != nullptr) && !ctx.hud_probe->is_idle_hud(first.value.view(), *ctx.mapper);
+                    if (first_non_idle) {
+                        ctx.clock->sleep_s(0.07);
+                        if (!can_start_pond()) return CastReelOutcome::Stopped;
+                        auto second = ctx.frames->capture();
+                        if (second.ok() && frame_ok(second.value)) {
+                            if (!check_last_chance_bite(second.value)) {
+                                pond_timeout_non_idle_hud =
+                                    !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!can_start_pond()) return CastReelOutcome::Stopped;
     }
 
     ReelResult rr{};
@@ -484,32 +580,16 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         ctx.clock->sleep_s(0.6);
         return CastReelOutcome::Miss;
     } else {
+        // 仅鱼塘严格模式（strict_pond_result == true）：已在上方完成双帧咬钩/对话复检与空闲 HUD 判定，
+        // 仅确认未咬钩、非对话后才计入 bite_timeouts 并执行有界安全收竿防挂线。
         ++out.bite_timeouts;
         if (session_stats != nullptr) ++session_stats->bite_timeouts;
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=timeout_pond wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
                                bite_perf_log);
-        bool non_idle_hud = false;
-        if (ctx.hud_probe && can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
-            auto frame_ok = [&](const Image& f) {
-                return can_start_pond() && !f.empty() && f.width() == ctx.mapper->frame_width() &&
-                       f.height() == ctx.mapper->frame_height();
-            };
-            auto first = ctx.frames->capture();
-            if (first.ok() && frame_ok(first.value)) {
-                if (!ctx.hud_probe->is_idle_hud(first.value.view(), *ctx.mapper)) {
-                    ctx.clock->sleep_s(0.07);
-                    if (!can_start_pond()) return CastReelOutcome::Stopped;
-                    auto second = ctx.frames->capture();
-                    if (second.ok() && frame_ok(second.value)) {
-                        non_idle_hud = !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
-                    }
-                }
-            }
-        }
         if (!can_start_pond()) return CastReelOutcome::Stopped;
-        if (non_idle_hud && ctx.clock->now_s() + 0.60 < deadline_s) {
+        if (pond_timeout_non_idle_hud && ctx.clock->now_s() + 0.60 < deadline_s) {
             const Point cp = ctx.mapper->point("cast_button");
             if (ctx.touch->click(cp.x, cp.y)) ctx.clock->sleep_s(0.6);
             detail::emit_warn(ctx, "等咬超时且界面仍处于持线态，执行有界安全收竿");
@@ -525,6 +605,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     sopts.strict_pond_result = strict_pond_result;
     sopts.allow_visual_toast_fallback = allow_visual_toast_fallback;
     sopts.max_post_wait_s = max_post_wait_s;
+    sopts.post_wait_poll_s = 0.10;
     sopts.max_dialogue_dismiss_clicks = 6;
     sopts.dialogue_dismiss_sleep_s = 0.40;
     sopts.deadline_s = deadline_s;

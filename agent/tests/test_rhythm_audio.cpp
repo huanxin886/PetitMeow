@@ -584,14 +584,15 @@ void test_fishing_audio_sign_and_flower_vision(const std::filesystem::path& res_
     gate.set_stream_active(true, 10.0);
     gate.arm(10.0);
     std::vector<float> buf(petit::kKnockSampleRateHz / 2, 0.0f);
-    // 前 0.15s 微弱本底，0.20s 注入 4kHz 碰钩双峰弹跳脉冲（持续 >12ms + 10ms 后弹跳）
+    // 前 0.15s 微弱本底，0.20s 注入 4kHz 碰钩双峰弹跳脉冲（主峰 + 中间波谷 + 8ms 后二次弹跳）
     for (std::size_t i = 0; i < buf.size(); ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(petit::kKnockSampleRateHz);
         double v = 0.001 * std::sin(2.0 * std::numbers::pi * 400.0 * t);
-        if (t >= 0.200 && t < 0.214) {
-            v += 0.35 * std::sin(2.0 * std::numbers::pi * 4000.0 * t);
-        } else if (t >= 0.214 && t < 0.224) {
-            v += 0.25 * std::sin(2.0 * std::numbers::pi * 4200.0 * t);
+        if (t >= 0.200 && t < 0.225) {
+            const double dt_ms = (t - 0.200) * 1000.0;
+            const double env1 = std::exp(-0.5 * std::pow((dt_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((dt_ms - 11.0) / 2.5, 2.0));
+            v += 0.35 * (env1 + env2) * std::sin(2.0 * std::numbers::pi * 4000.0 * t);
         }
         buf[i] = static_cast<float>(v);
     }

@@ -182,6 +182,136 @@ PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
     EXPECT_TRUE(PatrolFishingConfig::from_json("{}").use_knock_audio);
     EXPECT_TRUE(!PatrolFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
     EXPECT_TRUE(PatrolFishingConfig::from_json(R"({"use_knock_audio":true})").use_knock_audio);
+
+    // 4. 咬钩大水花声检测：纯碰钩声与纯中低频 BGM 起伏不得误触发，宽带持续大水花（500-2500Hz + 2500-6000Hz + 6-12kHz）立即触发且支持 arm() 复位与飞溅屏蔽。
+    {
+        // 4a. 纯 3.8kHz 碰钩声不触发咬钩
+        EXPECT_FALSE(det.bite_detected());
+        EXPECT_FALSE(gate.bite_detected());
+
+        // 4b. 纯 800Hz BGM 起伏（无 2500-6000Hz 宽带水花）不得触发咬钩
+        auto bgm_swell = make_noise(kSr, 0.004f);
+        const int swell_start = static_cast<int>(0.45 * kSr);
+        for (int i = 0; i < static_cast<int>(0.08 * kSr); ++i) {
+            bgm_swell[static_cast<std::size_t>(swell_start + i)] +=
+                static_cast<float>(0.25 * std::sin(2.0 * kPi * 800.0 * static_cast<double>(i) / kSr));
+        }
+        AudioKnockGate bite_gate;
+        bite_gate.set_stream_active(true, 20.0);
+        bite_gate.arm(20.0);
+        // 模拟 0.65s..1.45s 逐块推流（每块 50ms）
+        const int chunk = kSr / 20;
+        for (int c = 0; c < 18; ++c) {
+            const double t = 20.68 + c * 0.05;
+            bite_gate.feed_float(bgm_swell.data() + (c * chunk) % (kSr - chunk),
+                                 static_cast<std::size_t>(chunk), kSr, t);
+        }
+        EXPECT_FALSE(bite_gate.bite_detected());
+
+        // 4b2. 低中频闷水声/钢琴和弦（900Hz+1800Hz+弱3600Hz，无 6-12kHz 高频白水嘶嘶声）不得触发咬钩
+        std::vector<float> dull_plop(static_cast<std::size_t>(chunk * 2), 0.0f);
+        for (std::size_t i = 0; i < dull_plop.size(); ++i) {
+            const double tt = static_cast<double>(i) / kSr;
+            dull_plop[i] = static_cast<float>(
+                0.28 * std::sin(2.0 * kPi * 900.0 * tt) +
+                0.20 * std::sin(2.0 * kPi * 1800.0 * tt) +
+                0.04 * std::sin(2.0 * kPi * 3600.0 * tt));
+        }
+        bite_gate.feed_float(dull_plop.data(), dull_plop.size(), kSr, 21.62);
+        EXPECT_FALSE(bite_gate.bite_detected());
+
+        // 4c. 真实咬钩宽带持续水花（900Hz + 1800Hz + 3600Hz + 8500Hz 持续 50ms）立即命中
+        std::vector<float> splash(static_cast<std::size_t>(chunk * 2), 0.0f);
+        for (std::size_t i = 0; i < splash.size(); ++i) {
+            const double tt = static_cast<double>(i) / kSr;
+            splash[i] = static_cast<float>(
+                0.28 * std::sin(2.0 * kPi * 900.0 * tt) +
+                0.22 * std::sin(2.0 * kPi * 1800.0 * tt) +
+                0.15 * std::sin(2.0 * kPi * 3600.0 * tt) +
+                0.08 * std::sin(2.0 * kPi * 8500.0 * tt));
+        }
+        bite_gate.feed_float(splash.data(), splash.size(), kSr, 21.70);
+        EXPECT_TRUE(bite_gate.bite_detected());
+
+        // 4d. 下一竿 arm() 必须清除咬钩标志并屏蔽 0.9s 入水飞溅
+        bite_gate.arm(25.0);
+        EXPECT_FALSE(bite_gate.bite_detected());
+        bite_gate.feed_float(splash.data(), splash.size(), kSr, 25.30);
+        EXPECT_FALSE(bite_gate.bite_detected());
+    }
+
+    // 5. KnockDetector 硬化单因子回归：最大时长 26ms、主峰波谷 <=0.55、绝对底噪 >=0.010、
+    //    6-12kHz 高频嘶嘶占比 <=0.50、谱峰因子 >=6.5 及静默超时 7.5s 常量校验。
+    {
+        EXPECT_NEAR(kKnockMaxDurationMs, 26.0, 1e-9);
+        EXPECT_NEAR(kKnockAbsPeakMin, 0.010, 1e-9);
+        EXPECT_NEAR(kKnockValleyMax, 0.55, 1e-9);
+        EXPECT_NEAR(kKnockSpectralCrestMin, 6.5, 1e-9);
+        EXPECT_NEAR(kKnockHi2OverKnockMax, 0.50, 1e-9);
+        EXPECT_NEAR(kKnockSilenceSeconds, 7.5, 1e-9);
+
+        // 5a. 超长持续音（~48ms > 26ms）即使带波谷与窄带载波也必须被拒绝
+        auto long_tone = make_noise(kSr, 0.002f);
+        for (int i = 0; i < static_cast<int>(0.052 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env = (t_ms < 5.0) ? 1.0 : ((t_ms < 9.0) ? 0.30 : 0.60);
+            long_tone[static_cast<std::size_t>(knock_start + i)] +=
+                static_cast<float>(0.35 * env * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        KnockDetector det_long(kSr);
+        EXPECT_TRUE(det_long.feed(long_tone.data(), long_tone.size()).empty());
+
+        // 5b. 平坦无波谷持续音（18ms 矩形包络，无 <=0.55*peak 波谷）必须被拒绝
+        auto flat_tone = make_noise(kSr, 0.002f);
+        for (int i = 0; i < static_cast<int>(0.018 * kSr); ++i) {
+            flat_tone[static_cast<std::size_t>(knock_start + i)] +=
+                static_cast<float>(0.30 * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        KnockDetector det_flat(kSr);
+        EXPECT_TRUE(det_flat.feed(flat_tone.data(), flat_tone.size()).empty());
+
+        // 5c. 静音段极弱微噪（峰值 < kKnockAbsPeakMin=0.010）即使形态匹配也必须被拒绝
+        auto weak_knock = make_noise(kSr, 1e-5f);
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            weak_knock[static_cast<std::size_t>(knock_start + i)] +=
+                static_cast<float>(0.004 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        KnockDetector det_weak(kSr);
+        EXPECT_TRUE(det_weak.feed(weak_knock.data(), weak_knock.size()).empty());
+
+        // 5d. 强 6-12kHz 高频嘶嘶声（hi2/knock > 0.50）必须被拒绝
+        auto hiss_knock = make_noise(kSr, 0.002f);
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            const double sig = 0.25 * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr) +
+                               0.25 * std::sin(2.0 * kPi * 8500.0 * static_cast<double>(i) / kSr);
+            hiss_knock[static_cast<std::size_t>(knock_start + i)] += static_cast<float>((env1 + env2) * sig);
+        }
+        KnockDetector det_hiss(kSr);
+        EXPECT_TRUE(det_hiss.feed(hiss_knock.data(), hiss_knock.size()).empty());
+
+        // 5e. 2.5-6kHz 宽带平坦瀑布噪声（谱峰因子 < 6.5）即使包络双峰也必须被拒绝
+        auto broadband_knock = make_noise(kSr, 0.002f);
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            double sum = 0.0;
+            for (int m = 0; m < 20; ++m) {
+                const double f = 2650.0 + m * 165.0;
+                sum += std::sin(2.0 * kPi * f * static_cast<double>(i) / kSr + static_cast<double>(m) * 0.7);
+            }
+            broadband_knock[static_cast<std::size_t>(knock_start + i)] +=
+                static_cast<float>(0.08 * (env1 + env2) * sum);
+        }
+        KnockDetector det_bb(kSr);
+        EXPECT_TRUE(det_bb.feed(broadband_knock.data(), broadband_knock.size()).empty());
+    }
 }
 
 PETIT_TEST(AllDay_ReelButtonBaselineDiffFourLightingPeriods) {

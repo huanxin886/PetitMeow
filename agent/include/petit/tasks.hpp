@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -137,6 +138,9 @@ public:
     double rod_match_score(const ImageView& frame, const CoordMapper& mapper) const;
     bool is_idle_hud(const ImageView& frame, const CoordMapper& mapper) override;
     bool is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) override;
+    // 校验右侧工具轮外缘 16 射线是否呈均匀米白圆环，防止自然界浅黄石边/草地单侧擦亮误判为空闲 HUD。
+    static bool is_tool_wheel_cream_rim_uniform(const std::array<int, 16>& rim_luma,
+                                                const std::array<int, 16>& rim_sat) noexcept;
 
 private:
     Image rod_gray_;
