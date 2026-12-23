@@ -154,8 +154,10 @@ struct AntiWindupStickStep {
 };
 
 // DPI 补偿增量闭环 + Anti-Windup 硬限幅：
-// Δtouch = clamp(K_inv * Δerr, step_max)，严格投影至 |touch - center| <= 0.95 * R_max（114px@720），
-// 杜绝 Delta-Drag 超拉撞墙引发的 -70..-106px 回拉零点漂移。
+// Δtouch = clamp(K_inv * Δerr, step_max)，默认投影至 |touch - center| <= 0.95 * R_max（114px@720）
+// 防 Delta-Drag 超拉撞墙回拉漂移；调用方显式传入全屏半径时按 [>0, 560px@720] 截断。
+inline constexpr double kCastStickAntiWindupMaxOverrideRadius720 = 560.0;
+
 inline AntiWindupStickStep compute_reticle_anti_windup_step(
     double cur_sx,
     double cur_sy,
@@ -176,7 +178,7 @@ inline AntiWindupStickStep compute_reticle_anti_windup_step(
     // 默认沿用 114px 防撞墙半径；允许调用方按全屏抛竿半径（如 420px@720p，上限 560px）显式覆盖，
     // 避免首跳越过 114px 后在收心微调或闭环修正时被强行倒拉回 114px 引发偏下空竿与来回画圈。
     const double max_r = (std::isfinite(max_radius_720) && max_radius_720 > 0.0)
-                             ? std::min(max_radius_720, 560.0)
+                             ? std::min(max_radius_720, kCastStickAntiWindupMaxOverrideRadius720)
                              : kCastStickAntiWindupRadius720;
 
     const double vx = std::clamp(ex * kx_inv, -cap, cap);

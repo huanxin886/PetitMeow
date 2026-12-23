@@ -208,7 +208,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         }
     }
 
-    // #712/#727 V034Classic DPI 补偿首步直达 + Anti-Windup（<= 0.95*R_max）。
+    // #712/#727 V034Classic DPI 补偿首步直达 + Anti-Windup（按 max_stick_radius_720 * 0.85 上限限幅）。
     if (cast_strategy == CastStrategy::V034Classic && !v034_first_miss_jump_done &&
         bh.state == BobberState::Miss && dist > 95.0) {
         if (try_commit_anti_windup_nudge(

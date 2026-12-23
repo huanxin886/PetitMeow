@@ -53,7 +53,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         if (raw_len >= 12.0 * s) {
             constexpr double kPi = 3.14159265358979323846;
             const double base_ang = std::atan2(raw_dy, raw_dx);
-            const double k_est = std::clamp(0.5 * (active_kx() + active_ky()), 0.85, 1.35);
+            const double raw_kx = active_kx();
+            const double raw_ky = active_ky();
+            const double k_avg = (std::isfinite(raw_kx) && std::isfinite(raw_ky))
+                                     ? (0.5 * (raw_kx + raw_ky))
+                                     : 1.0;
+            const double k_est = std::clamp(k_avg, 0.70, 1.35);
             auto make_clamped_pt = [&](double ux, double uy, double abs_stick_r_720,
                                        bool& out_clipped, double& out_abs_proj_720) -> Point {
                 // 基于 cast_pt 沿目标岸向给足全行程绝对拉杆半径（而非从深水端仅退小步），
@@ -80,9 +85,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             if (has_water_mask) {
                 const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
                 const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
+                const double dry_max_y = static_cast<double>(frame_h) * 0.86;
                 auto is_dry_at = [&](double fx, double fy) -> bool {
+                    // 排除底栏 HUD/摇杆遮挡带（>=86% 屏高），防止深水池底边被掩膜误判为干岸。
                     if (fx < 0.0 || fx >= static_cast<double>(frame_w) ||
-                        fy < 0.0 || fy >= static_cast<double>(frame_h)) {
+                        fy < 0.0 || fy >= dry_max_y) {
                         return false;
                     }
                     const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)),
@@ -108,14 +115,45 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                     }
                     if (dry_dist < 0.0) continue;
-                    const double req_abs_r = std::clamp((dry_dist + 160.0) / k_est, 300.0, 390.0);
+                    // 检测窄石桥/隔堤（干岸后方 64..184px 再次入水）：落点定在桥面中段，禁止 360px 跨桥甩入另一侧水池。
+                    double water_again_dist = -1.0;
+                    for (double dc = dry_dist + 64.0; dc <= dry_dist + 184.0; dc += 32.0) {
+                        const double cx_p = res.final_bobber.x + ux * dc * s;
+                        const double cy_p = res.final_bobber.y + uy * dc * s;
+                        if (cx_p < 0.0 || cx_p >= static_cast<double>(frame_w) ||
+                            cy_p < 0.0 || cy_p >= dry_max_y) {
+                            break;
+                        }
+                        if (!is_dry_at(cx_p, cy_p)) {
+                            water_again_dist = dc;
+                            break;
+                        }
+                    }
+                    if (water_again_dist > 0.0) {
+                        const double bridge_mid_720 = 0.5 * (dry_dist + water_again_dist);
+                        const double delta_r = std::clamp(bridge_mid_720 / k_est, 90.0, 260.0);
+                        const double raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
+                        const double raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                        const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
+                        const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
+                        const double ach_delta_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
+                        if (ach_delta_720 < 60.0) continue;
+                        const double bridge_pen =
+                            (ach_delta_720 * k_est < dry_dist + 20.0) ? 180.0 : 35.0;
+                        cands.push_back(CancelRayCand{dry_dist + bridge_pen + (i == 0 ? -10.0 : 15.0),
+                                                      cand_ang, Point{tx, ty}, i});
+                        continue;
+                    }
+                    const double req_abs_r = std::clamp((dry_dist + 160.0) / k_est, 285.0, 390.0);
                     bool clipped = false;
                     double abs_proj_720 = 0.0;
                     const Point pt = make_clamped_pt(ux, uy, req_abs_r, clipped, abs_proj_720);
                     if (abs_proj_720 < 100.0) continue;
-                    // 强惩罚右下屏幕死角裁边（可用绝对行程 <230px），优先无裁边满行程岸/墙方向。
-                    const double clip_penalty =
-                        (abs_proj_720 < 230.0) ? 220.0 : (clipped ? 80.0 : 0.0);
+                    // 若角色脚岸主方向（i==0）当前可用行程足以越过干岸沿，不因右下屏幕空间窄而重罚压到水侧方向之后。
+                    const bool feet_ray_reaches_dry = (i == 0) && (abs_proj_720 * k_est >= dry_dist + 30.0);
+                    const double clip_penalty = feet_ray_reaches_dry
+                                                    ? (clipped ? 40.0 : 0.0)
+                                                    : ((abs_proj_720 < 230.0) ? 220.0 : (clipped ? 80.0 : 0.0));
                     const double score = dry_dist + clip_penalty + (i == 0 ? -10.0 : 15.0);
                     cands.push_back(CancelRayCand{score, cand_ang, pt, i});
                 }
@@ -161,14 +199,26 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         dummy_clip, dummy_ach);
                     try_append_extra(deeper, 36.0);
                 }
+                // 若主取消点被右下屏边顶死导致无独立备选（如低 kx 下右缘 +135px 拉不到岸），补一条无裁边北侧长行程兜底。
+                if (extra_cancel_pts.empty() &&
+                    (cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) ||
+                     cancel_pt.y >= drag_y1 - static_cast<int>(std::lround(24.0 * s)))) {
+                    const Point open_north_pt{
+                        std::clamp(cast_pt.x - static_cast<int>(std::lround(140.0 * s)), drag_x0, drag_x1),
+                        std::clamp(cast_pt.y - static_cast<int>(std::lround(320.0 * s)), drag_y0, drag_y1),
+                    };
+                    try_append_extra(open_north_pt, 80.0);
+                }
             } else {
                 cancel_pt = base_feet_pt;
-                if (!has_water_mask) {
-                    const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
+                const bool near_corner =
+                    cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) ||
+                    cancel_pt.y >= drag_y1 - static_cast<int>(std::lround(24.0 * s));
+                if (!has_water_mask || near_corner) {
                     const Point alt_pt{
-                        std::clamp(cast_pt.x - static_cast<int>(std::lround((near_right ? 320.0 : 260.0) * s)),
+                        std::clamp(cast_pt.x - static_cast<int>(std::lround((near_corner ? 260.0 : 220.0) * s)),
                                    drag_x0, drag_x1),
-                        std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 180.0 : 240.0) * s)),
+                        std::clamp(cast_pt.y - static_cast<int>(std::lround((near_corner ? 260.0 : 240.0) * s)),
                                    drag_y0, drag_y1),
                     };
                     try_append_extra(alt_pt, 80.0);
@@ -236,11 +286,13 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             return false;
         }
         if (!ctx.should_stop() && ctx.frames) {
-            // 鱼塘干岸取消要求连续 3 帧确认红球（~135ms 稳定驻留），杜绝边界回弹或高延迟下游戏未锁存取消态而落水。
-            const int max_polls = dynamic_dry_shore_cancel ? 5 : 3;
+            // 鱼塘干岸取消要求连续 3 帧确认红球（~135ms 稳定驻留）；
+            // 上限给足 7 帧（315ms）以容纳 135ms 渲染延迟或单帧边界回弹，同时对零红水区 4 帧快退防空耗。
+            const int max_polls = dynamic_dry_shore_cancel ? 7 : 3;
             const int req_red_streak = dynamic_dry_shore_cancel ? 3 : 1;
             constexpr double kCancelRedPollSleepS = 0.045;
             int red_streak = 0;
+            bool saw_red_this_drag = false;
             for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
                 ctx.clock->sleep_s(kCancelRedPollSleepS);
                 if (ctx.should_stop()) {
@@ -250,6 +302,10 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 auto rcap = ctx.frames->capture();
                 if (!rcap.ok() || rcap.value.empty()) {
                     red_streak = 0;
+                    if (dynamic_dry_shore_cancel &&
+                        ((!saw_red_this_drag && poll >= 3) || ((max_polls - 1 - poll) + red_streak < req_red_streak))) {
+                        break;
+                    }
                     continue;
                 }
                 const auto cast_chk = BobberDetector::detect_cast_knob_red_invalid(
@@ -264,12 +320,17 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     frame_red = cancel_chk.is_red_invalid;
                 }
                 if (frame_red) {
+                    saw_red_this_drag = true;
                     if (++red_streak >= req_red_streak) {
                         cancel_red_confirmed = true;
                         break;
                     }
                 } else {
                     red_streak = 0;
+                    if (dynamic_dry_shore_cancel &&
+                        ((!saw_red_this_drag && poll >= 3) || ((max_polls - 1 - poll) + red_streak < req_red_streak))) {
+                        break;
+                    }
                 }
             }
         }

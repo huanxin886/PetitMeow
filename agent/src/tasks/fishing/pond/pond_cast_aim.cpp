@@ -505,23 +505,7 @@ AimCastOutcome PondPatrolSession::invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
     if (local_raw) {
         local_synced = [&, raw = std::move(local_raw)](const ImageView& fv, const Rect& crop) {
             auto fishes = raw(fv, crop);
-            const double s = std::max(0.25, ctx.mapper->scale());
-            const Point c_pt{crop.x + crop.w / 2, crop.y + crop.h / 2};
-            const FishShadow* best = nullptr;
-            double best_d = (ac.aim_live.saw_live_fish ? 140.0 : 220.0) * s, best_c = 95.0 * s;
-            for (const auto& f : fishes) {
-                if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
-                if (const double d = distance(center(f), center(ac.tracked)); d <= best_d) { best_d = d; best = &f; }
-            }
-            if (!best) for (const auto& f : fishes) {
-                if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
-                if (const double d = distance(center(f), c_pt); d <= best_c) { best_c = d; best = &f; }
-            }
-            if (best) {
-                const double now_s = ctx.clock->now_s();
-                ac.tracked = *best; ac.aim_live.saw_live_fish = true;
-                ac.aim_live.last_live_fish_t = now_s; ac.confirmed_fish_t = now_s;
-            }
+            sync_pond_local_fish_tracked(ac, fishes);
             return fishes;
         };
     }

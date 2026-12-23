@@ -401,6 +401,7 @@ struct PondPatrolSession {
                                     bool relax_opp_dx = false,
                                     bool* out_saw_any_raw_fish = nullptr);
     LocalFishDetectFn make_pond_local_fish_fn(const PondAimAttemptCtx& ac) const;
+    void sync_pond_local_fish_tracked(PondAimAttemptCtx& ac, const std::vector<FishShadow>& fishes);
     AimCastOutcome invoke_pond_aim_attempt(PondAimAttemptCtx& ac,
                                            double base_timeout_s,
                                            double& out_budget_s,

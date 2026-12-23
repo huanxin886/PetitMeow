@@ -560,4 +560,38 @@ LocalFishDetectFn PondPatrolSession::make_pond_local_fish_fn(const PondAimAttemp
         cfg.fishing.target_quality, {}, 28.0, fopts);
 }
 
+void PondPatrolSession::sync_pond_local_fish_tracked(PondAimAttemptCtx& ac,
+                                                     const std::vector<FishShadow>& fishes) {
+    if (ctx.should_stop() || elapsed(ctx, deadline) || fishes.empty()) return;
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const detail::PondSceneSegment& sc =
+        (ac.aim_live.has_live_aim_scene && pond_scene_water_valid(ac.live_aim_scene))
+            ? ac.live_aim_scene
+            : ac.cc.confirmed_scene;
+    const ImageView route_mask = sc.white_line_mask.empty() ? ImageView{} : sc.white_line_mask.view();
+    const double live_min_cy_720 =
+        (cfg.route_material == "white_line" && tuning.wl_min_fish_cy_720 > 0.0)
+            ? tuning.wl_min_fish_cy_720
+            : 0.0;
+    std::vector<PondLocalSyncCandidate> cands;
+    cands.reserve(fishes.size());
+    for (const auto& f : fishes) {
+        const bool reachable =
+            !ac.aim_live.saw_live_fish || cfg.route_material != "white_line" ||
+            wl_fish_reachable_effective(f, ac.cc.confirmed_route.feet, s, sc, route_mask);
+        cands.push_back(PondLocalSyncCandidate{center(f), f.is_gold, reachable});
+    }
+    const auto picked = select_pond_local_sync_fish_idx(
+        cands, center(ac.tracked), ac.tracked.is_gold, ac.cc.confirmed_route.feet, s,
+        ac.aim_live.saw_live_fish, live_min_cy_720, cfg.fishing.target_quality);
+    if (!picked.has_value()) return;
+    const double now_s = ctx.clock->now_s();
+    ac.tracked = fishes[*picked];
+    ac.confirmed_fish_t = now_s;
+    // 仅在 detect_live_aim_fish 已建立 live 后才刷新 last_live_fish_t，保留首帧 220px 缩放重标定窗口。
+    if (ac.aim_live.saw_live_fish) {
+        ac.aim_live.last_live_fish_t = now_s;
+    }
+}
+
 } // namespace petit::pond_internal

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "aim/aim_r24_guards.hpp"
@@ -414,6 +415,70 @@ enum class PondBypassStepMode {
     bool fish_ai_ready,
     bool allow_parallel) noexcept {
     return is_white_line && use_onnx && fish_ai_ready && allow_parallel;
+}
+
+struct PondLocalSyncCandidate {
+    Point center{};
+    bool is_gold = false;
+    bool reachable = true;
+};
+
+// 局部裁窗检鱼同步主追踪目标守卫（Shift Left 纯函数）：
+// - 对齐 detect_live_aim_fish 的纵向包络、品质优先、锚距与脚距约束；
+// - 建立 live 后锚距收紧至 <=kAimR24RelocateGuardFarNeighbor720 (85px)，防越过防邻鱼护栏劫持远处邻鱼；
+// - 未建立 live 时允许 <=220px 重标定，且调用方不得提前置 saw_live_fish=true。
+[[nodiscard]] inline std::optional<std::size_t> select_pond_local_sync_fish_idx(
+    const std::vector<PondLocalSyncCandidate>& candidates,
+    Point tracked_center,
+    bool tracked_is_gold,
+    Point feet,
+    double scale,
+    bool saw_live_fish,
+    double wl_min_fish_cy_720,
+    std::string_view target_quality) noexcept {
+    const double s = std::max(0.25, scale);
+    const bool gold_only = (target_quality == "gold_only" || target_quality == "golden");
+    const bool gold_first = (target_quality == "gold_first");
+    const double max_anchor_d =
+        (saw_live_fish ? kAimR24RelocateGuardFarNeighbor720 : 220.0) * s;
+    const double tracked_feet_d = std::hypot(
+        static_cast<double>(tracked_center.x - feet.x),
+        static_cast<double>(tracked_center.y - feet.y));
+    const double max_feet_d = tracked_feet_d + 35.0 * s;
+
+    auto find_best = [&](bool require_same_gold) -> std::optional<std::size_t> {
+        std::optional<std::size_t> best_idx;
+        double best_d = max_anchor_d;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto& c = candidates[i];
+            if (gold_only && !c.is_gold) continue;
+            if (require_same_gold && c.is_gold != tracked_is_gold) continue;
+            if (!is_pond_live_aim_fish_cy_plausible(c.center.y, s, wl_min_fish_cy_720)) continue;
+            if (saw_live_fish) {
+                if (!c.reachable) continue;
+                const double cand_feet_d = std::hypot(
+                    static_cast<double>(c.center.x - feet.x),
+                    static_cast<double>(c.center.y - feet.y));
+                if (cand_feet_d > max_feet_d) continue;
+            }
+            const double d = std::hypot(
+                static_cast<double>(c.center.x - tracked_center.x),
+                static_cast<double>(c.center.y - tracked_center.y));
+            if (d <= best_d) {
+                best_d = d;
+                best_idx = i;
+            }
+        }
+        return best_idx;
+    };
+
+    if (auto same_q = find_best(/*require_same_gold=*/true); same_q.has_value()) {
+        return same_q;
+    }
+    if (gold_only || (gold_first && tracked_is_gold)) {
+        return std::nullopt;
+    }
+    return find_best(/*require_same_gold=*/false);
 }
 
 }  // namespace petit
