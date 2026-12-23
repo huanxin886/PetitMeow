@@ -268,6 +268,11 @@ class HarvestCatalog(
         @Volatile
         private var cachedAssetCatalog: HarvestCatalog? = null
 
+        private val assetLoadLock = Any()
+
+        /** 返回已预热的内存生物目录快照，不触发任何磁盘 I/O。 */
+        fun cachedOrNull(): HarvestCatalog? = cachedAssetCatalog
+
         fun fromJson(jsonText: String): HarvestCatalog {
             val parsed = CatalogJson.decodeFromString<HarvestCatalogFile>(jsonText)
             return HarvestCatalog(parsed.sets, parsed.species)
@@ -282,17 +287,21 @@ class HarvestCatalog(
 
         fun fromAssets(context: Context): HarvestCatalog {
             cachedAssetCatalog?.let { return it }
-            val loaded = runCatching {
-                context.assets.open(HARVEST_CATALOG_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
-                    fromJson(it.readText())
+            synchronized(assetLoadLock) {
+                cachedAssetCatalog?.let { return it }
+                val appContext = context.applicationContext ?: context
+                val loaded = runCatching {
+                    appContext.assets.open(HARVEST_CATALOG_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
+                        fromJson(it.readText())
+                    }
+                }.onFailure { err ->
+                    Timber.w(err, "Failed to load harvest catalog from assets")
+                }.getOrDefault(EMPTY)
+                if (loaded.species.isNotEmpty()) {
+                    cachedAssetCatalog = loaded
                 }
-            }.onFailure { err ->
-                Timber.w(err, "Failed to load harvest catalog from assets")
-            }.getOrDefault(EMPTY)
-            if (loaded.species.isNotEmpty()) {
-                cachedAssetCatalog = loaded
+                return loaded
             }
-            return loaded
         }
 
         /** 与 C++ `HarvestCatalog::normalize_lookup_text` 保持严格一致的归一规则。 */

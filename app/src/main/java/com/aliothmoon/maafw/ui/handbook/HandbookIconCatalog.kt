@@ -155,6 +155,11 @@ class HandbookIconCatalog(
         @Volatile
         private var cachedAssetCatalog: HandbookIconCatalog? = null
 
+        private val assetLoadLock = Any()
+
+        /** 返回已预热的内存资产目录快照，不触发任何磁盘 I/O。 */
+        fun cachedOrNull(): HandbookIconCatalog? = cachedAssetCatalog
+
         fun isValidRelativePath(path: String): Boolean {
             if (path.isEmpty() || path.length > MAX_ICON_RELATIVE_PATH_LENGTH) return false
             if (path.contains("..") || path.contains("://") || path.contains('\\')) return false
@@ -266,19 +271,30 @@ class HandbookIconCatalog(
         ): HandbookIconCatalog {
             if (assetPath == WIKI_ICONS_ASSET_PATH) {
                 cachedAssetCatalog?.let { return it }
+                synchronized(assetLoadLock) {
+                    cachedAssetCatalog?.let { return it }
+                    val loaded = loadFromAssetsInternal(context, assetPath)
+                    if (loaded.iconCount > 0) {
+                        cachedAssetCatalog = loaded
+                    }
+                    return loaded
+                }
             }
+            return loadFromAssetsInternal(context, assetPath)
+        }
+
+        private fun loadFromAssetsInternal(
+            context: Context,
+            assetPath: String,
+        ): HandbookIconCatalog {
             val appContext = context.applicationContext ?: context
-            val loaded = runCatching {
+            return runCatching {
                 appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
                     fromJson(reader.readText())
                 }
             }.onFailure { err ->
                 Timber.w(err, "Failed to load wiki icons asset %s", assetPath)
             }.getOrDefault(EMPTY)
-            if (assetPath == WIKI_ICONS_ASSET_PATH && loaded.iconCount > 0) {
-                cachedAssetCatalog = loaded
-            }
-            return loaded
         }
 
         internal fun clearAssetCacheForTest() {

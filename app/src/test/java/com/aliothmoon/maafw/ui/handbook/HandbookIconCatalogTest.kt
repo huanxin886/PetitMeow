@@ -313,4 +313,117 @@ class HandbookIconCatalogTest {
         assertNull(cache.load(htmlSpec))
         assertEquals("Expired negative cache should allow retry", 3, networkCalls.get())
     }
+
+    @Test
+    fun `icon cache disables automatic redirects, blocks non-whitelisted or plaintext redirects, and allows at most one safe https hop`() = runBlocking {
+        // 默认客户端必须关闭自动重定向并保留系统代理（proxy == null）
+        val defaultClient = HandbookIconCache.createDefaultHttpClient()
+        assertFalse("followRedirects must be false", defaultClient.followRedirects)
+        assertFalse("followSslRedirects must be false", defaultClient.followSslRedirects)
+        assertNull("System HTTP proxy must not be overridden", defaultClient.proxy)
+
+        HandbookIconCatalog.clearAssetCacheForTest()
+        assertNull(HandbookIconCatalog.cachedOrNull())
+
+        val validPng = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D,
+        )
+        val fakeBitmap = mockk<ImageBitmap>(relaxed = true)
+        val requestedUrls = mutableListOf<String>()
+
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    val url = req.url.toString()
+                    synchronized(requestedUrls) { requestedUrls.add(url) }
+                    val path = req.url.encodedPath
+                    val builder = Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .message("test")
+                    when {
+                        path.endsWith("to_evil.png") -> builder
+                            .code(302)
+                            .header("Location", "https://evil.example/steal.png")
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                        path.endsWith("to_http.png") -> builder
+                            .code(302)
+                            .header("Location", "http://patchwiki.biligame.com/images/xbgd/1/1c/final.png")
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                        path.endsWith("safe_hop1.png") -> builder
+                            .code(307)
+                            .header("Location", "/images/xbgd/1/1c/final.png")
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                        path.endsWith("chain_hop1.png") -> builder
+                            .code(301)
+                            .header("Location", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/chain_hop2.png")
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                        path.endsWith("chain_hop2.png") -> builder
+                            .code(308)
+                            .header("Location", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/final.png")
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                        path.endsWith("final.png") -> builder
+                            .code(200)
+                            .body(validPng.toResponseBody("image/png".toMediaType()))
+                            .build()
+                        else -> builder
+                            .code(404)
+                            .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                            .build()
+                    }
+                },
+            )
+            .build()
+
+        val cache = HandbookIconCache(
+            cacheDir = tempFolder.newFolder("wiki_icons_redirect"),
+            httpClientProvider = { client },
+            imageDecoder = { bytes -> if (HandbookIconCache.isSupportedImageMagic(bytes)) fakeBitmap else null },
+        )
+
+        // 1. 302 跳转到非白名单域名 -> 严禁跟随
+        requestedUrls.clear()
+        val evilResult = cache.load(
+            HandbookIconSpec("evil", "1/1c/to_evil.png", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/to_evil.png"),
+        )
+        assertNull(evilResult)
+        assertEquals(1, requestedUrls.size)
+        assertTrue(requestedUrls.none { it.contains("evil.example") })
+
+        // 2. 302 降级为明文 HTTP -> 严禁跟随
+        requestedUrls.clear()
+        val httpDowngradeResult = cache.load(
+            HandbookIconSpec("http", "1/1c/to_http.png", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/to_http.png"),
+        )
+        assertNull(httpDowngradeResult)
+        assertEquals(1, requestedUrls.size)
+        assertTrue(requestedUrls.none { it.startsWith("http://") })
+
+        // 3. 307 同白名单 HTTPS 1 跳安全跟随 -> 允许加载
+        requestedUrls.clear()
+        val safeHopResult = cache.load(
+            HandbookIconSpec("safe", "1/1c/safe_hop1.png", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/safe_hop1.png"),
+        )
+        assertTrue(safeHopResult === fakeBitmap)
+        assertEquals(2, requestedUrls.size)
+        assertEquals("${DEFAULT_WIKI_ICON_BASE_URL}1/1c/final.png", requestedUrls[1])
+
+        // 4. 超过 1 跳重定向链 -> 直接拒绝（不得发起第 3 次请求）
+        requestedUrls.clear()
+        val multiHopResult = cache.load(
+            HandbookIconSpec("chain", "1/1c/chain_hop1.png", "${DEFAULT_WIKI_ICON_BASE_URL}1/1c/chain_hop1.png"),
+        )
+        assertNull(multiHopResult)
+        assertEquals(2, requestedUrls.size)
+        assertTrue(requestedUrls.none { it.endsWith("final.png") })
+    }
 }

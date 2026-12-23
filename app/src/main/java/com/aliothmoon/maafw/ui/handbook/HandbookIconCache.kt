@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -162,37 +163,71 @@ class HandbookIconCache internal constructor(
         return null
     }
 
-    private suspend fun fetchFromRemote(spec: HandbookIconSpec): ImageBitmap? {
-        val parsedUrl = spec.url.toHttpUrlOrNull() ?: return null
-        if (requireHttps && !parsedUrl.isHttps) return null
-        val hostLower = parsedUrl.host.lowercase(Locale.ROOT)
-        if (hostLower !in allowedHosts) return null
+    private fun isAllowedUrl(url: HttpUrl): Boolean {
+        if (requireHttps && !url.isHttps) return false
+        return url.host.lowercase(Locale.ROOT) in allowedHosts
+    }
 
-        val request = Request.Builder()
-            .url(parsedUrl)
+    private fun buildIconRequest(url: HttpUrl): Request =
+        Request.Builder()
+            .url(url)
             .removeHeader("Referer")
             .header("Accept", "image/webp,image/png,image/jpeg,*/*;q=0.5")
             .get()
             .build()
 
+    private sealed interface RedirectOutcome {
+        data class Follow(val url: HttpUrl) : RedirectOutcome
+        data class Payload(val bytes: ByteArray) : RedirectOutcome
+        data object Abort : RedirectOutcome
+    }
+
+    private suspend fun fetchFromRemote(spec: HandbookIconSpec): ImageBitmap? {
+        val parsedUrl = spec.url.toHttpUrlOrNull() ?: return null
+        if (!isAllowedUrl(parsedUrl)) return null
+
         return try {
-            val response = httpClient.newCall(request).await()
-            val bytes = withContext(MaaDispatchers.IO) {
-                response.use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val body = resp.body
-                    val contentLength = body.contentLength()
-                    if (contentLength > MAX_ICON_BYTES) return@withContext null
-                    body.byteStream().use { stream -> readBoundedBytes(stream, MAX_ICON_BYTES) }
+            var currentUrl = parsedUrl
+            var bytes: ByteArray? = null
+            for (hop in 0..MAX_SAFE_REDIRECTS) {
+                val request = buildIconRequest(currentUrl)
+                val response = httpClient.newCall(request).await()
+                val outcome = withContext(MaaDispatchers.IO) {
+                    response.use { resp ->
+                        if (isSafeRedirectCode(resp.code)) {
+                            if (hop >= MAX_SAFE_REDIRECTS) return@use RedirectOutcome.Abort
+                            val location = resp.header("Location")?.trim()
+                            val resolved = if (!location.isNullOrEmpty()) currentUrl.resolve(location) else null
+                            if (resolved == null || !isAllowedUrl(resolved)) {
+                                return@use RedirectOutcome.Abort
+                            }
+                            return@use RedirectOutcome.Follow(resolved)
+                        }
+                        if (!resp.isSuccessful) return@use RedirectOutcome.Abort
+                        val body = resp.body
+                        val contentLength = body.contentLength()
+                        if (contentLength > MAX_ICON_BYTES) return@use RedirectOutcome.Abort
+                        val payload = body.byteStream().use { stream -> readBoundedBytes(stream, MAX_ICON_BYTES) }
+                            ?: return@use RedirectOutcome.Abort
+                        RedirectOutcome.Payload(payload)
+                    }
                 }
-            } ?: return null
-
-            if (!isSupportedImageMagic(bytes)) return null
+                when (outcome) {
+                    is RedirectOutcome.Follow -> currentUrl = outcome.url
+                    is RedirectOutcome.Payload -> {
+                        bytes = outcome.bytes
+                        break
+                    }
+                    RedirectOutcome.Abort -> return null
+                }
+            }
+            val payload = bytes ?: return null
+            if (!isSupportedImageMagic(payload)) return null
             val decoded = withContext(MaaDispatchers.IO) {
-                runCatching { imageDecoder(bytes) }.getOrNull()
+                runCatching { imageDecoder(payload) }.getOrNull()
             } ?: return null
 
-            writeToDiskAndTrim(spec.cacheKey, bytes)
+            writeToDiskAndTrim(spec.cacheKey, payload)
             decoded
         } catch (e: CancellationException) {
             throw e
@@ -287,8 +322,12 @@ class HandbookIconCache internal constructor(
 
         private const val DISK_FILE_EXT = ".img"
         private const val HTTP_TIMEOUT_SECONDS = 10L
+        private const val MAX_SAFE_REDIRECTS = 1
         private const val MAX_DECODE_DIMENSION = 8192
         private const val MAX_NEGATIVE_CACHE_ENTRIES = 512
+
+        private fun isSafeRedirectCode(code: Int): Boolean =
+            code == 301 || code == 302 || code == 307 || code == 308
 
         @Volatile
         private var instance: HandbookIconCache? = null
@@ -303,12 +342,14 @@ class HandbookIconCache internal constructor(
             }
         }
 
-        private fun createDefaultHttpClient(): OkHttpClient =
+        internal fun createDefaultHttpClient(): OkHttpClient =
             OkHttpClient.Builder()
                 .connectTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build()
 
         /** 魔数校验：仅放行 PNG、JPEG 与 RIFF/WEBP，拒绝 HTML/SVG/文本等异常响应。 */

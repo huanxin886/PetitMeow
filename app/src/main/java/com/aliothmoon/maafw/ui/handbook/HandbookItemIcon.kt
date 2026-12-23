@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -17,8 +18,28 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val LOCKED_ICON_ALPHA: Float = 0.48f
+
+@Composable
+private fun rememberHandbookIconCatalog(): HandbookIconCatalog? {
+    HandbookIconCatalog.cachedOrNull()?.let { return it }
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
+    val loaded by produceState<HandbookIconCatalog?>(
+        initialValue = HandbookIconCatalog.cachedOrNull(),
+        key1 = appContext,
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                HandbookIconCatalog.fromAssets(appContext)
+            }
+        }
+    }
+    return loaded
+}
 
 /**
  * 统一图鉴图标 Compose 组件（生物、菜谱、食材与物品通用）。
@@ -39,9 +60,8 @@ fun HandbookItemIcon(
         HandbookFallbackContainer(size = size, modifier = modifier, fallback = fallback)
         return
     }
-    val context = LocalContext.current
-    val catalog = remember(context) { HandbookIconCatalog.fromAssets(context) }
-    val spec = remember(itemName, catalog) { catalog.resolveIconSpec(itemName) }
+    val catalog = rememberHandbookIconCatalog()
+    val spec = remember(itemName, catalog) { catalog?.resolveIconSpec(itemName) }
     HandbookResolvedIcon(
         spec = spec,
         size = size,
@@ -71,10 +91,9 @@ fun HandbookFlowerIcon(
         HandbookFallbackContainer(size = size, modifier = modifier, fallback = fallback)
         return
     }
-    val context = LocalContext.current
-    val catalog = remember(context) { HandbookIconCatalog.fromAssets(context) }
+    val catalog = rememberHandbookIconCatalog()
     val spec = remember(familyId, familyNameZh, colorId, colorNameZh, catalog) {
-        catalog.resolveFlowerIconSpec(
+        catalog?.resolveFlowerIconSpec(
             familyId = familyId,
             familyNameZh = familyNameZh,
             colorId = colorId,
