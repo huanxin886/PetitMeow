@@ -231,7 +231,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "timeout": 5000,
-    "next": ["PetitClaimFootprints_SwitchPermanent", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["PetitClaimFootprints_SwitchPermanent", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_ClaimBadge", "PetitClaimFootprints_JumpArrow", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
   "PetitClaimFootprints_SwitchPermanent": {
@@ -242,7 +242,7 @@
     "max_hit": 1,
     "post_delay": 500,
     "timeout": 5000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimFootprints_PermanentLoop", "PetitClaimFootprints_ClaimBadge", "PetitClaimFootprints_JumpArrow", "PetitClaimFootprints_SwitchDaily", "PetitClaimFootprints_DailyLoop", "PetitUi_ReturnWorldHud"],
     "on_error": ["PetitClaimFootprints_SwitchDaily", "PetitUi_ReturnWorldHud"]
   },
   "PetitClaimFootprints_PermanentLoop": {
@@ -270,7 +270,7 @@
   "PetitClaimFootprints_ClaimBadge": {
     "recognition": "Custom",
     "custom_recognition": "PetitSafeClaimButtonReco",
-    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [100, 90, 1100, 620]},
+    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [165, 95, 1005, 615]},
     "action": "Click",
     "max_hit": 40,
     "post_delay": 550,
