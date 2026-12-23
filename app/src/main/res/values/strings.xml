@@ -1210,7 +1210,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予屏幕录制权限（MediaProjection），请先点击授权</string>
 
     <string name="settings_about_independent_title">独立开源声明</string>
-    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游项目及游戏官方无任何隶属关系。默认关闭遥测与启动自动联网；仅在你主动开启主遥测开关后才匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 6 类场景采集右下角 UID 已涂黑的压缩截图并打 ZIP 上报，随时可关闭撤回。</string>
+    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于电脑版 MaaPetit 与 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游项目及游戏官方无任何隶属关系。默认关闭遥测与启动自动联网；仅在你主动开启主遥测开关后才匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 6 类场景采集右下角 UID 已涂黑的压缩截图并打 ZIP 上报，随时可关闭撤回。</string>
 
     <string name="settings_petit_section">星布喵工具与安全</string>
     <string name="settings_calibration_mode">实机框选 / 采图校准模式</string>
@@ -1662,13 +1662,13 @@
     <string name="telemetry_dialog_status_screenshots_on">优化截图包：已开启</string>
     <string name="telemetry_dialog_status_screenshots_off">优化截图包：已关闭</string>
     <string name="tasks_category_game_control">游戏启停</string>
-    <string name="tasks_category_routine">日常领奖</string>
+    <string name="tasks_category_routine">日常领取</string>
     <string name="tasks_category_periodic">自动钓鱼</string>
-    <string name="tasks_category_gathering">自动采集</string>
-    <string name="tasks_category_crafting">烹饪制作</string>
-    <string name="tasks_category_mapping">地图工具</string>
-    <string name="tasks_category_assist">常驻辅助</string>
-    <string name="tasks_category_developer">开发调试</string>
+    <string name="tasks_category_gathering">采集与赶海</string>
+    <string name="tasks_category_crafting">制作与演奏</string>
+    <string name="tasks_category_mapping">地图与实用工具</string>
+    <string name="tasks_category_assist">常驻探索辅助</string>
+    <string name="tasks_category_developer">开发与调试</string>
     <string name="tasks_group_collapse">收起分组</string>
     <string name="tasks_group_expand">展开分组</string>
     <string name="tasks_status_running">运行中</string>

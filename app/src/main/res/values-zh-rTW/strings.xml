@@ -1193,7 +1193,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予螢幕錄制權限（MediaProjection），請先點擊授權</string>
 
     <string name="settings_about_independent_title">獨立開源聲明</string>
-    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
+    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於電腦版 MaaPetit 與 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
 
     <string name="settings_petit_section">星佈喵工具與安全</string>
     <string name="settings_calibration_mode">實機框選 / 採圖校准模式</string>
@@ -1644,14 +1644,14 @@
     <string name="telemetry_dialog_screenshot_never_body">• 永遠停用 Sentry 自動截屏（未塗黑 UID）、界面層級（View Hierarchy）與預設 PII\n• 嚴禁留存或上傳未塗黑原圖、超過配額的無限積壓隊列、完整錄影或任何 UID / Token / IP\n• 關閉本開關或主遙測開關都會立即停止採集、取消在途上傳并清理待傳隊列</string>
     <string name="telemetry_dialog_status_screenshots_on">優化截圖包：已開啟</string>
     <string name="telemetry_dialog_status_screenshots_off">優化截圖包：已關閉</string>
-    <string name="tasks_category_game_control">游戲启停</string>
-    <string name="tasks_category_routine">日常領獎</string>
+    <string name="tasks_category_game_control">遊戲啟停</string>
+    <string name="tasks_category_routine">日常領取</string>
     <string name="tasks_category_periodic">自動釣魚</string>
-    <string name="tasks_category_gathering">自動採集</string>
-    <string name="tasks_category_crafting">烹飪製作</string>
-    <string name="tasks_category_mapping">地圖工具</string>
-    <string name="tasks_category_assist">常駐輔助</string>
-    <string name="tasks_category_developer">開发除錯</string>
+    <string name="tasks_category_gathering">採集與趕海</string>
+    <string name="tasks_category_crafting">製作與演奏</string>
+    <string name="tasks_category_mapping">地圖與實用工具</string>
+    <string name="tasks_category_assist">常駐探索輔助</string>
+    <string name="tasks_category_developer">開發與除錯</string>
     <string name="tasks_group_collapse">收起分組</string>
     <string name="tasks_group_expand">展開分組</string>
     <string name="tasks_status_running">運行中</string>

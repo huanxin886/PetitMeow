@@ -1215,7 +1215,7 @@
     <string name="msg_backend_accessibility_capture_denied">Screen capture (MediaProjection) permission is not granted yet.</string>
 
     <string name="settings_about_independent_title">Independent Open-Source Notice</string>
-    <string name="settings_about_independent_notice">PetitMeow is an independent open-source fork based on Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream projects or the game publisher. Telemetry and silent startup networking are off by default; anonymous crash stacks and redacted failure summaries are uploaded only if you opt in to main telemetry (zero screenshots or account PII by default); UID-masked compressed runtime capture ZIP packs (for 6 runtime scenarios) are collected and uploaded only if you separately opt in to the secondary optimization toggle, and can be revoked anytime.</string>
+    <string name="settings_about_independent_notice">PetitMeow is an independent open-source project developed based on the PC edition of MaaPetit and Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream projects or the game publisher. Telemetry and silent startup networking are off by default; anonymous crash stacks and redacted failure summaries are uploaded only if you opt in to main telemetry (zero screenshots or account PII by default); UID-masked compressed runtime capture ZIP packs (for 6 runtime scenarios) are collected and uploaded only if you separately opt in to the secondary optimization toggle, and can be revoked anytime.</string>
 
     <string name="settings_petit_section">PetitMeow Tools &amp; Safety</string>
     <string name="settings_calibration_mode">On-Device Calibration Mode</string>
@@ -1669,9 +1669,9 @@
     <string name="tasks_category_game_control">Game Control</string>
     <string name="tasks_category_routine">Daily Routine</string>
     <string name="tasks_category_periodic">Auto Fishing</string>
-    <string name="tasks_category_gathering">Auto Gathering</string>
-    <string name="tasks_category_crafting">Cooking &amp; Crafting</string>
-    <string name="tasks_category_mapping">Mapping &amp; Tools</string>
+    <string name="tasks_category_gathering">Gathering &amp; Beachcombing</string>
+    <string name="tasks_category_crafting">Crafting &amp; Rhythm</string>
+    <string name="tasks_category_mapping">Map &amp; Utilities</string>
     <string name="tasks_category_assist">Assist</string>
     <string name="tasks_category_developer">Developer</string>
     <string name="tasks_group_collapse">Collapse group</string>

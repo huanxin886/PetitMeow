@@ -1,6 +1,6 @@
 # 第三方组件与上游许可声明（THIRD_PARTY_NOTICES）
 
-**PetitMeow（星布喵）** 是独立开源项目，整体源码采用 **[AGPL-3.0-only](LICENSE)** 许可发布。本项目与 **Aliothmoon**（`MaaFwApp`）、**architect9331**（`MaaPetit`）、**mywen35-beep**（`XXB`）及游戏版权方均无隶属或官方合作关系。
+**PetitMeow（星布喵）** 是基于电脑版 **MaaPetit**（`architect9331/MaaPetit`）与 **MaaFwApp**（`Aliothmoon/MaaFwApp`）二次开发的独立开源项目，整体源码采用 **[AGPL-3.0-only](LICENSE)** 许可发布。本项目与 **Aliothmoon**（`MaaFwApp`）、**architect9331**（`MaaPetit`）、**mywen35-beep**（`XXB`）及游戏版权方均无隶属或官方合作关系。
 
 第三方代码、图像模板、数据清单与模型文件各自保留原作者的版权与原始许可。以下清单基于当前仓库实测文件整理，不替代对应许可证全文。
 
