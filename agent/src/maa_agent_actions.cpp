@@ -547,6 +547,48 @@ std::string validate_and_normalize_masked_star_code(std::string_view raw) {
     return out;
 }
 
+bool is_left_tracker_only_payment_false_positive(
+    bool is_main_world_hud,
+    const std::vector<OcrHit>& modal_hits,
+    const std::vector<OcrHit>& prompt_hits,
+    const CoordMapper& mapper,
+    const perception::UiLexicon* lexicon) {
+    if (!is_main_world_hud) {
+        return false;
+    }
+    // 排除主世界最左侧任务追踪栏（720p 基准 x <= 340，按 safe_rect 与 scale 自动适配宽屏与安全区）；
+    // 空 box 无法确认位置，保守保留不放过。
+    const int left_tracker_edge = mapper.map_pt_720(340.0, 0.0).x;
+    std::vector<std::string> core_texts;
+    core_texts.reserve(modal_hits.size() + prompt_hits.size());
+    for (const auto& h : modal_hits) {
+        if (h.text.empty()) continue;
+        if (h.box.empty() || h.box.right() > left_tracker_edge) {
+            core_texts.push_back(h.text);
+        }
+    }
+    for (const auto& h : prompt_hits) {
+        if (!h.text.empty()) {
+            core_texts.push_back(h.text);
+        }
+    }
+    if (core_texts.empty()) {
+        return true;
+    }
+    const perception::UiLexicon& active_lex =
+        (lexicon != nullptr) ? *lexicon : perception::default_ui_lexicon();
+    const perception::BattlePassVerdict bp = active_lex.evaluate_battle_pass(core_texts);
+    const std::vector<std::string> pay_check =
+        bp.is_battle_pass ? core_texts : filter_daily_card_low_days_renewal_lines(core_texts);
+    const bool core_has_risk =
+        has_blocking_overlay_forbid_texts(core_texts) ||
+        active_lex.has_exit_forbid(core_texts) ||
+        active_lex.has_payment_or_forbid_risk(pay_check) ||
+        active_lex.contains_any(pay_check, perception::LexiconCategory::BattlePassPayForbid) ||
+        (bp.is_battle_pass && bp.blocked_by_pay_forbid);
+    return !core_has_risk;
+}
+
 bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
         return false;
@@ -733,7 +775,25 @@ bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
             opts.check_incoming_call = true;
             const auto verdict = guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
             if (verdict.kind == petit::services::OverlayKind::PaymentRiskBlocked) {
-                petit::detail::emit_warn(ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 失败兜底检测到付费/退出风险词，已零点击阻断");
+                bool left_tracker_false_positive = false;
+                if (sctx.ocr.valid() && petit::services::PhoneMenuService::is_main_world_hud(sctx, fp)) {
+                    const auto mres = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("blocking_modal"));
+                    const auto pres = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("blocking_prompt"));
+                    if (mres.ok() && pres.ok()) {
+                        left_tracker_false_positive = is_left_tracker_only_payment_false_positive(
+                            /*is_main_world_hud=*/true,
+                            mres.value,
+                            pres.value,
+                            *ctx.mapper,
+                            &sctx.active_lexicon());
+                    }
+                }
+                if (left_tracker_false_positive) {
+                    PETIT_DBG_LOG(ctx, "[ABORT_AFTER_GUARD] 忽略主世界左侧任务追踪栏付费词误命中");
+                } else {
+                    petit::detail::emit_warn(
+                        ctx, "[GUARD_PAYMENT_RISK_BLOCKED] 失败兜底检测到付费/退出风险词，已零点击阻断");
+                }
             } else if (verdict.requires_stop || verdict.kind == petit::services::OverlayKind::NetworkFatalRisk) {
                 ctx.post_stop();
             }

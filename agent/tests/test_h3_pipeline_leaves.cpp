@@ -39,8 +39,10 @@ class MockOcr final : public IOcrProvider {
 public:
     std::vector<OcrHit> hits;
     bool filter_by_roi = true;
+    std::vector<Rect> queried_rois;
 
     std::vector<OcrHit> recognize(const ImageView&, const Rect& roi) override {
+        queried_rois.push_back(roi);
         if (!filter_by_roi) {
             return hits;
         }
@@ -630,6 +632,96 @@ void test_guard_interrupt_action_safety() {
         EXPECT_TRUE(!run_guard_interrupt_action(ctx, R"({"mode":"invalid_mode"})"));
         // 5) abort_after_guard 必须始终返回 false，杜绝关键路径失败静默报成功。
         EXPECT_TRUE(!run_guard_interrupt_action(ctx, R"({"mode":"abort_after_guard"})"));
+    }
+
+    // 6) abort_after_guard 主世界左侧任务追踪栏误报过滤 vs 居中区真实付费词硬阻断
+    {
+        CoordMapper mapper_720(1280, 720);
+        const std::vector<OcrHit> left_tracker_hits = {
+            {"在格连处购买家具(0/1)", Rect{125, 165, 195, 26}, 0.96},
+        };
+        const std::vector<OcrHit> center_pay_hits = {
+            {"购买礼包", Rect{540, 340, 140, 36}, 0.98},
+        };
+        const std::vector<OcrHit> empty_box_pay_hits = {
+            {"购买礼包", Rect{}, 0.98},
+        };
+        EXPECT_TRUE(is_left_tracker_only_payment_false_positive(true, left_tracker_hits, {}, mapper_720));
+        EXPECT_TRUE(!is_left_tracker_only_payment_false_positive(false, left_tracker_hits, {}, mapper_720));
+        EXPECT_TRUE(!is_left_tracker_only_payment_false_positive(true, center_pay_hits, {}, mapper_720));
+        EXPECT_TRUE(!is_left_tracker_only_payment_false_positive(true, empty_box_pay_hits, {}, mapper_720));
+        EXPECT_TRUE(!is_left_tracker_only_payment_false_positive(true, left_tracker_hits, center_pay_hits, mapper_720));
+
+        // 宽屏 2400x1080（s=1.5, left_tracker_edge=510）：左追踪栏尾段落入 blocking_modal 左边缘不误报
+        CoordMapper mapper_wide(2400, 1080);
+        const std::vector<OcrHit> wide_left_hits = {
+            {"购买家具(0/1)", Rect{420, 240, 80, 36}, 0.96},
+        };
+        EXPECT_TRUE(is_left_tracker_only_payment_false_positive(true, wide_left_hits, {}, mapper_wide));
+
+        // 6a) 端到端：主世界 HUD + 左侧追踪栏「在格连处购买家具(0/1)」不发 GUARD_PAYMENT_RISK_BLOCKED，
+        // 仍发 PIPELINE_ABORT_AFTER_GUARD 并返回 false，且 blocking_modal 仅触发 1 次 OCR（零额外开销）。
+        {
+            ScriptedClock clock;
+            ScriptedFrames frames;
+            frames.frames.push_back(make_blank_frame(1280, 720));
+            RecordingTouch tb;
+            TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku), &clock);
+            MockOcr ocr;
+            ocr.hits = {
+                {"背包", Rect{1180, 25, 60, 32}, 0.97},
+                {"活动中心", Rect{980, 25, 90, 32}, 0.96},
+                {"在格连处购买家具(0/1)", Rect{125, 165, 195, 26}, 0.96},
+            };
+            CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+            bool stop_posted = false;
+            TaskContext ctx = make_ctx(frames, tb, tg, clock, ocr, mapper, logs, stop_posted);
+
+            EXPECT_TRUE(!run_guard_interrupt_action(ctx, R"({"mode":"abort_after_guard"})"));
+            EXPECT_TRUE(tb.clicks.empty());
+            bool saw_payment_warn = false;
+            bool saw_abort_warn = false;
+            for (const auto& l : logs) {
+                if (l.find("GUARD_PAYMENT_RISK_BLOCKED") != std::string::npos) saw_payment_warn = true;
+                if (l.find("PIPELINE_ABORT_AFTER_GUARD") != std::string::npos) saw_abort_warn = true;
+            }
+            EXPECT_TRUE(!saw_payment_warn);
+            EXPECT_TRUE(saw_abort_warn);
+            const Rect modal_roi = mapper.roi("blocking_modal");
+            const auto modal_ocr_calls = std::count(ocr.queried_rois.begin(), ocr.queried_rois.end(), modal_roi);
+            EXPECT_TRUE(modal_ocr_calls == 1);
+        }
+
+        // 6b) 端到端：居中区「购买礼包」依然严格触发 GUARD_PAYMENT_RISK_BLOCKED。
+        {
+            ScriptedClock clock;
+            ScriptedFrames frames;
+            frames.frames.push_back(make_blank_frame(1280, 720));
+            RecordingTouch tb;
+            TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku), &clock);
+            MockOcr ocr;
+            ocr.hits = {
+                {"背包", Rect{1180, 25, 60, 32}, 0.97},
+                {"活动中心", Rect{980, 25, 90, 32}, 0.96},
+                {"购买礼包", Rect{540, 340, 140, 36}, 0.98},
+            };
+            CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+            bool stop_posted = false;
+            TaskContext ctx = make_ctx(frames, tb, tg, clock, ocr, mapper, logs, stop_posted);
+
+            EXPECT_TRUE(!run_guard_interrupt_action(ctx, R"({"mode":"abort_after_guard"})"));
+            EXPECT_TRUE(tb.clicks.empty());
+            bool saw_payment_warn = false;
+            bool saw_abort_warn = false;
+            for (const auto& l : logs) {
+                if (l.find("GUARD_PAYMENT_RISK_BLOCKED") != std::string::npos) saw_payment_warn = true;
+                if (l.find("PIPELINE_ABORT_AFTER_GUARD") != std::string::npos) saw_abort_warn = true;
+            }
+            EXPECT_TRUE(saw_payment_warn);
+            EXPECT_TRUE(saw_abort_warn);
+        }
     }
 }
 
