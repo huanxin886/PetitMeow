@@ -652,6 +652,104 @@ void test_phone_menu_and_reward_owned_recovery() {
         expect_true(exited.ok && exited.closed_subapp && exited.closed_phone && screen == Screen::MainWorld,
                     "close_subapp_and_phone_to_world cleans subapp and phone back to main world");
     }
+    // 7d. 子页主桌右上角出现误导 HUD 词时，只要 still_in_subapp 为真，初始判停与 after_guard 均不得误短路退出。
+    {
+        enum class Screen { MainWorld, SubApp, PhoneMenu };
+        Screen screen = Screen::SubApp;
+        int clicks = 0;
+        ServiceContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.clock = clk.make_clock();
+        ctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
+        const Rect apps_roi = mapper.roi("phone_apps");
+        const Rect tr_roi = mapper.roi("top_right_hud");
+        ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            if (screen == Screen::PhoneMenu && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+            // 故意在 SubApp 态也给 top_right_hud 返回白名单 HUD 词，验证 still_in_subapp 优先级高于右上角误命中。
+            if ((screen == Screen::MainWorld || screen == Screen::SubApp) && roi == tr_roi) {
+                return {make_hit("星海唤舟", 920, 40, 100, 32)};
+            }
+            return {};
+        };
+        struct SubappMisleadBackend final : public ITouchBackend {
+            Screen& screen;
+            int& clicks;
+            SubappMisleadBackend(Screen& s, int& c) : screen(s), clicks(c) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                ++clicks;
+                if (x > 1100 && y < 100 && screen == Screen::SubApp) {
+                    screen = Screen::PhoneMenu;
+                } else if (x < 100 && y < 100 && screen == Screen::PhoneMenu) {
+                    screen = Screen::MainWorld;
+                }
+                return true;
+            }
+        } mislead_backend(screen, clicks);
+        TouchGuard mislead_touch(mislead_backend, capability_for_backend(BackendMode::Shizuku));
+        ctx.touch = &mislead_touch;
+        SessionNetworkQuota quota{};
+        OverlayGuard ov(&quota);
+        perception::FramePerception fp;
+        const auto exited = PhoneMenuService::close_subapp_and_phone_to_world(
+            ctx, fp, ov, [&](const ImageView&) { return screen == Screen::SubApp; });
+        expect_true(exited.ok && exited.closed_subapp && exited.closed_phone && clicks >= 2 &&
+                        screen == Screen::MainWorld,
+                    "close_subapp_and_phone_to_world ignores misleading HUD while still_in_subapp is true");
+
+        // 7d-2. 领奖弹窗清掉后回到子页主桌（after_guard 同样伴随误导 HUD 词）也不得误短路返回。
+        enum class GuardScreen { RewardPopup, SubApp, PhoneMenu, MainWorld };
+        GuardScreen gscreen = GuardScreen::RewardPopup;
+        int gclicks = 0;
+        const Rect reward_title = mapper.roi("reward_title");
+        ServiceContext gctx{};
+        gctx.mapper = &mapper;
+        gctx.clock = clk.make_clock();
+        gctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
+        gctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            if (gscreen == GuardScreen::RewardPopup && roi == reward_title) {
+                return {make_hit("获得物品", 560, 140, 140, 36)};
+            }
+            if (gscreen == GuardScreen::PhoneMenu && roi == apps_roi) {
+                return {make_hit("奇物商城", 220, 240, 110, 32)};
+            }
+            if ((gscreen == GuardScreen::SubApp || gscreen == GuardScreen::MainWorld) && roi == tr_roi) {
+                return {make_hit("星海唤舟", 920, 40, 100, 32)};
+            }
+            return {};
+        };
+        struct GuardMisleadBackend final : public ITouchBackend {
+            GuardScreen& screen;
+            int& clicks;
+            GuardMisleadBackend(GuardScreen& s, int& c) : screen(s), clicks(c) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                ++clicks;
+                if (screen == GuardScreen::RewardPopup) {
+                    screen = GuardScreen::SubApp;
+                } else if (screen == GuardScreen::SubApp && x > 1100 && y < 100) {
+                    screen = GuardScreen::PhoneMenu;
+                } else if (screen == GuardScreen::PhoneMenu && x < 100 && y < 100) {
+                    screen = GuardScreen::MainWorld;
+                }
+                return true;
+            }
+        } gbackend(gscreen, gclicks);
+        TouchGuard gtouch(gbackend, capability_for_backend(BackendMode::Shizuku));
+        gctx.touch = &gtouch;
+        perception::FramePerception gfp;
+        const auto gexited = PhoneMenuService::close_subapp_and_phone_to_world(
+            gctx, gfp, ov, [&](const ImageView&) { return gscreen == GuardScreen::SubApp; });
+        expect_true(gexited.ok && gexited.closed_subapp && gexited.closed_phone && gclicks >= 3 &&
+                        gscreen == GuardScreen::MainWorld,
+                    "after_guard ignores misleading HUD while still_in_subapp is true");
+    }
     // 7c. 领奖弹窗误触「持有」物品详情自愈 + 返回键兜底。
     {
         int stage = 0;

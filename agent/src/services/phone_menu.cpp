@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -427,7 +428,19 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         return res;
     }
 
-    if (is_main_world_hud(ctx, fp)) {
+    // 同一帧内缓存 still_in_subapp 判定，既保证子页标题优先于右上角 HUD 误命中，又避免重复 OCR。
+    std::optional<bool> subapp_cached;
+    auto is_still_in_subapp = [&]() -> bool {
+        if (!still_in_subapp) {
+            return false;
+        }
+        if (!subapp_cached.has_value()) {
+            subapp_cached = still_in_subapp(fp.frame());
+        }
+        return *subapp_cached;
+    };
+
+    if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
         res.ok = true;
         res.in_main_world = true;
         res.message = "already_in_main_world";
@@ -443,7 +456,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         return close_phone_menu(ctx, fp, policy);
     }
 
-    if (still_in_subapp && still_in_subapp(fp.frame())) {
+    if (is_still_in_subapp()) {
         policy.prepare_touch_safely(ctx.touch);
         if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
             res.closed_subapp = true;
@@ -468,7 +481,8 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
                 res.message = after_guard.error;
                 return res;
             }
-            if (is_main_world_hud(ctx, fp)) {
+            subapp_cached.reset();
+            if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
                 res.ok = true;
                 res.in_main_world = true;
                 res.message = "returned_to_main_world_after_overlay";
@@ -484,7 +498,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
                 closed.clicks += res.clicks;
                 return closed;
             }
-            if (still_in_subapp && still_in_subapp(fp.frame())) {
+            if (is_still_in_subapp()) {
                 if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
                     res.closed_subapp = true;
                     ++res.clicks;
@@ -527,6 +541,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             res.message = pc.error;
             return res;
         }
+        subapp_cached.reset();
         if (is_phone_menu_open(ctx, fp)) {
             if (!opts.close_phone_if_open) {
                 res.ok = true;
@@ -539,14 +554,14 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             closed.clicks += res.clicks;
             return closed;
         }
-        if (is_main_world_hud(ctx, fp)) {
+        if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
             res.ok = true;
             res.in_main_world = true;
             res.message = "returned_to_main_world";
             return res;
         }
         if (res.closed_subapp && !retried_close_x && (now - start_t) >= cfg->main_world_grace_s &&
-            still_in_subapp && still_in_subapp(fp.frame())) {
+            is_still_in_subapp()) {
             retried_close_x = true;
             if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
                 ++res.clicks;

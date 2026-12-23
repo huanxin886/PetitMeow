@@ -416,6 +416,14 @@ void test_ui_lexicon_builtin_and_battle_pass() {
     // 3. 主世界右上角 HUD 词表（合并 3 份分散定义 + 覆盖态排除词）。
     expect_true(lex.is_top_right_hud({"活动中心", "星海唤舟"}), "HUD matches 活动中心/星海唤舟");
     expect_true(lex.is_top_right_hud({"星球建设", "沐雪季"}), "HUD matches 星球建设/沐雪季");
+    expect_true(!lex.is_top_right_hud({"沐雪季生物"}, /*reject_blocking=*/true),
+                "HUD rejects encyclopedia season filter '沐雪季生物'");
+    expect_true(!lex.is_top_right_hud({"繁花季生物", "沐雪季"}, /*reject_blocking=*/true),
+                "HUD rejects generic season filter '繁花季生物' even when '沐雪季' is also present");
+    expect_true(!lex.is_top_right_hud({"万象收藏", "沐雪季"}, /*reject_blocking=*/true),
+                "HUD rejects frame containing encyclopedia title '万象收藏'");
+    expect_true(!lex.is_top_right_hud({"萬象收藏", "沐雪季"}, /*reject_blocking=*/true),
+                "HUD rejects frame containing traditional encyclopedia title '萬象收藏'");
     expect_true(lex.is_top_right_hud({"背包", "回家"}), "HUD matches 背包/回家");
     expect_true(!lex.is_top_right_hud({"背包", "关闭"}, /*reject_blocking=*/true),
                 "HUD rejects frame when blocking word '关闭' is present");

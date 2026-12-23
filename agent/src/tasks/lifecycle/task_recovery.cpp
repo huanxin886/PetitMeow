@@ -10,6 +10,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 #include "../task_internal.hpp"
@@ -107,7 +108,7 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
     const bool raw_modal =
         !idle_hud && (is_text_input_modal_open(fv, *ctx.mapper) || detect_center_prompt_modal(fv, *ctx.mapper));
     // 冬季雪地/浅色广场在未手持钓竿（idle_hud=false）时，纯视觉奶油底色、暖白弹窗、右侧大块浅色面板
-    // 均可误触发；惰性校验主世界右上角 HUD（复用 ui_lexicon TopRightHud，但排除易与背包标题混淆的“背包”）。
+    // 均可误触发；惰性校验主世界右上角 HUD（复用 ui_lexicon TopRightHud，经 TopRightHudBlocking 过滤且排除易与背包标题混淆的“背包”）。
     bool main_world_checked = idle_hud;
     bool main_world_hud = idle_hud;
     auto ensure_main_world_hud = [&]() -> bool {
@@ -116,15 +117,18 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
             if (sctx.ocr.valid()) {
                 const auto tr_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("top_right_hud"));
                 if (tr_res.ok()) {
-                    for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHud)) {
-                        if (kw.empty() || kw == "背包") continue;
-                        for (const auto& h : tr_res.value) {
-                            if (h.text.find(kw) != std::string::npos) {
-                                main_world_hud = true;
-                                break;
+                    const auto tr_texts = perception::extract_ocr_texts(tr_res.value);
+                    if (!lexicon.contains_any(tr_texts, perception::LexiconCategory::TopRightHudBlocking)) {
+                        for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHud)) {
+                            if (kw.empty() || kw == "背包") continue;
+                            for (const auto& h : tr_res.value) {
+                                if (h.text.find(kw) != std::string::npos) {
+                                    main_world_hud = true;
+                                    break;
+                                }
                             }
+                            if (main_world_hud) break;
                         }
-                        if (main_world_hud) break;
                     }
                 }
             }

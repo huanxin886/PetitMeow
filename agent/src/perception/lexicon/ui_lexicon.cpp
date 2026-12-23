@@ -74,8 +74,10 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹",
         "足迹", "背包", "街市导览", "沐雪季", "回家",
     };
-    static constexpr std::array<std::string_view, 5> kTopRightHudBlocking = {
+    // 包含万象图鉴赛季筛选按钮「XX季生物」及子页标题，防止「沐雪季生物」与右上 HUD「沐雪季」子串误命中。
+    static constexpr std::array<std::string_view, 8> kTopRightHudBlocking = {
         "关闭", "退出", "返回", "跳过", "跳過",
+        "季生物", "万象收藏", "萬象收藏",
     };
 
     static constexpr std::array<std::string_view, 4> kBagFull = {

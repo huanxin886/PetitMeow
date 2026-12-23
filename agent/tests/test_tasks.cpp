@@ -1919,3 +1919,72 @@ PETIT_TEST(StingrayAliasesRadiantStripToastWindowAndRedPulseDuty) {
         EXPECT_TRUE(eff_duty >= 0.65);
     }
 }
+
+PETIT_TEST(TaskRecoveryEnsureMainWorldHudRespectsBlockingWords) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Rect tr_roi = mapper.roi("top_right_hud");
+
+    auto make_world = []() {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(70, 130, 82);
+        return img;
+    };
+    auto make_cream_only_frame = [&]() {
+        petit::Image img = make_world();
+        // 触发纯视觉 raw_cream=true（无 dialogue_hit），精确命中 task_recovery::ensure_main_world_hud() 分支。
+        img.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+        img.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+        return img;
+    };
+    auto run_case = [&](const std::vector<std::string>& tr_words, bool expect_blocked) {
+        FakeClock clock;
+        ScriptedTouchBackend tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        bool blocked_frame = true;
+        int tr_ocr_calls = 0;
+        LambdaFrameSource frames([&]() {
+            if (blocked_frame && !tb.clicked_points.empty()) {
+                blocked_frame = false;
+            }
+            return petit::Result<petit::Image>::success(blocked_frame ? make_cream_only_frame() : make_world());
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (blocked_frame && roi == tr_roi) {
+                ++tr_ocr_calls;
+                std::vector<petit::OcrHit> hits;
+                int ox = tr_roi.x + 20;
+                for (const auto& w : tr_words) {
+                    hits.push_back({w, {ox, tr_roi.y + 10, 90, 28}, 0.96});
+                    ox += 100;
+                }
+                return hits;
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        // 置空 ctx.dialogue，确保不经模板直出 DialogueHit，严格走 raw_cream -> ensure_main_world_hud() 判定路径。
+        ctx.dialogue = nullptr;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, false);
+        EXPECT_TRUE(tr_ocr_calls >= 1);
+        EXPECT_EQ(r.was_blocked, expect_blocked);
+        EXPECT_TRUE(r.recovered);
+        if (expect_blocked) {
+            EXPECT_TRUE(!tb.clicked_points.empty());
+        } else {
+            EXPECT_TRUE(tb.clicked_points.empty());
+        }
+    };
+
+    // 1. 含「沐雪季生物」或「万象收藏」阻断词时，绝不把画面误判为主世界 HUD 而跳过清理。
+    run_case({"沐雪季生物"}, /*expect_blocked=*/true);
+    run_case({"万象收藏", "沐雪季"}, /*expect_blocked=*/true);
+    // 2. 纯主世界右上角 HUD「沐雪季」（无阻断词）放行，不误触发奶油底清理。
+    run_case({"沐雪季"}, /*expect_blocked=*/false);
+}
