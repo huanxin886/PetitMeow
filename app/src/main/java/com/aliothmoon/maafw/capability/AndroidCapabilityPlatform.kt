@@ -654,11 +654,6 @@ class AndroidCapabilityPlatform(
             var prev: Bitmap? = null
             try {
                 when (mode) {
-                    "gold_ring" -> {
-                        val ratio = BitmapVisionUtils.goldRingRatio(cur)
-                        (ratio >= 0.55) to ratio
-                    }
-
                     "yellow_blob" -> {
                         val ratio = BitmapVisionUtils.yellowBlobRatio(cur)
                         (ratio >= 0.0025) to ratio
@@ -680,7 +675,7 @@ class AndroidCapabilityPlatform(
                     }
 
                     else -> throw IllegalArgumentException(
-                        "Invalid trigger '$trigger'; expected none|gold_ring|yellow_blob|brown_pill|frame_diff",
+                        "Invalid trigger '$trigger'; expected none|yellow_blob|brown_pill|frame_diff",
                     )
                 }
             } finally {

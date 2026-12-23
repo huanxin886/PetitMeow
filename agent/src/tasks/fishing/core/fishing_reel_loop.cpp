@@ -67,7 +67,6 @@ ReelResult run_reel_loop(TaskContext& ctx,
     }
 
     fishing_core::ReelModeState mode_state{};
-    mode_state.last_yellow_ripple_t = start_s;
     [[maybe_unused]] double reel_cap_ms_sum = 0.0;
     [[maybe_unused]] int reel_frames = 0;
     [[maybe_unused]] auto reel_outcome_str = [](ReelOutcome oc) noexcept -> const char* {
@@ -365,8 +364,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
         const fishing_core::EffectiveReelHotParams hot_reel =
             fishing_core::resolve_effective_reel_hot_params(*fishing_prof);
         const auto mode_ev = fishing_core::step_reel_mode_state(
-            mode_state, btn_vis, post_elapsed, post_cap_s,
-            hot_reel.confirm_min_s, hot_reel.confirm_fallback_s, rp.ordinary_ripple_lost_s);
+            mode_state, btn_vis, post_elapsed,
+            hot_reel.confirm_min_s, hot_reel.confirm_fallback_s);
         if (mode_ev == fishing_core::ReelModeLogEvent::SwitchedToPull) {
             detail::emit_info(ctx, "识别到拉线鱼状态（渔轮无黄色波动），启用持续拉线 + 红线延迟放拉控线");
         } else if (mode_ev == fishing_core::ReelModeLogEvent::SwitchedToOrdinary) {

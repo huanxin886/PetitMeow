@@ -489,6 +489,7 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
 
     double last_hit = -1e9;
     int ticks = 0;
+    detail::TransientCaptureTracker capture_tracker{};
     while (!bundle.stopped()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -505,8 +506,16 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
             }
         }
 
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+        Result<Image> cap = Result<Image>::failure("uninitialized");
+        std::string cap_err;
+        if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
+            ca != detail::TransientCaptureAction::Ok) {
+            if (joy.has_value()) joy->release_move();
+            if (ca == detail::TransientCaptureAction::Retry) continue;
+            res.ok = false;
+            res.message = "截屏失败: " + cap_err;
+            break;
+        }
         if (const int net_rc = explore::check_network_result(
                 ctx, bundle.network(), cap.value.view(), res, joy.has_value() ? &(*joy) : nullptr);
             net_rc < 0) {
@@ -524,6 +533,10 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
                 const auto er = bundle.execute_eat_synced(eat_policy, eat_now, false);
                 if (er.outcome == services::EatOutcome::AteRestored) ++res.eat_actions;
                 else if (er.outcome == services::EatOutcome::CaptureFailed) {
+                    if (capture_tracker.on_failure(ctx, "补食截屏失败", cap_err) ==
+                        detail::TransientCaptureAction::Retry) {
+                        continue;
+                    }
                     res.ok = false;
                     res.message = "补食截屏失败";
                     break;
@@ -533,8 +546,13 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
                     er.outcome != services::EatOutcome::PolicyDisabled &&
                     er.outcome != services::EatOutcome::NotNeeded &&
                     !er.hud_pre_blocked && !er.slot_hidden_deferred) {
-                    cap = ctx.frames->capture();
-                    if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+                    if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
+                        ca != detail::TransientCaptureAction::Ok) {
+                        if (ca == detail::TransientCaptureAction::Retry) continue;
+                        res.ok = false;
+                        res.message = "截屏失败: " + cap_err;
+                        break;
+                    }
                     bundle.reset_frame(cap.value.view());
                 }
             }
@@ -550,7 +568,15 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
                 const auto eo = explore::execute_yellow_catch_hold(
                     ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), is_bug, hit->center, label,
                     is_bug ? "auto_bug_catch" : "auto_tongs", cnt_ref, last_hit, /*warn_on_unconfirmed=*/true);
-                if (eo.capture_failed) { res.ok = false; res.message = label + "捕获确认截屏失败"; break; }
+                if (eo.capture_failed) {
+                    if (capture_tracker.on_failure(ctx, label + "捕获确认截屏失败", cap_err) ==
+                        detail::TransientCaptureAction::Retry) {
+                        continue;
+                    }
+                    res.ok = false;
+                    res.message = label + "捕获确认截屏失败";
+                    break;
+                }
                 if (eo.confirmed && !ctx.should_stop() && nav.active()) {
                     nav.notify_event_completed();
                     nav.publish_state(hit_status, std::nullopt, {}, false);
@@ -663,6 +689,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
     const double bias_s = static_cast<double>(cfg.replay_bias_ms) / 1000.0;
     const double started = ctx.clock->now_s();
     NetworkReconnectGuard net_guard{};
+    detail::TransientCaptureTracker capture_tracker{};
     while (!ctx.should_stop()) {
         if (cfg.max_songs > 0 && res.songs_completed >= cfg.max_songs) break;
         if (cfg.max_wait_s > 0.0 && (ctx.clock->now_s() - started) >= cfg.max_wait_s) break;
@@ -684,6 +711,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
             rhythm_audio.available() ? &rhythm_audio : nullptr,
             taken_card.has_value() ? &*taken_card : nullptr);
         if (rhythm_end == detail::RhythmSessionEnd::Completed) {
+            capture_tracker.reset();
             if (rhythm_song_card.ready()) (void)rhythm_song_card.take(ctx.clock->now_s());
             ++res.songs_completed;
             detail::emit_ok(ctx, "完成第 " + std::to_string(res.songs_completed) + " 曲（累计小节 " +
@@ -692,6 +720,11 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
             if (!ctx.should_stop()) ctx.clock->sleep_s(1.0);
         } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
             if (rhythm_song_card.ready()) (void)rhythm_song_card.take(ctx.clock->now_s());
+            std::string cap_err;
+            if (capture_tracker.on_failure(ctx, "节拍演奏截屏失败", cap_err) ==
+                detail::TransientCaptureAction::Retry) {
+                continue;
+            }
             res.ok = false;
             res.message = "节拍演奏截屏失败";
             break;
@@ -700,6 +733,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
             break;
         } else {
             if (!idle_frame.empty()) {
+                capture_tracker.reset();
                 if (rhythm_audio.available() && rhythm_song_card.ready()) {
                     if (auto card = rhythm_song_card.poll(
                             idle_frame.view(), ctx.clock->now_s(), *ctx.mapper, ctx.ocr)) {

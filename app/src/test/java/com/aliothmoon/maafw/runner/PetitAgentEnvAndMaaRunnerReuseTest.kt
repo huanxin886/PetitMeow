@@ -1,8 +1,15 @@
 package com.aliothmoon.maafw.runner
 
+import android.content.Context
+import com.aliothmoon.maafw.domain.AgentDefinition
+import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.ResourceDefinition
+import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.remote.canReuseLoadedAgents
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -278,6 +285,103 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
                 requestedResultDir = resultDir,
                 loadedPiEnv = envNightGamma,
                 requestedPiEnv = envWbStrong,
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+    }
+
+    @Test
+    fun `PETIT_NNAPI_PROBE_CACHE is injected non-empty, creates parent dir, propagates via resolveEffectivePiEnv, and invalidates reuse on change`() {
+        val piRoot = temp.newFolder("pi_nnapi_cache")
+        val mirrorRoot = temp.newFolder("pi_nnapi_mirror")
+        val noBackupDir = File(temp.root, "app_no_backup_nested")
+        val ctx = mockk<Context>(relaxed = true) {
+            every { noBackupFilesDir } returns noBackupDir
+        }
+
+        // 1. App 私有持久目录（noBackupFilesDir）自动确保父目录存在并生成固定文件名
+        val appCacheFile = PetitAgentEnv.ensureAppNnapiProbeCacheFile(ctx, piRoot)
+        assertTrue("Expected parent noBackupFilesDir to exist", appCacheFile != null && noBackupDir.isDirectory)
+        assertEquals(File(noBackupDir, PetitAgentEnv.NNAPI_PROBE_CACHE_FILE_NAME).absolutePath, appCacheFile!!.absolutePath)
+
+        // 2. 默认 build 始终非空注入 <piRoot>/cache/petit_nnapi_probe_cache.json；显式入参可覆盖为 App noBackupFilesDir
+        val defaultEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+        )
+        assertEquals(
+            PetitAgentEnv.nnapiProbeCacheFile(piRoot).absolutePath,
+            defaultEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE],
+        )
+        assertTrue(defaultEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE]!!.isNotBlank())
+
+        val appOverrideEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.ACCESSIBILITY,
+            runMode = RunMode.FOREGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            nnapiProbeCacheFile = appCacheFile.absolutePath,
+        )
+        assertEquals(appCacheFile.absolutePath, appOverrideEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE])
+
+        // 3. resolveEffectivePiEnv 在镜像模式下指向 effectivePiRoot/cache，避免特权进程触碰外部不可达目录
+        val plan = RunPlan(
+            projectName = "PetitMeow",
+            projectVersion = "0.4.0",
+            controller = ControllerDefinition(),
+            resource = ResourceDefinition("default", listOf("./resource")),
+            runConfigurationId = RunConfigurationId("cfg-nnapi"),
+            tasks = emptyList(),
+            agents = listOf(AgentDefinition("libpetit_agent.so", emptyList())),
+        )
+        val mirroredEnv = resolveEffectivePiEnv(
+            plan = plan,
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            localPiRoot = piRoot,
+            effectivePiRoot = mirrorRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            nnapiProbeCacheFile = PetitAgentEnv.nnapiProbeCacheFile(mirrorRoot).absolutePath,
+        )
+        assertEquals(
+            PetitAgentEnv.nnapiProbeCacheFile(mirrorRoot).absolutePath,
+            mirroredEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE],
+        )
+
+        // 4. 变更 PETIT_NNAPI_PROBE_CACHE 必须失效 Agent 复用，同路径则允许复用
+        val agents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = emptyList()))
+        val resultDir = File("/data/local/tmp/petit-run-results")
+        val altEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            nnapiProbeCacheFile = appCacheFile.absolutePath,
+        )
+        assertTrue(
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = defaultEnv,
+                requestedPiEnv = defaultEnv.toMap(),
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+        assertFalse(
+            "Changing PETIT_NNAPI_PROBE_CACHE must force agent restart",
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = defaultEnv,
+                requestedPiEnv = altEnv,
                 activeCount = agents.size,
                 allAlive = { true },
             ),

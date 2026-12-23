@@ -547,30 +547,6 @@ internal object BitmapVisionUtils {
     fun isCharcoalPillPixel(r: Int, g: Int, b: Int): Boolean =
         abs(b - 43) <= 18 && abs(g - 47) <= 18 && abs(r - 54) <= 18 && r >= g - 2 && g >= b - 3
 
-    /** 检测抛竿钮 (1136,546) 外圈 r=84 咬钩金环占比 */
-    fun goldRingRatio(bitmap: Bitmap): Double {
-        val sx = bitmap.width.toDouble() / UidMasker.REF_WIDTH
-        val sy = bitmap.height.toDouble() / UidMasker.REF_HEIGHT
-        val cx = CAST_BUTTON_X * sx
-        val cy = CAST_BUTTON_Y * sy
-        val radius = 84.0 * sy
-        val samples = 36
-        var hits = 0
-        for (i in 0 until samples) {
-            val angle = 2.0 * PI * i / samples
-            val px = (cx + radius * cos(angle)).roundToInt().coerceIn(0, bitmap.width - 1)
-            val py = (cy + radius * sin(angle)).roundToInt().coerceIn(0, bitmap.height - 1)
-            val c = bitmap.getPixel(px, py)
-            val r = Color.red(c)
-            val g = Color.green(c)
-            val b = Color.blue(c)
-            if (r >= 200 && g >= 155 && (r - b) >= 85 && (g - b) >= 50) {
-                hits++
-            }
-        }
-        return round4(hits.toDouble() / samples)
-    }
-
     /** 检测画面中部赶海钳/捕虫网亮黄水滴像素占比 */
     fun yellowBlobRatio(bitmap: Bitmap): Double {
         val x1 = (bitmap.width * 0.18).roundToInt().coerceIn(0, bitmap.width - 1)

@@ -1,5 +1,13 @@
 package io.github.huanxin886.petitmeow.core
 
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.StopSource
 import io.github.huanxin886.petitmeow.core.pi.ConfigMirrorWriteException
 import io.github.huanxin886.petitmeow.core.pi.MirrorRecoveryResult
 import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
@@ -785,5 +793,76 @@ class PiConfigHardeningTest {
         val sanitizedDeep = PiPipelineDeepMerger.sanitizeSensitiveSemanticFields(deep as JsonObject)
         assertTrue(sanitizedDeep.toString().contains("[REDACTED_DEPTH_LIMIT]"))
         assertFalse(sanitizedDeep.toString().contains("leaf"))
+    }
+
+    @Test
+    fun `config hard-reject codes map to explicit hint_keys instead of obs_err_unknown and verifyAckOrThrow still enforces ort spinning guard`() {
+        // 1. 保留 verifyAckOrThrow 对真实 ortAllowSpinningDisabled=false 的硬拒防线
+        val stamp = PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = "exec-ort-guard",
+            taskName = "PetitCoastalFishing",
+            entryNode = "PetitCoastalFishing",
+            mergedOverrides = emptyList(),
+        )
+        val badOrtAck = PiConfigAck(
+            sessionId = "exec-ort-guard",
+            taskName = "PetitCoastalFishing",
+            appliedConfigHash = stamp.configHash,
+            ortAllowSpinningDisabled = false,
+            schemaVersion = 1,
+        )
+        try {
+            PiPipelineDeepMerger.verifyAckOrThrow(stamp, badOrtAck)
+            fail("Expected PiConfigAckMismatchException when ortAllowSpinningDisabled == false")
+        } catch (ex: PiConfigAckMismatchException) {
+            assertEquals(PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION, ex.errorCode)
+        }
+
+        // 2. 全部配置/ACK 硬拒错误码在 ObservabilityErrorCode 中均为已注册已知码，绝不退化为 obs_err_unknown
+        val expectedHints = mapOf(
+            PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION to "obs_err_config_ort_spinning_violation",
+            PiConfigErrorCode.CONFIG_ACK_TIMEOUT to "obs_err_config_ack_timeout",
+            PiConfigErrorCode.CONFIG_ACK_HASH_MISMATCH to "obs_err_config_hash_mismatch",
+            PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH to "obs_err_config_hash_mismatch",
+            PiConfigErrorCode.CONFIG_ACK_REJECTED to "obs_err_config_ack_rejected",
+        )
+        for ((code, expectedHint) in expectedHints) {
+            val desc = ObservabilityErrorCode.describe(code)
+            assertTrue("Expected known observability error code for $code", desc.known)
+            assertEquals("config", desc.stage)
+            assertEquals("config", desc.module)
+            assertEquals(expectedHint, desc.userHintKey)
+            assertFalse("Must never fall back to obs_err_unknown for $code", desc.userHintKey == "obs_err_unknown")
+        }
+
+        // 3. 异步硬拒以 BUSINESS_FAILURE + COMPLETED_WITH_FAILURES 收口时，summary.txt 输出明确 hint_key 与 BUSINESS_FAILURE
+        val aggregator = RunProgressAggregator(appSessionId = "app-cfg-1", clock = { 10_000L })
+        aggregator.beginRun(
+            executionId = "exec-ort-guard",
+            plannedTasks = listOf(PlannedTaskSpec("inst-1", "PetitCoastalFishing", "海岸钓鱼")),
+        )
+        aggregator.onStopRequested("exec-ort-guard", StopSource.BUSINESS_FAILURE)
+        val ended = aggregator.endRun(
+            executionId = "exec-ort-guard",
+            requestedOutcome = SessionOutcome.COMPLETED_WITH_FAILURES,
+            stage = "config",
+            errorCode = PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION,
+        )
+        assertEquals(StopSource.BUSINESS_FAILURE, ended.stopSource)
+        assertEquals(SessionOutcome.FAILED, ended.sessionOutcome)
+        assertNotNull(ended.primaryFailure)
+        val primaryFailure = ended.primaryFailure!!
+        assertEquals(PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION, primaryFailure.errorCode)
+        assertEquals("obs_err_config_ort_spinning_violation", primaryFailure.userHintKey)
+
+        val summary = DiagnosticExportFormatter.renderSummaryText(
+            scope = DiagnosticExportScope.LatestFailure,
+            snapshot = ended,
+            events = emptyList(),
+            health = DiagnosticsHealth(),
+        )
+        assertTrue("summary.txt must report stop_source: BUSINESS_FAILURE:\n$summary", "stop_source: BUSINESS_FAILURE" in summary)
+        assertTrue("summary.txt must report explicit hint_key:\n$summary", "hint_key: obs_err_config_ort_spinning_violation" in summary)
+        assertFalse("summary.txt must not report obs_err_unknown:\n$summary", "obs_err_unknown" in summary)
     }
 }

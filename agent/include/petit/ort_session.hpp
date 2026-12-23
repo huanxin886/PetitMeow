@@ -87,6 +87,18 @@ struct InferenceConfig {
                                               bool is_x86_abi,
                                               bool env_disabled) noexcept;
 
+// Android NNAPI 设备类型常量（对应 NDK ANeuralNetworksDeviceType / DeviceTypeCode）。
+inline constexpr std::int32_t kNnapiDeviceTypeUnknown = 0;
+inline constexpr std::int32_t kNnapiDeviceTypeOther = 1;
+inline constexpr std::int32_t kNnapiDeviceTypeCpu = 2;
+inline constexpr std::int32_t kNnapiDeviceTypeGpu = 3;
+inline constexpr std::int32_t kNnapiDeviceTypeAccelerator = 4;
+
+// 判断单个 NNAPI 设备是否为可用硬件加速器：
+// 过滤名称包含 "nnapi-reference"（大小写不敏感）的软件参考实现，且当设备类型可用时排除纯 CPU 设备。
+[[nodiscard]] bool is_nnapi_hardware_device(std::string_view device_name,
+                                            std::optional<std::int32_t> device_type) noexcept;
+
 // 线程安全的一次性惰性布尔探针：构造期零副作用，首次 evaluate() 通过 std::call_once 执行探针并缓存结果。
 class LazyOnceBool {
 public:
@@ -114,6 +126,21 @@ private:
     mutable std::atomic<bool> value_{false};
     mutable std::atomic<bool> evaluated_{false};
 };
+
+// 组合动态环境开关与一次性底层硬件探针：
+// 1) 符号缺失或 env_disabled 为 true 时短路返回 false，绝不触发也不冻结底层硬件探针；
+// 2) 仅在符号存在且未禁用时通过 LazyOnceBool 一次性执行硬件探针并缓存底层能力；
+// 3) 运行期动态切换 env_disabled 时立即生效，无需重复加载系统库。
+template <typename HwProbeFn>
+[[nodiscard]] inline bool evaluate_nnapi_availability(bool append_symbol_found,
+                                                      bool env_disabled,
+                                                      const LazyOnceBool& hw_probe_cache,
+                                                      HwProbeFn&& hw_probe_fn) noexcept {
+    if (!append_symbol_found || env_disabled) {
+        return false;
+    }
+    return hw_probe_cache.evaluate(std::forward<HwProbeFn>(hw_probe_fn));
+}
 
 // 跨平台 ONNX Runtime C API (v17) 进程级动态加载单例。
 // 构造期仅通过 dlsym 检查 OrtSessionOptionsAppendExecutionProvider_Nnapi 符号存在性，
@@ -225,8 +252,11 @@ private:
     mutable std::mutex mutex_;
 };
 
-// 记录/查询最近一次 ORT 会话创建时禁用线程自旋（session.*_op.allow_spinning=0）的真实生效状态。
+// 查询进程级 ORT 线程自旋合规状态：
+// - 默认 true（尚未创建任何 ORT 会话，或全部已创建会话均成功关闭 session.*_op.allow_spinning=0）；
+// - 一旦任一会话真实禁用自旋失败，违约标记锁存为 true，本接口返回 false 供上层硬拦截。
 bool ort_allow_spinning_disabled() noexcept;
+std::uint64_t ort_sessions_created_count() noexcept;
 void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept;
 
 // MaaResource InferenceExecutionProvider 状态机转换结果（仅在设置成功时锁定 ep_applied）。

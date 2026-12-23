@@ -1724,7 +1724,15 @@
     <string name="diag_hint_a11y_pinch">無障礙前台模式對雙指縮放/視角手勢兼容性受系統限制。建議切換至 Shizuku 或 Root 虛擬屏，或手動調整相機縮放。</string>
     <string name="diag_hint_adb_input">系統攔截了模擬觸控輸入。請在開发者選項中開啟「USB 除錯（安全設定）」（部分機型需重启生效）。</string>
     <string name="diag_hint_agent_crash">原生 Agent 進程異常退出。請展開下方 stderr 尾部日誌，或匯出離线除錯 ZIP 回饋排查。</string>
+    <string name="diag_hint_config_validation">任務配置或推理執行環境校驗未通過（如配置回執逾時、參數雜湊不一致或 ONNX Runtime 執行緒自旋設定異常），已自動中止任務以防止誤操作。請核對任務配置並重新啟動任務，或匯出離線除錯 ZIP 排查。</string>
     <string name="diag_hint_template_not_found">畫面辨識逾時或未命中模板。請確認關閉護眼模式/智能分辨率，必要時前往實機校准頁微調點位與辨識框。</string>
+    <string name="run_log_config_hard_reject_ort">執行環境校驗失敗（%1$s）：ONNX 執行緒自旋保護未生效，已中止任務</string>
+    <string name="run_log_config_hard_reject_timeout">配置回執校驗逾時（%1$s）：Agent 未在時限內確認任務參數，已中止任務</string>
+    <string name="run_log_config_hard_reject_hash">配置參數一致性校驗失敗（%1$s）：已中止任務以防參數漂移</string>
+    <string name="run_log_config_hard_reject_detail">配置校驗未通過（%1$s）：%2$s，已中止任務</string>
+    <string name="run_log_config_hard_reject_generic">配置或執行環境校驗失敗（%1$s），已中止任務</string>
+    <string name="notification_event_run_config_failed">配置或執行環境校驗失敗</string>
+    <string name="notification_event_run_config_failed_body">任務已自動中止（錯誤碼：%1$s），請核對配置或重新啟動任務後重試</string>
     <string name="diag_hint_unknown">請結合下方脫敏日誌與「脫敏截圖」頁签定位異常節點，必要時一鍵匯出離线除錯 ZIP。</string>
     <string name="diag_copy_redacted">複製脫敏報告</string>
     <string name="diag_copied_redacted">已複製脫敏報告</string>

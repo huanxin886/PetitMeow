@@ -298,11 +298,12 @@ bool is_nnapi_disabled_by_env() noexcept {
 #ifdef __ANDROID__
 bool probe_android_nnapi_runtime_ready() noexcept {
 #if defined(__x86_64__) || defined(__i386__)
+    // 环境变量禁用由 OrtRuntime::nnapi_available() 入口动态检查，此处仅探测底层硬件 ABI 能力。
     return should_probe_android_nnapi(
-        /*append_symbol_found=*/true, /*is_x86_abi=*/true, is_nnapi_disabled_by_env());
+        /*append_symbol_found=*/true, /*is_x86_abi=*/true, /*env_disabled=*/false);
 #else
     if (!should_probe_android_nnapi(
-            /*append_symbol_found=*/true, /*is_x86_abi=*/false, is_nnapi_disabled_by_env())) {
+            /*append_symbol_found=*/true, /*is_x86_abi=*/false, /*env_disabled=*/false)) {
         return false;
     }
     int dlopen_flags = RTLD_LAZY | RTLD_LOCAL;
@@ -327,22 +328,67 @@ bool probe_android_nnapi_runtime_ready() noexcept {
     void* sym_model = ::dlsym(s_nn_handle, "ANeuralNetworksModel_create");
     void* sym_comp = ::dlsym(s_nn_handle, "ANeuralNetworksCompilation_create");
     void* sym_exec = ::dlsym(s_nn_handle, "ANeuralNetworksExecution_create");
+    void* sym_get_name = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getName");
+    void* sym_get_type = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getType");
     const bool core_syms_ok = (sym_get_count != nullptr && sym_get_dev != nullptr &&
                                sym_feat != nullptr && sym_model != nullptr &&
                                sym_comp != nullptr && sym_exec != nullptr);
     std::uint32_t device_count = 0u;
+    std::uint32_t hardware_device_count = 0u;
     if (core_syms_ok) {
         using GetDeviceCountFn = int (*)(std::uint32_t*);
-        GetDeviceCountFn fn = nullptr;
-        static_assert(sizeof(fn) == sizeof(sym_get_count), "function pointer size mismatch");
-        std::memcpy(&fn, &sym_get_count, sizeof(fn));
-        if (fn == nullptr || fn(&device_count) != 0) {
+        using GetDeviceFn = int (*)(std::uint32_t, void**);
+        using GetDeviceNameFn = int (*)(const void*, const char**);
+        using GetDeviceTypeFn = int (*)(const void*, std::int32_t*);
+        GetDeviceCountFn fn_count = nullptr;
+        GetDeviceFn fn_dev = nullptr;
+        GetDeviceNameFn fn_name = nullptr;
+        GetDeviceTypeFn fn_type = nullptr;
+        static_assert(sizeof(fn_count) == sizeof(sym_get_count), "function pointer size mismatch");
+        static_assert(sizeof(fn_dev) == sizeof(sym_get_dev), "function pointer size mismatch");
+        static_assert(sizeof(fn_name) == sizeof(sym_get_name), "function pointer size mismatch");
+        static_assert(sizeof(fn_type) == sizeof(sym_get_type), "function pointer size mismatch");
+        std::memcpy(&fn_count, &sym_get_count, sizeof(fn_count));
+        std::memcpy(&fn_dev, &sym_get_dev, sizeof(fn_dev));
+        if (sym_get_name != nullptr) std::memcpy(&fn_name, &sym_get_name, sizeof(fn_name));
+        if (sym_get_type != nullptr) std::memcpy(&fn_type, &sym_get_type, sizeof(fn_type));
+
+        if (fn_count == nullptr || fn_count(&device_count) != 0) {
             device_count = 0u;
+        } else if (device_count > 0u) {
+            if (fn_dev != nullptr && (fn_name != nullptr || fn_type != nullptr)) {
+                for (std::uint32_t i = 0; i < device_count; ++i) {
+                    void* dev = nullptr;
+                    if (fn_dev(i, &dev) != 0 || dev == nullptr) {
+                        continue;
+                    }
+                    std::string_view dev_name{};
+                    if (fn_name != nullptr) {
+                        const char* raw_name = nullptr;
+                        if (fn_name(dev, &raw_name) == 0 && raw_name != nullptr) {
+                            dev_name = raw_name;
+                        }
+                    }
+                    std::optional<std::int32_t> dev_type;
+                    if (fn_type != nullptr) {
+                        std::int32_t raw_type = kNnapiDeviceTypeUnknown;
+                        if (fn_type(dev, &raw_type) == 0) {
+                            dev_type = raw_type;
+                        }
+                    }
+                    if (is_nnapi_hardware_device(dev_name, dev_type)) {
+                        ++hardware_device_count;
+                    }
+                }
+            } else {
+                // 仅当设备名与设备类型两个可选符号同时缺失时保守回退按总数放行。
+                hardware_device_count = device_count;
+            }
         }
     }
     return OrtRuntime::is_nnapi_runtime_safe_for_abi(
         /*append_symbol_found=*/true, /*system_lib_loaded=*/true,
-        core_syms_ok, device_count, /*is_x86_abi=*/false);
+        core_syms_ok, hardware_device_count, /*is_x86_abi=*/false);
 #endif
 }
 #endif
@@ -406,6 +452,22 @@ bool should_probe_android_nnapi(bool append_symbol_found,
                                 bool is_x86_abi,
                                 bool env_disabled) noexcept {
     return append_symbol_found && !is_x86_abi && !env_disabled;
+}
+
+bool is_nnapi_hardware_device(std::string_view device_name,
+                              std::optional<std::int32_t> device_type) noexcept {
+    constexpr std::string_view kRefNeedle = "nnapi-reference";
+    if (device_name.size() >= kRefNeedle.size()) {
+        for (std::size_t i = 0; i + kRefNeedle.size() <= device_name.size(); ++i) {
+            if (common::ieq_ascii(device_name.substr(i, kRefNeedle.size()), kRefNeedle)) {
+                return false;
+            }
+        }
+    }
+    if (device_type.has_value() && *device_type == kNnapiDeviceTypeCpu) {
+        return false;
+    }
+    return true;
 }
 
 OrtRuntime& OrtRuntime::instance() {
@@ -500,13 +562,17 @@ bool OrtRuntime::nnapi_available() const noexcept {
     if (!nnapi_symbol_present()) {
         return false;
     }
-    return impl_->nnapi_runtime_probe.evaluate([]() noexcept {
+    return evaluate_nnapi_availability(
+        /*append_symbol_found=*/true,
+        is_nnapi_disabled_by_env(),
+        impl_->nnapi_runtime_probe,
+        []() noexcept {
 #ifdef __ANDROID__
-        return probe_android_nnapi_runtime_ready();
+            return probe_android_nnapi_runtime_ready();
 #else
-        return !is_nnapi_disabled_by_env();
+            return true;
 #endif
-    });
+        });
 }
 bool OrtRuntime::is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
                                                bool system_lib_loaded,
@@ -610,15 +676,22 @@ bool OrtSession::using_xnnpack() const noexcept {
 }
 
 namespace {
-std::atomic<bool> g_ort_allow_spinning_disabled{false};
+// 仅在实际创建 ORT 会话且 allow_spinning=0 设置失败时锁存违约；
+// 零会话冷启动态（纯视觉任务或 ACK 抢跑在 prepare_for_action 前发射）保持无违约，避免误杀。
+std::atomic<bool> g_ort_spinning_violation{false};
+std::atomic<std::uint64_t> g_ort_sessions_created{0};
 } // namespace
 
 bool ort_allow_spinning_disabled() noexcept {
-    return g_ort_allow_spinning_disabled.load(std::memory_order_acquire);
+    return !g_ort_spinning_violation.load(std::memory_order_acquire);
+}
+
+std::uint64_t ort_sessions_created_count() noexcept {
+    return g_ort_sessions_created.load(std::memory_order_acquire);
 }
 
 void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept {
-    g_ort_allow_spinning_disabled.store(disabled, std::memory_order_release);
+    g_ort_spinning_violation.store(!disabled, std::memory_order_release);
 }
 
 bool OrtSession::using_nnapi() const noexcept {
@@ -873,12 +946,22 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         created_impl->op_tracer_model_tag = common::normalize_op_tag(created_impl->model_name, "ort_model");
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (impl_) impl_->release();
+    const std::string created_model_name = created_impl->model_name;
     const bool spin_ok = created_impl->allow_spinning_disabled;
-    impl_ = std::move(created_impl);
-    loaded_flag_.store(impl_ && impl_->session != nullptr, std::memory_order_release);
-    g_ort_allow_spinning_disabled.store(spin_ok, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (impl_) impl_->release();
+        impl_ = std::move(created_impl);
+        loaded_flag_.store(impl_ && impl_->session != nullptr, std::memory_order_release);
+    }
+    const std::uint64_t created_seq = g_ort_sessions_created.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (!spin_ok) {
+        g_ort_spinning_violation.store(true, std::memory_order_release);
+        perception::onnx::ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Error,
+            "ORT 会话禁用线程自旋失败 (session.*_op.allow_spinning=0): model=" + created_model_name +
+                " session_seq=" + std::to_string(created_seq) + "，已锁存自旋违约标记");
+    }
     return Result<void>::success();
 }
 

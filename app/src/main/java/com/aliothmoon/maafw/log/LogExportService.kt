@@ -9,6 +9,8 @@ import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.privileged.BootDiagnosticEvent
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
+import com.aliothmoon.maafw.telemetry.AgentDiagTailBuffer
+import com.aliothmoon.maafw.telemetry.AgentDiagTailBus
 import com.aliothmoon.maafw.util.displayName
 import io.github.huanxin886.petitmeow.core.logging.AuthSnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
@@ -35,8 +37,11 @@ import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import timber.log.Timber
 import java.io.BufferedOutputStream
@@ -113,6 +118,8 @@ class LogExportService(
     private val nowProvider: () -> Long = System::currentTimeMillis,
     /** 可注入的 `getprop` 输出读取器，默认执行系统 `getprop` 并经 [UnifiedRedactor] 脱敏后写入。 */
     private val devicePropertiesProvider: () -> String? = ::collectSystemProperties,
+    /** 可注入的 `petit_agent` 诊断尾日志提供器，默认直连进程级 [AgentDiagTailBus]，导出前统一脱敏并限流 `<= 64 KiB` / 200 行。 */
+    private val agentDiagTailProvider: (executionId: String?) -> List<String> = AgentDiagTailBus::snapshotLines,
 ) {
 
     /**
@@ -587,6 +594,7 @@ class LogExportService(
             }
 
             // current_run / latest_failure 诊断包在存在明确 executionId 时精确附带对应轮次摘要，并附脱敏 app.log 尾部
+            var persistedRunReportRaw: String? = null
             if (scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
                 val rootDirs = roots()
                 val scopedExecId = snapshot.executionId?.trim()?.takeIf { it.isNotEmpty() }
@@ -604,6 +612,7 @@ class LogExportService(
                     } else {
                         runCatching {
                             val raw = runReport.readText(Charsets.UTF_8)
+                            persistedRunReportRaw = raw
                             val clean = redactLocalText(raw, dynamicSecrets)
                             putTextEntry(entryName, clean, "run_summary")
                         }.onFailure {
@@ -631,6 +640,36 @@ class LogExportService(
                             skippedUnreadableCount++
                             missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
                         }
+                    }
+                }
+            }
+
+            // 附带脱敏、有界（<= 200 行且 <= 64 KiB）的 petit_agent 模型/ORT/stderr 诊断尾日志，消除无日志盲区
+            if (scope != DiagnosticExportScope.AuthAndBoot) {
+                val scopedExecId = snapshot.executionId?.trim()?.takeIf { it.isNotEmpty() }
+                val memoryDiagLines = runCatching { agentDiagTailProvider(scopedExecId) }.getOrDefault(emptyList())
+                val persistedDiagLines = if (memoryDiagLines.isEmpty() && scopedExecId != null) {
+                    val rawJson = persistedRunReportRaw ?: LogExportCollector.collectLatestRunReport(roots(), scopedExecId)
+                        ?.let { file -> runCatching { file.readText(Charsets.UTF_8) }.getOrNull() }
+                    extractPersistedAgentDiagLines(rawJson)
+                } else {
+                    emptyList()
+                }
+                val effectiveDiagLines = if (memoryDiagLines.isNotEmpty()) memoryDiagLines else persistedDiagLines
+                val cleanDiagTail = AgentDiagTailBuffer.formatBoundedRedactedLog(
+                    lines = effectiveDiagLines,
+                    dynamicSecrets = dynamicSecrets,
+                )
+                if (cleanDiagTail.isNotEmpty()) {
+                    val entryName = AGENT_DIAG_TAIL_ENTRY
+                    val estimated = (cleanDiagTail.toByteArray(Charsets.UTF_8).size * DEFAULT_TEXT_RATIO * RATIO_MARGIN)
+                        .toLong()
+                        .coerceAtLeast(1L)
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        putTextEntry(entryName, cleanDiagTail, "agent_diag")
                     }
                 }
             }
@@ -1031,6 +1070,7 @@ class LogExportService(
         const val DEVICE_INFO_ENTRY = "device_info.txt"
         const val SKIPPED_ENTRY = "export_skipped.txt"
         const val DIAGNOSTICS_INDEX_ENTRY = "diagnostics_index.json"
+        const val AGENT_DIAG_TAIL_ENTRY = "agent_diag_tail.log"
         const val MIME_ZIP = "application/zip"
         const val BUFFER_SIZE = 8 * 1024
         val TEXT_EXTENSIONS = setOf("log", "txt", "json", "jsonl")
@@ -1058,6 +1098,25 @@ class LogExportService(
                 dynamicSecrets = dynamicSecrets,
                 dynamicSecretMask = SECRET_MASK,
             )
+
+        /** 跨进程重启后内存环形缓冲为空时，从已落盘的 `runs/<id>/report.json` 兜底还原 `agent_diag_tail` / `stderr_tail`。 */
+        private fun extractPersistedAgentDiagLines(rawReportJson: String?): List<String> {
+            if (rawReportJson.isNullOrBlank()) return emptyList()
+            val root = runCatching { INDEX_JSON.parseToJsonElement(rawReportJson) as? JsonObject }.getOrNull()
+                ?: return emptyList()
+            fun readStringArray(key: String): List<String> =
+                (root[key] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    .orEmpty()
+            val diag = readStringArray("agent_diag_tail")
+            val stderr = readStringArray("stderr_tail").map { line ->
+                if (line.startsWith("[stderr]")) line else "[stderr] $line"
+            }
+            if (diag.isEmpty()) return stderr
+            if (stderr.isEmpty()) return diag
+            val seen = diag.toHashSet()
+            return diag + stderr.filterNot { it in seen }
+        }
 
         private fun collectSystemProperties(): String? {
             val process = Runtime.getRuntime().exec("getprop")

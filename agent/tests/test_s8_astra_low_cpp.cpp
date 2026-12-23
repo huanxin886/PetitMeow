@@ -117,8 +117,21 @@ void test_02_10_allow_spinning_ack_reflects_real_state() {
     const std::string param =
         R"({"_petit_stamp":{"sessionId":"s1","taskName":"PetitTest","configHash":"cfg123"}})";
 
+    // 回归测试：冷启动零 ORT 会话态（尚未创建任何会话）不得误报自旋违约，
+    // 确保零模型任务与 ACK 抢跑在 prepare_for_action 前发射的任务不会触发 CONFIG_ORT_SPINNING_VIOLATION 秒停。
+    check(petit::ort_sessions_created_count() == 0u, "02-10 cold-start zero ORT sessions created");
+    check(petit::ort_allow_spinning_disabled(), "02-10 cold-start default allow_spinning_disabled is true");
+    const auto ack_cold = petit::coastal::format_pi_config_ack_line("PetitTest", param);
+    check(ack_cold.has_value() &&
+              ack_cold->find("\"ortAllowSpinningDisabled\":true") != std::string::npos,
+          "02-10 cold-start pi ACK reports ortAllowSpinningDisabled:true");
+    const auto ack_v2_cold = petit::coastal::evaluate_generic_config_ack_v2("PetitTest", param);
+    check(ack_v2_cold.ack_line.find("\"ortAllowSpinningDisabled\":true") != std::string::npos,
+          "02-10 cold-start generic v2 ACK reports ortAllowSpinningDisabled:true");
+
+    // 显式模拟真实违约（锁存自旋违约标记）后，必须输出 false 供上层硬拦截。
     petit::set_ort_allow_spinning_disabled_for_test(false);
-    check(!petit::ort_allow_spinning_disabled(), "02-10 state getter returns false");
+    check(!petit::ort_allow_spinning_disabled(), "02-10 state getter returns false on latched violation");
     const auto ack_false = petit::coastal::format_pi_config_ack_line("PetitTest", param);
     check(ack_false.has_value() &&
               ack_false->find("\"ortAllowSpinningDisabled\":false") != std::string::npos,
@@ -127,8 +140,9 @@ void test_02_10_allow_spinning_ack_reflects_real_state() {
     check(ack_v2_false.ack_line.find("\"ortAllowSpinningDisabled\":false") != std::string::npos,
           "02-10 generic v2 ACK reports ortAllowSpinningDisabled:false");
 
+    // 复位无违约态后恢复 true，且不向后续测试残留违约污染。
     petit::set_ort_allow_spinning_disabled_for_test(true);
-    check(petit::ort_allow_spinning_disabled(), "02-10 state getter returns true");
+    check(petit::ort_allow_spinning_disabled(), "02-10 state getter returns true after reset");
     const auto ack_true = petit::coastal::format_pi_config_ack_line("PetitTest", param);
     check(ack_true.has_value() &&
               ack_true->find("\"ortAllowSpinningDisabled\":true") != std::string::npos,
@@ -136,8 +150,6 @@ void test_02_10_allow_spinning_ack_reflects_real_state() {
     const auto ack_v2_true = petit::coastal::evaluate_generic_config_ack_v2("PetitTest", param);
     check(ack_v2_true.ack_line.find("\"ortAllowSpinningDisabled\":true") != std::string::npos,
           "02-10 generic v2 ACK reports ortAllowSpinningDisabled:true");
-
-    petit::set_ort_allow_spinning_disabled_for_test(false);
 }
 
 class FailingClickBackend : public petit::ITouchBackend {

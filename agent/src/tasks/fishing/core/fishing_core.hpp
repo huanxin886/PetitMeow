@@ -89,7 +89,7 @@ void emit_settled_fish_catch_metric(TaskContext& ctx, std::string_view task, std
                                     int casts, int catches, int red_events, int eats, int escaped,
                                     int bite_timeouts, int reel_timeouts, int timeouts, double duration_s);
 
-void emit_wait_bite_metric(TaskContext& ctx, double gate_ms, double gold_ratio, double bite_cc,
+void emit_wait_bite_metric(TaskContext& ctx, double gate_ms, double bite_cc,
                            double fps, bool gate_triggered, bool safety_refine);
 void emit_reel_metric(TaskContext& ctx, bool locked, int roi_px, bool has_red, double fps);
 double resolve_patrol_effective_minutes(const PatrolFishingConfig& cfg) noexcept;
@@ -174,6 +174,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx, const PatrolFishingConfi
                                       PatrolSessionStats* session_stats = nullptr, bool is_gold_shadow = false,
                                       bool strict_pond_result = false, bool already_bitten = false,
                                       bool allow_visual_toast_fallback = false, double max_post_wait_s = 1.20,
-                                      bool fast_bite = false);
+                                      bool fast_bite = false,
+                                      const ImageView& pre_calm_button_baseline = {});
 
 } // namespace petit::fishing_core

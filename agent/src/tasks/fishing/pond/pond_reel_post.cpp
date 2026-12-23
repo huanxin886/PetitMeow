@@ -31,7 +31,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         std::optional<Point> real_float;
         std::optional<Point> candidate;
         const auto pre_release = aim.last_frame.view();
-        // 瞄准阶段角色原地未动，若 confirmed_scene 水面有效直接复用，省去抛竿后 400ms 冗余 ONNX 分割并提前启动早咬黄波监视。
+        // 瞄准阶段角色原地未动，若 confirmed_scene 水面有效直接复用，省去抛竿后 400ms 冗余 ONNX 分割并提前启动早咬黄钩图标监视。
         const detail::PondSceneSegment owned_old_scene =
             pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(pre_release);
         const detail::PondSceneSegment& old_scene =
@@ -42,6 +42,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                          confirmed_route.feet, aim.final_bobber, &nav_profile);
         old_floats.insert(old_floats.end(), earlier.begin(), earlier.end());
         Image previous = aim.last_frame.clone();
+        Image early_calm_baseline = aim.last_frame.clone();
         Image last_poll_frame;
 
         // 缩短前置抬竿盲等并在浮漂确认窗口并发运行高速黄钩气泡检测，早咬钩可即时中断浮漂确认直接提竿。
@@ -81,6 +82,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期黄钩咬钩图标，直接提竿收线");
                 break;
             }
+            // 未触发早咬的冷静帧持续更新为收线基线，避免早咬直入收线时因缺少基线被黄昏暖光误判普通鱼连点。
+            early_calm_baseline = cast_frame.value.clone();
 
             const double since_cast_s = now_confirm_s - confirm_start_s;
             if (since_cast_s >= kFloatDetectStartS &&
@@ -161,7 +164,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           start_s, escaped, timeouts, early_bite_hit,
                                           tuning.allow_visual_toast_catch_fallback,
                                           tuning.post_reel_wait_s,
-                                          tuning.fast_bite);
+                                          tuning.fast_bite,
+                                          early_calm_baseline.view());
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
                 pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());

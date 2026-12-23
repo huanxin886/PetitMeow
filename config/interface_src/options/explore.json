@@ -138,7 +138,7 @@
   "Explore_EnableAutoReel": {
     "$kind": "switch",
     "label": "自动提竿收线",
-    "description": "手动抛竿后自动识别咬钩金光并脉冲控线收竿。",
+    "description": "手动抛竿后自动识别黄钩咬钩图标并脉冲控线收竿。",
     "node": "PetitExplorationAssist",
     "param": "enable_auto_reel"
   },

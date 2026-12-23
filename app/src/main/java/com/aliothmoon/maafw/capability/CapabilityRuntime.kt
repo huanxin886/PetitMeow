@@ -497,12 +497,14 @@ object CapabilityFactory {
                     val presetRes = appSettings.resolutionPreset.value.resolution
                     PetitAgentEnv.resolveDisplayShortSide(presetRes.width, presetRes.height)
                 }
+                val resolvedPiRoot = piRootProvider()
                 PetitAgentEnv.build(
                     backend = backend,
                     runMode = runMode,
-                    piRoot = piRootProvider(),
+                    piRoot = resolvedPiRoot,
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
                     inferenceEp = appSettings.aiInferenceEp.value,
+                    nnapiProbeCacheFile = PetitAgentEnv.ensureAppNnapiProbeCacheFile(appContext, resolvedPiRoot)?.absolutePath,
                     displayDpi = effectiveDpi,
                     displayShortSide = effectiveShortSide,
                     fishDetLut = appSettings.fishDetLutConfigSnapshot(),

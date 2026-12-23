@@ -1,13 +1,17 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "petit/common/runtime/error.hpp"
@@ -77,6 +81,79 @@ struct ProbeRunOutput {
 
 // 可注入后端推理回调，使宿主机单测可 100% 覆测 NNAPI 通过/误差超标/慢于 XNNPACK/崩溃回退全分支。
 using ProbeBackendRunner = std::function<Result<ProbeRunOutput>()>;
+
+// 将单次会话构建/复用推理/显式释放包装为 ProbeBackendRunner：
+// 每个候选 EP 严格仅创建 1 个会话并复用跑完全部 warmup + iters 计时轮次，
+// 跑满 expected_runs 或遇错立即释放会话，避免重复建毁开销与双会话峰值内存并存。
+template <typename SessionHandle, typename CreateFn, typename RunFn, typename ResetFn>
+[[nodiscard]] ProbeBackendRunner make_reused_probe_runner(int expected_runs,
+                                                          CreateFn&& create_fn,
+                                                          RunFn&& run_fn,
+                                                          ResetFn&& reset_fn) {
+    struct SharedState {
+        int remaining_runs = 1;
+        bool initialized = false;
+        bool init_ok = false;
+        bool released = false;
+        ErrorCode init_err_code = ErrorCode::ModelLoadFailed;
+        std::string init_err;
+        SessionHandle handle{};
+        std::decay_t<CreateFn> create;
+        std::decay_t<RunFn> run;
+        std::decay_t<ResetFn> reset;
+
+        SharedState(int runs, CreateFn&& c, RunFn&& r, ResetFn&& rs)
+            : remaining_runs(std::max(1, runs)),
+              create(std::forward<CreateFn>(c)),
+              run(std::forward<RunFn>(r)),
+              reset(std::forward<ResetFn>(rs)) {}
+
+        void release_once() noexcept {
+            if (!released) {
+                released = true;
+                reset(handle);
+            }
+        }
+
+        ~SharedState() { release_once(); }
+    };
+
+    auto state = std::make_shared<SharedState>(
+        expected_runs,
+        std::forward<CreateFn>(create_fn),
+        std::forward<RunFn>(run_fn),
+        std::forward<ResetFn>(reset_fn));
+
+    return [state = std::move(state)]() mutable -> Result<ProbeRunOutput> {
+        if (!state->initialized) {
+            state->initialized = true;
+            auto init_res = state->create(state->handle);
+            if (!init_res.ok()) {
+                state->init_ok = false;
+                state->init_err_code = init_res.code;
+                state->init_err = std::move(init_res.error);
+                state->release_once();
+                return Result<ProbeRunOutput>::failure(state->init_err_code, state->init_err);
+            }
+            state->init_ok = true;
+        }
+        if (!state->init_ok) {
+            return Result<ProbeRunOutput>::failure(state->init_err_code, state->init_err);
+        }
+        if (state->released) {
+            return Result<ProbeRunOutput>::failure(ErrorCode::ModelInferFailed,
+                                                   "probe session already released");
+        }
+        auto run_res = state->run(state->handle);
+        if (state->remaining_runs > 0) {
+            --state->remaining_runs;
+        }
+        if (!run_res.ok() || run_res.value.tensor.empty() || state->remaining_runs <= 0) {
+            state->release_once();
+        }
+        return run_res;
+    };
+}
 
 // 轻量持久化 NNAPI 自检缓存（原子 tmp -> rename 落盘，严禁静默破坏或丢失）。
 class NnapiProbeCache {

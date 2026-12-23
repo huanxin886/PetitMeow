@@ -427,6 +427,49 @@ inline void sleep_until_deadline(IClock* clock, double next_deadline_s) {
     common::sleep_until_deadline(clock, next_deadline_s);
 }
 
+// 持续性常驻任务连续截屏失败/空帧容错器：
+// 单次偶发截屏失败或空帧时短退避重试，连续达到上限才判 CaptureFailed；任意有效帧立即清零计数。
+enum class TransientCaptureAction { Ok, Retry, Abort };
+
+struct TransientCaptureTracker {
+    static constexpr int kDefaultMaxConsecutiveFailures = 3;
+    static constexpr double kDefaultRetryBackoffS = 0.12;
+
+    int max_consecutive_failures = kDefaultMaxConsecutiveFailures;
+    double retry_backoff_s = kDefaultRetryBackoffS;
+    int consecutive_failures = 0;
+
+    void reset() noexcept { consecutive_failures = 0; }
+
+    TransientCaptureAction on_failure(TaskContext& ctx,
+                                      std::string_view raw_error,
+                                      std::string& out_error) {
+        out_error = raw_error.empty() ? std::string("截屏返回空帧") : std::string(raw_error);
+        if (ctx.should_stop()) return TransientCaptureAction::Abort;
+        ++consecutive_failures;
+        if (consecutive_failures < max_consecutive_failures) {
+            emit_warn(ctx, "偶发截屏失败/空帧（第 " + std::to_string(consecutive_failures) + "/" +
+                               std::to_string(max_consecutive_failures) + " 次：" + out_error +
+                               "），" + std::to_string(static_cast<int>(std::lround(retry_backoff_s * 1000.0))) +
+                               "ms 后重试");
+            if (ctx.clock != nullptr && retry_backoff_s > 0.0) {
+                ctx.clock->sleep_s(retry_backoff_s);
+            }
+            return ctx.should_stop() ? TransientCaptureAction::Abort : TransientCaptureAction::Retry;
+        }
+        return TransientCaptureAction::Abort;
+    }
+
+    TransientCaptureAction capture(TaskContext& ctx, Result<Image>& out_cap, std::string& out_error) {
+        out_cap = ctx.frames->capture();
+        if (out_cap.ok() && !out_cap.value.empty()) {
+            consecutive_failures = 0;
+            return TransientCaptureAction::Ok;
+        }
+        return on_failure(ctx, out_cap.ok() ? std::string_view{} : std::string_view(out_cap.error), out_error);
+    }
+};
+
 // 空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（纯触控适配移动端）。
 struct HudFootprintsClaimState {
     double cooldown_until = -1e9;

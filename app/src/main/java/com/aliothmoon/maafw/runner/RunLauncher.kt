@@ -402,8 +402,10 @@ class RunLauncher(
             PiConfigAckBus.attachHardRejectHandler(ctx.executionId) { event ->
                 val code = event.errorCode ?: PiConfigErrorCode.CONFIG_ACK_REJECTED
                 Timber.e("Config ACK hard-reject [%s] on %s: %s", code, ctx.executionId, event.reason)
-                journal.warn(ctx.executionId, uiTextFromFramework("[$code] ${event.reason}"))
+                journal.error(ctx.executionId, formatConfigHardRejectMessage(code, event.reason))
                 if (abortRequested.compareAndSet(false, true)) {
+                    // 立即锁定 BUSINESS_FAILURE 停止来源，防止异步停机与后续取消回调竞态误报为「已手动停止」
+                    journal.recordStopRequested(ctx.executionId, StopOrigin.BUSINESS_FAILURE)
                     scope.launch(releaseDispatcher) {
                         runCatching {
                             runnerPort.stopForFailure(
@@ -862,6 +864,25 @@ class RunLauncher(
 
     companion object {
         const val CONFIG_PREFLIGHT_PRECHECK_ID = "s1-config-preflight"
+
+        internal fun formatConfigHardRejectMessage(errorCode: String, reason: String): UiText {
+            val cleanCode = errorCode.trim().ifBlank { PiConfigErrorCode.CONFIG_ACK_REJECTED }
+            val cleanReason = reason.trim()
+            return when (cleanCode) {
+                PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION ->
+                    uiTextOf(R.string.run_log_config_hard_reject_ort, cleanCode)
+                PiConfigErrorCode.CONFIG_ACK_TIMEOUT ->
+                    uiTextOf(R.string.run_log_config_hard_reject_timeout, cleanCode)
+                PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+                PiConfigErrorCode.CONFIG_ACK_HASH_MISMATCH,
+                -> uiTextOf(R.string.run_log_config_hard_reject_hash, cleanCode)
+                else -> if (cleanReason.isNotEmpty()) {
+                    uiTextOf(R.string.run_log_config_hard_reject_detail, cleanCode, cleanReason)
+                } else {
+                    uiTextOf(R.string.run_log_config_hard_reject_generic, cleanCode)
+                }
+            }
+        }
 
         private const val RELEASE_TIMEOUT_MS = 10_000L
 

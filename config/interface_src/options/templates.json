@@ -84,7 +84,7 @@
     "fishing_bite_timeout_s": {
       "$kind": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
       "node": "${node}",
       "param": "bite_timeout_s",
       "input_label": "等咬超时秒数（8–40）",

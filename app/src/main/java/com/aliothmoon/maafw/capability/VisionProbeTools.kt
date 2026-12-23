@@ -89,7 +89,7 @@ internal fun buildVisionProbeTools(platform: CapabilityPlatform): List<Capabilit
     ),
     CapabilityTool(
         name = "detect_game_state",
-        description = "Summarize single-frame game state (dialogue, choices, text modal, pickup pills, jump, sprint, bite/gold ring, catch icons, bobber, food, beacon, incoming call, ocean/river) via --probe.",
+        description = "Summarize single-frame game state (dialogue, choices, text modal, pickup pills, jump, sprint, bite icon, catch icons, bobber, food, beacon, incoming call, ocean/river) via --probe.",
         category = ToolCategory.VISION_AND_OCR,
         tier = PermissionTier.VIRTUAL_DISPLAY_CONTROL,
         inputSchema = schemaObject(
@@ -101,7 +101,7 @@ internal fun buildVisionProbeTools(platform: CapabilityPlatform): List<Capabilit
     ),
     CapabilityTool(
         name = "capture_burst_frames",
-        description = "Capture 2..20 consecutive frames to mcp_captures/ (UID masked by default) with optional transient event trigger (gold_ring|yellow_blob|brown_pill|frame_diff).",
+        description = "Capture 2..20 consecutive frames to mcp_captures/ (UID masked by default) with optional transient event trigger (yellow_blob|brown_pill|frame_diff).",
         category = ToolCategory.VIRTUAL_DISPLAY,
         tier = PermissionTier.VIRTUAL_DISPLAY_CONTROL,
         inputSchema = schemaObject(
@@ -110,7 +110,7 @@ internal fun buildVisionProbeTools(platform: CapabilityPlatform): List<Capabilit
                 "interval_ms" to propInt("Interval between frames in ms (50..1000, default 150).", min = 50, max = 1000),
                 "trigger" to propString(
                     "Optional trigger metric.",
-                    listOf("none", "gold_ring", "yellow_blob", "brown_pill", "frame_diff"),
+                    listOf("none", "yellow_blob", "brown_pill", "frame_diff"),
                 ),
                 "timeout_s" to propNumber("Overall burst timeout in seconds (1..15, default 10).", min = 1.0, max = 15.0),
                 "mask_uid" to propBool("Mask bottom-right UID corner (default true)."),
@@ -306,8 +306,8 @@ private suspend fun executeCaptureBurstFrames(
     val intervalMs = args.optInt("interval_ms", 150) ?: 150
     require(intervalMs in 50..1000) { "interval_ms must be in 50..1000" }
     val trigger = (args.optString("trigger") ?: "none").lowercase(Locale.ROOT)
-    require(trigger in setOf("none", "gold_ring", "yellow_blob", "brown_pill", "frame_diff")) {
-        "trigger must be none|gold_ring|yellow_blob|brown_pill|frame_diff"
+    require(trigger in setOf("none", "yellow_blob", "brown_pill", "frame_diff")) {
+        "trigger must be none|yellow_blob|brown_pill|frame_diff"
     }
     val timeoutS = args.optDouble("timeout_s", 10.0) ?: 10.0
     require(timeoutS in 1.0..15.0) { "timeout_s must be in 1.0..15.0" }

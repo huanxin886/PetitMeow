@@ -171,14 +171,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                    " 轮海岸赶海（车道偏移 " + std::to_string(static_cast<int>(lane_offset)) + "px）");
 
         OceanSide side = OceanSide::None;
-        double last_bg_ocr_t = -1e9;
-        double skip_pickup_until = -1e9;
-        double last_tongs_t = -1e9;
-        double last_sal_t = -1e9;
-        double last_sal_log_t = -1e9;
+        double last_bg_ocr_t = -1e9, skip_pickup_until = -1e9, last_tongs_t = -1e9, last_sal_t = -1e9, last_sal_log_t = -1e9;
         double last_motion_t = ctx.clock->now_s();
-        int stall_ticks = 0;
-        int lost_streak = 0;
+        int stall_ticks = 0, lost_streak = 0;
+        detail::TransientCaptureTracker capture_tracker{};
         Image prev_frame;
         explore::NavMotionTracker nav_track(&nav, cycle_start);
         int nav_recovery_stalls = 0;
@@ -230,12 +226,15 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             PETIT_OP_ROUND(ctx);
             PETIT_OP_SPAN(common::OpCategory::Action, "patrol_pickup");
             auto cap = ctx.frames->capture();
-            if (!cap.ok()) {
-                res.ok = false;
-                res.message = "截屏失败: " + cap.error;
-                cycle_interrupted = true;
-                break;
+            if (!cap.ok() || cap.value.empty()) {
+                stick.release_move();
+                nav_track.reset(ctx.clock->now_s());
+                std::string cap_err;
+                const auto sv_err = cap.ok() ? std::string_view{} : std::string_view(cap.error);
+                if (capture_tracker.on_failure(ctx, sv_err, cap_err) == detail::TransientCaptureAction::Retry) continue;
+                res.ok = false; res.message = "截屏失败: " + cap_err; cycle_interrupted = true; break;
             }
+            capture_tracker.reset();
             const ImageView fv = cap.value.view();
             // 绑定单帧共享感知缓存：同帧 coastal_seg 与 beach_seg 复用唯一一次 320x192 降采样，离拍自动 detach_frame。
             tick_fp.reset_for_frame(fv, ++frame_seq);

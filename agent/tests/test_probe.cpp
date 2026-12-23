@@ -755,10 +755,11 @@ PETIT_TEST(ProbeRunnerSixOpsAndCliExitCodes) {
                  "ok", "has_dialogue_bubble", "choice_pill_count", "waiting_dots",
                  "dialogue_hit_kind", "has_text_input_modal", "pickup_hit",
                  "has_jump_prompt", "is_sprinting", "has_bite_icon",
-                 "cast_gold_ring_ratio", "has_cast_gold_ring", "yellow_catch",
-                 "bobber", "food", "beacon", "incoming_call", "ocean", "river"}) {
+                 "yellow_catch", "bobber", "food", "beacon", "incoming_call", "ocean", "river"}) {
             EXPECT_TRUE(b.contains(key));
         }
+        EXPECT_FALSE(b.contains("cast_gold_ring_ratio"));
+        EXPECT_FALSE(b.contains("has_cast_gold_ring"));
         EXPECT_TRUE(b.find("has_dialogue_bubble")->as_bool());
         EXPECT_TRUE(b.find("pickup_hit")->is_object());
         EXPECT_TRUE(b.find("pickup_hit")->find("dark_pill_count")->as_int() >= 1);

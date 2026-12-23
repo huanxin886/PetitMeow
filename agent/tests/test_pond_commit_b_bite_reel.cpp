@@ -14,6 +14,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/fishing_audio.hpp"
 #include "petit/fishing_tuning_profile.hpp"
+#include "petit/food_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/pond.hpp"
@@ -796,6 +797,362 @@ PETIT_TEST(Run92_ZeroKnockRetract_DetectsYellowHookRaceAndReturnsBite) {
     double last_call = 0.0;
     const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
     EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+}
+
+namespace {
+
+class ResultLambdaFrames : public IFrameSource {
+public:
+    explicit ResultLambdaFrames(std::function<Result<Image>(int)> fn) : fn_(std::move(fn)) {}
+    Result<Image> capture() override { return fn_(++idx_); }
+    int count() const { return idx_; }
+
+private:
+    std::function<Result<Image>(int)> fn_;
+    int idx_ = 0;
+};
+
+void stamp_zero_hunger_for_resilience(Image& img, const CoordMapper& mapper) {
+    const auto hroi = mapper.roi("hunger_zero");
+    for (int y = 2; y < 18; ++y) {
+        for (int x = 1; x < 13; ++x) {
+            if (x < 3 || x >= 11 || y < 4 || y >= 16) {
+                img.set_bgr(hroi.x + 10 + x, hroi.y + 6 + y, 20, 140, 245);
+            }
+        }
+    }
+}
+
+void draw_catch_toast_for_resilience(Image& img, const CoordMapper& mapper) {
+    const Rect r = mapper.roi("catch_toast").clamped(img.width(), img.height());
+    if (r.empty()) return;
+    img.fill_rect_bgr(r, 28, 32, 38);
+    img.fill_rect_bgr({r.x + 12, r.y + r.h / 3, std::max(16, r.w / 2), std::max(8, r.h / 4)}, 242, 244, 248);
+}
+
+Image make_sunset_static_yellow_frame() {
+    // 构造黄昏暖金背景：右下按钮四象限本身就有高饱和暖黄静态光斑（无基线会误判 has_yellow_ripple=true）。
+    Image img(1280, 720, 3);
+    img.fill_bgr(70, 115, 165);
+    draw_yellow_ripple_button(img);
+    return img;
+}
+
+} // namespace
+
+PETIT_TEST(AutoReel_ResilientOnEatCircuitBrokenNoFoodAndTransientCaptureFailures) {
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
+
+    // 1. 补食熔断（CircuitBroken）不得中止 PetitAutoReel 常驻主循环：本轮停用补食并继续监听成功上鱼。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        FoodVision food;
+        // 连续 3 次误开直接进入熔断态，确保 run_safe_eat_guarded 返回 EatOutcome::CircuitBroken。
+        (void)food.bag_backoff().record_opening();
+        (void)food.bag_backoff().record_opening();
+        EXPECT_TRUE(food.bag_backoff().record_opening());
+
+        int stage = 0; // 0=空闲饥饿触发补食熔断 -> 1=抛竿咬钩 -> 2=收线中 -> 3=弹出渔获并恢复空闲
+        double reel_t0 = -1.0;
+        std::vector<std::string> logs;
+        LambdaHudProbe hud([&]() { return stage == 0 || stage == 3; });
+        ResultLambdaFrames frames([&](int idx) -> Result<Image> {
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            if (idx <= 3) {
+                stage = 0;
+                stamp_zero_hunger_for_resilience(img, mapper);
+                return Result<Image>::success(std::move(img));
+            }
+            if (stage == 0) {
+                stage = 1;
+                draw_bite_yellow_hook_icon(img, mapper);
+                return Result<Image>::success(std::move(img));
+            }
+            if (reel_t0 < 0.0) reel_t0 = clock.now_s();
+            if ((clock.now_s() - reel_t0) < 0.90) {
+                stage = 2;
+                draw_white_reel_spool(img);
+                if ((clock.now_s() - reel_t0) >= 0.45) draw_catch_toast_for_resilience(img, mapper);
+            } else {
+                stage = 3;
+                draw_catch_toast_for_resilience(img, mapper);
+            }
+            return Result<Image>::success(std::move(img));
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        AutoReelConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.auto_eat = true;
+        cfg.ocr_catch_name = false;
+        cfg.max_idle_s = 10.0;
+        const auto r = run_auto_reel(ctx, cfg);
+        EXPECT_EQ(r.reason, FishingStopReason::CompletedMaxCasts);
+        EXPECT_EQ(r.total_catches, 1);
+        bool saw_eat_pause_warn = false;
+        for (const auto& l : logs) {
+            if (l.find("暂停自动补食") != std::string::npos) saw_eat_pause_warn = true;
+        }
+        EXPECT_TRUE(saw_eat_pause_warn);
+    }
+
+    // 2. 偶发 1~2 次截屏失败/空帧自动短退避恢复并清零计数；连续 3 次失败才判 CaptureFailed 退出。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        bool in_idle = false;
+        double reel_t0 = -1.0;
+        LambdaHudProbe hud([&]() { return in_idle; });
+        ResultLambdaFrames frames([&](int idx) -> Result<Image> {
+            if (idx == 1 || idx == 2) return Result<Image>::failure("transient_err");
+            if (idx == 4 || idx == 5) return Result<Image>::success(Image{}); // 连续 2 帧空帧（此前第 3 帧成功已清零）
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            if (idx == 3) {
+                in_idle = false;
+                return Result<Image>::success(std::move(img));
+            }
+            if (idx == 6) {
+                in_idle = false;
+                draw_bite_yellow_hook_icon(img, mapper);
+                return Result<Image>::success(std::move(img));
+            }
+            if (reel_t0 < 0.0) reel_t0 = clock.now_s();
+            if ((clock.now_s() - reel_t0) < 0.90) {
+                in_idle = false;
+                draw_white_reel_spool(img);
+                if ((clock.now_s() - reel_t0) >= 0.45) draw_catch_toast_for_resilience(img, mapper);
+            } else {
+                in_idle = true;
+                draw_catch_toast_for_resilience(img, mapper);
+            }
+            return Result<Image>::success(std::move(img));
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        AutoReelConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.auto_eat = false;
+        cfg.ocr_catch_name = false;
+        const auto r = run_auto_reel(ctx, cfg);
+        EXPECT_EQ(r.reason, FishingStopReason::CompletedMaxCasts);
+        EXPECT_EQ(r.total_catches, 1);
+
+        // 连续 3 次截屏失败 -> CaptureFailed 退出。
+        ResultLambdaFrames always_fail([](int) -> Result<Image> {
+            return Result<Image>::failure("hard_capture_fail");
+        });
+        ctx.frames = &always_fail;
+        const auto rf = run_auto_reel(ctx, cfg);
+        EXPECT_EQ(rf.reason, FishingStopReason::CaptureFailed);
+        EXPECT_EQ(always_fail.count(), 3);
+    }
+}
+
+PETIT_TEST(PersistentAssistTasks_TolerateTransientCaptureFailuresAndAbortAt3) {
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+
+    // 1. PetitExplorationAssist: 2 次失败 -> 恢复 -> 2 次空帧 -> 正常跑完 max_ticks；连续 3 次失败 -> 退出。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        ResultLambdaFrames frames([&](int idx) -> Result<Image> {
+            if (idx == 1 || idx == 2) return Result<Image>::failure("err1");
+            if (idx == 4 || idx == 5) return Result<Image>::success(Image{});
+            Image img(1280, 720, 3);
+            img.fill_bgr(90, 110, 95);
+            return Result<Image>::success(std::move(img));
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        ExplorationAssistConfig cfg{};
+        cfg.enable_rhythm = cfg.enable_dialogue = cfg.enable_auto_eat = cfg.enable_auto_reel = false;
+        cfg.enable_pickup = cfg.enable_auto_jump = cfg.enable_auto_sprint = false;
+        cfg.enable_tongs = cfg.enable_bug_catch = cfg.enable_cooking = cfg.enable_crafting = false;
+        cfg.enable_footprints = cfg.enable_encyclopedia = false;
+        cfg.max_ticks = 6;
+        const auto r = run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(frames.count(), 6);
+
+        ResultLambdaFrames hard_fail([](int) -> Result<Image> { return Result<Image>::failure("lost"); });
+        ctx.frames = &hard_fail;
+        const auto rf = run_exploration_assist(ctx, cfg);
+        EXPECT_FALSE(rf.ok);
+        EXPECT_EQ(hard_fail.count(), 3);
+    }
+
+    // 2. PetitAutoTongs (task_assist_single.cpp): 2 次瞬态失败恢复；3 次连续失败退出。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        ResultLambdaFrames frames([&](int idx) -> Result<Image> {
+            if (idx == 1 || idx == 2) return Result<Image>::failure("blip");
+            Image img(1280, 720, 3);
+            img.fill_bgr(90, 110, 95);
+            return Result<Image>::success(std::move(img));
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        YellowCatchTaskConfig cfg{};
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        cfg.max_ticks = 4;
+        const auto r = run_auto_tongs(ctx, cfg);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(frames.count(), 4);
+
+        ResultLambdaFrames hard_fail([](int) -> Result<Image> { return Result<Image>::success(Image{}); });
+        ctx.frames = &hard_fail;
+        const auto rf = run_auto_tongs(ctx, cfg);
+        EXPECT_FALSE(rf.ok);
+        EXPECT_EQ(hard_fail.count(), 3);
+    }
+}
+
+PETIT_TEST(CalmButtonBaseline_PreventsSunsetFalseOrdinaryTapInAutoReelAssistAndPondEarlyBite) {
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
+    const Image sunset_calm = make_sunset_static_yellow_frame();
+
+    // 预检：无基线时黄昏暖金背景会被误判为 has_yellow_ripple=true；传入冷静基线后应精准抑制为 false。
+    EXPECT_TRUE(inspect_reel_button_visual(sunset_calm.view(), mapper).has_yellow_ripple);
+    EXPECT_FALSE(inspect_reel_button_visual(sunset_calm.view(), mapper, sunset_calm.view()).has_yellow_ripple);
+
+    // 1. PetitAutoReel：黄昏冷静帧后咬钩进入收线 -> 必传 calm_button_baseline，0 次误判普通鱼连点。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        bool in_idle = false;
+        double reel_t0 = -1.0;
+        LambdaHudProbe hud([&]() { return in_idle; });
+        ResultLambdaFrames frames([&](int idx) -> Result<Image> {
+            clock.sleep_s(0.05);
+            Image img = sunset_calm.clone();
+            if (idx == 1) {
+                in_idle = false;
+                return Result<Image>::success(std::move(img)); // 冷静基线帧
+            }
+            if (idx == 2) {
+                in_idle = false;
+                draw_bite_yellow_hook_icon(img, mapper);
+                return Result<Image>::success(std::move(img));
+            }
+            if (reel_t0 < 0.0) reel_t0 = clock.now_s();
+            if ((clock.now_s() - reel_t0) < 0.90) {
+                in_idle = false;
+                if ((clock.now_s() - reel_t0) >= 0.45) draw_catch_toast_for_resilience(img, mapper);
+            } else {
+                in_idle = true;
+                draw_catch_toast_for_resilience(img, mapper);
+            }
+            return Result<Image>::success(std::move(img));
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        AutoReelConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.auto_eat = false;
+        cfg.ocr_catch_name = false;
+        const auto r = run_auto_reel(ctx, cfg);
+        EXPECT_EQ(r.reason, FishingStopReason::CompletedMaxCasts);
+        EXPECT_EQ(r.total_catches, 1);
+        EXPECT_EQ(r.pulse_taps, 0);
+    }
+
+    // 2. 鱼塘早咬（already_bitten=true）：透传 pre_calm_button_baseline -> 不误入普通鱼高频连点。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 0.90; });
+        ResultLambdaFrames frames([&](int) -> Result<Image> {
+            clock.sleep_s(0.05);
+            Image img = sunset_calm.clone();
+            if ((clock.now_s() - t0) >= 0.45) draw_catch_toast_for_resilience(img, mapper);
+            return Result<Image>::success(std::move(img));
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        PatrolFishingConfig pcfg{};
+        pcfg.ocr_catch_name = false;
+        pcfg.gentle_redline = true;
+        pcfg.cast_strategy = CastStrategy::V040Adaptive;
+        PatrolFishingResult pres{};
+        double last_call = 0.0;
+        int escaped = 0;
+        int timeouts = 0;
+        const auto oc = detail::reel_pond_cast(
+            ctx, pcfg, illum, pres, last_call, t0 + 15.0, {640, 360}, false,
+            "pond_calm_test", t0, escaped, timeouts, /*already_bitten=*/true,
+            /*allow_visual_toast_fallback=*/true, 0.30, /*fast_bite=*/false, sunset_calm.view());
+        EXPECT_EQ(oc, detail::PondReelOutcome::Caught);
+        // 拉线持续按压（非普通鱼高频连点）下 contact 0 down 次数应极少（仅起竿 1 次，不会 >= 4 次连点）。
+        int reel_downs = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "down") ++reel_downs;
+        }
+        EXPECT_TRUE(reel_downs <= 2);
+    }
 }
 
 } // namespace

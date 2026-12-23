@@ -394,7 +394,7 @@
       "name": "PetitFixedFishing",
       "entry": "PetitFixedFishing",
       "label": "定点自动钓鱼",
-      "description": "面向水面手持鱼竿即可运行：支持鱼影自动瞄准、品质筛选、ONNX 与多光照纯视觉融合、零饥饿补食、多尺度金光咬钩检测、温和红线脉冲控线与渔获 OCR 统计。无障碍后端将自动切换保守脉冲参数。",
+      "description": "面向水面手持鱼竿即可运行：支持鱼影自动瞄准、品质筛选、ONNX 与多光照纯视觉融合、零饥饿补食、多尺度黄钩咬钩图标检测、温和红线脉冲控线与渔获 OCR 统计。无障碍后端将自动切换保守脉冲参数。",
       "group": [
         "periodic"
       ],
@@ -941,7 +941,7 @@
       "name": "PetitAutoReel",
       "entry": "PetitAutoReel",
       "label": "手动抛竿自动收线",
-      "description": "由玩家自行选点抛竿，自动监测金光咬钩信号并执行温和红线脉冲控线、关闭新图鉴气泡与统计渔获名称。",
+      "description": "由玩家自行选点抛竿，自动监测黄钩咬钩图标并执行温和红线脉冲控线、关闭新图鉴气泡与统计渔获名称。",
       "group": [
         "assist"
       ],
@@ -2153,7 +2153,7 @@
     "Fishing_BiteTimeoutS": {
       "type": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
       "inputs": [
         {
           "name": "bite_timeout_s",
@@ -2921,7 +2921,7 @@
     "CoastalFish_BiteTimeoutS": {
       "type": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
       "inputs": [
         {
           "name": "bite_timeout_s",
@@ -3667,7 +3667,7 @@
     "RiverFish_BiteTimeoutS": {
       "type": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
       "inputs": [
         {
           "name": "bite_timeout_s",
@@ -4435,7 +4435,7 @@
     "PondFish_BiteTimeoutS": {
       "type": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿，收竿后重新确认路线与鱼影。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿，收竿后重新确认路线与鱼影。",
       "inputs": [
         {
           "name": "bite_timeout_s",
@@ -5181,7 +5181,7 @@
     "BazaarFish_BiteTimeoutS": {
       "type": "input",
       "label": "抛钩等咬超时（秒）",
-      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
       "inputs": [
         {
           "name": "bite_timeout_s",
@@ -9379,7 +9379,7 @@
     "Explore_EnableAutoReel": {
       "type": "switch",
       "label": "自动提竿收线",
-      "description": "手动抛竿后自动识别咬钩金光并脉冲控线收竿。",
+      "description": "手动抛竿后自动识别黄钩咬钩图标并脉冲控线收竿。",
       "default_case": "on",
       "cases": [
         {

@@ -1746,7 +1746,15 @@
     <string name="diag_hint_a11y_pinch">Accessibility mode has limited pinch/zoom gesture support on some ROMs. Switch to Shizuku/Root virtual display or adjust camera zoom manually.</string>
     <string name="diag_hint_adb_input">Simulated touch input was blocked. Enable \"USB debugging (Security settings)\" in Developer Options (a reboot may be required).</string>
     <string name="diag_hint_agent_crash">Native Agent exited unexpectedly. Expand the stderr tail below or export an offline debug ZIP for analysis.</string>
+    <string name="diag_hint_config_validation">Task configuration or inference runtime verification failed (e.g. config ACK timeout, parameter hash mismatch, or ONNX Runtime spinning policy violation). The run was aborted safely; check your task settings, retry, or export an offline debug ZIP.</string>
     <string name="diag_hint_template_not_found">Template recognition timed out. Disable eye-protection mode and smart resolution, or adjust anchors in Calibration.</string>
+    <string name="run_log_config_hard_reject_ort">Runtime verification failed (%1$s): ONNX thread spinning guard not active, run aborted</string>
+    <string name="run_log_config_hard_reject_timeout">Config ACK timed out (%1$s): Agent did not acknowledge task parameters in time, run aborted</string>
+    <string name="run_log_config_hard_reject_hash">Config hash verification failed (%1$s): run aborted to prevent parameter drift</string>
+    <string name="run_log_config_hard_reject_detail">Config verification rejected (%1$s): %2$s, run aborted</string>
+    <string name="run_log_config_hard_reject_generic">Configuration or runtime verification failed (%1$s), run aborted</string>
+    <string name="notification_event_run_config_failed">Config or runtime verification failed</string>
+    <string name="notification_event_run_config_failed_body">Run aborted automatically (error: %1$s). Check configuration or restart the run</string>
     <string name="diag_hint_unknown">Inspect the scrubbed logs below and the Masked Screenshots tab, or export an offline debug ZIP.</string>
     <string name="diag_copy_redacted">Copy Redacted Report</string>
     <string name="diag_copied_redacted">Redacted Report Copied</string>

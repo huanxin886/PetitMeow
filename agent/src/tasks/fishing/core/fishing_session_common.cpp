@@ -176,7 +176,6 @@ void emit_settled_fish_catch_metric(TaskContext& ctx,
 
 void emit_wait_bite_metric(TaskContext& ctx,
                            double gate_ms,
-                           double gold_ratio,
                            double bite_cc,
                            double fps,
                            bool gate_triggered,
@@ -186,7 +185,6 @@ void emit_wait_bite_metric(TaskContext& ctx,
     obj.set("task", "fixed_fishing");
     obj.set("phase", "wait_bite");
     obj.set("gate_ms", round_metric(gate_ms, 3));
-    obj.set("gold_ratio", round_metric(gold_ratio, 4));
     obj.set("bite_cc", round_metric(bite_cc, 4));
     obj.set("fps", round_metric(fps, 1));
     obj.set("gate", gate_triggered);

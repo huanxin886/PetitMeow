@@ -159,6 +159,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     int ticks = 0;
     bool assist_fish_active = false;
     bool assist_last_hud_idle = true;
+    detail::TransientCaptureTracker capture_tracker{};
+    Image reel_calm_baseline;
+    double reel_calm_baseline_t = -1e9;
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
     RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
     RhythmAudioRuntime rhythm_audio;
@@ -199,14 +202,23 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
 
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+        Result<Image> cap = Result<Image>::failure("uninitialized");
+        std::string cap_err;
+        if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
+            ca != detail::TransientCaptureAction::Ok) {
+            if (ca == detail::TransientCaptureAction::Retry) continue;
+            res.ok = false;
+            res.message = "截屏失败: " + cap_err;
+            break;
+        }
         ImageView fv = cap.value.view();
         double now = ctx.clock->now_s();
 
         if (const int net_rc = explore::check_network_result(ctx, bundle.network(), fv, res); net_rc < 0) {
             break;
         } else if (net_rc > 0) {
+            reel_calm_baseline = {};
+            reel_calm_baseline_t = -1e9;
             reset_jump_prompt_missing_streak();
             continue;
         }
@@ -253,12 +265,19 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 if (rhythm_end == detail::RhythmSessionEnd::Completed) {
                     ++res.rhythm_songs;
                 } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
+                    if (capture_tracker.on_failure(ctx, "节拍演奏截屏失败", cap_err) ==
+                        detail::TransientCaptureAction::Retry) {
+                        reset_jump_prompt_missing_streak();
+                        continue;
+                    }
                     res.ok = false;
                     res.message = "节拍演奏截屏失败";
                     break;
                 } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
                     break;
                 }
+                reel_calm_baseline = {};
+                reel_calm_baseline_t = -1e9;
                 last_rhythm_t = ctx.clock->now_s();
                 reset_jump_prompt_missing_streak();
                 continue;
@@ -360,8 +379,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         }
         if (ctx.should_stop()) break;
         if (eat_ran_this_tick) {
-            cap = ctx.frames->capture();
-            if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+            reel_calm_baseline = {};
+            reel_calm_baseline_t = -1e9;
+            if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
+                ca != detail::TransientCaptureAction::Ok) {
+                if (ca == detail::TransientCaptureAction::Retry) continue;
+                res.ok = false;
+                res.message = "截屏失败: " + cap_err;
+                break;
+            }
             fv = cap.value.view();
             now = ctx.clock->now_s();
             bundle.reset_frame(fv);
@@ -389,8 +415,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             if (bite_by_icon) {
                 PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=1");
                 FixedFishingConfig fcfg{};
-                const auto rr = run_reel_loop(ctx, fcfg, illum);
-                if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
+                const auto rr = run_reel_loop(ctx, fcfg, illum, reel_calm_baseline.view());
+                reel_calm_baseline = {};
+                reel_calm_baseline_t = -1e9;
+                if (rr.outcome == ReelOutcome::CaptureFailed) {
+                    if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) !=
+                        detail::TransientCaptureAction::Retry) {
+                        res.ok = false;
+                        res.message = "收线过程中截屏失败";
+                        break;
+                    }
+                } else if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
                     detail::SettleReelOptions sopts{};
                     sopts.ocr_catch_name = (ctx.ocr != nullptr);
                     sopts.deadline_s = deadline;
@@ -404,6 +439,11 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
             if (safety_refine && ctx.hud_probe != nullptr) (void)get_hud_idle();
             assist_fish_active = (ctx.hud_probe != nullptr) ? !assist_last_hud_idle : true;
+            if (!is_map_overlay_frame(fv) &&
+                (reel_calm_baseline.empty() || (now - reel_calm_baseline_t) >= 0.35)) {
+                reel_calm_baseline = cap.value.clone();
+                reel_calm_baseline_t = now;
+            }
         }
         const bool need_hud_idle_later =
             cfg.enable_crafting || (cfg.enable_cooking && ctx.vision != nullptr) ||
@@ -532,12 +572,28 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     const auto eo = explore::execute_yellow_catch_hold(
                         ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), false, yr.tongs->center,
                         "赶海钳", "exploration_assist", res.tongs_caught, last_tongs_t);
-                    if (eo.capture_failed) { res.ok = false; res.message = "赶海钳捕获确认截屏失败"; break; }
+                    if (eo.capture_failed) {
+                        if (capture_tracker.on_failure(ctx, "赶海钳捕获确认截屏失败", cap_err) ==
+                            detail::TransientCaptureAction::Retry) {
+                            continue;
+                        }
+                        res.ok = false;
+                        res.message = "赶海钳捕获确认截屏失败";
+                        break;
+                    }
                 } else if (yr.bug_net.has_value()) {
                     const auto eo = explore::execute_yellow_catch_hold(
                         ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), true, yr.bug_net->center,
                         "捕虫网", "exploration_assist", res.bugs_caught, last_bug_t);
-                    if (eo.capture_failed) { res.ok = false; res.message = "捕虫网捕获确认截屏失败"; break; }
+                    if (eo.capture_failed) {
+                        if (capture_tracker.on_failure(ctx, "捕虫网捕获确认截屏失败", cap_err) ==
+                            detail::TransientCaptureAction::Retry) {
+                            continue;
+                        }
+                        res.ok = false;
+                        res.message = "捕虫网捕获确认截屏失败";
+                        break;
+                    }
                 }
             }
         }

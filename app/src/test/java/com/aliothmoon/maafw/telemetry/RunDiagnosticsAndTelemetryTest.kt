@@ -321,7 +321,7 @@ class RunDiagnosticsAndTelemetryTest {
 
     @Test
     fun `petit metric lines parse accurately and never spam user log rows or flood window`() {
-        val line = """@@PETIT:METRIC@@ {"phase":"reel","fps":29.5,"gate_ms":14.2,"bite_cc":0.89,"gold_ratio":0.14,"sigma_xy":3.4,"targets_done":7,"targets_total":12,"reprobes":2,"revision":5,"island_id":"home_01","error_code":"NONE","counters":{"fish_caught":7,"casts":9},"match_scores":{"bobber":0.93},"extra_hits":4}"""
+        val line = """@@PETIT:METRIC@@ {"phase":"reel","fps":29.5,"gate_ms":14.2,"bite_cc":0.89,"sigma_xy":3.4,"targets_done":7,"targets_total":12,"reprobes":2,"revision":5,"island_id":"home_01","error_code":"NONE","counters":{"fish_caught":7,"casts":9},"match_scores":{"bobber":0.93},"extra_hits":4}"""
         assertTrue(isPetitMetricLine(line))
         val parsed = parsePetitMetricLine(line)
         assertNotNull(parsed)
@@ -329,7 +329,6 @@ class RunDiagnosticsAndTelemetryTest {
         assertEquals(29.5, parsed.fps!!, 1e-6)
         assertEquals(14.2, parsed.gateMs!!, 1e-6)
         assertEquals(0.89, parsed.biteCc!!, 1e-6)
-        assertEquals(0.14, parsed.goldRatio!!, 1e-6)
         assertEquals(3.4, parsed.sigmaXy!!, 1e-6)
         assertEquals(7, parsed.targetsDone)
         assertEquals(12, parsed.targetsTotal)
@@ -519,6 +518,10 @@ class RunDiagnosticsAndTelemetryTest {
         assertEquals(ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED, RunDiagnosticsStore.classifyErrorHint(null, "virtual_display lost"))
         assertEquals(ErrorHintKind.WHITE_SPLASH_TIMEOUT, RunDiagnosticsStore.classifyErrorHint("WHITE_SCREEN", "boot_timeout"))
         assertEquals(ErrorHintKind.ACCESSIBILITY_PINCH, RunDiagnosticsStore.classifyErrorHint(null, "a11y pinch unsupported"))
+        assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_ORT_SPINNING_VIOLATION", null))
+        assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_ACK_TIMEOUT", "config ack timed out"))
+        assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_ACK_HASH_MISMATCH", null))
+        assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_SEMANTIC_HASH_MISMATCH", null))
     }
 
     @Test

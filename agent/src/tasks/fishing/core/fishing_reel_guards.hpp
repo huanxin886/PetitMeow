@@ -68,7 +68,6 @@ struct ReelModeState {
     bool line_pull_confirmed = false;
     bool logged_ordinary_mode = false;
     bool logged_pull_mode = false;
-    double last_yellow_ripple_t = 0.0;
 };
 
 enum class ReelModeLogEvent {
@@ -84,10 +83,8 @@ enum class ReelModeLogEvent {
 [[nodiscard]] inline ReelModeLogEvent step_reel_mode_state(ReelModeState& st,
                                                            const ReelButtonVisual& btn_vis,
                                                            double post_elapsed,
-                                                           double post_cap_s,
                                                            double confirm_min_s,
-                                                           double confirm_fallback_s,
-                                                           double ordinary_ripple_lost_s) noexcept {
+                                                           double confirm_fallback_s) noexcept {
     if (btn_vis.has_reel_spool) {
         st.line_pull_confirmed = true;
         st.ordinary_ripple_mode = false;
@@ -103,7 +100,6 @@ enum class ReelModeLogEvent {
             ++st.ordinary_ripple_streak;
             if (st.ordinary_ripple_streak >= 2 || post_elapsed >= confirm_fallback_s) {
                 st.ordinary_ripple_mode = true;
-                st.last_yellow_ripple_t = post_cap_s;
                 if (!st.logged_ordinary_mode) {
                     st.logged_ordinary_mode = true;
                     return ReelModeLogEvent::SwitchedToOrdinary;
@@ -113,10 +109,6 @@ enum class ReelModeLogEvent {
         return ReelModeLogEvent::None;
     }
     st.ordinary_ripple_streak = 0;
-    if (!st.logged_ordinary_mode && st.ordinary_ripple_mode &&
-        (post_cap_s - st.last_yellow_ripple_t) > ordinary_ripple_lost_s) {
-        st.ordinary_ripple_mode = false;
-    }
     return ReelModeLogEvent::None;
 }
 

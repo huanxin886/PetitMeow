@@ -24,4 +24,8 @@ com/aliothmoon/maafw/stats/DailyTodoStore.kt	领取每日足迹与委托
 com/aliothmoon/maafw/stats/DailyTodoStore.kt	领取每日邮件与活动奖励
 com/aliothmoon/maafw/stats/PickupStatsStore.kt	\\s*(?:[xX×*+]|个|個)\\s*(\\d{1,4})\\s*$
 com/aliothmoon/maafw/stats/PickupStatsStore.kt	^(?:获得了?|獲得了?|拾取了?|采集了?|採集了?|obtained|acquired|got)\\s*[:：]?\\s*
+com/aliothmoon/maafw/telemetry/AgentDiagTailBuffer.kt	AI模型回退
+com/aliothmoon/maafw/telemetry/AgentDiagTailBuffer.kt	ModelRegistry 懒加载已就绪
+com/aliothmoon/maafw/telemetry/AgentDiagTailBuffer.kt	启动参数
+com/aliothmoon/maafw/telemetry/AgentDiagTailBuffer.kt	已应用 InferenceExecutionProvider
 com/aliothmoon/maafw/ui/settings/SettingsScreen.kt	简体中文

@@ -566,10 +566,17 @@ class RunDispatchCoordinator(
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
-                        errorCode = validReceipt.errorCode?.takeIf(String::isNotBlank)
-                            ?: RunErrorCode.WORLD_HUD_TIMEOUT
+                        val receiptCode = validReceipt.errorCode?.takeIf(String::isNotBlank)
+                        errorCode = if (failureStopRequested.get() &&
+                            !primaryErrorCode.isNullOrBlank() &&
+                            (receiptCode == null || receiptCode == RunErrorCode.TASK_CANCELLED)
+                        ) {
+                            primaryErrorCode
+                        } else {
+                            receiptCode ?: RunErrorCode.WORLD_HUD_TIMEOUT
+                        }
                         // 业务失败引起的 PostStop 绝不改记为用户取消；即使后到 userStop 也锁定首因
-                        lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
+                        lockPrimaryFailure(errorCode!!, eventId, StopOrigin.BUSINESS_FAILURE)
                     }
                     needTouchCleanup = true
                 }
@@ -645,9 +652,16 @@ class RunDispatchCoordinator(
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
-                        errorCode = validReceipt.errorCode?.takeIf(String::isNotBlank)
-                            ?: RunErrorCode.FRAMEWORK_TASK_FAILED
-                        lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
+                        val receiptCode = validReceipt.errorCode?.takeIf(String::isNotBlank)
+                        errorCode = if (failureStopRequested.get() &&
+                            !primaryErrorCode.isNullOrBlank() &&
+                            (receiptCode == null || receiptCode == RunErrorCode.TASK_CANCELLED)
+                        ) {
+                            primaryErrorCode
+                        } else {
+                            receiptCode ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                        }
+                        lockPrimaryFailure(errorCode!!, eventId, StopOrigin.BUSINESS_FAILURE)
                     }
                     needTouchCleanup = true
                 }

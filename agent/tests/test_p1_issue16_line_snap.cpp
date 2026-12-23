@@ -121,7 +121,7 @@ petit::BiteDetector make_issue16_bite_detector() {
     return det;
 }
 
-void draw_bite_ring(petit::Image& img, const petit::CoordMapper& mapper) {
+void draw_bite_icon(petit::Image& img, const petit::CoordMapper& mapper) {
     petit::Image tpl = make_issue16_bite_tpl();
     const double s = std::max(0.25, mapper.scale());
     if (std::abs(s - 1.0) > 1e-3) {
@@ -254,7 +254,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
                 phase = 2;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             if (phase == 2) {
@@ -321,7 +321,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
                 phase = 2;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             if (phase == 2) {
@@ -380,7 +380,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
                 phase = 1;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             if (phase == 1) {
@@ -437,7 +437,7 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
                 phase = 1;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             if (phase == 1) {
@@ -508,7 +508,7 @@ PETIT_TEST(LineSnapWithoutToastWhenOcrEmptyOrDisabledFailsClosed) {
             if (stage == 1) {
                 stage = 2;
                 reel_t0 = clk.now_s();
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             f.set_bgr(0, 0, 0, 0, (clk.now_s() - reel_t0 >= 1.05) ? 1 : 0);
@@ -583,7 +583,7 @@ PETIT_TEST(RealCatchWithDelayedToastAndUnlistedFishNameSucceeds) {
                 stage = 2;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             const bool idle = (clk.now_s() - reel_t0 >= 1.0);
@@ -635,7 +635,7 @@ PETIT_TEST(RealCatchWithDelayedToastAndUnlistedFishNameSucceeds) {
                 stage = 2;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             const double dt = clk.now_s() - reel_t0;
@@ -735,7 +735,7 @@ PETIT_TEST(Tablet16x10CenterToastBelow360AndMemoNoiseRejected) {
                 stage = 2;
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1152, 720, false);
-                draw_bite_ring(f, tablet_mapper);
+                draw_bite_icon(f, tablet_mapper);
                 return f;
             }
             return make_base_frame(1152, 720, clk.now_s() - reel_t0 >= 1.0);
@@ -776,7 +776,7 @@ PETIT_TEST(PatrolFunnelAttributesEscapedToHookedLost) {
     Issue16Hud hud;
     std::vector<std::string> logs;
 
-    // 构造左侧深海 + 一条暗鱼影 + 抛竿后咬钩金环 + 收线回空闲且断线。
+    // 构造左侧深海 + 一条暗鱼影 + 抛竿后黄钩咬钩图标 + 收线回空闲且断线。
     int cast_cnt = 0;
     double reel_t0 = -1.0;
     double snap_logged_t = -1.0;
@@ -809,8 +809,8 @@ PETIT_TEST(PatrolFunnelAttributesEscapedToHookedLost) {
             return img;
         }
         if (!bite_confirmed_logged) {
-            // 已松手抛竿但尚未触发咬钩：持续展示咬钩金环等待 WaitBite 命中
-            draw_bite_ring(img, mapper);
+            // 已松手抛竿但尚未触发咬钩：持续展示黄钩咬钩图标等待 WaitBite 命中
+            draw_bite_icon(img, mapper);
             img.set_bgr(0, 0, 0, 0, 0);
             return img;
         }
@@ -1085,7 +1085,7 @@ PETIT_TEST(SaturatedBaselineMemoDoesNotBlockRealToastPopIn) {
                 reel_t0 = clk.now_s();
                 auto f = make_base_frame(1280, 720, false);
                 draw_saturated_memo(f);
-                draw_bite_ring(f, mapper);
+                draw_bite_icon(f, mapper);
                 return f;
             }
             const double dt = clk.now_s() - reel_t0;

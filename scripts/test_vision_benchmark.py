@@ -105,9 +105,9 @@ class VisionBenchmarkTests(unittest.TestCase):
                 expected={"positive": False, "field": "beach_collectibles"},
             ),
             vb.SampleSpec(
-                sample_id="bite_ring_pos_01",
+                sample_id="bite_icon_pos_01",
                 image_path="/tmp/81_bite_hit.png",
-                category="bite_ring",
+                category="bite",
                 op="detect_game_state",
                 request={},
                 expected={"positive": True},
@@ -141,7 +141,7 @@ class VisionBenchmarkTests(unittest.TestCase):
                 12.4,
             ),
             "/tmp/uid_123456/02_phone_menu.png": ({"ok": True, "beach_collectibles": []}, 9.8),
-            "/tmp/81_bite_hit.png": ({"ok": True, "has_cast_gold_ring": True}, 18.2),
+            "/tmp/81_bite_hit.png": ({"ok": True, "has_bite_icon": True}, 18.2),
             "/tmp/46_bobber_hit.png": ({"ok": True, "bobber": {"state": "hit", "score": 0.91}}, 15.0),
             "/tmp/03_settings.png": ({"ok": True, "score": 0.21}, 4.5),
         }

@@ -1,5 +1,7 @@
 package io.github.huanxin886.petitmeow.core.pi
 
+import io.github.huanxin886.petitmeow.core.logging.ErrorCodeMeta
+import io.github.huanxin886.petitmeow.core.logging.ErrorRetryPolicy
 import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -26,6 +28,7 @@ object PiConfigErrorCode {
     const val CONFIG_INVALID_ENUM = "CONFIG_INVALID_ENUM"
     const val CONFIG_PATROL_ONLY_VIOLATION = "CONFIG_PATROL_ONLY_VIOLATION"
     const val CONFIG_SEMANTIC_HASH_MISMATCH = "CONFIG_SEMANTIC_HASH_MISMATCH"
+    const val CONFIG_ACK_HASH_MISMATCH = "CONFIG_ACK_HASH_MISMATCH"
     const val CONFIG_ACK_WRONG_INSTANCE = "CONFIG_ACK_WRONG_INSTANCE"
     const val CONFIG_ACK_OUT_OF_ORDER = "CONFIG_ACK_OUT_OF_ORDER"
     const val CONFIG_ACK_DUPLICATE = "CONFIG_ACK_DUPLICATE"
@@ -34,6 +37,145 @@ object PiConfigErrorCode {
     const val CONFIG_ACK_MALFORMED = "CONFIG_ACK_MALFORMED"
     const val CONFIG_ORT_SPINNING_VIOLATION = "CONFIG_ORT_SPINNING_VIOLATION"
     const val CONFIG_FALLBACK_REJECTED = "CONFIG_FALLBACK_REJECTED"
+
+    /** 返回全部配置预检与运行期 ACK 校验错误码元数据，供 `ObservabilityErrorCode.catalog` 合并注册。 */
+    fun observabilityCatalogEntries(): List<ErrorCodeMeta> = listOf(
+        ErrorCodeMeta(
+            code = CONFIG_ORT_SPINNING_VIOLATION,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_ort_spinning_violation",
+            nextActionKey = "obs_action_restart_run",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_TIMEOUT,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.LIMITED_RETRY,
+            userHintKey = "obs_err_config_ack_timeout",
+            nextActionKey = "obs_action_restart_run",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_SEMANTIC_HASH_MISMATCH,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_hash_mismatch",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_HASH_MISMATCH,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_hash_mismatch",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_REJECTED,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_ack_rejected",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_WRONG_INSTANCE,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_ack_rejected",
+            nextActionKey = "obs_action_export_diagnostics",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_OUT_OF_ORDER,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_ack_rejected",
+            nextActionKey = "obs_action_export_diagnostics",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_DUPLICATE,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_ack_rejected",
+            nextActionKey = "obs_action_export_diagnostics",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_ACK_MALFORMED,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.NO_RETRY,
+            userHintKey = "obs_err_config_ack_rejected",
+            nextActionKey = "obs_action_export_diagnostics",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_INVALID_JSON,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_TYPE_MISMATCH,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_OUT_OF_RANGE,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_INVALID_ENUM,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_PATROL_ONLY_VIOLATION,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+        ErrorCodeMeta(
+            code = CONFIG_FALLBACK_REJECTED,
+            stage = "config",
+            module = "config",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_config_validation_failed",
+            nextActionKey = "obs_action_check_task_config",
+        ),
+    )
 }
 
 class PiConfigAckMismatchException(

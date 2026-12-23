@@ -479,37 +479,45 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
 
         const auto emitter = ModelDiagnostics::instance().emitter_copy();
 
-        // 若缓存未命中，对 XNNPACK 与 NNAPI 分别加载临时会话做确定性自检：
-        // NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强制校验 using_nnapi()），杜绝 XNNPACK 自比误存 enable_nnapi=true。
+        // 若缓存未命中，对 XNNPACK 与 NNAPI 分别仅创建 1 个临时会话并复用跑完 warmup + iters 计时：
+        // - NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强制校验 using_nnapi()），杜绝 XNNPACK 自比误存 enable_nnapi=true；
+        // - XNNPACK 跑满全部轮次或遇错后立即释放会话，再创建 NNAPI 会话，避免双会话峰值内存驻留与重复建毁抖动。
+        const int probe_total_runs =
+            std::max(0, cfg_snap.nnapi_probe.probe_warmup) + std::max(1, cfg_snap.nnapi_probe.probe_iters);
+        struct ProbeSessionBundle {
+            OrtSession session;
+            std::vector<int64_t> in_shape;
+            std::vector<float> input;
+            std::string in_name;
+        };
         auto probe_runner = [&](InferenceEp target_ep) -> ProbeBackendRunner {
-            return [model_path, target_threads, target_ep, id]() -> Result<ProbeRunOutput> {
-                OrtSession s;
-                const bool allow_fallback = (target_ep != InferenceEp::Nnapi);
-                auto lr = s.load_result(model_path, target_threads, target_ep, 0u, allow_fallback);
-                if (!lr.ok()) {
-                    return Result<ProbeRunOutput>::failure(lr.code, lr.error);
-                }
-                if (target_ep == InferenceEp::Nnapi && !s.using_nnapi()) {
-                    return Result<ProbeRunOutput>::failure(ErrorCode::ModelEpFallback,
-                                                           "nnapi fell back during probe");
-                }
-                const auto in_shape = s.input_shape(0);
-                const std::vector<float> input = make_deterministic_probe_input(in_shape);
-                if (input.empty()) {
-                    return Result<ProbeRunOutput>::failure(ErrorCode::ModelShapeMismatch,
-                                                           "dynamic or empty input shape");
-                }
-                std::string in_name = s.input_name(0);
-                if (in_name.empty()) in_name = default_input_name_for_model(id);
-                ProbeRunOutput out{};
-                auto rr = s.run_float_into_result(in_name.c_str(), input.data(), in_shape,
-                                                  output_tensor_name_for_model(id),
-                                                  out.tensor, out.shape, &out.elapsed_ms);
-                if (!rr.ok()) {
-                    return Result<ProbeRunOutput>::failure(rr.code, rr.error);
-                }
-                return Result<ProbeRunOutput>::success(std::move(out));
-            };
+            return make_reused_probe_runner<ProbeSessionBundle>(
+                probe_total_runs,
+                [model_path, target_threads, target_ep, id](ProbeSessionBundle& b) -> Result<void> {
+                    auto lr = b.session.load_result(
+                        model_path, target_threads, target_ep, 0u, target_ep != InferenceEp::Nnapi);
+                    if (!lr.ok()) return lr;
+                    if (target_ep == InferenceEp::Nnapi && !b.session.using_nnapi()) {
+                        return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi fell back during probe");
+                    }
+                    b.in_shape = b.session.input_shape(0);
+                    b.input = make_deterministic_probe_input(b.in_shape);
+                    if (b.input.empty()) return Result<void>::failure(ErrorCode::ModelShapeMismatch, "dynamic or empty input shape");
+                    b.in_name = b.session.input_name(0);
+                    if (b.in_name.empty()) b.in_name = default_input_name_for_model(id);
+                    return Result<void>::success();
+                },
+                [id](ProbeSessionBundle& b) -> Result<ProbeRunOutput> {
+                    ProbeRunOutput out{};
+                    auto rr = b.session.run_float_into_result(
+                        b.in_name.c_str(), b.input.data(), b.in_shape,
+                        output_tensor_name_for_model(id), out.tensor, out.shape, &out.elapsed_ms);
+                    return rr.ok() ? Result<ProbeRunOutput>::success(std::move(out))
+                                   : Result<ProbeRunOutput>::failure(rr.code, rr.error);
+                },
+                [](ProbeSessionBundle& b) noexcept {
+                    b.session.reset(); b.input.clear(); b.in_shape.clear(); b.in_name.clear();
+                });
         };
 
         const std::string probe_tag = common::normalize_op_tag(std::string("probe_") + desc.name, "model_probe");

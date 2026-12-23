@@ -40,7 +40,6 @@ private val KNOWN_METRIC_KEYS = setOf(
     "fps",
     "gate_ms",
     "bite_cc",
-    "gold_ratio",
     "sigma_xy",
     "targets_done",
     "targets_total",
@@ -129,7 +128,6 @@ data class ParsedMetricPayload(
     val fps: Double? = null,
     val gateMs: Double? = null,
     val biteCc: Double? = null,
-    val goldRatio: Double? = null,
     val sigmaXy: Double? = null,
     val targetsDone: Int? = null,
     val targetsTotal: Int? = null,
@@ -214,16 +212,13 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
     }
 
     val biteCc = obj.finiteDouble("bite_cc")
-    val goldRatio = obj.finiteDouble("gold_ratio")
     if (biteCc != null && "bite_cc" !in matchScores) matchScores["bite_cc"] = biteCc
-    if (goldRatio != null && "gold_ratio" !in matchScores) matchScores["gold_ratio"] = goldRatio
 
     return ParsedMetricPayload(
         phase = obj.nonBlankString("phase"),
         fps = obj.finiteDouble("fps"),
         gateMs = obj.finiteDouble("gate_ms"),
         biteCc = biteCc,
-        goldRatio = goldRatio,
         sigmaXy = obj.finiteDouble("sigma_xy"),
         targetsDone = obj.intValue("targets_done"),
         targetsTotal = obj.intValue("targets_total"),
@@ -260,7 +255,6 @@ data class LiveRunMetricsSnapshot(
     val fps: FpsStats = FpsStats(),
     val gateMs: Double? = null,
     val biteCc: Double? = null,
-    val goldRatio: Double? = null,
     val sigmaXy: Double? = null,
     val targetsDone: Int? = null,
     val targetsTotal: Int? = null,
@@ -301,7 +295,6 @@ data class LiveRunMetricsSnapshot(
     /** Returns the highest-signal active vision match score for compact strip rendering. */
     fun primaryMatchScore(): Pair<String, Double>? = when {
         biteCc != null -> "bite_cc" to biteCc
-        goldRatio != null -> "gold_ratio" to goldRatio
         matchScores.isNotEmpty() -> matchScores.entries.last().toPair()
         else -> null
     }
@@ -371,7 +364,6 @@ class LiveRunMetricsAccumulator(
                 updatedAtMs = now,
                 gateMs = null,
                 biteCc = null,
-                goldRatio = null,
                 sigmaXy = null,
                 targetsDone = null,
                 targetsTotal = null,
@@ -559,7 +551,6 @@ class LiveRunMetricsAccumulator(
                 fps = if (payload.fps != null) fpsTracker.snapshot() else current.fps,
                 gateMs = payload.gateMs ?: current.gateMs,
                 biteCc = payload.biteCc ?: current.biteCc,
-                goldRatio = payload.goldRatio ?: current.goldRatio,
                 sigmaXy = payload.sigmaXy ?: current.sigmaXy,
                 targetsDone = payload.targetsDone ?: current.targetsDone,
                 targetsTotal = payload.targetsTotal ?: current.targetsTotal,

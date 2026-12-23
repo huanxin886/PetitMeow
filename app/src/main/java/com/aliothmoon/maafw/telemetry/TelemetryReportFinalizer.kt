@@ -175,8 +175,12 @@ internal class TelemetryReportFinalizer(
             }
 
             is RunnerEvent.AgentOutput -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true) return DiagnosticsOutcome()
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
+                val run = localRun?.takeIf { it.runId == envelope.executionId }
+                if (run == null) {
+                    // 启动早期（beginRunLocked 之前或准备期）到达的 Agent 输出同样记录至进程级诊断缓冲，防止丢失 ort=/ModelRegistry 启动头
+                    AgentDiagTailBus.record(envelope.executionId, event.line, event.fromStderr)
+                    return DiagnosticsOutcome()
+                }
                 TelemetryStdoutRouter.routeAgentOutput(run, event, metricsAccumulator)
             }
 
@@ -716,6 +720,11 @@ internal class TelemetryReportFinalizer(
             tasks = run.completedTasks.toList(),
             recentLogs = run.recentLogs.toList(),
             stderrTail = run.stderrTail.toList(),
+            agentDiagTail = AgentDiagTailBuffer.mergeStartupAndRunLines(
+                startupHeaders = AgentDiagTailBus.snapshotStartupHeaders(),
+                runLines = run.agentDiagTail.toList(),
+                maxLines = AgentDiagTailBuffer.MAX_DIAG_LINES,
+            ),
             inferenceEp = run.inferenceEp,
             modelEpNotes = snap.modelEpNotes,
             traceId = run.traceId,

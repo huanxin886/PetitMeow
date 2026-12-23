@@ -13,7 +13,9 @@ import com.aliothmoon.maafw.runner.ActiveExecution
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunLogRecorder
+import com.aliothmoon.maafw.runner.StopOrigin
 import com.aliothmoon.maafw.runner.TaskResult
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.notification.DispatchDecision
 import io.github.huanxin886.petitmeow.core.notification.NotificationEventType
 import io.github.huanxin886.petitmeow.core.notification.NotificationRateLimiter
@@ -148,7 +150,10 @@ class NotificationCenter(
         val current = settings.current()
         val policy = current.resolvedUnifiedPolicy()
 
-        if (result is ExecutionResult.Cancelled) {
+        val isTrueManualStop = result is ExecutionResult.Cancelled &&
+            (result.stopOrigin == StopOrigin.USER_CANCEL || result.stopOrigin == StopOrigin.NONE) &&
+            !isConfigHardRejectCode(result.errorCode)
+        if (result is ExecutionResult.Cancelled && (stoppedAtLimit || isTrueManualStop)) {
             if (stoppedAtLimit) {
                 val limitTitle = renderText(uiTextOf(R.string.notification_event_run_time_limit))
                 val limitBody = renderText(uiTextOf(R.string.notification_event_run_time_limit_body))
@@ -743,21 +748,32 @@ class NotificationCenter(
                 status = NotificationReportStatus.SUCCESS,
             )
             is ExecutionResult.CompletedWithFailures -> {
-                val failed = result.taskResults
-                    .filterNot { it.success }
-                    .map { runMeta?.labelFor(it) ?: it.taskName }
-                Outcome(
-                    title = uiTextOf(R.string.notification_event_run_partial),
-                    body = uiTextOf(
-                        R.string.notification_event_run_partial_body,
-                        result.taskResults.size - failed.size,
-                        result.taskResults.size,
-                        failed.joinToString(renderText(uiTextOf(R.string.common_list_separator))),
-                    ),
-                    isError = true,
-                    trigger = Trigger.ERROR,
-                    status = NotificationReportStatus.PARTIAL,
-                )
+                val primaryCode = result.errorCode?.takeIf(String::isNotBlank)
+                if (isConfigHardRejectCode(primaryCode)) {
+                    Outcome(
+                        title = uiTextOf(R.string.notification_event_run_config_failed),
+                        body = uiTextOf(R.string.notification_event_run_config_failed_body, primaryCode!!),
+                        isError = true,
+                        trigger = Trigger.ERROR,
+                        status = NotificationReportStatus.ERROR,
+                    )
+                } else {
+                    val failed = result.taskResults
+                        .filterNot { it.success }
+                        .map { runMeta?.labelFor(it) ?: it.taskName }
+                    Outcome(
+                        title = uiTextOf(R.string.notification_event_run_partial),
+                        body = uiTextOf(
+                            R.string.notification_event_run_partial_body,
+                            result.taskResults.size - failed.size,
+                            result.taskResults.size,
+                            failed.joinToString(renderText(uiTextOf(R.string.common_list_separator))),
+                        ),
+                        isError = true,
+                        trigger = Trigger.ERROR,
+                        status = NotificationReportStatus.PARTIAL,
+                    )
+                }
             }
             is ExecutionResult.Failed -> Outcome(
                 title = uiTextOf(R.string.notification_event_run_failed),
@@ -766,7 +782,26 @@ class NotificationCenter(
                 trigger = Trigger.ERROR,
                 status = NotificationReportStatus.ERROR,
             )
-            is ExecutionResult.Cancelled -> error("cancelled runs are not reported")
+            is ExecutionResult.Cancelled -> {
+                val primaryCode = result.errorCode?.takeIf(String::isNotBlank)
+                if (isConfigHardRejectCode(primaryCode)) {
+                    Outcome(
+                        title = uiTextOf(R.string.notification_event_run_config_failed),
+                        body = uiTextOf(R.string.notification_event_run_config_failed_body, primaryCode!!),
+                        isError = true,
+                        trigger = Trigger.ERROR,
+                        status = NotificationReportStatus.ERROR,
+                    )
+                } else {
+                    Outcome(
+                        title = uiTextOf(R.string.notification_event_run_failed),
+                        body = uiTextOf(R.string.msg_fail_default),
+                        isError = true,
+                        trigger = Trigger.ERROR,
+                        status = NotificationReportStatus.ERROR,
+                    )
+                }
+            }
         }
     }
 
@@ -789,5 +824,11 @@ class NotificationCenter(
         const val LOG_TAIL_LINES = 80
         const val MAX_LOG_LINE_CHARS = 220
         const val FALLBACK_FISHING_WINDOW_MS = 60_000L
+
+        private fun isConfigHardRejectCode(code: String?): Boolean {
+            val normalized = code?.trim()?.uppercase(Locale.ROOT) ?: return false
+            return normalized.startsWith("CONFIG_") ||
+                normalized == PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION
+        }
     }
 }

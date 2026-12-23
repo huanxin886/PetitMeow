@@ -2,13 +2,17 @@ package com.aliothmoon.maafw.runner
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.project.PiInstaller
 import io.github.huanxin886.petitmeow.core.pi.PiConfigAck
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import io.github.huanxin886.petitmeow.core.pi.PiRunConfigStamp
 import io.mockk.every
@@ -269,4 +273,49 @@ class ExecutionScopedFailureStopAndAckTest {
             assertTrue(runB.failureStopRequested.get())
             assertEquals(1, cancelCount.get())
         }
+
+    @Test
+    fun `CONFIG_ORT_SPINNING_VIOLATION business failure stop preserves primary errorCode over agent TASK_CANCELLED receipt and formats explicit user hint`() {
+        val coordinator = RunDispatchCoordinator(executionId = "exec-ort-stop", frozenDisplayGeneration = 2L)
+        coordinator.markBusinessFailureStopRequested(
+            errorCode = PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION,
+            reason = "Agent violated ORT no-double-spin invariant",
+            origin = StopOrigin.BUSINESS_FAILURE,
+        )
+        val spec = DispatchTaskSpec(
+            index = 0,
+            taskName = "PetitCoastalFishing",
+            entry = "PetitCoastalFishing",
+            taskInstanceId = "inst-ort-1",
+            taskAttempt = 1,
+        )
+        // Agent 响应 requestStop() 发出 TASK_CANCELLED 回执时，绝不能覆盖已锁定的 CONFIG_ORT_SPINNING_VIOLATION 或改记为 USER_CANCEL
+        val agentStopReceipt = AgentTaskResultWire(
+            executionId = "exec-ort-stop",
+            taskInstanceId = "inst-ort-1",
+            taskAttempt = 1,
+            displayGeneration = 2L,
+            action = "PetitCoastalFishing",
+            outcome = TaskOutcome.CANCELLED.name,
+            success = false,
+            errorCode = RunErrorCode.TASK_CANCELLED,
+        )
+        val settled = coordinator.settleExecutedTask(spec, MaaStatus.CANCELLED, agentStopReceipt, 2L)
+        assertEquals(TaskOutcome.FAILED.name, settled.outcome.outcome)
+        assertFalse("Config hard-reject stop must never settle task as cancelled", settled.outcome.cancelled)
+        assertEquals(PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION, settled.outcome.errorCode)
+        assertEquals(StopOrigin.BUSINESS_FAILURE.name, settled.outcome.stopOrigin)
+
+        val summary = coordinator.buildRunSummary(currentDisplayGeneration = 2L)
+        assertEquals(RunOutcome.COMPLETED_WITH_FAILURES, summary.runOutcome)
+        assertEquals(PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION, summary.primaryErrorCode)
+        assertEquals(StopOrigin.BUSINESS_FAILURE.name, summary.stopOrigin)
+
+        val ortMsg = RunLauncher.formatConfigHardRejectMessage(PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION, "ort spin")
+        assertTrue(ortMsg is UiText.Resource && ortMsg.resId == R.string.run_log_config_hard_reject_ort)
+        val timeoutMsg = RunLauncher.formatConfigHardRejectMessage(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, "timeout")
+        assertTrue(timeoutMsg is UiText.Resource && timeoutMsg.resId == R.string.run_log_config_hard_reject_timeout)
+        val hashMsg = RunLauncher.formatConfigHardRejectMessage(PiConfigErrorCode.CONFIG_ACK_HASH_MISMATCH, "hash")
+        assertTrue(hashMsg is UiText.Resource && hashMsg.resId == R.string.run_log_config_hard_reject_hash)
+    }
 }

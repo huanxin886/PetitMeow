@@ -417,6 +417,7 @@ internal fun errorHintText(kind: ErrorHintKind): String = when (kind) {
     ErrorHintKind.ACCESSIBILITY_PINCH -> stringResource(R.string.diag_hint_a11y_pinch)
     ErrorHintKind.ADB_INPUT_RESTRICTED -> stringResource(R.string.diag_hint_adb_input)
     ErrorHintKind.AGENT_CRASH -> stringResource(R.string.diag_hint_agent_crash)
+    ErrorHintKind.CONFIG_VALIDATION_FAILED -> stringResource(R.string.diag_hint_config_validation)
     ErrorHintKind.TEMPLATE_NOT_FOUND -> stringResource(R.string.diag_hint_template_not_found)
     ErrorHintKind.UNKNOWN -> stringResource(R.string.diag_hint_unknown)
 }

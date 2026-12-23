@@ -56,7 +56,7 @@ flowchart LR
      - `match_template_region`：多尺度模板匹配（`CCoeffNormed` + `1-SqDiffNormed`）
      - `sample_region_colors`：ROI 的 BGR/HSV 统计、奶油气泡与炭棕胶囊占比
      - `detect_incoming_call`：右上角友邻来电红绿连通域检测
-     - `detect_game_state`：单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/金环/捕虫/浮标/体力/来电/鱼影）
+     - `detect_game_state`：单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/捕虫/浮标/体力/来电/鱼影）
      - `test_template`：裁剪候选模板并在正/负样本帧上批量评分
      - `nav_detect`：离线地图/导航检测（`mode = objects | arrow | dhash | all`，输出体素对象、玩家箭头与岛屿指纹）
 4. **三层 PI V2 资源解析与双分辨率支持**

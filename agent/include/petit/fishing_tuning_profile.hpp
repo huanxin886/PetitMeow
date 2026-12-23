@@ -61,7 +61,6 @@ struct ReelTuningProfile {
     double ordinary_tap_down_s = 0.048;
     double ordinary_tap_gap_s = 0.042;
     double ordinary_idle_sleep_s = 0.055;
-    double ordinary_ripple_lost_s = 0.90;
     double ordinary_log_delay_s = 0.22;
     double initial_lift_hold_s = 1.10;
     double toast_window_s = 6.0;

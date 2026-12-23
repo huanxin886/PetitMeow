@@ -61,6 +61,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
 
     constexpr int kAutoEatCheckStride = 4;
     int poll_idx = 0;
+    bool eat_disabled_for_run = false;
+    detail::TransientCaptureTracker capture_tracker{};
+    Image calm_button_baseline;
+    double calm_baseline_t = -1e9;
 
     while (!ctx.should_stop()) {
         const int cur_frame_idx = poll_idx++;
@@ -82,10 +86,13 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                                        " 条，收线超时 " + std::to_string(res.reel_timeouts) +
                                        " 次，断线脱钩 " + std::to_string(res.escaped) + " 次）……");
         }
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) {
+        Result<Image> cap = Result<Image>::failure("uninitialized");
+        std::string cap_err;
+        if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
+            ca != detail::TransientCaptureAction::Ok) {
+            if (ca == detail::TransientCaptureAction::Retry) continue;
             res.reason = FishingStopReason::CaptureFailed;
-            res.message = cap.error;
+            res.message = cap_err;
             break;
         }
         const ImageView fv = cap.value.view();
@@ -100,7 +107,9 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
             fcfg.ocr_catch_name = cfg.ocr_catch_name;
-            ReelResult rr = run_reel_loop(ctx, fcfg, illum);
+            ReelResult rr = run_reel_loop(ctx, fcfg, illum, calm_button_baseline.view());
+            calm_button_baseline = {};
+            calm_baseline_t = -1e9;
             res.red_events += rr.red_events;
             res.pulse_taps += rr.pulse_taps;
             if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
@@ -148,6 +157,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 res.message = "已手动停止";
                 break;
             } else if (rr.outcome == ReelOutcome::CaptureFailed) {
+                if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) ==
+                    detail::TransientCaptureAction::Retry) {
+                    continue;
+                }
                 res.reason = FishingStopReason::CaptureFailed;
                 res.message = "收线过程中截屏失败";
                 break;
@@ -160,7 +173,12 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             ctx.clock->sleep_s(0.35);
             continue;
         }
-        if (cfg.auto_eat && ctx.food && (cur_frame_idx % kAutoEatCheckStride) == 0 &&
+        // 持续刷新咬钩前的最新冷静帧作为收线按钮基线，防止黄昏暖金背景把拉线鱼误判为普通鱼连点。
+        if (calm_button_baseline.empty() || (iter_start_s - calm_baseline_t) >= 0.35) {
+            calm_button_baseline = cap.value.clone();
+            calm_baseline_t = iter_start_s;
+        }
+        if (cfg.auto_eat && !eat_disabled_for_run && ctx.food && (cur_frame_idx % kAutoEatCheckStride) == 0 &&
             is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
@@ -171,26 +189,27 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 const auto er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
                 res.eat_attempts += er.attempts;
                 if (!pre_blocked) {
+                    calm_button_baseline = {};
+                    calm_baseline_t = -1e9;
                     if (er.outcome == EatOutcome::Stopped) {
                         res.reason = FishingStopReason::Stopped;
                         res.message = er.message;
                         break;
                     }
                     if (er.outcome == EatOutcome::NoFoodConfigured) {
-                        eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
-                        res.reason = FishingStopReason::OutOfStaminaNoFood;
-                        res.message = detail::eat_stop_reason_cn(eat_diag.reason);
-                        break;
-                    }
-                    if (er.outcome == EatOutcome::CircuitBroken) {
-                        eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
-                        res.reason = FishingStopReason::EatCircuitBroken;
-                        res.message = detail::eat_stop_reason_cn(eat_diag.reason);
-                        break;
-                    }
-                    if (er.outcome == EatOutcome::CaptureFailed) {
+                        // 对齐 PetitExplorationAssist：常驻自动收线遇无食物时不中断主循环，仅本次运行关闭补食。
+                        eat_disabled_for_run = true;
+                        detail::emit_warn(ctx, "快捷食物槽未配置食物或已耗尽，本次运行暂停自动补食，继续监听自动收线");
+                    } else if (er.outcome == EatOutcome::CircuitBroken) {
+                        eat_disabled_for_run = true;
+                        detail::emit_warn(ctx, "自动补食已触发安全熔断，本次运行暂停自动补食，继续监听自动收线");
+                    } else if (er.outcome == EatOutcome::CaptureFailed) {
+                        if (capture_tracker.on_failure(ctx, er.message, cap_err) ==
+                            detail::TransientCaptureAction::Retry) {
+                            continue;
+                        }
                         res.reason = FishingStopReason::CaptureFailed;
-                        res.message = er.message;
+                        res.message = cap_err;
                         break;
                     }
                 }

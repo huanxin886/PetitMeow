@@ -113,6 +113,7 @@ internal class LocalRunState(
     val completedTasks = mutableListOf<RunTaskDiagnostic>()
     val recentLogs = ArrayDeque<String>()
     val stderrTail = ArrayDeque<String>()
+    val agentDiagTail = ArrayDeque<String>()
 }
 
 /** 已终结任务的只读遥测快照，用于在锁外入队通道 1 上报。 */
@@ -159,6 +160,17 @@ internal object TelemetryStdoutRouter {
         metricsAccumulator: LiveRunMetricsAccumulator,
     ) {
         event.line.lineSequence().forEach { line ->
+            val clean = AgentDiagTailFilter.stripAnsi(line).trim()
+            if (clean.isNotEmpty()) {
+                val isHeader = !event.fromStderr && AgentDiagTailFilter.isStartupHeaderLine(clean)
+                if (isHeader || AgentDiagTailFilter.isDiagnosticLine(clean, event.fromStderr)) {
+                    val stored = AgentDiagTailFilter.formatStoredLine(clean, event.fromStderr)
+                    if (run.agentDiagTail.lastOrNull() != stored) {
+                        appendLogLine(run.agentDiagTail, stored, AgentDiagTailBuffer.MAX_DIAG_LINES)
+                    }
+                    AgentDiagTailBus.record(run.runId, line, event.fromStderr)
+                }
+            }
             if (!event.fromStderr) {
                 routeStdoutLine(run, line, metricsAccumulator)
             } else if (line.isNotBlank()) {
@@ -234,10 +246,16 @@ internal object TelemetryStdoutRouter {
             metricsAccumulator.mergeMetric(payload)
             metricsAccumulator.snapshot().errorCode?.let { owner.errorCode = it }
         } else {
-            parseStructuredAgentLine(line)?.let { parsed ->
+            val parsed = parseStructuredAgentLine(line)
+            if (parsed != null) {
                 appendLogLine(run.recentLogs, "[${parsed.kind.name}] ${parsed.text}", TelemetryController.MAX_RECENT_LOGS)
                 if (parsed.kind == RunLogKind.Error) {
                     run.activeTask?.errorMessage = parsed.text
+                }
+            } else {
+                val clean = AgentDiagTailFilter.stripAnsi(line).trim()
+                if (AgentDiagTailFilter.isRecentLogWorthyDiagLine(clean)) {
+                    appendLogLine(run.recentLogs, clean, TelemetryController.MAX_RECENT_LOGS)
                 }
             }
         }

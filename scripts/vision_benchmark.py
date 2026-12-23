@@ -135,7 +135,6 @@ def default_field_for_op(op: str, category: str) -> str:
     if op == "detect_game_state":
         cat_map = {
             "bite": "has_bite_icon",
-            "bite_ring": "has_cast_gold_ring",
             "dialogue": "has_dialogue_bubble",
             "jump": "has_jump_prompt",
             "pickup": "pickup_hit",

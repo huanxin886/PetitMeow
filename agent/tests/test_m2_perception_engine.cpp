@@ -624,6 +624,124 @@ PETIT_TEST(M2ProbeStrictNoSilentFallbackRollbackAndWorkerExceptions) {
     EXPECT_FALSE(is_nnapi_disabled_env_value("false"));
     EXPECT_FALSE(is_nnapi_disabled_env_value("no"));
 
+    // 5b. 过滤纯软件 nnapi-reference 与纯 CPU 设备，仅放行具备硬件加速能力的 NNAPI 设备。
+    EXPECT_FALSE(is_nnapi_hardware_device("nnapi-reference", kNnapiDeviceTypeCpu));
+    EXPECT_FALSE(is_nnapi_hardware_device("nnapi-reference", std::nullopt));
+    EXPECT_FALSE(is_nnapi_hardware_device("NNAPI-Reference-Fallback", kNnapiDeviceTypeAccelerator));
+    EXPECT_FALSE(is_nnapi_hardware_device("vendor-cpu", kNnapiDeviceTypeCpu));
+    EXPECT_TRUE(is_nnapi_hardware_device("qti-dsp", kNnapiDeviceTypeAccelerator));
+    EXPECT_TRUE(is_nnapi_hardware_device("qti-gpu", kNnapiDeviceTypeGpu));
+    EXPECT_TRUE(is_nnapi_hardware_device("mtk-neuron", kNnapiDeviceTypeOther));
+    EXPECT_TRUE(is_nnapi_hardware_device("qti-hta", std::nullopt));
+
+    // 5c. 动态 env 开关前置门控：禁止冻结在 LazyOnceBool 内部，运行期切换即时生效且硬件探针至多执行 1 次。
+    {
+        LazyOnceBool hw_cache;
+        std::atomic<int> hw_probe_calls{0};
+        auto hw_probe = [&]() noexcept {
+            hw_probe_calls.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        };
+        // 首次禁用时短路返回 false，绝不触发也不冻结底层硬件探针。
+        EXPECT_FALSE(evaluate_nnapi_availability(true, /*env_disabled=*/true, hw_cache, hw_probe));
+        EXPECT_FALSE(hw_cache.evaluated());
+        EXPECT_EQ(hw_probe_calls.load(), 0);
+        // 动态取消禁用后执行唯一一次硬件探针并返回 true。
+        EXPECT_TRUE(evaluate_nnapi_availability(true, /*env_disabled=*/false, hw_cache, hw_probe));
+        EXPECT_TRUE(hw_cache.evaluated());
+        EXPECT_EQ(hw_probe_calls.load(), 1);
+        // 再次禁用必须即时生效返回 false，而非被缓存冻结为 true。
+        EXPECT_FALSE(evaluate_nnapi_availability(true, /*env_disabled=*/true, hw_cache, hw_probe));
+        // 重新启用直接命中缓存 true，不重复探测底层硬件。
+        EXPECT_TRUE(evaluate_nnapi_availability(true, /*env_disabled=*/false, hw_cache, hw_probe));
+        EXPECT_EQ(hw_probe_calls.load(), 1);
+    }
+
+    // 5d. NNAPI 探针单会话复用：每个候选 EP 仅创建 1 个会话跑完 warmup+iters，且 XNNPACK 跑完先释放再建 NNAPI。
+    {
+        NnapiProbeCache cache;
+        NnapiProbeConfig cfg{};
+        cfg.probe_warmup = 1;
+        cfg.probe_iters = 3;
+        const int total_runs = cfg.probe_warmup + cfg.probe_iters;
+
+        int xnn_creates = 0, xnn_runs = 0, xnn_resets = 0;
+        int nnapi_creates = 0, nnapi_runs = 0, nnapi_resets = 0;
+        bool xnn_already_released_before_nnapi_create = false;
+
+        struct FakeSession {
+            bool active = false;
+        };
+
+        auto xnn_runner = make_reused_probe_runner<FakeSession>(
+            total_runs,
+            [&](FakeSession& s) -> Result<void> {
+                ++xnn_creates;
+                s.active = true;
+                return Result<void>::success();
+            },
+            [&](FakeSession& s) -> Result<ProbeRunOutput> {
+                EXPECT_TRUE(s.active);
+                ++xnn_runs;
+                return Result<ProbeRunOutput>::success(ProbeRunOutput{{0.1f, 0.9f, 0.2f, 0.8f}, {1, 2, 1, 2}, 10.0});
+            },
+            [&](FakeSession& s) noexcept {
+                if (s.active) {
+                    s.active = false;
+                    ++xnn_resets;
+                }
+            });
+
+        auto nnapi_runner = make_reused_probe_runner<FakeSession>(
+            total_runs,
+            [&](FakeSession& s) -> Result<void> {
+                xnn_already_released_before_nnapi_create = (xnn_resets == 1);
+                ++nnapi_creates;
+                s.active = true;
+                return Result<void>::success();
+            },
+            [&](FakeSession& s) -> Result<ProbeRunOutput> {
+                EXPECT_TRUE(s.active);
+                ++nnapi_runs;
+                return Result<ProbeRunOutput>::success(ProbeRunOutput{{0.11f, 0.89f, 0.21f, 0.79f}, {1, 2, 1, 2}, 6.0});
+            },
+            [&](FakeSession& s) noexcept {
+                if (s.active) {
+                    s.active = false;
+                    ++nnapi_resets;
+                }
+            });
+
+        const auto v = cache.probe_or_get("reuse_model", "fp_reuse_1", xnn_runner, nnapi_runner, cfg, nullptr, 2);
+        EXPECT_TRUE(v.enable_nnapi);
+        EXPECT_EQ(xnn_creates, 1);
+        EXPECT_EQ(xnn_runs, total_runs);
+        EXPECT_EQ(xnn_resets, 1);
+        EXPECT_EQ(nnapi_creates, 1);
+        EXPECT_EQ(nnapi_runs, total_runs);
+        EXPECT_EQ(nnapi_resets, 1);
+        EXPECT_TRUE(xnn_already_released_before_nnapi_create);
+
+        // 初始化失败时仅尝试创建 1 次，绝不重复建毁会话。
+        int fail_creates = 0;
+        int fail_runs = 0;
+        auto failing_runner = make_reused_probe_runner<FakeSession>(
+            total_runs,
+            [&](FakeSession&) -> Result<void> {
+                ++fail_creates;
+                return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi init failed");
+            },
+            [&](FakeSession&) -> Result<ProbeRunOutput> {
+                ++fail_runs;
+                return Result<ProbeRunOutput>::failure(ErrorCode::ModelInferFailed, "unreachable");
+            },
+            [](FakeSession&) noexcept {});
+        EXPECT_FALSE(failing_runner().ok());
+        EXPECT_FALSE(failing_runner().ok());
+        EXPECT_EQ(fail_creates, 1);
+        EXPECT_EQ(fail_runs, 0);
+    }
+
     // 惰性单次探针：构造期零探测；重复及并发调用仅触发一次并缓存真/假结果；无符号时恒零探测。
     {
         LazyOnceBool probe_ok;

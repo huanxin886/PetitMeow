@@ -858,4 +858,31 @@ class CapabilityRegistryAndToolsTest {
         every { platform.readBundledAssetText("docs/en/user/manual.md") } returns "## Asset En\n\nBundled manual body."
         assertTrue(readSectionContent("manual/asset-en").contains("Bundled manual body."))
     }
+
+    @Test
+    fun `capture_burst_frames rejects deprecated gold_ring trigger and keeps yellow_blob while goldRingRatio is removed`() =
+        runTest {
+            val tool = registry.listTools(setOf(PermissionTier.VIRTUAL_DISPLAY_CONTROL))
+                .first { it.name == "capture_burst_frames" }
+            val triggerEnum = tool.inputSchema["properties"]!!.jsonObject["trigger"]!!
+                .jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertFalse("Deprecated gold_ring must be removed from schema enum", "gold_ring" in triggerEnum)
+            assertEquals(listOf("none", "yellow_blob", "brown_pill", "frame_diff"), triggerEnum)
+
+            val ctx = contextWith(setOf(PermissionTier.VIRTUAL_DISPLAY_CONTROL))
+            val rejected = registry.invokeTool(
+                name = "capture_burst_frames",
+                args = buildJsonObject {
+                    put("count", 2)
+                    put("trigger", "gold_ring")
+                },
+                allowedTiers = setOf(PermissionTier.VIRTUAL_DISPLAY_CONTROL),
+                ctx = ctx,
+            )
+            assertTrue("Invoking capture_burst_frames with gold_ring must fail, got $rejected", rejected is CapabilityResult.Failure)
+
+            val methods = BitmapVisionUtils::class.java.declaredMethods.map { it.name }.toSet()
+            assertFalse("Deprecated goldRingRatio must be removed", "goldRingRatio" in methods)
+            assertTrue("yellowBlobRatio must remain intact", "yellowBlobRatio" in methods)
+        }
 }

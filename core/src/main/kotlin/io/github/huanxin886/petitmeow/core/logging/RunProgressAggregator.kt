@@ -803,6 +803,7 @@ class RunProgressAggregator(
 
         val nextPrimary = if (cur.primaryFailure == null &&
             (requestedOutcome == SessionOutcome.FAILED ||
+                requestedOutcome == SessionOutcome.COMPLETED_WITH_FAILURES ||
                 requestedOutcome == SessionOutcome.NOT_RUN ||
                 requestedOutcome == SessionOutcome.INTERRUPTED) &&
             !errorCode.isNullOrBlank() &&

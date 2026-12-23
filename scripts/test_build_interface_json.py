@@ -158,6 +158,7 @@ EXPECTED_MIGRATED_BASELINE_TASKS = {
     "PetitInlandLakeFishing",
     "PetitBazaarBridgeFishing",
     "PetitExplorationAssist",
+    "PetitAutoReel",
     "PetitShopBulkBuy",
     "PetitAutoRhythm",
     "PetitAutoWoodcutting",
@@ -216,6 +217,13 @@ EXPECTED_MODIFIED_OPTIONS = {
     "AlbumSync_Overwrite",
     "Redeem_UseBuiltin",
     "Redeem_CustomCodes",
+    # 清理咬钩前黄圈/金光残留文案，统一描述为黄钩咬钩图标
+    "Fishing_BiteTimeoutS",
+    "CoastalFish_BiteTimeoutS",
+    "RiverFish_BiteTimeoutS",
+    "PondFish_BiteTimeoutS",
+    "BazaarFish_BiteTimeoutS",
+    "Explore_EnableAutoReel",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -385,11 +393,27 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 244 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移与扩展日常拆分升级）
+        # 未变更的 238 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移、扩展日常拆分与黄钩咬钩图标文案清理升级）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 244)
+        self.assertEqual(len(unchanged_keys), 238)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
+
+        # 咬钩图标文案清理后的 6 个选项：仅允许 description 更新为「黄钩咬钩图标」，其余结构逐字段等价
+        for opt_key in (
+            "Fishing_BiteTimeoutS",
+            "CoastalFish_BiteTimeoutS",
+            "RiverFish_BiteTimeoutS",
+            "PondFish_BiteTimeoutS",
+            "BazaarFish_BiteTimeoutS",
+            "Explore_EnableAutoReel",
+        ):
+            self.assertIn("黄钩咬钩图标", disk_opts[opt_key]["description"])
+            self.assertNotIn("黄圈", disk_opts[opt_key]["description"])
+            self.assertNotIn("咬钩金光", disk_opts[opt_key]["description"])
+            reverted_opt = copy.deepcopy(disk_opts[opt_key])
+            reverted_opt["description"] = base_opts[opt_key]["description"]
+            self.assertEqual(reverted_opt, base_opts[opt_key], f"选项 {opt_key} 非描述字段发生意外漂移")
 
         # Phase H3/H4 声明式日常选项契约核验：不得退回旧单体自定义壳
         self.assertIn("PetitClaimEvents_ClaimLoop", disk_opts["Events_MaxRounds"]["pipeline_override"])
@@ -759,8 +783,18 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
         self.assertEqual(maturity_counts, {"stable": 27, "new": 12, "experimental": 9})
 
-        # 校验原有 5 项新增任务与 7 项拆分扩展日常实验任务的核心结构、标签与选项列表
+        # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
+        for tname in ("PetitFixedFishing", "PetitAutoReel"):
+            self.assertIn("黄钩咬钩图标", tasks_by_name[tname]["description"])
+            self.assertNotIn("金光咬钩", tasks_by_name[tname]["description"])
+        reverted_auto_reel = copy.deepcopy(tasks_by_name["PetitAutoReel"])
+        del reverted_auto_reel["maturity"]
+        reverted_auto_reel["group"] = copy.deepcopy(base_by_name["PetitAutoReel"]["group"])
+        reverted_auto_reel["description"] = base_by_name["PetitAutoReel"]["description"]
+        self.assertEqual(reverted_auto_reel, base_by_name["PetitAutoReel"])
+
+        # 校验原有 5 项新增任务与 7 项拆分扩展日常实验任务的核心结构、标签与选项列表
         expected_added_contracts = {
             "PetitOpenMeteors": ("routine", "new", None, ["Meteor_Types", "Meteor_MaxOpen"]),
             "PetitGlenSellDailyFish": (

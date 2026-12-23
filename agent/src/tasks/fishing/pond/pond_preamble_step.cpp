@@ -272,7 +272,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         need_stall_reseat = false;
         need_stall_bypass_plan = false;
         ++ui_blocked_frames;
-        // 若因残留活动鱼线/黄波触发 pre_eat_hud_ready 失败，主动收竿自愈，避免 3 帧内误停整个鱼塘任务；
+        // 若因残留活动鱼线/黄钩咬钩图标触发 pre_eat_hud_ready 失败，主动收竿自愈，避免 3 帧内误停整个鱼塘任务；
         // 同帧结果缓存复用，杜绝重复扫描地图/来电/好友总结/咬钩信号。
         const bool is_map = is_map_overlay_frame(frame);
         const bool has_call = !is_map && detect_incoming_call_popup(frame, *ctx.mapper).has_value();

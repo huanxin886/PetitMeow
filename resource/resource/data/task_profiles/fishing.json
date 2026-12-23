@@ -184,7 +184,6 @@
     "ordinary_tap_down_s": 0.048,
     "ordinary_tap_gap_s": 0.042,
     "ordinary_idle_sleep_s": 0.055,
-    "ordinary_ripple_lost_s": 0.90,
     "ordinary_log_delay_s": 0.22,
     "initial_lift_hold_s": 1.10,
     "toast_window_s": 6.0,

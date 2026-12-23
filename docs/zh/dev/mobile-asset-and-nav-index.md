@@ -44,7 +44,7 @@
 | `fishing/rod_action_icon.png` | `64×64 L` | **手机原生** | `30_holding_rod.png` | `tasks.cpp:221`; `task_fishing.cpp:30`; `task_patrol.cpp:45` | `rod_action (1108,304,114,112)` / 5 尺度 / 灰度 CC≥0.62 | 右侧 `(1165,360)` 换工具圆钮（抛竿等待时消失，正样本 `0.992~1.000`） |
 | `fishing/cast_bobber_miss.png` | `30×38 RGB` | **手机原生** | `40_bobber_hold.png` | `bobber_vision.cpp:122` | `fish_detect (32,92,1216,493)` / 6 尺度 `0.80..1.16` / 白度高通 CC≥0.56 | 长按 `(1136,546)` 蓄力白色未锁定浮标 |
 | `fishing/cast_bobber_hit.png` | `30×38 RGB` | **手机原生** | `81_aim_2.png` | `bobber_vision.cpp:115`; `task_fishing_aim.cpp:109` | 同上 + `classify_ring` (`rx≈58, ry≈40`) | 瞄准锁中鱼影弹出纯白实心椭圆环瞬间 |
-| `fishing/bite_icon.png` | `26×34 RGB` | **手机原生** | `82_bite_hit.png` | `bite_detector.cpp:24`; `task_fishing.cpp:543` | `bite_search (80,40,1120,620)` / 8 尺度 `0.72..1.30` / BGR CC≥0.78 & Sq≥0.70 | 纯金水滴内部深棕鱼钩（独立帧 `81_bite_hit` 实测 `CC=0.995, Sq=0.998`）；另有 `(1136,546)` 外圈金环双保险 |
+| `fishing/bite_icon.png` | `26×34 RGB` | **手机原生** | `82_bite_hit.png` | `bite_detector.cpp:24`; `task_fishing.cpp:543` | `bite_search (80,40,1120,620)` / 8 尺度 `0.72..1.30` / BGR CC≥0.78 & Sq≥0.70 | 纯金水滴内部深棕鱼钩（独立帧 `81_bite_hit` 实测 `CC=0.995, Sq=0.998`） |
 | `fishing/wheel_rod_icon.png` | `46×46 L` | **手机原生（孤儿）** | `29_tool_wheel.png` | C++ 未引用（`tasks.cpp:69` 用 OCR） | N/A | 工具栏展开态「钓竿」图标，保留供后续扩展 |
 
 ### 2.3 `exploration/`（10 张：3 原生 / 7 PC 沿用）
@@ -165,7 +165,7 @@
 
 ## 5. 分阶段演进路线
 
-- **P0 / P0.5（`v0.2` 已落地）**：单指浮标瞄准与下滑取消；`ensure_rod_equipped` 帧差护栏；`bite_icon` 手机原生 + 外圈金环双保险；`0.42s` 赶海钳/捕虫网；炭棕交互胶囊 + OCR；`17/37`（`45.9%`）原生手机模板与 `bubble_quote`/`dialogue_text` ROI 同步；`detect_incoming_call` 自动挂断。
+- **P0 / P0.5（`v0.2` 已落地）**：单指浮标瞄准与下滑取消；`ensure_rod_equipped` 帧差护栏；`bite_icon` 手机原生黄钩咬钩图标；`0.42s` 赶海钳/捕虫网；炭棕交互胶囊 + OCR；`17/37`（`45.9%`）原生手机模板与 `bubble_quote`/`dialogue_text` ROI 同步；`detect_incoming_call` 自动挂断。
 - **`v0.3.0 – v0.3.4` M1–M4（已落地）**：NEON / 整数 SAT 热路径与 `scripts/vision_benchmark.py`（`0 FP` 门禁）；`flat_grid` 最大放大建图 + BPP 208×144 地形融合 + `NavSession` 统一导航迁移；双模小地图与交互编辑器、`AutoCornerCalibrator`、本地钓鱼统计账本、二级脱离卡死与浅滩深海隔离。
 - **`v0.3.5`（当前正式版全量落地）**：彻底移除旧 `fish_n_640.onnx`，全量内置 **7 套视觉模型 × 原版 + 静态 INT8 QDQ 双精度（14 份非 OCR `.onnx`）**，配套设置页折叠列式精度切换、`<=50%` 真实 CPU 核数硬上限、四档本机配置体检/启动前风险提醒与 MAA 左栏公告；落地内陆 `inland_seg` 白线鱼塘钓鱼 `#473`、默认启用 `beach_seg` 四步安全双模协同（浅滩严隔于导航深海掩膜外）、15 类 `beachcombing_det*` 赶海分层检测、`PETIT_DISPLAY_SHORT_SIDE` 1080P 物理短边 DPI 修复、`#10` 恒速转镜、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 背景差分收线、`#427` 白线砍树与 `#470` 7 材质铺路；扩充至 **30 任务 / 8 预设 / 184 选项 / 62 MCP 工具 + 6 资源 / 8 `--probe`（新增 `inspect_coastal_ai`）**，并落地星球蓝图 B0/B1 只读包管理与 `dry_run` 预演（自动施工仍受 B1/B3 标定门禁拦截）。
 - **M5（持续推进）**：补齐蓝图 B1/B3 实机标定门禁评估，并择机补采剩余 **20/37** 张时间/事件门控手机原生模板（`continue_dots.png`、`gift_badge.png`、`food_*`、`cook_*`、`rhythm/*`）。

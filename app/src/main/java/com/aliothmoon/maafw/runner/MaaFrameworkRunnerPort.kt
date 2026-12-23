@@ -951,6 +951,12 @@ class MaaFrameworkRunnerPort(
             ),
         )
 
+        val nnapiProbeCachePath = if (effectivePiRoot.absolutePath == piRoot.absolutePath) {
+            PetitAgentEnv.ensurePiNnapiProbeCacheFile(piRoot).absolutePath
+        } else {
+            // 镜像目录由特权进程独写（C++ NnapiProbeCache::save_to_disk 会自动建父目录），App 侧不直接 mkdirs
+            PetitAgentEnv.nnapiProbeCacheFile(effectivePiRoot).absolutePath
+        }
         val payload = RunPlanPayload(
             resourcePaths = resolveEffectiveResourcePaths(
                 localPiRoot = piRoot,
@@ -975,7 +981,7 @@ class MaaFrameworkRunnerPort(
             agents = plan.agents.map { AgentPayload(it.childExec, it.childArgs) },
             apkPath = apkPath,
             nativeLibraryDir = nativeLibraryDir,
-            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 共享环境变量（含 PETIT_DISPLAY_DPI / PETIT_DISPLAY_SHORT_SIDE；镜像模式指向 effectivePiRoot）
+            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 共享环境变量（含 PETIT_DISPLAY_DPI / PETIT_DISPLAY_SHORT_SIDE / PETIT_NNAPI_PROBE_CACHE；镜像模式指向 effectivePiRoot）
             piEnv = resolveEffectivePiEnv(
                 plan = plan,
                 backend = backendProvider(),
@@ -985,6 +991,7 @@ class MaaFrameworkRunnerPort(
                 foregroundSafeInsets = foregroundSafeInsets(),
                 inferenceThreads = inferenceThreadsProvider(),
                 inferenceEp = inferenceEpProvider(),
+                nnapiProbeCacheFile = nnapiProbeCachePath,
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,
                 displayShortSide = effectiveDisplayShortSide,

@@ -7,6 +7,12 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
+import com.aliothmoon.maafw.runner.RunnerEvent
+import com.aliothmoon.maafw.telemetry.AgentDiagTailBuffer
+import com.aliothmoon.maafw.telemetry.AgentDiagTailBus
+import com.aliothmoon.maafw.telemetry.LocalRunState
+import com.aliothmoon.maafw.telemetry.TelemetryStdoutRouter
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
@@ -53,6 +59,7 @@ class LogExportServiceTest {
 
     @After
     fun tearDown() {
+        AgentDiagTailBus.clear()
         unmockkObject(MaaDispatchers)
         base.deleteRecursively()
     }
@@ -412,6 +419,159 @@ class LogExportServiceTest {
         assertEquals(5, retained.size)
         assertEquals(createdNames.takeLast(5).toSet(), retained)
     }
+
+    @Test
+    fun `latest_failure export includes redacted bounded agent_diag_tail with ORT, ModelRegistry, NNAPI, model_ep, and stderr`() =
+        runTest {
+            AgentDiagTailBus.clear()
+            val run1 = LocalRunState(
+                runId = "exec-run-1",
+                startedAtMs = 1_000L,
+                backend = "SHIZUKU",
+                displayMode = "virtual",
+                resolution = "1280x720",
+                safeInsets = "0,0,0,0",
+                inferenceEp = "auto",
+            )
+            val metrics = LiveRunMetricsAccumulator()
+            // 模拟常驻 Agent 第 1 轮输出启动头、模型回退与高频帧率噪声
+            val run1Outputs = listOf(
+                "[petit-agent] 启动参数 v0.2 backend=shizuku display=virtual ep=auto ort=1.20.1/api20+nnapi(lazy)",
+                "[petit-agent] ModelRegistry 懒加载已就绪: ort=1.20.1/api20+nnapi(lazy) ready=0/9",
+                """@@PETIT:METRIC@@ {"phase":"wait_bite","fps":30.0,"bite_cc":0.21}""",
+                """@@PETIT:METRIC@@ {"event":"model_ep_status","model":"fish_det","requested_ep":"auto","actual_ep":"xnnpack","nnapi_probe":"cache_hit"}""",
+                """@@PETIT:METRIC@@ {"event":"model_ep_fallback","model":"coastal_seg","requested_ep":"nnapi","actual_ep":"xnnpack","reason":"diff"}""",
+                """@@PETIT:METRIC@@ {"event":"model_inference_summary","model":"fish_det","calls":12,"avg_ms":6.4,"actual_ep":"xnnpack"}""",
+                "[petit-agent] AI模型回退提示: coastal_seg fallback UID: 100861234 path=/storage/emulated/0/Android/data/com.demo/files/pi/secret_tok_999 token=sk-secret99999999999",
+            )
+            run1Outputs.forEach { line ->
+                TelemetryStdoutRouter.routeAgentOutput(run1, RunnerEvent.AgentOutput(line, fromStderr = false), metrics)
+            }
+            TelemetryStdoutRouter.routeAgentOutput(
+                run1,
+                RunnerEvent.AgentOutput("ORT warning: NNAPI session init failed uid=87654321", fromStderr = true),
+                metrics,
+            )
+
+            // 模拟第 2 轮复用常驻 Agent（不再重打启动参数），但产生本轮失败与超过 250 行的大日志验证硬上限
+            val run2 = LocalRunState(
+                runId = "exec-fail-2",
+                startedAtMs = 2_000L,
+                backend = "SHIZUKU",
+                displayMode = "virtual",
+                resolution = "1280x720",
+                safeInsets = "0,0,0,0",
+                inferenceEp = "auto",
+            )
+            repeat(240) { idx ->
+                TelemetryStdoutRouter.routeAgentOutput(
+                    run2,
+                    RunnerEvent.AgentOutput("@@PETIT:WARN@@ diag_line_$idx " + "x".repeat(400), fromStderr = false),
+                    metrics,
+                )
+            }
+            TelemetryStdoutRouter.routeAgentOutput(
+                run2,
+                RunnerEvent.AgentOutput("fatal ORT stderr tail secret_tok_999", fromStderr = true),
+                metrics,
+            )
+
+            val snap2 = AuthoritativeRunSnapshot(
+                appSessionId = "app-session-diag",
+                executionId = "exec-fail-2",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                diagnosticsHealth = DiagnosticsHealth(),
+                updatedAtEpochMs = 3_000L,
+            )
+            val svc = LogExportService(
+                context = mockk<Context>(),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "device snapshot" },
+                secrets = { listOf("secret_tok_999") },
+                authoritativeSnapshotProvider = { snap2 },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+            )
+
+            val zip2 = svc.exportDiagnosticBundle(
+                scope = DiagnosticExportScope.LatestFailure,
+                includeEvidence = false,
+                includeFrameworkLogs = false,
+            )
+            assertNotNull(zip2)
+            ZipFile(zip2!!).use { archive ->
+                val diagEntry = archive.getEntry("agent_diag_tail.log")
+                assertNotNull("Expected agent_diag_tail.log in latest_failure bundle", diagEntry)
+                val rawBytes = archive.getInputStream(diagEntry).readBytes()
+                assertTrue("agent_diag_tail.log must be <= 64 KiB, got ${rawBytes.size}", rawBytes.size <= AgentDiagTailBuffer.MAX_DIAG_BYTES)
+                val text = rawBytes.decodeToString()
+                val lines = text.trimEnd().lines()
+                assertTrue("agent_diag_tail.log must be <= 200 lines, got ${lines.size}", lines.size <= AgentDiagTailBuffer.MAX_DIAG_LINES)
+                assertTrue("Must contain stderr tail line", text.contains("[stderr] fatal ORT stderr tail"))
+                assertFalse("Must redact dynamic secret", text.contains("secret_tok_999"))
+                assertFalse("Must filter high-frequency wait_bite metric", text.contains("wait_bite"))
+            }
+
+            // 验证第 1 轮内存缓冲包含全部关键 ORT/ModelRegistry/NNAPI/model_ep 日志且已脱敏 UID/路径/Token
+            val formatted1 = AgentDiagTailBuffer.formatBoundedRedactedLog(
+                lines = AgentDiagTailBus.snapshotLines("exec-run-1"),
+                dynamicSecrets = listOf("secret_tok_999"),
+            )
+            assertTrue("Missing ort= line:\n$formatted1", formatted1.contains("ort=1.20.1/api20+nnapi(lazy)"))
+            assertTrue("Missing ModelRegistry line:\n$formatted1", formatted1.contains("ModelRegistry 懒加载已就绪"))
+            assertTrue("Missing model_ep_status:\n$formatted1", formatted1.contains("model_ep_status"))
+            assertTrue("Missing model_ep_fallback:\n$formatted1", formatted1.contains("model_ep_fallback"))
+            assertTrue("Missing model_inference_summary:\n$formatted1", formatted1.contains("model_inference_summary"))
+            assertTrue("Missing AI模型回退:\n$formatted1", formatted1.contains("AI模型回退提示"))
+            assertTrue("Missing stderr NNAPI line:\n$formatted1", formatted1.contains("[stderr] ORT warning: NNAPI"))
+            assertFalse("Must redact UID 100861234", formatted1.contains("100861234"))
+            assertFalse("Must redact UID 87654321", formatted1.contains("87654321"))
+            assertFalse("Must redact secret_tok_999", formatted1.contains("secret_tok_999"))
+            assertFalse("Must redact Bearer/sk token", formatted1.contains("sk-secret99999999999"))
+            assertFalse("Must redact absolute external storage path", formatted1.contains("/storage/emulated/0/Android/data"))
+            assertFalse("Must filter ordinary wait_bite metric", formatted1.contains("wait_bite"))
+
+            // 模拟进程重启（内存清空）后仍可从持久化 runs/<id>/report.json 兜底还原 agent_diag_tail.log
+            AgentDiagTailBus.clear()
+            val runDir = File(base, "debug/runs/exec-persisted-3").apply { mkdirs() }
+            File(runDir, "report.json").writeText(
+                """{"run_id":"exec-persisted-3","started_at_ms":4000,"agent_diag_tail":["[petit-agent] ModelRegistry 懒加载已就绪: ort=1.20.1","[stderr] nnapi crash uid=11223344"]}""",
+            )
+            val snap3 = AuthoritativeRunSnapshot(
+                appSessionId = "app-session-diag",
+                executionId = "exec-persisted-3",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                diagnosticsHealth = DiagnosticsHealth(),
+                updatedAtEpochMs = 5_000L,
+            )
+            val svc3 = LogExportService(
+                context = mockk<Context>(),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "device snapshot" },
+                authoritativeSnapshotProvider = { snap3 },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+            )
+            val zip3 = svc3.exportDiagnosticBundle(
+                scope = DiagnosticExportScope.LatestFailure,
+                includeEvidence = false,
+                includeFrameworkLogs = false,
+            )
+            assertNotNull(zip3)
+            ZipFile(zip3!!).use { archive ->
+                val diagEntry = archive.getEntry("agent_diag_tail.log")
+                assertNotNull("Expected disk-persisted agent_diag_tail.log fallback", diagEntry)
+                val body = archive.getInputStream(diagEntry).readBytes().decodeToString()
+                assertTrue(body.contains("ModelRegistry 懒加载已就绪"))
+                assertFalse("Persisted fallback must still redact UID", body.contains("11223344"))
+            }
+        }
 
     private fun service(
         secrets: List<String> = emptyList(),

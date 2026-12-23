@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.logging
 
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -169,6 +170,23 @@ object ObservabilityErrorCode {
     const val TASK_CANCELLED = CrossEndErrorCodes.TASK_CANCELLED
     const val TASK_PRECONDITION_FAILED = CrossEndErrorCodes.TASK_PRECONDITION_FAILED
     const val TASK_INTERNAL_ERROR = CrossEndErrorCodes.TASK_INTERNAL_ERROR
+
+    // S1 配置预检与运行期 ACK 硬拒错误码
+    const val CONFIG_INVALID_JSON = PiConfigErrorCode.CONFIG_INVALID_JSON
+    const val CONFIG_TYPE_MISMATCH = PiConfigErrorCode.CONFIG_TYPE_MISMATCH
+    const val CONFIG_OUT_OF_RANGE = PiConfigErrorCode.CONFIG_OUT_OF_RANGE
+    const val CONFIG_INVALID_ENUM = PiConfigErrorCode.CONFIG_INVALID_ENUM
+    const val CONFIG_PATROL_ONLY_VIOLATION = PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION
+    const val CONFIG_SEMANTIC_HASH_MISMATCH = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH
+    const val CONFIG_ACK_HASH_MISMATCH = PiConfigErrorCode.CONFIG_ACK_HASH_MISMATCH
+    const val CONFIG_ACK_WRONG_INSTANCE = PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE
+    const val CONFIG_ACK_OUT_OF_ORDER = PiConfigErrorCode.CONFIG_ACK_OUT_OF_ORDER
+    const val CONFIG_ACK_DUPLICATE = PiConfigErrorCode.CONFIG_ACK_DUPLICATE
+    const val CONFIG_ACK_TIMEOUT = PiConfigErrorCode.CONFIG_ACK_TIMEOUT
+    const val CONFIG_ACK_REJECTED = PiConfigErrorCode.CONFIG_ACK_REJECTED
+    const val CONFIG_ACK_MALFORMED = PiConfigErrorCode.CONFIG_ACK_MALFORMED
+    const val CONFIG_ORT_SPINNING_VIOLATION = PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION
+    const val CONFIG_FALLBACK_REJECTED = PiConfigErrorCode.CONFIG_FALLBACK_REJECTED
 
     val catalog: Map<String, ErrorCodeMeta> = listOf(
         ErrorCodeMeta(
@@ -479,6 +497,7 @@ object ObservabilityErrorCode {
         ),
     ).plus(StorageErrorCode.observabilityCatalogEntries())
         .plus(CrossEndErrorCodes.observabilityCatalogEntries())
+        .plus(PiConfigErrorCode.observabilityCatalogEntries())
         .associateBy { it.code }
 
     fun lookup(code: String?): ErrorCodeMeta? =

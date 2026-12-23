@@ -96,7 +96,7 @@ ROI   (px) = clamp((ax + x  * scale, ay + y  * scale, w * scale, h * scale), [0,
 
 | # | Slot Key | Label (CN / EN) | Group | Default Anchor | Default `(x, y, w, h)` | `1280×720` Pixel Box | Optional Template Override (`overrides/images/`) |
 | ---: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | `bite_search` | 咬钩金光搜索区 (Bite Icon Search) | Fishing | `center` | `(-560, -320, 1120, 620)` | `(80, 40, 1120, 620)` | `fishing/bite_icon.png` |
+| 1 | `bite_search` | 黄钩咬钩图标搜索区 (Bite Icon Search) | Fishing | `center` | `(-560, -320, 1120, 620)` | `(80, 40, 1120, 620)` | `fishing/bite_icon.png` |
 | 2 | `red_line` | 鱼线变红检测区 (Red-Line Detection) | Fishing | `center` | `(-560, -260, 1120, 480)` | `(80, 100, 1120, 480)` | — |
 | 3 | `fish_detect` | 鱼影检测区（YOLO） (Fish Shadow YOLO) | Fishing | `center` | `(-608, -268, 1216, 493)` | `(32, 92, 1216, 493)` | — |
 | 4 | `rod_action` | 持竿动作图标框 (Rod Action Icon) | Fishing | `bottom_right` | `(-172, -416, 114, 112)` | `(1108, 304, 114, 112)` | `fishing/rod_action_icon.png` |

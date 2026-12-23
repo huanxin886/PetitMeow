@@ -84,7 +84,7 @@ PetitMeow 内置了一个**纯本地、零第三方 HTTP 依赖**的 MCP（Model
 | 49 | `ocr_game_region` | MaaFramework PP-OCRv6 离线区域识别（过滤右下角 UID 框并脱敏） |
 | 50 | `sample_region_colors` | 采样 ROI 的 BGR/HSV 统计、通道比差、米白气泡与炭棕胶囊占比 |
 | 51 | `match_template_region` | 多尺度模板匹配（`CCoeffNormed` + `1-SqDiffNormed`） |
-| 52 | `detect_game_state` | 单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/金环/捕虫/浮标/体力/来电/鱼影） |
+| 52 | `detect_game_state` | 单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/捕虫/浮标/体力/来电/鱼影） |
 | 53 | `manage_virtual_display` | 创建/重建/关闭 `MaaFwVirtualDisplay` 及在虚拟屏内拉起/切回/停止目标应用 |
 | 54 | `game_joystick_move` | 虚拟摇杆持续移动（中心 `(266, 523)`，支持角度/8 方位/`dx,dy` 与可选自动跳跃） |
 | 55 | `game_swipe` | 单指平滑插值滑动（`try/finally` 保证抬手） |

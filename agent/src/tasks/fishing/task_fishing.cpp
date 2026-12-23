@@ -742,7 +742,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             finish_timeout_cycle(
                 "bite_timeout", cast_cycle_t0, session_aim_cam_dx, "",
                 "第 " + std::to_string(res.casts_attempted) +
-                    " 竿抛钩等咬超时（未亮黄圈），收竿重试（累计等咬超时 " + std::to_string(res.bite_timeouts) + " 次）",
+                    " 竿抛钩等咬超时（未出现黄钩咬钩图标），收竿重试（累计等咬超时 " + std::to_string(res.bite_timeouts) + " 次）",
                 /*retract=*/true);
             continue;
         }

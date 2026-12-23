@@ -465,9 +465,6 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
     const bool has_jump = JumpPromptDetector::is_visible(fv, mapper);
     const bool sprinting = detect_is_sprinting(fv, mapper);
     const bool has_bite = bite.ready() && bite.detect(fv, mapper).has_value();
-    // 兼容历史 detect_game_state JSON 协议键（摇杆黄波/金环已退役，统一由黄钩气泡图标检测）。
-    const double gold_ratio = 0.0;
-    const bool has_gold_ring = false;
 
     const auto yellow_cands = (yellow.has_tongs_template() || yellow.has_bug_template())
                                   ? YellowIconCatchDetector::find_yellow_candidates(fv, mapper)
@@ -559,8 +556,6 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
     out.set("has_jump_prompt", has_jump);
     out.set("is_sprinting", sprinting);
     out.set("has_bite_icon", has_bite);
-    out.set("cast_gold_ring_ratio", round_digits(gold_ratio, 4));
-    out.set("has_cast_gold_ring", has_gold_ring);
     out.set("yellow_catch", std::move(yellow_json));
     out.set("bobber", std::move(bobber_json));
     out.set("food", std::move(food_json));

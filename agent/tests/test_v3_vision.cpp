@@ -442,7 +442,7 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
             if (ph && ph->as_string() == "wait_bite") {
                 saw_wait_metric = true;
                 EXPECT_TRUE(parsed.value.find("gate_ms") != nullptr);
-                EXPECT_TRUE(parsed.value.find("gold_ratio") != nullptr);
+                EXPECT_TRUE(parsed.value.find("gold_ratio") == nullptr);
                 EXPECT_TRUE(parsed.value.find("bite_cc") != nullptr);
                 EXPECT_NEAR(parsed.value.find("fps")->as_double(), 18.0, 0.1);
             }

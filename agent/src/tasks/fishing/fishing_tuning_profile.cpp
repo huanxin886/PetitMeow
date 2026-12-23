@@ -140,7 +140,6 @@ void parse_reel(TaskProfileView sec, ReelTuningProfile& dst) {
     dst.ordinary_tap_down_s = sec.read_double("ordinary_tap_down_s", dst.ordinary_tap_down_s, 0.015, 0.20);
     dst.ordinary_tap_gap_s = sec.read_double("ordinary_tap_gap_s", dst.ordinary_tap_gap_s, 0.010, 0.20);
     dst.ordinary_idle_sleep_s = sec.read_double("ordinary_idle_sleep_s", dst.ordinary_idle_sleep_s, 0.015, 0.25);
-    dst.ordinary_ripple_lost_s = sec.read_double("ordinary_ripple_lost_s", dst.ordinary_ripple_lost_s, 0.20, 3.0);
     dst.ordinary_log_delay_s = sec.read_double("ordinary_log_delay_s", dst.ordinary_log_delay_s, 0.05, 1.5);
     dst.initial_lift_hold_s = sec.read_double("initial_lift_hold_s", dst.initial_lift_hold_s, 0.30, 3.0);
     dst.toast_window_s = sec.read_double("toast_window_s", dst.toast_window_s, 1.0, 15.0);

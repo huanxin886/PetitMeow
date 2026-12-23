@@ -100,6 +100,8 @@ data class RunDiagnosticReport(
     val tasks: List<RunTaskDiagnostic> = emptyList(),
     @SerialName("recent_logs") val recentLogs: List<String> = emptyList(),
     @SerialName("stderr_tail") val stderrTail: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("agent_diag_tail") val agentDiagTail: List<String> = emptyList(),
     val screenshots: List<String> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("schema_version") val schemaVersion: Int? = null,
@@ -153,6 +155,7 @@ data class RunDiagnosticReport(
             safeInsets: String = "0,0,0,0",
             recentLogs: List<String> = emptyList(),
             stderrTail: List<String> = emptyList(),
+            agentDiagTail: List<String> = emptyList(),
             screenshots: List<String> = emptyList(),
         ): RunDiagnosticReport {
             val started = snapshot.startedAtEpochMs ?: snapshot.updatedAtEpochMs
@@ -241,6 +244,7 @@ data class RunDiagnosticReport(
                 tasks = mappedTasks,
                 recentLogs = recentLogs,
                 stderrTail = stderrTail,
+                agentDiagTail = agentDiagTail,
                 screenshots = screenshots,
                 schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
                 snapshotRevision = snapshot.snapshotRevision,
@@ -275,6 +279,7 @@ data class RunDiagnosticReport(
             safeInsets = safeInsets,
             recentLogs = recentLogs,
             stderrTail = stderrTail,
+            agentDiagTail = agentDiagTail,
             screenshots = screenshots,
         )
         val localByInstance = tasks
@@ -366,6 +371,7 @@ enum class ErrorHintKind {
     ACCESSIBILITY_PINCH,
     ADB_INPUT_RESTRICTED,
     AGENT_CRASH,
+    CONFIG_VALIDATION_FAILED,
     TEMPLATE_NOT_FOUND,
     UNKNOWN,
 }
@@ -668,6 +674,7 @@ class RunDiagnosticsStore(
         private const val DEFAULT_SNAPSHOT_LIMIT = 60
         private const val MAX_STORED_LOG_LINES = 80
         private const val MAX_STORED_STDERR_LINES = 60
+        private const val MAX_STORED_AGENT_DIAG_LINES = AgentDiagTailBuffer.MAX_DIAG_LINES
 
         val JPEG_QUALITY_STEPS = ScreenshotProfile.DIAGNOSTIC_FAILURE.qualitySteps
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
@@ -787,6 +794,12 @@ class RunDiagnosticsStore(
                 "agent_exit" in haystack || "sigsegv" in haystack || "sigabrt" in haystack ||
                     "sigkill" in haystack || "agent crashed" in haystack ->
                     ErrorHintKind.AGENT_CRASH
+                "config_ort_spinning_violation" in haystack || "config_ack_" in haystack ||
+                    "config_semantic_hash_mismatch" in haystack || "config_invalid_" in haystack ||
+                    "config_type_mismatch" in haystack || "config_out_of_range" in haystack ||
+                    "config_patrol_only_violation" in haystack || "config_fallback_rejected" in haystack ||
+                    "ort no-double-spin" in haystack ->
+                    ErrorHintKind.CONFIG_VALIDATION_FAILED
                 "template" in haystack || "recognition" in haystack || "not_found" in haystack ||
                     "ocr_not_found" in haystack || "ocr_ambiguous" in haystack ||
                     "match_timeout" in haystack || "timeout" in haystack ->
@@ -897,6 +910,10 @@ class RunDiagnosticsStore(
                 sb.append("\n[Stderr Tail]\n")
                 scrubbed.stderrTail.takeLast(20).forEach { sb.append(it).append('\n') }
             }
+            if (scrubbed.agentDiagTail.isNotEmpty()) {
+                sb.append("\n[Agent Diagnostics Tail]\n")
+                scrubbed.agentDiagTail.takeLast(40).forEach { sb.append(it).append('\n') }
+            }
             return TelemetryScrubber.scrubText(sb.toString().trimEnd(), dynamicSecrets)
         }
 
@@ -932,6 +949,9 @@ class RunDiagnosticsStore(
                 .map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             stderrTail = stderrTail
                 .takeLast(MAX_STORED_STDERR_LINES)
+                .map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            agentDiagTail = agentDiagTail
+                .takeLast(MAX_STORED_AGENT_DIAG_LINES)
                 .map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             inferenceEp = inferenceEp?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             modelEpNotes = modelEpNotes.map { TelemetryScrubber.scrubText(it, dynamicSecrets) },

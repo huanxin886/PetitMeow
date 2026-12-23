@@ -271,7 +271,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         if (ev.got_bite()) {
             out.bite_by_audio = ev.bite_by_audio;
             if (opts.emit_metrics_and_shots) {
-                emit_wait_bite_metric(ctx, ev.detect_ms, 0.0, bite_cc, cur_fps, true, safety_refine);
+                emit_wait_bite_metric(ctx, ev.detect_ms, bite_cc, cur_fps, true, safety_refine);
                 JsonValue shot_meta = JsonValue::object();
                 shot_meta.set("elapsed_ms", ev.detect_ms);
                 shot_meta.set("by_audio", ev.bite_by_audio);
@@ -294,7 +294,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         }
         if (opts.emit_metrics_and_shots && (now_t - last_wait_metric_t) >= 2.0) {
             last_wait_metric_t = now_t;
-            emit_wait_bite_metric(ctx, ev.detect_ms, 0.0, 0.0, cur_fps, false, safety_refine);
+            emit_wait_bite_metric(ctx, ev.detect_ms, 0.0, cur_fps, false, safety_refine);
         }
         if (is_non_choice_dialogue(ctx.dialogue, fv, *ctx.mapper)) {
             out.early_frame = std::move(cap.value);
@@ -380,7 +380,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       bool already_bitten,
                                       bool allow_visual_toast_fallback,
                                       double max_post_wait_s,
-                                      bool fast_bite) {
+                                      bool fast_bite,
+                                      const ImageView& pre_calm_button_baseline) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -546,7 +547,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         fcfg.radiant_screenshot = cfg.radiant_screenshot;
         fcfg.cast_strategy = cfg.cast_strategy;
         const double reel_t0 = ctx.clock->now_s();
-        rr = run_reel_loop(ctx, fcfg, illum_cache, calm_button_baseline.view());
+        const ImageView effective_calm_baseline =
+            !calm_button_baseline.empty() ? calm_button_baseline.view() : pre_calm_button_baseline;
+        rr = run_reel_loop(ctx, fcfg, illum_cache, effective_calm_baseline);
         if (FishingFunnel* af = active_fishing_funnel()) {
             af->record_stage_s(FunnelStage::Reel, std::max(0.0, ctx.clock->now_s() - reel_t0));
         }
@@ -582,7 +585,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                " outcome=timeout wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
                                bite_perf_log);
-        detail::emit_warn(ctx, "抛钩等咬超时（未亮黄圈），收竿继续巡逻");
+        detail::emit_warn(ctx, "抛钩等咬超时（未出现黄钩咬钩图标），收竿继续巡逻");
         const Point cp = ctx.mapper->point("cast_button");
         (void)ctx.touch->click(cp.x, cp.y);
         ctx.clock->sleep_s(0.6);
@@ -692,7 +695,8 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                bool already_bitten,
                                                bool allow_visual_toast_fallback,
                                                double max_post_wait_s,
-                                               bool fast_bite) {
+                                               bool fast_bite,
+                                               const ImageView& pre_calm_button_baseline) {
     fishing_core::PatrolSessionStats stats{
         "PetitInlandLakeFishing", "pond", session_id, session_start_s,
         escaped, result.bite_timeouts, result.reel_timeouts,
@@ -700,7 +704,7 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
     const auto outcome = fishing_core::run_one_bite_and_reel(
         ctx, cfg, illuminant, result, last_call_check_s,
         nullptr, deadline, bobber, &stats, gold, true, already_bitten,
-        allow_visual_toast_fallback, max_post_wait_s, fast_bite);
+        allow_visual_toast_fallback, max_post_wait_s, fast_bite, pre_calm_button_baseline);
     escaped = stats.escaped;
     timeouts = stats.timeouts();
     switch (outcome) {

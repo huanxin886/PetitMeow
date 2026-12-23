@@ -516,6 +516,7 @@ class LocalAccessibilityRunnerPort(
                     foregroundSafeInsets = safeInsets,
                     inferenceThreads = inferenceThreadsProvider(),
                     inferenceEp = inferenceEpProvider(),
+                    nnapiProbeCacheFile = PetitAgentEnv.ensureAppNnapiProbeCacheFile(appContext, piRoot)?.absolutePath,
                     modelPrecisions = modelPrecisionsProvider(),
                     displayDpi = PetitAgentEnv.readForegroundDisplayDpi(appContext),
                     displayShortSide = PetitAgentEnv.readForegroundDisplayShortSide(appContext),

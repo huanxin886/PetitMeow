@@ -286,7 +286,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                bool already_bitten = false,
                                bool allow_visual_toast_fallback = false,
                                double max_post_wait_s = 1.20,
-                               bool fast_bite = false);
+                               bool fast_bite = false,
+                               const ImageView& pre_calm_button_baseline = {});
 
 } // namespace detail
 } // namespace petit

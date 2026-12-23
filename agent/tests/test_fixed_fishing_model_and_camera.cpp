@@ -315,7 +315,7 @@ petit::Image make_fixed_bite_icon_tpl() {
     return tpl;
 }
 
-void draw_bite_ring(petit::Image& img, const petit::CoordMapper& mapper) {
+void draw_bite_icon(petit::Image& img, const petit::CoordMapper& mapper) {
     draw_cast_button_backdrop(img, mapper);
     const petit::Image tpl = make_fixed_bite_icon_tpl();
     const int ox = 560;
@@ -449,7 +449,7 @@ PETIT_TEST(FixedFishingWaitOnlyCastsWhenConfirmedFishShadowAppears) {
                 petit::Image img = make_ocean_frame(false);
                 draw_cast_button_backdrop(img, mapper);
                 if (wait_bite_ticks >= 2) {
-                    draw_bite_ring(img, mapper);
+                    draw_bite_icon(img, mapper);
                 }
                 return img;
             }
@@ -1049,7 +1049,7 @@ PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetr
                 petit::Image img = make_ocean_frame(false);
                 draw_cast_button_backdrop(img, mapper);
                 if (wait_bite_ticks >= 2) {
-                    draw_bite_ring(img, mapper);
+                    draw_bite_icon(img, mapper);
                 }
                 return img;
             }
@@ -1335,7 +1335,7 @@ PETIT_TEST(FixedFishingFiveCastDriftWithTouchSlopAndOneFrameLagRecenter) {
                     petit::Image img = render_ocean(false);
                     draw_cast_button_backdrop(img, mapper);
                     if (wait_bite_ticks >= 2) {
-                        draw_bite_ring(img, mapper);
+                        draw_bite_icon(img, mapper);
                     }
                     return img;
                 }
@@ -1813,7 +1813,7 @@ PETIT_TEST(FixedFishingRejectsBehindAndSideFishAndAlignsBodyAfterCatch) {
                 } else {
                     petit::Image img = render(false);
                     draw_cast_button_backdrop(img, mapper);
-                    if (wait_bite_ticks >= 2) draw_bite_ring(img, mapper);
+                    if (wait_bite_ticks >= 2) draw_bite_icon(img, mapper);
                     return img;
                 }
             }

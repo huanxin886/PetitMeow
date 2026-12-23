@@ -588,7 +588,7 @@ struct PatrolFishingConfig {
     bool use_knock_audio = true;
     bool use_onnx = true;
     bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼
-    double bite_timeout_s = 20.0;      // [8.0, 40.0] 抛钩等咬超时（黄圈亮起前）
+    double bite_timeout_s = 20.0;      // [8.0, 40.0] 抛钩等咬超时（黄钩咬钩图标出现前）
     double reel_timeout_s = 60.0;      // [15.0, 120.0] 咬钩后拉鱼收线超时
     double offset_px_720 = 165.0;
     double contour_offset_px_720 = 55.0; // 2D 等高线模式基准离岸距离（默认 55px，障碍撞击后 +65px）
@@ -800,7 +800,7 @@ struct PatrolFishingResult {
     int new_catches = 0;
     int fish_sighted = 0;
     int casts_attempted = 0;
-    int bite_timeouts = 0; // 抛钩等咬超时（黄圈未亮）
+    int bite_timeouts = 0; // 抛钩等咬超时（未出现黄钩咬钩图标）
     int reel_timeouts = 0; // 咬钩后拉鱼收线超时
     int escaped = 0;       // 断线或未确认渔获脱钩
     int turnarounds = 0;
