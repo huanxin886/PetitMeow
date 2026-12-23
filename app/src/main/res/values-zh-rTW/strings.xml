@@ -1193,7 +1193,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予螢幕錄制權限（MediaProjection），請先點擊授權</string>
 
     <string name="settings_about_independent_title">獨立開源聲明</string>
-    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於電腦版 MaaPetit 與 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
+    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於電腦版 MaaPetit 與 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與截圖上傳；啟動時僅匿名唯讀拉取公開線上公告（不上傳裝置或帳號資訊，可在設定中關閉）；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
 
     <string name="settings_petit_section">星佈喵工具與安全</string>
     <string name="settings_calibration_mode">實機框選 / 採圖校准模式</string>
@@ -3773,4 +3773,36 @@
     <string name="recipe_workbench_neighbor_tika">緹卡</string>
     <string name="recipe_workbench_neighbor_yunguo">雲果</string>
     <string name="recipe_workbench_neighbor_manna">蠻蠻</string>
+
+    <!-- Online Announcement Center & Popup -->
+    <string name="settings_announcements_auto_fetch">自動拉取線上公告</string>
+    <string name="settings_announcements_auto_fetch_desc">啟動時匿名唯讀檢查公開線上公告（不上傳裝置或帳號資料），關閉後仍可在公告中心手動重新整理</string>
+    <string name="settings_about_latest_announcements">最新公告</string>
+    <string name="announcement_center_title">公告中心</string>
+    <string name="announcement_action_refresh">重新整理</string>
+    <string name="announcement_action_mark_all_read">全部已讀</string>
+    <string name="announcement_action_close">關閉</string>
+    <string name="announcement_action_open_link">查看詳情</string>
+    <string name="announcement_popup_acknowledge">知道了</string>
+    <string name="announcement_popup_other_unread_fmt">另有 %1$d 則未讀公告 · 查看全部</string>
+    <string name="announcement_badge_pinned">置頂</string>
+    <string name="announcement_severity_critical">緊急</string>
+    <string name="announcement_severity_warning">提醒</string>
+    <string name="announcement_severity_info">常規</string>
+    <string name="announcement_status_offline_cache">目前顯示離線快取</string>
+    <string name="announcement_status_syncing">正在同步最新公告…</string>
+    <string name="announcement_status_retry">重試</string>
+    <string name="announcement_last_sync_fmt">上次同步：%1$s</string>
+    <string name="announcement_published_at_fmt">發佈於 %1$s</string>
+    <string name="announcement_empty_title">暫無線上公告</string>
+    <string name="announcement_empty_desc">目前沒有面向本版本的生效公告，可點擊下方按鈕手動重新整理。</string>
+    <string name="announcement_error_network">網路連線失敗，請檢查網路或代理設定後重試</string>
+    <string name="announcement_error_http">公告服務暫時無法使用，請稍後重試</string>
+    <string name="announcement_error_too_large">伺服器回傳資料超出安全大小限制，已拒絕載入</string>
+    <string name="announcement_error_schema">公告資料格式異常，已保留本機快取</string>
+    <string name="announcement_error_untrusted">公告介面位址未通過安全校驗</string>
+    <string name="announcement_external_link_title">前往外部網站</string>
+    <string name="announcement_external_link_message_fmt">即將使用瀏覽器造訪外部網域 %1$s，請確認連結安全後再繼續。\n\n%2$s</string>
+    <string name="announcement_external_link_continue">繼續開啟</string>
+    <string name="announcement_unread_badge_desc">有未讀公告</string>
 </resources>

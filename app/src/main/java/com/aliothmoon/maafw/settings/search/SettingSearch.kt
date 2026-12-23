@@ -51,6 +51,7 @@ object SettingAnchors {
     const val USER_GUIDE = "guide.user_guide"
     const val AUTO_CHECK_UPDATE = "update.auto_check"
     const val AUTO_DOWNLOAD_UPDATE = "update.auto_download"
+    const val AUTO_FETCH_ANNOUNCEMENTS = "update.auto_fetch_announcements"
     const val THEME = "display.theme"
     const val THEME_STYLE = "display.theme_style"
     const val UI_SCALE = "display.ui_scale"
@@ -211,6 +212,7 @@ object SettingSearchIndex {
         entry(R.string.settings_section_user_guide, userGuide, SettingAnchors.USER_GUIDE, keywordsRes = R.string.search_keywords_user_guide),
         entry(R.string.settings_update_auto_check, backup, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
         entry(R.string.settings_update_auto_download, backup, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
+        entry(R.string.settings_announcements_auto_fetch, backup, SettingAnchors.AUTO_FETCH_ANNOUNCEMENTS, R.string.settings_announcements_auto_fetch_desc),
         entry(R.string.settings_log_debug, log, SettingAnchors.LOG_DEBUG, R.string.settings_log_debug_desc),
         entry(R.string.settings_log_info, log, SettingAnchors.LOG_INFO, R.string.settings_log_info_desc),
         entry(R.string.settings_log_warn, log, SettingAnchors.LOG_WARN, R.string.settings_log_warn_desc),

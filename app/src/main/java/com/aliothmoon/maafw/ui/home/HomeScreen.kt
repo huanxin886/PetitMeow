@@ -86,7 +86,6 @@ import com.aliothmoon.maafw.theme.cardContainerColorOf
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.ui.components.LocalActiveTourAnchor
-import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
@@ -120,6 +119,8 @@ fun HomeScreen(
     onIntent: (SessionIntent) -> Unit,
     update: UpdatePanelState,
     onSettingsIntent: (SettingsIntent) -> Unit,
+    announcementUnreadCount: Int = 0,
+    onOpenAnnouncements: () -> Unit = {},
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -132,9 +133,7 @@ fun HomeScreen(
     val style = MaaTheme.style
     val homeScrollState = rememberScrollState()
     val activeTourAnchor = LocalActiveTourAnchor.current
-    var announcementVisible by remember { mutableStateOf(false) }
-    val announcementBodies = state.welcomePrompt.ifEmpty { state.projectMetadata.welcome }
-    val hasUnreadAnnouncement = state.welcomePrompt.isNotEmpty()
+    val hasUnreadAnnouncement = announcementUnreadCount > 0
     LaunchedEffect(activeTourAnchor) {
         when (activeTourAnchor) {
             TourAnchor.HOME_OVERVIEW, TourAnchor.HOME_HARVEST_STATS -> {
@@ -162,46 +161,43 @@ fun HomeScreen(
                 )
             },
             actions = {
-                if (announcementBodies.isNotEmpty()) {
-                    val scheme = MaterialTheme.colorScheme
-                    val buttonShape = RoundedCornerShape(style.radii.button)
-                    // 高度下限 36.dp 与顶栏主标题视觉体量齐平，允许大字号下自适应撑开防裁切；
-                    // TopAppBar 自带 4.dp 水平内边距，减 4.dp 令右缘与下方卡片 pageHorizontalPadding 对齐
-                    Surface(
-                        shape = buttonShape,
-                        color = cardContainerColorOf(scheme, style),
-                        border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.85f)),
-                        modifier = Modifier
-                            .padding(end = (style.layout.pageHorizontalPadding - 4.dp).coerceAtLeast(8.dp))
-                            .heightIn(min = 36.dp)
-                            .maaClickable(shape = buttonShape) { announcementVisible = true },
+                val scheme = MaterialTheme.colorScheme
+                val buttonShape = RoundedCornerShape(style.radii.button)
+                // 顶栏公告入口固定常显，与本地 welcome 解耦：红点仅反映在线公告未读数，点击直达公告中心
+                Surface(
+                    shape = buttonShape,
+                    color = cardContainerColorOf(scheme, style),
+                    border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .padding(end = (style.layout.pageHorizontalPadding - 4.dp).coerceAtLeast(8.dp))
+                        .heightIn(min = 36.dp)
+                        .maaClickable(shape = buttonShape, onClick = onOpenAnnouncements),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Notifications,
-                                contentDescription = null,
-                                tint = scheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                        Icon(
+                            imageVector = Icons.Outlined.Notifications,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.home_announcement_button),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        if (hasUnreadAnnouncement) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.error),
                             )
-                            Text(
-                                text = stringResource(R.string.home_announcement_button),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                            if (hasUnreadAnnouncement) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(scheme.error),
-                                )
-                            }
                         }
                     }
                 }
@@ -263,19 +259,6 @@ fun HomeScreen(
             dismissText = stringResource(R.string.dialog_cancel),
             onDismissRequest = { onIntent(SessionIntent.DismissForegroundSwitchDialog) },
             dismissOnOutsideClick = true,
-        )
-    }
-
-    if (announcementVisible && announcementBodies.isNotEmpty()) {
-        MaaAnnouncementDialog(
-            title = stringResource(R.string.notice_dialog_announcement_title),
-            bodies = announcementBodies,
-            showDontShowAgain = hasUnreadAnnouncement,
-            onDismiss = { announcementVisible = false },
-            onDontShowAgain = {
-                announcementVisible = false
-                onIntent(SessionIntent.DismissWelcome)
-            },
         )
     }
 }

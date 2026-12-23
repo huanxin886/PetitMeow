@@ -386,4 +386,8 @@ data class AppSettings(
     /** 启动时自动检查轻量热更新；默认关闭（零静默联网，严禁加入 PORTABLE_SETTINGS）。 */
     @PrefKey(default = "false")
     val autoCheckHotfix: String = "false",
+
+    /** 启动时自动匿名只读拉取公开在线公告；默认开启（绝不上传设备或账号数据，严禁加入 PORTABLE_SETTINGS）。 */
+    @PrefKey(default = "true")
+    val autoFetchAnnouncements: String = "true",
 )

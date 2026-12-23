@@ -326,6 +326,8 @@ class SettingsViewModel(
         base.copy(experimentalTasksEnabled = expTasks)
     }.combine(appSettings.volumeKeyEmergencyStop) { base, volumeEstop ->
         base.copy(volumeKeyEmergencyStop = volumeEstop)
+    }.combine(appSettings.autoFetchAnnouncements) { base, autoFetchAnnouncements ->
+        base.copy(autoFetchAnnouncements = autoFetchAnnouncements)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -385,6 +387,10 @@ class SettingsViewModel(
             is SettingsIntent.SetAutoDownloadUpdate -> viewModelScope.launch {
                 if (updateSettingsLocked()) return@launch
                 appSettings.setAutoDownloadUpdate(intent.enabled)
+            }
+
+            is SettingsIntent.SetAutoFetchAnnouncements -> viewModelScope.launch {
+                appSettings.setAutoFetchAnnouncements(intent.enabled)
             }
 
             is SettingsIntent.SetPipOnHome -> viewModelScope.launch {

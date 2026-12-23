@@ -276,6 +276,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_AUTO_CHECK_HOTFIX_FLOW
     suspend fun setAutoCheckHotfix(enabled: Boolean) = Unit
 
+    /** 启动时自动匿名只读拉取公开在线公告；默认开启，可在设置中关闭。 */
+    val autoFetchAnnouncements: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_FETCH_ANNOUNCEMENTS_FLOW
+    suspend fun setAutoFetchAnnouncements(enabled: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -318,6 +323,7 @@ interface AppSettingsGateway {
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
         private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
         private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
+        private val DEFAULT_AUTO_FETCH_ANNOUNCEMENTS_FLOW = MutableStateFlow(true)
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
     }

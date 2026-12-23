@@ -152,6 +152,15 @@ class HttpClientHelper(
         return okHttpClient.newCall(request).await()
     }
 
+    private val noRedirectClient: OkHttpClient by lazy {
+        // 从共享 okHttpClient 衍生，完整继承系统 HTTP 代理配置；禁止 HTTP/HTTPS 重定向，
+        // 保留幂等 GET 对陈旧 keep-alive 连接的底层重试，避免 304/代理空闲回收后误报网络错误
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     private val noRedirectNoRetryClient: OkHttpClient by lazy {
         // 从共享 okHttpClient 衍生，完整继承系统 HTTP 代理配置，绝不绕过系统代理
         okHttpClient.newBuilder()
@@ -159,6 +168,35 @@ class HttpClientHelper(
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .build()
+    }
+
+    /**
+     * 无重定向的幂等 GET 请求：用于在线公告等固定域名公开接口，
+     * 防止跨站 3xx 重定向跳转并完整继承系统 HTTP 代理配置。
+     */
+    suspend fun getNoRedirect(
+        url: String,
+        query: Map<String, String> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+    ): Response {
+        val request = Request.Builder().apply {
+            val requestUrl = url.toHttpUrl().run {
+                if (query.isEmpty()) {
+                    this
+                } else {
+                    newBuilder().also { builder ->
+                        for (it in query) {
+                            builder.addQueryParameter(it.key, it.value)
+                        }
+                    }.build()
+                }
+            }
+            url(requestUrl)
+        }.apply { headers.forEach { (k, v) -> header(k, v) } }
+            .get()
+            .build()
+            .also { Timber.d("GET(no-redirect) %s", it.url.host) }
+        return noRedirectClient.newCall(request).await()
     }
 
     /**
@@ -205,6 +243,41 @@ class HttpClientHelper(
  */
 suspend fun Response.readBody(): String =
     withContext(MaaDispatchers.IO) { use { it.body.string() } }
+
+/** 响应体超过调用方设定的字节硬上限时抛出，避免恶意或异常大包撑爆进程内存。 */
+class ResponseTooLargeException(val maxBytes: Int) :
+    IOException("Response body exceeds limit of $maxBytes bytes")
+
+/**
+ * 有界流式读取响应体，严格限制在 [MaaDispatchers.IO] 上最多缓冲 `maxBytes` 字节。
+ * 使用外层 `use` 包裹 `withContext`，即使协程在切入 IO 调度器前已被取消也会立即关闭底层连接；
+ * 若声明长度或实际流式字节数超过 [maxBytes]，立即关闭响应并抛出 [ResponseTooLargeException]。
+ */
+@Throws(ResponseTooLargeException::class, IOException::class)
+suspend fun Response.readBodyCapped(maxBytes: Int): String = use { resp ->
+    require(maxBytes > 0) { "maxBytes must be positive" }
+    withContext(MaaDispatchers.IO) {
+        val body = resp.body
+        val limit = maxBytes.toLong()
+        val declared = body.contentLength()
+        if (declared > limit) {
+            throw ResponseTooLargeException(maxBytes)
+        }
+        val source = body.source()
+        val buffer = okio.Buffer()
+        var total = 0L
+        while (true) {
+            val remainingPlusOne = (limit - total + 1L).coerceAtMost(8192L)
+            val read = source.read(buffer, remainingPlusOne)
+            if (read == -1L) break
+            total += read
+            if (total > limit) {
+                throw ResponseTooLargeException(maxBytes)
+            }
+        }
+        buffer.readString(body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+    }
+}
 
 /**
  * 取消协程时连着取消请求；已经拿到的响应在取消赛跑中要关掉，否则连接漏在池子里

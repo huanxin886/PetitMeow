@@ -64,6 +64,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -113,6 +114,7 @@ import timber.log.Timber
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Notifications
 import com.aliothmoon.maafw.theme.MaaIcons
 import org.koin.compose.koinInject
 import com.aliothmoon.maafw.ui.components.CardCollapse
@@ -148,6 +150,8 @@ fun SettingsScreen(
     onOpenFlowerWorkbench: () -> Unit = {},
     onOpenRecipeWorkbench: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit = {},
+    announcementUnreadCount: Int = 0,
+    onOpenAnnouncements: () -> Unit = {},
     onStartGuidedTour: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
@@ -293,7 +297,11 @@ fun SettingsScreen(
                 LogAndDiagnosticsSection(state, onIntent, onOpenRunLogArchive, onOpenAppLog, onExportLogs)
 
                 // 9. 关于（默认展开）
-                AboutSection(state)
+                AboutSection(
+                    state = state,
+                    announcementUnreadCount = announcementUnreadCount,
+                    onOpenAnnouncements = onOpenAnnouncements,
+                )
 
                 // 10. 开发者模式（默认收起）
                 DeveloperModeSection(
@@ -837,7 +845,11 @@ private const val APP_REPOSITORY_URL = "https://github.com/huanxin886/PetitMeow"
 private const val ABOUT_QQ_GROUP_NUMBER = "152598498"
 
 @Composable
-private fun AboutSection(state: SessionUiState) {
+private fun AboutSection(
+    state: SessionUiState,
+    announcementUnreadCount: Int = 0,
+    onOpenAnnouncements: () -> Unit = {},
+) {
     val context = LocalContext.current
     val metadata = state.projectMetadata
     var legalVisible by remember { mutableStateOf(false) }
@@ -860,6 +872,32 @@ private fun AboutSection(state: SessionUiState) {
         SettingSearchTarget(SettingAnchors.ABOUT) {
             AboutHeader(name = appLabel, icon = metadata.icon, description = metadata.description)
         }
+        MaaSettingRow(
+            title = stringResource(R.string.settings_about_latest_announcements),
+            icon = Icons.Outlined.Notifications,
+            onClick = onOpenAnnouncements,
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    if (announcementUnreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(MaaDesignTokens.IconSize.dotMd)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
+                    }
+                    Icon(
+                        imageVector = MaaIcons.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                }
+            },
+        )
         if (metadata.welcome.isNotEmpty()) {
             MaaSettingNavRow(
                 title = stringResource(R.string.settings_about_welcome),

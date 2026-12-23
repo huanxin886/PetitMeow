@@ -1215,7 +1215,7 @@
     <string name="msg_backend_accessibility_capture_denied">Screen capture (MediaProjection) permission is not granted yet.</string>
 
     <string name="settings_about_independent_title">Independent Open-Source Notice</string>
-    <string name="settings_about_independent_notice">PetitMeow is an independent open-source project developed based on the PC edition of MaaPetit and Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream projects or the game publisher. Telemetry and silent startup networking are off by default; anonymous crash stacks and redacted failure summaries are uploaded only if you opt in to main telemetry (zero screenshots or account PII by default); UID-masked compressed runtime capture ZIP packs (for 6 runtime scenarios) are collected and uploaded only if you separately opt in to the secondary optimization toggle, and can be revoked anytime.</string>
+    <string name="settings_about_independent_notice">PetitMeow is an independent open-source project developed based on the PC edition of MaaPetit and Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream projects or the game publisher. Telemetry and screenshot uploads are off by default; on startup, the app only performs anonymous read-only fetching of public online announcements (without uploading device or account data, and can be disabled in Settings); anonymous crash stacks and redacted failure summaries are uploaded only if you opt in to main telemetry (zero screenshots or account PII by default); UID-masked compressed runtime capture ZIP packs (for 6 runtime scenarios) are collected and uploaded only if you separately opt in to the secondary optimization toggle, and can be revoked anytime.</string>
 
     <string name="settings_petit_section">PetitMeow Tools &amp; Safety</string>
     <string name="settings_calibration_mode">On-Device Calibration Mode</string>
@@ -3789,4 +3789,36 @@
     <string name="recipe_workbench_neighbor_tika">Tika</string>
     <string name="recipe_workbench_neighbor_yunguo">Yunguo</string>
     <string name="recipe_workbench_neighbor_manna">Manna</string>
+
+    <!-- Online Announcement Center & Popup -->
+    <string name="settings_announcements_auto_fetch">Auto-fetch online notices</string>
+    <string name="settings_announcements_auto_fetch_desc">Anonymously check public online notices on startup (read-only, no device or account data uploaded). You can still refresh manually in the Notice Center when disabled.</string>
+    <string name="settings_about_latest_announcements">Latest notices</string>
+    <string name="announcement_center_title">Notice Center</string>
+    <string name="announcement_action_refresh">Refresh</string>
+    <string name="announcement_action_mark_all_read">Mark all read</string>
+    <string name="announcement_action_close">Close</string>
+    <string name="announcement_action_open_link">Open link</string>
+    <string name="announcement_popup_acknowledge">Got it</string>
+    <string name="announcement_popup_other_unread_fmt">%1$d more unread notices · View all</string>
+    <string name="announcement_badge_pinned">Pinned</string>
+    <string name="announcement_severity_critical">Critical</string>
+    <string name="announcement_severity_warning">Warning</string>
+    <string name="announcement_severity_info">Notice</string>
+    <string name="announcement_status_offline_cache">Showing offline cache</string>
+    <string name="announcement_status_syncing">Syncing latest notices…</string>
+    <string name="announcement_status_retry">Retry</string>
+    <string name="announcement_last_sync_fmt">Last synced: %1$s</string>
+    <string name="announcement_published_at_fmt">Published %1$s</string>
+    <string name="announcement_empty_title">No online notices yet</string>
+    <string name="announcement_empty_desc">There are no active notices for this version right now. Tap below to refresh manually.</string>
+    <string name="announcement_error_network">Network request failed. Check your connection or proxy settings and retry.</string>
+    <string name="announcement_error_http">Notice service is temporarily unavailable. Please try again later.</string>
+    <string name="announcement_error_too_large">Server payload exceeded the safety size limit and was rejected.</string>
+    <string name="announcement_error_schema">Announcement payload format was invalid. Local cache was preserved.</string>
+    <string name="announcement_error_untrusted">Announcement endpoint failed host verification.</string>
+    <string name="announcement_external_link_title">Open external link</string>
+    <string name="announcement_external_link_message_fmt">You are about to open external domain %1$s in your browser. Confirm you trust this link before continuing.\n\n%2$s</string>
+    <string name="announcement_external_link_continue">Continue</string>
+    <string name="announcement_unread_badge_desc">Unread notices</string>
 </resources>

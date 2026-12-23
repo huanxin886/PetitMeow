@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.announcement.AnnouncementDisplayItem
+import com.aliothmoon.maafw.announcement.AnnouncementUiState
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.TaskCatalogItem
@@ -78,6 +81,8 @@ import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaNavBarStyle
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.isPureBlackSurface
+import com.aliothmoon.maafw.ui.announcement.AnnouncementPopupDialog
+import com.aliothmoon.maafw.ui.navigation.Routes
 import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
 import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaPressIndication
@@ -317,6 +322,10 @@ internal fun AppRootDialogs(
     onDismissConfirmCloseTargetApp: () -> Unit,
     diagnosticsDialog: List<Diagnostic>?,
     onDismissDiagnosticsDialog: () -> Unit,
+    announcementState: AnnouncementUiState = AnnouncementUiState(),
+    currentRoute: String? = null,
+    onAcknowledgeAnnouncementPopup: (AnnouncementDisplayItem) -> Unit = {},
+    onOpenAnnouncements: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val abiMismatch = remember(context) { AbiCompatibility.detectMissingX8664ForIoApp(context) }
@@ -339,12 +348,13 @@ internal fun AppRootDialogs(
         onRetry = { viewModel.onIntent(SessionIntent.ReinstallPi) },
     )
 
-    // 首启未读公告：勾选「下次公告更新前不再显示」后才持久化 welcomeFingerprint，否则仅本次会话收起
+    // 首启未读欢迎公告：勾选「下次公告更新前不再显示」后才持久化 welcomeFingerprint，否则仅本次会话收起
     var dismissedWelcomeForSession by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(state.welcomePrompt) {
         if (state.welcomePrompt.isEmpty()) dismissedWelcomeForSession = null
     }
-    if (state.welcomePrompt.isNotEmpty() && dismissedWelcomeForSession != state.welcomePrompt) {
+    val welcomeShowing = state.welcomePrompt.isNotEmpty() && dismissedWelcomeForSession != state.welcomePrompt
+    if (welcomeShowing) {
         MaaAnnouncementDialog(
             title = stringResource(R.string.notice_dialog_announcement_title),
             bodies = state.welcomePrompt,
@@ -355,6 +365,23 @@ internal fun AppRootDialogs(
                 viewModel.onIntent(SessionIntent.DismissWelcome)
             },
         )
+    }
+
+    // 在线公告首屏单弹窗：严格排在本地欢迎公告关闭后才弹出，在公告中心页内抑制，并用 key 重置单条状态
+    val onAnnouncementsScreen = currentRoute == Routes.ANNOUNCEMENTS
+    val activeOnlinePopup = announcementState.activePopup
+    if (!welcomeShowing && !onAnnouncementsScreen && activeOnlinePopup != null) {
+        key(activeOnlinePopup.id) {
+            AnnouncementPopupDialog(
+                item = activeOnlinePopup,
+                otherUnreadCount = announcementState.otherUnreadCount,
+                onAcknowledge = { onAcknowledgeAnnouncementPopup(activeOnlinePopup) },
+                onViewAll = {
+                    onAcknowledgeAnnouncementPopup(activeOnlinePopup)
+                    onOpenAnnouncements()
+                },
+            )
+        }
     }
 
     UpdatePromptDialog(
