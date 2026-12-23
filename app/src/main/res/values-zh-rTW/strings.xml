@@ -3655,4 +3655,34 @@
     <string name="settings_about_legal_tab_independent">獨立開源聲明</string>
     <string name="settings_about_legal_tab_agpl">AGPL-3.0 開源授權</string>
     <string name="settings_about_legal_tab_third_party">第三方元件授權</string>
+
+    <!-- 首頁精修（公告、運行模式說明、權限計數、內置資源簡寫）與任務頁子分頁/快捷工具 -->
+    <string name="home_announcement_button">公告</string>
+    <string name="home_run_mode_bg_desc">虛擬屏後台運行，不打斷前台使用手機</string>
+    <string name="home_run_mode_fg_desc">前台懸浮窗運行，直接操控當前屏幕畫面</string>
+    <string name="home_perm_summary_granted">%1$d / %2$d 已授權</string>
+    <string name="home_perm_summary_missing">%1$d / %2$d 缺項</string>
+    <string name="home_perm_battery_inline_warn">電源管理白名單未添加，息屏可能被殺</string>
+    <string name="home_perm_battery_inline_action">立即添加</string>
+    <string name="home_resource_lang_zh">ZH</string>
+    <string name="home_resource_lang_en">EN</string>
+    <string name="tasks_subtab_queue">任務佇列</string>
+    <string name="tasks_subtab_tools">快捷工具</string>
+    <string name="tasks_subtab_logs">日誌</string>
+    <string name="tasks_preview_mode_virtual">虛擬屏</string>
+    <string name="tasks_preview_mode_foreground">前台</string>
+    <string name="tasks_preview_collapsed_prefix">預覽已收起</string>
+    <string name="tasks_preview_enter_fullscreen">全螢幕互動</string>
+    <string name="tasks_tools_special_title">星布谷地專用工具</string>
+    <string name="tasks_tools_fishing_stats_title">收穫統計報表</string>
+    <string name="tasks_tools_fishing_stats_desc">趨勢圖 / 品質佔比</string>
+    <string name="tasks_tools_flower_title">雜交種花工作台</string>
+    <string name="tasks_tools_flower_desc">基因求解 / 擺陣</string>
+    <string name="tasks_tools_redeem_title">線上兌換碼同步</string>
+    <string name="tasks_tools_redeem_desc">公測可用碼一鍵領</string>
+    <string name="tasks_tools_blueprint_title">星球藍圖管理</string>
+    <string name="tasks_tools_blueprint_desc">匯入藍圖包 / 預演</string>
+    <string name="tasks_tools_minimap_title">即時島嶼小地圖</string>
+    <string name="tasks_tools_minimap_floating_toggle">懸浮小地圖顯示</string>
+    <string name="tasks_tools_open_map_editor">打開互動式地圖編輯器</string>
 </resources>

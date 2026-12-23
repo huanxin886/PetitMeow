@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -98,9 +102,91 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import timber.log.Timber
+import java.util.Locale
 
 /** source 让 MirrorChyan 认出访问来自本应用 */
 private const val MIRRORCHYAN_SITE = "https://mirrorchyan.com/?source=PetitMeow"
+
+private val RESOURCE_TOKEN_SPLIT_REGEX = Regex("""[^a-z0-9]+""")
+private val ENGLISH_TOKEN_REGEX = Regex("""^(?:en|eng|english|enus|engb|enintl|englobal|en\d+p?)$""")
+private val CHINESE_OR_DEFAULT_TOKENS = setOf(
+    "default",
+    "zh",
+    "zhcn",
+    "zhtw",
+    "zhhans",
+    "zhhant",
+    "cn",
+    "chs",
+    "cht",
+    "chinese",
+)
+private val OTHER_LOCALE_TOKENS = setOf(
+    "jp",
+    "ja",
+    "jpn",
+    "japanese",
+    "ko",
+    "kr",
+    "kor",
+    "korean",
+)
+
+private enum class BuiltinResourceDotState {
+    Unchecked,
+    UpToDate,
+    UpdatesAvailable,
+}
+
+/**
+ * 将首页「内置资源」展示文本压缩为紧凑语言短码（如 `ZH · 0.3.11-beta.1` / `ZH 1080P · 2026-12-22` / `EN · 0.3.11`），
+ * 避免长标签挤占单行概览空间；未命中明确中/英文标记的自定义资源保留原名/标签，不误标为 `ZH`。
+ */
+internal fun formatCompactBuiltinResourceSummary(
+    resourceName: String?,
+    resourceLabel: String?,
+    effectiveVersion: String?,
+    zhShort: String,
+    enShort: String,
+    fallback: String,
+): String {
+    val normalizedName = resourceName?.trim()?.takeIf { it.isNotEmpty() }
+    val normalizedLabel = resourceLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val normalizedVersion = effectiveVersion?.trim()?.takeIf { it.isNotEmpty() }
+
+    if (normalizedName == null && normalizedLabel == null) {
+        return normalizedVersion ?: fallback
+    }
+
+    val combinedLower = listOfNotNull(normalizedName, normalizedLabel)
+        .joinToString(" ")
+        .lowercase(Locale.ROOT)
+    val tokens = RESOURCE_TOKEN_SPLIT_REGEX.split(combinedLower).filter { it.isNotEmpty() }
+    val is1080p = tokens.any { it == "1080p" || it == "1080" } || combinedLower.contains("1080p")
+    val isEnglish = tokens.any { ENGLISH_TOKEN_REGEX.matches(it) }
+    val isOtherExplicitLocale = tokens.any { it in OTHER_LOCALE_TOKENS }
+    val hasHanzi = normalizedLabel?.any { ch ->
+        ch.code in 0x4E00..0x9FFF || ch.code in 0x3400..0x4DBF
+    } == true
+    val hasJapaneseKana = normalizedLabel?.any { ch ->
+        ch.code in 0x3040..0x30FF
+    } == true
+    val isChineseOrDefault = !isEnglish && !isOtherExplicitLocale && (
+        tokens.any { it in CHINESE_OR_DEFAULT_TOKENS } || (hasHanzi && !hasJapaneseKana)
+        )
+
+    val shortTag = when {
+        isEnglish -> if (is1080p) "$enShort 1080P" else enShort
+        isChineseOrDefault -> if (is1080p) "$zhShort 1080P" else zhShort
+        else -> normalizedLabel ?: normalizedName ?: fallback
+    }
+
+    return if (normalizedVersion != null) {
+        "$shortTag · $normalizedVersion"
+    } else {
+        shortTag
+    }
+}
 
 /** 概览行左侧标签：颜色与 MaaInfoRow 对齐，Arc 风格下退为 onSurfaceVariant 保持平账层次 */
 @Composable
@@ -148,6 +234,7 @@ internal fun UpdateSection(
     var mirrorInfoVisible by remember { mutableStateOf(false) }
     var showResourceManager by remember { mutableStateOf(false) }
     var checkingResources by remember { mutableStateOf(false) }
+    var resourceDotState by remember { mutableStateOf(BuiltinResourceDotState.Unchecked) }
     var resourceRefreshKey by remember { mutableIntStateOf(0) }
     var installedHotfixVersion by remember { mutableStateOf<String?>(null) }
 
@@ -167,12 +254,18 @@ internal fun UpdateSection(
     val readyDef = (state.projectState as? ProjectState.Ready)?.definition
     val projectVersion = readyDef?.version?.trim()?.takeIf { it.isNotEmpty() }
     val effectiveResourceVersion = installedHotfixVersion?.trim()?.takeIf { it.isNotEmpty() } ?: projectVersion
-    val resourceLabel = state.environment?.resource?.label?.trim()?.takeIf { it.isNotEmpty() }
-    val resourceSummary = when {
-        resourceLabel != null && effectiveResourceVersion != null -> "$resourceLabel · $effectiveResourceVersion"
-        effectiveResourceVersion != null -> effectiveResourceVersion
-        resourceLabel != null -> resourceLabel
-        else -> stringResource(R.string.resmgr_source_bundled)
+    val resourceSummary = formatCompactBuiltinResourceSummary(
+        resourceName = state.environment?.resource?.name,
+        resourceLabel = state.environment?.resource?.label,
+        effectiveVersion = effectiveResourceVersion,
+        zhShort = stringResource(R.string.home_resource_lang_zh),
+        enShort = stringResource(R.string.home_resource_lang_en),
+        fallback = stringResource(R.string.resmgr_source_bundled),
+    )
+    val resourceDotColor = when (resourceDotState) {
+        BuiltinResourceDotState.UpdatesAvailable -> MaaTheme.palette.warning.content
+        BuiltinResourceDotState.UpToDate -> MaaTheme.palette.success.content
+        BuiltinResourceDotState.Unchecked -> MaaTheme.palette.warning.content.copy(alpha = 0.7f)
     }
     val githubRepository = readyDef?.metadata?.githubRepository ?: state.projectMetadata.githubRepository
     val mirrorchyanRid = BuildConfig.MAFW_MIRRORCHYAN_RID.trim().ifEmpty {
@@ -195,6 +288,7 @@ internal fun UpdateSection(
                     )
                 ) {
                     is BuiltinResourceCheckOutcome.UpdatesAvailable -> {
+                        resourceDotState = BuiltinResourceDotState.UpdatesAvailable
                         Toast.makeText(
                             context,
                             context.getString(R.string.home_resource_check_updates_available, outcome.count),
@@ -204,6 +298,7 @@ internal fun UpdateSection(
                     }
 
                     BuiltinResourceCheckOutcome.UpToDate -> {
+                        resourceDotState = BuiltinResourceDotState.UpToDate
                         Toast.makeText(
                             context,
                             R.string.home_resource_check_up_to_date,
@@ -272,9 +367,15 @@ internal fun UpdateSection(
                         horizontal = MaaDesignTokens.Spacing.xs,
                         vertical = MaaDesignTokens.Spacing.xxs,
                     ),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(resourceDotColor),
+                )
                 Text(
                     text = resourceSummary,
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
@@ -337,8 +438,10 @@ internal fun UpdateSection(
     ) {
         UpdateRowLabel(stringResource(R.string.settings_update_source))
         FlowRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm, Alignment.End),
+            modifier = Modifier
+                .weight(1f)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
         ) {
             UpdateSourceOptionWithInfo(
@@ -458,17 +561,61 @@ private fun UpdateSourceOptionWithInfo(
     onSelect: () -> Unit,
     onInfoClick: () -> Unit,
 ) {
+    val primary = MaterialTheme.colorScheme.primary
+    val unselectedRing = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        MaaChoiceChip(
-            label = source.updateSourceLabel(),
-            selected = selected,
-            enabled = enabled,
-            role = Role.RadioButton,
-            onClick = onSelect,
-        )
+        Row(
+            modifier = Modifier
+                .alpha(if (enabled) 1f else 0.45f)
+                .clip(RoundedCornerShape(MaaTheme.style.radii.button))
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = onSelect,
+                )
+                .padding(
+                    horizontal = MaaDesignTokens.Spacing.xs,
+                    vertical = MaaDesignTokens.Spacing.xxs,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (selected) primary else unselectedRing,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(primary),
+                    )
+                }
+            }
+            Text(
+                text = source.updateSourceLabel(),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+            )
+        }
         SourceInfoBadgeButton(
             contentDescription = infoContentDescription,
             onClick = onInfoClick,
@@ -477,7 +624,7 @@ private fun UpdateSourceOptionWithInfo(
 }
 
 /**
- * 更新源旁的圆形蓝色 `!` 说明按钮：视觉圆径 16dp、主色与「检查更新」一致，
+ * 更新源旁的空心细描边蓝色 `!` 说明按钮：视觉圆径 15dp、透明底 + 主色细描边，
  * 外层留 24dp 圆形点按热区兼顾可触达性与单排紧凑布局。
  */
 @Composable
@@ -485,13 +632,13 @@ private fun SourceInfoBadgeButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
             .size(24.dp)
             .clip(CircleShape)
             .clickable(
                 role = Role.Button,
-                onClickLabel = contentDescription,
                 onClick = onClick,
             )
             .semantics { this.contentDescription = contentDescription },
@@ -499,9 +646,13 @@ private fun SourceInfoBadgeButton(
     ) {
         Box(
             modifier = Modifier
-                .size(MaaDesignTokens.IconSize.sm)
+                .size(15.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
+                .border(
+                    width = 1.dp,
+                    color = primary,
+                    shape = CircleShape,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -511,7 +662,8 @@ private fun SourceInfoBadgeButton(
                     lineHeight = 10.sp,
                     fontWeight = FontWeight.Bold,
                 ),
-                color = MaterialTheme.colorScheme.onPrimary,
+                color = primary,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }

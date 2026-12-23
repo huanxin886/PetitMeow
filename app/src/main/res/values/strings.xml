@@ -3657,4 +3657,34 @@
     <string name="settings_about_legal_tab_independent">独立开源声明</string>
     <string name="settings_about_legal_tab_agpl">AGPL-3.0 开源许可</string>
     <string name="settings_about_legal_tab_third_party">第三方组件许可</string>
+
+    <!-- 首页精修（公告、运行模式说明、权限计数、内置资源简写）与任务页子标签/快捷工具 -->
+    <string name="home_announcement_button">公告</string>
+    <string name="home_run_mode_bg_desc">虚拟屏后台运行，不打断前台使用手机</string>
+    <string name="home_run_mode_fg_desc">前台悬浮窗运行，直接操控当前屏幕画面</string>
+    <string name="home_perm_summary_granted">%1$d / %2$d 已授权</string>
+    <string name="home_perm_summary_missing">%1$d / %2$d 缺项</string>
+    <string name="home_perm_battery_inline_warn">电源管理白名单未添加，息屏可能被杀</string>
+    <string name="home_perm_battery_inline_action">立即添加</string>
+    <string name="home_resource_lang_zh">ZH</string>
+    <string name="home_resource_lang_en">EN</string>
+    <string name="tasks_subtab_queue">任务队列</string>
+    <string name="tasks_subtab_tools">快捷工具</string>
+    <string name="tasks_subtab_logs">日志</string>
+    <string name="tasks_preview_mode_virtual">虚拟屏</string>
+    <string name="tasks_preview_mode_foreground">前台</string>
+    <string name="tasks_preview_collapsed_prefix">预览已收起</string>
+    <string name="tasks_preview_enter_fullscreen">全屏交互</string>
+    <string name="tasks_tools_special_title">星布谷地专用工具</string>
+    <string name="tasks_tools_fishing_stats_title">收获统计报表</string>
+    <string name="tasks_tools_fishing_stats_desc">趋势图 / 品质占比</string>
+    <string name="tasks_tools_flower_title">杂交种花工作台</string>
+    <string name="tasks_tools_flower_desc">基因求解 / 摆阵</string>
+    <string name="tasks_tools_redeem_title">在线兑换码同步</string>
+    <string name="tasks_tools_redeem_desc">公测可用码一键领</string>
+    <string name="tasks_tools_blueprint_title">星球蓝图管理</string>
+    <string name="tasks_tools_blueprint_desc">导入蓝图包 / 预演</string>
+    <string name="tasks_tools_minimap_title">实时岛屿小地图</string>
+    <string name="tasks_tools_minimap_floating_toggle">悬浮小地图显示</string>
+    <string name="tasks_tools_open_map_editor">打开交互式地图编辑器</string>
 </resources>

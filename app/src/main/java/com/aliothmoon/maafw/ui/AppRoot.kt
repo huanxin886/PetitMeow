@@ -457,6 +457,8 @@ fun AppRoot(
                                     onOpenMapEditor = openMapEditor,
                                     onOpenBlueprintManager = { showBlueprintPackSheet = true },
                                     onOpenRedeemCodes = openRedeemCodes,
+                                    onOpenFishingStats = openFishingStats,
+                                    onOpenFlowerWorkbench = openFlowerWorkbench,
                                     onToggleFloatingMinimap = toggleFloatingMinimap,
                                     modifier = Modifier.fillMaxSize(),
                                 )

@@ -3671,4 +3671,34 @@
     <string name="settings_about_legal_tab_independent">Independent Notice</string>
     <string name="settings_about_legal_tab_agpl">AGPL-3.0 License</string>
     <string name="settings_about_legal_tab_third_party">Third-Party Notices</string>
+
+    <!-- Home polish (notices, run mode hints, permission summary, compact resource tags) & Tasks subtabs/tools -->
+    <string name="home_announcement_button">Notices</string>
+    <string name="home_run_mode_bg_desc">Runs on a virtual display without interrupting foreground use</string>
+    <string name="home_run_mode_fg_desc">Runs in foreground with floating controls on the main screen</string>
+    <string name="home_perm_summary_granted">%1$d / %2$d granted</string>
+    <string name="home_perm_summary_missing">%1$d / %2$d missing</string>
+    <string name="home_perm_battery_inline_warn">Battery optimization exemption missing; background tasks may be killed</string>
+    <string name="home_perm_battery_inline_action">Add now</string>
+    <string name="home_resource_lang_zh">ZH</string>
+    <string name="home_resource_lang_en">EN</string>
+    <string name="tasks_subtab_queue">Queue</string>
+    <string name="tasks_subtab_tools">Tools</string>
+    <string name="tasks_subtab_logs">Logs</string>
+    <string name="tasks_preview_mode_virtual">Virtual Display</string>
+    <string name="tasks_preview_mode_foreground">Foreground</string>
+    <string name="tasks_preview_collapsed_prefix">Preview collapsed</string>
+    <string name="tasks_preview_enter_fullscreen">Fullscreen</string>
+    <string name="tasks_tools_special_title">Petit Planet Tools</string>
+    <string name="tasks_tools_fishing_stats_title">Harvest Stats</string>
+    <string name="tasks_tools_fishing_stats_desc">Trends &amp; rarity breakdown</string>
+    <string name="tasks_tools_flower_title">Flower Workbench</string>
+    <string name="tasks_tools_flower_desc">Genetics solver &amp; layout</string>
+    <string name="tasks_tools_redeem_title">Redeem Codes</string>
+    <string name="tasks_tools_redeem_desc">Sync &amp; claim active codes</string>
+    <string name="tasks_tools_blueprint_title">Blueprint Packs</string>
+    <string name="tasks_tools_blueprint_desc">Import &amp; dry-run packs</string>
+    <string name="tasks_tools_minimap_title">Live Island Minimap</string>
+    <string name="tasks_tools_minimap_floating_toggle">Floating minimap</string>
+    <string name="tasks_tools_open_map_editor">Open Interactive Map Editor</string>
 </resources>

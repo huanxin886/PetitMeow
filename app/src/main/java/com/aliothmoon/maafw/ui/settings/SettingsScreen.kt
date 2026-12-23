@@ -110,7 +110,6 @@ import com.aliothmoon.maafw.ui.components.maaVerticalScrollbar
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaValueSlider
 import timber.log.Timber
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Groups
@@ -818,7 +817,7 @@ private fun RuntimeAndPermissionsSection(
             MaaSettingSwitchRow(
                 title = stringResource(R.string.settings_volume_estop),
                 icon = Icons.AutoMirrored.Outlined.ScreenShare,
-                info = stringResource(R.string.settings_volume_estop_summary),
+                description = stringResource(R.string.settings_volume_estop_summary),
                 checked = settingsState.volumeKeyEmergencyStop,
                 onCheckedChange = { onSettingsIntent(SettingsIntent.SetVolumeKeyEmergencyStop(it)) },
             )
@@ -850,7 +849,6 @@ private fun AboutSection(state: SessionUiState) {
     val appLabel = remember(context) {
         context.applicationInfo.loadLabel(context.packageManager).toString()
     }
-    val projectVersion = BuildConfig.MAFW_PROJECT_VERSION.ifBlank { BuildConfig.VERSION_NAME }
 
     MaaSettingsSection(
         title = stringResource(R.string.settings_about),
@@ -860,11 +858,6 @@ private fun AboutSection(state: SessionUiState) {
         SettingSearchTarget(SettingAnchors.ABOUT) {
             AboutHeader(name = appLabel, icon = metadata.icon, description = metadata.description)
         }
-        VersionRow(
-            label = stringResource(R.string.settings_version_of, appLabel),
-            value = projectVersion,
-            icon = MaaIcons.ProjectVersion,
-        )
         if (metadata.welcome.isNotEmpty()) {
             MaaSettingNavRow(
                 title = stringResource(R.string.settings_about_welcome),
@@ -938,11 +931,6 @@ private fun AboutSection(state: SessionUiState) {
             onDismiss = { contributorsVisible = false },
         )
     }
-}
-
-@Composable
-private fun VersionRow(label: String, value: String, icon: ImageVector) {
-    MaaSettingRow(title = label, icon = icon, value = value)
 }
 
 /**
