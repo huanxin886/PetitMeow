@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "petit/water_vision.hpp"
+#include "aim_r24_guards.hpp"
 #include "petit/cast_adaptive_v2.hpp"
 #include "petit/cast_calibration.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
@@ -17,6 +17,7 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
+#include "petit/water_vision.hpp"
 #include "../../../tasks/task_internal.hpp"
 #include "../core/fishing_metrics.hpp"
 
@@ -104,8 +105,10 @@ struct AimSession {
     const LocalFishDetectFn& local_fish_detect_fn;
     const std::function<bool(const ImageView&, Point)>& authorize_release;
     bool use_onnx = true;
+    std::optional<Point> player_feet;
 
     AimCastOutcome res{};
+    PondHotTuningProfile hot{};
     CastStrategyProfile prof{};
     AimVerifyStepProfile verify_step_prof{};
     double eff_v037_first_jump_frac = 0.85, eff_v037_min_solid_conf = 0.58, eff_v037_occluded_max_dist_720 = 56.0;
@@ -135,6 +138,8 @@ struct AimSession {
     std::deque<InFlightStickMove> in_flight_moves;
 
     bool has_live_fish_fn = false, direct_pending = false, v034_first_miss_jump_done = false, fast_jump_done = false;
+    double fast_jump_ts = -1.0;
+    bool fast_jump_was_clipped = false;
     int motion_clamp_streak = 0, edge_clamp_streak = 0, reachability_clamp_streak = 0, aim_loop_frames = 0;
     double persistent_clamp_since_s = -1.0, persistent_clamp_best_dist_720 = 1e9;
     int dist_stall_streak = 0, solid_center_nudges = 0, v037_jump_resets = 0, v037_verify_cooldown_frames = 0;
@@ -150,20 +155,32 @@ struct AimSession {
     double last_ai_log_t = 0.0, last_fish_sync_t = 0.0, last_real_fish_obs_t = 0.0;
     bool direct_settling = false, last_step_was_direct = false, last_step_boundary_clipped = false;
     bool reticle_ever_seen = false;
+    double first_reticle_seen_t = -1.0;
+    bool knob_red_ever_seen = false;
+    double last_knob_red_pixels_720 = 0.0;
+    bool knob_red_rescue_tried = false;
+    double knob_red_rescue_started_s = -1.0;
+    double knob_red_rescue_initial_px_720 = 0.0;
+    bool dragged_red_pullback_tried = false;
+    double dragged_red_pullback_started_s = -1.0;
     int recheck_center_nudge_count = 0;
     bool dashed_cancel_abort = false, zero_detect_nudged = false;
-    bool zero_detect_repressed = false, last_sync_saw_fish = true, first_live_snap = true;
+    bool zero_detect_repressed = false, zero_detect_cast_dropped = false;
+    double zero_detect_drop_ts = -1.0;
+    bool last_sync_saw_fish = true, first_live_snap = true;
     bool ever_saw_real_fish = true, capture_aborted = false;
     BobberState last_seen_state = BobberState::None, last_logged_state = BobberState::None;
     FishTrajectoryTracker tracker;
     FishShadowTracker kalman_tracker;
+    AimOriginAnchorGuard origin_guard;
 
     AimSession(TaskContext& ctx_in, Point target_xy_in, double fallback_hold_s_in, double timeout_s_in,
                bool strict_hit_in, bool guard_competitor_in, const ImageView& canal_mask_small_in,
                const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn_in,
                std::optional<std::pair<double, double>> initial_fish_velocity_in,
                CastStrategy cast_strategy_in, const LocalFishDetectFn& local_fish_detect_fn_in,
-               const std::function<bool(const ImageView&, Point)>& authorize_release_in, bool use_onnx_in);
+               const std::function<bool(const ImageView&, Point)>& authorize_release_in,
+               bool use_onnx_in, std::optional<Point> player_feet_in = std::nullopt);
 
     double active_kx() const noexcept;
     double active_ky() const noexcept;
@@ -174,22 +191,36 @@ struct AimSession {
     BobberHit detect_bobber_now(const ImageView& fv, std::optional<Point> pred);
     bool check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected);
     Result<Image> capture_aim_frame();
-    void cancel_cast(bool already_invalid = false);
     AimCastOutcome finish_hit_cast(Point bobber, Image frame, bool already_verified = false);
     AimCastOutcome abort_stamina(const Image& frame);
-    AimCastOutcome abort_cast_rejected(const Image& frame, bool already_invalid, bool early_knob_abort = false);
+    AimCastOutcome abort_cast_rejected(const Image& frame, bool already_invalid,
+                                       bool early_knob_abort = false, double knob_red_px_720 = -1.0);
     bool commit_stick_move(int ax, int ay, double ts);
     bool try_commit_anti_windup_nudge(double err_dx_720, double err_dy_720, double kx, double ky,
                                       double max_step_720, double min_delta_720, double ts);
     std::pair<double, double> compute_lead_offset_720(double lead_t, double cap_720) const;
     VerifyFishScan scan_fishes_for_verify(const std::vector<FishShadow>& list, Point ref_pt, bool split_nearby) const;
-    void apply_relocated_fish(AimTickState& ts, const FishShadow& rel, double rnow, bool allow_predictive_lead);
-    bool is_verified_solid_reticle(const BobberHit& h, double d_body_720) const noexcept;
+    void apply_relocated_fish(AimTickState& ts, const FishShadow& rel, double rnow,
+                              bool allow_predictive_lead, bool strict_v040_jump = false);
+    bool is_verified_solid_reticle_at(const BobberHit& h, double ref_dist_720) const noexcept;
+    bool is_verified_solid_reticle(const BobberHit& h, double d_body_720) const noexcept {
+        return is_verified_solid_reticle_at(h, d_body_720);
+    }
+    bool is_inner_shore_near_feet(Point bob_pt, Point fish_pt, double bob_fish_d_720) const noexcept;
+
+    // 挽救与零检出辅助（aim_recovery_helpers.cpp）
+    bool move_stick_with_3step_ramp(int target_ax, int target_ay, double step_sleep_s = 0.012);
+    AimFlow handle_knob_red_invalid(AimTickState& ts, const BobberDetector::CastKnobRedCheck& knob_red);
+    AimFlow handle_zero_detect_none(AimTickState& ts);
+
+    // 退出复核与 Run 82 红球取消状态机（aim_exit_cancel.cpp）
+    void cancel_cast(bool already_invalid = false, double knob_red_pixels_720_hint = -1.0);
     bool finalize_exit_release_or_cancel();
 
-    // 三个主阶段（aim_observe_step.cpp / aim_verify_step.cpp / aim_steer_step.cpp）
+    // 三个主阶段（aim_observe_step.cpp / aim_verify_step.cpp / aim_verify_classic.cpp / aim_steer_step.cpp）
     AimFlow run_observe_and_sync_step(AimTickState& ts);
     AimFlow run_hit_verify_step(AimTickState& ts);
+    AimFlow run_hit_verify_classic_fallback(AimTickState& ts);
     AimFlow run_steer_step(AimTickState& ts);
     AimCastOutcome run();
 };

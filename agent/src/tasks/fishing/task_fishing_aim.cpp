@@ -230,7 +230,8 @@ AimSession::AimSession(TaskContext& ctx_in,
                        CastStrategy cast_strategy_in,
                        const LocalFishDetectFn& local_fish_detect_fn_in,
                        const std::function<bool(const ImageView&, Point)>& authorize_release_in,
-                       bool use_onnx_in)
+                       bool use_onnx_in,
+                       std::optional<Point> player_feet_in)
     : ctx(ctx_in),
       target_xy(target_xy_in),
       fallback_hold_s(fallback_hold_s_in),
@@ -244,6 +245,8 @@ AimSession::AimSession(TaskContext& ctx_in,
       local_fish_detect_fn(local_fish_detect_fn_in),
       authorize_release(authorize_release_in),
       use_onnx(use_onnx_in),
+      player_feet(player_feet_in),
+      hot(active_pond_hot_tuning()),
       prof(resolve_effective_aim_cast_profile(cast_strategy_in, ctx_in.resolver)),
       verify_step_prof(load_fishing_tuning_profile(ctx_in.resolver)->cast_aim.aim_verify_step),
       eff_v037_first_jump_frac(prof.fast_first_jump_frac),
@@ -267,7 +270,8 @@ AimSession::AimSession(TaskContext& ctx_in,
       use_online_calib(!prof.use_fixed_nominal_gain),
       cast_kx(default_gain),
       cast_ky(default_gain),
-      has_live_fish_fn(static_cast<bool>(live_fish_detect_fn_in) || static_cast<bool>(local_fish_detect_fn_in)) {
+      has_live_fish_fn(static_cast<bool>(live_fish_detect_fn_in) || static_cast<bool>(local_fish_detect_fn_in)),
+      origin_guard(target_xy_in) {
     const CastCalibrationKey calib_key =
         CastCalibrationKey::make(cast_strategy, frame_w, frame_h, phys_short_side, eff_dpi);
     if (use_online_calib) {
@@ -324,6 +328,20 @@ void AimSession::reset_direct_settling(bool clear_anchor) noexcept {
 BobberHit AimSession::detect_bobber_now(const ImageView& fv, std::optional<Point> pred) {
     const double t0 = ctx.clock->now_s();
     BobberHit out = invoke_bobber_detect(ctx, fv, pred, reticle_ai, use_onnx);
+    // Run 28 防误检护栏：拦截单帧跳变至右侧 HUD 按钮区（如鱼竿红漂图标）的虚假红圈。
+    if (out.state == BobberState::Red && pred.has_value()) {
+        const Rect safe = ctx.mapper->safe_rect();
+        const int right_hud_x = static_cast<int>(std::lround(safe.right() - 200.0 * s));
+        const int right_hud_y = static_cast<int>(std::lround(safe.y + 270.0 * s));
+        const double jump_720 =
+            std::hypot(static_cast<double>(out.center.x - pred->x),
+                       static_cast<double>(out.center.y - pred->y)) /
+            std::max(0.25, s);
+        if (out.center.x >= right_hud_x && out.center.y >= right_hud_y &&
+            jump_720 > hot.bobber_jump_filter_px_720) {
+            out = BobberHit{};
+        }
+    }
     const double dt_ms = std::max(0.0, (ctx.clock->now_s() - t0) * 1000.0);
     telem.bobber_ms += dt_ms;
     ++telem.bobber_calls;
@@ -459,8 +477,11 @@ AimCastOutcome AimSession::abort_stamina(const Image& frame) {
     return res;
 }
 
-AimCastOutcome AimSession::abort_cast_rejected(const Image& frame, bool already_invalid, bool early_knob_abort) {
-    cancel_cast(already_invalid);
+AimCastOutcome AimSession::abort_cast_rejected(const Image& frame,
+                                               bool already_invalid,
+                                               bool early_knob_abort,
+                                               double knob_red_px_720) {
+    cancel_cast(already_invalid, knob_red_px_720);
     res.cast_rejected = true;
     if (early_knob_abort) res.invalid_knob_early_abort = true;
     res.status = AimCastStatus::CastRejected;
@@ -501,10 +522,17 @@ VerifyFishScan AimSession::scan_fishes_for_verify(const std::vector<FishShadow>&
 void AimSession::apply_relocated_fish(AimTickState& ts,
                                       const FishShadow& rel,
                                       double rnow,
-                                      bool allow_predictive_lead) {
+                                      bool allow_predictive_lead,
+                                      bool strict_v040_jump) {
     if (allow_predictive_lead && prof.predictive_lead) {
         const auto [epx, epy] = tracker.predict_position(rnow, s);
-        if (std::hypot(static_cast<double>(rel.cx) - epx, static_cast<double>(rel.cy) - epy) <= 72.0 * s) {
+        const double reloc_jump_px = std::hypot(
+            static_cast<double>(rel.cx) - epx,
+            static_cast<double>(rel.cy) - epy);
+        // 多鱼同屏切换邻鱼 (>45px) 一律清零速度，防止把两鱼间距误算成伪速度将实线圈拖进红区。
+        const double same_fish_max_jump =
+            (strict_v040_jump && prof.strategy == CastStrategy::V040Adaptive) ? (45.0 * s) : (72.0 * s);
+        if (reloc_jump_px <= same_fish_max_jump) {
             tracker.observe(rnow, static_cast<double>(rel.cx), static_cast<double>(rel.cy), s);
         } else {
             tracker.reset(rnow, static_cast<double>(rel.cx), static_cast<double>(rel.cy), s);
@@ -513,8 +541,20 @@ void AimSession::apply_relocated_fish(AimTickState& ts,
         const auto [pfx, pfy] = tracker.predict_position(rnow, s);
         ts.cur_fx = pfx;
         ts.cur_fy = pfy;
-        const auto [pax, pay] = tracker.predict_intercept(
-            rnow, ts.active_bobber_center, s, ts.intercept_reticle_speed_720);
+        const double rel_sp_720 = tracker.speed() / s;
+        const double rel_d_720 = std::hypot(
+            static_cast<double>(ts.active_bobber_center.x) - ts.cur_fx,
+            static_cast<double>(ts.active_bobber_center.y) - ts.cur_fy) / s;
+        const bool rel_valid_lead =
+            (!strict_v040_jump)
+                ? true
+                : ((prof.strategy == CastStrategy::V040Adaptive)
+                       ? (rel_d_720 > 50.0 && tracker.observation_count() >= 3 &&
+                          rel_sp_720 >= 22.0 && rel_sp_720 <= 120.0)
+                       : (rel_sp_720 <= 145.0));
+        const auto [pax, pay] = rel_valid_lead
+            ? tracker.predict_intercept(rnow, ts.active_bobber_center, s, ts.intercept_reticle_speed_720)
+            : std::make_pair(ts.cur_fx, ts.cur_fy);
         ts.aim_tx = std::clamp(pax, static_cast<double>(safe_x0), static_cast<double>(safe_x1));
         ts.aim_ty = std::clamp(pay, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
     } else {
@@ -525,34 +565,12 @@ void AimSession::apply_relocated_fish(AimTickState& ts,
         ts.aim_ty = std::clamp(ts.cur_fy, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
     }
     res.final_fish = Point{rel.cx, rel.cy};
+    origin_guard.try_follow(res.final_fish, s);
     fish_miss_ticks = 0;
     last_sync_saw_fish = true;
     ever_saw_real_fish = true;
     last_real_fish_obs_t = rnow;
     last_fish_sync_t = rnow;
-}
-
-bool AimSession::is_verified_solid_reticle(const BobberHit& h, double d_body_720) const noexcept {
-    if (h.state != BobberState::Hit) return false;
-    if (h.ai_used) {
-        const double p_sol = h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
-        const double p_ms = h.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
-        const double eff_sol = (h.ai_label == ReticleClass::Solid) ? std::max(p_sol, h.ai_confidence) : p_sol;
-        // 当白实圈紧贴角色帽子/遮挡物导致 AI 判 None（非 Miss）时，若传统环几何高度确信实线且已精准套鱼，允许放行。
-        if (h.ai_label == ReticleClass::None && p_ms < 0.25 && d_body_720 <= 26.0 &&
-            h.ring_cov >= 0.55 && h.ring_transitions <= 8) {
-            return true;
-        }
-        if (h.ai_label != ReticleClass::Solid && p_sol < 0.72) return false;
-        const double min_solid_conf =
-            (prof.fast_damped_first_jump && h.ai_label == ReticleClass::Solid && p_ms < 0.38)
-                ? eff_v037_min_solid_conf
-                : std::max(0.55, eff_v037_min_solid_conf);
-        if (eff_sol < min_solid_conf) return false;
-        if (h.ai_label != ReticleClass::Solid && p_ms >= 0.40) return false;
-        return true;
-    }
-    return (h.ring_cov >= 0.50) && (h.ring_transitions <= 10);
 }
 
 AimCastOutcome AimSession::run() {
@@ -619,7 +637,10 @@ AimCastOutcome AimSession::run() {
     if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
         return make_cancelled(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled);
     }
-    ctx.clock->sleep_s(std::max(kCastHoldBeforeDragS, std::clamp(fallback_hold_s, kCastHoldBeforeDragS, 0.35)));
+    const double base_hold_s = prof.fast_damped_first_jump
+        ? std::clamp(hot.cast_hold_before_drag_s, 0.14, 0.35)
+        : kCastHoldBeforeDragS;
+    ctx.clock->sleep_s(std::max(base_hold_s, std::clamp(fallback_hold_s, base_hold_s, 0.35)));
 
     started = ctx.clock->now_s();
     last_stamina_ocr_t = started - 1.0;
@@ -689,7 +710,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     CastStrategy cast_strategy,
     const LocalFishDetectFn& local_fish_detect_fn,
     const std::function<bool(const ImageView&, Point)>& authorize_release,
-    bool use_onnx) {
+    bool use_onnx,
+    std::optional<Point> player_feet) {
     (void)cancel_down;
     (void)coast_side;
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return AimCastOutcome{};
@@ -697,7 +719,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     aim_internal::AimSession session(
         ctx, target_xy, fallback_hold_s, timeout_s, strict_hit, guard_competitor, canal_mask_small,
         live_fish_detect_fn, std::move(initial_fish_velocity), cast_strategy, local_fish_detect_fn,
-        authorize_release, use_onnx);
+        authorize_release, use_onnx, player_feet);
     return session.run();
 }
 

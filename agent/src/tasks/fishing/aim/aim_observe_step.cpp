@@ -27,6 +27,9 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     const BobberHit& bh = ts.bh;
     last_seen_state = bh.state;
     if (bh.state == BobberState::Hit || bh.state == BobberState::Miss) {
+        if (!reticle_ever_seen) {
+            first_reticle_seen_t = now;
+        }
         reticle_ever_seen = true;
     }
     // #983 直推快瞄引入 reticle_ever_seen + food_vision 门控；无实时体力视觉读数时按 fail-safe 保守放行 OCR。
@@ -53,33 +56,25 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         res = abort_cast_rejected(ts.frame, /*already_invalid=*/false);
         return AimFlow::ReturnOutcome;
     }
-    // #712 t=0.30s 右下摇杆鲜红小球极速无效早停检测。
+    // #712 + P0-3 + Run 24/28：t>=0.28s 右下摇杆红球挽救、近鱼拖红单次内收与砖角早退。
     if (bh.state != BobberState::Hit && (now - down_ts) >= kCastInvalidEarlyCheckS) {
         const auto knob_red = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx.mapper, cast_pt);
         if (knob_red.is_red_invalid) {
-            if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
-                res = abort_stamina(ts.frame);
-                return AimFlow::ReturnOutcome;
-            }
-            detail::emit_info(ctx, "t=" +
-                                       std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +
-                                       "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
-                                       std::to_string(knob_red.red_pixels) +
-                                       "），提前中止本竿并重新对准");
-            res = abort_cast_rejected(ts.frame, /*already_invalid=*/true, /*early_knob_abort=*/true);
-            return AimFlow::ReturnOutcome;
+            return handle_knob_red_invalid(ts, knob_red);
         }
     }
     if (bh.state == BobberState::Red) {
         if (red_started_s < 0.0) red_started_s = now;
         ++red_streak;
-        if (red_streak >= 10 && (now - red_started_s) >= 1.2) {
+        if (red_streak >= 4 && (now - red_started_s) >= 0.45) {
             if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
                 res = abort_stamina(ts.frame);
                 return AimFlow::ReturnOutcome;
             }
+            const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx.mapper, cast_pt);
             detail::emit_info(ctx, "抛竿圈持续处于红圈不可抛区（疑似浅滩/岸上），提前取消本竿避免空耗");
-            res = abort_cast_rejected(ts.frame, /*already_invalid=*/true);
+            res = abort_cast_rejected(ts.frame, /*already_invalid=*/true, /*early_knob_abort=*/false,
+                                      knob_chk.red_pixels_720);
             return AimFlow::ReturnOutcome;
         }
     } else {
@@ -93,75 +88,28 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         if (detail::two_frame_competitor_check(ctx, fv, canal_mask_small, 0.09, self_pt)) {
             res.competitor_aborted = true;
             res.status = AimCastStatus::CompetitorAborted;
-            cancel_cast();
+            cancel_cast(/*already_invalid=*/false);
             return AimFlow::ReturnOutcome;
         }
     }
 
     if (bh.state == BobberState::None) {
-        ++dbg_none_frames;
-        hit_confirm_streak = 0;
-        miss_center_streak = 0;
-        near_miss_streak = 0;
-        hit_refine_started_s = -1.0;
-        hit_refine_ticks = 0;
-        reset_direct_settling(/*clear_anchor=*/true);
-        direct_settle_samples = 0;
-        last_step_was_direct = false;
-        last_step_boundary_clipped = false;
-        last_sent_dx = 0.0;
-        last_sent_dy = 0.0;
-        clear_in_flight();
-        if (++none_streak >= 2) {
-            prev_bobber.reset();
-            prev_bobber_scale = 1.0;
-        }
-        // 全程从未检出浮标时的零检出自愈：轻推唤醒 -> 抬手重按 -> 提前早退。
-        if (!v037_origin_bobber.has_value() && !prev_bobber.has_value()) {
-            const double zero_elapsed = now - started;
-            if (!zero_detect_nudged && none_streak >= 3 && std::hypot(stick_x, stick_y) < 1.0) {
-                double vx = static_cast<double>(target_xy.x) - static_cast<double>(fv.width()) * 0.5;
-                double vy = static_cast<double>(target_xy.y) - static_cast<double>(fv.height()) * 0.5;
-                const double vn = std::hypot(vx, vy);
-                if (vn < 1.0) {
-                    vx = 0.0;
-                    vy = -1.0;
-                } else {
-                    vx /= vn;
-                    vy /= vn;
-                }
-                stick_x = vx * 20.0;
-                stick_y = vy * 20.0;
-                cur_ax = std::clamp(cast_pt.x + static_cast<int>(std::lround(stick_x * s)), safe_x0, safe_x1);
-                cur_ay = std::clamp(cast_pt.y + static_cast<int>(std::lround(stick_y * s)), safe_y0, safe_y1);
-                (void)ctx.touch->move(0, cur_ax, cur_ay);
-                zero_detect_nudged = true;
-            } else if (!zero_detect_repressed && zero_elapsed >= 1.5) {
-                (void)ctx.touch->up(0);
-                ctx.clock->sleep_s(0.15);
-                if (ctx.should_stop()) return AimFlow::BreakLoop;
-                if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) return AimFlow::BreakLoop;
-                ctx.clock->sleep_s(0.32);
-                stick_x = 0.0;
-                stick_y = 0.0;
-                cur_ax = std::clamp(cast_pt.x, safe_x0, safe_x1);
-                cur_ay = std::clamp(cast_pt.y, safe_y0, safe_y1);
-                zero_detect_repressed = true;
-                none_streak = 0;
-                return AimFlow::ContinueTick;
-            } else if (zero_detect_repressed && zero_elapsed >= 2.5) {
-                return AimFlow::BreakLoop;
-            }
-        } else if (prof.fast_damped_first_jump && v037_origin_bobber.has_value() && none_streak >= 6) {
-            return AimFlow::BreakLoop;
-        }
-        ctx.clock->sleep_s(0.06);
-        return AimFlow::ContinueTick;
+        return handle_zero_detect_none(ts);
     }
     none_streak = 0;
+    if (bh.state != BobberState::None && bh.state != BobberState::Red) {
+        if (!reticle_ever_seen) {
+            first_reticle_seen_t = now;
+        }
+        reticle_ever_seen = true;
+    }
     if (!v037_origin_bobber.has_value() && bh.state != BobberState::Red &&
+        bh.center.x > 0 && bh.center.y > 0 &&
         std::hypot(stick_x, stick_y) < 1.0) {
         v037_origin_bobber = bh.center;
+        if (!res.initial_bobber.has_value()) {
+            res.initial_bobber = bh.center;
+        }
     }
 
     // FlickCast（PR #429/#536/#603）首段甩指后稳态观测。
@@ -351,15 +299,35 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
         const double approx_d_720 =
             std::hypot(static_cast<double>(bh.center.x) - c_fx, static_cast<double>(bh.center.y) - c_fy) / s;
-        const bool allow_clamp_check = (bh.state != BobberState::Hit) || (approx_d_720 > 38.0);
-        const bool edge_pinned_far = pinned_on_edge && (approx_d_720 > 45.0);
-        const bool mid_stick_stalled =
+        const double d_bob_to_origin_clamp_720 = origin_guard.dist_720(bh.center, s);
+        const bool clamp_origin_fresh =
+            origin_guard.has_anchor() &&
+            (ever_saw_real_fish ? ((now - last_real_fish_obs_t) <= kAimR24SolidOriginFreshS)
+                                : ((now - started) <= kAimR24SolidOriginFreshS));
+        const bool allow_clamp_check = should_allow_clamp_check(AimClampCheckInput{
+            /*is_hit_state=*/bh.state == BobberState::Hit,
+            /*is_verified_solid=*/is_verified_solid_reticle_at(
+                bh, std::min(approx_d_720, d_bob_to_origin_clamp_720)),
+            /*ai_used=*/bh.ai_used,
+            /*ai_confidence=*/bh.ai_confidence,
+            /*approx_d_720=*/approx_d_720,
+            /*d_bob_to_origin_720=*/d_bob_to_origin_clamp_720,
+            /*origin_fresh=*/clamp_origin_fresh,
+        });
+        const bool motion_stalled_mid =
             (sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && (moved < 6.0);
-        if (allow_clamp_check && (mid_stick_stalled || edge_pinned_far)) {
-            // 摇杆已顶边 (>=0.90*R_max) 且距鱼影仍远 (>45px) 时 2 帧快撤；
-            // 中段摇杆（非顶边）保留 3 帧门槛，防止 2 帧采集管线延迟或低 Y 增益在途等待误判 clamped。
-            const int clamp_streak_limit = edge_pinned_far ? 2 : 3;
-            if (++motion_clamp_streak >= clamp_streak_limit) {
+        const bool first_jump_glide_guard = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
+            /*fast_jump_done=*/fast_jump_done,
+            /*first_jump_was_clipped=*/fast_jump_was_clipped,
+            /*elapsed_since_first_jump_s=*/(fast_jump_ts > 0.0) ? (now - fast_jump_ts) : 1e9,
+            /*glide_guard_s=*/hot.first_jump_glide_guard_s,
+            /*last_bobber_step_720=*/last_bobber_step_720,
+        });
+        const bool pinned_edge_stalled = (!first_jump_glide_guard && pinned_on_edge && approx_d_720 > 45.0);
+        if (allow_clamp_check && !first_jump_glide_guard && (motion_stalled_mid || pinned_edge_stalled)) {
+            // Run 46-A：真顶边维持 2 帧快退，中环未顶边反向追鱼需连续 4 帧不动才判限幅，避免拖曳反向延迟误杀近鱼。
+            const int required_motion_streak = pinned_edge_stalled ? 2 : 4;
+            if (++motion_clamp_streak >= required_motion_streak) {
                 res.clamped = true;
                 return AimFlow::BreakLoop;
             }
@@ -395,24 +363,105 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const auto [pred_now_x, pred_now_y] = prof.predictive_lead
             ? tracker.predict_position(now, s)
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
-        const bool solid_lock_active =
-            !first_live_snap && (last_seen_state == BobberState::Hit || bh.state == BobberState::Hit);
-        const double match_r =
-            first_live_snap ? (250.0 * s)
-            : solid_lock_active ? (75.0 * s)
-            : (ever_saw_real_fish && fish_miss_ticks < 2) ? (88.0 * s)
-                                                           : (165.0 * s);
-        const bool allow_local_crop = (prof.fast_damped_first_jump || !first_live_snap) &&
-                                      last_sync_saw_fish && (fish_miss_ticks == 0) &&
-                                      static_cast<bool>(local_fish_detect_fn);
         const Point pred_pt{
             std::clamp(static_cast<int>(std::lround(pred_now_x)), 0, std::max(0, fv.width() - 1)),
             std::clamp(static_cast<int>(std::lround(pred_now_y)), 0, std::max(0, fv.height() - 1)),
         };
+        const double d_bob_to_pred_720 =
+            std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
+                       static_cast<double>(bh.center.y) - pred_now_y) / s;
+        const double snap_window_base_t = (first_reticle_seen_t >= 0.0) ? first_reticle_seen_t : started;
+        if (first_live_snap && telem.fish_calls > 0 &&
+            should_close_first_live_snap(FirstLiveSnapCloseInput{
+                /*fast_damped_first_jump=*/prof.fast_damped_first_jump,
+                /*matched_this_frame=*/false,
+                /*bobber_is_hit=*/bh.state == BobberState::Hit,
+                /*ever_saw_real_fish=*/ever_saw_real_fish,
+                /*d_bob_to_pred_720=*/d_bob_to_pred_720,
+                /*elapsed_since_reticle_s=*/now - snap_window_base_t,
+                /*retry_window_s=*/hot.first_snap_retry_window_s,
+            })) {
+            first_live_snap = false;
+        }
+        const bool solid_lock_active =
+            !first_live_snap && (last_seen_state == BobberState::Hit || bh.state == BobberState::Hit);
+        const double match_r = effective_aim_match_radius_720(AimMatchRadiusInput{
+            /*first_live_snap=*/first_live_snap,
+            /*fast_damped_first_jump=*/prof.fast_damped_first_jump,
+            /*solid_lock_active=*/solid_lock_active,
+            /*ever_saw_real_fish=*/ever_saw_real_fish,
+            /*fish_miss_ticks=*/fish_miss_ticks,
+            /*d_bob_to_pred_720=*/d_bob_to_pred_720,
+        }) * s;
+        const bool allow_local_crop = (prof.fast_damped_first_jump || !first_live_snap) &&
+                                      last_sync_saw_fish && (fish_miss_ticks == 0) &&
+                                      static_cast<bool>(local_fish_detect_fn);
+        const bool was_first_live_snap = first_live_snap;
         const double fish_t0 = ctx.clock->now_s();
-        const AimLocalCropMatchResult match_res = detect_aim_fish_coarse_to_fine(
-            fv, pred_pt, bh.center, bh.state, s, match_r, allow_local_crop,
-            local_fish_detect_fn, live_fish_detect_fn);
+        AimLocalCropMatchResult match_res{};
+        if (should_use_first_snap_camera_shift_path(
+                prof.fast_damped_first_jump, was_first_live_snap, ever_saw_real_fish,
+                bh.state == BobberState::Miss)) {
+            const bool bob_is_hit = (bh.state == BobberState::Hit);
+            const bool bob_is_miss = (bh.state == BobberState::Miss);
+            bool need_full_fallback = true;
+            if (local_fish_detect_fn && !fv.empty()) {
+                const Rect crop = compute_aim_local_crop_rect(
+                    pred_pt, fv.width(), fv.height(), s, kAimR24FirstSnapWindowPx720);
+                if (!crop.empty()) {
+                    match_res.crop_roi = crop;
+                    match_res.used_local_crop = true;
+                    const auto local_fishes = local_fish_detect_fn(fv, crop);
+                    const auto local_hit = select_first_live_snap_fish(
+                        local_fishes, pred_pt, bh.center, bob_is_hit, bob_is_miss, s);
+                    if (local_hit.has_value()) {
+                        const bool near_edge = is_point_near_local_crop_edge(
+                            Point{local_hit->cx, local_hit->cy}, crop,
+                            fv.width(), fv.height(), s, kAimR24FirstSnapEdgeMarginPx720);
+                        if (!near_edge) {
+                            match_res.matched = local_hit;
+                            need_full_fallback = false;
+                        } else {
+                            match_res.fallback_due_to_edge = true;
+                            match_res.matched = local_hit;
+                        }
+                    }
+                }
+            }
+            if (need_full_fallback && live_fish_detect_fn) {
+                if (match_res.used_local_crop) {
+                    match_res.fell_back_to_full = true;
+                }
+                const auto full_fishes = live_fish_detect_fn(fv);
+                auto full_hit = select_first_live_snap_fish(
+                    full_fishes, pred_pt, bh.center, bob_is_hit, bob_is_miss, s);
+                if (!full_hit.has_value() && !match_res.matched.has_value()) {
+                    const bool allow_shift_near_pred = should_allow_camera_shift_near_pred(
+                        ever_saw_real_fish, bob_is_miss, v037_occluded_sweep_steps,
+                        telem.fish_calls, now - snap_window_base_t);
+                    full_hit = select_first_live_snap_camera_shift_fish(
+                        full_fishes, pred_pt, bh.center, bob_is_hit, bob_is_miss, s, allow_shift_near_pred);
+                }
+                if (full_hit.has_value()) {
+                    match_res.matched = full_hit;
+                }
+            }
+        } else {
+            match_res = detect_aim_fish_coarse_to_fine(
+                fv, pred_pt, bh.center, bh.state, s, match_r, allow_local_crop,
+                local_fish_detect_fn, live_fish_detect_fn);
+        }
+        if (should_close_first_live_snap(FirstLiveSnapCloseInput{
+                /*fast_damped_first_jump=*/prof.fast_damped_first_jump,
+                /*matched_this_frame=*/match_res.matched.has_value(),
+                /*bobber_is_hit=*/bh.state == BobberState::Hit,
+                /*ever_saw_real_fish=*/ever_saw_real_fish,
+                /*d_bob_to_pred_720=*/d_bob_to_pred_720,
+                /*elapsed_since_reticle_s=*/now - snap_window_base_t,
+                /*retry_window_s=*/hot.first_snap_retry_window_s,
+            })) {
+            first_live_snap = false;
+        }
         const double fish_dt_ms = std::max(0.0, (ctx.clock->now_s() - fish_t0) * 1000.0);
         telem.fish_ms += fish_dt_ms;
         ++telem.fish_calls;
@@ -421,12 +470,17 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         if (match_res.matched.has_value()) {
             const FishShadow& matched_fish = *match_res.matched;
-            const bool was_first_live_snap = first_live_snap;
             const double mx = static_cast<double>(matched_fish.cx);
             const double my = static_cast<double>(matched_fish.cy);
             const double obs_jump = std::hypot(mx - pred_now_x, my - pred_now_y);
-            if (first_live_snap) {
-                if (prof.predictive_lead && initial_fish_velocity.has_value()) {
+            if (was_first_live_snap) {
+                if (prof.fast_damped_first_jump) {
+                    // 首帧静态重标定直接重置位置基准，避免把进瞄前转身/镜头缩放的位移误算成鱼影初速。
+                    tracker.reset(now, mx, my, s);
+                    if (prof.predictive_lead && initial_fish_velocity.has_value()) {
+                        tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
+                    }
+                } else if (prof.predictive_lead && initial_fish_velocity.has_value()) {
                     if (obs_jump <= 140.0 * s && (now - started) >= 0.05) {
                         tracker.observe(now, mx, my, s);
                     } else {
@@ -438,7 +492,6 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                 } else {
                     tracker.reset(now, mx, my, s);
                 }
-                first_live_snap = false;
             } else if (prof.predictive_lead && obs_jump <= 72.0 * s) {
                 tracker.observe(now, mx, my, s);
             } else {
@@ -460,6 +513,15 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                 v037_occluded_sweep_steps = 0;
             }
             res.final_fish = Point{matched_fish.cx, matched_fish.cy};
+            if (was_first_live_snap) {
+                origin_guard.reset(res.final_fish);
+                if (!res.initial_fish.has_value() && std::hypot(stick_x, stick_y) < 1.0 &&
+                    res.final_fish.x > 0 && res.final_fish.y > 0) {
+                    res.initial_fish = res.final_fish;
+                }
+            } else {
+                origin_guard.try_follow(res.final_fish, s);
+            }
             fish_miss_ticks = 0;
             last_sync_saw_fish = true;
             ever_saw_real_fish = true;
@@ -492,8 +554,23 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 1.25
             : (v037_occluded_sweep_steps >= 4) ? 0.90
             : 0.95;
+        const double empty_abort_base_t = (first_reticle_seen_t >= 0.0) ? first_reticle_seen_t : started;
+        const bool first_jump_glide_active_now = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
+            /*fast_jump_done=*/fast_jump_done,
+            /*first_jump_was_clipped=*/fast_jump_was_clipped,
+            /*elapsed_since_first_jump_s=*/(fast_jump_ts > 0.0) ? (now - fast_jump_ts) : 1e9,
+            /*glide_guard_s=*/hot.first_jump_glide_guard_s,
+            /*last_bobber_step_720=*/last_bobber_step_720,
+        });
+        // 满幅顶边追远目标时，先放行首跳滑行保护与顶边限幅判定，严禁 0.40s 空水快撤抢跑截胡 Clamped 定性。
+        const bool edge_clamp_in_progress =
+            (d_abort_720 > 120.0) &&
+            (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.85) &&
+            (first_jump_glide_active_now || motion_clamp_streak > 0 || persistent_clamp_since_s >= 0.0);
         if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
-            !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {
+            !ever_saw_real_fish && !edge_clamp_in_progress &&
+            fish_miss_ticks >= empty_abort_ticks &&
+            (now - empty_abort_base_t) >= empty_abort_min_s) {
             detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
             return AimFlow::BreakLoop;
         }
@@ -527,8 +604,6 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ts.fish_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
     const double pre_d_body_720 = std::hypot(static_cast<double>(bh.center.x) - cur_fx,
                                              static_cast<double>(bh.center.y) - cur_fy) / s;
-    // 4.0 反尾追画圈：近距 (<=50px) 白圈遮挡鱼影会导致 YOLO 框中心抖动产生伪速度，
-    // 故 4.0 仅在远距 (>50px) 且连续 >=3 帧平滑游动 (22..120px/s) 时启用提前量，近距严格直指真实鱼心。
     const bool outer_valid_lead =
         (prof.strategy == CastStrategy::V040Adaptive)
             ? (prof.predictive_lead && pre_d_body_720 > 50.0 &&
@@ -562,16 +637,35 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ts.reticle_solid_verified = is_verified_solid_reticle(bh, ts.d_body_720);
 
     // 4.0 全时段自适应虚线防死磕门禁：
-    // 当落点圈已逼近目标附近 (<=38px) 但持续显示虚线达连续 4 帧或累计 5 帧，立刻果断撤竿并标记 dashed_aborted。
+    // 仅在已完成实时平移锁鱼 (ever_saw_real_fish)、渡过首跳落地稳定期且紧贴真实鱼心 (<=28px) 持续 6 帧或累计 8 帧时撤竿。
     if (prof.strategy == CastStrategy::V040Adaptive) {
-        const bool v040_dashed_near =
-            (bh.state == BobberState::Miss) && !ts.reticle_solid_verified && (ts.d_body_720 <= 38.0) &&
-            (!bh.ai_used || (bh.ai_label == ReticleClass::Miss && eff_p_solid_now < 0.25));
+        const double since_first_jump_s = (fast_jump_done && fast_jump_ts > 0.0) ? (now - fast_jump_ts) : 1e9;
+        const bool jump_settling =
+            (fast_jump_done && since_first_jump_s < 0.45) ||
+            should_guard_first_jump_glide(FirstJumpGlideGuardInput{
+                /*fast_jump_done=*/fast_jump_done,
+                /*first_jump_was_clipped=*/fast_jump_was_clipped,
+                /*elapsed_since_first_jump_s=*/since_first_jump_s,
+                /*glide_guard_s=*/hot.first_jump_glide_guard_s,
+                /*last_bobber_step_720=*/last_bobber_step_720,
+            });
+        const double reticle_age_s = (first_reticle_seen_t >= 0.0) ? (now - first_reticle_seen_t) : (now - started);
+        const bool v040_dashed_near = is_v040_dashed_near_sample(V040DashedNearSampleInput{
+            /*is_miss_state=*/bh.state == BobberState::Miss,
+            /*reticle_solid_verified=*/ts.reticle_solid_verified,
+            /*ever_saw_real_fish=*/ever_saw_real_fish,
+            /*jump_settling=*/jump_settling,
+            /*ai_used=*/bh.ai_used,
+            /*ai_label_is_miss=*/bh.ai_label == ReticleClass::Miss,
+            /*eff_p_solid=*/eff_p_solid_now,
+            /*d_body_720=*/ts.d_body_720,
+            /*elapsed_since_reticle_s=*/reticle_age_s,
+        });
         v040_dashed_target_streak = v040_dashed_near ? (v040_dashed_target_streak + 1) : 0;
         if (v040_dashed_near) {
             ++v040_dashed_near_total;
         }
-        if (v040_dashed_target_streak >= 4 || v040_dashed_near_total >= 5) {
+        if (v040_dashed_target_streak >= 6 || v040_dashed_near_total >= 8) {
             dashed_cancel_abort = true;
             res.dashed_aborted = true;
             detail::emit_info(ctx, "4.0 准星持续虚线（dist=" +
@@ -584,9 +678,10 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
     }
 
-    // 静止假鱼影快速甄别。
+    // 静止假鱼影快速甄别：必须以 ever_saw_real_fish 为前提，严禁把未完成镜头平移重标定的旧巡逻空水误杀为礁石误报。
     if (prof.enable_static_rock_fast_miss) {
         const bool static_rock_miss =
+            ever_saw_real_fish &&
             (bh.state == BobberState::Miss) && bh.ai_used && (ts.d_body_720 <= 22.0) &&
             (ts.fish_sp_720 < 14.0) && (eff_p_solid_now < 0.08);
         static_rock_miss_streak = static_rock_miss ? (static_rock_miss_streak + 1) : 0;
@@ -604,6 +699,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     } else {
         static_rock_miss_streak = 0;
         const bool ai_confirmed_dashed_center =
+            ever_saw_real_fish &&
             bh.ai_used && !ts.reticle_solid_verified && (ts.d_body_720 <= 24.0) &&
             (ts.fish_sp_720 < 14.0) && (bh.ai_label == ReticleClass::Miss) && (eff_p_solid_now < 0.15);
         ai_dashed_center_streak = ai_confirmed_dashed_center ? (ai_dashed_center_streak + 1) : 0;

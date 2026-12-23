@@ -1,0 +1,472 @@
+#include "test_framework.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "aim_r24_test_support.hpp"
+
+namespace {
+
+using namespace petit;
+using namespace petit::aim_test_support;
+
+// Run 82 测试 1：clamped / dashed / 超时退出均沿原 contact 0 分段单调靠近 cancel_pt，
+// 确认 cancel_pt 红球帧后才 up(0)，恢复 is_idle_hud 时 0 次调用收竿。
+PETIT_TEST(Run82_CancelDragToRedZone_ClampedDashedTimeout_ZeroRetract) {
+    BobberHookResetGuard hook_guard;
+
+    enum class ExitKind { Clamped, Dashed, Timeout };
+    for (ExitKind kind : {ExitKind::Clamped, ExitKind::Dashed, ExitKind::Timeout}) {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        const Point cancel_pt = mapper.point("cast_cancel");
+        EXPECT_EQ(cancel_pt, (Point{1136, 360}));
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target =
+            (kind == ExitKind::Clamped) ? Point{640, 120}
+            : (kind == ExitKind::Timeout) ? Point{670, 320}
+                                          : Point{640, 320};
+        const Point bob_pt =
+            (kind == ExitKind::Clamped) ? Point{640, 500}
+            : (kind == ExitKind::Timeout) ? Point{640, 320}
+                                          : Point{644, 322};
+        bool reached_cancel_pt = false;
+        int cancel_red_frames_drawn = 0;
+        double cancel_red_ts = -1.0;
+
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                return make_miss_ai_bobber(bob_pt);
+            });
+
+        auto live_fish = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = target.x;
+            f.cy = target.y;
+            f.score = 72.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaHudProbe hud([&]() {
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "up") return true;
+            }
+            return false;
+        });
+
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "move" &&
+                    std::hypot(static_cast<double>(ev.x - cancel_pt.x),
+                               static_cast<double>(ev.y - cancel_pt.y)) <= 6.0) {
+                    reached_cancel_pt = true;
+                }
+            }
+            if (reached_cancel_pt) {
+                ++cancel_red_frames_drawn;
+                // 第 2 帧再亮出 cancel_pt 红球，验证 Step C 确在等到红球帧之后才抬指
+                if (cancel_red_frames_drawn >= 2) {
+                    draw_filled_circle(img, cancel_pt.x, cancel_pt.y, 26, 25, 30, 235);
+                    if (cancel_red_ts < 0.0) cancel_red_ts = clock.now_s();
+                }
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+
+        const double timeout_s = (kind == ExitKind::Timeout) ? 0.32 : 2.8;
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, target, 0.20, timeout_s, true, true, OceanSide::None, false, {},
+            live_fish, std::nullopt, CastStrategy::V040Adaptive);
+
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_EQ(guard.active_count(), 0);
+        if (kind == ExitKind::Clamped) {
+            EXPECT_EQ(ar.status, AimCastStatus::Clamped);
+            EXPECT_TRUE(ar.clamped);
+        } else if (kind == ExitKind::Dashed) {
+            EXPECT_EQ(ar.status, AimCastStatus::Cancelled);
+            EXPECT_TRUE(ar.dashed_aborted);
+        } else {
+            EXPECT_EQ(ar.status, AimCastStatus::Cancelled);
+            EXPECT_FALSE(ar.dashed_aborted);
+        }
+
+        // 核验：存在 >=3 段单调逼近 cancel_pt 的 contact=0 拖拽，在红球确认帧之后才 up(0)，且 up 后 0 次收竿
+        std::vector<TouchEvent> pre_up_moves;
+        double up_ts = -1.0;
+        int post_up_taps = 0;
+        for (const auto& ev : touch.events) {
+            EXPECT_EQ(ev.contact, 0);
+            if (up_ts < 0.0) {
+                if (ev.op == "move") pre_up_moves.push_back(ev);
+                if (ev.op == "up") up_ts = ev.ts;
+            } else if (ev.op == "click" || ev.op == "down") {
+                ++post_up_taps;
+            }
+        }
+        EXPECT_TRUE(reached_cancel_pt);
+        EXPECT_TRUE(cancel_red_ts > 0.0);
+        EXPECT_TRUE(up_ts >= cancel_red_ts);
+        EXPECT_EQ(post_up_taps, 0);
+        EXPECT_TRUE(pre_up_moves.size() >= 3u);
+        const std::size_t n = pre_up_moves.size();
+        const double d0 = std::hypot(pre_up_moves[n - 3].x - cancel_pt.x, pre_up_moves[n - 3].y - cancel_pt.y);
+        const double d1 = std::hypot(pre_up_moves[n - 2].x - cancel_pt.x, pre_up_moves[n - 2].y - cancel_pt.y);
+        const double d2 = std::hypot(pre_up_moves[n - 1].x - cancel_pt.x, pre_up_moves[n - 1].y - cancel_pt.y);
+        EXPECT_TRUE(d0 > d1);
+        EXPECT_TRUE(d1 > d2);
+        EXPECT_TRUE(d2 <= 2.0);
+    }
+}
+
+// Run 82 测试 2：never_saw_reticle 严禁向上拖滑（防抬镜看天），直接 up(0)
+PETIT_TEST(Run82_NeverSawReticle_ForbidsUpwardDrag_DirectLift) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            BobberHit bh{};
+            bh.state = BobberState::None;
+            return bh;
+        });
+
+    LambdaHudProbe hud([]() { return true; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.06);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 240}, 0.20, 0.18, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_EQ(ar.status, AimCastStatus::Cancelled);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_EQ(guard.active_count(), 0);
+
+    int move_cnt = 0;
+    int up_cnt = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move") ++move_cnt;
+        if (ev.op == "up") ++up_cnt;
+    }
+    EXPECT_EQ(move_cnt, 0);
+    EXPECT_EQ(up_cnt, 1);
+}
+
+// Run 82 测试 3：强红球（>=500px）免拖直抬 vs 边缘弱红球（<500px）仍拖入 cancel_pt 确认后抬指
+PETIT_TEST(Run82_StrongKnobRedExemptVsWeakEdgeRedDragToCancel) {
+    BobberHookResetGuard hook_guard;
+
+    // Subcase A: 强红球 (r=28 -> ~2463px >= 500px) -> 0 次拖拽直接 up(0)
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        const Point c = mapper.cast_stick_center();
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        petit::detail::set_bobber_detect_test_hook(
+            [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                BobberHit bh{};
+                bh.state = BobberState::None;
+                return bh;
+            });
+
+        LambdaHudProbe hud([]() { return true; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            draw_filled_circle(img, c.x, c.y, 28, 25, 30, 235);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 260}, 0.26, 2.0, true, true, OceanSide::None, false, {}, {},
+            std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_EQ(ar.status, AimCastStatus::CastRejected);
+        EXPECT_TRUE(ar.invalid_knob_early_abort);
+        int move_cnt = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") ++move_cnt;
+        }
+        EXPECT_EQ(move_cnt, 0);
+    }
+
+    // Subcase B: 边缘弱红球 (r=12 -> ~450px < 500px) -> 必须拖入 cancel_pt 并确认 cancel_pt 红球后抬指，0 收竿
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        const Point c = mapper.cast_stick_center();
+        const Point cancel_pt = mapper.point("cast_cancel");
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        int fidx = 0;
+        bool reached_cancel = false;
+        double cancel_red_ts = -1.0;
+
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                if (fidx <= 1) {
+                    return make_miss_ai_bobber(Point{640, 320});
+                }
+                BobberHit none{};
+                none.state = BobberState::None;
+                return none;
+            });
+
+        LambdaHudProbe hud([&]() {
+            for (const auto& ev : touch.events) {
+                if (ev.op == "up") return true;
+            }
+            return false;
+        });
+
+        LambdaFrames frames([&](int) {
+            ++fidx;
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            for (const auto& ev : touch.events) {
+                if (ev.op == "move" &&
+                    std::hypot(ev.x - cancel_pt.x, ev.y - cancel_pt.y) <= 6.0) {
+                    reached_cancel = true;
+                }
+            }
+            if (fidx >= 2) {
+                draw_filled_circle(img, c.x, c.y, 12, 25, 30, 235);
+            }
+            if (reached_cancel) {
+                draw_filled_circle(img, cancel_pt.x, cancel_pt.y, 26, 25, 30, 235);
+                if (cancel_red_ts < 0.0) cancel_red_ts = clock.now_s();
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 320}, 0.26, 2.0, true, true, OceanSide::None, false, {}, {},
+            std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_EQ(ar.status, AimCastStatus::CastRejected);
+        EXPECT_TRUE(ar.invalid_knob_early_abort);
+        EXPECT_TRUE(reached_cancel);
+        EXPECT_TRUE(cancel_red_ts > 0.0);
+
+        double up_ts = -1.0;
+        int post_up_taps = 0;
+        for (const auto& ev : touch.events) {
+            if (up_ts < 0.0) {
+                if (ev.op == "up") up_ts = ev.ts;
+            } else if (ev.op == "click" || ev.op == "down") {
+                ++post_up_taps;
+            }
+        }
+        EXPECT_TRUE(up_ts >= cancel_red_ts);
+        EXPECT_EQ(post_up_taps, 0);
+    }
+}
+
+// Run 82 测试 4：拖入取消后仍 !is_idle_hud 时，补足 >=0.90s 触发单次收竿兜底
+PETIT_TEST(Run82_CancelStillNotIdle_Waits900msAndSingleRetractFallback) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cancel_pt = mapper.point("cast_cancel");
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{640, 320});
+        });
+
+    double first_up_ts = -1.0;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up" && first_up_ts < 0.0) first_up_ts = ev.ts;
+            if (first_up_ts >= 0.0 && (ev.op == "click" || ev.op == "down") &&
+                (ev.ts - first_up_ts) >= 0.88) {
+                return true;
+            }
+        }
+        return false;
+    });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move" && std::hypot(ev.x - cancel_pt.x, ev.y - cancel_pt.y) <= 6.0) {
+                draw_filled_circle(img, cancel_pt.x, cancel_pt.y, 26, 25, 30, 235);
+                break;
+            }
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 320}, 0.20, 0.45, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_EQ(ar.status, AimCastStatus::Cancelled);
+    EXPECT_EQ(guard.active_count(), 0);
+
+    double up_ts = -1.0;
+    double retract_ts = -1.0;
+    int retract_cnt = 0;
+    for (const auto& ev : touch.events) {
+        if (up_ts < 0.0) {
+            if (ev.op == "up") up_ts = ev.ts;
+        } else if (ev.op == "click" || ev.op == "down") {
+            ++retract_cnt;
+            if (retract_ts < 0.0) retract_ts = ev.ts;
+        }
+    }
+    EXPECT_TRUE(up_ts > 0.0);
+    EXPECT_EQ(retract_cnt, 1);
+    EXPECT_TRUE((retract_ts - up_ts) >= 0.90 - 1e-6);
+}
+
+// Run 82 测试 5：should_stop() 时立即 up(0)，绝不拖滑至 cancel_pt
+PETIT_TEST(Run82_ShouldStop_ImmediateLiftNoDrag) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    bool stop_now = false;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            stop_now = true;
+            return make_miss_ai_bobber(Point{640, 320});
+        });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+    ctx.is_stopping = [&]() { return stop_now; };
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 320}, 0.20, 3.0, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_EQ(ar.status, AimCastStatus::Stopped);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_EQ(guard.active_count(), 0);
+
+    int move_cnt = 0;
+    int up_cnt = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move") ++move_cnt;
+        if (ev.op == "up") ++up_cnt;
+    }
+    EXPECT_EQ(move_cnt, 0);
+    EXPECT_EQ(up_cnt, 1);
+}
+
+} // namespace
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+            std::cout << "[PASS] " << tc.name << "\n";
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "[test_aim_cancel_r82] passed=" << passed << " failed=" << failed << "\n";
+    return failed == 0 ? 0 : 1;
+}

@@ -1399,8 +1399,8 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(guard.active_count(), 0);
 
-        // 2. 单指浮标瞄准与干岸取消：在 Accessibility 单指模式下仅用 contact 0，
-        // 瞄准阶段留在 Anti-Windup 安全半径内，红圈取消阶段沿干岸半球探红（<= 142px）后安全松手。
+        // 2. 单指浮标瞄准与红球取消（Run 82）：在 Accessibility 单指模式下仅用 contact 0，
+        // 瞄准阶段留在 Anti-Windup 安全半径内，取消阶段平滑拖入 cast_cancel (1136,360)（半径 <= 172px）确认后安全松手。
         bool saw_down = false;
         bool saw_up = false;
         int move_count = 0;
@@ -1409,7 +1409,7 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
             if (e.op == "down") saw_down = true;
             if (e.op == "move") {
                 ++move_count;
-                EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= 145.0);
+                EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= 172.0);
             }
             if (e.op == "up") saw_up = true;
         }
@@ -3267,9 +3267,9 @@ PETIT_TEST(V034ClassicPreservesP0RedReticleAnd1080pScale) {
     // 1080p (1.5x) 抛竿摇杆真实圆心对齐 #712 实测 (1132*1.5=1698, 526*1.5=789)
     EXPECT_NEAR(tb.downs.front().x, static_cast<int>(std::lround(1132.0 * 1.5)), 2.0);
     EXPECT_NEAR(tb.downs.front().y, static_cast<int>(std::lround(526.0 * 1.5)), 2.0);
-    // 暗红叉已属无效红圈：所有移动（若有）须留在 1080p 缩放后的干岸探红安全半径内，并干净松手。
+    // 暗红叉且盘内无强红球（<500px）：Run 82 取消段平滑拖入 1080p 缩放后的 cast_cancel 包络（<= 172*1.5px）并干净松手。
     for (const auto& m : tb.moves) {
-        EXPECT_TRUE(std::hypot(m.x - tb.downs.front().x, m.y - tb.downs.front().y) <= 145.0 * 1.5 + 2.0);
+        EXPECT_TRUE(std::hypot(m.x - tb.downs.front().x, m.y - tb.downs.front().y) <= 172.0 * 1.5 + 2.0);
     }
     EXPECT_EQ(guard.active_count(), 0);
 }

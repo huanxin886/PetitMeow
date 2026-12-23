@@ -9,15 +9,9 @@
 namespace petit::aim_internal {
 
 AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
-    const double centered_hit_dist_720 = verify_step_prof.centered_hit_dist_720;
-    const double refine_fallback_dist_720 = verify_step_prof.refine_fallback_dist_720;
-    const double hit_refine_budget_s = verify_step_prof.hit_refine_budget_s;
-
     const BobberHit& bh = ts.bh;
     const double now = ts.now;
     const double d_body_720 = ts.d_body_720;
-    const double d_center_720 = ts.d_center_720;
-    const double p_solid_now = ts.p_solid_now;
 
     if (bh.state != BobberState::Hit || !ts.reticle_solid_verified) {
         hit_confirm_streak = 0;
@@ -29,7 +23,6 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
     if (telem.first_hit_ms < 0.0) {
         telem.first_hit_ms = std::max(0.0, (ctx.clock->now_s() - telem.aim_started_s) * 1000.0);
     }
-    // 一旦进入 Hit 态即关闭首段甩枪，后续走常规微调或落点复核。
     direct_pending = false;
 
     const bool use_classic_verify2 = prof.verify_fish_before_release && static_cast<bool>(live_fish_detect_fn);
@@ -38,22 +31,33 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
 
     if (use_classic_verify2 || use_v037_verify2) {
         if (use_v037_verify2 && v037_verify_cooldown_frames > 0) {
-            // r90: 冷却期间绝不掉入非 v037 的 else 分支强抛，直接落入下方摇杆追踪拉近鱼心！
             return AimFlow::NextStep;
         }
         const double v2_t0 = ctx.clock->now_s();
-        const int max_passes = use_v037_verify2 ? 4 : 2;
+        const int verify_max_passes = use_v037_verify2 ? std::clamp(hot.verify_max_passes, 4, 10) : 2;
         bool confirmed_hit = false;
         bool relocated_target = false;
         bool stale_abort = false;
+        bool nudge_edge_saturated = false;
         int v037_nudges = 0;
         int v037_nudge_waits = 0;
-        int v037_solid_confirm_streak = 0;
+        const bool outer_inflight_settled =
+            in_flight_moves.empty() || ((now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
+        const double outer_d_body_720 =
+            std::hypot(static_cast<double>(bh.center.x) - ts.cur_fx,
+                       static_cast<double>(bh.center.y) - ts.cur_fy) / s;
+        const bool seed_outer_solid_frame1 =
+            use_v037_verify2 && hot.allow_outer_solid_frame1_seed && outer_inflight_settled &&
+            (bh.state == BobberState::Hit) && is_verified_solid_reticle(bh, d_body_720) &&
+            (!bh.ai_used || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.85)) &&
+            (outer_d_body_720 <= hot.solid_zero_nudge_max_dist_720);
+        int v037_solid_confirm_streak = seed_outer_solid_frame1 ? 1 : 0;
+        const double solid_confirm_sleep_s = std::clamp(hot.solid_confirm_sleep_ms * 0.001, 0.034, 0.080);
         Image verified_frame;
         Point verified_bobber = bh.center;
         Point anchor_bobber = bh.center;
 
-        for (int verify_pass = 0; verify_pass < max_passes && !ctx.should_stop(); ++verify_pass) {
+        for (int verify_pass = 0; verify_pass < verify_max_passes && !ctx.should_stop(); ++verify_pass) {
             ++telem.verify2_passes;
             auto rcap = capture_aim_frame();
             if (!rcap.ok()) {
@@ -84,11 +88,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const auto full_fishes = live_fish_detect_fn(rfv);
                 const VerifyFishScan scan = scan_fishes_for_verify(full_fishes, ref_pt, /*split_nearby=*/false);
                 if (scan.relocated != nullptr) {
-                    apply_relocated_fish(ts, *scan.relocated, rnow, /*allow_predictive_lead=*/use_v037_verify2);
+                    apply_relocated_fish(ts, *scan.relocated, rnow,
+                                         /*allow_predictive_lead=*/use_v037_verify2,
+                                         /*strict_v040_jump=*/use_v037_verify2);
                     if (use_v037_verify2) {
                         if (scan.relocated_d_720 > 55.0) {
-                            // 鱼影逃逸至远端：重置首跳标志以立刻用已标定增益一步跃迁追击。
                             fast_jump_done = false;
+                            fast_jump_ts = -1.0;
+                            fast_jump_was_clipped = false;
                             clear_in_flight();
                         }
                     } else {
@@ -111,33 +118,18 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             prev_bobber = rbh.center;
             prev_bobber_scale = rbh.scale;
             res.final_bobber = rbh.center;
+            if (use_v037_verify2) {
+                // 同步记录 v037 实线安全摇杆位，若后续收心微调意外拖红可直接一键回拉救鱼。
+                best_hit_sx = stick_x;
+                best_hit_sy = stick_y;
+                best_hit_t = rnow;
+            }
 
             const auto [r_pred_fx, r_pred_fy] = prof.predictive_lead
                 ? tracker.predict_position(rnow, s)
                 : std::make_pair(ts.cur_fx, ts.cur_fy);
-            const double r_fish_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
 
-            if (use_v037_verify2) {
-                // Round 20/25/r88 抛竿判定加速：无在途推杆、浮标停稳且慢速鱼已居中时跳过重复检鱼直抛。
-                const bool inflight_settled =
-                    in_flight_moves.empty() || ((rnow - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
-                if (verify_pass == 0 && inflight_settled && drift_720 <= eff_v037_release_max_drift_720 &&
-                    ever_saw_real_fish && last_sync_saw_fish &&
-                    (rnow - last_real_fish_obs_t) <= 0.25 &&
-                    (!prof.predictive_lead || tracker.observation_count() >= 2) &&
-                    r_fish_sp_720 < 15.0) {
-                    const double cur_d_720 = std::hypot(
-                        static_cast<double>(rbh.center.x) - r_pred_fx,
-                        static_cast<double>(rbh.center.y) - r_pred_fy) / s;
-                    if (cur_d_720 < std::min(16.0, eff_v037_release_max_dist_720)) {
-                        verified_bobber = rbh.center;
-                        verified_frame = std::move(rcap.value);
-                        confirmed_hit = true;
-                        break;
-                    }
-                }
-            }
-
+            // 实线安全门禁：统一走检鱼距离校验 + 跨帧 2 帧实线确认，禁止 verify_pass==0 跳过检鱼直抛。
             std::vector<FishShadow> full_fishes;
             if (use_v037_verify2) {
                 const double vfish_t0 = ctx.clock->now_s();
@@ -165,7 +157,42 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             const FishShadow* nearby = scan.nearby;
             const double nearby_d_720 = scan.nearby_d_720;
             const FishShadow* relocated = scan.relocated;
-            const double relocated_d_720 = scan.relocated_d_720;
+            double relocated_d_720 = scan.relocated_d_720;
+
+            const bool v037_origin_fresh =
+                origin_guard.has_anchor() &&
+                (ever_saw_real_fish ? ((rnow - last_real_fish_obs_t) <= kAimR24SolidOriginFreshS)
+                                    : ((rnow - started) <= kAimR24SolidOriginFreshS));
+            const double d_bob_to_pred_v037_720 =
+                std::hypot(static_cast<double>(rbh.center.x) - r_pred_fx,
+                           static_cast<double>(rbh.center.y) - r_pred_fy) / s;
+            const double d_bob_to_origin_v037_720 = origin_guard.dist_720(rbh.center, s);
+            const double d_solid_anchor_720 = compute_solid_anchor_dist_720(
+                d_bob_to_pred_v037_720, d_bob_to_origin_v037_720, v037_origin_fresh);
+            const bool solid_protected_on_origin = should_protect_solid_on_origin(AimSolidOriginProtectInput{
+                /*is_hit_state=*/rbh.state == BobberState::Hit,
+                /*is_verified_solid=*/is_verified_solid_reticle(rbh, d_body_720),
+                /*ai_used=*/rbh.ai_used,
+                /*ai_confidence=*/rbh.ai_confidence,
+                /*drift_720=*/drift_720,
+                /*max_drift_720=*/eff_v037_release_max_drift_720,
+                /*d_solid_anchor_720=*/d_solid_anchor_720,
+                /*origin_fresh=*/v037_origin_fresh,
+            });
+            if (use_v037_verify2 && nearby != nullptr &&
+                should_block_relocate_overwrite(AimRelocateGuardInput{
+                    /*is_hit_state=*/rbh.state == BobberState::Hit,
+                    /*ai_confidence=*/rbh.ai_confidence,
+                    /*d_bob_to_origin_720=*/d_bob_to_origin_v037_720,
+                    /*d_relocated_to_origin_720=*/origin_guard.dist_720(Point{nearby->cx, nearby->cy}, s),
+                    /*origin_fresh=*/v037_origin_fresh,
+                })) {
+                if (relocated == nullptr) {
+                    relocated = nearby;
+                    relocated_d_720 = nearby_d_720;
+                }
+                nearby = nullptr;
+            }
 
             if (nearby != nullptr) {
                 v037_occluded_reject_streak = 0;
@@ -189,6 +216,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     tracker.reset(rnow, static_cast<double>(nearby->cx), static_cast<double>(nearby->cy), s);
                 }
                 res.final_fish = Point{nearby->cx, nearby->cy};
+                origin_guard.try_follow(res.final_fish, s);
                 fish_miss_ticks = 0;
                 last_sync_saw_fish = true;
                 ever_saw_real_fish = true;
@@ -273,7 +301,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     break;
                 }
 
-                // v037 实心命中收心微调与停稳放竿判断
+                // v037/v040 实心命中收心微调、顶边上限门控（严守 !nudge_edge_saturated）与 2 帧实线确认
                 const double v_sp_720 = tracker.speed() / s;
                 const bool valid_lead_speed = prof.predictive_lead && (v_sp_720 >= 12.0) && (v_sp_720 <= 145.0);
                 double pred_d_720 = nearby_d_720;
@@ -296,18 +324,57 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
                     (nearby_d_720 <= 46.0) &&
                     (drift_720 <= eff_v037_release_max_drift_720);
+                const bool inner_shore_edge_solid =
+                    rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
+                    (rbh.ai_label == ReticleClass::Solid) && (rbh.ai_confidence >= 0.92) &&
+                    is_inner_shore_near_feet(rbh.center, Point{nearby->cx, nearby->cy}, nearby_d_720);
+                const double edge_sat_max_dist = resolve_edge_saturated_solid_max_dist_720(
+                    hot.solid_edge_saturated_max_dist_720,
+                    rbh.ai_confidence,
+                    std::abs(static_cast<double>(rbh.center.y - nearby->cy)) / s);
+                const double edge_sat_req_conf =
+                    (nearby_d_720 > 62.0) ? 0.95 : ((nearby_d_720 > 52.0) ? 0.85 : 0.82);
+                const bool edge_sat_solid_geom_ok =
+                    (prof.strategy == CastStrategy::V040Adaptive ||
+                     prof.strategy == CastStrategy::V037FastPrecise ||
+                     prof.strategy == CastStrategy::AdaptiveFlick) &&
+                    rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
+                    (rbh.ai_label == ReticleClass::Solid) &&
+                    (((rbh.ai_confidence >= edge_sat_req_conf) && (nearby_d_720 <= edge_sat_max_dist)) ||
+                     inner_shore_edge_solid);
+                const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
+                const bool stick_pegged_or_sat =
+                    nudge_edge_saturated || (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.85);
                 const bool v040_ai_solid_lock =
                     (prof.strategy == CastStrategy::V040Adaptive ||
                      prof.strategy == CastStrategy::V037FastPrecise ||
                      prof.strategy == CastStrategy::AdaptiveFlick) &&
-                    rbh.ai_used &&
+                    rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                     (rbh.ai_label == ReticleClass::Solid) &&
                     (drift_720 <= eff_v037_release_max_drift_720) &&
-                    ((rbh.ai_confidence >= 0.78 && nearby_d_720 <= 85.0) ||
-                     (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 62.0));
+                    (full_wide_lock_ready
+                         ? ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_wide_max_dist_720) ||
+                            (!nudge_edge_saturated && rbh.ai_confidence >= 0.72 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
+                            (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                            (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
+                            (!nudge_edge_saturated && solid_protected_on_origin) ||
+                            inner_shore_edge_solid ||
+                            (stick_pegged_or_sat && edge_sat_solid_geom_ok))
+                         : (v037_nudges >= 1
+                                ? ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
+                                   (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
+                                   (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                                   (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
+                                   (!nudge_edge_saturated && solid_protected_on_origin))
+                                : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720) ||
+                                   (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720) ||
+                                   (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
                 const bool solid_core_ready =
                     high_conf_solid_fast_release ||
                     v040_ai_solid_lock ||
+                    (rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
+                     rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85 &&
+                     nearby_d_720 <= 32.0) ||
                     ((nearby_d_720 <= core_release_r_720) &&
                      (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) &&
                      (!rbh.ai_used || rbh.ai_confidence >= 0.65));
@@ -317,11 +384,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     : nearby_d_720;
                 const bool need_nudge = !solid_core_ready && (max_off_720 >= nudge_thresh_720);
                 const int max_v037_nudges =
-                    ((prof.strategy == CastStrategy::V040Adaptive && rbh.ai_used && rbh.ai_label == ReticleClass::Solid) ||
-                     (rbh.ai_used && dynamic_or_reloc && nearby_d_720 <= eff_v037_release_max_dist_720)) ? 1 : 2;
-                auto reject_or_reanchor_far_v037 = [&](bool update_intercept) {
+                    (nearby_d_720 > eff_v037_release_max_dist_720)
+                        ? 2
+                        : (((prof.strategy == CastStrategy::V040Adaptive && rbh.ai_used && rbh.ai_label == ReticleClass::Solid) ||
+                            (rbh.ai_used && dynamic_or_reloc && nearby_d_720 <= eff_v037_release_max_dist_720)) ? 1 : 2);
+
+                auto reject_or_reanchor_far_v037 = [&](bool update_intercept, bool sat_edge) {
                     ++v037_far_release_rejects;
-                    if (remain_s <= 0.25 || v037_far_release_rejects >= 2) {
+                    if (should_abort_verify2_far_release(v037_far_release_rejects, sat_edge, remain_s)) {
                         stale_abort = true;
                         return;
                     }
@@ -341,6 +411,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     v037_verify_cooldown_frames = 1;
                     relocated_target = true;
                 };
+
                 if (need_nudge && remain_s > 0.22) {
                     if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 4 &&
                         !in_flight_moves.empty() &&
@@ -350,7 +421,6 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         continue;
                     }
                     if (v037_nudges < max_v037_nudges) {
-                        ++v037_nudges;
                         double target_cx = static_cast<double>(nearby->cx);
                         double target_cy = static_cast<double>(nearby->cy);
                         if (valid_lead_speed && v_sp_720 >= 18.0 && v_sp_720 <= 110.0) {
@@ -366,19 +436,53 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         const double step_frac = (edge_dist_720 > 1e-3)
                             ? std::min(nudge_gain, max_step_720 / edge_dist_720)
                             : nudge_gain;
-                        if (try_commit_anti_windup_nudge(
-                                edge_dx_720 * step_frac, edge_dy_720 * step_frac,
-                                std::clamp(active_kx(), 0.75, 1.35),
-                                std::clamp(active_ky(), 0.60, 1.35),
-                                max_step_720, 1.5, ctx.clock->now_s())) {
-                            ctx.clock->sleep_s(0.045);
+                        const double kx = std::clamp(active_kx(), 0.75, 1.35);
+                        const double ky = std::clamp(active_ky(), 0.60, 1.35);
+                        const AntiWindupStickStep aw = compute_reticle_anti_windup_step(
+                            stick_x, stick_y, edge_dx_720 * step_frac, edge_dy_720 * step_frac,
+                            1.0 / kx, 1.0 / ky, max_step_720, kMaxStickRadius720);
+                        if (std::hypot(aw.delta_sx, aw.delta_sy) >= 1.5) {
+                            const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + aw.next_sx * s)), safe_x0, safe_x1);
+                            const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + aw.next_sy * s)), safe_y0, safe_y1);
+                            if (commit_stick_move(nax, nay, ctx.clock->now_s())) {
+                                ++v037_nudges;
+                                ctx.clock->sleep_s(0.045);
+                                continue;
+                            }
+                            v037_solid_confirm_streak = 0;
+                            break;
+                        }
+                        // 摇杆已顶死物理边界无法再向鱼心推进：标记边沿饱和而不污染 v037_nudges 计数。
+                        nudge_edge_saturated = true;
+                        const bool edge_solid_ok = edge_sat_solid_geom_ok && (drift_720 <= eff_v037_release_max_drift_720);
+                        if (!edge_solid_ok && edge_sat_solid_geom_ok &&
+                            should_wait_verify2_edge_solid_settle(
+                                drift_720, eff_v037_release_max_drift_720,
+                                verify_pass, verify_max_passes, remain_s, v037_nudge_waits)) {
+                            ++v037_nudge_waits;
+                            v037_solid_confirm_streak = 0;
+                            ctx.clock->sleep_s(0.035);
                             continue;
+                        }
+                        if (!edge_solid_ok && nearby_d_720 > eff_v037_release_max_dist_720) {
+                            reject_or_reanchor_far_v037(/*update_intercept=*/true, /*sat_edge=*/true);
+                            break;
                         }
                     } else if (nearby_d_720 > eff_v037_release_max_dist_720) {
                         const bool inflight_settled =
                             in_flight_moves.empty() ||
                             ((post_det_now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
-                        if (((nearby_d_720 <= 70.0 && rbh.ai_confidence >= 0.80) ||
+                        if (should_wait_verify2_nudge_settle(
+                                v037_nudges, inflight_settled, drift_720,
+                                eff_v037_release_max_drift_720, verify_pass,
+                                verify_max_passes, remain_s, v037_nudge_waits)) {
+                            ++v037_nudge_waits;
+                            v037_solid_confirm_streak = 0;
+                            ctx.clock->sleep_s(0.035);
+                            continue;
+                        }
+                        if (!nudge_edge_saturated &&
+                            ((nearby_d_720 <= hot.solid_wide_max_dist_720 && rbh.ai_confidence >= 0.80) ||
                              (telem.verify2_relocates >= 1 && nearby_d_720 <= 66.0 && rbh.ai_confidence >= 0.76)) &&
                             inflight_settled && drift_720 <= eff_v037_release_max_drift_720) {
                             verified_bobber = rbh.center;
@@ -386,40 +490,63 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             confirmed_hit = true;
                             break;
                         }
-                        reject_or_reanchor_far_v037(/*update_intercept=*/true);
+                        reject_or_reanchor_far_v037(/*update_intercept=*/true, nudge_edge_saturated);
                         break;
                     }
                 }
+
                 const bool pending_nudge_inflight =
                     (v037_nudges > 0) && !in_flight_moves.empty() &&
                     ((post_det_now - in_flight_moves.back().ts) < eff_v037_nudge_settle_s);
                 if ((pending_nudge_inflight || drift_720 > eff_v037_release_max_drift_720) &&
-                    verify_pass < 3 && remain_s > 0.20) {
+                    verify_pass < (verify_max_passes - 1) && remain_s > 0.20) {
                     v037_solid_confirm_streak = 0;
                     ctx.clock->sleep_s(0.035);
                     continue;
                 }
-                // 实心亮圈松手稳定门：高速游动鱼 (|v|>80px/s) 或直达首跳后的首帧实线必须连续 2 帧确认实心亮圈未掉线再松手。
+                // 跨渲染帧 2 帧实线确认：外层种子仅在跨帧达标、零微调、低漂移、核心距内且高置信 Solid 时沿用。
+                if (verify_pass == 0 && seed_outer_solid_frame1 && v037_solid_confirm_streak == 1 &&
+                    ((rnow - now) < solid_confirm_sleep_s ||
+                     v037_nudges > 0 || drift_720 > 12.0 ||
+                     nearby_d_720 > hot.solid_zero_nudge_max_dist_720 ||
+                     (rbh.ai_used && (rbh.ai_label != ReticleClass::Solid || rbh.ai_confidence < 0.85)))) {
+                    v037_solid_confirm_streak = 0;
+                }
                 ++v037_solid_confirm_streak;
-                const bool need_two_frame_solid_confirm =
-                    (v_sp_720 > 80.0) || (fast_jump_done && verify_pass == 0);
-                if (need_two_frame_solid_confirm && v037_solid_confirm_streak < 2 &&
-                    verify_pass < 3 && remain_s > 0.20) {
-                    ctx.clock->sleep_s(0.035);
-                    continue;
+                if (v037_solid_confirm_streak < 2) {
+                    if (verify_pass < (verify_max_passes - 1) && remain_s > 0.20) {
+                        ctx.clock->sleep_s(solid_confirm_sleep_s);
+                        continue;
+                    }
+                    break;
                 }
                 if (nearby_d_720 > eff_v037_release_max_dist_720) {
-                    if ((v040_ai_solid_lock ||
-                         (v037_nudges >= 2 && nearby_d_720 <= 70.0 && rbh.ai_confidence >= 0.80)) &&
-                        !pending_nudge_inflight && drift_720 <= eff_v037_release_max_drift_720) {
+                    const bool wide_release_ok =
+                        v040_ai_solid_lock || inner_shore_edge_solid ||
+                        (nudge_edge_saturated && edge_sat_solid_geom_ok) ||
+                        (!nudge_edge_saturated && v037_nudges >= max_v037_nudges &&
+                         rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
+                         nearby_d_720 <= hot.solid_wide_max_dist_720 && rbh.ai_confidence >= 0.80);
+                    if (wide_release_ok && !pending_nudge_inflight &&
+                        drift_720 <= eff_v037_release_max_drift_720) {
+                        detail::emit_info(
+                            ctx, "抛竿圈实线2帧确认松手 [reticle_cls=solid conf=" +
+                                     std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
+                                     "% dist=" + std::to_string(static_cast<int>(std::lround(nearby_d_720))) +
+                                     "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
                         verified_bobber = rbh.center;
                         verified_frame = std::move(rcap.value);
                         confirmed_hit = true;
                         break;
                     }
-                    reject_or_reanchor_far_v037(/*update_intercept=*/false);
+                    reject_or_reanchor_far_v037(/*update_intercept=*/false, nudge_edge_saturated);
                     break;
                 }
+                detail::emit_info(
+                    ctx, "抛竿圈实线2帧确认松手 [reticle_cls=solid conf=" +
+                             std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
+                             "% dist=" + std::to_string(static_cast<int>(std::lround(nearby_d_720))) +
+                             "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
                 verified_bobber = rbh.center;
                 verified_frame = std::move(rcap.value);
                 confirmed_hit = true;
@@ -459,19 +586,22 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 break;
             }
 
-            // v037 亮圈遮挡鱼影豁免 / 重锚 / 死锁冷却判定
-            const double d_solid_to_pred_720 =
-                std::hypot(static_cast<double>(rbh.center.x) - r_pred_fx,
-                           static_cast<double>(rbh.center.y) - r_pred_fy) / s;
+            // v037 亮圈遮挡鱼影豁免 / 鱼群防跳 / 重锚判定（全部放竿分支严守 2 帧确认与 !nudge_edge_saturated）
+            const double d_solid_to_pred_720 = d_bob_to_pred_v037_720;
+            const bool strong_frame1_solid_occluded =
+                !ever_saw_real_fish && ((rnow - started) <= 2.2) &&
+                (d_solid_anchor_720 <= 55.0) && rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
+                rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.88;
             const bool pre_cast_occluded_fresh =
-                !eff_v037_require_real_fish && !ever_saw_real_fish && ((rnow - started) <= 2.4) &&
-                (d_solid_to_pred_720 <= eff_v037_occluded_max_dist_720);
+                ((!eff_v037_require_real_fish && !ever_saw_real_fish && ((rnow - started) <= 2.4) &&
+                  (d_solid_to_pred_720 <= eff_v037_occluded_max_dist_720)) ||
+                 strong_frame1_solid_occluded);
             const bool locked_real_fish_occluded =
                 ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8) &&
                 (d_solid_to_pred_720 <= eff_v037_occluded_max_dist_720);
             const bool obs_fresh =
                 (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.2) &&
-                 (d_solid_to_pred_720 <= eff_v037_occluded_max_dist_720)) ||
+                 (d_solid_anchor_720 <= eff_v037_occluded_max_dist_720)) ||
                 pre_cast_occluded_fresh;
             const bool obs_truly_stale =
                 ever_saw_real_fish ? ((rnow - last_real_fish_obs_t) > 2.6) : ((rnow - started) > 2.4);
@@ -486,40 +616,86 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= strong_ai_solid_conf);
             const bool allow_occluded_release =
                 (relocated == nullptr)
-                    ? stable_occluded
+                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && solid_protected_on_origin))
                     : (inflight_done && locked_real_fish_occluded &&
                        (drift_720 <= eff_v037_release_max_drift_720) && strong_ai_solid);
             if (allow_occluded_release) {
+                if (verify_pass == 0 && seed_outer_solid_frame1 && v037_solid_confirm_streak == 1) {
+                    v037_solid_confirm_streak = 0;
+                }
+                ++v037_solid_confirm_streak;
+                if (v037_solid_confirm_streak < 2) {
+                    if (verify_pass < (verify_max_passes - 1) && (timeout_s - (ctx.clock->now_s() - started)) > 0.20) {
+                        ctx.clock->sleep_s(solid_confirm_sleep_s);
+                        continue;
+                    }
+                    break;
+                }
+                detail::emit_info(
+                    ctx, "抛竿圈实线2帧确认松手(遮挡) [reticle_cls=solid conf=" +
+                             std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
+                             "% dist=" + std::to_string(static_cast<int>(std::lround(d_solid_anchor_720))) +
+                             "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
                 verified_bobber = rbh.center;
                 verified_frame = std::move(rcap.value);
                 confirmed_hit = true;
                 break;
             }
+
             if (relocated != nullptr) {
                 const bool solid_locked_on_school =
-                    rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh, d_body_720) &&
-                    (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
-                    (d_solid_to_pred_720 <= 62.0) &&
-                    (drift_720 <= eff_v037_release_max_drift_720) &&
-                    (telem.verify2_relocates >= 1 ||
-                     (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8)));
+                    (inflight_done && !nudge_edge_saturated && solid_protected_on_origin) ||
+                    (rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh, d_body_720) &&
+                     (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
+                     (d_bob_to_pred_v037_720 <= 62.0) &&
+                     (drift_720 <= eff_v037_release_max_drift_720) &&
+                     (telem.verify2_relocates >= 1 ||
+                      (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8))));
                 if (solid_locked_on_school) {
+                    if (verify_pass == 0 && seed_outer_solid_frame1 && v037_solid_confirm_streak == 1) {
+                        v037_solid_confirm_streak = 0;
+                    }
+                    ++v037_solid_confirm_streak;
+                    if (v037_solid_confirm_streak < 2) {
+                        if (verify_pass < (verify_max_passes - 1) && (timeout_s - (ctx.clock->now_s() - started)) > 0.20) {
+                            ctx.clock->sleep_s(solid_confirm_sleep_s);
+                            continue;
+                        }
+                        break;
+                    }
+                    detail::emit_info(
+                        ctx, "抛竿圈实线2帧确认松手(鱼群) [reticle_cls=solid conf=" +
+                                 std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
+                                 "% dist=" + std::to_string(static_cast<int>(std::lround(d_solid_anchor_720))) +
+                                 "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
                     verified_bobber = rbh.center;
                     verified_frame = std::move(rcap.value);
                     confirmed_hit = true;
                     break;
                 }
-                v037_occluded_reject_streak = 0;
-                apply_relocated_fish(ts, *relocated, rnow, /*allow_predictive_lead=*/true);
-                last_sent_dx = 0.0;
-                last_sent_dy = 0.0;
-                if (relocated_d_720 > 90.0 && v037_jump_resets < 1) {
-                    ++v037_jump_resets;
-                    fast_jump_done = false;
-                    clear_in_flight();
+                const double d_reloc_to_origin_720 =
+                    origin_guard.dist_720(Point{relocated->cx, relocated->cy}, s);
+                if (!should_block_relocate_overwrite(AimRelocateGuardInput{
+                        /*is_hit_state=*/rbh.state == BobberState::Hit,
+                        /*ai_confidence=*/rbh.ai_confidence,
+                        /*d_bob_to_origin_720=*/d_bob_to_origin_v037_720,
+                        /*d_relocated_to_origin_720=*/d_reloc_to_origin_720,
+                        /*origin_fresh=*/v037_origin_fresh,
+                    })) {
+                    v037_occluded_reject_streak = 0;
+                    apply_relocated_fish(ts, *relocated, rnow, /*allow_predictive_lead=*/true);
+                    last_sent_dx = 0.0;
+                    last_sent_dy = 0.0;
+                    if (relocated_d_720 > 90.0 && v037_jump_resets < 1) {
+                        ++v037_jump_resets;
+                        fast_jump_done = false;
+                        fast_jump_ts = -1.0;
+                        fast_jump_was_clipped = false;
+                        clear_in_flight();
+                    }
+                    relocated_target = true;
+                    break;
                 }
-                relocated_target = true;
-                break;
             }
             if (strict_hit && obs_truly_stale) {
                 stale_abort = true;
@@ -530,9 +706,16 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 continue;
             }
             ++v037_occluded_reject_streak;
-            if ((v037_occluded_reject_streak >= 2) && !obs_truly_stale && (rbh.ai_confidence >= 0.85) &&
-                (d_solid_to_pred_720 <= 68.0) && inflight_done &&
+            if ((v037_occluded_reject_streak >= 2) && (v037_solid_confirm_streak >= 2) &&
+                !obs_truly_stale && !nudge_edge_saturated &&
+                is_verified_solid_reticle(rbh, d_body_720) && (rbh.ai_confidence >= 0.85) &&
+                (d_solid_anchor_720 <= 68.0) && inflight_done &&
                 (drift_720 <= eff_v037_release_max_drift_720)) {
+                detail::emit_info(
+                    ctx, "抛竿圈实线2帧确认松手(高置信遮挡) [reticle_cls=solid conf=" +
+                             std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
+                             "% dist=" + std::to_string(static_cast<int>(std::lround(d_solid_anchor_720))) +
+                             "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
                 verified_bobber = rbh.center;
                 verified_frame = std::move(rcap.value);
                 confirmed_hit = true;
@@ -568,99 +751,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
         return AimFlow::NextStep;
     }
 
-    // 非 verify2 模式：实线偏心收心 + 精调放行路径
-    const bool solid_occluding_fish = ever_saw_real_fish && should_exempt_solid_occlusion(
-        bh.ai_used, p_solid_now, d_body_720, now - last_real_fish_obs_t, fish_miss_ticks);
-    const bool stale_fish_obs =
-        has_live_fish_fn && !solid_occluding_fish &&
-        ((!ever_saw_real_fish && fish_miss_ticks >= 2) ||
-         (fish_miss_ticks >= 6) || ((now - last_real_fish_obs_t) > 2.2));
-    const bool mirage_far_empty =
-        (has_live_fish_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
-    if (!mirage_far_empty) {
-        lost_hit_recover_tries = 0;
-        if (solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used &&
-            reticle_aim_calib().total_samples() >= 2) {
-            const double edge_dx = (ts.cur_fx - bh.center.x) / s;
-            const double edge_dy = (ts.cur_fy - bh.center.y) / s;
-            const double edge_dist = std::hypot(edge_dx, edge_dy);
-            if (edge_dist > prof.solid_nudge_min_edge_720 && edge_dist <= prof.solid_nudge_max_edge_720) {
-                ++solid_center_nudges;
-                const double frac =
-                    std::min(prof.solid_nudge_cap_px_720, edge_dist * prof.solid_nudge_frac) / edge_dist;
-                if (try_commit_anti_windup_nudge(
-                        edge_dx * frac, edge_dy * frac,
-                        std::max(1.0, reticle_aim_calib().live_kx()),
-                        std::max(1.0, reticle_aim_calib().live_ky()),
-                        prof.solid_nudge_max_stick_step, 2.0, now)) {
-                    detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
-                                               std::to_string(static_cast<int>(std::lround(edge_dist))) +
-                                               "px，向鱼心滑动收心一次");
-                    ctx.clock->sleep_s(prof.solid_nudge_sleep_s);
-                    return AimFlow::ContinueTick;
-                }
-            }
-        }
-        if (d_center_720 <= 48.0 &&
-            (best_hit_t < 0.0 || (now - best_hit_t) > 0.80 || d_center_720 <= best_hit_d + 2.0)) {
-            best_hit_sx = stick_x;
-            best_hit_sy = stick_y;
-            best_hit_d = d_center_720;
-            best_hit_t = now;
-        }
-    }
-    if (strict_hit && stale_fish_obs && (now - last_real_fish_obs_t) > 3.0) {
-        detail::emit_info(ctx, "瞄准期间鱼影持续缺失超过 3 秒，放弃本次陈旧亮圈并取消抛竿");
-        return AimFlow::BreakLoop;
-    }
-    if (hit_refine_started_s < 0.0) {
-        hit_refine_started_s = now;
-        hit_refine_ticks = 0;
-    }
-    ++hit_refine_ticks;
-    const double hit_refine_elapsed = now - hit_refine_started_s;
-    const bool centered_now = (d_center_720 <= centered_hit_dist_720);
-    const bool refined_close_enough =
-        (d_center_720 <= refine_fallback_dist_720) &&
-        (hit_refine_elapsed >= hit_refine_budget_s && hit_refine_ticks >= 3);
-    const bool high_conf_solid =
-        (p_solid_now >= 0.80) || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.82);
-    const bool close_enough_for_ai_solid =
-        !prof.require_ai_solid_dist_gate ||
-        (d_body_720 <= (high_conf_solid ? 96.0 : 64.0)) || solid_occluding_fish ||
-        (hit_refine_ticks >= 4 && d_body_720 <= 96.0);
-    const bool ai_solid_confirmed =
-        bh.ai_used && ts.reticle_solid_verified && close_enough_for_ai_solid &&
-        (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
-        (p_solid_now >= 0.78 || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.80));
-
-    if (!mirage_far_empty && ts.reticle_solid_verified &&
-        (ai_solid_confirmed || centered_now || refined_close_enough)) {
-        if (ai_solid_confirmed || ++hit_confirm_streak >= 2) {
-            if (bh.ai_used) {
-                detail::emit_info(ctx, "抛竿圈居中锁定鱼身 [reticle_cls=" +
-                                           std::string(reticle_class_to_string(bh.ai_label)) +
-                                           " solid=" + std::to_string(static_cast<int>(std::lround(p_solid_now * 100.0))) +
-                                           "% dist=" + std::to_string(static_cast<int>(std::lround(d_body_720))) +
-                                           "px ellip=" + std::to_string(static_cast<int>(std::lround(d_center_720))) +
-                                           "px pos=(" + std::to_string(bh.center.x) + "," + std::to_string(bh.center.y) +
-                                           ") body=(" + std::to_string(res.final_fish.x) + "," + std::to_string(res.final_fish.y) +
-                                           ")]，松手抛竿");
-            } else {
-                detail::emit_info(ctx, "抛竿圈居中连续 2 帧视觉确认实线命中（dist=" +
-                                           std::to_string(static_cast<int>(std::lround(d_body_720))) +
-                                           "px），松手抛竿");
-            }
-            res = finish_hit_cast(bh.center, std::move(ts.frame));
-            return AimFlow::ReturnOutcome;
-        }
-        last_sent_dx = 0.0;
-        last_sent_dy = 0.0;
-        ctx.clock->sleep_s(0.05);
-        return AimFlow::ContinueTick;
-    }
-    hit_confirm_streak = 0;
-    return AimFlow::NextStep;
+    return run_hit_verify_classic_fallback(ts);
 }
 
 } // namespace petit::aim_internal

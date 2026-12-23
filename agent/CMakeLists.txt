@@ -316,8 +316,11 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/core/fishing_wait_bite.cpp
     src/tasks/fishing/aim/fish_trajectory.cpp
     src/tasks/fishing/aim/aim_observe_step.cpp
+    src/tasks/fishing/aim/aim_recovery_helpers.cpp
     src/tasks/fishing/aim/aim_verify_step.cpp
+    src/tasks/fishing/aim/aim_verify_classic.cpp
     src/tasks/fishing/aim/aim_steer_step.cpp
+    src/tasks/fishing/aim/aim_exit_cancel.cpp
     src/tasks/fishing/patrol/patrol_config.cpp
     src/tasks/fishing/patrol/patrol_terrain.cpp
     src/tasks/fishing/patrol/patrol_terrain_masks.cpp
@@ -1001,4 +1004,12 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_pond_commit_a_foundation COST 25)
     # 鱼塘高吞吐移植 Commit B：动态碰钩超时、超时前双帧复检、收线防 9ms 与普通鱼单向锁、热调参拍频离线单测
     petit_add_host_test(test_pond_commit_b_bite_reel COST 25)
+    # 鱼塘高吞吐移植 Commit C：瞄准护栏纯函数（R24/R27/R28/Run 78 坐标系隔离/cast_cancel 默认点位）离线单测
+    petit_add_host_test(test_aim_r24_guards INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
+    # 鱼塘高吞吐移植 Commit C：瞄准实线收心、镜头平移重标定、verify2 边缘稳定与热调参端到端离线单测
+    petit_add_host_test(test_aim_r24_e2e INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 30)
+    # 鱼塘高吞吐移植 Commit C：起手红球挽救、零检出 3 段防重按与 Run 78 坐标系隔离离线单测
+    petit_add_host_test(test_aim_recovery_p0 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    # 鱼塘高吞吐移植 Commit C：Run 82 取消前拖入红球取消区状态机离线单测
+    petit_add_host_test(test_aim_cancel_r82 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
 endif()

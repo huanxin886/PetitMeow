@@ -34,6 +34,8 @@ void CoordMapper::reset_defaults() {
     points_["cast_button"] = {Anchor::BottomRight, -144.0, -174.0};      // (1136, 546) 手机端主工具/抛竿大圆钮 (1044,454,184,184)
     // #712 196 点 720P/1080P 实测抛竿瞄准单指摇杆真实中心 (1132, 526) @ 720P / (1698, 789) @ 1080P。
     points_["cast_stick_center"] = {Anchor::BottomRight, -148.0, -194.0};
+    // Run 82 实测抛竿红球取消区中心 (1136, 360) @ 720P（支持校准 profile 覆写，与 coastal_micro_runner 兜底对齐）。
+    points_["cast_cancel"] = {Anchor::BottomRight, -144.0, -360.0};
     points_["eat_button"] = {Anchor::BottomRight, -115.0, -463.0};       // (1165, 257) 手机端快捷食物叉勺圆钮 (1118,210,94,94)
     points_["dialogue_continue"] = {Anchor::BottomCenter, 0.0, -100.0};  // (640, 620)
     points_["tool_wheel"] = {Anchor::BottomRight, -115.0, -360.0};       // (1165, 360) 手机端右侧工具切换圆钮 (1117,312,96,96)

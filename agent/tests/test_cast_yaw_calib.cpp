@@ -821,14 +821,14 @@ PETIT_TEST(v034_classic_720p_and_1080p_dpi_single_shot_anti_windup_and_deadzone)
                     bh.center = bob_start;
                     bh.ai_label = petit::ReticleClass::Miss;
                     bh.ai_confidence = 0.92;
-                    bh.ai_probs = {0.02, 0.04, 0.92, 0.02};
+                    bh.ai_probs = {0.02, 0.92, 0.04, 0.02};
                 } else {
                     // 随后落在鱼心 -> 立即确认实线 HitCast。
                     bh.state = petit::BobberState::Hit;
                     bh.center = fish_pt;
                     bh.ai_label = petit::ReticleClass::Solid;
                     bh.ai_confidence = 0.96;
-                    bh.ai_probs = {0.01, 0.96, 0.02, 0.01};
+                    bh.ai_probs = {0.01, 0.02, 0.96, 0.01};
                 }
                 return bh;
             });
@@ -1014,13 +1014,13 @@ PETIT_TEST(rmx3888_1080p_scaled_720p_frame_uses_physical_short_side_env) {
                     bh.center = bob_start;
                     bh.ai_label = petit::ReticleClass::Miss;
                     bh.ai_confidence = 0.92;
-                    bh.ai_probs = {0.02, 0.04, 0.92, 0.02};
+                    bh.ai_probs = {0.02, 0.92, 0.04, 0.02};
                 } else {
                     bh.state = petit::BobberState::Hit;
                     bh.center = fish_pt;
                     bh.ai_label = petit::ReticleClass::Solid;
                     bh.ai_confidence = 0.96;
-                    bh.ai_probs = {0.01, 0.96, 0.02, 0.01};
+                    bh.ai_probs = {0.01, 0.02, 0.96, 0.01};
                 }
                 return bh;
             });

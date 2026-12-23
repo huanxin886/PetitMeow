@@ -103,207 +103,6 @@ std::pair<double, double> reticle_near_miss_offset(double dist_720, int miss_str
 
 namespace aim_internal {
 
-void AimSession::cancel_cast(bool already_invalid) {
-    const double cancel_t0 = ctx.clock->now_s();
-    // 严禁往干地大幅甩杆画圈探红：无论当前红球还是水面，直接原地抬指松手；
-    // 若为红球无效态，等待空闲 HUD 恢复即可；若落水，短等落水后直接单点收杆拉回，全程零甩杆。
-    if (!ctx.touch->up(0)) ctx.touch->release_all();
-    if (!ctx.should_stop()) {
-        if (authorize_release && ctx.should_stop()) {
-            res.cancelled = true;
-            res.cast_released = false;
-            return;
-        }
-        if (ctx.frames && ctx.hud_probe) {
-            bool idle_restored = false;
-            int polls_used = 0;
-            if (already_invalid) {
-                ctx.clock->sleep_s(0.14);
-                Image last_after_cap;
-                for (int poll = 0; poll < 6 && !ctx.should_stop(); ++poll) {
-                    ++polls_used;
-                    if (auto after_cap = ctx.frames->capture(); after_cap.ok() && !after_cap.value.empty()) {
-                        if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                            idle_restored = true;
-                            break;
-                        }
-                        last_after_cap = std::move(after_cap.value);
-                    }
-                    if (poll + 1 < 6) {
-                        ctx.clock->sleep_s(0.10);
-                    }
-                }
-                if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
-                    idle_restored = retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
-                }
-            } else {
-                // 非红球态松手会直接原地落水：等待 0.88s 落水动画完全结束进入可收杆态后再点收杆，
-                // 避免 0.58s 抢点被落水动画吞掉而干等 1.55s 触发二次重拍。
-                ctx.clock->sleep_s(0.88);
-                if (!ctx.should_stop()) {
-                    if (auto after_cap = ctx.frames->capture(); after_cap.ok() && !after_cap.value.empty()) {
-                        if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                            idle_restored = true;
-                        } else if (!ctx.should_stop()) {
-                            idle_restored = retract_if_line_still_active(ctx, after_cap.value.view(), 0.0);
-                        }
-                    }
-                }
-            }
-            (void)polls_used;
-            PETIT_DBG_LOG(ctx, "[AIM] cancel_cast already_invalid=" + std::to_string(already_invalid ? 1 : 0) +
-                                   " polls=" + std::to_string(polls_used) +
-                                   " idle=" + std::to_string(idle_restored ? 1 : 0) +
-                                   " dt_ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - cancel_t0) * 1000.0))));
-        }
-    }
-    res.cancelled = true;
-    res.cast_released = false;
-    telem.cancel_ms += std::max(0.0, (ctx.clock->now_s() - cancel_t0) * 1000.0);
-}
-
-bool AimSession::finalize_exit_release_or_cancel() {
-    auto set_cancelled = [&](AimCastStatus st) {
-        res.cancelled = true;
-        res.cast_released = false;
-        res.status = st;
-    };
-    if (ctx.should_stop()) {
-        (void)ctx.touch->up(0);
-        set_cancelled(AimCastStatus::Stopped);
-    } else if (capture_aborted) {
-        (void)ctx.touch->up(0);
-        set_cancelled(AimCastStatus::CaptureFailed);
-    } else if (res.clamped) {
-        // 仅在 strict_hit 模式下，若摇杆触边受限时落点圈已稳定实心白圈锁中目标鱼影附近，
-        // 或末帧处于 Hit 态且复采确认高置信 AI Solid (>=0.80) 并通过水域授权，直接校验放行抛竿。
-        bool release_solid_clamped = false;
-        const Point clamp_fish_ref =
-            (res.final_fish.x > 0 && res.final_fish.y > 0) ? res.final_fish : target_xy;
-        const double clamp_dist_720 =
-            (res.final_bobber.x > 0 && res.final_bobber.y > 0)
-                ? (std::hypot(static_cast<double>(res.final_bobber.x - clamp_fish_ref.x),
-                              static_cast<double>(res.final_bobber.y - clamp_fish_ref.y)) /
-                   std::max(0.5, s))
-                : 1e9;
-        Image release_frame;
-        const double near_clamp_dist_cap = prof.require_ai_solid_dist_gate ? 82.0 : 105.0;
-        const bool solid_hit_clamped_near =
-            (last_seen_state == BobberState::Hit && clamp_dist_720 <= near_clamp_dist_cap) ||
-            (telem.verify2_passes > 0 && last_seen_state == BobberState::None && clamp_dist_720 <= 85.0);
-        // 策略 B：取消前实心最后复核闸门。即使鱼影追踪框发生跳变导致 clamp_dist_720 > 105px，
-        // 只要末帧处于 Hit 态且复采确认高置信 AI Solid (>=0.80) 并通过水域授权，直接放行抛竿，
-        // 杜绝 cancel_cast() 抬手落水命中后 0.88s 误点收杆；
-        // 对开启 require_ai_solid_dist_gate 的 MobileRefined 保留距离护栏，严禁越过距离上限反向放行。
-        const bool solid_hit_clamped_precancel =
-            !prof.require_ai_solid_dist_gate && (last_seen_state == BobberState::Hit && !solid_hit_clamped_near);
-        if (strict_hit && (solid_hit_clamped_near || solid_hit_clamped_precancel) &&
-            !dashed_cancel_abort && dist_stall_streak < 3) {
-            auto fin_cap = ctx.frames->capture();
-            if (fin_cap.ok() && !fin_cap.value.empty()) {
-                const BobberHit cbh = detect_bobber_now(fin_cap.value.view(), res.final_bobber);
-                const bool fresh_solid_ok =
-                    solid_hit_clamped_near
-                        ? ((cbh.state == BobberState::Hit) &&
-                           (!cbh.ai_used || (cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.72)))
-                        : ((cbh.state == BobberState::Hit) &&
-                           cbh.ai_used && cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.80);
-                if (fresh_solid_ok) {
-                    res.final_bobber = cbh.center;
-                    release_solid_clamped = !authorize_release ||
-                                            authorize_release(fin_cap.value.view(), res.final_bobber);
-                    if (release_solid_clamped) {
-                        release_frame = std::move(fin_cap.value);
-                    }
-                }
-            }
-        }
-        if (release_solid_clamped && !ctx.should_stop() && ctx.touch->up(0)) {
-            res.clamped = false;
-            res.cast_released = true;
-            res.hit_fish = true;
-            res.status = AimCastStatus::Released;
-            res.last_frame = std::move(release_frame);
-            finalize_trial(true, "");
-            PETIT_DBG_LOG(ctx, "[AIM] ClampedSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
-                                   std::to_string(res.final_bobber.y) + ") precancel=" +
-                                   std::to_string(solid_hit_clamped_precancel ? 1 : 0));
-        } else if (ctx.should_stop()) {
-            if (!ctx.touch->up(0)) ctx.touch->release_all();
-            set_cancelled(AimCastStatus::Stopped);
-        } else {
-            cancel_cast();
-            res.status = AimCastStatus::Clamped;
-        }
-    } else if (last_seen_state == BobberState::Red) {
-        if (auto fin_cap = ctx.frames->capture();
-            fin_cap.ok() && !fin_cap.value.empty() &&
-            check_aim_toasts(fin_cap.value.view(), /*allow_ocr=*/true, nullptr)) {
-            res = abort_stamina(fin_cap.value);
-            return true;
-        }
-        cancel_cast(/*already_invalid=*/true);
-        res.cast_rejected = true;
-        res.status = AimCastStatus::CastRejected;
-    } else if (strict_hit || dashed_cancel_abort ||
-               (has_live_fish_fn &&
-                (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
-        const bool never_saw_reticle =
-            (dbg_none_frames > 0 && last_seen_state == BobberState::None &&
-             res.final_bobber.x == 0 && res.final_bobber.y == 0);
-        bool precancel_solid_release = false;
-        Image release_frame;
-        const Point precancel_fish_ref =
-            (res.final_fish.x > 0 && res.final_fish.y > 0) ? res.final_fish : target_xy;
-        const double precancel_dist_720 =
-            (res.final_bobber.x > 0 && res.final_bobber.y > 0)
-                ? (std::hypot(static_cast<double>(res.final_bobber.x - precancel_fish_ref.x),
-                              static_cast<double>(res.final_bobber.y - precancel_fish_ref.y)) /
-                   std::max(0.5, s))
-                : 1e9;
-        if (!never_saw_reticle && !dashed_cancel_abort && last_seen_state == BobberState::Hit &&
-            res.final_bobber.x > 0 && res.final_bobber.y > 0 &&
-            (!prof.require_ai_solid_dist_gate || precancel_dist_720 <= 82.0)) {
-            auto fin_cap = ctx.frames->capture();
-            if (fin_cap.ok() && !fin_cap.value.empty()) {
-                const BobberHit cbh = detect_bobber_now(fin_cap.value.view(), res.final_bobber);
-                if (cbh.state == BobberState::Hit &&
-                    cbh.ai_used && cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.80) {
-                    res.final_bobber = cbh.center;
-                    precancel_solid_release = !authorize_release ||
-                                              authorize_release(fin_cap.value.view(), res.final_bobber);
-                    if (precancel_solid_release) {
-                        release_frame = std::move(fin_cap.value);
-                    }
-                }
-            }
-        }
-        if (precancel_solid_release && !ctx.should_stop() && ctx.touch->up(0)) {
-            res.cast_released = true;
-            res.hit_fish = true;
-            res.status = AimCastStatus::Released;
-            res.last_frame = std::move(release_frame);
-            finalize_trial(true, "");
-            PETIT_DBG_LOG(ctx, "[AIM] PreCancelSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
-                                   std::to_string(res.final_bobber.y) + ")");
-        } else if (ctx.should_stop()) {
-            if (!ctx.touch->up(0)) ctx.touch->release_all();
-            set_cancelled(AimCastStatus::Stopped);
-        } else {
-            cancel_cast(/*already_invalid=*/never_saw_reticle);
-            res.status = AimCastStatus::Cancelled;
-        }
-    } else if (!ctx.touch->up(0)) {
-        ctx.touch->release_all();
-        set_cancelled(AimCastStatus::Cancelled);
-    } else {
-        res.cast_released = true;
-        res.status = AimCastStatus::Released;
-        detail::emit_shot(ctx, "cast", "released", "cast_released");
-    }
-    return false;
-}
-
 bool AimSession::commit_stick_move(int ax, int ay, double ts) {
     const bool moved = (!authorize_release || !ctx.should_stop()) && ctx.touch->move(0, ax, ay);
     if (moved) {
@@ -335,7 +134,6 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     const BobberHit& bh = ts.bh;
     const double now = ts.now;
     const double d_body_720 = ts.d_body_720;
-    const double d_center_720 = ts.d_center_720;
     const Point& active_bobber_center = ts.active_bobber_center;
     const double aim_tx = ts.aim_tx;
     const double aim_ty = ts.aim_ty;
@@ -350,10 +148,16 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             ? static_cast<int>(std::lround(bh.ai_confidence * 100.0))
             : static_cast<int>(std::lround(std::clamp(bh.score, 0.0, 1.0) * 100.0));
         const char* prefix = (bh.state == BobberState::Hit) ? "抛竿圈已亮继续向鱼心微调 [" : "抛竿圈瞄准中 [";
+        const double log_d_body_720 = std::hypot(
+            static_cast<double>(active_bobber_center.x) - static_cast<double>(res.final_fish.x),
+            static_cast<double>(active_bobber_center.y) - static_cast<double>(res.final_fish.y)) / s;
+        const double log_d_ellip_720 = std::hypot(
+            (static_cast<double>(active_bobber_center.x) - static_cast<double>(res.final_fish.x)) / s,
+            ((static_cast<double>(active_bobber_center.y) - static_cast<double>(res.final_fish.y)) / s) * 1.35);
         detail::emit_info(ctx, std::string(prefix) + "reticle_cls=" + std::string(cls_str) +
                                    " conf=" + std::to_string(conf_pct) +
-                                   "% dist=" + std::to_string(static_cast<int>(std::lround(d_body_720))) +
-                                   "px ellip=" + std::to_string(static_cast<int>(std::lround(d_center_720))) +
+                                   "% dist=" + std::to_string(static_cast<int>(std::lround(log_d_body_720))) +
+                                   "px ellip=" + std::to_string(static_cast<int>(std::lround(log_d_ellip_720))) +
                                    "px pos=(" + std::to_string(active_bobber_center.x) + "," + std::to_string(active_bobber_center.y) +
                                    ") body=(" + std::to_string(res.final_fish.x) + "," + std::to_string(res.final_fish.y) +
                                    ") v=(" + std::to_string(static_cast<int>(std::lround(prof.predictive_lead ? tracker.vx() : 0.0))) + "," +
@@ -411,13 +215,14 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                 std::max(1.0, reticle_aim_calib().live_kx()),
                 std::max(1.0, reticle_aim_calib().live_ky()),
                 kMaxStickRadius720 * 0.85, 0.0, now)) {
+            first_live_snap = false;
             v034_first_miss_jump_done = true;
             ctx.clock->sleep_s(prof.loop_sleep_s);
             return AimFlow::ContinueTick;
         }
     }
 
-    // 0.3.7 极速精准：直接基于物理短边/DPI 归一化标称增益执行 85% 确定性阻尼首跳（>45px）。
+    // 0.3.7/4.0 极速精准：直接基于物理短边/DPI 归一化标称增益执行确定性阻尼首跳（>45px）。
     if (prof.fast_damped_first_jump && !fast_jump_done &&
         bh.state != BobberState::Red && bh.state != BobberState::Hit &&
         dist > prof.fast_first_jump_min_dist_720) {
@@ -435,39 +240,26 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         const int ay = std::clamp(raw_ay, safe_y0, safe_y1);
         bool moved = false;
         if (!authorize_release || !ctx.should_stop()) {
-            // Unity UI IBeginDragHandler 需先越过 pixelDragThreshold 再触发 OnDrag，拆 3 段微斜坡消除 500ms 冻结。
-            const double jump_px = std::hypot(static_cast<double>(ax - cur_ax), static_cast<double>(ay - cur_ay));
-            if (std::hypot(stick_x, stick_y) < 4.0 && jump_px >= 16.0 * s) {
-                const double frac1 = std::clamp(std::max(0.20, (14.0 * s) / jump_px), 0.20, 0.50);
-                const int mid1_x = std::clamp(static_cast<int>(std::lround(cur_ax + (ax - cur_ax) * frac1)), safe_x0, safe_x1);
-                const int mid1_y = std::clamp(static_cast<int>(std::lround(cur_ay + (ay - cur_ay) * frac1)), safe_y0, safe_y1);
-                const int mid2_x = std::clamp(static_cast<int>(std::lround(cur_ax + (ax - cur_ax) * 0.65)), safe_x0, safe_x1);
-                const int mid2_y = std::clamp(static_cast<int>(std::lround(cur_ay + (ay - cur_ay) * 0.65)), safe_y0, safe_y1);
-                bool ok = ctx.touch->move(0, mid1_x, mid1_y);
-                if (ok) {
-                    ctx.clock->sleep_s(0.012);
-                    ok = (!authorize_release || !ctx.should_stop()) && ctx.touch->move(0, mid2_x, mid2_y);
-                }
-                if (ok) {
-                    ctx.clock->sleep_s(0.012);
-                    ok = (!authorize_release || !ctx.should_stop()) && ctx.touch->move(0, ax, ay);
-                }
-                moved = ok;
+            if (std::hypot(stick_x, stick_y) < 4.0) {
+                moved = move_stick_with_3step_ramp(ax, ay, 0.012);
             } else {
                 moved = ctx.touch->move(0, ax, ay);
             }
         }
         if (moved) {
             fast_jump_done = true;
+            fast_jump_ts = ctx.clock->now_s();
+            first_live_snap = false;
             last_step_was_direct = true;
             last_step_boundary_clipped = flick.boundary_clipped || (ax != raw_ax) || (ay != raw_ay);
+            fast_jump_was_clipped = last_step_boundary_clipped;
             if (last_step_boundary_clipped) v037_ever_clipped = true;
             if (use_online_calib) {
                 reticle_aim_calib().record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
             }
             last_sent_dx = static_cast<double>(ax - cur_ax) / s;
             last_sent_dy = static_cast<double>(ay - cur_ay) / s;
-            push_in_flight(last_sent_dx, last_sent_dy, ctx.clock->now_s());
+            push_in_flight(last_sent_dx, last_sent_dy, fast_jump_ts);
             stick_x = static_cast<double>(ax - cast_pt.x) / s;
             stick_y = static_cast<double>(ay - cast_pt.y) / s;
             cur_ax = ax;
@@ -522,7 +314,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         }
     }
 
-    // 4.0 2D 绕鱼画圈检测 + 反向制动 + 硬熔断。
+    // 4.0 2D 绕鱼画圈检测 + 反向制动 + 硬熔断（Hit 态免熔断）。
     double v040_extra_damp = 1.0;
     if (prof.strategy == CastStrategy::V040Adaptive) {
         const double raw_ex_for_osc = ex;
@@ -564,7 +356,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         has_prev_aim_err = true;
 
         const double orbit_deg = std::abs(v040_orbit_angle_rad) * (180.0 / common::kPi);
-        if (orbit_deg >= 165.0 || v040_dir_flips >= 4) {
+        if (bh.state != BobberState::Hit && (orbit_deg >= 165.0 || v040_dir_flips >= 4)) {
             if (!v040_orbit_hold_used && d_body_720 <= 40.0) {
                 v040_orbit_hold_used = true;
                 last_sent_dx = 0.0;
@@ -593,39 +385,66 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         }
     }
 
-    // Astra 10b §5.3 可达性预判：持续顶边 1.5s 无收敛或连续 2 帧顶边仍超 1.18*R_max 时提前退出重靠岸。
+    // 持续顶边快退（硬顶边 0.45s/22px，软顶边 0.65s/10px）与首跳物理滑行保护可达性预判（>78px）。
     const double cur_stick_r_now = std::hypot(stick_x, stick_y);
     const double cur_err_dist_now = std::hypot(ex, ey);
-    if (prof.enable_reachability_precheck && bh.state == BobberState::Miss &&
+    const double cur_solid_max_dist_720 = resolve_edge_saturated_solid_max_dist_720(
+        hot.solid_edge_saturated_max_dist_720,
+        bh.ai_used ? bh.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)] : 0.0,
+        std::abs(ey));
+    const Point cur_aim_pt{
+        static_cast<int>(std::lround(aim_tx)),
+        static_cast<int>(std::lround(aim_ty)),
+    };
+    const bool cur_inner_shore_near_now =
+        is_inner_shore_near_feet(active_bobber_center, cur_aim_pt, cur_err_dist_now);
+    const bool hit_is_releasable_now =
+        (bh.state == BobberState::Hit) &&
+        (cur_err_dist_now <= cur_solid_max_dist_720 || cur_inner_shore_near_now);
+    const bool hard_edge_clamped_now =
+        cur_stick_r_now >= kMaxStickRadius720 * 0.92 && cur_err_dist_now > 60.0;
+    if (prof.enable_reachability_precheck && !hit_is_releasable_now &&
         aim_loop_frames >= 3 &&
-        cur_stick_r_now >= kMaxStickRadius720 * 0.90 && cur_err_dist_now > 50.0) {
+        cur_stick_r_now >= kMaxStickRadius720 * 0.85 && cur_err_dist_now > 52.0) {
+        const double clamp_reset_px = hard_edge_clamped_now ? 22.0 : 10.0;
+        const double clamp_abort_s = hard_edge_clamped_now ? 0.45 : 0.65;
         if (persistent_clamp_since_s < 0.0) {
             persistent_clamp_since_s = now;
             persistent_clamp_best_dist_720 = cur_err_dist_now;
-        } else if (cur_err_dist_now < persistent_clamp_best_dist_720 - 10.0) {
+        } else if (cur_err_dist_now < persistent_clamp_best_dist_720 - clamp_reset_px) {
             persistent_clamp_since_s = now;
             persistent_clamp_best_dist_720 = cur_err_dist_now;
-        } else if ((now - persistent_clamp_since_s) >= 1.5) {
+        } else if ((now - persistent_clamp_since_s) >= clamp_abort_s) {
             ++edge_clamp_streak;
             res.clamped = true;
-            detail::emit_info(ctx, "0.3.7摇杆持续顶边 1.5s 无收敛 [dist=" +
+            detail::emit_info(ctx, "0.3.7摇杆持续顶边 " +
+                                       std::string(hard_edge_clamped_now ? "0.45s" : "0.65s") +
+                                       " 无收敛 [dist=" +
                                        std::to_string(static_cast<int>(std::lround(cur_err_dist_now))) +
                                        "px]，快速放弃远鱼");
             return AimFlow::BreakLoop;
         }
-    } else if (bh.state == BobberState::Hit ||
-               cur_stick_r_now < kMaxStickRadius720 * 0.85 ||
-               cur_err_dist_now <= 45.0) {
+    } else if (hit_is_releasable_now ||
+               cur_stick_r_now < kMaxStickRadius720 * 0.80 ||
+               cur_err_dist_now <= 34.0) {
         persistent_clamp_since_s = -1.0;
         persistent_clamp_best_dist_720 = 1e9;
     }
-    if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && cur_err_dist_now > 45.0 &&
+
+    const bool first_jump_still_gliding = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
+        /*fast_jump_done=*/fast_jump_done,
+        /*first_jump_was_clipped=*/fast_jump_was_clipped,
+        /*elapsed_since_first_jump_s=*/(fast_jump_ts > 0.0) ? (now - fast_jump_ts) : 1e9,
+        /*glide_guard_s=*/hot.first_jump_glide_guard_s,
+        /*last_bobber_step_720=*/last_bobber_step_720,
+    });
+    if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && cur_err_dist_now > 78.0 &&
+        !first_jump_still_gliding &&
         aim_loop_frames >= 3 && in_flight_moves.empty() && last_bobber_step_720 <= 16.0) {
         const double safe_kx = std::max(1.0, active_kx());
         const double safe_ky = std::max(1.0, active_ky());
-        const double cur_stick_r = cur_stick_r_now;
         const double req_stick_r = std::hypot(stick_x + ex / safe_kx, stick_y + ey / safe_ky);
-        if (cur_stick_r >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.18) {
+        if (cur_stick_r_now >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.18) {
             if (++reachability_clamp_streak >= 2) {
                 ++edge_clamp_streak;
                 res.clamped = true;
@@ -746,9 +565,13 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             1.0, 1.0, kMaxStickRadius720, kMaxStickRadius720);
         next_sx = aw_clip.next_sx;
         next_sy = aw_clip.next_sy;
+        const bool stuck_at_edge =
+            cur_stick_r_now >= kMaxStickRadius720 * 0.92 &&
+            std::hypot(last_sent_dx, last_sent_dy) < 4.0;
         const bool v037_still_gliding =
             prof.fast_damped_first_jump &&
-            (std::hypot(ex, ey) <= 18.0 || last_bobber_step_720 > 16.0 || !in_flight_moves.empty());
+            (first_jump_still_gliding || std::hypot(ex, ey) <= 18.0 || last_bobber_step_720 > 16.0 ||
+             (!stuck_at_edge && !in_flight_moves.empty()));
         if (!v037_still_gliding) {
             if (++edge_clamp_streak >= 2) {
                 res.clamped = true;
@@ -762,7 +585,9 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     }
     const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + next_sx * s)), safe_x0, safe_x1);
     const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + next_sy * s)), safe_y0, safe_y1);
-    (void)commit_stick_move(ax, ay, now);
+    if (commit_stick_move(ax, ay, now)) {
+        first_live_snap = false;
+    }
     ctx.clock->sleep_s(eff_loop_sleep_s);
     return AimFlow::NextStep;
 }

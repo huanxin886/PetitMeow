@@ -1,0 +1,728 @@
+#include "test_framework.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "aim_r24_test_support.hpp"
+#include "petit/illuminant.hpp"
+#include "tasks/fishing/aim/aim_r24_guards.hpp"
+#include "tasks/fishing/core/fishing_core.hpp"
+
+namespace {
+
+using namespace petit;
+using namespace petit::aim_test_support;
+
+PETIT_TEST(R24_E2E_FirstLiveSnap_LocalCropPriority_AndNoNeighborHijackAfterMiss) {
+    BobberHookResetGuard hook_guard;
+
+    // Subcase A: 首帧局部裁窗命中非触边原鱼，不得触发全图 live_fish_detect_fn
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target{640, 320};
+        int local_calls = 0;
+        int full_calls = 0;
+        Rect first_crop{};
+
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                return make_solid_ai_bobber(Point{644, 322}, 0.96);
+            });
+
+        LocalFishDetectFn local_fn = [&](const ImageView&, const Rect& roi) {
+            if (local_calls == 0) {
+                first_crop = roi;
+            }
+            ++local_calls;
+            FishShadow f{};
+            f.cx = 642;
+            f.cy = 321;
+            f.score = 60.0;
+            return std::vector<FishShadow>{f};
+        };
+        auto full_fn = [&](const ImageView&) {
+            ++full_calls;
+            FishShadow f{};
+            f.cx = 642;
+            f.cy = 321;
+            f.score = 60.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive, local_fn);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+        EXPECT_TRUE(local_calls >= 1);
+        EXPECT_EQ(full_calls, 0);
+        EXPECT_NEAR(static_cast<double>(first_crop.w), kAimR24FirstSnapWindowPx720, 2.0);
+        EXPECT_NEAR(static_cast<double>(first_crop.h), kAimR24FirstSnapWindowPx720, 2.0);
+    }
+
+    // Subcase B: 首帧检鱼未命中（原鱼被白圈遮挡），后续仅 145px 外有邻鱼，
+    // 依靠原锁锚点保护高置信实线直接 2 帧命中，不被邻鱼劫持触发 clamped。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target{600, 320};
+        int frame_idx = 0;
+
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                if (frame_idx <= 1) {
+                    return make_miss_ai_bobber(Point{612, 324});
+                }
+                return make_solid_ai_bobber(Point{612, 324}, 0.96);
+            });
+
+        auto full_fn = [&](const ImageView&) -> std::vector<FishShadow> {
+            if (frame_idx <= 1) {
+                return {};
+            }
+            FishShadow neighbor{};
+            neighbor.cx = 745; // 距原锚 145px 的邻鱼
+            neighbor.cy = 320;
+            neighbor.score = 65.0;
+            return {neighbor};
+        };
+
+        LambdaFrames frames([&](int) {
+            ++frame_idx;
+            clock.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_FALSE(ar.clamped);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+        EXPECT_TRUE(std::abs(ar.final_fish.x - target.x) <= 20);
+    }
+}
+
+PETIT_TEST(R24_E2E_DraggedIntoRed_NearFishSinglePullbackRecoversHit) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point c = mapper.cast_stick_center();
+    const Point feet{640, 460};
+    const Point target{595, 361};
+    int frame_idx = 0;
+    bool saw_pullback_move = false;
+    int max_stick_r_before_pullback = 0;
+
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            if (frame_idx == 1) {
+                return make_miss_ai_bobber(Point{600, 540});
+            }
+            if (frame_idx == 2) {
+                return make_miss_ai_bobber(Point{599, 369});
+            }
+            if (!saw_pullback_move) {
+                BobberHit none{};
+                none.scale = 1.0;
+                none.state = BobberState::None;
+                return none;
+            }
+            return make_solid_ai_bobber(Point{597, 363}, 0.95);
+        });
+
+    auto full_fn = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = target.x;
+        f.cy = target.y;
+        f.score = 70.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaFrames frames([&](int) {
+        ++frame_idx;
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+
+        int last_r = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "move") {
+                const int r = static_cast<int>(std::lround(
+                    std::hypot(static_cast<double>(ev.x - c.x), static_cast<double>(ev.y - c.y))));
+                if (r > max_stick_r_before_pullback) {
+                    max_stick_r_before_pullback = r;
+                }
+                last_r = r;
+            }
+        }
+        if (frame_idx >= 3 && max_stick_r_before_pullback >= 45 &&
+            last_r <= static_cast<int>(std::lround(max_stick_r_before_pullback * 0.85))) {
+            saw_pullback_move = true;
+        }
+        if (frame_idx >= 3 && !saw_pullback_move) {
+            draw_filled_circle(img, c.x, c.y, 26, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, target, 0.20, 3.5, true, true, OceanSide::None, false, {},
+        full_fn, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, feet);
+    EXPECT_TRUE(saw_pullback_move);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+}
+
+PETIT_TEST(R24_E2E_ReelOrdinaryFish_FasterConfirmAndCadence_PreservesFirstHoldGuard) {
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 1.10; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.018);
+        Image img = calm.clone();
+        const double elapsed = clock.now_s() - t0;
+        if (elapsed >= 0.105 && elapsed < 1.10) {
+            draw_yellow_ripple_button(img);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.reel_timeout_s = 4.0;
+    cfg.idle_confirm_min_s = 1.00;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+
+    double first_down = -1.0;
+    double first_up = -1.0;
+    double second_down = -1.0;
+    for (const auto& ev : touch.events) {
+        if (ev.contact != 0) continue;
+        if (ev.op == "down") {
+            if (first_down < 0.0) {
+                first_down = ev.ts;
+            } else if (second_down < 0.0) {
+                second_down = ev.ts;
+            }
+        } else if (ev.op == "up" && first_down >= 0.0 && first_up < 0.0) {
+            first_up = ev.ts;
+        }
+    }
+    EXPECT_TRUE(first_down >= 0.0);
+    EXPECT_TRUE(first_up > first_down);
+    EXPECT_TRUE((first_up - first_down) >= 0.065);
+    EXPECT_TRUE(second_down >= 0.0);
+    EXPECT_TRUE((second_down - t0) < 0.21);
+    EXPECT_TRUE(rr.pulse_taps >= 7);
+}
+
+PETIT_TEST(R27_FirstLiveSnap_CameraZoomShiftFallback_AndOriginGuardReset) {
+    BobberHookResetGuard hook_guard;
+
+    // 1. 单元测试：镜头平移 190px 的真鱼被平移兜底档采纳；遮挡原锚（<=45px）时默认拒绝，空水虚线确认后放行。
+    {
+        const Point pred_pt{722, 318};
+        const Point bob_far{797, 308};
+        const Point bob_occl{730, 320};
+        FishShadow shifted_fish{};
+        shifted_fish.cx = 532;
+        shifted_fish.cy = 322;
+        shifted_fish.score = 72.0;
+
+        EXPECT_FALSE(select_first_live_snap_fish({shifted_fish}, pred_pt, bob_far, false, true, 1.0).has_value());
+        const auto accepted = select_first_live_snap_camera_shift_fish(
+            {shifted_fish}, pred_pt, bob_far, false, true, 1.0);
+        EXPECT_TRUE(accepted.has_value());
+        EXPECT_EQ(accepted->cx, 532);
+        EXPECT_FALSE(select_first_live_snap_camera_shift_fish(
+                         {shifted_fish}, pred_pt, bob_occl, false, true, 1.0)
+                         .has_value());
+        const auto shifted_after_miss = select_first_live_snap_camera_shift_fish(
+            {shifted_fish}, pred_pt, bob_occl, false, true, 1.0, /*allow_when_near_pred=*/true);
+        EXPECT_TRUE(shifted_after_miss.has_value());
+        EXPECT_EQ(shifted_after_miss->cx, 532);
+        EXPECT_FALSE(select_first_live_snap_camera_shift_fish(
+                         {shifted_fish}, pred_pt, bob_occl, true, false, 1.0, /*allow_when_near_pred=*/true)
+                         .has_value());
+
+        FishShadow closer_other{};
+        closer_other.cx = 582;
+        closer_other.cy = 320;
+        closer_other.score = 68.0;
+        const auto tracked_first = select_first_live_snap_camera_shift_fish(
+            {shifted_fish, closer_other}, pred_pt, bob_far, false, true, 1.0);
+        EXPECT_TRUE(tracked_first.has_value());
+        EXPECT_EQ(tracked_first->cx, 532);
+    }
+
+    // 2. 端到端测试：进瞄镜头拉远平移 190px 后重标定至 (532,322) 并命中放竿。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point pre_zoom_target{722, 318};
+        const Point post_zoom_fish{532, 322};
+        bool jumped_toward_shifted = false;
+
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                for (const auto& ev : touch.events) {
+                    if (ev.contact == 0 && ev.op == "move" && ev.x < mapper.cast_stick_center().x - 20) {
+                        jumped_toward_shifted = true;
+                    }
+                }
+                if (!jumped_toward_shifted) {
+                    return make_miss_ai_bobber(Point{797, 308});
+                }
+                return make_solid_ai_bobber(Point{536, 324}, 0.97);
+            });
+
+        LocalFishDetectFn local_fn = [&](const ImageView&, const Rect& roi) {
+            if (post_zoom_fish.x >= roi.x && post_zoom_fish.x < roi.right() &&
+                post_zoom_fish.y >= roi.y && post_zoom_fish.y < roi.bottom()) {
+                FishShadow f{};
+                f.cx = post_zoom_fish.x;
+                f.cy = post_zoom_fish.y;
+                f.score = 72.0;
+                return std::vector<FishShadow>{f};
+            }
+            return std::vector<FishShadow>{};
+        };
+        auto full_fn = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = post_zoom_fish.x;
+            f.cy = post_zoom_fish.y;
+            f.score = 72.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, pre_zoom_target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive, local_fn);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+        EXPECT_TRUE(jumped_toward_shifted);
+        EXPECT_TRUE(std::abs(ar.final_fish.x - post_zoom_fish.x) <= 10);
+    }
+}
+
+PETIT_TEST(R27_SolidEdgeRelease_RequiresCenterNudgeBeforeWideSolidLock) {
+    BobberHookResetGuard hook_guard;
+
+    // 1. 56px 擦边亮 99% 实线 -> 必须至少 1 次向鱼心收心微调再 2 帧确认放竿。
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point target{640, 340};
+    int move_count = 0;
+
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            int cur_moves = 0;
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "move") {
+                    ++cur_moves;
+                }
+            }
+            move_count = cur_moves;
+            if (cur_moves == 0) {
+                return make_solid_ai_bobber(Point{584, 340}, 0.99);
+            }
+            return make_solid_ai_bobber(Point{632, 340}, 0.99);
+        });
+
+    auto full_fn = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = target.x;
+        f.cy = target.y;
+        f.score = 75.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+        full_fn, std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+    EXPECT_TRUE(move_count >= 1);
+    EXPECT_TRUE(std::abs(ar.final_bobber.x - target.x) <= 20);
+
+    // 2. 80px 大偏心擦边实线：第 1 次微调收至 56px 后继续第 2 次微调至 22px，在 verify_max_passes=7 内完成 2 帧确认放竿。
+    {
+        FakeClock clock2;
+        RecordingTouch touch2;
+        touch2.clock = &clock2;
+        TouchGuard guard2(touch2, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper2(1280, 720);
+        VisionBundle vb2;
+        vb2.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        int moves2 = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                int cur = 0;
+                for (const auto& ev : touch2.events) {
+                    if (ev.contact == 0 && ev.op == "move") {
+                        ++cur;
+                    }
+                }
+                moves2 = cur;
+                if (cur == 0) return make_solid_ai_bobber(Point{560, 340}, 0.99);
+                if (cur == 1) return make_solid_ai_bobber(Point{584, 340}, 0.99);
+                return make_solid_ai_bobber(Point{618, 340}, 0.99);
+            });
+
+        LambdaFrames frames2([&](int) {
+            clock2.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx2{};
+        ctx2.frames = &frames2;
+        ctx2.touch = &guard2;
+        ctx2.clock = &clock2;
+        ctx2.mapper = &mapper2;
+        ctx2.vision = &vb2;
+
+        const auto ar2 = aim_and_cast_reticle_guarded(
+            ctx2, target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_TRUE(ar2.hit_fish);
+        EXPECT_EQ(ar2.status, AimCastStatus::HitCast);
+        EXPECT_TRUE(moves2 >= 2);
+        EXPECT_TRUE(std::abs(ar2.final_bobber.x - target.x) <= 25);
+    }
+}
+
+PETIT_TEST(R28_RightHudRedBobberFilter_AndEdgeSaturatedHotThreshold) {
+    BobberHookResetGuard hook_guard;
+
+    // 1. 右侧 HUD 鱼竿红漂误检跳变至 (1160,416)（>300px）必须被过滤，不污染 prev_bobber。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target{640, 280};
+        int call_idx = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                ++call_idx;
+                if (call_idx == 1) {
+                    return make_miss_ai_bobber(Point{600, 310});
+                }
+                if (call_idx == 2) {
+                    BobberHit bad{};
+                    bad.state = BobberState::Red;
+                    bad.center = Point{1160, 416};
+                    bad.score = 0.94;
+                    bad.ai_used = true;
+                    bad.ai_label = ReticleClass::Red;
+                    bad.ai_confidence = 0.94;
+                    bad.ai_probs[static_cast<std::size_t>(ReticleClass::Red)] = 0.94;
+                    return bad;
+                }
+                return make_solid_ai_bobber(Point{638, 282}, 0.98);
+            });
+
+        auto full_fn = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = target.x;
+            f.cy = target.y;
+            f.score = 72.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, target, 0.20, 3.0, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+        EXPECT_FALSE(ar.clamped);
+    }
+
+    // 2. 红线验证（单鱼顶边上限铁律 Run 28/78）：
+    //    摇杆顶死边界（stick=114px）且纯纵向距鱼 64px（>62px 且 |dy|=64>45）时：
+    //    - 默认 solid_edge_saturated_max_dist_720=62px 必须因 !nudge_edge_saturated 门控拒绝放行（不得被 solid_protected_on_origin <=68 绕过）；
+    //    - 热覆写 solid_edge_saturated_max_dist_720=70px 后放行，并精确记录 initial_bobber / initial_fish。
+    auto run_pegged_64px = [&](const PondHotTuningProfile* hot_override) {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target{640, 260};
+        int tick = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                ++tick;
+                if (tick == 1) {
+                    return make_miss_ai_bobber(Point{640, 500});
+                }
+                return make_solid_ai_bobber(Point{640, 324}, 0.98);
+            });
+
+        auto full_fn = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = target.x;
+            f.cy = target.y;
+            f.score = 75.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        ScopedPondHotTuningProfile hot_guard(hot_override);
+        return aim_and_cast_reticle_guarded(
+            ctx, target, 0.20, 2.5, true, true, OceanSide::None, false, {},
+            full_fn, std::nullopt, CastStrategy::V040Adaptive);
+    };
+
+    const auto strict_res = run_pegged_64px(nullptr);
+    EXPECT_FALSE(strict_res.cast_released);
+
+    PondHotTuningProfile wide_hot{};
+    wide_hot.solid_edge_saturated_max_dist_720 = 70.0;
+    const auto hot_res = run_pegged_64px(&wide_hot);
+    EXPECT_TRUE(hot_res.cast_released);
+    EXPECT_TRUE(hot_res.hit_fish);
+    EXPECT_TRUE(hot_res.initial_bobber.has_value());
+    EXPECT_EQ(hot_res.initial_bobber->x, 640);
+    EXPECT_EQ(hot_res.initial_bobber->y, 500);
+    EXPECT_TRUE(hot_res.initial_fish.has_value());
+    EXPECT_EQ(hot_res.initial_fish->x, 640);
+    EXPECT_EQ(hot_res.initial_fish->y, 260);
+}
+
+PETIT_TEST(ShiftLeft_OuterSolidSeed_RequiresDistinctRenderFrameAndSolidLabel) {
+    BobberHookResetGuard hook_guard;
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    const Point target{640, 320};
+    const double t0 = clock.now_s();
+    int bob_calls = 0;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            ++bob_calls;
+            if (bob_calls == 2) {
+                BobberHit none_like = make_solid_ai_bobber(Point{642, 321}, 0.92);
+                none_like.ai_label = ReticleClass::None;
+                none_like.ai_probs = {0.92, 0.26, 0.05, 0.0};
+                none_like.ring_cov = 0.56;
+                none_like.ring_transitions = 4;
+                return none_like;
+            }
+            return make_solid_ai_bobber(Point{642, 321}, 0.95);
+        });
+
+    auto full_fn = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 640;
+        f.cy = 320;
+        f.score = 60.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    int cap_calls = 0;
+    LambdaFrames frames([&](int) {
+        ++cap_calls;
+        clock.sleep_s(0.005);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, target, 0.20, 2.5, true, true, OceanSide::None, false, {},
+        full_fn, std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(cap_calls >= 3);
+    EXPECT_TRUE((clock.now_s() - t0) >= 0.20 + 0.036);
+}
+
+} // namespace
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+            std::cout << "[PASS] " << tc.name << "\n";
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "[test_aim_r24_e2e] passed=" << passed << " failed=" << failed << "\n";
+    return failed == 0 ? 0 : 1;
+}
