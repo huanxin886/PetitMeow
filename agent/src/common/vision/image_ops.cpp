@@ -1,6 +1,7 @@
 #include "petit/image.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -334,9 +335,16 @@ std::vector<float> masked_gaussian_blur(const std::vector<float>& values,
 
 void bgr_to_lab_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r,
                       double& out_l, double& out_a, double& out_b) {
-    const double rl = srgb_to_linear(static_cast<double>(r) / 255.0);
-    const double gl = srgb_to_linear(static_cast<double>(g) / 255.0);
-    const double bl = srgb_to_linear(static_cast<double>(b) / 255.0);
+    static const std::array<double, 256> kSrgbLinLut = [] {
+        std::array<double, 256> lut{};
+        for (int i = 0; i < 256; ++i) {
+            lut[static_cast<std::size_t>(i)] = srgb_to_linear(static_cast<double>(i) / 255.0);
+        }
+        return lut;
+    }();
+    const double rl = kSrgbLinLut[r];
+    const double gl = kSrgbLinLut[g];
+    const double bl = kSrgbLinLut[b];
 
     // D65 sRGB -> CIE XYZ（与 OpenCV cvtColor(COLOR_BGR2Lab) 保持一致）。
     const double x = (0.412453 * rl + 0.357580 * gl + 0.180423 * bl) / 0.950456;

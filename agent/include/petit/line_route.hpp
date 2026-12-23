@@ -196,7 +196,8 @@ LineObservation observe_route(const ImageView& frame,
                               const ImageView& neural_white_line_mask = {},
                               const ImageView& water_mask = {},
                               const ImageView& neural_soil_mask = {},
-                              bool prefer_neural_white_line = false);
+                              bool prefer_neural_white_line = false,
+                              bool pre_fused_white_line = false);
 
 struct GuideBackConfig {
     // 挂线半径之外仍允许朝最近路线走回去（对齐上游 PR #517 guide_back_to_line）。

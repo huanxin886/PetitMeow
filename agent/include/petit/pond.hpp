@@ -42,8 +42,9 @@ struct PondTuningConfig {
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 135.0;     // 白线高吞吐模式最小 720p Y（覆盖拐角对角鱼影，防跨岸由 evaluate_pond_cast_gate 单岸校验兜底）
-    double wl_max_fish_dist_720 = 365.0;   // 白线高吞吐模式最大 720p 脚距（覆盖近中池与拐角对角抛距，配合单岸校验防跨塘误抛）
+    double wl_min_fish_cy_720 = 250.0;     // 白线高吞吐模式最小 720p Y（过滤顶部远岸极区不可达鱼影）
+    double wl_max_fish_cy_720 = 590.0;     // 白线高吞吐模式最大 720p Y（通用下沿阈值，过滤底部边缘遮挡）
+    double wl_max_fish_dist_720 = 280.0;   // 白线高吞吐模式最大 720p 脚距（对齐真实鱼竿横向抛距）
     double confirm_settle_moving_s = 0.06;
     double confirm_settle_still_s = 0.02;
 
@@ -51,13 +52,13 @@ struct PondTuningConfig {
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.04;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认（0.04s 配合 ~400ms ONNX 形成 ~2.3Hz 闭环，防疾跑冲过 90° 拐角）
+    double cruise_step_s = 0.18;           // >0 时覆写直道巡航步长（秒；0.18s 兼顾提速与不冲过 90° 拐角）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
-    double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
+    double post_reel_wait_s = 0.65;        // 收线后 OCR/视觉补等上限（秒；正常已出提示 0ms 退出，仅覆盖快收延迟弹出的渔获提示）
 
     // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
     bool running_mode = false;
@@ -76,8 +77,9 @@ struct PondFishingConfig {
     bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）
     bool trial_cast_mode = false;             // #793 七格鱼塘试投模式（默认关闭）
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
+    bool nn_white_line_fast_path = false;    // 低配防卡顿选项：true 时白线直道优先纯神经掩膜直通，false 默认走完整 CV+NN 融合保稳
     std::string custom_hsv;
-    bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
+    bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±18° 直道门控防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）

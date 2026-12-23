@@ -175,7 +175,8 @@ LineObservation observe_route(const ImageView& frame,
                               const ImageView& neural_white_line_mask,
                               const ImageView& water_mask,
                               const ImageView& neural_soil_mask,
-                              bool prefer_neural_white_line) {
+                              bool prefer_neural_white_line,
+                              bool pre_fused_white_line) {
     LineObservation out{};
     if (frame.empty() || frame.channels() < 3 || frame.width() != mapper.frame_width() ||
         frame.height() != mapper.frame_height() || !std::isfinite(heading)) {
@@ -203,10 +204,15 @@ LineObservation observe_route(const ImageView& frame,
         const bool has_neural_wl = !neural_white_line_mask.empty() && neural_white_line_mask.channels() == 1;
         const bool has_neural_soil = !neural_soil_mask.empty() && neural_soil_mask.channels() == 1;
         if (prefer_neural_white_line && (has_neural_wl || has_neural_soil)) {
-            // 统一接入全时段白线感知（White-Patch 归一化 + 局部 Z-score 亮脊 + AI 语义与耕土种子门控），
-            // 让白线鱼塘 / 白线砍树 / 白线采花全部共享同一套早晨/白天/黄昏/夜晚全时段自适应掩膜，彻底摆脱时钟阈值。
-            line = nav::fuse_all_day_white_line_mask(
-                frame, neural_white_line_mask, water_mask, &mapper, neural_soil_mask);
+            // 当调用方已传入同帧预融合白线或 4 类神经白线直通掩膜时，跳过重复全时段 CV 融合。
+            if (pre_fused_white_line && has_neural_wl) {
+                line = align_binary_mask_nearest(neural_white_line_mask, frame.width(), frame.height());
+            } else {
+                // 统一接入全时段白线感知（White-Patch 归一化 + 局部 Z-score 亮脊 + AI 语义与耕土种子门控），
+                // 让白线鱼塘 / 白线砍树 / 白线采花全部共享同一套早晨/白天/黄昏/夜晚全时段自适应掩膜，彻底摆脱时钟阈值。
+                line = nav::fuse_all_day_white_line_mask(
+                    frame, neural_white_line_mask, water_mask, &mapper, neural_soil_mask);
+            }
             // 4 类模型与耕土引导掩膜均会将角色身体判为 background，从而在脚下沿 heading 方向切出约 60–110px 断口；
             // 仅当脚下被遮挡且前/后两侧沿航向走廊内均存在可靠白线端点（排除真死路与脱线）时，按无水线段桥接该人体遮挡断口。
             if (!line.empty()) {

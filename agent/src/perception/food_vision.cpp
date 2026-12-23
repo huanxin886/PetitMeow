@@ -1014,8 +1014,8 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
         frame_bgr.width() < 160 || frame_bgr.height() < 120) {
         return std::nullopt;
     }
-    constexpr int kNormW = 114;
-    constexpr int kNormH = 130;
+    constexpr int kNormW = 160;
+    constexpr int kNormH = 145;
     const Rect roi = mapper.map_roi(kFriendSummaryCloseRoiSpec).clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.w < 12 || roi.h < 20) {
         return std::nullopt;
@@ -1141,8 +1141,8 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
                            0, frame_bgr.height() - 1),
             };
             hit.close_pt_720 = {
-                static_cast<int>(std::lround(1010.0 + cx)),
-                static_cast<int>(std::lround(78.0 + cy)),
+                static_cast<int>(std::lround(1020.0 + cx)),
+                static_cast<int>(std::lround(45.0 + cy)),
             };
             best = hit;
         }

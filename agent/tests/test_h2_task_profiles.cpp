@@ -372,13 +372,20 @@ PETIT_TEST(H2RepoFishingAndFlowerProfilesMatchCppDefaults) {
     EXPECT_TRUE(near_eq(fish->pier_tuning.pure_yaw_k_ocean, def_fish.pier_tuning.pure_yaw_k_ocean));
     EXPECT_TRUE(near_eq(fish->pier_tuning.v037_micro_sweep_step_720, def_fish.pier_tuning.v037_micro_sweep_step_720));
 
-    // pond_tuning（28 项关键参数）
+    // pond_tuning（含最优默认值与 44 项 pond_hot_tuning 零钳制自检）
     EXPECT_TRUE(near_eq(fish->pond_tuning.hot_reload_interval_s, def_fish.pond_tuning.hot_reload_interval_s));
     EXPECT_EQ(fish->pond_tuning.water_watch_slice_ms, def_fish.pond_tuning.water_watch_slice_ms);
     EXPECT_TRUE(near_eq(fish->pond_tuning.confirm_min_score, def_fish.pond_tuning.confirm_min_score));
+    EXPECT_TRUE(near_eq(fish->pond_tuning.wl_min_fish_cy_720, def_fish.pond_tuning.wl_min_fish_cy_720));
+    EXPECT_TRUE(near_eq(fish->pond_tuning.wl_max_fish_cy_720, def_fish.pond_tuning.wl_max_fish_cy_720));
+    EXPECT_TRUE(near_eq(fish->pond_tuning.wl_max_fish_dist_720, def_fish.pond_tuning.wl_max_fish_dist_720));
+    EXPECT_TRUE(near_eq(fish->pond_tuning.cruise_step_s, def_fish.pond_tuning.cruise_step_s));
+    EXPECT_TRUE(near_eq(fish->pond_tuning.post_reel_wait_s, def_fish.pond_tuning.post_reel_wait_s));
     EXPECT_EQ(fish->pond_tuning.post_fish_pitch_passes, def_fish.pond_tuning.post_fish_pitch_passes);
     EXPECT_EQ(fish->pond_tuning.running_mode, def_fish.pond_tuning.running_mode);
     EXPECT_EQ(fish->pond_tuning.running_mode_target_laps, def_fish.pond_tuning.running_mode_target_laps);
+    EXPECT_TRUE(!fish->pond_parse_report.has_clamps());
+    EXPECT_TRUE(fish->pond_parse_report.applied_count >= 70);
 
     // white_line & pond_white_line
     EXPECT_EQ(fish->white_line.dead_end_mode, std::string("stop"));

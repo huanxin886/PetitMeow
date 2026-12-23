@@ -144,8 +144,14 @@ std::vector<Point> pond_floats(const ImageView& frame, const detail::PondSceneSe
                                const CoordMapper& mapper, Point feet, Point landing,
                                const PondNavProfile* nav_profile = nullptr);
 bool frame_geometry_ok(const TaskContext& ctx, const ImageView& frame, Size size, Rect safe);
-bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& tuning);
-bool apply_pond_tuning_inline_json_text(std::string_view json_text, PondTuningConfig& tuning);
+bool apply_pond_tuning_json_text(std::string_view json_text,
+                                 PondTuningConfig& tuning,
+                                 PondHotTuningProfile* hot_tuning = nullptr,
+                                 PondTuningParseReport* report = nullptr);
+bool apply_pond_tuning_inline_json_text(std::string_view json_text,
+                                        PondTuningConfig& tuning,
+                                        PondHotTuningProfile* hot_tuning = nullptr,
+                                        PondTuningParseReport* report = nullptr);
 bool wl_fish_reachable_720(const FishShadow& fish, Point feet, double scale,
                            const PondFishingConfig& cfg, const PondTuningConfig& tuning);
 bool feet_truly_wet_wl(const detail::PondSceneSegment& scene, const ImageView& route_mask,
@@ -252,10 +258,12 @@ struct PondPatrolSession {
     Image before_step, before_step_water_mask;
 
     PondTuningConfig tuning{};
+    PondHotTuningProfile hot_tuning{};
     PondNavProfile nav_profile{};
     std::string profile_last_fp;
     bool has_profile_fp = false;
     ScopedLineRouteProfile line_route_scope;
+    ScopedPondHotTuningProfile pond_hot_tuning_scope;
     std::string tuning_file_path;
     std::filesystem::file_time_type tuning_last_mtime{};
     bool has_tuning_mtime = false, early_water_fish_braked = false, last_cast_released_here = false;

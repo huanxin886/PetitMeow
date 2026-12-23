@@ -1467,8 +1467,8 @@ InlandWaterSceneSegment segment_inland_water_scene(const ImageView& frame_bgr,
                 out.water.mask_small = resize(seg->water_mask_small.view(), kWorkW, kWorkH, InterpMode::Nearest);
                 out.water.river_ratio = seg->water_ratio;
                 out.water.river_area_720 = static_cast<int>(std::lround(seg->water_ratio * 1280.0 * 720.0));
-                out.hud_valid = build_hud_valid_mask_small(
-                    out.water.mask_small.width(), out.water.mask_small.height(), false, mapper);
+                out.hud_valid = build_pond_hud_valid_mask_small(
+                    out.water.mask_small.width(), out.water.mask_small.height(), mapper);
                 return out;
             }
         }
@@ -1482,8 +1482,8 @@ InlandWaterSceneSegment segment_inland_water_scene(const ImageView& frame_bgr,
         out.valid = true;
         const double total_frame = static_cast<double>(frame_bgr.width()) * static_cast<double>(frame_bgr.height());
         out.water_px = static_cast<int>(std::lround(out.water.river_ratio * total_frame));
-        out.hud_valid = build_hud_valid_mask_small(
-            out.water.mask_small.width(), out.water.mask_small.height(), false, mapper);
+        out.hud_valid = build_pond_hud_valid_mask_small(
+            out.water.mask_small.width(), out.water.mask_small.height(), mapper);
     }
     return out;
 }

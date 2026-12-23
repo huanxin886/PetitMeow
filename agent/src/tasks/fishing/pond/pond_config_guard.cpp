@@ -585,65 +585,6 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     return PondPopupGuardOutcome::Ok;
 }
 
-namespace {
-
-void apply_pond_tuning_json_obj(const JsonValue& obj, PondTuningConfig& dst, bool read_tuning_file) {
-    if (!obj.is_object()) return;
-    const auto rd_bool = [&](std::string_view k, bool& v_dst) {
-        if (const auto* v = obj.find(k); v != nullptr && v->is_bool()) v_dst = v->as_bool();
-    };
-    const auto rd_int = [&](std::string_view k, int lo, int hi, int& v_dst) {
-        if (const auto* v = obj.find(k); v != nullptr && v->is_number()) {
-            const double n = v->as_double();
-            if (std::isfinite(n)) v_dst = std::clamp(static_cast<int>(std::lround(n)), lo, hi);
-        }
-    };
-    const auto rd_dbl = [&](std::string_view k, double lo, double hi, double& v_dst) {
-        if (const auto* v = obj.find(k); v != nullptr && v->is_number()) {
-            const double n = v->as_double();
-            if (std::isfinite(n)) v_dst = std::clamp(n, lo, hi);
-        }
-    };
-    if (read_tuning_file) {
-        if (const auto* tf = obj.find("tuning_file"); tf != nullptr && tf->is_string()) {
-            dst.tuning_file = tf->as_string();
-        }
-    }
-    rd_dbl("hot_reload_interval_s", 0.5, 30.0, dst.hot_reload_interval_s);
-    rd_bool("water_watch_enabled", dst.water_watch_enabled);
-    rd_int("water_watch_slice_ms", 20, 200, dst.water_watch_slice_ms);
-    rd_dbl("water_watch_min_score", 10.0, 120.0, dst.water_watch_min_score);
-    rd_dbl("water_watch_false_brake_cooldown_s", 0.2, 10.0, dst.water_watch_false_brake_cooldown_s);
-    rd_dbl("water_watch_confirm_fail_cooldown_s", 0.2, 10.0, dst.water_watch_confirm_fail_cooldown_s);
-    rd_bool("water_watch_during_guide_back", dst.water_watch_during_guide_back);
-    rd_bool("allow_fish_during_turn", dst.allow_fish_during_turn);
-    rd_bool("prefer_closest_fish", dst.prefer_closest_fish);
-    rd_bool("skip_confirm_when_still", dst.skip_confirm_when_still);
-    rd_bool("direct_turn_to_fish_on_sight", dst.direct_turn_to_fish_on_sight);
-    rd_dbl("confirm_min_score", 20.0, 95.0, dst.confirm_min_score);
-    rd_dbl("confirm_match_radius_720", 60.0, 260.0, dst.confirm_match_radius_720);
-    rd_dbl("turn_to_fish_mag", 0.35, 0.90, dst.turn_to_fish_mag);
-    rd_int("corner_red_sidestep_ms", 0, 400, dst.corner_red_sidestep_ms);
-    rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720);
-    rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720);
-    rd_dbl("confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s);
-    rd_dbl("confirm_settle_still_s", 0.02, 0.40, dst.confirm_settle_still_s);
-    rd_int("post_move_lost_recoveries", 1, 15, dst.post_move_lost_recoveries);
-    rd_bool("skip_pitch_after_catch_if_fish", dst.skip_pitch_after_catch_if_fish);
-    rd_int("post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes);
-    rd_dbl("cruise_step_s", 0.0, 1.5, dst.cruise_step_s);
-    rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s);
-    rd_bool("fast_bite", dst.fast_bite);
-    rd_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
-    rd_dbl("post_reel_wait_s", 0.15, 2.5, dst.post_reel_wait_s);
-    rd_bool("patrol_only", dst.running_mode);
-    rd_bool("running_mode", dst.running_mode);
-    rd_int("target_laps", 0, 100, dst.running_mode_target_laps);
-    rd_int("running_mode_target_laps", 0, 100, dst.running_mode_target_laps);
-}
-
-} // namespace
-
 PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     PondFishingConfig cfg;
     cfg.fishing = PatrolFishingConfig::from_json(json);
@@ -654,7 +595,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     cfg.fishing.continuous_sprint = false;
     cfg.fishing.sprint_mode = PatrolSprintMode::Off;
     cfg.fishing.sprint_mode_explicit = false;
-    cfg.fishing.enable_sprint = false;
+    cfg.fishing.enable_sprint = cfg.enable_sprint;
     cfg.fishing.auto_claim_footprints = false;
     cfg.fishing.patrol_only = false;
 
@@ -696,6 +637,9 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     if (!rd_strict_bool("enable_sprint", "invalid_enable_sprint", cfg.enable_sprint)) return cfg;
     cfg.fishing.enable_sprint = cfg.enable_sprint;
     if (!rd_strict_bool("auto_lock_pitch", "invalid_auto_lock_pitch", cfg.auto_lock_pitch)) return cfg;
+    if (!rd_strict_bool("nn_white_line_fast_path", "invalid_nn_white_line_fast_path", cfg.nn_white_line_fast_path)) {
+        return cfg;
+    }
     if (const auto* material = root.value.find("route_material")) {
         cfg.route_material = material->as_string_or("");
         if (cfg.route_material.empty()) cfg.error = "invalid_route_material";
@@ -717,10 +661,17 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         !valid_paving_config(cfg.route_material, cfg.custom_hsv)) {
         cfg.error = "invalid_route_material";
     }
-    // 同时支持扁平键与嵌套 "pond_tuning": {...} 对象（嵌套键优先级高于扁平键），便于 MCP param_override 与配置文件共用同一套 Schema。
-    apply_pond_tuning_json_obj(root.value, cfg.tuning, /*read_tuning_file=*/true);
-    if (const auto* pt = root.value.find("pond_tuning"); pt != nullptr && pt->is_object()) {
-        apply_pond_tuning_json_obj(*pt, cfg.tuning, /*read_tuning_file=*/true);
+    // 同时支持扁平键与嵌套 "pond_tuning" / "pond_hot_tuning" / "aim_tuning" / "gate_tuning" / "reel_tuning" / "hot_tuning" 对象，
+    // 复用 fishing_tuning_profile 单真源解析器并产出越界钳制警告，杜绝两套解析器漂移。
+    PondHotTuningProfile hot_preview{};
+    PondTuningParseReport parse_report{};
+    apply_pond_tuning_root_json(root.value, cfg.tuning, &hot_preview, &parse_report,
+                                /*read_tuning_file=*/true, /*prefer_legacy_alias_override=*/false);
+    if (root.value.find("nn_white_line_fast_path") == nullptr) {
+        cfg.nn_white_line_fast_path = hot_preview.nn_white_line_fast_path;
+    }
+    if (parse_report.has_clamps()) {
+        log_pond_tuning_clamp_warnings(parse_report, "PondFishingConfig::from_json");
     }
     cfg.tuning.has_inline_override = true;
     cfg.tuning.inline_override_json = std::string(json);
@@ -729,24 +680,25 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
 
 namespace pond_internal {
 
-bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& dst) {
+bool apply_pond_tuning_json_text(std::string_view json_text,
+                                 PondTuningConfig& dst,
+                                 PondHotTuningProfile* hot_dst,
+                                 PondTuningParseReport* report) {
     const auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return false;
-    const JsonValue* obj = &parsed.value;
-    if (const auto* nested = parsed.value.find("pond_tuning"); nested != nullptr && nested->is_object()) {
-        obj = nested;
-    }
-    apply_pond_tuning_json_obj(*obj, dst, /*read_tuning_file=*/false);
+    apply_pond_tuning_root_json(parsed.value, dst, hot_dst, report,
+                                /*read_tuning_file=*/false, /*prefer_legacy_alias_override=*/false);
     return true;
 }
 
-bool apply_pond_tuning_inline_json_text(std::string_view json_text, PondTuningConfig& dst) {
+bool apply_pond_tuning_inline_json_text(std::string_view json_text,
+                                        PondTuningConfig& dst,
+                                        PondHotTuningProfile* hot_dst,
+                                        PondTuningParseReport* report) {
     const auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return false;
-    apply_pond_tuning_json_obj(parsed.value, dst, /*read_tuning_file=*/false);
-    if (const auto* nested = parsed.value.find("pond_tuning"); nested != nullptr && nested->is_object()) {
-        apply_pond_tuning_json_obj(*nested, dst, /*read_tuning_file=*/false);
-    }
+    apply_pond_tuning_root_json(parsed.value, dst, hot_dst, report,
+                                /*read_tuning_file=*/false, /*prefer_legacy_alias_override=*/false);
     return true;
 }
 
@@ -762,7 +714,7 @@ bool wl_fish_reachable_720(const FishShadow& fish,
     const double s = std::max(0.25, scale);
     const Point fpt = center(fish);
     const double cy_720 = static_cast<double>(fpt.y) / s;
-    if (cy_720 < tuning.wl_min_fish_cy_720) return false;
+    if (cy_720 < tuning.wl_min_fish_cy_720 || cy_720 > tuning.wl_max_fish_cy_720) return false;
     const double dist_720 = std::hypot(static_cast<double>(fpt.x - feet.x),
                                        static_cast<double>(fpt.y - feet.y)) / s;
     if (dist_720 > tuning.wl_max_fish_dist_720) return false;

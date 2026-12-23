@@ -96,9 +96,9 @@ struct FriendSummaryHit {
 
 // 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720）。
 inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
-// 对齐 PR #828：放宽好友互动总结关闭按钮 ROI 至 (1010, 78, 114, 130)，适配宽屏/裁剪偏移。
-inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 370.0, -282.0, 114.0, 130.0};
-inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 422.0, -237.0};
+// 覆盖 720p [1020..1180, 45..190]：同时兼容 PC/历史布局 (1062,123) 与移动端 16:9 布局 (1125,86)。
+inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 380.0, -315.0, 160.0, 145.0};
+inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 485.0, -274.0};
 
 // 动态定位「好友互动总结」弹窗右上角深圆底白 X 关闭按钮（物理像素坐标）。
 std::optional<Point> locate_friend_summary_close_button(const ImageView& frame_bgr,

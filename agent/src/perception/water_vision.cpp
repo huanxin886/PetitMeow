@@ -107,6 +107,82 @@ Image build_hud_valid_mask_small(int w, int h, bool bazaar_layout, const CoordMa
     return m;
 }
 
+Image build_pond_hud_valid_mask_small(int w, int h, const CoordMapper* mapper) {
+    Image m(w, h, 1, 255);
+    if (w <= 0 || h <= 0) {
+        return m;
+    }
+    int top_y = 0;
+    int tl_x = 0;
+    int tl_y = 0;
+    int br_x = 0;
+    int br_y = 0;
+    int cast_x = 0;
+    int cast_y = 0;
+    double fw = 1280.0;
+    double fh = 720.0;
+    double joy_cx_full = 266.0;
+    double joy_cy_full = 523.0;
+    double joy_r_full = 112.0;
+
+    if (mapper != nullptr) {
+        fw = static_cast<double>(std::max(1, mapper->frame_width()));
+        fh = static_cast<double>(std::max(1, mapper->frame_height()));
+        const double fx = static_cast<double>(w) / fw;
+        const double fy = static_cast<double>(h) / fh;
+        const Rect safe = mapper->safe_rect();
+        const double s = std::max(0.25, mapper->scale());
+
+        top_y = static_cast<int>(std::lround((safe.y + 90.0 * s) * fy));
+        tl_x = static_cast<int>(std::lround((safe.x + 335.0 * s) * fx));
+        tl_y = static_cast<int>(std::lround((safe.y + 245.0 * s) * fy));
+        br_x = static_cast<int>(std::lround((safe.right() - 320.0 * s) * fx));
+        br_y = static_cast<int>(std::lround((safe.bottom() - 200.0 * s) * fy));
+        cast_x = static_cast<int>(std::lround((safe.right() - 245.0 * s) * fx));
+        cast_y = static_cast<int>(std::lround((safe.bottom() - 275.0 * s) * fy));
+        // 对齐 coord_mapper.cpp joystick_center = {Anchor::BottomLeft, 266, -197}，按全图等比圆半径 112*s 遮罩摇杆本体。
+        joy_cx_full = static_cast<double>(safe.x) + 266.0 * s;
+        joy_cy_full = static_cast<double>(safe.bottom()) - 197.0 * s;
+        joy_r_full = 112.0 * s;
+    } else {
+        const double sx = static_cast<double>(w) / 1280.0;
+        const double sy = static_cast<double>(h) / 720.0;
+        top_y = static_cast<int>(std::lround(90.0 * sy));
+        tl_x = static_cast<int>(std::lround(335.0 * sx));
+        tl_y = static_cast<int>(std::lround(245.0 * sy));
+        br_x = static_cast<int>(std::lround(960.0 * sx));
+        br_y = static_cast<int>(std::lround(520.0 * sy));
+        cast_x = static_cast<int>(std::lround(1035.0 * sx));
+        cast_y = static_cast<int>(std::lround(445.0 * sy));
+    }
+
+    const double inv_fx = fw / static_cast<double>(w);
+    const double inv_fy = fh / static_cast<double>(h);
+    const double px_off = (w < static_cast<int>(std::lround(fw))) ? 0.5 : 0.0;
+    const double py_off = (h < static_cast<int>(std::lround(fh))) ? 0.5 : 0.0;
+    const double joy_r2 = joy_r_full * joy_r_full;
+
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* r = m.row(y);
+        const double py_full = (static_cast<double>(y) + py_off) * inv_fy;
+        const double dy = py_full - joy_cy_full;
+        const double dy2 = dy * dy;
+        for (int x = 0; x < w; ++x) {
+            if (y < top_y || (y < tl_y && x < tl_x) ||
+                (y >= br_y && x >= br_x) || (y >= cast_y && x >= cast_x)) {
+                r[x] = 0;
+                continue;
+            }
+            const double px_full = (static_cast<double>(x) + px_off) * inv_fx;
+            const double dx = px_full - joy_cx_full;
+            if (dx * dx + dy2 <= joy_r2) {
+                r[x] = 0;
+            }
+        }
+    }
+    return m;
+}
+
 Image upscale_water_mask(const ImageView& mask_small, int dst_w, int dst_h) {
     if (mask_small.empty() || dst_w <= 0 || dst_h <= 0) {
         return {};

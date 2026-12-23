@@ -1697,8 +1697,8 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
     {
         const auto def_cfg = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def_cfg.error.empty());
-        EXPECT_FALSE(def_cfg.enable_sprint);
-        EXPECT_FALSE(def_cfg.fishing.enable_sprint);
+        EXPECT_TRUE(def_cfg.enable_sprint);
+        EXPECT_TRUE(def_cfg.fishing.enable_sprint);
 
         const auto on_cfg = PondFishingConfig::from_json(R"({"enable_sprint":true,"patrol_minutes":5,"use_onnx":false})");
         EXPECT_TRUE(on_cfg.error.empty());
@@ -2602,12 +2602,14 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
     EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 365.0, 1e-6);
-    EXPECT_NEAR(def.tuning.cruise_step_s, 0.04, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 250.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_cy_720, 590.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 280.0, 1e-6);
+    EXPECT_NEAR(def.tuning.cruise_step_s, 0.18, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
-    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.15, 1e-6);
+    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.65, 1e-6);
+    EXPECT_FALSE(def.nn_white_line_fast_path);
 
     const auto flat = PondFishingConfig::from_json(
         R"({"water_watch_slice_ms":30,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");

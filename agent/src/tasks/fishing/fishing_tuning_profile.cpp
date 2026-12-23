@@ -93,48 +93,6 @@ void parse_pier_tuning(TaskProfileView sec, PierBypassTuningConfig& dst) {
         sec.read_double("v037_micro_sweep_step_720", dst.v037_micro_sweep_step_720, 6.0, 30.0);
 }
 
-void parse_pond_tuning(TaskProfileView sec, PondTuningConfig& dst) {
-    if (!sec.valid()) return;
-    dst.hot_reload_interval_s = sec.read_double("hot_reload_interval_s", dst.hot_reload_interval_s, 0.5, 30.0);
-    dst.water_watch_enabled = sec.read_bool("water_watch_enabled", dst.water_watch_enabled);
-    dst.water_watch_slice_ms = sec.read_int("water_watch_slice_ms", dst.water_watch_slice_ms, 20, 200);
-    dst.water_watch_min_score = sec.read_double("water_watch_min_score", dst.water_watch_min_score, 10.0, 120.0);
-    dst.water_watch_false_brake_cooldown_s =
-        sec.read_double("water_watch_false_brake_cooldown_s", dst.water_watch_false_brake_cooldown_s, 0.2, 10.0);
-    dst.water_watch_confirm_fail_cooldown_s =
-        sec.read_double("water_watch_confirm_fail_cooldown_s", dst.water_watch_confirm_fail_cooldown_s, 0.2, 10.0);
-    dst.water_watch_during_guide_back =
-        sec.read_bool("water_watch_during_guide_back", dst.water_watch_during_guide_back);
-    dst.allow_fish_during_turn = sec.read_bool("allow_fish_during_turn", dst.allow_fish_during_turn);
-    dst.prefer_closest_fish = sec.read_bool("prefer_closest_fish", dst.prefer_closest_fish);
-    dst.skip_confirm_when_still = sec.read_bool("skip_confirm_when_still", dst.skip_confirm_when_still);
-    dst.direct_turn_to_fish_on_sight = sec.read_bool("direct_turn_to_fish_on_sight", dst.direct_turn_to_fish_on_sight);
-    dst.confirm_min_score = sec.read_double("confirm_min_score", dst.confirm_min_score, 20.0, 95.0);
-    dst.confirm_match_radius_720 =
-        sec.read_double("confirm_match_radius_720", dst.confirm_match_radius_720, 60.0, 260.0);
-    dst.turn_to_fish_mag = sec.read_double("turn_to_fish_mag", dst.turn_to_fish_mag, 0.35, 0.90);
-    dst.corner_red_sidestep_ms = sec.read_int("corner_red_sidestep_ms", dst.corner_red_sidestep_ms, 0, 400);
-    dst.wl_min_fish_cy_720 = sec.read_double("wl_min_fish_cy_720", dst.wl_min_fish_cy_720, 95.0, 360.0);
-    dst.wl_max_fish_dist_720 = sec.read_double("wl_max_fish_dist_720", dst.wl_max_fish_dist_720, 120.0, 420.0);
-    dst.confirm_settle_moving_s = sec.read_double("confirm_settle_moving_s", dst.confirm_settle_moving_s, 0.04, 0.40);
-    dst.confirm_settle_still_s = sec.read_double("confirm_settle_still_s", dst.confirm_settle_still_s, 0.02, 0.40);
-    dst.post_move_lost_recoveries = sec.read_int("post_move_lost_recoveries", dst.post_move_lost_recoveries, 1, 15);
-    dst.skip_pitch_after_catch_if_fish =
-        sec.read_bool("skip_pitch_after_catch_if_fish", dst.skip_pitch_after_catch_if_fish);
-    dst.post_fish_pitch_passes = sec.read_int("post_fish_pitch_passes", dst.post_fish_pitch_passes, 0, 3);
-    dst.cruise_step_s = sec.read_double("cruise_step_s", dst.cruise_step_s, 0.0, 1.5);
-    dst.wl_fast_bite_timeout_s = sec.read_double("wl_fast_bite_timeout_s", dst.wl_fast_bite_timeout_s, 5.0, 40.0);
-    dst.fast_bite = sec.read_bool("fast_bite", dst.fast_bite);
-    dst.allow_visual_toast_catch_fallback =
-        sec.read_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
-    dst.post_reel_wait_s = sec.read_double("post_reel_wait_s", dst.post_reel_wait_s, 0.15, 2.5);
-    // 先读规范键，再读历史别名（仓库内置 fishing.json 不写别名；合并对象中出现别名说明上层热更/覆写显式设置了它）。
-    dst.running_mode = sec.read_bool("running_mode", dst.running_mode);
-    dst.running_mode_target_laps = sec.read_int("running_mode_target_laps", dst.running_mode_target_laps, 0, 100);
-    dst.running_mode = sec.read_bool("patrol_only", dst.running_mode);
-    dst.running_mode_target_laps = sec.read_int("target_laps", dst.running_mode_target_laps, 0, 100);
-}
-
 void parse_white_line(TaskProfileView sec, WhiteLineTuningProfile& dst) {
     if (!sec.valid()) return;
     dst.dead_end_mode = normalize_dead_end_mode(sec.read_string("dead_end_mode", dst.dead_end_mode), dst.dead_end_mode);
@@ -408,7 +366,23 @@ FishingTuningProfile FishingTuningProfile::from_task_profile(const TaskProfile& 
     }
     out.schema_version = root.read_int("schema_version", 1, 1, 99);
     parse_pier_tuning(root.section("pier_tuning"), out.pier_tuning);
-    parse_pond_tuning(root.section("pond_tuning"), out.pond_tuning);
+    // 鱼塘基础调优与 44 项热调参统一经单真源解析器读取并记录越界钳制诊断。
+    if (const auto pt = root.section("pond_tuning"); pt.valid()) {
+        apply_pond_tuning_json_object(*pt.raw(), out.pond_tuning, &out.pond_parse_report,
+                                      /*read_tuning_file=*/false, /*prefer_legacy_alias_override=*/true);
+        apply_pond_hot_tuning_json(*pt.raw(), out.pond_hot_tuning, &out.pond_parse_report);
+    }
+    if (const auto pht = root.section("pond_hot_tuning"); pht.valid()) {
+        apply_pond_hot_tuning_json(*pht.raw(), out.pond_hot_tuning, &out.pond_parse_report);
+    }
+    for (const std::string_view sec_key : {"aim_tuning", "gate_tuning", "reel_tuning", "hot_tuning"}) {
+        if (const auto sub = root.section(sec_key); sub.valid()) {
+            apply_pond_hot_tuning_json(*sub.raw(), out.pond_hot_tuning, &out.pond_parse_report);
+        }
+    }
+    if (out.pond_parse_report.has_clamps()) {
+        log_pond_tuning_clamp_warnings(out.pond_parse_report, kFishingProfileRelPath);
+    }
     parse_white_line(root.section("white_line"), out.white_line);
     parse_white_line(root.section("pond_white_line"), out.pond_white_line);
     parse_bite_detect(root.section("bite_detect"), out.bite_detect);

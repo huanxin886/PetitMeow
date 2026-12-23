@@ -42,6 +42,7 @@ void overlay_non_default_pond_tuning(const PondTuningConfig& src, PondTuningConf
     cp_d(&PondTuningConfig::turn_to_fish_mag);
     cp_i(&PondTuningConfig::corner_red_sidestep_ms);
     cp_d(&PondTuningConfig::wl_min_fish_cy_720);
+    cp_d(&PondTuningConfig::wl_max_fish_cy_720);
     cp_d(&PondTuningConfig::wl_max_fish_dist_720);
     cp_d(&PondTuningConfig::confirm_settle_moving_s);
     cp_d(&PondTuningConfig::confirm_settle_still_s);
@@ -93,6 +94,7 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
       last_call_check_s(start_s),
       tuning(cfg_in.tuning),
       line_route_scope(ctx_in.resolver),
+      pond_hot_tuning_scope(&hot_tuning),
       tuning_file_path(tuning.tuning_file),
       funnel_bind(&funnel, "pond"),
       route_metrics(ctx_in, "PetitInlandLakeFishing"),
@@ -311,6 +313,8 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
 
     // 优先级：C++ 默认值 < task_profiles/fishing.json < 外部调试文件 < 单次任务 inline 参数。
     PondTuningConfig next{};
+    PondHotTuningProfile next_hot{};
+    PondTuningParseReport parse_report{};
     if (ctx.resolver != nullptr) {
         line_route_scope.refresh(ctx.resolver);
         const auto prof = load_fishing_tuning_profile(ctx.resolver);
@@ -318,6 +322,8 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
             nav_profile = prof->pond_nav;
             if (prof->has_data) {
                 next = prof->pond_tuning;
+                next_hot = prof->pond_hot_tuning;
+                parse_report = prof->pond_parse_report;
             }
         }
         profile_last_fp = std::move(cur_profile_fp);
@@ -329,7 +335,7 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         constexpr std::size_t kMaxPondTuningFileBytes = 256u * 1024u;
         std::string file_text;
         if (common::read_bounded_file(tuning_file_path, kMaxPondTuningFileBytes, file_text) &&
-            apply_pond_tuning_json_text(file_text, next)) {
+            apply_pond_tuning_json_text(file_text, next, &next_hot, &parse_report)) {
             tuning_last_mtime = file_mtime;
             has_tuning_mtime = true;
             loaded_file = true;
@@ -337,13 +343,22 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
     }
 
     overlay_non_default_pond_tuning(cfg.tuning, next);
+    if (cfg.nn_white_line_fast_path) {
+        next_hot.nn_white_line_fast_path = true;
+    }
     if (cfg.tuning.has_inline_override && !cfg.tuning.inline_override_json.empty()) {
-        (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next);
+        (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next, &next_hot, &parse_report);
     }
     next.tuning_file = tuning_file_path;
     next.has_inline_override = cfg.tuning.has_inline_override;
     next.inline_override_json = cfg.tuning.inline_override_json;
     tuning = std::move(next);
+    hot_tuning = next_hot;
+    (void)pond_hot_tuning_scope.update(&hot_tuning);
+
+    if (parse_report.has_clamps()) {
+        detail::emit_warn(ctx, parse_report.format_clamp_warnings());
+    }
 
     if (ctx.log && (loaded_file || (profile_changed && !force))) {
         ctx.log("[POND][HOT_RELOAD] 已热重载调优配置: " +
@@ -352,7 +367,9 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " slice=" + std::to_string(tuning.water_watch_slice_ms) + "ms" +
                 " min_sc=" + std::to_string(static_cast<int>(std::lround(tuning.water_watch_min_score))) +
                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
+                " max_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_cy_720))) +
                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720))) +
+                " nn_fast=" + std::string(hot_tuning.nn_white_line_fast_path ? "1" : "0") +
                 " closest=" + std::string(tuning.prefer_closest_fish ? "1" : "0") +
                 " bite=" + std::to_string(static_cast<int>(std::lround(tuning.wl_fast_bite_timeout_s))) + "s" +
                 " vis_fb=" + std::string(tuning.allow_visual_toast_catch_fallback ? "1" : "0") + ")");

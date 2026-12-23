@@ -5,10 +5,14 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 #include "petit/bite_detector.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/common/runtime/task_profile.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks_v2.hpp"
@@ -172,12 +176,98 @@ struct CoastalAvoidProfile {
     double dock_inland_grass_cap = 0.45;
 };
 
+// Shift Left 配置自检报告：记录每一次超出安全边界的字段钳制，杜绝静默钳制掩盖配置错误。
+struct PondTuningClampDiagnostic {
+    std::string key;
+    double raw_value = 0.0;
+    double clamped_value = 0.0;
+    double min_value = 0.0;
+    double max_value = 0.0;
+};
+
+struct PondTuningParseReport {
+    int applied_count = 0;
+    std::vector<PondTuningClampDiagnostic> clamped;
+
+    void record_applied(std::string_view key,
+                        bool was_clamped,
+                        const PondTuningClampDiagnostic* diag = nullptr);
+    [[nodiscard]] bool has_clamps() const noexcept { return !clamped.empty(); }
+    [[nodiscard]] std::string format_clamp_warnings() const;
+};
+
+// 全链路鱼塘热调参配置（44 项通用字段：瞄准 / 镜头平移 / 收心放竿 / 白线门控 / 拐角脱困 / 收线拍频）。
+// 对应 data/task_profiles/fishing.json:pond_hot_tuning（同时兼容 aim_tuning / gate_tuning / reel_tuning / hot_tuning 嵌套覆盖）；
+// 保持纯 POD 布局以支持零开销热路径纯指针 TLS 访问与 MinGW TLS 销毁安全。
+struct PondHotTuningProfile {
+    // 1. 进瞄首帧、镜头平移重标定与护栏（9 项）
+    double first_snap_pred_max_720 = 120.0;
+    double camera_shift_pred_max_720 = 260.0;
+    double camera_shift_bob_max_720 = 340.0;
+    double first_snap_retry_window_s = 0.55;
+    double dragged_red_pullback_wait_ms = 75.0;   // 近鱼拖红 3 段内收后等待 >=2 渲染帧再复检红球
+    double bobber_jump_filter_px_720 = 300.0;     // 过滤单帧跳入右侧 HUD 区的红圈误检跳变
+    double near_clamp_soft_retry_dist_720 = 0.0;  // 0.0 禁用近岸 clamped 二次复瞄，压低无效耗时
+    double cast_hold_before_drag_s = 0.22;        // 按下抛竿后首帧检圈前等待时长（秒）
+    double first_jump_glide_guard_s = 0.50;       // 满幅裁剪首跳物理滑行保护窗（秒），防误触发可达性预判/顶边早退
+
+    // 2. 实线收心微调与松手距离门控（10 项）
+    double solid_zero_nudge_max_dist_720 = 44.0;
+    double solid_zero_nudge_low_conf_dist_720 = 32.0;
+    double solid_one_nudge_max_dist_720 = 54.0;
+    double solid_wide_max_dist_720 = 72.0;
+    double solid_edge_saturated_max_dist_720 = 62.0; // 顶边饱和高置信放行上限（贴合 123x90 椭圆白圈半宽）
+    double solid_inner_edge_max_dist_720 = 98.0;     // 贴岸近脚鱼内限饱和高置信实线放行上限
+    double solid_dead_center_min_conf = 0.50;        // 死心贴鱼实线最低置信，防误超时
+    double solid_confirm_sleep_ms = 36.0;            // 实线 2 帧确认帧间隔（>1 渲染帧 33.3ms）
+    bool allow_outer_solid_frame1_seed = true;       // 外层已稳停高置信实线直接计为第 1 帧
+    int verify_max_passes = 7;
+
+    // 3. 白线单岸可达包络、预转向物理模型与拐角脱困（21 项）
+    double side_level_max_dx_wl_720 = 280.0;
+    double upper_bank_min_cy_720 = 195.0;            // 通用上沿补偿带最低 Y（普适各池塘）
+    double upper_bank_same_side_max_dist_720 = 255.0;
+    double upper_bank_default_max_dist_720 = 240.0;
+    double lower_bank_max_cy_720 = 630.0;            // 通用下沿补偿带最高 Y（普适各池塘）
+    double corner_wrong_side_block_heading_deg = 50.0; // 切向偏角超限时屏蔽异侧鱼，优先停步转正镜头再抛竿
+    double opposite_side_max_dx_720 = 55.0;          // 直道保水反侧最大横向偏移，拦截跨堤红球鱼且不误伤近中线水鱼
+    double pre_cast_turn_min_mag = 0.54;             // 抛竿前身体原地轻转幅值，防跨步前冲
+    double pre_cast_turn_large_dur_s = 0.160;        // 大偏角 (>65°) 抛竿前原地转向脉冲时长（秒）
+    double pre_cast_turn_settle_s = 0.040;           // 抛竿前转身后姿态稳定等待时长（秒）
+    double sector_clamp_realign_min_deg = 22.0;      // 限幅后基于实测初始白圈判定扇区偏角错位重试的最小夹角（度）
+    double inner_blind_zone_max_dist_720 = 168.0;    // 贴岸内盲环判定阈值（略低于 173px 最小抛距）
+    bool enable_sector_clamp_realign = true;         // 限幅后闭环单次朝鱼转正自愈开关（每鱼至多 1 次）
+    int corner_bounce_forward_steps = 3;
+    double corner_bounce_cooldown_s = 2.0;
+    double corner_bounce_escape_step_s = 0.32;
+    int corner_turn_post_steps = 2;                  // 保持 >=2 步走出拐角顶点，杜绝 1 步即叠转 180°
+    double corner_turn_cooldown_s = 0.65;            // 保持 0.65s 转镜冷却，消除连续 180° 翻转振荡
+    double corner_defer_max_heading_err_deg = 55.0;  // 仅切向偏角 <=55° 时允许为前方预警鱼暂缓转镜
+    bool clamp_turn_strict_water_side = false;       // 关闭过严法线钳制，防斜角真鱼误扭转
+    bool nn_white_line_fast_path = false;            // 低配防卡顿选项：true 时直道优先纯神经白线直通，false 默认走完整 CV+NN 融合保稳
+
+    // 4. 收线确认窗与普通鱼连点拍频（4 项）
+    double reel_confirm_min_s = 0.09;
+    double reel_confirm_fallback_s = 0.13;
+    double reel_pulse_hold_ms = 34.0;
+    double reel_pulse_gap_ms = 28.0;
+};
+
+static_assert(std::is_trivially_copyable_v<PondHotTuningProfile>,
+              "PondHotTuningProfile must stay trivially copyable for zero-overhead POD TLS access");
+static_assert(std::is_trivially_destructible_v<PondHotTuningProfile>,
+              "PondHotTuningProfile must stay trivially destructible for MinGW TLS safety");
+
+using PondHotTuning = PondHotTuningProfile;
+
 // 钓鱼全域热更新配置聚合（对应 data/task_profiles/fishing.json）。
 struct FishingTuningProfile {
     int schema_version = 1;
     bool has_data = false;
     PierBypassTuningConfig pier_tuning{};
     PondTuningConfig pond_tuning{};
+    PondHotTuningProfile pond_hot_tuning{};
+    PondTuningParseReport pond_parse_report{};
     WhiteLineTuningProfile white_line{};
     WhiteLineTuningProfile pond_white_line = WhiteLineTuningProfile::pond_defaults();
     BiteDetectProfile bite_detect{};
@@ -237,10 +327,61 @@ struct FlowerTuningProfile {
 void apply_white_line_tuning_profile(const WhiteLineTuningProfile& src,
                                      nav::WhiteLineNavConfig& dst);
 
-// 线程局部作用域绑定：供无 TaskContext 的纯函数（observe_route / route_motion_detail / coastal_avoid）零签名破坏读取热更参数。
+// 统一鱼塘调优与 44 项热调参单真源解析（支持扁平键与 pond_hot_tuning / aim_tuning / gate_tuning / reel_tuning / hot_tuning 嵌套覆盖，
+// 嵌套优先级高于扁平，所有越界字段统一钳制并写入 PondTuningParseReport 诊断报告）。
+void apply_pond_tuning_json_object(const JsonValue& obj,
+                                   PondTuningConfig& dst,
+                                   PondTuningParseReport* report = nullptr,
+                                   bool read_tuning_file = false,
+                                   bool prefer_legacy_alias_override = false);
+
+void apply_pond_hot_tuning_json(const JsonValue& root,
+                                PondHotTuningProfile& dst,
+                                PondTuningParseReport* report = nullptr);
+
+void apply_pond_tuning_root_json(const JsonValue& root,
+                                 PondTuningConfig& tuning_dst,
+                                 PondHotTuningProfile* hot_dst = nullptr,
+                                 PondTuningParseReport* report = nullptr,
+                                 bool read_tuning_file = false,
+                                 bool prefer_legacy_alias_override = false);
+
+// 将越界钳制报告以 WARN 级别写入全局统一日志器（无钳制时零开销空操作）。
+void log_pond_tuning_clamp_warnings(const PondTuningParseReport& report,
+                                    std::string_view source = "task_profiles/fishing.json");
+
+// 线程局部作用域绑定：供无 TaskContext 的纯函数（observe_route / route_motion_detail / coastal_avoid / 鱼塘热调参）零签名破坏读取热更参数。
 [[nodiscard]] bool has_active_line_route_profile() noexcept;
 [[nodiscard]] const LineRouteProfile& active_line_route_profile() noexcept;
 [[nodiscard]] const CoastalAvoidProfile& active_coastal_avoid_profile() noexcept;
+[[nodiscard]] bool has_active_pond_hot_tuning() noexcept;
+[[nodiscard]] const PondHotTuningProfile& active_pond_hot_tuning() noexcept;
+
+class ScopedPondHotTuningProfile {
+public:
+    explicit ScopedPondHotTuningProfile(const PondHotTuningProfile* profile) noexcept;
+    explicit ScopedPondHotTuningProfile(const ResourceResolver* resolver);
+    ScopedPondHotTuningProfile(const ScopedPondHotTuningProfile&) = delete;
+    ScopedPondHotTuningProfile& operator=(const ScopedPondHotTuningProfile&) = delete;
+    ~ScopedPondHotTuningProfile() noexcept;
+
+    // 就地更新当前栈顶作用域绑定的热调参指针（跨线程或非栈顶时返回 false 以防破坏内层视图）。
+    bool update(const PondHotTuningProfile* profile) noexcept;
+    // 会话期热重载触发时刷新已绑定快照与线程局部指针。
+    bool refresh(const ResourceResolver* resolver);
+
+private:
+    std::shared_ptr<const FishingTuningProfile> owned_;
+    const PondHotTuningProfile* installed_ = nullptr;
+    const PondHotTuningProfile* prev_ = nullptr;
+    ScopedPondHotTuningProfile* prev_scope_ = nullptr;
+    ScopedPondHotTuningProfile* child_scope_ = nullptr;
+    std::thread::id owner_thread_{};
+    bool active_ = false;
+};
+
+using ScopedPondHotTuningForTest = ScopedPondHotTuningProfile;
+using ScopedPondHotTuningGuard = ScopedPondHotTuningProfile;
 
 class ScopedLineRouteProfile {
 public:

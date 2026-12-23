@@ -374,10 +374,24 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
     const int hh = std::max(90, frame_bgr.height() / 2);
     const Image half = resize(to_bgr24(frame_bgr).view(), hw, hh, InterpMode::Area);
     const Image hsv = bgr_to_hsv(half.view());
-    const Image hud_valid = build_hud_valid_mask_small(hw, hh, /*bazaar_layout=*/false, &mapper);
+    Image hud_valid = build_hud_valid_mask_small(hw, hh, /*bazaar_layout=*/false, &mapper);
 
     const bool ai_ready = (reticle_ai != nullptr && reticle_ai->ready());
     const double s_ui = std::max(0.25, mapper.scale());
+    // 额外屏蔽右侧中下区鱼竿图标/操作按钮带（x >= right-200px, y >= top+270px），
+    // 防止鱼竿按钮自带的红白浮漂图标（如 720p (1160,416)）被红圈分支误检为陆地红圈。
+    {
+        const double hx_scale = static_cast<double>(hw) / static_cast<double>(std::max(1, frame_bgr.width()));
+        const double hy_scale = static_cast<double>(hh) / static_cast<double>(std::max(1, frame_bgr.height()));
+        const Rect safe_full = mapper.safe_rect();
+        const int r_hud_x0 = std::clamp(
+            static_cast<int>(std::floor((safe_full.right() - 200.0 * s_ui) * hx_scale)), 0, hw);
+        const int r_hud_y0 = std::clamp(
+            static_cast<int>(std::floor((safe_full.y + 270.0 * s_ui) * hy_scale)), 0, hh);
+        for (int y = r_hud_y0; y < hh; ++y) {
+            std::fill_n(hud_valid.row(y) + r_hud_x0, hw - r_hud_x0, std::uint8_t{0});
+        }
+    }
     const double to_720_x = (static_cast<double>(frame_bgr.width()) / static_cast<double>(hw)) / s_ui;
     const double to_720_y = (static_cast<double>(frame_bgr.height()) / static_cast<double>(hh)) / s_ui;
     const double area_to_720 = to_720_x * to_720_y;

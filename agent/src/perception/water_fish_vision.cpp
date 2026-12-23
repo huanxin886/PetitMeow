@@ -99,7 +99,8 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                                                      double player_y_720,
                                                      double conf_fish = 0.18,
                                                      double conf_gold = 0.24,
-                                                     const ImageView& exclusion_mask_small = {}) {
+                                                     const ImageView& exclusion_mask_small = {},
+                                                     bool pond_circular_joystick = false) {
     if (water_mask_small.empty() || water_mask_small.channels() != 1) {
         return {};
     }
@@ -143,7 +144,7 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
     return filter_onnx_fish_boxes(frame_bgr, mapper, boxes, water_mask_small, pier_mask_small,
                                   exclude_xy, target_quality, min_y_720, max_y_720,
                                   water_tol_px_720, strict_water_inside, bazaar_layout, player_y_720,
-                                  exclusion_mask_small);
+                                  exclusion_mask_small, pond_circular_joystick);
 }
 
 // 从水域掩膜副本中扣除单通道排斥掩膜（自动对齐尺寸），不修改入参。
@@ -398,7 +399,8 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
                                                bool strict_water_inside,
                                                bool bazaar_layout,
                                                double player_y_720,
-                                               const ImageView& exclusion_mask_small) {
+                                               const ImageView& exclusion_mask_small,
+                                               bool pond_circular_joystick) {
     std::vector<FishShadow> out;
     if (boxes.empty() || frame_bgr.empty() || water_mask_small.empty() || water_mask_small.channels() != 1) {
         return out;
@@ -411,7 +413,9 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
     const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, player_y_720);
     const int fw = frame_bgr.width();
     const int fh = frame_bgr.height();
-    const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, bazaar_layout, &mapper);
+    const Image hud_valid = pond_circular_joystick
+                                ? build_pond_hud_valid_mask_small(kWorkW, kWorkH, &mapper)
+                                : build_hud_valid_mask_small(kWorkW, kWorkH, bazaar_layout, &mapper);
 
     const std::vector<float> dist_to_water = compute_edt_l2(water_mask_small);
 
@@ -575,7 +579,8 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
                                       opts.min_y_720, opts.max_y_720,
                                       water_tol_px_720, opts.strict_water_inside,
                                       opts.bazaar_layout, opts.player_y_720,
-                                      opts.non_fish_exclusion_mask);
+                                      opts.non_fish_exclusion_mask,
+                                      opts.pond_circular_joystick);
     if (!opts.route_exclusion_mask.empty() && opts.route_exclusion_mask.channels() == 1 && !out.empty()) {
         const int fw = std::max(1, frame_bgr.width());
         const int fh = std::max(1, frame_bgr.height());
@@ -1057,7 +1062,8 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
                                                 opts.min_y_720, opts.max_y_720,
                                                 opts.water_tol_px_720, /*strict_water_inside=*/false,
                                                 /*bazaar_layout=*/false, /*player_y_720=*/410.0,
-                                                opts.conf_fish, opts.conf_gold);
+                                                opts.conf_fish, opts.conf_gold, {},
+                                                /*pond_circular_joystick=*/true);
         }
 
         std::vector<FishShadow> pass_out;
