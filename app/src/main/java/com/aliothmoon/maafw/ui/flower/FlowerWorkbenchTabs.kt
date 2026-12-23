@@ -1,10 +1,5 @@
 package com.aliothmoon.maafw.ui.flower
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
-import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,48 +17,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import com.aliothmoon.maafw.ui.components.MaaButton
-import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,24 +53,18 @@ import com.aliothmoon.maafw.flower.BoundaryMode
 import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
 import com.aliothmoon.maafw.flower.FlowerCatalog
 import com.aliothmoon.maafw.flower.FlowerColorId
+import com.aliothmoon.maafw.flower.FlowerColorSwatch
 import com.aliothmoon.maafw.flower.FlowerDetailEntry
 import com.aliothmoon.maafw.flower.FlowerFamilyId
-import com.aliothmoon.maafw.flower.FlowerHybrid
+import com.aliothmoon.maafw.flower.FlowerPlantCell
 import com.aliothmoon.maafw.flower.FlowerRecipe
-import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
-import com.aliothmoon.maafw.flower.GardenEvaluation
-import com.aliothmoon.maafw.flower.GardenEvaluationOptions
 import com.aliothmoon.maafw.flower.MAX_FLOWER_STOCK
-import com.aliothmoon.maafw.flower.QuantityMode
-import com.aliothmoon.maafw.flower.SolveMultiRecipeParams
-import com.aliothmoon.maafw.flower.SolveMultiRecipeResult
 import com.aliothmoon.maafw.flower.SolveObjective
 import com.aliothmoon.maafw.flower.SpaceMode
-import com.aliothmoon.maafw.flower.YieldEstimate
 import com.aliothmoon.maafw.flower.YieldEstimationMethod
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.handbook.HandbookFlowerIcon
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,47 +95,63 @@ internal fun PlannerTabContent(
     onToggleBlockedCell: (Int, Int) -> Unit,
     solving: Boolean,
     solvedBundle: SolvedUiBundle?,
+    details: Map<String, FlowerDetailEntry>,
     onCopyPlacementJson: () -> Unit,
 ) {
+    val representativeColor = remember(selectedFamily) {
+        resolveFamilyRepresentativeColor(selectedFamily)
+    }
+    val primaryTargetColor = remember(familyRecipes, selectedRecipeIds, representativeColor) {
+        familyRecipes.firstOrNull { it.id in selectedRecipeIds }?.result ?: representativeColor
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = stringResource(R.string.flower_workbench_step_family)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    FlowerCatalog.FAMILIES.forEach { family ->
-                        FilterChip(
-                            selected = family == selectedFamily,
-                            onClick = { onSelectFamily(family) },
-                            label = { Text(family.zhName) },
-                        )
-                    }
-                }
+            SectionCard(
+                title = stringResource(R.string.flower_workbench_step_family),
+                leading = {
+                    FlowerVariantBadgeIcon(
+                        familyId = selectedFamily,
+                        colorId = representativeColor,
+                        size = 24.dp,
+                        details = details,
+                    )
+                },
+            ) {
+                FlowerFamilySelectorChips(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = onSelectFamily,
+                    details = details,
+                )
             }
         }
 
         item {
-            SectionCard(title = stringResource(R.string.flower_workbench_step_recipe)) {
+            SectionCard(
+                title = stringResource(R.string.flower_workbench_step_recipe),
+                leading = {
+                    FlowerVariantBadgeIcon(
+                        familyId = selectedFamily,
+                        colorId = primaryTargetColor,
+                        size = 24.dp,
+                        details = details,
+                    )
+                },
+            ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     familyRecipes.forEach { recipe ->
-                        val selected = recipe.id in selectedRecipeIds
-                        val swatch = FlowerCatalog.getSwatch(recipe.result)
-                        val targetName = FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.result)
-                        val p1 = FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.parentA)
-                        val p2 = FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.parentB)
-                        FilterChip(
-                            selected = selected,
+                        FlowerRecipeFormulaChip(
+                            recipe = recipe,
+                            selected = recipe.id in selectedRecipeIds,
+                            details = details,
                             onClick = { onToggleRecipe(recipe) },
-                            leadingIcon = { ColorDot(bgHex = swatch.bgHex, sizeDp = 12) },
-                            label = { Text("$targetName ($p1+$p2)") },
                         )
                     }
                 }
@@ -314,47 +303,12 @@ internal fun PlannerTabContent(
                                     val cell = res.cells.getOrNull(idx)
                                     val comp = eval.spawnCompetition.getOrElse(idx) { 0 }
                                     val isSpawn = cell == null && !isBlocked && comp > 0
-                                    val swatch = cell?.let { FlowerCatalog.getSwatch(it.color) }
-                                    val bg = when {
-                                        isBlocked -> MaterialTheme.colorScheme.surfaceVariant
-                                        swatch != null -> Color(swatch.bgHex)
-                                        isSpawn -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                        else -> MaterialTheme.colorScheme.surface
-                                    }
-                                    val fg = when {
-                                        swatch != null -> Color(swatch.fgHex)
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    }
-                                    val borderColor = when {
-                                        isBlocked -> MaterialTheme.colorScheme.outline
-                                        swatch != null -> MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-                                        isSpawn -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(bg)
-                                            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
-                                            .clickable { onToggleBlockedCell(r, c) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        val label = when {
-                                            isBlocked -> "×"
-                                            cell != null -> FlowerCatalog.getFlowerZhColorName(cell.family, cell.color).take(2)
-                                            isSpawn -> "·"
-                                            else -> ""
-                                        }
-                                        Text(
-                                            text = label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (cell != null) FontWeight.Bold else FontWeight.Normal,
-                                            color = fg,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Clip,
-                                        )
-                                    }
+                                    GardenGridCell(
+                                        cell = cell,
+                                        isBlocked = isBlocked,
+                                        isSpawn = isSpawn,
+                                        onClick = { onToggleBlockedCell(r, c) },
+                                    )
                                 }
                             }
                         }
@@ -409,12 +363,122 @@ internal fun PlannerTabContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** 计算排阵模拟格子的花色描边：极亮色与暗色主题下的极暗色自动兜底对比度。 */
+internal fun resolveGardenSwatchBorderColor(
+    swatch: FlowerColorSwatch,
+    isDarkSurface: Boolean,
+    outlineColor: Color,
+): Color {
+    val baseColor = Color(swatch.bgHex)
+    if (baseColor.luminance() > 0.85f) {
+        return outlineColor.copy(alpha = 0.55f)
+    }
+    if (isDarkSurface && baseColor.luminance() < 0.15f) {
+        val accentColor = swatch.accentHex?.let(::Color)
+        return if (accentColor != null && accentColor.luminance() >= 0.15f) {
+            accentColor.copy(alpha = 0.78f)
+        } else {
+            outlineColor.copy(alpha = 0.65f)
+        }
+    }
+    return baseColor.copy(alpha = 0.72f)
+}
+
+/** 排阵模拟单个格子：已种植格保留色板淡底并渲染真实花朵图标，离线无缝回退为实色块与 2 字色名。 */
+@Composable
+private fun GardenGridCell(
+    cell: FlowerPlantCell?,
+    isBlocked: Boolean,
+    isSpawn: Boolean,
+    onClick: () -> Unit,
+) {
+    val swatch = remember(cell) { cell?.let { FlowerCatalog.getSwatch(it.color) } }
+    val shape = RoundedCornerShape(7.dp)
+    val bgBrush = when {
+        isBlocked -> SolidColor(MaterialTheme.colorScheme.surfaceVariant)
+        swatch != null -> flowerSwatchBrush(swatch = swatch, alpha = 0.28f)
+        isSpawn -> SolidColor(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+        else -> SolidColor(MaterialTheme.colorScheme.surface)
+    }
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val borderColor = when {
+        isBlocked -> MaterialTheme.colorScheme.outline
+        swatch != null -> resolveGardenSwatchBorderColor(
+            swatch = swatch,
+            isDarkSurface = isDarkSurface,
+            outlineColor = MaterialTheme.colorScheme.outline,
+        )
+        isSpawn -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(shape)
+            .background(bgBrush)
+            .border(1.dp, borderColor, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (cell != null && swatch != null && !isBlocked) {
+            val colorNameZh = remember(cell) {
+                FlowerCatalog.getFlowerZhColorName(cell.family, cell.color)
+            }
+            val fullName = remember(cell) {
+                FlowerCatalog.getFlowerIconName(cell.family, cell.color)
+            }
+            HandbookFlowerIcon(
+                familyId = cell.family.id,
+                familyNameZh = cell.family.zhName,
+                colorId = cell.color.id,
+                colorNameZh = colorNameZh,
+                size = 26.dp,
+                contentDescription = fullName,
+                fallback = {
+                    // 离线或加载中时用实色色板承托原版高对比度 2 字色名，避免淡底配白字不可读且在大字号下留足边距
+                    Box(
+                        modifier = Modifier
+                            .requiredSize(34.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(flowerSwatchBrush(swatch = swatch, alpha = 1f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = colorNameZh.take(2),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(swatch.fgHex),
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
+                },
+            )
+        } else {
+            val label = when {
+                isBlocked -> "×"
+                isSpawn -> "·"
+                else -> ""
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun StockTabContent(
     selectedFamily: FlowerFamilyId,
     onSelectFamily: (FlowerFamilyId) -> Unit,
     inventory: Map<String, Int>,
+    details: Map<String, FlowerDetailEntry>,
     onUpdateInventory: (FlowerFamilyId, FlowerColorId, Int) -> Unit,
     onOpenRecipeInPlanner: (FlowerRecipe) -> Unit,
 ) {
@@ -454,9 +518,15 @@ internal fun StockTabContent(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            FlowerVariantBadgeIcon(
+                                familyId = rec.family,
+                                colorId = rec.result,
+                                size = 32.dp,
+                                details = details,
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     "$famName · $targetName",
@@ -480,18 +550,11 @@ internal fun StockTabContent(
 
         item {
             SectionCard(title = stringResource(R.string.flower_workbench_stock_input_title)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    FlowerCatalog.FAMILIES.forEach { family ->
-                        FilterChip(
-                            selected = family == selectedFamily,
-                            onClick = { onSelectFamily(family) },
-                            label = { Text(family.zhName) },
-                        )
-                    }
-                }
+                FlowerFamilySelectorChips(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = onSelectFamily,
+                    details = details,
+                )
                 Spacer(Modifier.height(8.dp))
                 groupedTiers.forEach { (gen, pairs) ->
                     Text(
@@ -507,7 +570,7 @@ internal fun StockTabContent(
                     pairs.forEach { (colorId, _) ->
                         val key = FlowerCatalog.flowerKey(selectedFamily, colorId)
                         val qty = inventory[key] ?: 0
-                        val swatch = FlowerCatalog.getSwatch(colorId)
+                        val hasStock = qty > 0
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -516,13 +579,26 @@ internal fun StockTabContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ColorDot(bgHex = swatch.bgHex, sizeDp = 14)
+                                FlowerVariantBadgeIcon(
+                                    familyId = selectedFamily,
+                                    colorId = colorId,
+                                    size = 32.dp,
+                                    dimmed = !hasStock,
+                                    details = details,
+                                )
                                 Text(
-                                    FlowerCatalog.getFlowerZhColorName(selectedFamily, colorId),
+                                    text = FlowerCatalog.getFlowerZhColorName(selectedFamily, colorId),
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (hasStock) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (hasStock) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 )
                             }
                             StepperControl(
@@ -540,123 +616,10 @@ internal fun StockTabContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HandbookTabContent(
-    selectedFamily: FlowerFamilyId,
-    onSelectFamily: (FlowerFamilyId) -> Unit,
-    inventory: Map<String, Int>,
-    details: Map<String, FlowerDetailEntry>,
-) {
-    val groupedTiers = remember(selectedFamily) {
-        FlowerCatalog.getFamilyColorTiers(selectedFamily)
-            .groupBy { it.second }
-            .toSortedMap()
-    }
-    val stages = remember(selectedFamily, inventory) {
-        FlowerBoardAndJournal.unlockStages(FlowerCatalog.getFamilyRecipes(selectedFamily), inventory)
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            SectionCard(title = stringResource(R.string.flower_workbench_select_family)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    FlowerCatalog.FAMILIES.forEach { family ->
-                        FilterChip(
-                            selected = family == selectedFamily,
-                            onClick = { onSelectFamily(family) },
-                            label = { Text(family.zhName) },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (stages.isNotEmpty()) {
-            item {
-                val listSep = stringResource(R.string.flower_workbench_list_sep)
-                SectionCard(title = stringResource(R.string.flower_workbench_unlock_path_title_fmt, stages.size)) {
-                    stages.forEachIndexed { idx, stageRecipes ->
-                        val targetNames = stageRecipes.map { r ->
-                            FlowerCatalog.getFlowerZhColorName(r.family, r.result)
-                        }.distinct()
-                        Text(
-                            text = stringResource(
-                                R.string.flower_workbench_unlock_stage_fmt,
-                                idx + 1,
-                                targetNames.joinToString(listSep),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-        }
-
-        items(groupedTiers.entries.toList()) { (gen, pairs) ->
-            SectionCard(
-                title = if (gen == 0) {
-                    stringResource(R.string.flower_workbench_base_handbook)
-                } else {
-                    stringResource(R.string.flower_workbench_gen_handbook_fmt, gen)
-                },
-            ) {
-                pairs.forEachIndexed { idx, (colorId, _) ->
-                    if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                    val swatch = FlowerCatalog.getSwatch(colorId)
-                    val detail = FlowerCatalog.lookupDetail(details, selectedFamily, colorId)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ColorDot(bgHex = swatch.bgHex, sizeDp = 16)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = detail?.name ?: FlowerCatalog.getFlowerIconName(selectedFamily, colorId),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (detail != null) {
-                                val qualityText = stringResource(R.string.flower_workbench_quality_fmt, detail.quality)
-                                val priceSuffix = if (detail.price > 0) {
-                                    stringResource(R.string.flower_workbench_price_suffix_fmt, detail.price)
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = buildString {
-                                        append(qualityText)
-                                        append(priceSuffix)
-                                        if (detail.description.isNotBlank()) {
-                                            append(" · ")
-                                            append(detail.description.take(36))
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionCard(
+internal fun SectionCard(
     title: String,
+    leading: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Card(
@@ -665,11 +628,19 @@ private fun SectionCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (leading != null) {
+                    leading()
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             content()
         }
@@ -712,15 +683,4 @@ private fun StepperControl(
             Text("+")
         }
     }
-}
-
-@Composable
-private fun ColorDot(bgHex: Long, sizeDp: Int) {
-    Box(
-        modifier = Modifier
-            .size(sizeDp.dp)
-            .clip(CircleShape)
-            .background(Color(bgHex))
-            .border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
-    )
 }

@@ -5,70 +5,32 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import com.aliothmoon.maafw.ui.components.MaaButton
-import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.flower.BoundaryMode
 import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
@@ -77,22 +39,107 @@ import com.aliothmoon.maafw.flower.FlowerColorId
 import com.aliothmoon.maafw.flower.FlowerDetailEntry
 import com.aliothmoon.maafw.flower.FlowerFamilyId
 import com.aliothmoon.maafw.flower.FlowerHybrid
-import com.aliothmoon.maafw.flower.FlowerRecipe
 import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
 import com.aliothmoon.maafw.flower.GardenEvaluation
 import com.aliothmoon.maafw.flower.GardenEvaluationOptions
-import com.aliothmoon.maafw.flower.MAX_FLOWER_STOCK
 import com.aliothmoon.maafw.flower.QuantityMode
 import com.aliothmoon.maafw.flower.SolveMultiRecipeParams
 import com.aliothmoon.maafw.flower.SolveMultiRecipeResult
 import com.aliothmoon.maafw.flower.SolveObjective
 import com.aliothmoon.maafw.flower.SpaceMode
 import com.aliothmoon.maafw.flower.YieldEstimate
-import com.aliothmoon.maafw.flower.YieldEstimationMethod
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.Locale
+
+/**
+ * 模块级有序异步落盘协调器：独立于 Compose 生命周期运行，
+ * 串行合并最新快照写盘，杜绝快速编辑后立刻退出导致最后一次库存/收集变更丢失。
+ */
+private object FlowerWorkbenchPersistExecutor {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
+    private val ioMutex = Mutex()
+    private var pendingStore: FlowerWorkbenchStore? = null
+    private var pendingState: FlowerWorkbenchStore.PersistedState? = null
+    private var lastWrittenState: FlowerWorkbenchStore.PersistedState? = null
+    private var pendingGeneration: Long = 0L
+    private var flushedGeneration: Long = 0L
+    private var drainActive: Boolean = false
+
+    fun enqueue(store: FlowerWorkbenchStore, state: FlowerWorkbenchStore.PersistedState) {
+        val shouldStartDrain = synchronized(stateLock) {
+            if (pendingGeneration > flushedGeneration && pendingState == state && pendingStore === store) {
+                return
+            }
+            if (pendingGeneration == flushedGeneration && lastWrittenState == state) {
+                return
+            }
+            pendingStore = store
+            pendingState = state
+            pendingGeneration++
+            if (!drainActive) {
+                drainActive = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStartDrain) {
+            scope.launch { drainLoop() }
+        }
+    }
+
+    suspend fun loadLatest(store: FlowerWorkbenchStore): FlowerWorkbenchStore.PersistedState =
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                drainPendingLocked()
+                val loaded = store.loadState()
+                synchronized(stateLock) {
+                    if (pendingGeneration == flushedGeneration) {
+                        lastWrittenState = loaded
+                    }
+                }
+                loaded
+            }
+        }
+
+    private suspend fun drainLoop() {
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                drainPendingLocked()
+            }
+        }
+    }
+
+    private fun drainPendingLocked() {
+        while (true) {
+            val task = synchronized(stateLock) {
+                val targetStore = pendingStore
+                val targetState = pendingState
+                if (targetStore == null || targetState == null || pendingGeneration <= flushedGeneration) {
+                    drainActive = false
+                    return
+                }
+                Triple(targetStore, targetState, pendingGeneration)
+            }
+            val (targetStore, targetState, gen) = task
+            val savedOk = runCatching { targetStore.saveState(targetState).isSuccess }.getOrDefault(false)
+            synchronized(stateLock) {
+                if (gen > flushedGeneration) {
+                    flushedGeneration = gen
+                }
+                if (savedOk) {
+                    lastWrittenState = targetState
+                }
+            }
+        }
+    }
+}
 
 private enum class FlowerTab(@param:StringRes val labelRes: Int) {
     PLANNER(R.string.flower_workbench_tab_planner),
@@ -106,7 +153,7 @@ internal data class SolvedUiBundle(
     val yieldEstimate: YieldEstimate,
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FlowerWorkbenchScreen(
     onBack: () -> Unit,
@@ -142,23 +189,27 @@ fun FlowerWorkbenchScreen(
 
     var persistedState by remember { mutableStateOf(FlowerWorkbenchStore.PersistedState()) }
     var stateLoaded by remember { mutableStateOf(false) }
-    var persistedVersion by remember { mutableIntStateOf(0) }
+    var hasLocalEdits by remember { mutableStateOf(false) }
     var flowerDetails by remember { mutableStateOf<Map<String, FlowerDetailEntry>>(emptyMap()) }
 
     LaunchedEffect(store) {
         val (loadedState, loadedDetails) = withContext(Dispatchers.IO) {
-            store.loadState() to store.loadDetails()
+            FlowerWorkbenchPersistExecutor.loadLatest(store) to store.loadDetails()
         }
         persistedState = loadedState
         flowerDetails = loadedDetails
         stateLoaded = true
     }
 
-    LaunchedEffect(persistedVersion, stateLoaded) {
-        if (!stateLoaded || persistedVersion == 0) return@LaunchedEffect
-        val snapshot = persistedState
-        withContext(Dispatchers.IO) {
-            store.saveState(snapshot)
+    val latestPersistedState by rememberUpdatedState(persistedState)
+    val latestStateLoaded by rememberUpdatedState(stateLoaded)
+    val latestHasLocalEdits by rememberUpdatedState(hasLocalEdits)
+
+    DisposableEffect(store) {
+        onDispose {
+            if (latestStateLoaded && latestHasLocalEdits && !store.isPersistBlocked) {
+                FlowerWorkbenchPersistExecutor.enqueue(store, latestPersistedState)
+            }
         }
     }
 
@@ -232,10 +283,29 @@ fun FlowerWorkbenchScreen(
 
     fun updateInventory(family: FlowerFamilyId, color: FlowerColorId, nextValue: Int) {
         if (!stateLoaded || store.isPersistBlocked) return
-        val nextInv = FlowerBoardAndJournal.updateFlowerStock(persistedState.inventory, family, color, nextValue)
-        if (nextInv === persistedState.inventory) return
-        persistedState = persistedState.copy(inventory = nextInv)
-        persistedVersion++
+        val nextState = FlowerWorkbenchStore.updateStockWithAutoCollect(
+            state = persistedState,
+            family = family,
+            color = color,
+            qty = nextValue,
+        )
+        if (nextState == persistedState) return
+        persistedState = nextState
+        hasLocalEdits = true
+        FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
+    }
+
+    fun toggleCollected(family: FlowerFamilyId, color: FlowerColorId) {
+        if (!stateLoaded || store.isPersistBlocked) return
+        val nextState = FlowerWorkbenchStore.toggleCollected(
+            state = persistedState,
+            family = family,
+            color = color,
+        )
+        if (nextState == persistedState) return
+        persistedState = nextState
+        hasLocalEdits = true
+        FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
     }
 
     Scaffold(
@@ -333,6 +403,7 @@ fun FlowerWorkbenchScreen(
                     },
                     solving = solving,
                     solvedBundle = solvedBundle,
+                    details = flowerDetails,
                     onCopyPlacementJson = {
                         val bundle = solvedBundle ?: return@PlannerTabContent
                         val cells = FlowerBoardAndJournal.placementCells(bundle.result.cells, bundle.result.obstacles)
@@ -356,6 +427,7 @@ fun FlowerWorkbenchScreen(
                     selectedFamily = selectedFamily,
                     onSelectFamily = { selectedFamily = it },
                     inventory = persistedState.inventory,
+                    details = flowerDetails,
                     onUpdateInventory = ::updateInventory,
                     onOpenRecipeInPlanner = { recipe ->
                         selectedFamily = recipe.family
@@ -368,7 +440,9 @@ fun FlowerWorkbenchScreen(
                     selectedFamily = selectedFamily,
                     onSelectFamily = { selectedFamily = it },
                     inventory = persistedState.inventory,
+                    collected = persistedState.collected,
                     details = flowerDetails,
+                    onToggleCollected = ::toggleCollected,
                 )
             }
         }
