@@ -227,24 +227,16 @@
       }
     }
   },
-  "DailyExt_StarAnchorLimit": {
+  "ExtStarAnchor_Limit": {
     "$kind": "select",
-    "label": "星锚每日购买上限",
-    "description": "默认不购买（0）；开启后每日最多购买指定数量星锚并受当日上限约束。",
-    "node": "PetitExtendedDaily",
-    "default_case": "0",
+    "label": "每日购买上限",
+    "description": "设置当日最多购买星锚的数量（默认 1 个，受游戏当日限购与防付费护栏约束）。",
+    "node": "PetitExtStarAnchor",
+    "default_case": "1",
     "cases": [
       {
-        "name": "0",
-        "label": "关闭（0，默认）",
-        "params": {
-          "star_anchor_enabled": false,
-          "star_anchor_limit": 0
-        }
-      },
-      {
         "name": "1",
-        "label": "最多 1 个",
+        "label": "最多 1 个（默认）",
         "params": {
           "star_anchor_enabled": true,
           "star_anchor_limit": 1
@@ -260,39 +252,31 @@
       }
     ]
   },
-  "DailyExt_YunguoCommission": {
-    "$kind": "switch",
-    "label": "云果委托（默认关闭）",
-    "description": "启用云果星际快递委托检查与提交（默认关闭）。",
-    "node": "PetitExtendedDaily",
-    "param": "yunguo_commission_enabled",
-    "names": [
-      "Yes",
-      "No"
-    ],
-    "labels": [
-      "开启",
-      "关闭（默认）"
-    ],
-    "default": "No"
+  "ExtYunguo_MaxOrders": {
+    "$kind": "input",
+    "label": "最大交付单数",
+    "description": "单次云果委托任务最多交付的订单数量，范围 1–5，默认 2。",
+    "node": "PetitExtYunguoCommission",
+    "input_name": "yunguo_max_orders",
+    "input_label": "最大交付单数（1–5）",
+    "default": "2",
+    "verify": "^[1-5]$",
+    "pattern_msg": "请输入 1 到 5 之间的整数",
+    "params": {
+      "yunguo_commission_enabled": true,
+      "yunguo_max_orders": "{yunguo_max_orders}"
+    }
   },
-  "DailyExt_CropMarketMinRatio": {
+  "ExtCropMarket_MinRatio": {
     "$kind": "select",
-    "label": "作物行情比价阈值",
-    "description": "默认关闭；开启后仅在当日行情达到设定溢价比例时出售对应作物。",
-    "node": "PetitExtendedDaily",
-    "default_case": "off",
+    "label": "最低溢价比例",
+    "description": "仅在当日作物行情达到设定溢价比例阈值时触发出售（默认 150%）。",
+    "node": "PetitExtCropMarket",
+    "default_case": "150",
     "cases": [
       {
-        "name": "off",
-        "label": "关闭（默认）",
-        "params": {
-          "crop_market_enabled": false
-        }
-      },
-      {
         "name": "150",
-        "label": "150% 及以上",
+        "label": "150% 及以上（默认）",
         "params": {
           "crop_market_enabled": true,
           "crop_market_min_ratio": 150
@@ -308,69 +292,20 @@
       }
     ]
   },
-  "DailyExt_Photo78": {
-    "$kind": "switch",
-    "label": "七八照相与小角落浏览（默认关闭）",
-    "description": "启用七八照相与小角落每日浏览打卡（默认关闭）。",
-    "node": "PetitExtendedDaily",
-    "param": "photo_78_enabled",
-    "names": [
-      "Yes",
-      "No"
-    ],
-    "labels": [
-      "开启",
-      "关闭（默认）"
-    ],
-    "default": "No"
-  },
-  "DailyExt_RebelStone": {
-    "$kind": "switch",
-    "label": "反叛石每日收集（默认关闭）",
-    "description": "启用反叛石每日互动收集（默认关闭）。",
-    "node": "PetitExtendedDaily",
-    "param": "rebel_stone_enabled",
-    "names": [
-      "Yes",
-      "No"
-    ],
-    "labels": [
-      "开启",
-      "关闭（默认）"
-    ],
-    "default": "No"
-  },
-  "DailyExt_NpcGift": {
-    "$kind": "switch",
-    "label": "NPC 社交赠礼（默认关闭）",
-    "description": "启用每日 NPC 社交赠礼（默认关闭）。",
-    "node": "PetitExtendedDaily",
-    "param": "npc_gift_enabled",
-    "names": [
-      "Yes",
-      "No"
-    ],
-    "labels": [
-      "开启",
-      "关闭（默认）"
-    ],
-    "default": "No"
-  },
-  "DailyExt_LucaTree": {
-    "$kind": "switch",
-    "label": "露卡树每日互动（默认关闭）",
-    "description": "启用露卡树每日互动领取（默认关闭）。",
-    "node": "PetitExtendedDaily",
-    "param": "luca_tree_enabled",
-    "names": [
-      "Yes",
-      "No"
-    ],
-    "labels": [
-      "开启",
-      "关闭（默认）"
-    ],
-    "default": "No"
+  "ExtPhoto78_BrowseCount": {
+    "$kind": "input",
+    "label": "每日浏览次数",
+    "description": "单次七八照相与小角落浏览打卡的最多翻阅次数，范围 1–20，默认 5。",
+    "node": "PetitExtPhoto78",
+    "input_name": "photo_78_browse_count",
+    "input_label": "浏览次数（1–20）",
+    "default": "5",
+    "verify": "^([1-9]|1[0-9]|20)$",
+    "pattern_msg": "请输入 1 到 20 之间的整数",
+    "params": {
+      "photo_78_enabled": true,
+      "photo_78_browse_count": "{photo_78_browse_count}"
+    }
   },
   "StarVisit_Code": {
     "$kind": "input",

@@ -105,10 +105,10 @@
     ]
   },
   {
-    "name": "PetitExtendedDaily",
-    "entry": "PetitExtendedDaily",
-    "label": "扩展日常子任务",
-    "description": "开发者分组下的扩展日常合集（星锚限购、云果委托、作物行情比价、七八照相、反叛石、NPC 赠礼、露卡树）；所有子项严格默认关闭，按需单独开启。",
+    "name": "PetitExtStarAnchor",
+    "entry": "PetitExtStarAnchor",
+    "label": "星锚每日限购",
+    "description": "实验性扩展日常单项：在对应兑换界面按每日上限自动兑换或领取星锚，内置防付费/战令弹窗零点击硬阻断与今日已完成跳过。",
     "group": [
       "developer"
     ],
@@ -118,14 +118,101 @@
     ],
     "default_check": false,
     "option": [
-      "DailyExt_StarAnchorLimit",
-      "DailyExt_YunguoCommission",
-      "DailyExt_CropMarketMinRatio",
-      "DailyExt_Photo78",
-      "DailyExt_RebelStone",
-      "DailyExt_NpcGift",
-      "DailyExt_LucaTree"
+      "ExtStarAnchor_Limit"
     ]
+  },
+  {
+    "name": "PetitExtYunguoCommission",
+    "entry": "PetitExtYunguoCommission",
+    "label": "云果委托交付",
+    "description": "实验性扩展日常单项：自动识别并交付云果星际快递委托订单与领取奖励，支持设置最大交付单数与今日已完成安全跳过。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "ExtYunguo_MaxOrders"
+    ]
+  },
+  {
+    "name": "PetitExtCropMarket",
+    "entry": "PetitExtCropMarket",
+    "label": "作物行情高价出售",
+    "description": "实验性扩展日常单项：在农作物行情面板检测高价溢价收购提示并执行出售，支持配置最低溢价比例阈值与防付费弹窗阻断。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "ExtCropMarket_MinRatio"
+    ]
+  },
+  {
+    "name": "PetitExtPhoto78",
+    "entry": "PetitExtPhoto78",
+    "label": "七八照相小角落浏览",
+    "description": "实验性扩展日常单项：自动执行七八照相与小角落每日浏览打卡，支持自定义单次浏览次数与今日已完成跳过。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "ExtPhoto78_BrowseCount"
+    ]
+  },
+  {
+    "name": "PetitExtRebelStone",
+    "entry": "PetitExtRebelStone",
+    "label": "反叛石收集",
+    "description": "实验性扩展日常单项：识别反叛石每日互动采集入口并完成收集，默认开启今日已完成跳过与防付费弹窗护栏。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
+  },
+  {
+    "name": "PetitExtNpcGift",
+    "entry": "PetitExtNpcGift",
+    "label": "NPC 每日赠礼",
+    "description": "实验性扩展日常单项：在友邻交互界面自动识别赠礼按钮完成每日社交赠礼，默认开启今日已完成跳过与防付费护栏。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
+  },
+  {
+    "name": "PetitExtLucaTree",
+    "entry": "PetitExtLucaTree",
+    "label": "露卡树互动",
+    "description": "实验性扩展日常单项：识别露卡树浇水、收获与互动按钮完成每日互动领取，默认开启今日已完成跳过与防付费护栏。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
   },
   {
     "name": "PetitVisitStarCode",

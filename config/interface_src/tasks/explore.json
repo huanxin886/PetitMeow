@@ -5,7 +5,7 @@
     "label": "定时自动赶海",
     "description": "沿海岸沙滩双道交替巡逻防涉水（支持不在海边时先自动寻路前往海岸），自动拾取贝壳与珊瑚枝（可屏蔽雪球）并联动钳子赶海，支持按设定间隔多轮循环。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
     "group": [
-      "periodic"
+      "gathering"
     ],
     "maturity": "new",
     "controller": [
@@ -72,7 +72,7 @@
     "label": "自动拾取/采集",
     "description": "支持点按/长按/向前一步三种触发方式及常规拾取、成熟作物采摘、雪球拾取、宝箱打开细分开关，内置炭棕胶囊局部 OCR、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
     "group": [
-      "assist"
+      "gathering"
     ],
     "maturity": "stable",
     "controller": [
@@ -96,7 +96,7 @@
     "label": "自动捕虫",
     "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别捕虫提示图标，命中后自动挥网捕捉，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
     "group": [
-      "assist"
+      "gathering"
     ],
     "maturity": "stable",
     "controller": [
@@ -116,7 +116,7 @@
     "label": "自动钳子赶海",
     "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别钳子赶海提示图标，命中后自动抓取，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
     "group": [
-      "assist"
+      "gathering"
     ],
     "maturity": "stable",
     "controller": [
@@ -136,7 +136,7 @@
     "label": "自动节拍演奏",
     "description": "识别听音与演奏横幅及 9 种主持人动作姿态，记录切姿与同键连击脉冲并在演奏阶段自动回放左、中、右三键；已针对手机 30 FPS 帧率优化低帧率确认策略。",
     "group": [
-      "assist"
+      "crafting"
     ],
     "maturity": "stable",
     "controller": [
@@ -155,7 +155,7 @@
     "label": "循环节奏挑战（星空街市）",
     "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
     "group": [
-      "assist"
+      "crafting"
     ],
     "maturity": "new",
     "controller": [
@@ -208,7 +208,7 @@
     "label": "自动信标寻路",
     "description": "支持追踪屏幕信标/友邻或自动寻路前往海边（配合一键海钓）：自动控制虚拟摇杆与视角水平、俯仰闭环奔跑（含俯仰极性自适应、自动冲刺、卡死跳跃与侧翼绕行脱困），并可选联动离线岛屿地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
     "group": [
-      "assist"
+      "mapping"
     ],
     "maturity": "stable",
     "controller": [
@@ -230,7 +230,7 @@
     "label": "自定义动作序列",
     "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
     "group": [
-      "assist"
+      "mapping"
     ],
     "maturity": "new",
     "controller": [

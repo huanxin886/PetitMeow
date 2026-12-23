@@ -443,6 +443,80 @@
     },
     "timeout": 900000
   },
+  "PetitExtStarAnchor": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "star_anchor_enabled": true,
+      "star_anchor_limit": 1,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtYunguoCommission": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "yunguo_commission_enabled": true,
+      "yunguo_max_orders": 2,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtCropMarket": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "crop_market_enabled": true,
+      "crop_market_min_ratio": 150,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtPhoto78": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "photo_78_enabled": true,
+      "photo_78_browse_count": 5,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtRebelStone": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "rebel_stone_enabled": true,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtNpcGift": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "npc_gift_enabled": true,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
+  "PetitExtLucaTree": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "luca_tree_enabled": true,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
 
   "PetitVisitStarCode": {
     "recognition": "DirectHit",

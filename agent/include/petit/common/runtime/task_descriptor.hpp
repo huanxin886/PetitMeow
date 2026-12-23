@@ -16,14 +16,14 @@ constexpr std::string_view to_string(TaskMaturity maturity) noexcept {
     return task_maturity_to_string(maturity);
 }
 
-// 42 项对外任务的静态只读元数据（对齐 docs/arch/REFACTOR_BLUEPRINT.md §5 D9 分级表与 9 业务域）。
+// 48 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
 struct TaskDescriptor {
     std::string_view name;
     std::string_view domain;
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 42;
+inline constexpr std::size_t kTaskDescriptorCount = 48;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -40,7 +40,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitAutoReel", "fishing", TaskMaturity::Stable},
     {"PetitInlandLakeFishing", "fishing", TaskMaturity::New},
 
-    // routine (11): 8 stable, 2 new, 1 experimental
+    // routine (17): 8 stable, 2 new, 7 experimental
     {"PetitClaimMail", "routine", TaskMaturity::Stable},
     {"PetitClaimEvents", "routine", TaskMaturity::Stable},
     {"PetitClaimFootprints", "routine", TaskMaturity::Stable},
@@ -51,7 +51,13 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitNpcChat", "routine", TaskMaturity::Stable},
     {"PetitAlbumSync", "routine", TaskMaturity::New},
     {"PetitOpenMeteors", "routine", TaskMaturity::New},
-    {"PetitExtendedDaily", "routine", TaskMaturity::Experimental},
+    {"PetitExtStarAnchor", "routine", TaskMaturity::Experimental},
+    {"PetitExtYunguoCommission", "routine", TaskMaturity::Experimental},
+    {"PetitExtCropMarket", "routine", TaskMaturity::Experimental},
+    {"PetitExtPhoto78", "routine", TaskMaturity::Experimental},
+    {"PetitExtRebelStone", "routine", TaskMaturity::Experimental},
+    {"PetitExtNpcGift", "routine", TaskMaturity::Experimental},
+    {"PetitExtLucaTree", "routine", TaskMaturity::Experimental},
 
     // craft_shop (5): 3 stable, 2 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
@@ -97,14 +103,24 @@ constexpr const TaskDescriptor* find_task_descriptor(std::string_view name) noex
     return nullptr;
 }
 
-// 按自定义动作名解析任务描述符：优先直接匹配 42 任务主表，
-// 仅对入口名与动作名不同的别名（PetitStartGame）做映射。
+// 共享扩展日常 C++ 执行引擎的兼容描述符：7 项 PetitExt* 复用同一 CustomAction "PetitExtendedDaily"。
+inline constexpr TaskDescriptor kLegacyExtendedDailyDescriptor{
+    "PetitExtendedDaily",
+    "routine",
+    TaskMaturity::Experimental,
+};
+
+// 按自定义动作名解析任务描述符：优先直接匹配 48 任务主表，
+// 对入口名与动作名不同的共享/别名引擎（PetitStartGame / PetitExtendedDaily）做兼容映射。
 constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view action_name) noexcept {
     if (const auto* direct = find_task_descriptor(action_name); direct != nullptr) {
         return direct;
     }
     if (action_name == "PetitStartGame") {
         return find_task_descriptor("PetitStartApp");
+    }
+    if (action_name == "PetitExtendedDaily") {
+        return &kLegacyExtendedDailyDescriptor;
     }
     return nullptr;
 }
@@ -119,7 +135,7 @@ inline bool attach_task_descriptor_fields(JsonValue& obj, const TaskDescriptor& 
     return true;
 }
 
-// 若 action_name（或回落 task_name）命中 42 任务元数据表，则为 TASK_RESULT JSON 附加 "domain" 与 "maturity"。
+// 若 action_name（或回落 task_name）命中 48 任务元数据表，则为 TASK_RESULT JSON 附加 "domain" 与 "maturity"。
 // 任何未命中或非 JSON 对象输入均原样透传，保证严格向后兼容。
 inline std::string enrich_task_result_json_with_descriptor(
     std::string_view json_payload,

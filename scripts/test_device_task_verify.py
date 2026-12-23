@@ -59,6 +59,21 @@ class DeviceTaskVerifyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "destructive"):
             dtv.build_task_plan([], ["PetitOpenMeteors"], known_tasks=known)
 
+        for ext_task in (
+            "PetitExtendedDaily",
+            "PetitExtStarAnchor",
+            "PetitExtYunguoCommission",
+            "PetitExtCropMarket",
+            "PetitExtPhoto78",
+            "PetitExtRebelStone",
+            "PetitExtNpcGift",
+            "PetitExtLucaTree",
+        ):
+            self.assertIn(ext_task, dtv.DESTRUCTIVE_OR_HIGH_RISK_TASKS)
+
+        with self.assertRaisesRegex(ValueError, "destructive"):
+            dtv.build_task_plan([], ["PetitExtStarAnchor"], known_tasks=known)
+
         allowed = dtv.build_task_plan([], ["PetitOpenMeteors"], allow_destructive=True, known_tasks=known)
         self.assertEqual([s.task for s in allowed], ["PetitOpenMeteors"])
 

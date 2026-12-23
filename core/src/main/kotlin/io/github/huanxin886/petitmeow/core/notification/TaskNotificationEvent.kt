@@ -49,7 +49,7 @@ object TaskDomains {
     const val SCHEDULE: String = "schedule"
     const val GENERAL: String = "general"
 
-    /** 供 UI 域筛选与批量开关按稳定顺序展示的 8 大任务域（覆盖全部 42 个任务）。 */
+    /** 供 UI 域筛选与批量开关按稳定顺序展示的 8 大任务域（覆盖全部 48 个任务）。 */
     val TASK_DOMAIN_ORDER: List<String> = listOf(
         FISHING,
         WOODCUTTING,
@@ -63,7 +63,7 @@ object TaskDomains {
 }
 
 /**
- * 权威 42 任务 -> 业务域映射与兼容解析器。
+ * 权威 48 任务 -> 业务域映射与兼容解析器。
  *
  * 优先按规范 `taskId` 精确查表，其次按 PI group 归一化，最后回退旧名称启发式匹配，
  * 避免业务代码散落脆弱的中文或子串判断。
@@ -87,18 +87,24 @@ object TaskDomainResolver {
         "PetitShopBulkBuy" to TaskDomains.CRAFT_SHOP,
         "PetitGlenSellDailyFish" to TaskDomains.CRAFT_SHOP,
         "PetitStaminaResupply" to TaskDomains.CRAFT_SHOP,
-        // 日常领取 (11)
+        // 日常领取与扩展日常实验子项 (17)
         "PetitClaimMail" to TaskDomains.ROUTINE,
         "PetitClaimEvents" to TaskDomains.ROUTINE,
         "PetitClaimFootprints" to TaskDomains.ROUTINE,
         "PetitClaimEncyclopedia" to TaskDomains.ROUTINE,
         "PetitAlbumSync" to TaskDomains.ROUTINE,
         "PetitClaimBazaarDaily" to TaskDomains.ROUTINE,
-        "PetitExtendedDaily" to TaskDomains.ROUTINE,
         "PetitVisitStarCode" to TaskDomains.ROUTINE,
         "PetitRedeemCodes" to TaskDomains.ROUTINE,
         "PetitOpenMeteors" to TaskDomains.ROUTINE,
         "PetitNpcChat" to TaskDomains.ROUTINE,
+        "PetitExtStarAnchor" to TaskDomains.ROUTINE,
+        "PetitExtYunguoCommission" to TaskDomains.ROUTINE,
+        "PetitExtCropMarket" to TaskDomains.ROUTINE,
+        "PetitExtPhoto78" to TaskDomains.ROUTINE,
+        "PetitExtRebelStone" to TaskDomains.ROUTINE,
+        "PetitExtNpcGift" to TaskDomains.ROUTINE,
+        "PetitExtLucaTree" to TaskDomains.ROUTINE,
         // 探索/拾取/辅助 (11)
         "PetitCoastalPickup" to TaskDomains.EXPLORE,
         "PetitExplorationAssist" to TaskDomains.EXPLORE,
@@ -125,10 +131,10 @@ object TaskDomainResolver {
     private val KNOWN_TASK_DOMAINS_LOWER: Map<String, String> =
         KNOWN_TASK_DOMAINS.entries.associate { (k, v) -> k.lowercase(Locale.ROOT) to v }
 
-    /** 权威 42 个内置任务 ID 列表（与 `config/interface_src/tasks` 声明一一对应）。 */
+    /** 权威 48 个内置任务 ID 列表（与 `config/interface_src/tasks` 声明一一对应）。 */
     val ALL_KNOWN_TASK_IDS: List<String> = KNOWN_TASK_DOMAINS.keys.toList()
 
-    /** 按域分组的 42 任务权威映射（保序）。 */
+    /** 按域分组的 48 任务权威映射（保序）。 */
     val TASKS_BY_DOMAIN: Map<String, List<String>> = TaskDomains.TASK_DOMAIN_ORDER.associateWith { domain ->
         KNOWN_TASK_DOMAINS.entries.filter { it.value == domain }.map { it.key }
     }
@@ -163,6 +169,8 @@ object TaskDomainResolver {
             "game_control", "developer" -> TaskDomains.LIFECYCLE
             "routine" -> TaskDomains.ROUTINE
             "periodic" -> TaskDomains.FISHING
+            "gathering" -> TaskDomains.EXPLORE
+            "crafting" -> TaskDomains.CRAFT_SHOP
             "mapping" -> TaskDomains.MAPPING
             "assist" -> TaskDomains.EXPLORE
             else -> TaskDomains.GENERAL

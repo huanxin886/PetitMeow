@@ -14,13 +14,22 @@ namespace {
 using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
-// 编译期守门：锁定 42 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 42u, "D9 任务表必须精确包含 42 项任务");
+// 编译期守门：锁定 48 项表大小与核心字符串转换常量表达式能力。
+static_assert(petit::common::kTaskDescriptors.size() == 48u, "任务表必须精确包含 48 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
 static_assert(petit::common::find_task_descriptor("PetitPlanetBlueprintBuild") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitPlanetBlueprintBuild")->maturity ==
+              TaskMaturity::Experimental);
+static_assert(petit::common::find_task_descriptor("PetitExtStarAnchor") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitExtStarAnchor")->domain == "routine");
+static_assert(petit::common::find_task_descriptor("PetitExtStarAnchor")->maturity == TaskMaturity::Experimental);
+static_assert(petit::common::find_task_descriptor("PetitExtLucaTree") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitExtendedDaily") == nullptr);
+static_assert(petit::common::find_task_descriptor_for_action("PetitExtendedDaily") != nullptr);
+static_assert(petit::common::find_task_descriptor_for_action("PetitExtendedDaily")->domain == "routine");
+static_assert(petit::common::find_task_descriptor_for_action("PetitExtendedDaily")->maturity ==
               TaskMaturity::Experimental);
 static_assert(petit::common::find_task_descriptor("PetitInlandLakeFishing")->domain == "fishing");
 static_assert(petit::common::find_task_descriptor("PetitAutoFlowerPicking") != nullptr);
@@ -88,13 +97,19 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 42u, "exactly 42 unique tasks");
+    expect_true(seen_names.size() == 48u, "exactly 48 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
     expect_true(new_count == 12, "exactly 12 new tasks");
-    expect_true(exp_count == 3, "exactly 3 experimental tasks");
+    expect_true(exp_count == 9, "exactly 9 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
-        "PetitExtendedDaily",
+        "PetitExtStarAnchor",
+        "PetitExtYunguoCommission",
+        "PetitExtCropMarket",
+        "PetitExtPhoto78",
+        "PetitExtRebelStone",
+        "PetitExtNpcGift",
+        "PetitExtLucaTree",
         "PetitPlanetBlueprintBuild",
         "PetitInspectUI",
     };
@@ -112,14 +127,14 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitIslandMapUpdate",
         "PetitAutoFlowerPicking",
     };
-    expect_true(exp_names == expected_exp, "experimental task set matches D9");
-    expect_true(new_names == expected_new, "new task set matches D9");
+    expect_true(exp_names == expected_exp, "experimental task set matches 9-task table");
+    expect_true(new_names == expected_new, "new task set matches 12-task table");
 
-    // 9 业务域精确计数（与 42 任务模块化域对齐）
+    // 9 业务域精确计数（与 48 任务模块化域对齐）
     const std::map<std::string_view, int> expected_domains = {
         {"lifecycle", 4},
         {"fishing", 6},
-        {"routine", 11},
+        {"routine", 17},
         {"craft_shop", 5},
         {"explore", 11},
         {"woodcutting", 1},
@@ -127,7 +142,7 @@ void test_descriptor_table_integrity_and_distribution() {
         {"blueprint", 1},
         {"flower", 1},
     };
-    expect_true(domain_counts == expected_domains, "9 domain counts match D9");
+    expect_true(domain_counts == expected_domains, "9 domain counts match 48-task table");
 
     // 与 L0 telemetry::action_maturity 交叉核对，防止双表漂移
     for (const TaskDescriptor& d : petit::common::kTaskDescriptors) {
@@ -136,6 +151,8 @@ void test_descriptor_table_integrity_and_distribution() {
     }
     expect_true(petit::common::action_maturity("PetitStartGame") == TaskMaturity::Stable,
                 "PetitStartGame maturity agrees with PetitStartApp");
+    expect_true(petit::common::action_maturity("PetitExtendedDaily") == TaskMaturity::Experimental,
+                "PetitExtendedDaily shared C++ action keeps Experimental maturity");
 }
 
 void test_lookup_and_task_result_enrichment() {
@@ -218,6 +235,15 @@ void test_lookup_and_task_result_enrichment() {
         expect_eq_sv(flower_parsed.value.find("maturity")->as_string(), "new", "flower maturity");
     }
 
+    const std::string ext_action_enriched = petit::common::enrich_task_result_json_with_descriptor(
+        R"({"action":"PetitExtendedDaily","ok":true})", "PetitExtendedDaily", "PetitExtStarAnchor");
+    const auto ext_action_parsed = petit::parse_json(ext_action_enriched);
+    expect_true(ext_action_parsed.ok() && ext_action_parsed.value.is_object(), "shared extended daily enriched JSON valid");
+    if (ext_action_parsed.ok() && ext_action_parsed.value.is_object()) {
+        expect_eq_sv(ext_action_parsed.value.find("domain")->as_string(), "routine", "extended daily domain");
+        expect_eq_sv(ext_action_parsed.value.find("maturity")->as_string(), "experimental", "extended daily maturity");
+    }
+
     // 未命中动作与非法 JSON 安全原样透传
     const std::string passthrough = petit::common::enrich_task_result_json_with_descriptor(
         R"({"action":"PetitUnknownInternalAction","ok":true})", "PetitUnknownInternalAction");
@@ -237,6 +263,6 @@ int main() {
         std::cerr << "[FAIL] test_m5_task_descriptor: " << g_failures << " failure(s)\n";
         return 1;
     }
-    std::cout << "[PASS] test_m5_task_descriptor: 42 descriptors (27 stable / 12 new / 3 experimental) verified\n";
+    std::cout << "[PASS] test_m5_task_descriptor: 48 descriptors (27 stable / 12 new / 9 experimental) verified\n";
     return 0;
 }

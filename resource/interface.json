@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 37 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，与 Aliothmoon（MaaFwApp）及 architect9331（MaaPetit）无隶属关系。本项目默认关闭遥测且默认绝不上传截图；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 48 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，覆盖进服启动、日常领奖、定点、鱼塘与巡逻钓鱼、定时赶海、主动做菜、手工制作、商店自定义多商品批量采购、岛屿建图与白线砍树、星球蓝图自动建设、节拍演奏、信标寻路及综合常驻探索辅助共 42 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 48 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -78,31 +78,43 @@
     {
       "name": "routine",
       "label": "日常领取",
-      "description": "飞件箱、活动中心签到、络米足迹、万象收藏图鉴、星空街市日常、礼包码兑换与友邻 NPC 对话。",
+      "description": "飞件箱、活动中心签到、络米足迹、万象收藏图鉴与同步、星空街市日常、星码拜访、礼包码、开流星、NPC 对话、商店采购、格连售鱼与体力补给。",
       "default_expand": true
     },
     {
       "name": "periodic",
-      "label": "钓鱼与赶海",
-      "description": "定点钓鱼、独立沿线鱼塘、海岸与河道巡逻钓鱼、星空街市绕桥钓鱼以及定时双道沙滩赶海。",
+      "label": "自动钓鱼",
+      "description": "定点钓鱼、海岸与河道巡逻钓鱼、独立沿线鱼塘钓鱼以及星空街市绕桥钓鱼。",
+      "default_expand": true
+    },
+    {
+      "name": "gathering",
+      "label": "采集与赶海",
+      "description": "定时自动赶海、钳子赶海、自动捕虫、自动拾取/采集、白线自动砍树与白线自动采花。",
+      "default_expand": true
+    },
+    {
+      "name": "crafting",
+      "label": "制作与演奏",
+      "description": "主动自动烹饪、工作台手工制作、自动节拍演奏与星空街市循环节奏挑战。",
       "default_expand": true
     },
     {
       "name": "mapping",
-      "label": "地图与采集",
-      "description": "岛屿大地图离线拼接建图、增量刷新果树挂果状态以及星球蓝图差分预演与分批建设（实验性）。",
+      "label": "地图与实用工具",
+      "description": "岛屿大地图初始化与增量更新、星球蓝图自动建设、信标寻路、自动复位脱困与自定义动作序列。",
       "default_expand": true
     },
     {
       "name": "assist",
       "label": "常驻探索辅助",
-      "description": "综合常驻伴随助手，以及白线砍树、烹饪、拾取、捕虫、钳子赶海、节拍演奏、自动收线、吃食、对话与信标寻路单项任务。",
+      "description": "纯伴随手动跑图辅助：综合常驻探索辅助、手动抛竿自动收线、零饥饿自动吃食与自动对话推进。",
       "default_expand": true
     },
     {
       "name": "developer",
       "label": "开发与调试",
-      "description": "纯离线抓取当前帧诊断快照与 OCR 报告，用于排查偏移与机型适配。",
+      "description": "纯离线抓取当前帧诊断快照与 OCR 报告，以及 7 项独立实验性扩展日常子任务。",
       "default_expand": false
     }
   ],
@@ -249,29 +261,6 @@
       ]
     },
     {
-      "name": "PetitExtendedDaily",
-      "entry": "PetitExtendedDaily",
-      "label": "扩展日常子任务",
-      "description": "开发者分组下的扩展日常合集（星锚限购、云果委托、作物行情比价、七八照相、反叛石、NPC 赠礼、露卡树）；所有子项严格默认关闭，按需单独开启。",
-      "group": [
-        "developer"
-      ],
-      "maturity": "experimental",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "DailyExt_StarAnchorLimit",
-        "DailyExt_YunguoCommission",
-        "DailyExt_CropMarketMinRatio",
-        "DailyExt_Photo78",
-        "DailyExt_RebelStone",
-        "DailyExt_NpcGift",
-        "DailyExt_LucaTree"
-      ]
-    },
-    {
       "name": "PetitVisitStarCode",
       "entry": "PetitVisitStarCode",
       "label": "星码拜访",
@@ -345,6 +334,61 @@
         "NpcChat_Rounds",
         "NpcChat_UseCachedMap"
       ]
+    },
+    {
+      "name": "PetitShopBulkBuy",
+      "entry": "PetitShopBulkBuy",
+      "label": "商店批量采购",
+      "description": "按格连商店「备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居」4 页签自由组合多个预设或自定义商品并批量采购；支持动态拉满各商品独立限购上限、金币不足或售罄自动跳过，以及买完自动按 4 步退出链安全回大世界。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "ShopBuy_ItemsList",
+        "ShopBuy_MaxBatch",
+        "ShopBuy_Loops",
+        "ShopBuy_AutoClose",
+        "ShopBuy_AutoNavigate"
+      ]
+    },
+    {
+      "name": "PetitGlenSellDailyFish",
+      "entry": "PetitGlenSellDailyFish",
+      "label": "格连每日渔获自动勾选",
+      "description": "在格连出售界面按今日渔获记录自动勾选待售鱼类，支持单格独立保留件数、跳过未捐赠与焕彩鱼；硬锁不点击「出售」按钮，勾选后由玩家人工确认出售。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "GlenSell_QuotaMode",
+        "GlenSell_ExcludeUndonated",
+        "GlenSell_ExcludeRadiant",
+        "GlenSell_ReserveCount"
+      ]
+    },
+    {
+      "name": "PetitStaminaResupply",
+      "entry": "PetitStaminaResupply",
+      "label": "体力食物自动补给",
+      "description": "自动前往格连商店批量采购肉类与鸡蛋，在室外空地放置便携厨具烹饪体力菜谱（默认肉饼蒸蛋），结束后自动收回便携厨具。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     },
     {
       "name": "PetitFixedFishing",
@@ -522,7 +566,7 @@
       "label": "定时自动赶海",
       "description": "沿海岸沙滩双道交替巡逻防涉水（支持不在海边时先自动寻路前往海岸），自动拾取贝壳与珊瑚枝（可屏蔽雪球）并联动钳子赶海，支持按设定间隔多轮循环。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
       "group": [
-        "periodic"
+        "gathering"
       ],
       "maturity": "new",
       "controller": [
@@ -542,6 +586,316 @@
         "CoastalPickup_AutoEat",
         "CoastalPickup_VisitUnstuck",
         "CoastalPickup_VisitStarCode"
+      ]
+    },
+    {
+      "name": "PetitAutoTongs",
+      "entry": "PetitAutoTongs",
+      "label": "自动钳子赶海",
+      "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别钳子赶海提示图标，命中后自动抓取，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Tongs_MaxCatches",
+        "Tongs_AutoEat",
+        "Tongs_UseCachedMap",
+        "Tongs_MaxMinutes"
+      ]
+    },
+    {
+      "name": "PetitAutoBugCatch",
+      "entry": "PetitAutoBugCatch",
+      "label": "自动捕虫",
+      "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别捕虫提示图标，命中后自动挥网捕捉，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "BugCatch_MaxCatches",
+        "BugCatch_AutoEat",
+        "BugCatch_UseCachedMap",
+        "BugCatch_MaxMinutes"
+      ]
+    },
+    {
+      "name": "PetitAutoPickup",
+      "entry": "PetitAutoPickup",
+      "label": "自动拾取/采集",
+      "description": "支持点按/长按/向前一步三种触发方式及常规拾取、成熟作物采摘、雪球拾取、宝箱打开细分开关，内置炭棕胶囊局部 OCR、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Pickup_TriggerMode",
+        "Pickup_AllowPick",
+        "Pickup_AllowHarvest",
+        "Pickup_AllowSnowball",
+        "Pickup_AllowOpen",
+        "Pickup_Whitelist",
+        "Pickup_Blacklist",
+        "Pickup_MaxMinutes"
+      ]
+    },
+    {
+      "name": "PetitAutoWoodcutting",
+      "entry": "PetitAutoWoodcutting",
+      "label": "自动砍树",
+      "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Wood_RouteStyle"
+      ]
+    },
+    {
+      "name": "PetitAutoFlowerPicking",
+      "label": "白线自动采花",
+      "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
+      "entry": "PetitAutoFlowerPicking",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "new",
+      "default_check": false,
+      "option": [
+        "Flower_PatrolOnly",
+        "Flower_LineDetector",
+        "Flower_HarvestSides",
+        "Flower_StepsPerStop",
+        "Flower_HoldPickupSeconds",
+        "Flower_DeadEndMode",
+        "Flower_MaxTotalMinutes",
+        "Flower_AutoJump"
+      ]
+    },
+    {
+      "name": "PetitAutoCooking",
+      "entry": "PetitAutoCooking",
+      "label": "自动烹饪",
+      "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Cooking_Mode",
+        "Cooking_Plan",
+        "Cooking_PlanFallback",
+        "Cooking_ExploreUnmastered",
+        "Cooking_MaxQuality",
+        "Cooking_MaxBatch",
+        "Cooking_MaxRounds",
+        "Cooking_MiracleFeastScreenshot",
+        "Cooking_SkipAnimation",
+        "Cooking_AutoConfirm"
+      ]
+    },
+    {
+      "name": "PetitAssistCrafting",
+      "entry": "PetitAssistCrafting",
+      "label": "手工制作",
+      "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Crafting_Mode",
+        "Crafting_MaxBatch",
+        "Crafting_MaxRounds",
+        "Crafting_SkipAnimation",
+        "Crafting_AutoContinue"
+      ]
+    },
+    {
+      "name": "PetitAutoRhythm",
+      "entry": "PetitAutoRhythm",
+      "label": "自动节拍演奏",
+      "description": "识别听音与演奏横幅及 9 种主持人动作姿态，记录切姿与同键连击脉冲并在演奏阶段自动回放左、中、右三键；已针对手机 30 FPS 帧率优化低帧率确认策略。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Rhythm_MaxSongs",
+        "Rhythm_ReplayBiasMs",
+        "Rhythm_EnableAudio"
+      ]
+    },
+    {
+      "name": "PetitRhythmChallenge",
+      "entry": "PetitRhythmChallenge",
+      "label": "循环节奏挑战（星空街市）",
+      "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "RhythmChallenge_Rounds",
+        "RhythmChallenge_Interval"
+      ]
+    },
+    {
+      "name": "PetitIslandMapInit",
+      "entry": "PetitIslandMapInit",
+      "label": "初始化岛屿地图",
+      "description": "自动打开手机大地图并缩至最小档，默认采用四边见海自适应扫图与球面反投影校正拼接岛屿全景图（亦可切回固定行列蛇形扫图），离线识别普通树、果树与可通行栅格，可选执行步速自动标定并保留已有手动覆写。推荐使用 Shizuku 或 Root；无障碍单指模式将在宽限时间内提示手动双指缩至最小档（也可开启「假定已缩至最小档」跳过等待）。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "MapInit_TerrainSource",
+        "MapInit_SweepMode",
+        "MapInit_PreserveOverrides",
+        "MapInit_AssumeMinZoom",
+        "MapInit_ManualZoomGraceS",
+        "MapInit_FallbackName",
+        "MapInit_SaveDebugTiles"
+      ]
+    },
+    {
+      "name": "PetitIslandMapUpdate",
+      "entry": "PetitIslandMapUpdate",
+      "label": "增量更新岛屿地图",
+      "description": "按当前岛屿指纹（或指定岛屿 ID）重新扫描大地图（默认四边见海自适应扫图），增量刷新果树当前挂果状态与树位缓存，同时保留既有区域圈选、手动改标与步速标定参数。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "MapUpdate_TerrainSource",
+        "MapUpdate_IslandId",
+        "MapUpdate_SweepMode",
+        "MapUpdate_AssumeMinZoom",
+        "MapUpdate_ManualZoomGraceS",
+        "MapUpdate_SaveDebugTiles"
+      ]
+    },
+    {
+      "name": "PetitPlanetBlueprintBuild",
+      "entry": "PetitPlanetBlueprintBuild",
+      "label": "星球蓝图自动建设",
+      "description": "按已激活的星球蓝图包执行三方差分、KEEP 保护区核验与分批建设计划（支持用户上传 JSON/ZIP 蓝图包或由内置 AI/MCP 声明式创建托管）；默认运行在只读预演模式（dry_run），绝不盲目执行实机落点。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Blueprint_Source",
+        "Blueprint_ExecutionMode",
+        "Blueprint_BatchLimit",
+        "Blueprint_ConflictPolicy",
+        "Blueprint_VerifyIslandMatch"
+      ]
+    },
+    {
+      "name": "PetitAutoNavigate",
+      "entry": "PetitAutoNavigate",
+      "label": "自动信标寻路",
+      "description": "支持追踪屏幕信标/友邻或自动寻路前往海边（配合一键海钓）：自动控制虚拟摇杆与视角水平、俯仰闭环奔跑（含俯仰极性自适应、自动冲刺、卡死跳跃与侧翼绕行脱困），并可选联动离线岛屿地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Nav_TargetType",
+        "Nav_TargetName",
+        "Nav_UseCachedMap",
+        "Nav_TimeoutS",
+        "Nav_AllowSprint",
+        "Nav_AllowJump"
+      ]
+    },
+    {
+      "name": "PetitAutoRecovery",
+      "entry": "PetitAutoRecovery",
+      "label": "自动复位",
+      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "stable",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "AutoRecovery_CustomMovement",
+        "AutoRecovery_UseStarCode",
+        "AutoRecovery_Movements"
+      ]
+    },
+    {
+      "name": "PetitCustomSequence",
+      "entry": "PetitCustomSequence",
+      "label": "自定义动作序列",
+      "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
+      "group": [
+        "mapping"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "CustomSeq_StepsJson"
       ]
     },
     {
@@ -581,209 +935,6 @@
         "Explore_PickupBlacklist",
         "Explore_PauseOnChoice",
         "Explore_MaxMinutes"
-      ]
-    },
-    {
-      "name": "PetitAutoCooking",
-      "entry": "PetitAutoCooking",
-      "label": "自动烹饪",
-      "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Cooking_Mode",
-        "Cooking_Plan",
-        "Cooking_PlanFallback",
-        "Cooking_ExploreUnmastered",
-        "Cooking_MaxQuality",
-        "Cooking_MaxBatch",
-        "Cooking_MaxRounds",
-        "Cooking_MiracleFeastScreenshot",
-        "Cooking_SkipAnimation",
-        "Cooking_AutoConfirm"
-      ]
-    },
-    {
-      "name": "PetitAssistCrafting",
-      "entry": "PetitAssistCrafting",
-      "label": "手工制作",
-      "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Crafting_Mode",
-        "Crafting_MaxBatch",
-        "Crafting_MaxRounds",
-        "Crafting_SkipAnimation",
-        "Crafting_AutoContinue"
-      ]
-    },
-    {
-      "name": "PetitShopBulkBuy",
-      "entry": "PetitShopBulkBuy",
-      "label": "商店批量采购",
-      "description": "按格连商店「备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居」4 页签自由组合多个预设或自定义商品并批量采购；支持动态拉满各商品独立限购上限、金币不足或售罄自动跳过，以及买完自动按 4 步退出链安全回大世界。",
-      "group": [
-        "routine"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "ShopBuy_ItemsList",
-        "ShopBuy_MaxBatch",
-        "ShopBuy_Loops",
-        "ShopBuy_AutoClose",
-        "ShopBuy_AutoNavigate"
-      ]
-    },
-    {
-      "name": "PetitGlenSellDailyFish",
-      "entry": "PetitGlenSellDailyFish",
-      "label": "格连每日渔获自动勾选",
-      "description": "在格连出售界面按今日渔获记录自动勾选待售鱼类，支持单格独立保留件数、跳过未捐赠与焕彩鱼；硬锁不点击「出售」按钮，勾选后由玩家人工确认出售。",
-      "group": [
-        "routine"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "GlenSell_QuotaMode",
-        "GlenSell_ExcludeUndonated",
-        "GlenSell_ExcludeRadiant",
-        "GlenSell_ReserveCount"
-      ]
-    },
-    {
-      "name": "PetitStaminaResupply",
-      "entry": "PetitStaminaResupply",
-      "label": "体力食物自动补给",
-      "description": "自动前往格连商店批量采购肉类与鸡蛋，在室外空地放置便携厨具烹饪体力菜谱（默认肉饼蒸蛋），结束后自动收回便携厨具。",
-      "group": [
-        "routine"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false
-    },
-    {
-      "name": "PetitAutoPickup",
-      "entry": "PetitAutoPickup",
-      "label": "自动拾取/采集",
-      "description": "支持点按/长按/向前一步三种触发方式及常规拾取、成熟作物采摘、雪球拾取、宝箱打开细分开关，内置炭棕胶囊局部 OCR、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Pickup_TriggerMode",
-        "Pickup_AllowPick",
-        "Pickup_AllowHarvest",
-        "Pickup_AllowSnowball",
-        "Pickup_AllowOpen",
-        "Pickup_Whitelist",
-        "Pickup_Blacklist",
-        "Pickup_MaxMinutes"
-      ]
-    },
-    {
-      "name": "PetitAutoBugCatch",
-      "entry": "PetitAutoBugCatch",
-      "label": "自动捕虫",
-      "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别捕虫提示图标，命中后自动挥网捕捉，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "BugCatch_MaxCatches",
-        "BugCatch_AutoEat",
-        "BugCatch_UseCachedMap",
-        "BugCatch_MaxMinutes"
-      ]
-    },
-    {
-      "name": "PetitAutoTongs",
-      "entry": "PetitAutoTongs",
-      "label": "自动钳子赶海",
-      "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别钳子赶海提示图标，命中后自动抓取，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Tongs_MaxCatches",
-        "Tongs_AutoEat",
-        "Tongs_UseCachedMap",
-        "Tongs_MaxMinutes"
-      ]
-    },
-    {
-      "name": "PetitAutoRhythm",
-      "entry": "PetitAutoRhythm",
-      "label": "自动节拍演奏",
-      "description": "识别听音与演奏横幅及 9 种主持人动作姿态，记录切姿与同键连击脉冲并在演奏阶段自动回放左、中、右三键；已针对手机 30 FPS 帧率优化低帧率确认策略。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Rhythm_MaxSongs",
-        "Rhythm_ReplayBiasMs",
-        "Rhythm_EnableAudio"
-      ]
-    },
-    {
-      "name": "PetitRhythmChallenge",
-      "entry": "PetitRhythmChallenge",
-      "label": "循环节奏挑战（星空街市）",
-      "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "RhythmChallenge_Rounds",
-        "RhythmChallenge_Interval"
       ]
     },
     {
@@ -843,147 +994,6 @@
       ]
     },
     {
-      "name": "PetitAutoNavigate",
-      "entry": "PetitAutoNavigate",
-      "label": "自动信标寻路",
-      "description": "支持追踪屏幕信标/友邻或自动寻路前往海边（配合一键海钓）：自动控制虚拟摇杆与视角水平、俯仰闭环奔跑（含俯仰极性自适应、自动冲刺、卡死跳跃与侧翼绕行脱困），并可选联动离线岛屿地图缓存。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Nav_TargetType",
-        "Nav_TargetName",
-        "Nav_UseCachedMap",
-        "Nav_TimeoutS",
-        "Nav_AllowSprint",
-        "Nav_AllowJump"
-      ]
-    },
-    {
-      "name": "PetitAutoRecovery",
-      "entry": "PetitAutoRecovery",
-      "label": "自动复位",
-      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "stable",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "AutoRecovery_CustomMovement",
-        "AutoRecovery_UseStarCode",
-        "AutoRecovery_Movements"
-      ]
-    },
-    {
-      "name": "PetitIslandMapInit",
-      "entry": "PetitIslandMapInit",
-      "label": "初始化岛屿地图",
-      "description": "自动打开手机大地图并缩至最小档，默认采用四边见海自适应扫图与球面反投影校正拼接岛屿全景图（亦可切回固定行列蛇形扫图），离线识别普通树、果树与可通行栅格，可选执行步速自动标定并保留已有手动覆写。推荐使用 Shizuku 或 Root；无障碍单指模式将在宽限时间内提示手动双指缩至最小档（也可开启「假定已缩至最小档」跳过等待）。",
-      "group": [
-        "mapping"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "MapInit_TerrainSource",
-        "MapInit_SweepMode",
-        "MapInit_PreserveOverrides",
-        "MapInit_AssumeMinZoom",
-        "MapInit_ManualZoomGraceS",
-        "MapInit_FallbackName",
-        "MapInit_SaveDebugTiles"
-      ]
-    },
-    {
-      "name": "PetitIslandMapUpdate",
-      "entry": "PetitIslandMapUpdate",
-      "label": "增量更新岛屿地图",
-      "description": "按当前岛屿指纹（或指定岛屿 ID）重新扫描大地图（默认四边见海自适应扫图），增量刷新果树当前挂果状态与树位缓存，同时保留既有区域圈选、手动改标与步速标定参数。",
-      "group": [
-        "mapping"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "MapUpdate_TerrainSource",
-        "MapUpdate_IslandId",
-        "MapUpdate_SweepMode",
-        "MapUpdate_AssumeMinZoom",
-        "MapUpdate_ManualZoomGraceS",
-        "MapUpdate_SaveDebugTiles"
-      ]
-    },
-    {
-      "name": "PetitAutoWoodcutting",
-      "entry": "PetitAutoWoodcutting",
-      "label": "自动砍树",
-      "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Wood_RouteStyle"
-      ]
-    },
-    {
-      "name": "PetitPlanetBlueprintBuild",
-      "entry": "PetitPlanetBlueprintBuild",
-      "label": "星球蓝图自动建设",
-      "description": "按已激活的星球蓝图包执行三方差分、KEEP 保护区核验与分批建设计划（支持用户上传 JSON/ZIP 蓝图包或由内置 AI/MCP 声明式创建托管）；默认运行在只读预演模式（dry_run），绝不盲目执行实机落点。",
-      "group": [
-        "mapping"
-      ],
-      "maturity": "experimental",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "Blueprint_Source",
-        "Blueprint_ExecutionMode",
-        "Blueprint_BatchLimit",
-        "Blueprint_ConflictPolicy",
-        "Blueprint_VerifyIslandMatch"
-      ]
-    },
-    {
-      "name": "PetitCustomSequence",
-      "entry": "PetitCustomSequence",
-      "label": "自定义动作序列",
-      "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
-      "group": [
-        "assist"
-      ],
-      "maturity": "new",
-      "controller": [
-        "petit_android"
-      ],
-      "default_check": false,
-      "option": [
-        "CustomSeq_StepsJson"
-      ]
-    },
-    {
       "name": "PetitInspectUI",
       "entry": "PetitInspectUI",
       "label": "界面诊断快照",
@@ -1001,25 +1011,114 @@
       ]
     },
     {
-      "name": "PetitAutoFlowerPicking",
-      "label": "白线自动采花",
-      "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
-      "entry": "PetitAutoFlowerPicking",
+      "name": "PetitExtStarAnchor",
+      "entry": "PetitExtStarAnchor",
+      "label": "星锚每日限购",
+      "description": "实验性扩展日常单项：在对应兑换界面按每日上限自动兑换或领取星锚，内置防付费/战令弹窗零点击硬阻断与今日已完成跳过。",
       "group": [
-        "assist"
+        "developer"
       ],
-      "maturity": "new",
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
       "default_check": false,
       "option": [
-        "Flower_PatrolOnly",
-        "Flower_LineDetector",
-        "Flower_HarvestSides",
-        "Flower_StepsPerStop",
-        "Flower_HoldPickupSeconds",
-        "Flower_DeadEndMode",
-        "Flower_MaxTotalMinutes",
-        "Flower_AutoJump"
+        "ExtStarAnchor_Limit"
       ]
+    },
+    {
+      "name": "PetitExtYunguoCommission",
+      "entry": "PetitExtYunguoCommission",
+      "label": "云果委托交付",
+      "description": "实验性扩展日常单项：自动识别并交付云果星际快递委托订单与领取奖励，支持设置最大交付单数与今日已完成安全跳过。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "ExtYunguo_MaxOrders"
+      ]
+    },
+    {
+      "name": "PetitExtCropMarket",
+      "entry": "PetitExtCropMarket",
+      "label": "作物行情高价出售",
+      "description": "实验性扩展日常单项：在农作物行情面板检测高价溢价收购提示并执行出售，支持配置最低溢价比例阈值与防付费弹窗阻断。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "ExtCropMarket_MinRatio"
+      ]
+    },
+    {
+      "name": "PetitExtPhoto78",
+      "entry": "PetitExtPhoto78",
+      "label": "七八照相小角落浏览",
+      "description": "实验性扩展日常单项：自动执行七八照相与小角落每日浏览打卡，支持自定义单次浏览次数与今日已完成跳过。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "ExtPhoto78_BrowseCount"
+      ]
+    },
+    {
+      "name": "PetitExtRebelStone",
+      "entry": "PetitExtRebelStone",
+      "label": "反叛石收集",
+      "description": "实验性扩展日常单项：识别反叛石每日互动采集入口并完成收集，默认开启今日已完成跳过与防付费弹窗护栏。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
+    },
+    {
+      "name": "PetitExtNpcGift",
+      "entry": "PetitExtNpcGift",
+      "label": "NPC 每日赠礼",
+      "description": "实验性扩展日常单项：在友邻交互界面自动识别赠礼按钮完成每日社交赠礼，默认开启今日已完成跳过与防付费护栏。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
+    },
+    {
+      "name": "PetitExtLucaTree",
+      "entry": "PetitExtLucaTree",
+      "label": "露卡树互动",
+      "description": "实验性扩展日常单项：识别露卡树浇水、收获与互动按钮完成每日互动领取，默认开启今日已完成跳过与防付费护栏。",
+      "group": [
+        "developer"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     }
   ],
   "option": {
@@ -7145,29 +7244,17 @@
         }
       }
     },
-    "DailyExt_StarAnchorLimit": {
+    "ExtStarAnchor_Limit": {
       "type": "select",
-      "label": "星锚每日购买上限",
-      "description": "默认不购买（0）；开启后每日最多购买指定数量星锚并受当日上限约束。",
-      "default_case": "0",
+      "label": "每日购买上限",
+      "description": "设置当日最多购买星锚的数量（默认 1 个，受游戏当日限购与防付费护栏约束）。",
+      "default_case": "1",
       "cases": [
         {
-          "name": "0",
-          "label": "关闭（0，默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "star_anchor_enabled": false,
-                "star_anchor_limit": 0
-              }
-            }
-          }
-        },
-        {
           "name": "1",
-          "label": "最多 1 个",
+          "label": "最多 1 个（默认）",
           "pipeline_override": {
-            "PetitExtendedDaily": {
+            "PetitExtStarAnchor": {
               "custom_action_param": {
                 "star_anchor_enabled": true,
                 "star_anchor_limit": 1
@@ -7179,7 +7266,7 @@
           "name": "3",
           "label": "最多 3 个",
           "pipeline_override": {
-            "PetitExtendedDaily": {
+            "PetitExtStarAnchor": {
               "custom_action_param": {
                 "star_anchor_enabled": true,
                 "star_anchor_limit": 3
@@ -7189,58 +7276,40 @@
         }
       ]
     },
-    "DailyExt_YunguoCommission": {
-      "type": "switch",
-      "label": "云果委托（默认关闭）",
-      "description": "启用云果星际快递委托检查与提交（默认关闭）。",
-      "default_case": "No",
-      "cases": [
+    "ExtYunguo_MaxOrders": {
+      "type": "input",
+      "label": "最大交付单数",
+      "description": "单次云果委托任务最多交付的订单数量，范围 1–5，默认 2。",
+      "inputs": [
         {
-          "name": "Yes",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "yunguo_commission_enabled": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "yunguo_commission_enabled": false
-              }
-            }
+          "name": "yunguo_max_orders",
+          "label": "最大交付单数（1–5）",
+          "pipeline_type": "int",
+          "default": "2",
+          "verify": "^[1-5]$",
+          "pattern_msg": "请输入 1 到 5 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitExtYunguoCommission": {
+          "custom_action_param": {
+            "yunguo_commission_enabled": true,
+            "yunguo_max_orders": "{yunguo_max_orders}"
           }
         }
-      ]
+      }
     },
-    "DailyExt_CropMarketMinRatio": {
+    "ExtCropMarket_MinRatio": {
       "type": "select",
-      "label": "作物行情比价阈值",
-      "description": "默认关闭；开启后仅在当日行情达到设定溢价比例时出售对应作物。",
-      "default_case": "off",
+      "label": "最低溢价比例",
+      "description": "仅在当日作物行情达到设定溢价比例阈值时触发出售（默认 150%）。",
+      "default_case": "150",
       "cases": [
         {
-          "name": "off",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "crop_market_enabled": false
-              }
-            }
-          }
-        },
-        {
           "name": "150",
-          "label": "150% 及以上",
+          "label": "150% 及以上（默认）",
           "pipeline_override": {
-            "PetitExtendedDaily": {
+            "PetitExtCropMarket": {
               "custom_action_param": {
                 "crop_market_enabled": true,
                 "crop_market_min_ratio": 150
@@ -7252,7 +7321,7 @@
           "name": "200",
           "label": "200% 及以上",
           "pipeline_override": {
-            "PetitExtendedDaily": {
+            "PetitExtCropMarket": {
               "custom_action_param": {
                 "crop_market_enabled": true,
                 "crop_market_min_ratio": 200
@@ -7262,125 +7331,28 @@
         }
       ]
     },
-    "DailyExt_Photo78": {
-      "type": "switch",
-      "label": "七八照相与小角落浏览（默认关闭）",
-      "description": "启用七八照相与小角落每日浏览打卡（默认关闭）。",
-      "default_case": "No",
-      "cases": [
+    "ExtPhoto78_BrowseCount": {
+      "type": "input",
+      "label": "每日浏览次数",
+      "description": "单次七八照相与小角落浏览打卡的最多翻阅次数，范围 1–20，默认 5。",
+      "inputs": [
         {
-          "name": "Yes",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "photo_78_enabled": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "photo_78_enabled": false
-              }
-            }
+          "name": "photo_78_browse_count",
+          "label": "浏览次数（1–20）",
+          "pipeline_type": "int",
+          "default": "5",
+          "verify": "^([1-9]|1[0-9]|20)$",
+          "pattern_msg": "请输入 1 到 20 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitExtPhoto78": {
+          "custom_action_param": {
+            "photo_78_enabled": true,
+            "photo_78_browse_count": "{photo_78_browse_count}"
           }
         }
-      ]
-    },
-    "DailyExt_RebelStone": {
-      "type": "switch",
-      "label": "反叛石每日收集（默认关闭）",
-      "description": "启用反叛石每日互动收集（默认关闭）。",
-      "default_case": "No",
-      "cases": [
-        {
-          "name": "Yes",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "rebel_stone_enabled": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "rebel_stone_enabled": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "DailyExt_NpcGift": {
-      "type": "switch",
-      "label": "NPC 社交赠礼（默认关闭）",
-      "description": "启用每日 NPC 社交赠礼（默认关闭）。",
-      "default_case": "No",
-      "cases": [
-        {
-          "name": "Yes",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "npc_gift_enabled": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "npc_gift_enabled": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "DailyExt_LucaTree": {
-      "type": "switch",
-      "label": "露卡树每日互动（默认关闭）",
-      "description": "启用露卡树每日互动领取（默认关闭）。",
-      "default_case": "No",
-      "cases": [
-        {
-          "name": "Yes",
-          "label": "开启",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "luca_tree_enabled": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "关闭（默认）",
-          "pipeline_override": {
-            "PetitExtendedDaily": {
-              "custom_action_param": {
-                "luca_tree_enabled": false
-              }
-            }
-          }
-        }
-      ]
+      }
     },
     "StarVisit_Code": {
       "type": "input",

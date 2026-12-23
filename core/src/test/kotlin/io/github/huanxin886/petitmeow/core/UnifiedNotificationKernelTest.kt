@@ -37,9 +37,9 @@ class UnifiedNotificationKernelTest {
     private val shanghai: ZoneId = ZoneId.of("Asia/Shanghai")
 
     @Test
-    fun `task domain resolver covers all 42 known tasks and resolves bazaar and woodcutting cleanly`() {
-        assertEquals(42, TaskDomainResolver.ALL_KNOWN_TASK_IDS.size)
-        assertEquals(42, TaskDomainResolver.TASKS_BY_DOMAIN.values.sumOf { it.size })
+    fun `task domain resolver covers all 48 known tasks and resolves bazaar, woodcutting and ext daily cleanly`() {
+        assertEquals(48, TaskDomainResolver.ALL_KNOWN_TASK_IDS.size)
+        assertEquals(48, TaskDomainResolver.TASKS_BY_DOMAIN.values.sumOf { it.size })
 
         val woodRef = TaskDomainResolver.taskRefOf("PetitAutoWoodcutting", displayName = "Auto Woodcutting")
         val bazaarRef = TaskDomainResolver.taskRefOf("PetitBazaarBridgeFishing", displayName = "Bazaar Bridge")
@@ -54,6 +54,21 @@ class UnifiedNotificationKernelTest {
         assertFalse(TaskDomainResolver.isWoodcutting(bazaarRef))
         assertTrue(TaskDomainResolver.isBazaarBridgeFishing(bazaarRef))
         assertFalse(TaskDomainResolver.isBazaarBridgeFishing(woodRef))
+
+        val extDailyTasks = listOf(
+            "PetitExtStarAnchor",
+            "PetitExtYunguoCommission",
+            "PetitExtCropMarket",
+            "PetitExtPhoto78",
+            "PetitExtRebelStone",
+            "PetitExtNpcGift",
+            "PetitExtLucaTree",
+        )
+        for (extTask in extDailyTasks) {
+            assertEquals(TaskDomains.ROUTINE, TaskDomainResolver.resolveDomain(extTask))
+        }
+        // 兼容历史/遗留共享动作名 PetitExtendedDaily
+        assertEquals(TaskDomains.ROUTINE, TaskDomainResolver.resolveDomain("PetitExtendedDaily"))
     }
 
     @Test

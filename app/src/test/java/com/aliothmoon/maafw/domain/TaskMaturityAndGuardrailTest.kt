@@ -104,7 +104,7 @@ import java.io.FileNotFoundException
 import java.io.InputStream
 
 /**
- * M5/P5 全链路单测：任务成熟度解析（含真实 42 任务 D9 校验）、筛选统计、实验性护栏、
+ * M5/P5 全链路单测：任务成熟度解析（含真实 48 任务 / 8 分组校验）、筛选统计、实验性护栏、
  * `ReadOnlyTools` 透出与 `TASK_RESULT` `domain` + `maturity` 结构化落库闭环。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -153,7 +153,7 @@ class TaskMaturityAndGuardrailTest {
     }
 
     @Test
-    fun `real repo interface json satisfies D9 42-task maturity distribution and de-bracketed labels`() {
+    fun `real repo interface json satisfies 48-task 8-group maturity distribution and de-bracketed labels`() {
         val piRoot = repoPiRoot()
         assertTrue("Expected repo resource/interface.json", File(piRoot, "interface.json").isFile)
         val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
@@ -165,17 +165,22 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(42, def.tasks.size)
+        assertEquals(48, def.tasks.size)
+        assertEquals(8, def.groups.size)
+        assertEquals(
+            listOf("game_control", "routine", "periodic", "gathering", "crafting", "mapping", "assist", "developer"),
+            def.groups.map { it.name },
+        )
         assertTrue(
-            "Expected top-level description to mention 42 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("42"),
+            "Expected top-level description to mention 48 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("48"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(42, counts.total)
+        assertEquals(48, counts.total)
         assertEquals(27, counts.stable)
         assertEquals(12, counts.newCount)
-        assertEquals(3, counts.experimental)
+        assertEquals(9, counts.experimental)
 
         val expectedNew = setOf(
             "PetitInlandLakeFishing",
@@ -191,8 +196,16 @@ class TaskMaturityAndGuardrailTest {
             "PetitIslandMapUpdate",
             "PetitAutoFlowerPicking",
         )
-        val expectedExperimental = setOf(
-            "PetitExtendedDaily",
+        val expectedExtDailyTasks = setOf(
+            "PetitExtStarAnchor",
+            "PetitExtYunguoCommission",
+            "PetitExtCropMarket",
+            "PetitExtPhoto78",
+            "PetitExtRebelStone",
+            "PetitExtNpcGift",
+            "PetitExtLucaTree",
+        )
+        val expectedExperimental = expectedExtDailyTasks + setOf(
             "PetitPlanetBlueprintBuild",
             "PetitInspectUI",
         )
@@ -202,17 +215,68 @@ class TaskMaturityAndGuardrailTest {
             def.tasks.filter { it.maturity == TaskMaturity.EXPERIMENTAL }.map { it.name }.toSet(),
         )
 
-        // 去手写括号校验
-        val extendedDaily = def.task("PetitExtendedDaily")
+        // 8 大分组精确归属校验（assist 仅留 4 项纯伴随探索辅助）
+        val tasksByGroup = def.groups.associate { grp ->
+            grp.name to def.tasks.filter { grp.name in it.groups }.map { it.name }.toSet()
+        }
+        assertEquals(setOf("PetitStartApp", "PetitStopApp"), tasksByGroup["game_control"])
+        assertEquals(13, tasksByGroup.getValue("routine").size)
+        assertEquals(
+            setOf(
+                "PetitFixedFishing",
+                "PetitCoastalFishing",
+                "PetitRiverFishing",
+                "PetitInlandLakeFishing",
+                "PetitBazaarBridgeFishing",
+            ),
+            tasksByGroup["periodic"],
+        )
+        assertEquals(
+            setOf(
+                "PetitCoastalPickup",
+                "PetitAutoTongs",
+                "PetitAutoBugCatch",
+                "PetitAutoPickup",
+                "PetitAutoWoodcutting",
+                "PetitAutoFlowerPicking",
+            ),
+            tasksByGroup["gathering"],
+        )
+        assertEquals(
+            setOf("PetitAutoCooking", "PetitAssistCrafting", "PetitAutoRhythm", "PetitRhythmChallenge"),
+            tasksByGroup["crafting"],
+        )
+        assertEquals(
+            setOf(
+                "PetitIslandMapInit",
+                "PetitIslandMapUpdate",
+                "PetitPlanetBlueprintBuild",
+                "PetitAutoNavigate",
+                "PetitAutoRecovery",
+                "PetitCustomSequence",
+            ),
+            tasksByGroup["mapping"],
+        )
+        assertEquals(
+            setOf("PetitExplorationAssist", "PetitAutoReel", "PetitAutoEat", "PetitAutoDialogue"),
+            tasksByGroup["assist"],
+        )
+        assertEquals(expectedExtDailyTasks + "PetitInspectUI", tasksByGroup["developer"])
+
+        // 去手写括号与 developer 分组校验
         val blueprintBuild = def.task("PetitPlanetBlueprintBuild")
         val inspectUi = def.task("PetitInspectUI")
-        assertNotNull(extendedDaily)
         assertNotNull(blueprintBuild)
         assertNotNull(inspectUi)
-        assertEquals("扩展日常子任务", extendedDaily!!.label)
         assertEquals("星球蓝图自动建设", blueprintBuild!!.label)
-        assertTrue("PetitExtendedDaily must keep developer group", "developer" in extendedDaily.groups)
         assertTrue("PetitInspectUI must keep developer group", "developer" in inspectUi!!.groups)
+        assertEquals(null, def.task("PetitExtendedDaily"))
+        for (extName in expectedExtDailyTasks) {
+            val extTask = def.task(extName)
+            assertNotNull("Expected split experimental task $extName", extTask)
+            assertTrue("$extName must keep developer group", "developer" in extTask!!.groups)
+            assertFalse("$extName must not be default_check=true", extTask.defaultCheck)
+        }
 
         // 老配置中已勾选的实验性任务在解析后依然有效可执行，绝不被静默禁用
         val cfgId = RunConfigurationId("legacy-exp-cfg")
@@ -430,7 +494,7 @@ class TaskMaturityAndGuardrailTest {
                         maturity = TaskMaturity.EXPERIMENTAL,
                         enabling = true,
                         experimentalTasksEnabled = createdVm.uiState.value.experimentalTasksEnabled,
-                        acknowledgedInSession = "PetitExtendedDaily" in createdVm.uiState.value.acknowledgedExperimentalTasks,
+                        acknowledgedInSession = "PetitExtStarAnchor" in createdVm.uiState.value.acknowledgedExperimentalTasks,
                     ),
                 )
                 createdVm.onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
@@ -483,10 +547,30 @@ class TaskMaturityAndGuardrailTest {
         val tasksArr = (listResult as CapabilityResult.Success).data.getValue("tasks").jsonArray
         val byName = tasksArr.associate { it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject }
 
-        // developer 组隐藏 PetitExtendedDaily，同时维持 PetitInspectUI 既有显式公开暴露策略
+        // developer 组隐藏 7 项 PetitExt* 实验任务，同时维持 PetitInspectUI 既有显式公开暴露策略
+        assertEquals(41, byName.size)
         assertTrue("PetitInspectUI must stay explicitly exposed", "PetitInspectUI" in byName)
         assertEquals("experimental", byName.getValue("PetitInspectUI").getValue("maturity").jsonPrimitive.content)
-        assertFalse("PetitExtendedDaily remains hidden in developer group", "PetitExtendedDaily" in byName)
+        val hiddenExtTasks = listOf(
+            "PetitExtendedDaily",
+            "PetitExtStarAnchor",
+            "PetitExtYunguoCommission",
+            "PetitExtCropMarket",
+            "PetitExtPhoto78",
+            "PetitExtRebelStone",
+            "PetitExtNpcGift",
+            "PetitExtLucaTree",
+        )
+        for (hiddenName in hiddenExtTasks) {
+            assertFalse("$hiddenName must stay hidden in developer group", hiddenName in byName)
+        }
+        val hiddenOptResult = registry.invokeTool(
+            "get_task_options",
+            buildJsonObject { put("task", "PetitExtStarAnchor") },
+            setOf(PermissionTier.READ_ONLY),
+            ctx,
+        )
+        assertTrue("Hidden developer task must be rejected by get_task_options", hiddenOptResult is CapabilityResult.Failure)
         assertEquals("stable", byName.getValue("PetitFixedFishing").getValue("maturity").jsonPrimitive.content)
         assertEquals("new", byName.getValue("PetitInlandLakeFishing").getValue("maturity").jsonPrimitive.content)
         assertEquals("new", byName.getValue("PetitAutoFlowerPicking").getValue("maturity").jsonPrimitive.content)

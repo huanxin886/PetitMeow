@@ -5,7 +5,7 @@
     "label": "自动砍树",
     "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
     "group": [
-      "assist"
+      "gathering"
     ],
     "maturity": "new",
     "controller": [

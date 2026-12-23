@@ -5,7 +5,7 @@
     "label": "自动烹饪",
     "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
     "group": [
-      "assist"
+      "crafting"
     ],
     "maturity": "stable",
     "controller": [
@@ -31,7 +31,7 @@
     "label": "手工制作",
     "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
     "group": [
-      "assist"
+      "crafting"
     ],
     "maturity": "stable",
     "controller": [

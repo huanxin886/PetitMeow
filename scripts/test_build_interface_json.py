@@ -3,8 +3,8 @@
 
 验证要点：
 1. 对比磁盘 `resource/interface.json` 与 `config/interface_src/` 内存编译结果逐字节一致（零漂移、无 BOM）。
-2. 校验相对基线 `eabb5a54` 的不可变元数据与未变更任务/选项 100% 深度相等，同时锁定 Wave P5 新增的
-   5 项任务（共 42 任务：27 stable / 12 new / 3 experimental）、316 选项、预设与 `manifest.json` 计数一致。
+2. 校验相对基线 `eabb5a54` 的不可变元数据与未变更任务/选项 100% 深度相等，同时锁定拆分与 8 大分组规整后的
+   48 项任务（27 stable / 12 new / 9 experimental）、8 组结构、314 选项、8 套预设与 `manifest.json` 计数一致。
 3. 校验 `config/interface_src/` 源码文件编码、单文件 <=800 行纪律与净瘦身 >=40%。
 4. 校验 `--check` 零漂移模式（正常返回 0，漂移返回 1）及非法配置报错守门。
 """
@@ -31,8 +31,16 @@ SRC_DIR = REPO_ROOT / "config" / "interface_src"
 OUT_PATH = REPO_ROOT / "resource" / "interface.json"
 MANIFEST_PATH = REPO_ROOT / "resource" / "manifest.json"
 
-EXPECTED_EXPERIMENTAL = {
-    "PetitExtendedDaily",
+EXPECTED_EXT_DAILY_TASKS = {
+    "PetitExtStarAnchor",
+    "PetitExtYunguoCommission",
+    "PetitExtCropMarket",
+    "PetitExtPhoto78",
+    "PetitExtRebelStone",
+    "PetitExtNpcGift",
+    "PetitExtLucaTree",
+}
+EXPECTED_EXPERIMENTAL = EXPECTED_EXT_DAILY_TASKS | {
     "PetitPlanetBlueprintBuild",
     "PetitInspectUI",
 }
@@ -50,17 +58,98 @@ EXPECTED_NEW = {
     "PetitIslandMapUpdate",
     "PetitAutoFlowerPicking",
 }
+EXPECTED_REMOVED_TASKS = {
+    "PetitExtendedDaily",
+}
 EXPECTED_ADDED_TASKS = {
     "PetitOpenMeteors",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
     "PetitAutoFlowerPicking",
-}
+} | EXPECTED_EXT_DAILY_TASKS
 EXPECTED_LABEL_CHANGES = {
-    "PetitExtendedDaily": ("扩展日常子任务（试验）", "扩展日常子任务"),
     "PetitPlanetBlueprintBuild": ("星球蓝图自动建设（实验性）", "星球蓝图自动建设"),
 }
+EXPECTED_GROUPS = [
+    ("game_control", "游戏启停", True),
+    ("routine", "日常领取", True),
+    ("periodic", "自动钓鱼", True),
+    ("gathering", "采集与赶海", True),
+    ("crafting", "制作与演奏", True),
+    ("mapping", "地图与实用工具", True),
+    ("assist", "常驻探索辅助", True),
+    ("developer", "开发与调试", False),
+]
+EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
+    "game_control": ["PetitStartApp", "PetitStopApp"],
+    "routine": [
+        "PetitClaimMail",
+        "PetitClaimEvents",
+        "PetitClaimFootprints",
+        "PetitClaimEncyclopedia",
+        "PetitAlbumSync",
+        "PetitClaimBazaarDaily",
+        "PetitVisitStarCode",
+        "PetitRedeemCodes",
+        "PetitOpenMeteors",
+        "PetitNpcChat",
+        "PetitShopBulkBuy",
+        "PetitGlenSellDailyFish",
+        "PetitStaminaResupply",
+    ],
+    "periodic": [
+        "PetitFixedFishing",
+        "PetitCoastalFishing",
+        "PetitRiverFishing",
+        "PetitInlandLakeFishing",
+        "PetitBazaarBridgeFishing",
+    ],
+    "gathering": [
+        "PetitCoastalPickup",
+        "PetitAutoTongs",
+        "PetitAutoBugCatch",
+        "PetitAutoPickup",
+        "PetitAutoWoodcutting",
+        "PetitAutoFlowerPicking",
+    ],
+    "crafting": [
+        "PetitAutoCooking",
+        "PetitAssistCrafting",
+        "PetitAutoRhythm",
+        "PetitRhythmChallenge",
+    ],
+    "mapping": [
+        "PetitIslandMapInit",
+        "PetitIslandMapUpdate",
+        "PetitPlanetBlueprintBuild",
+        "PetitAutoNavigate",
+        "PetitAutoRecovery",
+        "PetitCustomSequence",
+    ],
+    "assist": [
+        "PetitExplorationAssist",
+        "PetitAutoReel",
+        "PetitAutoEat",
+        "PetitAutoDialogue",
+    ],
+    "developer": [
+        "PetitInspectUI",
+        "PetitExtStarAnchor",
+        "PetitExtYunguoCommission",
+        "PetitExtCropMarket",
+        "PetitExtPhoto78",
+        "PetitExtRebelStone",
+        "PetitExtNpcGift",
+        "PetitExtLucaTree",
+    ],
+}
+EXPECTED_GROUP_BY_TASK: dict[str, str] = {
+    tname: gname for gname, tasks in EXPECTED_GROUP_TASKS.items() for tname in tasks
+}
+EXPECTED_TASK_ORDER: list[str] = [
+    tname for gname, _, _ in EXPECTED_GROUPS for tname in EXPECTED_GROUP_TASKS[gname]
+]
 EXPECTED_MIGRATED_BASELINE_TASKS = {
     "PetitAlbumSync",
     "PetitFixedFishing",
@@ -87,6 +176,14 @@ EXPECTED_REMOVED_OPTIONS = {
     "Wood_CustomStopLimits",
     "Wood_AutoJump",
     "MapInit_RunAutoCalibration",
+    # PetitExtendedDaily 拆分为 7 项独立任务后移除旧合集开关选项
+    "DailyExt_StarAnchorLimit",
+    "DailyExt_YunguoCommission",
+    "DailyExt_CropMarketMinRatio",
+    "DailyExt_Photo78",
+    "DailyExt_RebelStone",
+    "DailyExt_NpcGift",
+    "DailyExt_LucaTree",
 }
 EXPECTED_MODIFIED_OPTIONS = {
     "Global_FootprintsUnifiedPolicy",
@@ -159,6 +256,11 @@ EXPECTED_ADDED_OPTIONS = {
     "Flower_DeadEndMode",
     "Flower_MaxTotalMinutes",
     "Flower_AutoJump",
+    # 7 项拆分扩展日常实验任务的 4 个精炼参数选项
+    "ExtStarAnchor_Limit",
+    "ExtYunguo_MaxOrders",
+    "ExtCropMarket_MinRatio",
+    "ExtPhoto78_BrowseCount",
 }
 
 
@@ -199,7 +301,6 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "version",
             "mirrorchyan_rid",
             "mirrorchyan_multiplatform",
-            "welcome",
             "contact",
             "license",
             "github",
@@ -208,7 +309,6 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "controller",
             "agent",
             "global_option",
-            "group",
         ]
         self.assertEqual(list(self.disk_data.keys()), list(self.baseline.keys()))
         for key in immutable_keys:
@@ -218,7 +318,29 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 f"顶层字段 {key} 发生意外变更",
             )
 
-        # 资源说明与 manifest 计数精确一致（50 模板、42 任务、316 选项）
+        # welcome 3 段声明：0/2 段与基线一致，1 段同步 48 项任务与上游开源来源说明且不含斜杠
+        welcome = self.disk_data["welcome"]
+        self.assertEqual(len(welcome), 3)
+        self.assertEqual(welcome[0], self.baseline["welcome"][0])
+        self.assertEqual(welcome[2], self.baseline["welcome"][2])
+        self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
+        self.assertIn("48 项任务", welcome[1])
+        self.assertNotIn("37 项任务", welcome[1])
+        self.assertIn("基于电脑版 MaaPetit", welcome[1])
+        self.assertIn("Aliothmoon", welcome[1])
+        self.assertIn("MaaFwApp", welcome[1])
+        self.assertIn("无隶属关系", welcome[1])
+        for idx, entry in enumerate(welcome):
+            self.assertNotIn("/", entry, f"welcome[{idx}] 不得包含 '/' 以兼容 TelemetryBoundaryTest")
+            self.assertNotIn("\\", entry, f"welcome[{idx}] 不得包含 '\\\\'")
+
+        # 8 大分组契约校验
+        self.assertEqual(
+            [(g["name"], g["label"], g["default_expand"]) for g in self.disk_data["group"]],
+            EXPECTED_GROUPS,
+        )
+
+        # 资源说明与 manifest 计数精确一致（50 模板、48 任务、8 分组、314 选项）
         res_by_name = {r["name"]: r for r in self.disk_data["resource"]}
         self.assertIn("50 张 720P", res_by_name["default"]["description"])
         self.assertIn("ONNX v8", res_by_name["default"]["description"])
@@ -232,7 +354,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 317})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 48, "groups": 8, "presets": 8, "options": 314})
 
         # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -247,27 +369,26 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(wood_preset_opt["Wood_SunHours"], {"sunrise": "07:00", "sunset": "16:00"})
 
     def test_top_level_description_whitelisted_update(self) -> None:
-        old_desc = self.baseline["description"]
         new_desc = self.disk_data["description"]
-        expected_desc = old_desc.replace("星球蓝图自动建设（实验性）", "星球蓝图自动建设").replace(
-            "共 32 项任务", "共 42 项任务"
-        )
-        self.assertIn("共 42 项任务", new_desc)
+        self.assertIn("共 48 项任务", new_desc)
+        self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
+        self.assertNotIn("共 42 项任务", new_desc)
         self.assertNotIn("（实验性）", new_desc)
-        self.assertEqual(new_desc, expected_desc)
+        for _, label, _ in EXPECTED_GROUPS:
+            self.assertIn(label, new_desc, f"顶层 description 应涵盖分组「{label}」")
 
-    def test_all_316_options_integrity_and_baseline_preservation(self) -> None:
+    def test_all_314_options_integrity_and_baseline_preservation(self) -> None:
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 317)
+        self.assertEqual(len(disk_opts), 314)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 251 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4 与鱼塘高吞吐迁移升级）
+        # 未变更的 244 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移与扩展日常拆分升级）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 251)
+        self.assertEqual(len(unchanged_keys), 244)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 
@@ -541,17 +662,74 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 f"{fopt} 默认 pipeline_override 漂移",
             )
 
-    def test_all_42_tasks_maturity_labels_and_semantic_equivalence(self) -> None:
+        # 4 个独立扩展日常参数选项契约
+        star_opt = disk_opts["ExtStarAnchor_Limit"]
+        self.assertEqual(star_opt["default_case"], "1")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitExtStarAnchor"]["custom_action_param"]
+                for c in star_opt["cases"]
+            },
+            {
+                "1": {"star_anchor_enabled": True, "star_anchor_limit": 1},
+                "3": {"star_anchor_enabled": True, "star_anchor_limit": 3},
+            },
+        )
+        yunguo_opt = disk_opts["ExtYunguo_MaxOrders"]
+        self.assertEqual(yunguo_opt["inputs"][0]["default"], "2")
+        self.assertEqual(
+            yunguo_opt["pipeline_override"],
+            {
+                "PetitExtYunguoCommission": {
+                    "custom_action_param": {
+                        "yunguo_commission_enabled": True,
+                        "yunguo_max_orders": "{yunguo_max_orders}",
+                    }
+                }
+            },
+        )
+        crop_opt = disk_opts["ExtCropMarket_MinRatio"]
+        self.assertEqual(crop_opt["default_case"], "150")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitExtCropMarket"]["custom_action_param"]
+                for c in crop_opt["cases"]
+            },
+            {
+                "150": {"crop_market_enabled": True, "crop_market_min_ratio": 150},
+                "200": {"crop_market_enabled": True, "crop_market_min_ratio": 200},
+            },
+        )
+        photo_opt = disk_opts["ExtPhoto78_BrowseCount"]
+        self.assertEqual(photo_opt["inputs"][0]["default"], "5")
+        self.assertEqual(
+            photo_opt["pipeline_override"],
+            {
+                "PetitExtPhoto78": {
+                    "custom_action_param": {
+                        "photo_78_enabled": True,
+                        "photo_78_browse_count": "{photo_78_browse_count}",
+                    }
+                }
+            },
+        )
+
+    def test_all_48_tasks_maturity_labels_groups_and_semantic_equivalence(self) -> None:
         base_tasks = self.baseline["task"]
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 42)
+        self.assertEqual(len(new_tasks), 48)
+        self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
-        # 原 37 任务相对顺序保持不变
-        preserved_order = [t["name"] for t in new_tasks if t["name"] in base_by_name]
-        self.assertEqual(preserved_order, [t["name"] for t in base_tasks])
+        # 全量 48 任务精确顺序与 8 大分组映射校验
+        self.assertEqual([t["name"] for t in new_tasks], EXPECTED_TASK_ORDER)
+        actual_by_group: dict[str, list[str]] = {gname: [] for gname, _, _ in EXPECTED_GROUPS}
+        for t in new_tasks:
+            self.assertEqual(len(t["group"]), 1, f"任务 {t['name']} 应归属唯一主分组")
+            actual_by_group[t["group"][0]].append(t["name"])
+        self.assertEqual(actual_by_group, EXPECTED_GROUP_TASKS)
 
         maturity_counts = {"stable": 0, "new": 0, "experimental": 0}
         for new_t in new_tasks:
@@ -563,16 +741,16 @@ class TestBuildInterfaceJson(unittest.TestCase):
             else:
                 expected_mat = "stable"
 
-            self.assertEqual(new_t.get("maturity"), expected_mat, f"任务 {name} 的 maturity 与 D9 分级表不符")
+            self.assertEqual(new_t.get("maturity"), expected_mat, f"任务 {name} 的 maturity 与分级表不符")
+            self.assertEqual(new_t.get("group"), [EXPECTED_GROUP_BY_TASK[name]], f"任务 {name} 分组不符")
             maturity_counts[expected_mat] += 1
-
-            if name in ("PetitExtendedDaily", "PetitInspectUI"):
-                self.assertEqual(new_t.get("group"), ["developer"], f"{name} 必须保留 developer 分组")
 
             if name in base_by_name and name not in EXPECTED_MIGRATED_BASELINE_TASKS:
                 base_t = base_by_name[name]
                 reverted = copy.deepcopy(new_t)
                 del reverted["maturity"]
+                # 8 组规整白名单重分配的 group 还原后再与基线逐字段深度比对
+                reverted["group"] = copy.deepcopy(base_t["group"])
                 if name in EXPECTED_LABEL_CHANGES:
                     old_lbl, new_lbl = EXPECTED_LABEL_CHANGES[name]
                     self.assertEqual(base_t["label"], old_lbl)
@@ -580,20 +758,24 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 12, "experimental": 3})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 12, "experimental": 9})
 
-        # 校验全部 5 项新增任务的核心结构与选项列表
+        # 校验原有 5 项新增任务与 7 项拆分扩展日常实验任务的核心结构、标签与选项列表
         tasks_by_name = {t["name"]: t for t in new_tasks}
         expected_added_contracts = {
-            "PetitOpenMeteors": ("routine", ["Meteor_Types", "Meteor_MaxOpen"]),
+            "PetitOpenMeteors": ("routine", "new", None, ["Meteor_Types", "Meteor_MaxOpen"]),
             "PetitGlenSellDailyFish": (
                 "routine",
+                "new",
+                None,
                 ["GlenSell_QuotaMode", "GlenSell_ExcludeUndonated", "GlenSell_ExcludeRadiant", "GlenSell_ReserveCount"],
             ),
-            "PetitStaminaResupply": ("routine", []),
-            "PetitRhythmChallenge": ("assist", ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
+            "PetitStaminaResupply": ("routine", "new", None, []),
+            "PetitRhythmChallenge": ("crafting", "new", None, ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
             "PetitAutoFlowerPicking": (
-                "assist",
+                "gathering",
+                "new",
+                None,
                 [
                     "Flower_PatrolOnly",
                     "Flower_LineDetector",
@@ -605,13 +787,24 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "Flower_AutoJump",
                 ],
             ),
+            "PetitExtStarAnchor": ("developer", "experimental", "星锚每日限购", ["ExtStarAnchor_Limit"]),
+            "PetitExtYunguoCommission": ("developer", "experimental", "云果委托交付", ["ExtYunguo_MaxOrders"]),
+            "PetitExtCropMarket": ("developer", "experimental", "作物行情高价出售", ["ExtCropMarket_MinRatio"]),
+            "PetitExtPhoto78": ("developer", "experimental", "七八照相小角落浏览", ["ExtPhoto78_BrowseCount"]),
+            "PetitExtRebelStone": ("developer", "experimental", "反叛石收集", []),
+            "PetitExtNpcGift": ("developer", "experimental", "NPC 每日赠礼", []),
+            "PetitExtLucaTree": ("developer", "experimental", "露卡树互动", []),
         }
-        for tname, (grp, opts) in expected_added_contracts.items():
+        for tname, (grp, mat, expected_label, opts) in expected_added_contracts.items():
             t = tasks_by_name[tname]
             self.assertEqual(t["entry"], tname)
             self.assertEqual(t["group"], [grp])
-            self.assertEqual(t["maturity"], "new")
+            self.assertEqual(t["maturity"], mat)
+            if tname in EXPECTED_EXT_DAILY_TASKS:
+                self.assertEqual(t["controller"], ["petit_android"])
             self.assertFalse(t["default_check"])
+            if expected_label is not None:
+                self.assertEqual(t["label"], expected_label)
             self.assertEqual(t.get("option", []), opts, f"新增任务 {tname} 选项列表不匹配")
 
         # 校验全部 10 项迁移基线任务的选项升级（除白名单变更外其余字段与基线一致）
@@ -631,7 +824,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             cur = tasks_by_name[tname]
             base_t = base_by_name[tname]
             self.assertEqual(cur["entry"], base_t["entry"])
-            self.assertEqual(cur["group"], base_t["group"])
+            self.assertEqual(cur["group"], [EXPECTED_GROUP_BY_TASK[tname]])
             if exact_opts is not None:
                 self.assertEqual(cur["option"], exact_opts)
                 self.assertEqual(cur["label"], "自动砍树")
