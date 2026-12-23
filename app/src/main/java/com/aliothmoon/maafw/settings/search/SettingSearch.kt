@@ -83,6 +83,7 @@ object SettingAnchors {
     const val FISHING_STATS = "petit.fishing_stats"
     const val MULTI_ACCOUNT_STATS = "tools.multi_account_stats"
     const val FLOWER_WORKBENCH = "tools.flower_workbench"
+    const val RECIPE_WORKBENCH = "tools.recipe_workbench"
     const val REDEEM_CODES = "tools.redeem_codes"
     const val BACKEND = "other.backend"
     const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
@@ -278,6 +279,13 @@ object SettingSearchIndex {
         entry(R.string.fishing_stats_entry_title, tools, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
         entry(R.string.account_multi_toggle_title, tools, SettingAnchors.MULTI_ACCOUNT_STATS, R.string.account_multi_toggle_desc),
         entry(R.string.flower_workbench_title, tools, SettingAnchors.FLOWER_WORKBENCH, R.string.flower_workbench_summary),
+        entry(
+            R.string.recipe_workbench_title,
+            tools,
+            SettingAnchors.RECIPE_WORKBENCH,
+            R.string.recipe_workbench_subtitle,
+            R.string.recipe_workbench_search_keywords,
+        ),
         entry(R.string.redeem_sync_entry_title, tools, SettingAnchors.REDEEM_CODES, R.string.redeem_sync_entry_desc),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),
         entry(

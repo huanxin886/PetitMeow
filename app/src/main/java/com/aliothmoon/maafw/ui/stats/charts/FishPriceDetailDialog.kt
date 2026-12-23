@@ -2,11 +2,12 @@ package com.aliothmoon.maafw.ui.stats.charts
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
@@ -18,71 +19,65 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishProfitOptions
-import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
 import com.aliothmoon.maafw.stats.FishingSessionRecord
-import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
-import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.stats.SpeciesCatalogDetailSection
+import com.aliothmoon.maafw.ui.stats.SpeciesDialogHeader
+import com.aliothmoon.maafw.ui.stats.SpeciesMetricRow
+import com.aliothmoon.maafw.ui.stats.rememberHarvestCatalog
 import java.util.Locale
 
 /**
- * 鱼种单价与捕获明细弹窗卡片（点击鱼名弹出）：
- * 展示 1★/2★/3★ 回收单价、品质、可入时鱼汤标记，以及本场与今日普通/焕彩捕获计数。
+ * 完整鱼类信息弹窗（点击鱼图、鱼名或整张鱼卡弹出）：
+ * - 头部：56.dp 真实图标 + 鱼名 + 品质徽章 + 星级 + 多语副标；
+ * - 主体（可垂直滚动）：体长与特别提示、图鉴描述、出没条件与来源、1★/2★/3★ 回收售价与个人捕获统计；
+ * - 底部：关闭按钮与「按此鱼筛选 / 取消鱼种筛选」快捷切换按钮。
  */
 @Composable
 internal fun FishPriceDetailDialog(
     data: FishPriceCardData,
+    isFiltered: Boolean = false,
+    onToggleFilter: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val rarityLabel = stringResource(
-        when (data.rarity) {
-            FishRarity.GOLD -> R.string.fishing_stats_species_tab_gold
-            FishRarity.PURPLE -> R.string.fishing_stats_species_tab_purple
-            FishRarity.NORMAL -> R.string.fishing_stats_species_tab_normal
-            FishRarity.UNKNOWN -> R.string.stats_chart_price_unknown_rarity
-        },
-    )
-    val rarityTone = when (data.rarity) {
-        FishRarity.GOLD -> MaaTheme.palette.warning
-        FishRarity.PURPLE -> MaaTheme.palette.info
-        FishRarity.NORMAL -> MaaTheme.palette.neutral
-        FishRarity.UNKNOWN -> MaaTheme.palette.neutral
-    }
+    val spec = data.speciesSpec
 
     OpaqueTheme {
         AlertDialog(
             onDismissRequest = onDismiss,
             title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = data.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    MaaToneBadge(text = rarityLabel, tone = rarityTone)
-                }
+                SpeciesDialogHeader(
+                    itemName = data.name,
+                    titleText = data.name,
+                    rarity = data.rarity,
+                    rank = spec?.rank ?: 0,
+                    nameTw = spec?.nameTw.orEmpty(),
+                    nameEn = spec?.nameEn.orEmpty(),
+                    iconSize = 56.dp,
+                )
             },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (spec != null) {
+                        SpeciesCatalogDetailSection(spec = spec)
+                        HorizontalDivider()
+                    }
+
                     if (data.priceEntry != null) {
-                        PriceRow(
+                        SpeciesMetricRow(
                             label = stringResource(R.string.stats_chart_price_stars_label),
                             value = stringResource(
                                 R.string.stats_chart_price_stars_fmt,
@@ -92,12 +87,12 @@ internal fun FishPriceDetailDialog(
                             ),
                         )
                         data.expectedUnitPrice?.let { expected ->
-                            PriceRow(
+                            SpeciesMetricRow(
                                 label = stringResource(R.string.stats_chart_price_expected_label),
                                 value = String.format(Locale.US, "%.1f", expected),
                             )
                         }
-                        PriceRow(
+                        SpeciesMetricRow(
                             label = stringResource(R.string.stats_chart_price_soup_label),
                             value = stringResource(
                                 if (data.priceEntry.canSoup) {
@@ -117,7 +112,7 @@ internal fun FishPriceDetailDialog(
 
                     HorizontalDivider()
 
-                    PriceRow(
+                    SpeciesMetricRow(
                         label = stringResource(R.string.stats_chart_price_session_count_label),
                         value = stringResource(
                             R.string.stats_chart_price_split_count_fmt,
@@ -125,7 +120,7 @@ internal fun FishPriceDetailDialog(
                             data.sessionRadiant,
                         ),
                     )
-                    PriceRow(
+                    SpeciesMetricRow(
                         label = stringResource(R.string.stats_chart_price_today_count_label),
                         value = stringResource(
                             R.string.stats_chart_price_split_count_fmt,
@@ -133,7 +128,7 @@ internal fun FishPriceDetailDialog(
                             data.todayRadiant,
                         ),
                     )
-                    PriceRow(
+                    SpeciesMetricRow(
                         label = stringResource(R.string.stats_chart_price_all_count_label),
                         value = stringResource(
                             R.string.stats_chart_price_split_count_fmt,
@@ -148,6 +143,21 @@ internal fun FishPriceDetailDialog(
                     Text(stringResource(R.string.stats_chart_price_close))
                 }
             },
+            dismissButton = onToggleFilter?.let { toggle ->
+                {
+                    TextButton(onClick = toggle) {
+                        Text(
+                            text = stringResource(
+                                if (isFiltered) {
+                                    R.string.fish_detail_clear_filter_action
+                                } else {
+                                    R.string.fish_detail_filter_action
+                                },
+                            ),
+                        )
+                    }
+                }
+            },
         )
     }
 }
@@ -160,9 +170,12 @@ internal fun FishPriceDetailDialogHost(
     todayKey: String,
     profitEstimator: FishProfitEstimator,
     profitOptions: FishProfitOptions,
+    selectedSpecies: String? = null,
+    onToggleFilter: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     if (inspectedFishName == null) return
+    val catalog = rememberHarvestCatalog()
     val cardData = remember(
         inspectedFishName,
         rawSnapshot,
@@ -170,6 +183,7 @@ internal fun FishPriceDetailDialogHost(
         todayKey,
         profitEstimator,
         profitOptions,
+        catalog,
     ) {
         FishingStatsChartCalculator.buildFishPriceCardData(
             fishName = inspectedFishName,
@@ -178,9 +192,23 @@ internal fun FishPriceDetailDialogHost(
             todayKey = todayKey,
             estimator = profitEstimator,
             options = profitOptions,
+            catalog = catalog,
         )
     }
-    FishPriceDetailDialog(data = cardData, onDismiss = onDismiss)
+    val isFiltered = selectedSpecies != null &&
+        (selectedSpecies == cardData.name || selectedSpecies == inspectedFishName)
+    val toggleTarget = if (isFiltered) selectedSpecies else cardData.name
+    FishPriceDetailDialog(
+        data = cardData,
+        isFiltered = isFiltered,
+        onToggleFilter = onToggleFilter?.let { toggle ->
+            {
+                toggle(toggleTarget)
+                onDismiss()
+            }
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable
@@ -201,28 +229,6 @@ internal fun FishPriceInfoButton(onClick: () -> Unit) {
             modifier = Modifier
                 .padding(horizontal = 5.dp, vertical = 2.dp)
                 .size(13.dp),
-        )
-    }
-}
-
-@Composable
-private fun PriceRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

@@ -118,6 +118,7 @@ class TasksWave2BUiContractTest {
         // 三页签条 + TasksScreen 回调与外置日志页签（移除冗余内嵌日志按钮与折叠小地图条）
         assertTrue(tasksSrc.contains("onOpenFishingStats: () -> Unit = {}"))
         assertTrue(tasksSrc.contains("onOpenFlowerWorkbench: () -> Unit = {}"))
+        assertTrue(tasksSrc.contains("onOpenRecipeWorkbench: () -> Unit = {}"))
         assertTrue(tasksSrc.contains("TasksSubTabBar("))
         assertTrue(tasksSrc.contains("TasksQuickToolsTab("))
         assertTrue(tasksSrc.contains("showLogToggle = false"))
@@ -125,7 +126,7 @@ class TasksWave2BUiContractTest {
         assertTrue(tasksSrc.contains("RunDiagnosticsSheet("))
         assertFalse(tasksSrc.contains("CompactMinimapShortcut"))
 
-        // 快捷工具页签：三语键齐全、实时小地图与 4 项星布谷地专用工具（无 AI 助手入口）
+        // 快捷工具页签：三语键齐全、实时小地图与星布谷地专用工具响应式双列宫格（含菜谱工作台，无 AI 助手入口）
         assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_queue"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_tools"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_subtab_logs"))
@@ -135,8 +136,11 @@ class TasksWave2BUiContractTest {
         assertTrue(quickToolsSrc.contains("R.string.tasks_tools_special_title"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_tools_fishing_stats_title"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_tools_flower_title"))
+        assertTrue(quickToolsSrc.contains("R.string.recipe_workbench_tile_title"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_tools_redeem_title"))
         assertTrue(quickToolsSrc.contains("R.string.tasks_tools_blueprint_title"))
+        assertTrue(quickToolsSrc.contains("tools.chunked(2)"))
+        assertTrue(quickToolsSrc.contains("Spacer(Modifier.weight(1f))"))
         assertFalse("Quick tools tab must not expose foreground AI assistant entry", quickToolsSrc.contains("aiAssistant"))
     }
 

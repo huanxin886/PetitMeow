@@ -1,18 +1,24 @@
 package com.aliothmoon.maafw.ui.stats
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,10 +27,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
@@ -35,21 +44,24 @@ import com.aliothmoon.maafw.stats.AlbumMajorCategoryRecord
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.AlbumProgressSnapshot
 import com.aliothmoon.maafw.stats.AlbumProgressStore
+import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 
 /**
  * 317 种生物图鉴与「游戏图鉴」视图（对齐上游 #717 + #748 `bd29efa6`）：
  * - 严格按游戏内 27 套 / 317 槽位顺序（水生 -> 陆地 -> 海岸）；
- * - 宽屏每行 6 列，窄屏自适应折行（3 列）；
+ * - 宽屏每行 6 列，窄屏自适应折行（3 列），每格展示真实物种图标与未收集灰度态；
  * - 筛选时保留原始 1-based 槽位编号与完整分组进度；
- * - 支持单击勾选、按套批量全选/取消、未收集物种获取条件展示。
+ * - 支持单击查看完整图鉴详情（含体长、特别提示、描述与获取条件）并勾选/取消收集。
  */
 internal fun LazyListScope.albumHandbookSection(
     snapshot: AlbumProgressSnapshot,
@@ -218,12 +230,50 @@ internal fun LazyListScope.albumHandbookSection(
     }
 }
 
+private data class ExtendedRecordSummary(
+    val record: AlbumMajorCategoryRecord,
+    val collected: Int,
+    val total: Int,
+    val unlocked: List<String>,
+    val subSummary: String,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AlbumExtendedCategoriesCard(
     records: List<AlbumMajorCategoryRecord>,
     query: String,
 ) {
     val trimmedQuery = query.trim().lowercase()
+    val scheme = MaterialTheme.colorScheme
+    val summaries = remember(records) {
+        records.map { record ->
+            val (collected, total) = record.summaryProgress()
+            val unlocked = record.allUnlockedNames()
+            val subSummary = record.subCategories.values
+                .filterNot { AlbumMajorCategoryRecord.isOverviewSubName(it.subName) }
+                .joinToString(" · ") { sub ->
+                    if (sub.total > 0) "${sub.subName} ${sub.collected}/${sub.total}"
+                    else "${sub.subName} ${sub.unlockedNames.size}"
+                }
+            ExtendedRecordSummary(
+                record = record,
+                collected = collected,
+                total = total,
+                unlocked = unlocked,
+                subSummary = subSummary,
+            )
+        }
+    }
+    val matchedByMajor = remember(summaries, trimmedQuery) {
+        summaries.associate { summary ->
+            summary.record.major to if (trimmedQuery.isEmpty()) {
+                summary.unlocked
+            } else {
+                summary.unlocked.filter { it.lowercase().contains(trimmedQuery) }
+            }
+        }
+    }
     MaaCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -236,8 +286,8 @@ private fun AlbumExtendedCategoriesCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            val itemSeparator = stringResource(R.string.album_item_separator)
-            records.forEach { record ->
+            summaries.forEach { summary ->
+                val record = summary.record
                 val majorLabel = when (record.major) {
                     "plant" -> stringResource(R.string.album_major_plant)
                     "furniture" -> stringResource(R.string.album_major_furniture)
@@ -246,18 +296,15 @@ private fun AlbumExtendedCategoriesCard(
                     "misc" -> stringResource(R.string.album_major_misc)
                     else -> record.major
                 }
-                val (collected, total) = record.summaryProgress()
+                val collected = summary.collected
+                val total = summary.total
                 val ratio = if (total > 0) (collected.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                val unlocked = record.allUnlockedNames()
-                val matchedItems = if (trimmedQuery.isEmpty()) {
-                    unlocked
-                } else {
-                    unlocked.filter { it.lowercase().contains(trimmedQuery) }
-                }
+                val unlocked = summary.unlocked
+                val matchedItems = matchedByMajor[record.major].orEmpty()
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -270,10 +317,14 @@ private fun AlbumExtendedCategoriesCard(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = if (total > 0) "$collected / $total" else stringResource(R.string.album_unlocked_count, unlocked.size),
+                            text = if (total > 0) {
+                                "$collected / $total"
+                            } else {
+                                stringResource(R.string.album_unlocked_count, unlocked.size)
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = scheme.primary,
                         )
                     }
                     if (total > 0) {
@@ -282,31 +333,71 @@ private fun AlbumExtendedCategoriesCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    val subSummary = record.subCategories.values
-                        .filterNot { com.aliothmoon.maafw.stats.AlbumMajorCategoryRecord.isOverviewSubName(it.subName) }
-                        .joinToString(" · ") { sub ->
-                            if (sub.total > 0) "${sub.subName} ${sub.collected}/${sub.total}"
-                            else "${sub.subName} ${sub.unlockedNames.size}"
-                        }
+                    val subSummary = summary.subSummary
                     if (subSummary.isNotEmpty()) {
                         Text(
                             text = subSummary,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (matchedItems.isNotEmpty()) {
-                        val preview = matchedItems.take(8).joinToString(itemSeparator)
-                        val suffix = if (matchedItems.size > 8) stringResource(R.string.album_unlocked_more_suffix, matchedItems.size) else ""
-                        Text(
-                            text = stringResource(R.string.album_unlocked_preview, preview, suffix),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            matchedItems.take(8).forEach { itemName ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scheme.surfaceVariant.copy(alpha = 0.5f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        HandbookItemIcon(
+                                            itemName = itemName,
+                                            size = 20.dp,
+                                            contentDescription = itemName,
+                                            fallback = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(MaaDesignTokens.IconSize.dotSm)
+                                                        .clip(CircleShape)
+                                                        .background(scheme.primary.copy(alpha = 0.65f)),
+                                                )
+                                            },
+                                        )
+                                        Text(
+                                            text = itemName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            if (matchedItems.size > 8) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scheme.surfaceVariant.copy(alpha = 0.35f),
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.album_unlocked_more_suffix,
+                                            matchedItems.size,
+                                        ).trim(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -394,20 +485,24 @@ private fun AlbumSlotCell(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val rarity = remember(slot.species.rarity) { FishRarity.fromWire(slot.species.rarity) }
+    val tone = rarityTone(rarity)
+    val cellShape = RoundedCornerShape(8.dp)
     val containerColor = if (slot.collected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        tone.container.copy(alpha = 0.36f)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        scheme.surfaceVariant.copy(alpha = 0.32f)
     }
     val borderColor = if (slot.collected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+        tone.content.copy(alpha = 0.55f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant
+        scheme.outlineVariant
     }
 
     Surface(
-        modifier = modifier.maaClickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.maaClickable(shape = cellShape, onClick = onClick),
+        shape = cellShape,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
     ) {
@@ -415,7 +510,8 @@ private fun AlbumSlotCell(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -425,16 +521,44 @@ private fun AlbumSlotCell(
                 Text(
                     text = "#${slot.slotNumber}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                 )
                 Text(
                     text = if (slot.collected) "✓" else "○",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (slot.collected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (slot.collected) tone.content else scheme.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (slot.collected) {
+                            scheme.surface.copy(alpha = 0.55f)
+                        } else {
+                            scheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                HandbookItemIcon(
+                    itemName = slot.species.name,
+                    size = 44.dp,
+                    locked = !slot.collected,
+                    contentDescription = slot.species.name,
+                    fallback = {
+                        Text(
+                            text = "#${slot.slotNumber}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (slot.collected) {
+                                tone.content
+                            } else {
+                                scheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            },
+                        )
                     },
                 )
             }
@@ -442,14 +566,17 @@ private fun AlbumSlotCell(
                 text = slot.species.name,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (slot.collected) FontWeight.Medium else FontWeight.Normal,
+                color = if (slot.collected) scheme.onSurface else scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 }
 
-/** 物种详情与获取条件弹窗（支持直接勾选/取消收集状态）。 */
+/** 物种详情与获取条件弹窗（支持大图标、体长/特别提示/描述展示与勾选/取消收集状态）。 */
 @Composable
 internal fun AlbumSpeciesDetailDialog(
     slot: AlbumHandbookSlot,
@@ -457,56 +584,51 @@ internal fun AlbumSpeciesDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val sp = slot.species
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(text = "#${slot.slotNumber} ${sp.name}")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                if (sp.nameEn.isNotBlank()) {
+    val rarity = remember(sp.rarity) { FishRarity.fromWire(sp.rarity) }
+
+    OpaqueTheme {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                SpeciesDialogHeader(
+                    itemName = sp.name,
+                    titleText = "#${slot.slotNumber} ${sp.name}",
+                    rarity = rarity,
+                    rank = sp.rank,
+                    nameTw = sp.nameTw,
+                    nameEn = sp.nameEn,
+                    iconSize = 52.dp,
+                    locked = !slot.collected,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SpeciesCatalogDetailSection(spec = sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onToggleCollected(sp) }) {
                     Text(
-                        text = sp.nameEn,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = stringResource(
+                            if (slot.collected) {
+                                R.string.album_action_mark_uncollected
+                            } else {
+                                R.string.album_action_mark_collected
+                            },
+                        ),
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = stringResource(R.string.album_detail_where_fmt, sp.where.ifBlank { "-" }, sp.habitat.ifBlank { "-" }),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = stringResource(R.string.album_detail_time_weather_fmt, sp.time.ifBlank { "all" }, sp.weather.ifBlank { "all" }),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (sp.seasons.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.album_detail_seasons_fmt, sp.seasons.joinToString(", ")),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(text = stringResource(R.string.dialog_cancel))
                 }
-                if (sp.sources.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.album_detail_sources_fmt, sp.sources.joinToString(" / ")),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onToggleCollected(sp) }) {
-                Text(
-                    text = stringResource(
-                        if (slot.collected) R.string.album_action_mark_uncollected else R.string.album_action_mark_collected,
-                    ),
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.dialog_cancel))
-            }
-        },
-    )
+            },
+        )
+    }
 }

@@ -302,6 +302,7 @@ class SettingSearchTest {
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FISHING_STATS))
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.MULTI_ACCOUNT_STATS))
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FLOWER_WORKBENCH))
+        assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.RECIPE_WORKBENCH))
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.REDEEM_CODES))
         assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.AUTO_CHECK_UPDATE))
         assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.AUTO_DOWNLOAD_UPDATE))

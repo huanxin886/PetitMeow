@@ -74,6 +74,8 @@ import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
+import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 
 private data class AccountPickerItem(
     val accountKey: String,
@@ -567,6 +569,7 @@ internal fun AccountSwitcherBar(
 @Composable
 internal fun FishingHourlyAndLastCatchCard(
     modifier: Modifier = Modifier,
+    onInspectSpecies: ((String) -> Unit)? = null,
 ) {
     val hourly: FishingHourlySnapshot by AccountScopedStatsBus.hourlyState.collectAsStateWithLifecycle()
     val maxCount = remember(hourly.hourlyCounts) { hourly.hourlyCounts.maxOrNull()?.coerceAtLeast(1) ?: 1 }
@@ -641,12 +644,23 @@ internal fun FishingHourlyAndLastCatchCard(
                 }
             }
 
-            // 最近一条渔获
+            // 最近一条渔获（接入图标并支持点击弹出鱼类详情）
             hourly.lastCatch?.let { last ->
+                val lastShape = RoundedCornerShape(8.dp)
+                val clickableModifier = if (onInspectSpecies != null) {
+                    Modifier.maaClickable(
+                        shape = lastShape,
+                        onClick = { onInspectSpecies(last.fishName) },
+                    )
+                } else {
+                    Modifier
+                }
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = lastShape,
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(clickableModifier),
                 ) {
                     Row(
                         modifier = Modifier
@@ -661,17 +675,33 @@ internal fun FishingHourlyAndLastCatchCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.sm))
-                        Text(
-                            text = buildString {
-                                append(last.fishName)
-                                if (last.isRadiant) append(" ✨")
-                                if (last.isNew) append(" NEW")
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            HandbookItemIcon(
+                                itemName = last.fishName,
+                                size = 26.dp,
+                                contentDescription = last.fishName,
+                                fallback = {},
+                            )
+                            Text(
+                                text = buildString {
+                                    append(last.fishName)
+                                    if (last.isRadiant) append(" ✨")
+                                    if (last.isNew) append(" NEW")
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (onInspectSpecies != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

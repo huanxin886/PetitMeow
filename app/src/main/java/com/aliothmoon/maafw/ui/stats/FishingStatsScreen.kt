@@ -125,6 +125,7 @@ fun FishingStatsScreen(
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSpecies by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectedFishName by remember { mutableStateOf<String?>(null) }
+    var inspectedHarvestSpeciesName by remember { mutableStateOf<String?>(null) }
     var trendMetricName by rememberSaveable { mutableStateOf(TrendMetric.CATCHES.name) }
     var curveKindName by rememberSaveable { mutableStateOf(TrendCurveKind.CATCHES.name) }
     var speciesTabName by rememberSaveable { mutableStateOf(SpeciesFilterTab.ALL.name) }
@@ -305,7 +306,14 @@ fun FishingStatsScreen(
         todayKey = todayKey,
         profitEstimator = profitEstimator,
         profitOptions = profitOptions,
+        selectedSpecies = selectedSpecies,
+        onToggleFilter = toggleSpecies,
         onDismiss = { inspectedFishName = null },
+    )
+
+    HarvestSpeciesDetailDialogHost(
+        inspectedSpeciesName = inspectedHarvestSpeciesName,
+        onDismiss = { inspectedHarvestSpeciesName = null },
     )
 
     LaunchedEffect(activeTab) {
@@ -456,6 +464,7 @@ fun FishingStatsScreen(
                             todayKey = todayKey,
                             snapshot = harvestSnapshot,
                             onSelectScope = { harvestScopeName = it.name },
+                            onInspectSpecies = { inspectedHarvestSpeciesName = it },
                         )
                         return@LazyColumn
                     }
@@ -466,6 +475,7 @@ fun FishingStatsScreen(
                             todayKey = todayKey,
                             snapshot = harvestSnapshot,
                             onSelectScope = { harvestScopeName = it.name },
+                            onInspectSpecies = { inspectedHarvestSpeciesName = it },
                         )
                         return@LazyColumn
                     }
@@ -520,7 +530,9 @@ fun FishingStatsScreen(
 
             // 0.5 24 小时出鱼时段分布与最近钓获卡片
             item(key = "fishing_hourly_last_catch") {
-                FishingHourlyAndLastCatchCard()
+                FishingHourlyAndLastCatchCard(
+                    onInspectSpecies = { inspectedFishName = it },
+                )
             }
 
             // 1. 范围切换 + 月份/分次导航 + 鱼种筛选胶囊
@@ -602,7 +614,7 @@ fun FishingStatsScreen(
                 SettingSearchTarget(SettingAnchors.FISHING_STATS) {
                     KpiMetricsGrid(
                         snapshot = activeSnapshot,
-                        onSelectTopSpecies = toggleSpecies,
+                        onInspectTopSpecies = { inspectedFishName = it },
                     )
                 }
             }
@@ -703,7 +715,6 @@ fun FishingStatsScreen(
                         selectedSpecies = selectedSpecies,
                         expanded = speciesExpanded,
                         onSelectTab = { speciesTabName = it.name },
-                        onToggleSpecies = toggleSpecies,
                         onInspectSpecies = { inspectedFishName = it },
                         onToggleExpand = { speciesExpanded = !speciesExpanded },
                     )
@@ -729,7 +740,7 @@ fun FishingStatsScreen(
                         onToggleExpand = { sessionsExpanded = !sessionsExpanded },
                         onRequestDeleteDay = { pendingDeleteDay = it },
                         onSelectSession = selectSession,
-                        onSelectSpecies = toggleSpecies,
+                        onInspectSpecies = { inspectedFishName = it },
                         onResetFilters = resetFilters,
                     )
                 }

@@ -146,6 +146,7 @@ fun SettingsScreen(
     onOpenAiSettings: () -> Unit,
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
+    onOpenRecipeWorkbench: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit = {},
     onStartGuidedTour: () -> Unit = {},
     onExportLogs: () -> Unit,
@@ -269,12 +270,13 @@ fun SettingsScreen(
                     onOpenNotificationSettings = onOpenNotificationSettings,
                 )
 
-                // 6. 实用工具（默认展开：收获统计、多账号统计、杂交种花工作台、在线兑换码）
+                // 6. 实用工具（默认展开：收获统计、多账号统计、杂交种花工作台、菜谱工作台、在线兑换码）
                 UtilityToolsSection(
                     settingsState = settingsState,
                     onSettingsIntent = onSettingsIntent,
                     onOpenFishingStats = onOpenFishingStats,
                     onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+                    onOpenRecipeWorkbench = onOpenRecipeWorkbench,
                     onOpenRedeemCodes = onOpenRedeemCodes,
                 )
 

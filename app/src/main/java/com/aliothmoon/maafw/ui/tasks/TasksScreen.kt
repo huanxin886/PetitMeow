@@ -96,6 +96,7 @@ fun TasksScreen(
     onOpenRedeemCodes: () -> Unit = {},
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
+    onOpenRecipeWorkbench: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -148,6 +149,7 @@ fun TasksScreen(
                 onOpenRedeemCodes = onOpenRedeemCodes,
                 onOpenFishingStats = onOpenFishingStats,
                 onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+                onOpenRecipeWorkbench = onOpenRecipeWorkbench,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -176,6 +178,7 @@ private fun TasksContent(
     onOpenRedeemCodes: () -> Unit,
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit,
     onToggleFloatingMinimap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -323,6 +326,7 @@ private fun TasksContent(
                                     onToggleFloatingMinimap = onToggleFloatingMinimap,
                                     onOpenFishingStats = onOpenFishingStats,
                                     onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+                                    onOpenRecipeWorkbench = onOpenRecipeWorkbench,
                                     onOpenRedeemCodes = onOpenRedeemCodes,
                                     onOpenBlueprintManager = onOpenBlueprintManager,
                                     modifier = Modifier.fillMaxSize(),

@@ -62,6 +62,7 @@ import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaIconButton
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import java.time.YearMonth
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -510,7 +511,12 @@ internal fun ScopeControlsSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
                     ) {
-                        RarityMiniPill(rarity = rarity, tone = tone)
+                        HandbookItemIcon(
+                            itemName = fishName,
+                            size = 20.dp,
+                            contentDescription = fishName,
+                            fallback = { RarityMiniPill(rarity = rarity, tone = tone) },
+                        )
                         Text(
                             text = stringResource(R.string.fishing_stats_filter_species_banner, fishName),
                             style = MaterialTheme.typography.labelMedium,

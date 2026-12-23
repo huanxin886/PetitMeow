@@ -294,6 +294,9 @@ fun AppRoot(
         val openFlowerWorkbench: () -> Unit = {
             navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true }
         }
+        val openRecipeWorkbench: () -> Unit = {
+            navController.navigate(Routes.RECIPE_WORKBENCH) { launchSingleTop = true }
+        }
         val openRedeemCodes: () -> Unit = {
             navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
         }
@@ -459,6 +462,7 @@ fun AppRoot(
                                     onOpenRedeemCodes = openRedeemCodes,
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
+                                    onOpenRecipeWorkbench = openRecipeWorkbench,
                                     onToggleFloatingMinimap = toggleFloatingMinimap,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -489,6 +493,7 @@ fun AppRoot(
                                     onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
+                                    onOpenRecipeWorkbench = openRecipeWorkbench,
                                     onOpenRedeemCodes = openRedeemCodes,
                                     onStartGuidedTour = {
                                         guidedTourStep = 0

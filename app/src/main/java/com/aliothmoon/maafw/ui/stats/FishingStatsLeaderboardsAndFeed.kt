@@ -53,6 +53,7 @@ import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import com.aliothmoon.maafw.ui.stats.charts.EatDiagnosticsAdviceBanner
 import com.aliothmoon.maafw.ui.stats.charts.FishPriceInfoButton
 import com.aliothmoon.maafw.ui.stats.charts.RadiantNormalSplitBar
@@ -64,7 +65,6 @@ internal fun SpeciesLeaderboardCard(
     selectedSpecies: String?,
     expanded: Boolean,
     onSelectTab: (SpeciesFilterTab) -> Unit,
-    onToggleSpecies: (String) -> Unit,
     onInspectSpecies: (String) -> Unit,
     onToggleExpand: () -> Unit,
 ) {
@@ -142,10 +142,11 @@ internal fun SpeciesLeaderboardCard(
                     val isSelected = selectedSpecies == item.name
                     val tone = rarityTone(item.rarity)
                     val rowShape = RoundedCornerShape(style.radii.inner)
+                    val iconShape = RoundedCornerShape(8.dp)
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .maaClickable(shape = rowShape, onClick = { onToggleSpecies(item.name) }),
+                            .maaClickable(shape = rowShape, onClick = { onInspectSpecies(item.name) }),
                         shape = rowShape,
                         color = if (isSelected) {
                             scheme.primaryContainer.copy(alpha = 0.6f)
@@ -168,15 +169,34 @@ internal fun SpeciesLeaderboardCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                         ) {
-                            RarityMiniPill(rarity = item.rarity, tone = tone)
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(iconShape)
+                                    .background(tone.container.copy(alpha = 0.45f))
+                                    .border(
+                                        width = MaaDesignTokens.Separator.thickness,
+                                        color = tone.content.copy(alpha = 0.45f),
+                                        shape = iconShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HandbookItemIcon(
+                                    itemName = item.name,
+                                    size = 36.dp,
+                                    contentDescription = item.name,
+                                    fallback = { RarityMiniPill(rarity = item.rarity, tone = tone) },
+                                )
+                            }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
                                 ) {
+                                    RarityMiniPill(rarity = item.rarity, tone = tone)
                                     Text(
                                         text = item.name,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -184,12 +204,7 @@ internal fun SpeciesLeaderboardCard(
                                         color = scheme.primary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .weight(1f, fill = false)
-                                            .maaClickable(
-                                                shape = RoundedCornerShape(4.dp),
-                                                onClick = { onInspectSpecies(item.name) },
-                                            ),
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     FishPriceInfoButton(onClick = { onInspectSpecies(item.name) })
                                     if (item.radiantCount > 0) {
@@ -286,7 +301,7 @@ internal fun SessionsFeedCard(
     onToggleExpand: () -> Unit,
     onRequestDeleteDay: (String) -> Unit,
     onSelectSession: (FishingSessionRecord) -> Unit,
-    onSelectSpecies: (String) -> Unit,
+    onInspectSpecies: (String) -> Unit,
     onResetFilters: () -> Unit,
 ) {
     val title = when {
@@ -352,7 +367,7 @@ internal fun SessionsFeedCard(
                             null
                         },
                         onInspectSession = { onSelectSession(session) },
-                        onSelectSpecies = onSelectSpecies,
+                        onInspectSpecies = onInspectSpecies,
                     )
                 }
             }
@@ -385,7 +400,7 @@ internal fun SessionRecordTile(
     selected: Boolean,
     profitText: String?,
     onInspectSession: () -> Unit,
-    onSelectSpecies: (String) -> Unit,
+    onInspectSpecies: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
@@ -656,16 +671,23 @@ internal fun SessionRecordTile(
                             modifier = Modifier
                                 .clip(tagShape)
                                 .background(tone.container.copy(alpha = 0.65f))
-                                .maaClickable(shape = tagShape, onClick = { onSelectSpecies(name) })
+                                .maaClickable(shape = tagShape, onClick = { onInspectSpecies(name) })
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(MaaDesignTokens.IconSize.dotSm)
-                                    .clip(CircleShape)
-                                    .background(tone.content),
+                            HandbookItemIcon(
+                                itemName = name,
+                                size = 18.dp,
+                                contentDescription = name,
+                                fallback = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(MaaDesignTokens.IconSize.dotSm)
+                                            .clip(CircleShape)
+                                            .background(tone.content),
+                                    )
+                                },
                             )
                             Text(
                                 text = "$name ×$count",

@@ -1,28 +1,45 @@
 package com.aliothmoon.maafw.ui.stats
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestLedgerSnapshot
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 
 internal enum class HarvestViewScope {
     SESSION,
@@ -33,7 +50,7 @@ internal enum class HarvestViewScope {
 /**
  * 赶海（[HarvestKind.SHORE]）与捕虫（[HarvestKind.INSECT]）采集统计面板：
  * - 支持「本次 / 今日 / 全部」范围切换；
- * - 展示总收获、已识别种数与物种计数排行；
+ * - 展示总收获、已识别种数与物种计数排行（带真实物种图标与点击详情弹窗）；
  * - 未识别 OCR 文本独立保留展示，便于后续词表补充。
  */
 internal fun LazyListScope.harvestStatsSection(
@@ -42,6 +59,7 @@ internal fun LazyListScope.harvestStatsSection(
     todayKey: String,
     snapshot: HarvestLedgerSnapshot,
     onSelectScope: (HarvestViewScope) -> Unit,
+    onInspectSpecies: (String) -> Unit,
 ) {
     val latestSessionId = snapshot.sessions
         .filter { it.harvestKind == kind }
@@ -127,6 +145,10 @@ internal fun LazyListScope.harvestStatsSection(
 
     if (summary.speciesCounts.isNotEmpty()) {
         item(key = "harvest_species_list_${kind.wire}") {
+            val catalog = rememberHarvestCatalog()
+            val ranked = remember(summary.speciesCounts) {
+                summary.speciesCounts.entries.sortedByDescending { it.value }
+            }
             MaaCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -139,36 +161,85 @@ internal fun LazyListScope.harvestStatsSection(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    summary.speciesCounts.entries
-                        .sortedByDescending { it.value }
-                        .forEachIndexed { idx, (name, count) ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    ranked.forEachIndexed { idx, (name, count) ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+                        }
+                        val spec = remember(name, catalog) { catalog.findByNameOrAlias(name) }
+                        val rarity = remember(spec) {
+                            if (spec != null) FishRarity.fromWire(spec.rarity) else FishRarity.UNKNOWN
+                        }
+                        val tone = rarityTone(rarity)
+                        val rowShape = RoundedCornerShape(8.dp)
+                        val iconShape = RoundedCornerShape(7.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .maaClickable(shape = rowShape, onClick = { onInspectSpecies(name) })
+                                .padding(
+                                    horizontal = MaaDesignTokens.Spacing.xs,
+                                    vertical = MaaDesignTokens.Spacing.xs,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(iconShape)
+                                    .background(tone.container.copy(alpha = 0.45f))
+                                    .border(
+                                        width = MaaDesignTokens.Separator.thickness,
+                                        color = tone.content.copy(alpha = 0.4f),
+                                        shape = iconShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HandbookItemIcon(
+                                    itemName = spec?.name ?: name,
+                                    size = 32.dp,
+                                    contentDescription = name,
+                                    fallback = { RarityMiniPill(rarity = rarity, tone = tone) },
                                 )
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MaaDesignTokens.Spacing.xs),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
                                     text = name,
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    text = "×$count",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                if (spec != null && spec.rank > 0) {
+                                    Text(
+                                        text = SpeciesMetadataFormatter.formatRankStars(spec.rank),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = com.aliothmoon.maafw.theme.MaaTheme.palette.warning.content,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
+                            Text(
+                                text = "×$count",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Icon(
+                                imageVector = MaaIcons.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
+                    }
                 }
             }
         }
@@ -201,6 +272,63 @@ internal fun LazyListScope.harvestStatsSection(
                 }
             }
         }
+    }
+}
+
+/** 赶海与捕虫物种轻量详情弹窗（复用 [HarvestCatalog.findByNameOrAlias] 展示图标、体长、描述与出没条件）。 */
+@Composable
+internal fun HarvestSpeciesDetailDialogHost(
+    inspectedSpeciesName: String?,
+    onDismiss: () -> Unit,
+) {
+    if (inspectedSpeciesName == null) return
+    val catalog = rememberHarvestCatalog()
+    val spec = remember(inspectedSpeciesName, catalog) {
+        catalog.findByNameOrAlias(inspectedSpeciesName)
+    }
+    val displayName = spec?.name ?: inspectedSpeciesName
+    val rarity = remember(spec) {
+        if (spec != null) FishRarity.fromWire(spec.rarity) else FishRarity.UNKNOWN
+    }
+
+    OpaqueTheme {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                SpeciesDialogHeader(
+                    itemName = displayName,
+                    titleText = displayName,
+                    rarity = rarity,
+                    rank = spec?.rank ?: 0,
+                    nameTw = spec?.nameTw.orEmpty(),
+                    nameEn = spec?.nameEn.orEmpty(),
+                    iconSize = 56.dp,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (spec != null) {
+                        SpeciesCatalogDetailSection(spec = spec)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.stats_chart_price_unknown_rarity),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(text = stringResource(R.string.common_close))
+                }
+            },
+        )
     }
 }
 

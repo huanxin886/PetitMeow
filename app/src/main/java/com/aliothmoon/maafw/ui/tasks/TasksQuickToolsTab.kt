@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -149,7 +151,7 @@ private fun TasksLogSubTabLabel(runLog: () -> RunLogSnapshot, selected: Boolean)
 /**
  * 「快捷工具」独立页签：
  * - 卡片 1：实时岛屿小地图（复用 [IslandMapCanvas] 实时预览 + 悬浮开关 + 交互式编辑器入口，避免与旧卡片按钮重复）
- * - 卡片 2：星布谷地专用工具 2×2 清晰宫格（收获统计 / 杂交种花 / 在线兑换码 / 星球蓝图）
+ * - 卡片 2：星布谷地专用工具响应式双列宫格（收获统计 / 杂交种花 / 菜谱工作台 / 在线兑换码 / 星球蓝图）
  */
 @Composable
 internal fun TasksQuickToolsTab(
@@ -161,6 +163,7 @@ internal fun TasksQuickToolsTab(
     onToggleFloatingMinimap: (Boolean) -> Unit,
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
     modifier: Modifier = Modifier,
@@ -183,6 +186,7 @@ internal fun TasksQuickToolsTab(
         QuickToolsSpecialGridCard(
             onOpenFishingStats = onOpenFishingStats,
             onOpenFlowerWorkbench = onOpenFlowerWorkbench,
+            onOpenRecipeWorkbench = onOpenRecipeWorkbench,
             onOpenRedeemCodes = onOpenRedeemCodes,
             onOpenBlueprintManager = onOpenBlueprintManager,
         )
@@ -297,24 +301,25 @@ private data class QuickToolItem(
 private fun QuickToolsSpecialGridCard(
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit,
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
 ) {
-    val rows = listOf(
-        listOf(
-            QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
-            QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
-        ),
-        listOf(
-            QuickToolItem(Icons.Outlined.CardGiftcard, R.string.tasks_tools_redeem_title, R.string.tasks_tools_redeem_desc, onOpenRedeemCodes),
-            QuickToolItem(Icons.Outlined.Architecture, R.string.tasks_tools_blueprint_title, R.string.tasks_tools_blueprint_desc, onOpenBlueprintManager),
-        ),
+    val tools = listOf(
+        QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
+        QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
+        QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
+        QuickToolItem(Icons.Outlined.CardGiftcard, R.string.tasks_tools_redeem_title, R.string.tasks_tools_redeem_desc, onOpenRedeemCodes),
+        QuickToolItem(Icons.Outlined.Architecture, R.string.tasks_tools_blueprint_title, R.string.tasks_tools_blueprint_desc, onOpenBlueprintManager),
     )
     MaaCard(title = stringResource(R.string.tasks_tools_special_title), contentPadding = PaddingValues(MaaDesignTokens.Spacing.md)) {
         Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
-            rows.forEach { pair ->
+            tools.chunked(2).forEach { pair ->
                 Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
                     pair.forEach { item -> QuickToolTile(item = item, modifier = Modifier.weight(1f).fillMaxHeight()) }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }

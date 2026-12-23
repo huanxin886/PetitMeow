@@ -37,12 +37,13 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KpiMetricsGrid(
     snapshot: FishingLedgerSnapshot,
-    onSelectTopSpecies: (String) -> Unit,
+    onInspectTopSpecies: (String) -> Unit,
 ) {
     val palette = MaaTheme.palette
     val scheme = MaterialTheme.colorScheme
@@ -52,7 +53,7 @@ internal fun KpiMetricsGrid(
     if (style.isArcFlatLedger) {
         ArcKpiMetricsGrid(
             snapshot = snapshot,
-            onSelectTopSpecies = onSelectTopSpecies,
+            onInspectTopSpecies = onInspectTopSpecies,
         )
         return
     }
@@ -314,13 +315,18 @@ internal fun KpiMetricsGrid(
                             .background(tone.container.copy(alpha = 0.7f))
                             .maaClickable(
                                 shape = RoundedCornerShape(style.radii.inner),
-                                onClick = { onSelectTopSpecies(topFish.name) },
+                                onClick = { onInspectTopSpecies(topFish.name) },
                             )
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
                     ) {
-                        RarityMiniPill(rarity = topFish.rarity, tone = tone)
+                        HandbookItemIcon(
+                            itemName = topFish.name,
+                            size = 22.dp,
+                            contentDescription = topFish.name,
+                            fallback = { RarityMiniPill(rarity = topFish.rarity, tone = tone) },
+                        )
                         Text(
                             text = topFish.name,
                             style = MaterialTheme.typography.labelSmall,
@@ -353,7 +359,7 @@ internal fun KpiMetricsGrid(
 @Composable
 internal fun ArcKpiMetricsGrid(
     snapshot: FishingLedgerSnapshot,
-    onSelectTopSpecies: (String) -> Unit,
+    onInspectTopSpecies: (String) -> Unit,
 ) {
     val palette = MaaTheme.palette
     val scheme = MaterialTheme.colorScheme
@@ -607,17 +613,24 @@ internal fun ArcKpiMetricsGrid(
                                 .clip(RoundedCornerShape(style.radii.segment))
                                 .maaClickable(
                                     shape = RoundedCornerShape(style.radii.segment),
-                                    onClick = { onSelectTopSpecies(topFish.name) },
+                                    onClick = { onInspectTopSpecies(topFish.name) },
                                 )
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(MaaDesignTokens.IconSize.dotSm)
-                                    .clip(CircleShape)
-                                    .background(tone.content),
+                            HandbookItemIcon(
+                                itemName = topFish.name,
+                                size = 22.dp,
+                                contentDescription = topFish.name,
+                                fallback = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(MaaDesignTokens.IconSize.dotSm)
+                                            .clip(CircleShape)
+                                            .background(tone.content),
+                                    )
+                                },
                             )
                             Text(
                                 text = topFish.name,

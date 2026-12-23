@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.ui.settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.LocalFlorist
+import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -27,7 +28,7 @@ import java.util.Locale
 
 /**
  * 实用工具独立可折叠分区（默认展开）：
- * 收获统计与效率报表、启用多账号统计、杂交种花工作台、在线兑换码同步与记录（整页推入）。
+ * 收获统计与效率报表、启用多账号统计、杂交种花工作台、菜谱工作台、在线兑换码同步与记录（整页推入）。
  */
 @Composable
 internal fun UtilityToolsSection(
@@ -35,6 +36,7 @@ internal fun UtilityToolsSection(
     onSettingsIntent: (SettingsIntent) -> Unit,
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
+    onOpenRecipeWorkbench: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit,
 ) {
     val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
@@ -95,6 +97,14 @@ internal fun UtilityToolsSection(
                 icon = Icons.Outlined.LocalFlorist,
                 info = stringResource(R.string.flower_workbench_summary),
                 onClick = onOpenFlowerWorkbench,
+            )
+        }
+        SettingSearchTarget(SettingAnchors.RECIPE_WORKBENCH) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.recipe_workbench_title),
+                icon = Icons.Outlined.RestaurantMenu,
+                info = stringResource(R.string.recipe_workbench_subtitle),
+                onClick = onOpenRecipeWorkbench,
             )
         }
         SettingSearchTarget(SettingAnchors.REDEEM_CODES) {

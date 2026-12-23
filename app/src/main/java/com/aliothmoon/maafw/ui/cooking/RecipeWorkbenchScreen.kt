@@ -1,0 +1,576 @@
+package com.aliothmoon.maafw.ui.cooking
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Eco
+import androidx.compose.material.icons.outlined.RestaurantMenu
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.cooking.CookingAppliance
+import com.aliothmoon.maafw.cooking.CookingCategory
+import com.aliothmoon.maafw.cooking.CookingDetailsCatalog
+import com.aliothmoon.maafw.cooking.CookingPlanner
+import com.aliothmoon.maafw.cooking.CookingQuality
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * 菜谱工作台二级页：
+ * 支持离线检索全部 165 道菜谱，按厨具/分类/品质/零稀有食材/体力降序多维筛选，
+ * 点击任意卡片打开含解锁信息、食材槽位、友邻赠礼与互动完美售价试算器的详情弹窗。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RecipeWorkbenchScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var entries by remember { mutableStateOf<List<RecipeCatalogEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
+    var selectedEntry by remember { mutableStateOf<RecipeCatalogEntry?>(null) }
+
+    LaunchedEffect(context) {
+        loading = true
+        entries = withContext(Dispatchers.IO) {
+            val recipes = CookingPlanner.loadCatalogFromAssets(context)
+            val details = CookingDetailsCatalog.fromAssets(context)
+            buildRecipeEntries(recipes, details)
+        }
+        loading = false
+    }
+
+    val filteredEntries = remember(entries, filter) { filterAndSortRecipes(entries, filter) }
+    val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_title),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!loading) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.recipe_workbench_count_fmt,
+                                        filteredEntries.size,
+                                        entries.size,
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.recipe_workbench_back),
+                        )
+                    }
+                },
+                actions = {
+                    if (filter.hasActiveFilters) {
+                        TextButton(onClick = { filter = RecipeWorkbenchFilter() }) {
+                            Text(stringResource(R.string.recipe_workbench_reset_filters))
+                        }
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            RecipeSearchAndFilterPanel(
+                filter = filter,
+                onFilterChange = { filter = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_loading),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                filteredEntries.isEmpty() -> Box(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.RestaurantMenu,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_empty_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_empty_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (filter.hasActiveFilters) {
+                            Spacer(Modifier.height(4.dp))
+                            MaaOutlinedButton(onClick = { filter = RecipeWorkbenchFilter() }) {
+                                Text(stringResource(R.string.recipe_workbench_reset_filters))
+                            }
+                        }
+                    }
+                }
+
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(items = filteredEntries, key = { it.recipe.id }) { entry ->
+                        RecipeGridCard(entry = entry, onClick = { selectedEntry = entry })
+                    }
+                }
+            }
+        }
+    }
+
+    selectedEntry?.let { activeEntry ->
+        RecipeDetailDialog(entry = activeEntry, onDismiss = { selectedEntry = null })
+    }
+}
+
+@Composable
+private fun RecipeSearchAndFilterPanel(
+    filter: RecipeWorkbenchFilter,
+    onFilterChange: (RecipeWorkbenchFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val appliances = remember {
+        listOf(CookingAppliance.POT, CookingAppliance.OVEN, CookingAppliance.JUICER, CookingAppliance.ANY)
+    }
+    val categories = remember {
+        listOf(
+            CookingCategory.SIMPLE,
+            CookingCategory.SIGNATURE,
+            CookingCategory.BANQUET,
+            CookingCategory.SECRET,
+            CookingCategory.FREE,
+            CookingCategory.MIRACLE,
+            CookingCategory.MYSTERIOUS,
+        )
+    }
+    val qualities = remember {
+        listOf(CookingQuality.NORMAL, CookingQuality.PURPLE, CookingQuality.GOLD)
+    }
+
+    Column(
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        OutlinedTextField(
+            value = filter.query,
+            onValueChange = { onFilterChange(filter.copy(query = it)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.recipe_workbench_search_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+            trailingIcon = if (filter.query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onFilterChange(filter.copy(query = "")) }) {
+                        Icon(Icons.Outlined.Close, stringResource(R.string.recipe_workbench_clear_search), Modifier.size(18.dp))
+                    }
+                }
+            } else {
+                null
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_appliance_label)) {
+            FilterChip(
+                selected = filter.appliance == null,
+                onClick = { onFilterChange(filter.copy(appliance = null)) },
+                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
+            )
+            appliances.forEach { appliance ->
+                FilterChip(
+                    selected = filter.appliance == appliance,
+                    onClick = { onFilterChange(filter.copy(appliance = if (filter.appliance == appliance) null else appliance)) },
+                    label = { Text(stringResource(applianceLabelRes(appliance))) },
+                )
+            }
+        }
+
+        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_category_label)) {
+            FilterChip(
+                selected = filter.category == null,
+                onClick = { onFilterChange(filter.copy(category = null)) },
+                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
+            )
+            categories.forEach { category ->
+                FilterChip(
+                    selected = filter.category == category,
+                    onClick = { onFilterChange(filter.copy(category = if (filter.category == category) null else category)) },
+                    label = { Text(stringResource(categoryLabelRes(category))) },
+                )
+            }
+        }
+
+        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_quality_label)) {
+            FilterChip(
+                selected = filter.quality == null,
+                onClick = { onFilterChange(filter.copy(quality = null)) },
+                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
+            )
+            qualities.forEach { quality ->
+                val accent = recipeQualityAccentColor(quality)
+                FilterChip(
+                    selected = filter.quality == quality,
+                    onClick = { onFilterChange(filter.copy(quality = if (filter.quality == quality) null else quality)) },
+                    leadingIcon = { Box(Modifier.size(8.dp).clip(RoundedCornerShape(999.dp)).background(accent)) },
+                    label = { Text(stringResource(qualityLabelRes(quality))) },
+                )
+            }
+            FilterChip(
+                selected = filter.zeroRareOnly,
+                onClick = { onFilterChange(filter.copy(zeroRareOnly = !filter.zeroRareOnly)) },
+                leadingIcon = { Icon(Icons.Outlined.Eco, null, Modifier.size(16.dp)) },
+                label = { Text(stringResource(R.string.recipe_workbench_zero_rare_only)) },
+            )
+            val staminaSorted = filter.sortOrder == RecipeSortOrder.STAMINA_DESC
+            FilterChip(
+                selected = staminaSorted,
+                onClick = {
+                    val next = if (staminaSorted) RecipeSortOrder.DEFAULT else RecipeSortOrder.STAMINA_DESC
+                    onFilterChange(filter.copy(sortOrder = next))
+                },
+                leadingIcon = { Icon(Icons.Outlined.Sort, null, Modifier.size(16.dp)) },
+                label = {
+                    Text(
+                        stringResource(
+                            if (staminaSorted) R.string.recipe_workbench_sort_stamina_desc else R.string.recipe_workbench_sort_default,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilterChipStrip(
+    label: String,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(end = 2.dp),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun RecipeGridCard(
+    entry: RecipeCatalogEntry,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val recipe = entry.recipe
+    val scheme = MaterialTheme.colorScheme
+    val qualityAccent = recipeQualityAccentColor(recipe.quality)
+    val cardBorderColor = if (recipe.quality == CookingQuality.NORMAL) {
+        scheme.outlineVariant
+    } else {
+        qualityAccent.copy(alpha = 0.55f)
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, cardBorderColor),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RecipeFramedIcon(itemName = recipe.name, quality = recipe.quality, sizeDp = 48)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = recipe.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Outlined.Bolt, null, tint = scheme.primary, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_stamina_short_fmt, recipe.stamina),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = scheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RecipeTinyPill(stringResource(applianceLabelRes(recipe.appliance)), scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+                RecipeTinyPill(stringResource(categoryLabelRes(recipe.category)), scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+                if (recipe.quality != CookingQuality.NORMAL) {
+                    RecipeTinyPill(stringResource(qualityLabelRes(recipe.quality)), qualityAccent.copy(alpha = 0.16f), qualityAccent)
+                }
+            }
+
+            if (recipe.buffLabel.isNotBlank()) {
+                Surface(shape = RoundedCornerShape(6.dp), color = scheme.tertiaryContainer.copy(alpha = 0.72f)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, null, tint = scheme.onTertiaryContainer, modifier = Modifier.size(12.dp))
+                        Text(
+                            text = recipe.buffLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (recipe.ingredients.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    recipe.ingredients.forEachIndexed { idx, slot ->
+                        val slotQuality = CookingQuality.fromRaw(slot.quality)
+                        val iconName = resolveSlotIconName(slot, entry.slotCandidates.getOrNull(idx).orEmpty())
+                        val slotBorder = if (slotQuality == CookingQuality.NORMAL) {
+                            scheme.outlineVariant
+                        } else {
+                            recipeQualityAccentColor(slotQuality).copy(alpha = 0.7f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(scheme.surfaceContainerHighest)
+                                .border(0.75.dp, slotBorder, RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HandbookItemIcon(itemName = iconName, size = 20.dp, contentDescription = slot.label) {
+                                Icon(Icons.Outlined.RestaurantMenu, null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = recipe.ingredients.joinToString(" + ") { it.label },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.recipe_workbench_no_fixed_ingredients),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 带品质描边与优雅降级图标的菜品/食材图标容器（卡片 48.dp、详情头 56.dp、槽位 28.dp 共用）。 */
+@Composable
+internal fun RecipeFramedIcon(
+    itemName: String,
+    quality: CookingQuality,
+    sizeDp: Int,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val borderColor = recipeQualityAccentColor(quality)
+    val shape = RoundedCornerShape(if (sizeDp >= 48) 12.dp else 8.dp)
+    val borderWidth = if (quality == CookingQuality.NORMAL) 1.dp else 1.75.dp
+
+    Box(
+        modifier = modifier
+            .size((sizeDp + 6).dp)
+            .clip(shape)
+            .background(if (quality == CookingQuality.NORMAL) scheme.surfaceContainerHighest else borderColor.copy(alpha = 0.12f))
+            .border(borderWidth, borderColor.copy(alpha = if (quality == CookingQuality.NORMAL) 0.55f else 0.9f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        HandbookItemIcon(itemName = itemName, size = sizeDp.dp, contentDescription = itemName) {
+            Icon(
+                imageVector = Icons.Outlined.RestaurantMenu,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size((sizeDp / 2).coerceAtLeast(14).dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun RecipeTinyPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(6.dp), color = containerColor) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** 适配亮/暗/纯黑主题的品质强调色（普通中性、紫品紫罗兰、金品琥珀金）。 */
+@Composable
+internal fun recipeQualityAccentColor(quality: CookingQuality): Color {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return when (quality) {
+        CookingQuality.NORMAL -> MaterialTheme.colorScheme.outline
+        CookingQuality.PURPLE -> if (isDark) Color(0xFFC084FC) else Color(0xFF7E22CE)
+        CookingQuality.GOLD -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    }
+}
