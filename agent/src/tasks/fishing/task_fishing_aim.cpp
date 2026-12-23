@@ -281,11 +281,21 @@ AimSession::AimSession(TaskContext& ctx_in,
                                cast_kx, cast_ky, v037_has_session_prior);
     }
     telem.aim_started_s = ctx.clock->now_s();
+    max_stick_radius_720 = std::clamp(hot.max_stick_radius_720, kCastStickAntiWindupRadius720, 560.0);
     const Rect safe = ctx.mapper->safe_rect();
     safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
     safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
     safe_x1 = std::clamp(safe.right() - 1, safe_x0, frame_w - 1);
     safe_y1 = std::clamp(safe.bottom() - 1, safe_y0, frame_h - 1);
+    // 独立触控拖拽边界：避开左半屏移动摇杆区（实测 x<=412 触控重置）与顶栏，严禁污染 safe_x0/y0 鱼影屏幕目标区。
+    const int min_dx = static_cast<int>(std::lround(std::clamp(hot.min_drag_x_720, 280.0, 960.0) * s));
+    const int min_dy = static_cast<int>(std::lround(std::clamp(hot.min_drag_y_720, 40.0, 320.0) * s));
+    const int max_drag_x0 = std::max(safe_x0, cast_pt.x - static_cast<int>(std::lround(120.0 * s)));
+    const int max_drag_y0 = std::max(safe_y0, cast_pt.y - static_cast<int>(std::lround(120.0 * s)));
+    drag_x0 = std::clamp(std::max(safe_x0, min_dx), safe_x0, max_drag_x0);
+    drag_y0 = std::clamp(std::max(safe_y0, min_dy), safe_y0, max_drag_y0);
+    drag_x1 = safe_x1;
+    drag_y1 = safe_y1;
     reticle_ai = (use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready())
                      ? &ctx.coastal_ai->reticle
                      : nullptr;
@@ -439,7 +449,7 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
         double commit_ky = cast_ky;
         bool commit_obs_y = cast_ky_axis_obs;
         if (v037_origin_bobber.has_value() && !v037_ever_clipped &&
-            std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.86) {
+            std::hypot(stick_x, stick_y) < max_stick_radius_720 * 0.86) {
             const double total_drx = static_cast<double>(bobber.x - v037_origin_bobber->x) / s;
             const double total_dry = static_cast<double>(bobber.y - v037_origin_bobber->y) / s;
             if (std::abs(stick_x) >= 22.0 && std::abs(total_drx) >= 14.0 && (total_drx * stick_x > 0.0)) {
@@ -647,8 +657,8 @@ AimCastOutcome AimSession::run() {
     last_ai_log_t = started - 1.0;
     last_fish_sync_t = started - 1.0;
     last_real_fish_obs_t = started;
-    cur_ax = std::clamp(cast_pt.x, safe_x0, safe_x1);
-    cur_ay = std::clamp(cast_pt.y, safe_y0, safe_y1);
+    cur_ax = std::clamp(cast_pt.x, drag_x0, drag_x1);
+    cur_ay = std::clamp(cast_pt.y, drag_y0, drag_y1);
     ever_saw_real_fish = !has_live_fish_fn;
     direct_pending = prof.direct_first_move && has_live_fish_fn;
     if (direct_pending && !g_reticle_aim_calib.consume_allow_flick()) {

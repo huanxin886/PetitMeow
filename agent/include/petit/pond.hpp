@@ -41,9 +41,9 @@ struct PondTuningConfig {
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 250.0;     // 白线高吞吐模式最小 720p Y（过滤顶部远岸极区不可达鱼影）
+    double wl_min_fish_cy_720 = 195.0;     // 白线高吞吐模式最小 720p Y（对齐全屏拖拽实测可达上沿 cy≈211 并过滤对岸墙根）
     double wl_max_fish_cy_720 = 590.0;     // 白线高吞吐模式最大 720p Y（通用下沿阈值，过滤底部边缘遮挡）
-    double wl_max_fish_dist_720 = 280.0;   // 白线高吞吐模式最大 720p 脚距（对齐真实鱼竿横向抛距）
+    double wl_max_fish_dist_720 = 450.0;   // 白线高吞吐模式最大 720p 脚距（对齐全屏拖拽实测 537–587px 物理抛距并保留裕量）
     double confirm_settle_moving_s = 0.06;
     double confirm_settle_still_s = 0.02;
 

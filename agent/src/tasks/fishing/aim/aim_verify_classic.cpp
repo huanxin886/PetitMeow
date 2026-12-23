@@ -75,7 +75,7 @@ AimFlow AimSession::run_hit_verify_classic_fallback(AimTickState& ts) {
     const bool high_conf_solid =
         (p_solid_now >= 0.80) || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.82);
     const bool stick_near_edge_solid =
-        high_conf_solid && (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.85);
+        high_conf_solid && (std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85);
     const bool close_enough_for_ai_solid =
         !prof.require_ai_solid_dist_gate ||
         (d_body_720 <= (high_conf_solid ? 96.0 : 64.0)) || solid_occluding_fish ||

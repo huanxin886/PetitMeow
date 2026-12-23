@@ -209,6 +209,9 @@ struct PondHotTuningProfile {
     double near_clamp_soft_retry_dist_720 = 0.0;  // 0.0 禁用近岸 clamped 二次复瞄，压低无效耗时
     double cast_hold_before_drag_s = 0.22;        // 按下抛竿后首帧检圈前等待时长（秒）
     double first_jump_glide_guard_s = 0.50;       // 满幅裁剪首跳物理滑行保护窗（秒），防误触发可达性预判/顶边早退
+    double max_stick_radius_720 = 420.0;          // 全屏抛竿拖拽有效半径（720p px；突破视觉蓝球 114px 外圈限制，对齐实测 537px 抛距）
+    double min_drag_x_720 = 500.0;                // 全屏拖拽左侧安全边界（720p px；严守实测 x<=412 左移摇杆重置红线并留 +88px 裕量）
+    double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）
 
     // 2. 实线收心微调与松手距离门控（10 项）
     double solid_zero_nudge_max_dist_720 = 44.0;
@@ -223,10 +226,10 @@ struct PondHotTuningProfile {
     int verify_max_passes = 7;
 
     // 3. 白线单岸可达包络、预转向物理模型与拐角脱困（21 项）
-    double side_level_max_dx_wl_720 = 280.0;
-    double upper_bank_min_cy_720 = 195.0;            // 通用上沿补偿带最低 Y（普适各池塘）
-    double upper_bank_same_side_max_dist_720 = 255.0;
-    double upper_bank_default_max_dist_720 = 240.0;
+    double side_level_max_dx_wl_720 = 430.0;
+    double upper_bank_min_cy_720 = 175.0;            // 通用上沿补偿带最低 Y（普适各池塘，严守对岸墙根 cy≈176 红叉线）
+    double upper_bank_same_side_max_dist_720 = 420.0;
+    double upper_bank_default_max_dist_720 = 380.0;
     double lower_bank_max_cy_720 = 630.0;            // 通用下沿补偿带最高 Y（普适各池塘）
     double corner_wrong_side_block_heading_deg = 50.0; // 切向偏角超限时屏蔽异侧鱼，优先停步转正镜头再抛竿
     double opposite_side_max_dx_720 = 55.0;          // 直道保水反侧最大横向偏移，拦截跨堤红球鱼且不误伤近中线水鱼

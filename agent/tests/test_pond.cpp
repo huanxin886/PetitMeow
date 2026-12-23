@@ -2615,9 +2615,9 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
     EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 250.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 195.0, 1e-6);
     EXPECT_NEAR(def.tuning.wl_max_fish_cy_720, 590.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 280.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 450.0, 1e-6);
     EXPECT_NEAR(def.tuning.cruise_step_s, 0.18, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);

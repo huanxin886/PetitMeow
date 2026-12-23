@@ -86,6 +86,9 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "near_clamp_soft_retry_dist_720", 0.0, 200.0, dst.near_clamp_soft_retry_dist_720, report);
     read_double_field(obj, "cast_hold_before_drag_s", 0.14, 0.35, dst.cast_hold_before_drag_s, report);
     read_double_field(obj, "first_jump_glide_guard_s", 0.25, 0.80, dst.first_jump_glide_guard_s, report);
+    read_double_field(obj, "max_stick_radius_720", 114.0, 560.0, dst.max_stick_radius_720, report);
+    read_double_field(obj, "min_drag_x_720", 280.0, 960.0, dst.min_drag_x_720, report);
+    read_double_field(obj, "min_drag_y_720", 40.0, 320.0, dst.min_drag_y_720, report);
 
     // 2. 实线收心微调与松手距离门控（10 项）
     read_double_field(obj, "solid_zero_nudge_max_dist_720", 18.0, 65.0, dst.solid_zero_nudge_max_dist_720, report);
@@ -102,11 +105,11 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_int_field(obj, "verify_max_passes", 4, 10, dst.verify_max_passes, report);
 
     // 3. 白线单岸可达包络、预转向物理模型与拐角脱困（21 项）
-    read_double_field(obj, "side_level_max_dx_wl_720", 180.0, 340.0, dst.side_level_max_dx_wl_720, report);
-    read_double_field(obj, "upper_bank_min_cy_720", 170.0, 260.0, dst.upper_bank_min_cy_720, report);
-    read_double_field(obj, "upper_bank_same_side_max_dist_720", 200.0, 310.0,
+    read_double_field(obj, "side_level_max_dx_wl_720", 180.0, 540.0, dst.side_level_max_dx_wl_720, report);
+    read_double_field(obj, "upper_bank_min_cy_720", 150.0, 260.0, dst.upper_bank_min_cy_720, report);
+    read_double_field(obj, "upper_bank_same_side_max_dist_720", 200.0, 520.0,
                       dst.upper_bank_same_side_max_dist_720, report);
-    read_double_field(obj, "upper_bank_default_max_dist_720", 180.0, 290.0,
+    read_double_field(obj, "upper_bank_default_max_dist_720", 180.0, 480.0,
                       dst.upper_bank_default_max_dist_720, report);
     read_double_field(obj, "lower_bank_max_cy_720", 470.0, 650.0, dst.lower_bank_max_cy_720, report);
     read_double_field(obj, "corner_wrong_side_block_heading_deg", 30.0, 120.0,
@@ -207,7 +210,7 @@ void apply_pond_tuning_json_object(const JsonValue& obj,
     read_int_field(obj, "corner_red_sidestep_ms", 0, 400, dst.corner_red_sidestep_ms, report);
     read_double_field(obj, "wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720, report);
     read_double_field(obj, "wl_max_fish_cy_720", 360.0, 680.0, dst.wl_max_fish_cy_720, report);
-    read_double_field(obj, "wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720, report);
+    read_double_field(obj, "wl_max_fish_dist_720", 120.0, 560.0, dst.wl_max_fish_dist_720, report);
     read_double_field(obj, "confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s, report);
     read_double_field(obj, "confirm_settle_still_s", 0.02, 0.40, dst.confirm_settle_still_s, report);
     read_int_field(obj, "post_move_lost_recoveries", 1, 15, dst.post_move_lost_recoveries, report);

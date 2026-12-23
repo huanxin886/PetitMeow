@@ -8,20 +8,35 @@
 namespace petit::aim_internal {
 
 bool AimSession::move_stick_with_3step_ramp(int target_ax, int target_ay, double step_sleep_s) {
+    target_ax = std::clamp(target_ax, drag_x0, drag_x1);
+    target_ay = std::clamp(target_ay, drag_y0, drag_y1);
     const double jump_px = std::hypot(
         static_cast<double>(target_ax - cur_ax),
         static_cast<double>(target_ay - cur_ay));
+    if (jump_px > 160.0 * s) {
+        // 全屏长距拖拽拆 4 段平滑斜坡（~36ms），防 Unity IDragHandler 丢包。
+        constexpr double kFracs[4] = {0.22, 0.50, 0.78, 1.0};
+        for (int i = 0; i < 4; ++i) {
+            const int mx = std::clamp(
+                static_cast<int>(std::lround(cur_ax + (target_ax - cur_ax) * kFracs[i])), drag_x0, drag_x1);
+            const int my = std::clamp(
+                static_cast<int>(std::lround(cur_ay + (target_ay - cur_ay) * kFracs[i])), drag_y0, drag_y1);
+            if (ctx.should_stop() || !ctx.touch->move(0, mx, my)) return false;
+            if (i < 3) ctx.clock->sleep_s(step_sleep_s);
+        }
+        return true;
+    }
     if (jump_px >= 16.0 * s) {
         // Unity UI IBeginDragHandler 需先越过 pixelDragThreshold 再触发 OnDrag，拆 3 段微斜坡消除卡顿冻结。
         const double frac1 = std::clamp(std::max(0.20, (14.0 * s) / jump_px), 0.20, 0.50);
         const int mid1_x = std::clamp(
-            static_cast<int>(std::lround(cur_ax + (target_ax - cur_ax) * frac1)), safe_x0, safe_x1);
+            static_cast<int>(std::lround(cur_ax + (target_ax - cur_ax) * frac1)), drag_x0, drag_x1);
         const int mid1_y = std::clamp(
-            static_cast<int>(std::lround(cur_ay + (target_ay - cur_ay) * frac1)), safe_y0, safe_y1);
+            static_cast<int>(std::lround(cur_ay + (target_ay - cur_ay) * frac1)), drag_y0, drag_y1);
         const int mid2_x = std::clamp(
-            static_cast<int>(std::lround(cur_ax + (target_ax - cur_ax) * 0.65)), safe_x0, safe_x1);
+            static_cast<int>(std::lround(cur_ax + (target_ax - cur_ax) * 0.65)), drag_x0, drag_x1);
         const int mid2_y = std::clamp(
-            static_cast<int>(std::lround(cur_ay + (target_ay - cur_ay) * 0.65)), safe_y0, safe_y1);
+            static_cast<int>(std::lround(cur_ay + (target_ay - cur_ay) * 0.65)), drag_y0, drag_y1);
         bool ok = ctx.touch->move(0, mid1_x, mid1_y);
         if (ok) {
             ctx.clock->sleep_s(step_sleep_s);
@@ -65,9 +80,9 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
         }
         constexpr double kKnobRedRescueR720 = 68.0;
         const int ax = std::clamp(
-            static_cast<int>(std::lround(cast_pt.x + vx * kKnobRedRescueR720 * s)), safe_x0, safe_x1);
+            static_cast<int>(std::lround(cast_pt.x + vx * kKnobRedRescueR720 * s)), drag_x0, drag_x1);
         const int ay = std::clamp(
-            static_cast<int>(std::lround(cast_pt.y + vy * kKnobRedRescueR720 * s)), safe_y0, safe_y1);
+            static_cast<int>(std::lround(cast_pt.y + vy * kKnobRedRescueR720 * s)), drag_y0, drag_y1);
         const bool moved = move_stick_with_3step_ramp(ax, ay, 0.012);
         knob_red_rescue_tried = true;
         knob_red_rescue_started_s = ctx.clock->now_s();
@@ -133,10 +148,10 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
             /*stick_y=*/stick_y,
             /*cast_pt=*/cast_pt,
             /*scale=*/s,
-            /*safe_x0=*/safe_x0,
-            /*safe_y0=*/safe_y0,
-            /*safe_x1=*/safe_x1,
-            /*safe_y1=*/safe_y1,
+            /*safe_x0=*/drag_x0,
+            /*safe_y0=*/drag_y0,
+            /*safe_x1=*/drag_x1,
+            /*safe_y1=*/drag_y1,
             /*has_recent_solid_stick=*/has_fresh_solid_stick,
             /*recent_solid_sx=*/best_hit_sx,
             /*recent_solid_sy=*/best_hit_sy,
@@ -147,10 +162,10 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
                 const double frac = static_cast<double>(step) / 3.0;
                 const int mx = std::clamp(
                     static_cast<int>(std::lround(cur_ax + (pb.target_ax - cur_ax) * frac)),
-                    safe_x0, safe_x1);
+                    drag_x0, drag_x1);
                 const int my = std::clamp(
                     static_cast<int>(std::lround(cur_ay + (pb.target_ay - cur_ay) * frac)),
-                    safe_y0, safe_y1);
+                    drag_y0, drag_y1);
                 moved = !ctx.should_stop() && ctx.touch->move(0, mx, my);
                 if (moved) {
                     ctx.clock->sleep_s(0.012);
@@ -243,9 +258,9 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
             }
             constexpr double kZeroDetectNudgeR720 = 48.0;
             const int ax = std::clamp(
-                static_cast<int>(std::lround(cast_pt.x + vx * kZeroDetectNudgeR720 * s)), safe_x0, safe_x1);
+                static_cast<int>(std::lround(cast_pt.x + vx * kZeroDetectNudgeR720 * s)), drag_x0, drag_x1);
             const int ay = std::clamp(
-                static_cast<int>(std::lround(cast_pt.y + vy * kZeroDetectNudgeR720 * s)), safe_y0, safe_y1);
+                static_cast<int>(std::lround(cast_pt.y + vy * kZeroDetectNudgeR720 * s)), drag_y0, drag_y1);
             if (move_stick_with_3step_ramp(ax, ay, 0.012)) {
                 stick_x = static_cast<double>(ax - cast_pt.x) / s;
                 stick_y = static_cast<double>(ay - cast_pt.y) / s;
@@ -277,8 +292,8 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
             ctx.clock->sleep_s(0.32);
             stick_x = 0.0;
             stick_y = 0.0;
-            cur_ax = std::clamp(cast_pt.x, safe_x0, safe_x1);
-            cur_ay = std::clamp(cast_pt.y, safe_y0, safe_y1);
+            cur_ax = std::clamp(cast_pt.x, drag_x0, drag_x1);
+            cur_ay = std::clamp(cast_pt.y, drag_y0, drag_y1);
             zero_detect_repressed = true;
             none_streak = 0;
             return AimFlow::ContinueTick;

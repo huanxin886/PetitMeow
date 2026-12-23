@@ -36,12 +36,59 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     const bool skip_drag_to_cancel =
         never_saw_reticle || zero_detect_cast_dropped || strong_knob_red_exempt;
 
-    // Step B：其余全部非抛竿取消退出，沿原 contact_id=0 分 3–4 段平滑拖入红球取消区 cast_cancel。
+    // Step B：其余全部非抛竿取消退出，沿原 contact_id=0 分 3–4 段平滑拖入红球取消态。
+    // - 鱼塘模式（透传 player_feet 且已见浮漂）：游戏无固定「取消按钮」，向上硬拖到 (1136,360) 若北侧是水域会直接抛入北水；
+    //   改按「浮漂 -> 脚底背水岸」方向（叠加水陆掩膜择最干方向）拉回陆地变红球，零入水取消耗时由 ~3000ms 降至 ~260ms。
+    // - 非鱼塘或未传脚位：保持兼容 cast_cancel (1136,360)。
     Point cancel_pt = ctx.mapper->has_point("cast_cancel")
                           ? ctx.mapper->point("cast_cancel")
                           : ctx.mapper->map_pt_720(1136.0, 360.0);
-    cancel_pt.x = std::clamp(cancel_pt.x, safe_x0, safe_x1);
-    cancel_pt.y = std::clamp(cancel_pt.y, safe_y0, safe_y1);
+    bool dynamic_dry_shore_cancel = false;
+    if (player_feet.has_value() && (res.final_bobber.x != 0 || res.final_bobber.y != 0)) {
+        const double raw_dx = static_cast<double>(player_feet->x - res.final_bobber.x);
+        const double raw_dy = static_cast<double>(player_feet->y - res.final_bobber.y);
+        const double raw_len = std::hypot(raw_dx, raw_dy);
+        if (raw_len >= 12.0 * s) {
+            double best_ang = std::atan2(raw_dy, raw_dx);
+            if (!canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0) {
+                const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
+                const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
+                auto ray_water_hits = [&](double ang) -> int {
+                    int hits = 0;
+                    const double ux = std::cos(ang);
+                    const double uy = std::sin(ang);
+                    for (double d720 : {40.0, 75.0, 110.0, 145.0}) {
+                        const int fx = static_cast<int>(std::lround(player_feet->x + ux * d720 * s));
+                        const int fy = static_cast<int>(std::lround(player_feet->y + uy * d720 * s));
+                        if (fx < 0 || fx >= frame_w || fy < 0 || fy >= frame_h) continue;
+                        const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)),
+                                                  0, canal_mask_small.width() - 1);
+                        const int my = std::clamp(static_cast<int>(std::lround(fy * sy_m)),
+                                                  0, canal_mask_small.height() - 1);
+                        if (*canal_mask_small.ptr(mx, my) > 0) ++hits;
+                    }
+                    return hits;
+                };
+                constexpr double kCandDeltaRad[3] = {0.0, 0.4363323, -0.4363323}; // 0°, +25°, -25°
+                int best_hits = 99;
+                const double base_ang = best_ang;
+                for (double da : kCandDeltaRad) {
+                    const double cand_ang = base_ang + da;
+                    const int h = ray_water_hits(cand_ang);
+                    if (h < best_hits) {
+                        best_hits = h;
+                        best_ang = cand_ang;
+                    }
+                }
+            }
+            constexpr double kDryShoreCancelStickR720 = 185.0;
+            cancel_pt.x = static_cast<int>(std::lround(cast_pt.x + std::cos(best_ang) * kDryShoreCancelStickR720 * s));
+            cancel_pt.y = static_cast<int>(std::lround(cast_pt.y + std::sin(best_ang) * kDryShoreCancelStickR720 * s));
+            dynamic_dry_shore_cancel = true;
+        }
+    }
+    cancel_pt.x = std::clamp(cancel_pt.x, drag_x0, drag_x1);
+    cancel_pt.y = std::clamp(cancel_pt.y, drag_y0, drag_y1);
 
     bool drag_ok = false;
     bool cancel_red_confirmed = false;
@@ -64,11 +111,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             const int mx = std::clamp(
                 static_cast<int>(std::lround(static_cast<double>(start_x) +
                                              static_cast<double>(cancel_pt.x - start_x) * frac)),
-                safe_x0, safe_x1);
+                drag_x0, drag_x1);
             const int my = std::clamp(
                 static_cast<int>(std::lround(static_cast<double>(start_y) +
                                              static_cast<double>(cancel_pt.y - start_y) * frac)),
-                safe_y0, safe_y1);
+                drag_y0, drag_y1);
             if (!ctx.touch->move(0, mx, my)) {
                 drag_ok = false;
                 break;
@@ -82,9 +129,8 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             }
         }
 
-        // Step C：以 cancel_pt 为圆心至多采 3 帧（~135ms）确认进入明确深红取消态再抬指。
-        // cancel_pt (1136,360) 距 cast_stick_center (1132,526) 达 166px，落在 r=128*s 之外，
-        // 必须显式以 cancel_pt 为中心检测（同时兼容 cast_pt 明确深红 >=500px@720p）。
+        // Step C：至多采 3 帧（~135ms）确认进入明确深红取消态再抬指。
+        // 视觉摇杆红球始终钳位在 cast_pt ± 120*s 环内，因此同时检测 cast_pt 与 cancel_pt（兼顾实机与离线桩件）。
         if (drag_ok && !ctx.should_stop() && ctx.frames) {
             constexpr int kCancelRedMaxPolls = 3;
             constexpr double kCancelRedPollSleepS = 0.045;
@@ -98,15 +144,16 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 if (!rcap.ok() || rcap.value.empty()) {
                     continue;
                 }
-                const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
-                    rcap.value.view(), *ctx.mapper, cancel_pt);
-                if (cancel_chk.is_red_invalid) {
+                const auto cast_chk = BobberDetector::detect_cast_knob_red_invalid(
+                    rcap.value.view(), *ctx.mapper, cast_pt);
+                if ((dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
+                    cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720) {
                     cancel_red_confirmed = true;
                     break;
                 }
-                const auto cast_chk = BobberDetector::detect_cast_knob_red_invalid(
-                    rcap.value.view(), *ctx.mapper, cast_pt);
-                if (cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720) {
+                const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
+                    rcap.value.view(), *ctx.mapper, cancel_pt);
+                if (cancel_chk.is_red_invalid) {
                     cancel_red_confirmed = true;
                     break;
                 }

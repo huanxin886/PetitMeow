@@ -88,9 +88,10 @@ void commit_v037_session_gain_hit(int frame_w, int frame_h, int phys_short_side,
                                   double default_gain, double kx, bool obs_x, double ky, bool obs_y);
 
 struct AimSession {
-    static constexpr double kMaxStickRadius720 = kCastStickAntiWindupRadius720;
     static constexpr double kInFlightMoveExpireS = 0.35;
     static constexpr std::size_t kMaxInFlightMoves = 4;
+
+    double max_stick_radius_720 = 420.0;
 
     TaskContext& ctx;
     Point target_xy;
@@ -129,7 +130,8 @@ struct AimSession {
     std::optional<Point> v037_origin_bobber;
     AimPhaseTelemetry telem{};
 
-    int safe_x0 = 0, safe_y0 = 0, safe_x1 = 0, safe_y1 = 0, cur_ax = 0, cur_ay = 0;
+    int safe_x0 = 0, safe_y0 = 0, safe_x1 = 0, safe_y1 = 0;
+    int drag_x0 = 0, drag_y0 = 0, drag_x1 = 0, drag_y1 = 0, cur_ax = 0, cur_ay = 0;
     const ReticleClassifierAI* reticle_ai = nullptr;
     double down_ts = 0.0, started = 0.0, last_stamina_ocr_t = 0.0, stick_x = 0.0, stick_y = 0.0;
     double prev_bobber_scale = 1.0, last_sent_dx = 0.0, last_sent_dy = 0.0;
@@ -184,6 +186,10 @@ struct AimSession {
 
     double active_kx() const noexcept;
     double active_ky() const noexcept;
+    bool is_stick_pinned_at_drag_edge() const noexcept {
+        return cur_ax <= drag_x0 + 2 || cur_ax >= drag_x1 - 2 ||
+               cur_ay <= drag_y0 + 2 || cur_ay >= drag_y1 - 2;
+    }
     void finalize_trial(bool hit_cast_success, std::string_view reason);
     void push_in_flight(double dx, double dy, double ts);
     void clear_in_flight() noexcept { in_flight_moves.clear(); }

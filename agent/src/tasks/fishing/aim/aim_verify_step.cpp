@@ -39,6 +39,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
         bool relocated_target = false;
         bool stale_abort = false;
         bool nudge_edge_saturated = false;
+        std::optional<Point> first_nudge_bobber;
         int v037_nudges = 0;
         int v037_nudge_waits = 0;
         const bool outer_inflight_settled =
@@ -342,9 +343,27 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (rbh.ai_label == ReticleClass::Solid) &&
                     (((rbh.ai_confidence >= edge_sat_req_conf) && (nearby_d_720 <= edge_sat_max_dist)) ||
                      inner_shore_edge_solid);
+                // 物理顶边饱和检测：全屏解锁（420px）下浮漂可能先触碰游戏鱼竿真实极限距离而摇杆未达 420px；
+                // 若已执行 >=2 次微调（或 1 次微调已过稳定窗）但浮漂总位移 < 4px，标记 nudge_edge_saturated = true；
+                // 且在首微调尚未产生位移时禁止借 solid_protected_on_origin 抢跑放行。
+                const double total_nudge_move_720 = first_nudge_bobber.has_value()
+                    ? (std::hypot(static_cast<double>(rbh.center.x - first_nudge_bobber->x),
+                                  static_cast<double>(rbh.center.y - first_nudge_bobber->y)) / s)
+                    : 1e9;
+                const bool nudge_settled_for_sat =
+                    in_flight_moves.empty() ||
+                    ((post_det_now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
+                if (!nudge_edge_saturated && first_nudge_bobber.has_value() && drift_720 < 2.0 &&
+                    total_nudge_move_720 < 4.0 &&
+                    (v037_nudges >= 2 || (v037_nudges >= 1 && nudge_settled_for_sat))) {
+                    nudge_edge_saturated = true;
+                }
+                const bool nudge_unmoved_guard =
+                    (v037_nudges >= 1) && first_nudge_bobber.has_value() && (total_nudge_move_720 < 4.0);
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
-                    nudge_edge_saturated || (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.85);
+                    nudge_edge_saturated || is_stick_pinned_at_drag_edge() ||
+                    (std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85);
                 const bool v040_ai_solid_lock =
                     (prof.strategy == CastStrategy::V040Adaptive ||
                      prof.strategy == CastStrategy::V037FastPrecise ||
@@ -357,7 +376,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             (!nudge_edge_saturated && rbh.ai_confidence >= 0.72 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
                             (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
                             (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                            (!nudge_edge_saturated && solid_protected_on_origin) ||
+                            (!nudge_edge_saturated && !nudge_unmoved_guard && solid_protected_on_origin) ||
                             inner_shore_edge_solid ||
                             (stick_pegged_or_sat && edge_sat_solid_geom_ok))
                          : (v037_nudges >= 1
@@ -365,7 +384,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                                   (!nudge_edge_saturated && solid_protected_on_origin))
+                                   (!nudge_edge_saturated && !nudge_unmoved_guard && solid_protected_on_origin))
                                 : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720) ||
                                    (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
@@ -440,10 +459,15 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         const double ky = std::clamp(active_ky(), 0.60, 1.35);
                         const AntiWindupStickStep aw = compute_reticle_anti_windup_step(
                             stick_x, stick_y, edge_dx_720 * step_frac, edge_dy_720 * step_frac,
-                            1.0 / kx, 1.0 / ky, max_step_720, kMaxStickRadius720);
-                        if (std::hypot(aw.delta_sx, aw.delta_sy) >= 1.5) {
-                            const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + aw.next_sx * s)), safe_x0, safe_x1);
-                            const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + aw.next_sy * s)), safe_y0, safe_y1);
+                            1.0 / kx, 1.0 / ky, max_step_720, max_stick_radius_720);
+                        const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + aw.next_sx * s)), drag_x0, drag_x1);
+                        const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + aw.next_sy * s)), drag_y0, drag_y1);
+                        const double actual_delta_720 =
+                            std::hypot(static_cast<double>(nax - cur_ax), static_cast<double>(nay - cur_ay)) / s;
+                        if (std::hypot(aw.delta_sx, aw.delta_sy) >= 1.5 && actual_delta_720 >= 1.5) {
+                            if (!first_nudge_bobber.has_value()) {
+                                first_nudge_bobber = rbh.center;
+                            }
                             if (commit_stick_move(nax, nay, ctx.clock->now_s())) {
                                 ++v037_nudges;
                                 ctx.clock->sleep_s(0.045);

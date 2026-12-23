@@ -75,13 +75,14 @@ std::pair<double, double> reticle_damped_vector_v040(
            : dist <= 26.0 ? 6.5
            : dist <= 50.0 ? 12.5
            : dist <= 95.0 ? 21.0
-           : dist <= 150.0 ? 29.0
-           : 36.0)
+           : dist <= 150.0 ? 38.0
+           : 56.0)
         : (dist <= 12.0 ? 2.5
            : dist <= 26.0 ? 5.0
            : dist <= 50.0 ? 9.5
            : dist <= 95.0 ? 15.0
-           : 22.0);
+           : dist <= 150.0 ? 26.0
+           : 36.0);
     if (step_len > cap && step_len > 1e-9) {
         const double scale = cap / step_len;
         dsx *= scale;
@@ -123,10 +124,10 @@ bool AimSession::commit_stick_move(int ax, int ay, double ts) {
 bool AimSession::try_commit_anti_windup_nudge(double err_dx_720, double err_dy_720, double kx, double ky,
                                               double max_step_720, double min_delta_720, double ts) {
     const AntiWindupStickStep aw = compute_reticle_anti_windup_step(
-        stick_x, stick_y, err_dx_720, err_dy_720, 1.0 / kx, 1.0 / ky, max_step_720, kMaxStickRadius720);
+        stick_x, stick_y, err_dx_720, err_dy_720, 1.0 / kx, 1.0 / ky, max_step_720, max_stick_radius_720);
     if (min_delta_720 > 0.0 && std::hypot(aw.delta_sx, aw.delta_sy) < min_delta_720) return false;
-    const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + aw.next_sx * s)), safe_x0, safe_x1);
-    const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + aw.next_sy * s)), safe_y0, safe_y1);
+    const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + aw.next_sx * s)), drag_x0, drag_x1);
+    const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + aw.next_sy * s)), drag_y0, drag_y1);
     return commit_stick_move(nax, nay, ts);
 }
 
@@ -178,11 +179,11 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
                 stick_x, stick_y, ex * direct_frac, ey * direct_frac,
                 reticle_aim_calib().live_kx(), reticle_aim_calib().live_ky(),
-                /*calibrated=*/true, kMaxStickRadius720);
+                /*calibrated=*/true, max_stick_radius_720);
             const int raw_ax = static_cast<int>(std::lround(cast_pt.x + flick.next_sx * s));
             const int raw_ay = static_cast<int>(std::lround(cast_pt.y + flick.next_sy * s));
-            const int ax = std::clamp(raw_ax, safe_x0, safe_x1);
-            const int ay = std::clamp(raw_ay, safe_y0, safe_y1);
+            const int ax = std::clamp(raw_ax, drag_x0, drag_x1);
+            const int ay = std::clamp(raw_ay, drag_y0, drag_y1);
             if (commit_stick_move(ax, ay, now)) {
                 direct_settling = true;
                 direct_settle_samples = 0;
@@ -214,7 +215,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                 ex * 0.85, ey * 0.85,
                 std::max(1.0, reticle_aim_calib().live_kx()),
                 std::max(1.0, reticle_aim_calib().live_ky()),
-                kMaxStickRadius720 * 0.85, 0.0, now)) {
+                max_stick_radius_720 * 0.85, 0.0, now)) {
             first_live_snap = false;
             v034_first_miss_jump_done = true;
             ctx.clock->sleep_s(prof.loop_sleep_s);
@@ -233,11 +234,11 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             : (v037_has_session_prior ? std::min(0.92, eff_v037_first_jump_frac + 0.04) : eff_v037_first_jump_frac);
         const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
             stick_x, stick_y, ex * damped_frac, ey * damped_frac,
-            safe_kx, safe_ky, /*calibrated=*/true, kMaxStickRadius720);
+            safe_kx, safe_ky, /*calibrated=*/true, max_stick_radius_720);
         const int raw_ax = static_cast<int>(std::lround(cast_pt.x + flick.next_sx * s));
         const int raw_ay = static_cast<int>(std::lround(cast_pt.y + flick.next_sy * s));
-        const int ax = std::clamp(raw_ax, safe_x0, safe_x1);
-        const int ay = std::clamp(raw_ay, safe_y0, safe_y1);
+        const int ax = std::clamp(raw_ax, drag_x0, drag_x1);
+        const int ay = std::clamp(raw_ay, drag_y0, drag_y1);
         bool moved = false;
         if (!authorize_release || !ctx.should_stop()) {
             if (std::hypot(stick_x, stick_y) < 4.0) {
@@ -401,11 +402,12 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     const bool hit_is_releasable_now =
         (bh.state == BobberState::Hit) &&
         (cur_err_dist_now <= cur_solid_max_dist_720 || cur_inner_shore_near_now);
+    const bool pinned_drag_edge_now = is_stick_pinned_at_drag_edge();
     const bool hard_edge_clamped_now =
-        cur_stick_r_now >= kMaxStickRadius720 * 0.92 && cur_err_dist_now > 60.0;
+        (cur_stick_r_now >= max_stick_radius_720 * 0.92 || pinned_drag_edge_now) && cur_err_dist_now > 60.0;
     if (prof.enable_reachability_precheck && !hit_is_releasable_now &&
         aim_loop_frames >= 3 &&
-        cur_stick_r_now >= kMaxStickRadius720 * 0.85 && cur_err_dist_now > 52.0) {
+        (cur_stick_r_now >= max_stick_radius_720 * 0.85 || pinned_drag_edge_now) && cur_err_dist_now > 52.0) {
         const double clamp_reset_px = hard_edge_clamped_now ? 22.0 : 10.0;
         const double clamp_abort_s = hard_edge_clamped_now ? 0.45 : 0.65;
         if (persistent_clamp_since_s < 0.0) {
@@ -425,7 +427,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             return AimFlow::BreakLoop;
         }
     } else if (hit_is_releasable_now ||
-               cur_stick_r_now < kMaxStickRadius720 * 0.80 ||
+               (cur_stick_r_now < max_stick_radius_720 * 0.80 && !pinned_drag_edge_now) ||
                cur_err_dist_now <= 34.0) {
         persistent_clamp_since_s = -1.0;
         persistent_clamp_best_dist_720 = 1e9;
@@ -443,8 +445,18 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         aim_loop_frames >= 3 && in_flight_moves.empty() && last_bobber_step_720 <= 16.0) {
         const double safe_kx = std::max(1.0, active_kx());
         const double safe_ky = std::max(1.0, active_ky());
-        const double req_stick_r = std::hypot(stick_x + ex / safe_kx, stick_y + ey / safe_ky);
-        if (cur_stick_r_now >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.18) {
+        const double req_sx = stick_x + ex / safe_kx;
+        const double req_sy = stick_y + ey / safe_ky;
+        const double req_stick_r = std::hypot(req_sx, req_sy);
+        const double req_ax = cast_pt.x + req_sx * s;
+        const double req_ay = cast_pt.y + req_sy * s;
+        const bool req_beyond_rect =
+            (req_ax < static_cast<double>(drag_x0) - 24.0 * s) ||
+            (req_ax > static_cast<double>(drag_x1) + 24.0 * s) ||
+            (req_ay < static_cast<double>(drag_y0) - 24.0 * s) ||
+            (req_ay > static_cast<double>(drag_y1) + 24.0 * s);
+        if ((cur_stick_r_now >= max_stick_radius_720 * 0.90 && req_stick_r > max_stick_radius_720 * 1.18) ||
+            (pinned_drag_edge_now && req_beyond_rect)) {
             if (++reachability_clamp_streak >= 2) {
                 ++edge_clamp_streak;
                 res.clamped = true;
@@ -559,14 +571,22 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         reticle_aim_calib().record_trial_motion(/*is_direct=*/false, used_probing_sweep, recover_lost_hit);
     }
     const double next_len = std::hypot(next_sx, next_sy);
-    if (next_len > kMaxStickRadius720) {
+    const bool radial_clipped = (next_len > max_stick_radius_720);
+    if (radial_clipped) {
         const AntiWindupStickStep aw_clip = compute_reticle_anti_windup_step(
             stick_x, stick_y, next_sx - stick_x, next_sy - stick_y,
-            1.0, 1.0, kMaxStickRadius720, kMaxStickRadius720);
+            1.0, 1.0, max_stick_radius_720, max_stick_radius_720);
         next_sx = aw_clip.next_sx;
         next_sy = aw_clip.next_sy;
+    }
+    const int raw_ax = static_cast<int>(std::lround(cast_pt.x + next_sx * s));
+    const int raw_ay = static_cast<int>(std::lround(cast_pt.y + next_sy * s));
+    const int ax = std::clamp(raw_ax, drag_x0, drag_x1);
+    const int ay = std::clamp(raw_ay, drag_y0, drag_y1);
+    const bool rect_clipped = (ax != raw_ax) || (ay != raw_ay);
+    if (radial_clipped || rect_clipped) {
         const bool stuck_at_edge =
-            cur_stick_r_now >= kMaxStickRadius720 * 0.92 &&
+            (cur_stick_r_now >= max_stick_radius_720 * 0.92 || is_stick_pinned_at_drag_edge()) &&
             std::hypot(last_sent_dx, last_sent_dy) < 4.0;
         const bool v037_still_gliding =
             prof.fast_damped_first_jump &&
@@ -583,8 +603,6 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     } else {
         edge_clamp_streak = 0;
     }
-    const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + next_sx * s)), safe_x0, safe_x1);
-    const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + next_sy * s)), safe_y0, safe_y1);
     if (commit_stick_move(ax, ay, now)) {
         first_live_snap = false;
     }

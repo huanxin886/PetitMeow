@@ -227,7 +227,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         if (prof.fast_damped_first_jump && !use_online_calib &&
             bh.state != BobberState::Red && !last_step_boundary_clipped &&
             (!partial_x || !partial_y) &&
-            std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.94) {
+            std::hypot(stick_x, stick_y) < max_stick_radius_720 * 0.94) {
             const double cal_mag = std::hypot(cal_dx, cal_dy);
             const double dr_mag = std::hypot(drx, dry);
             const double dot = cal_dx * drx + cal_dy * dry;
@@ -265,7 +265,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         const bool allow_gain_cal =
             use_online_calib && (bh.state != BobberState::Red) &&
-            (std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.92);
+            (std::hypot(stick_x, stick_y) < max_stick_radius_720 * 0.92);
         const bool scale_stable =
             (bh.scale <= 0.0 || prev_bobber_scale <= 0.0 ||
              std::abs(bh.scale / prev_bobber_scale - 1.0) <= 0.18);
@@ -293,7 +293,9 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const bool pending_meaningful_move =
             !in_flight_moves.empty() && (pending_stick_sum >= prof.motion_clamp_min_sent_720);
         const bool pinned_on_edge =
-            (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.90) && (moved < 10.0);
+            ((std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.90) ||
+             is_stick_pinned_at_drag_edge()) &&
+            (moved < 10.0);
         const auto [c_fx, c_fy] = prof.predictive_lead
             ? tracker.predict_position(now, s)
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
@@ -565,7 +567,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         // 满幅顶边追远目标时，先放行首跳滑行保护与顶边限幅判定，严禁 0.40s 空水快撤抢跑截胡 Clamped 定性。
         const bool edge_clamp_in_progress =
             (d_abort_720 > 120.0) &&
-            (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.85) &&
+            (std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85 || is_stick_pinned_at_drag_edge()) &&
             (first_jump_glide_active_now || motion_clamp_streak > 0 || persistent_clamp_since_s >= 0.0);
         if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
             !ever_saw_real_fish && !edge_clamp_in_progress &&

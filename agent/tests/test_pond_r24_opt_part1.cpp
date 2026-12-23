@@ -105,25 +105,25 @@ void test_r24_walk4_near_upper_and_lower_bank_reachability() {
     const Size fsz{1280, 720};
     const Point feet{520, 410};
 
-    // --- 1) 近距上沿补偿带 is_wl_near_upper_bank_reachable_720 (cy in [195, wl_min_cy), dist <= 240) ---
+    // --- 1) 近距上沿补偿带 is_wl_near_upper_bank_reachable_720 (cy in [175, wl_min_cy), 默认上限 380/420) ---
     check(is_wl_near_upper_bank_reachable_720(
               Point{431, 231}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
           "dist=200 cy=231 same-side near upper bank fish must be reachable");
     check(is_wl_near_upper_bank_reachable_720(
-              Point{450, 195}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
-          "boundary cy=195 dist=226 must be reachable");
+              Point{450, 175}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
+          "boundary cy=175 dist=245 must be reachable");
     check(is_wl_near_upper_bank_reachable_720(
               Point{340, 249}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
-          "same-side cy=249 dist=242 (<=255) must be reachable");
+          "same-side cy=249 dist=242 (<=420) must be reachable");
     check(is_wl_near_upper_bank_reachable_720(
               Point{580, 220}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
           "front corridor |dx|=60<=95 dist=199 cy=220 must be reachable");
     check(!is_wl_near_upper_bank_reachable_720(
-              Point{310, 210}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
-          "dist=290 cy=210 (>240) must be rejected");
+              Point{160, 200}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
+          "dist=417 cy=200 (>380) must be rejected");
     check(!is_wl_near_upper_bank_reachable_720(
-              Point{460, 180}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
-          "cy=180 (<195) must be rejected");
+              Point{460, 165}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
+          "cy=165 (<175) must be rejected");
     check(!is_wl_near_upper_bank_reachable_720(
               Point{431, 231}, feet, 1.0, 250.0, -1, false, wl_mask.view(), fsz),
           "single_shore=false must be rejected");
@@ -131,22 +131,22 @@ void test_r24_walk4_near_upper_and_lower_bank_reachability() {
               Point{630, 230}, feet, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
           "opposite-side fish outside +-95px front corridor must be rejected");
     check(!is_wl_near_upper_bank_reachable_720(
-              Point{280, 230}, Point{400, 410}, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
-          "dx_to_wl=220 (>210) must be rejected");
+              Point{120, 230}, Point{400, 410}, 1.0, 250.0, -1, true, wl_mask.view(), fsz),
+          "dx_to_wl=380 (>360) must be rejected");
 
-    // --- 2) 近距下沿补偿带 is_wl_near_lower_bank_reachable_720 (cy in (wl_max_cy, 630], dist <= 275) ---
+    // --- 2) 近距下沿补偿带 is_wl_near_lower_bank_reachable_720 (cy in (wl_max_cy, 630], dist <= 380) ---
     check(is_wl_near_lower_bank_reachable_720(
               Point{420, 610}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
           "same-side cy=610 dist=224 dx_to_wl=80 must be reachable");
     check(is_wl_near_lower_bank_reachable_720(
               Point{345, 602}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
-          "same-side cy=602 dist=255..275 must be reachable");
+          "same-side cy=602 dist=255..380 must be reachable");
     check(!is_wl_near_lower_bank_reachable_720(
               Point{420, 635}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
           "cy=635 (>630) must be rejected");
     check(!is_wl_near_lower_bank_reachable_720(
-              Point{320, 610}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
-          "lower bank dist=283 (>275) must be rejected");
+              Point{180, 610}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
+          "lower bank dist=394 (>380) must be rejected");
     check(!is_wl_near_lower_bank_reachable_720(
               Point{600, 610}, feet, 1.0, 590.0, -1, true, wl_mask.view(), fsz),
           "lower bank opposite side must be rejected");

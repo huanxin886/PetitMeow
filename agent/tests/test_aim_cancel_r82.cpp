@@ -452,6 +452,163 @@ PETIT_TEST(Run82_ShouldStop_ImmediateLiftNoDrag) {
     EXPECT_EQ(up_cnt, 1);
 }
 
+// Phase 3 测试 A：解锁全屏抛竿拖拽（突破 114px 视觉外圈，允许 >200px 拖拽）同时严守左侧 x>=500 安全线与 r<=420。
+PETIT_TEST(Phase3_FullScreenDrag_Exceeds114pxAndClampsLeftSafeBoundary500) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 浮漂随触控左移平滑跟随，但目标极远 (160, 360) 驱动摇杆左拉突破 114px 并触碰 420px / x>=500 护栏。
+    int cur_bob_x = 640;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            if (!touch.events.empty()) {
+                for (auto it = touch.events.rbegin(); it != touch.events.rend(); ++it) {
+                    if (it->op == "move") {
+                        cur_bob_x = std::max(260, 640 + (it->x - cast_pt.x));
+                        break;
+                    }
+                }
+            }
+            return make_miss_ai_bobber(Point{cur_bob_x, 360});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 120;
+        f.cy = 360;
+        f.score = 78.0;
+        return std::vector<FishShadow>{f};
+    };
+    LambdaHudProbe hud([]() { return true; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    (void)aim_and_cast_reticle_guarded(
+        ctx, Point{120, 360}, 0.20, 1.5, true, true, OceanSide::None, false, {},
+        live_fish, std::nullopt, CastStrategy::V040Adaptive);
+
+    double max_r = 0.0;
+    int min_x = 9999;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move") {
+            max_r = std::max(max_r, std::hypot(ev.x - cast_pt.x, ev.y - cast_pt.y));
+            min_x = std::min(min_x, ev.x);
+        }
+    }
+    EXPECT_TRUE(max_r > 200.0);
+    EXPECT_TRUE(max_r <= 425.0);
+    EXPECT_TRUE(min_x >= 500);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+// Phase 3 测试 B：鱼塘透传 player_feet=(640,440) 且浮漂在北水 (640,220) 时，取消必须沿背水方向下拉回南岸，
+// 严禁继续往北水 (1136,360) 甩空竿，在 cast_pt 确认红球后零收竿极速退出。
+PETIT_TEST(Phase3_PondDryShoreCancel_PullsSouthOntoLandInsteadOfNorthWater) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 水域在北 (y < 410)，南岸陆地在 y >= 410。
+    Image water_mask(320, 180, 1, 0);
+    for (int y = 0; y < 102; ++y) {
+        std::fill_n(water_mask.row(y), 320, std::uint8_t{255});
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{640, 220});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 640;
+        f.cy = 220;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    bool saw_south_cancel_drag = false;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "up") return true;
+        }
+        return false;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "move" && ev.y >= cast_pt.y + 100) {
+                saw_south_cancel_drag = true;
+            }
+        }
+        if (saw_south_cancel_drag) {
+            // 视觉摇杆红球始终位于 cast_pt 周边（模拟实机蓝球变红球）
+            draw_filled_circle(img, cast_pt.x, cast_pt.y + 95, 24, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 220}, 0.20, 0.32, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 440});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(saw_south_cancel_drag);
+    EXPECT_EQ(guard.active_count(), 0);
+
+    // 验证抬指前最后一记拖拽方向向下（y > cast_pt.y），绝未上拖至北水 (1136, 360)，且抬指后 0 次收竿。
+    int last_pre_up_y = -1;
+    bool seen_up = false;
+    int post_up_taps = 0;
+    for (const auto& ev : touch.events) {
+        if (!seen_up) {
+            if (ev.op == "move") last_pre_up_y = ev.y;
+            if (ev.op == "up") seen_up = true;
+        } else if (ev.op == "click" || ev.op == "down") {
+            ++post_up_taps;
+        }
+    }
+    EXPECT_TRUE(last_pre_up_y > cast_pt.y + 100);
+    EXPECT_EQ(post_up_taps, 0);
+}
+
 } // namespace
 
 int main() {

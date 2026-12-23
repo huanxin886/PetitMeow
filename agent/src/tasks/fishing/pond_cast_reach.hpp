@@ -124,11 +124,12 @@ inline bool is_wl_side_level_band_reachable_720(Point fpt,
                                           : hot.upper_bank_default_max_dist_720;
     if (dist_720 > max_upper_dist_720) return false;
     const double dx_to_wl_720 = measure_dx_to_white_line_720(fpt, feet, s, white_line_mask, frame_size);
-    return dx_to_wl_720 <= 210.0;
+    const double max_upper_dx_wl = std::min(hot.side_level_max_dx_wl_720, 360.0);
+    return dx_to_wl_720 <= max_upper_dx_wl;
 }
 
-// Run 24 Walk-4 + Run 55：本侧近距下沿单岸可达补偿带（cy_720 ∈ (wl_max_cy, 630]）。
-// 仅放行同侧、单岸直通、脚距 <= 275px（对齐通用 280px 抛距）且贴白线 <= 220px 的贴脚下沿好鱼（依赖外部精确圆形 hud_valid 过滤摇杆圆内点）。
+// Run 24 Walk-4 + Run 55 + 全屏拖拽解锁：本侧近距下沿单岸可达补偿带（cy_720 ∈ (wl_max_cy, 630]）。
+// 仅放行同侧、单岸直通、脚距 <= 380px 且贴白线 <= 320px 的下沿好鱼（依赖外部精确圆形 hud_valid 过滤摇杆圆内点）。
 [[nodiscard]] inline bool is_wl_near_lower_bank_reachable_720(Point fpt,
                                                               Point feet,
                                                               double scale,
@@ -147,9 +148,9 @@ inline bool is_wl_side_level_band_reachable_720(Point fpt,
     }
     const double dist_720 =
         std::hypot(static_cast<double>(fpt.x - feet.x), static_cast<double>(fpt.y - feet.y)) / s;
-    if (dist_720 > 275.0) return false;
+    if (dist_720 > 380.0) return false;
     const double dx_to_wl_720 = measure_dx_to_white_line_720(fpt, feet, s, white_line_mask, frame_size);
-    return dx_to_wl_720 <= 220.0;
+    return dx_to_wl_720 <= 320.0;
 }
 
 // P1-3 + Run 23/24 增强：判定被白线可达门控挡下的鱼影是否属于「本侧前上方/斜前方近岸预警鱼」（需预制动禁疾跑、缓步接鱼）。
