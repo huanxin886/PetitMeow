@@ -754,6 +754,50 @@ PETIT_TEST(Run85_ZeroKnockRetract_WaitsForIdleHudNoPhantomCast) {
     EXPECT_EQ(click_count, 1);
 }
 
+PETIT_TEST(Run92_ZeroKnockRetract_DetectsYellowHookRaceAndReturnsBite) {
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
+    ScriptedKnockGate knock;
+    knock.clock = &clock;
+    knock.knock_offsets_s = {};
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([]() { return false; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(110, 95, 75);
+        // 复现 Run 91 r=25：7.5s 提前收竿点下后（t0+8.40s）约 0.25s 恰逢黄钩亮起，必须转入正常咬钩收线！
+        const double rel = clock.now_s() - t0;
+        if (rel >= 8.60 && rel <= 9.20) {
+            draw_bite_yellow_hook_icon(img, mapper);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.knock_gate = &knock;
+
+    fishing_core::WaitBiteOptions wopts{};
+    wopts.timeout_s = 10.5;
+    wopts.use_knock_audio = true;
+    wopts.retract_with_wait_on_knock_silence = false;
+    double last_call = 0.0;
+    const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+    EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+}
+
 } // namespace
 
 int main() {

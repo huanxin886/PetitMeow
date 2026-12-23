@@ -214,11 +214,11 @@ struct PondHotTuningProfile {
     double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）
 
     // 2. 实线收心微调与松手距离门控（10 项）
-    double solid_zero_nudge_max_dist_720 = 48.0;
+    double solid_zero_nudge_max_dist_720 = 38.0;
     double solid_zero_nudge_low_conf_dist_720 = 32.0;
     double solid_zero_nudge_max_dy_720 = 24.0;       // 3/4 俯视角纵向透视压缩护栏：零微调放竿时 |dy|>24px 先纵向收心
-    double solid_one_nudge_max_dist_720 = 54.0;
-    double solid_wide_max_dist_720 = 58.0;
+    double solid_one_nudge_max_dist_720 = 48.0;
+    double solid_wide_max_dist_720 = 50.0;
     double solid_edge_saturated_max_dist_720 = 62.0; // 顶边饱和高置信放行上限（贴合 123x90 椭圆白圈半宽）
     double solid_inner_edge_max_dist_720 = 98.0;     // 贴岸近脚鱼内限饱和高置信实线放行上限
     double solid_dead_center_min_conf = 0.50;        // 死心贴鱼实线最低置信，防误超时

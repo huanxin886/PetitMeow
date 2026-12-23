@@ -137,11 +137,11 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.min_drag_y_720, 100.0) && near_eq(d.min_drag_y_720, 100.0));
 
     // 组 2：实线收心微调与松手距离门控（10 项）
-    EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dist_720, 48.0) && near_eq(d.solid_zero_nudge_max_dist_720, 48.0));
+    EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dist_720, 38.0) && near_eq(d.solid_zero_nudge_max_dist_720, 38.0));
     EXPECT_TRUE(near_eq(h.solid_zero_nudge_low_conf_dist_720, 32.0) &&
                 near_eq(d.solid_zero_nudge_low_conf_dist_720, 32.0));
-    EXPECT_TRUE(near_eq(h.solid_one_nudge_max_dist_720, 54.0) && near_eq(d.solid_one_nudge_max_dist_720, 54.0));
-    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 58.0) && near_eq(d.solid_wide_max_dist_720, 58.0));
+    EXPECT_TRUE(near_eq(h.solid_one_nudge_max_dist_720, 48.0) && near_eq(d.solid_one_nudge_max_dist_720, 48.0));
+    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 50.0) && near_eq(d.solid_wide_max_dist_720, 50.0));
     EXPECT_TRUE(near_eq(h.solid_edge_saturated_max_dist_720, 62.0) &&
                 near_eq(d.solid_edge_saturated_max_dist_720, 62.0));
     EXPECT_TRUE(near_eq(h.solid_inner_edge_max_dist_720, 98.0) && near_eq(d.solid_inner_edge_max_dist_720, 98.0));
@@ -276,12 +276,12 @@ PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
     const fs::path base_file = pi_root / "resource/data/task_profiles/fishing.json";
     const fs::path hotfix_file = pi_root / "hotfix/resource/data/task_profiles/fishing.json";
     write_text_file(pi_root / "interface.json", R"({"interface_version":2})");
-    write_text_file(base_file, R"({"schema_version":1,"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":48.0}})");
+    write_text_file(base_file, R"({"schema_version":1,"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":38.0}})");
     write_text_file(hotfix_file, R"({"pond_hot_tuning":{"solid_zero_nudge_max_dist_720":58.0}})");
     const ResourceResolver rr = ResourceResolver::from_pi_resource_json(pi_root, R"({"path":["./resource"]})");
 
     EXPECT_TRUE(!has_active_pond_hot_tuning());
-    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 48.0));
+    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 38.0));
     {
         ScopedPondHotTuningForTest scope(&rr);
         EXPECT_TRUE(has_active_pond_hot_tuning());
@@ -301,7 +301,7 @@ PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
         EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 51.0));
     }
     EXPECT_TRUE(!has_active_pond_hot_tuning());
-    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 48.0));
+    EXPECT_TRUE(near_eq(active_pond_hot_tuning().solid_zero_nudge_max_dist_720, 38.0));
 }
 
 PETIT_TEST(BgrToLabPixelLutMatchesExactMathWithin1e9) {

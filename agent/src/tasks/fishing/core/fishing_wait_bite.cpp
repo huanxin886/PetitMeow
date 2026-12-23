@@ -166,6 +166,12 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                         effective_bite_timeout_s = std::max(effective_bite_timeout_s, cap);
                     }
                 } else if (k_silent >= kKnockSilenceSeconds && !bite_by_audio_raw) {
+                    // 提前收竿前先在当前帧快检黄钩图标（<2ms），避免静默阈值与真咬钩撞车错杀上鱼。
+                    if (ctx.bite != nullptr && ctx.bite->ready() &&
+                        ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
+                        detail::emit_info(ctx, "由黄钩图标极速命中咬钩");
+                        return finish(WaitBiteOutcome::Bite);
+                    }
                     detail::emit_info(ctx, "连续 7.5 秒未闻碰钩声，判定未入鱼口提前收竿");
                     if (opts.retract_with_wait_on_knock_silence) {
                         (void)retract_cast_and_wait(ctx);
@@ -173,16 +179,21 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                         const Point cp = ctx.mapper->point("cast_button");
                         (void)ctx.touch->click(cp.x, cp.y);
                         if (ctx.frames != nullptr && ctx.hud_probe != nullptr) {
-                            // 单拍收竿动画实测约 1.25-1.80s；本处先有界轮询空闲 HUD（上限 0.95s，
-                            // 配合 pond_preamble 非空闲宽限覆盖完整收竿动画，首帧空闲即早退），
-                            // 杜绝 pond_preamble 紧接误判残留鱼线补点抛竿钮甩出 1.3s 空钩。
+                            // 单拍收竿动画实测约 1.25-1.80s；轮询空闲 HUD（上限 0.95s）期间同步检测黄钩图标，
+                            // 若点击瞬间恰逢真鱼咬钩亮黄钩（如音频漏检碰钩竞态），立刻转入正常收线而不误记空竿。
                             const double retract_deadline = ctx.clock->now_s() + 0.95;
-                            ctx.clock->sleep_s(0.35);
+                            ctx.clock->sleep_s(0.20);
                             while (!ctx.should_stop() && ctx.clock->now_s() < retract_deadline) {
                                 auto rcap = ctx.frames->capture();
-                                if (rcap.ok() && !rcap.value.empty() &&
-                                    is_idle_hud(ctx, rcap.value.view())) {
-                                    break;
+                                if (rcap.ok() && !rcap.value.empty()) {
+                                    if (ctx.bite != nullptr && ctx.bite->ready() &&
+                                        ctx.bite->detect(rcap.value.view(), *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
+                                        detail::emit_info(ctx, "提前收竿竞态窗检出黄钩咬钩图标，直接转入收线");
+                                        return finish(WaitBiteOutcome::Bite);
+                                    }
+                                    if (is_idle_hud(ctx, rcap.value.view())) {
+                                        break;
+                                    }
                                 }
                                 if (ctx.clock->now_s() + 0.06 >= retract_deadline) {
                                     break;

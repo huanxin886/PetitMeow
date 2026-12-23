@@ -44,7 +44,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     Point cancel_pt = ctx.mapper->has_point("cast_cancel")
                           ? ctx.mapper->point("cast_cancel")
                           : ctx.mapper->map_pt_720(1136.0, 360.0);
-    std::optional<Point> secondary_cancel_pt;
+    std::vector<Point> extra_cancel_pts;
     bool dynamic_dry_shore_cancel = false;
     if (player_feet.has_value() && (res.final_bobber.x != 0 || res.final_bobber.y != 0)) {
         const double raw_dx = static_cast<double>(player_feet->x - res.final_bobber.x);
@@ -77,6 +77,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 double score = 1e9;
                 double ang = 0.0;
                 Point pt{};
+                int ray_idx = -1;
             };
             std::vector<CancelRayCand> cands;
             const bool has_water_mask =
@@ -85,7 +86,6 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 const double sx_m = static_cast<double>(canal_mask_small.width()) / static_cast<double>(frame_w);
                 const double sy_m = static_cast<double>(canal_mask_small.height()) / static_cast<double>(frame_h);
                 auto is_dry_at = [&](double fx, double fy) -> bool {
-                    // 屏外点不可作为已验证陆地，避免系统性偏向右/底屏缘截断区。
                     if (fx < 0.0 || fx >= static_cast<double>(frame_w) ||
                         fy < 0.0 || fy >= static_cast<double>(frame_h)) {
                         return false;
@@ -96,13 +96,13 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                                               0, canal_mask_small.height() - 1);
                     return *canal_mask_small.ptr(mx, my) == 0;
                 };
-                // 8 向扫描距当前浮漂最近的可达陆地/墙面（延至 380px 覆盖宽池中心），按实际有效拉回距离与屏缘截断评分。
+                // 仅采纳 <=220px 近岸已验证陆地（巡逻掩膜进瞄后会缩放平移，严禁追 320px+ 幻影对岸拖进深水）。
                 for (int i = 0; i < 8; ++i) {
                     const double cand_ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
                     const double ux = std::cos(cand_ang);
                     const double uy = std::sin(cand_ang);
                     double dry_dist = -1.0;
-                    for (double d720 = 28.0; d720 <= 380.0; d720 += 24.0) {
+                    for (double d720 = 28.0; d720 <= 220.0; d720 += 24.0) {
                         const bool d1 = is_dry_at(res.final_bobber.x + ux * d720 * s,
                                                   res.final_bobber.y + uy * d720 * s);
                         const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 32.0) * s,
@@ -113,18 +113,36 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                     }
                     if (dry_dist < 0.0) continue;
-                    const double req_stick_step = std::clamp((dry_dist + 75.0) / k_est, 110.0, 320.0);
+                    const double req_stick_step = std::clamp((dry_dist + 80.0) / k_est, 120.0, 260.0);
                     bool clipped = false;
                     double achieved_720 = 0.0;
                     const Point pt = make_clamped_pt(ux, uy, req_stick_step, clipped, achieved_720);
-                    if (achieved_720 < 75.0) continue;
+                    if (achieved_720 < 70.0) continue;
                     const double reach_bob_720 = achieved_720 * k_est;
                     const double clip_penalty =
-                        (reach_bob_720 < dry_dist * 0.90) ? 260.0 : (clipped ? 120.0 : 0.0);
-                    const double score = dry_dist + clip_penalty + (i == 0 ? 0.0 : 15.0);
-                    cands.push_back(CancelRayCand{score, cand_ang, pt});
+                        (reach_bob_720 < dry_dist * 0.88) ? 140.0 : (clipped ? 60.0 : 0.0);
+                    const double score = dry_dist + clip_penalty + (i == 0 ? -10.0 : 15.0);
+                    cands.push_back(CancelRayCand{score, cand_ang, pt, i});
                 }
             }
+            bool base_clipped = false;
+            double base_ach = 0.0;
+            const Point base_feet_pt = make_clamped_pt(
+                std::cos(base_ang), std::sin(base_ang), 250.0, base_clipped, base_ach);
+            auto try_append_extra = [&](Point pt, double min_sep_720 = 65.0) {
+                if (extra_cancel_pts.size() >= 2u) return;
+                if (std::hypot(static_cast<double>(pt.x - cancel_pt.x),
+                               static_cast<double>(pt.y - cancel_pt.y)) < min_sep_720 * s) {
+                    return;
+                }
+                for (const auto& ex : extra_cancel_pts) {
+                    if (std::hypot(static_cast<double>(pt.x - ex.x),
+                                   static_cast<double>(pt.y - ex.y)) < min_sep_720 * s) {
+                        return;
+                    }
+                }
+                extra_cancel_pts.push_back(pt);
+            };
             if (!cands.empty()) {
                 std::sort(cands.begin(), cands.end(),
                           [](const CancelRayCand& a, const CancelRayCand& b) { return a.score < b.score; });
@@ -132,29 +150,24 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 for (std::size_t idx = 1; idx < cands.size(); ++idx) {
                     const double ang_diff =
                         std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
-                    if (ang_diff >= 0.75 &&
-                        std::hypot(static_cast<double>(cands[idx].pt.x - cancel_pt.x),
-                                   static_cast<double>(cands[idx].pt.y - cancel_pt.y)) >= 75.0 * s) {
-                        secondary_cancel_pt = cands[idx].pt;
-                        break;
+                    if (ang_diff >= 0.75) {
+                        try_append_extra(cands[idx].pt, 70.0);
                     }
                 }
-                // 有水陆掩膜但仅命中 1 个干岸方向时，沿该已验证干岸再深拉 +90px，严禁盲合成为左上开阔水面方向。
-                if (!secondary_cancel_pt.has_value()) {
+                // 确保角色脚下背水干岸（base_ang）也在最多 3 段干岸序列内（前提是行程足够），避免放弃真实脚岸。
+                if (cands.front().ray_idx != 0 && base_ach >= 70.0) {
+                    try_append_extra(base_feet_pt, 70.0);
+                }
+                if (extra_cancel_pts.empty()) {
                     bool dummy_clip = false;
                     double dummy_ach = 0.0;
                     const Point deeper = make_clamped_pt(
                         std::cos(cands.front().ang), std::sin(cands.front().ang), 360.0,
                         dummy_clip, dummy_ach);
-                    if (std::hypot(static_cast<double>(deeper.x - cancel_pt.x),
-                                   static_cast<double>(deeper.y - cancel_pt.y)) >= 36.0 * s) {
-                        secondary_cancel_pt = deeper;
-                    }
+                    try_append_extra(deeper, 36.0);
                 }
             } else {
-                bool clipped = false;
-                double achieved_720 = 0.0;
-                cancel_pt = make_clamped_pt(std::cos(base_ang), std::sin(base_ang), 240.0, clipped, achieved_720);
+                cancel_pt = base_feet_pt;
                 if (!has_water_mask) {
                     const bool near_right = cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s));
                     const Point alt_pt{
@@ -163,10 +176,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         std::clamp(cast_pt.y - static_cast<int>(std::lround((near_right ? 140.0 : 200.0) * s)),
                                    drag_y0, drag_y1),
                     };
-                    if (std::hypot(static_cast<double>(alt_pt.x - cancel_pt.x),
-                                   static_cast<double>(alt_pt.y - cancel_pt.y)) >= 80.0 * s) {
-                        secondary_cancel_pt = alt_pt;
-                    }
+                    try_append_extra(alt_pt, 80.0);
                 }
             }
             dynamic_dry_shore_cancel = true;
@@ -176,7 +186,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     cancel_pt.y = std::clamp(cancel_pt.y, drag_y0, drag_y1);
 
     bool drag_ok = false;
-    bool fallback_drag_used = false;
+    int fallback_drag_count = 0;
     bool cancel_red_confirmed = false;
     int red_confirm_polls = 0;
 
@@ -231,9 +241,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             return false;
         }
         if (!ctx.should_stop() && ctx.frames) {
-            constexpr int kCancelRedMaxPolls = 3;
+            // 鱼塘干岸取消要求连续 2 帧确认红球（~90ms 驻留），杜绝 r=63 墙角单帧瞬红早抬导致游戏未锁存取消态而落水。
+            const int max_polls = dynamic_dry_shore_cancel ? 4 : 3;
+            const int req_red_streak = dynamic_dry_shore_cancel ? 2 : 1;
             constexpr double kCancelRedPollSleepS = 0.045;
-            for (int poll = 0; poll < kCancelRedMaxPolls && !ctx.should_stop(); ++poll) {
+            int red_streak = 0;
+            for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
                 ctx.clock->sleep_s(kCancelRedPollSleepS);
                 if (ctx.should_stop()) {
                     break;
@@ -241,20 +254,26 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 ++red_confirm_polls;
                 auto rcap = ctx.frames->capture();
                 if (!rcap.ok() || rcap.value.empty()) {
+                    red_streak = 0;
                     continue;
                 }
                 const auto cast_chk = BobberDetector::detect_cast_knob_red_invalid(
                     rcap.value.view(), *ctx.mapper, cast_pt);
-                if ((dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
-                    cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720) {
-                    cancel_red_confirmed = true;
-                    break;
+                const bool cast_red = (dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
+                                      (cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720);
+                bool frame_red = cast_red;
+                if (!frame_red) {
+                    const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
+                        rcap.value.view(), *ctx.mapper, target_pt);
+                    frame_red = cancel_chk.is_red_invalid;
                 }
-                const auto cancel_chk = BobberDetector::detect_cast_knob_red_invalid(
-                    rcap.value.view(), *ctx.mapper, target_pt);
-                if (cancel_chk.is_red_invalid) {
-                    cancel_red_confirmed = true;
-                    break;
+                if (frame_red) {
+                    if (++red_streak >= req_red_streak) {
+                        cancel_red_confirmed = true;
+                        break;
+                    }
+                } else {
+                    red_streak = 0;
                 }
             }
         }
@@ -263,11 +282,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
 
     if (!skip_drag_to_cancel) {
         drag_ok = drag_and_confirm_red(cancel_pt);
-        // 若鱼塘主方向拖完未变红（如仍停水区或受屏缘所限），立刻切往高余量次优干岸方向二次拉红，避免 3s 落水收竿罚时。
-        if (dynamic_dry_shore_cancel && drag_ok && !cancel_red_confirmed &&
-            !ctx.should_stop() && secondary_cancel_pt.has_value()) {
-            fallback_drag_used = true;
-            drag_ok = drag_and_confirm_red(*secondary_cancel_pt);
+        for (const Point& alt_pt : extra_cancel_pts) {
+            if (!dynamic_dry_shore_cancel || !drag_ok || cancel_red_confirmed || ctx.should_stop()) {
+                break;
+            }
+            ++fallback_drag_count;
+            drag_ok = drag_and_confirm_red(alt_pt);
         }
     }
 
@@ -317,12 +337,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         (void)polls_used;
         (void)red_confirm_polls;
         (void)cancel_red_confirmed;
-        (void)fallback_drag_used;
+        (void)fallback_drag_count;
         PETIT_DBG_LOG(
             ctx, "[AIM] cancel_cast already_invalid=" + std::to_string(already_invalid ? 1 : 0) +
                      " skip_drag=" + std::to_string(skip_drag_to_cancel ? 1 : 0) +
                      " drag_ok=" + std::to_string(drag_ok ? 1 : 0) +
-                     " fb_drag=" + std::to_string(fallback_drag_used ? 1 : 0) +
+                     " fb_drag=" + std::to_string(fallback_drag_count) +
                      " red_ok=" + std::to_string(cancel_red_confirmed ? 1 : 0) +
                      " red_polls=" + std::to_string(red_confirm_polls) +
                      " polls=" + std::to_string(polls_used) +
