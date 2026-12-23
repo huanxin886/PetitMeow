@@ -6918,14 +6918,10 @@
         }
       ],
       "pipeline_override": {
-        "PetitClaimEncyclopedia_GroupLoop": {
-          "max_hit": "{max_rounds}"
-        },
-        "PetitClaimEncyclopedia_ClaimBadge": {
-          "max_hit": "{max_rounds}"
-        },
-        "PetitClaimEncyclopedia_ClaimPopup": {
-          "max_hit": "{max_rounds}"
+        "PetitClaimEncyclopedia_RunLoop": {
+          "custom_action_param": {
+            "max_rounds": "{max_rounds}"
+          }
         }
       }
     },

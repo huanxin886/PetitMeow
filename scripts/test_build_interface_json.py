@@ -273,6 +273,10 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
         # Phase H3/H4 声明式日常选项契约核验：不得退回旧单体自定义壳
         self.assertIn("PetitClaimEvents_ClaimLoop", disk_opts["Events_MaxRounds"]["pipeline_override"])
+        self.assertEqual(
+            disk_opts["Encyclopedia_MaxRounds"]["pipeline_override"],
+            {"PetitClaimEncyclopedia_RunLoop": {"custom_action_param": {"max_rounds": "{max_rounds}"}}},
+        )
         self.assertIn("PetitClaimBazaarDaily_ClaimLoop", disk_opts["BazaarDaily_MaxRounds"]["pipeline_override"])
         self.assertIn("PetitVisitStarCode_Input", disk_opts["StarVisit_Code"]["pipeline_override"])
         for case in disk_opts["Redeem_UseBuiltin"]["cases"]:
@@ -293,7 +297,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     f"{opt_name}/{case['name']} 必须覆写 PetitAlbumSync_ScanLoop",
                 )
         # 严禁 interface.json 中任何 task/option/case 的 pipeline_override 指向已切为 DoNothing 的入口节点
-        forbidden_override_entries = {"PetitRedeemCodes", "PetitAlbumSync"}
+        forbidden_override_entries = {"PetitClaimEncyclopedia", "PetitRedeemCodes", "PetitAlbumSync"}
         for t in self.disk_data.get("task", []):
             po = t.get("pipeline_override") or {}
             self.assertTrue(

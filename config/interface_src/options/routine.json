@@ -106,22 +106,12 @@
     "$kind": "input",
     "label": "最大领取轮数",
     "description": "万象收藏图鉴最多尝试扫描角标与领取奖励的轮数，范围 1–100，默认 30。",
-    "input_name": "max_rounds",
+    "node": "PetitClaimEncyclopedia_RunLoop",
+    "param": "max_rounds",
     "input_label": "最大轮数（1–100）",
     "default": "30",
     "verify": "^([1-9]|[1-9][0-9]|100)$",
-    "pattern_msg": "请输入 1 到 100 之间的整数",
-    "pipeline_override": {
-      "PetitClaimEncyclopedia_GroupLoop": {
-        "max_hit": "{max_rounds}"
-      },
-      "PetitClaimEncyclopedia_ClaimBadge": {
-        "max_hit": "{max_rounds}"
-      },
-      "PetitClaimEncyclopedia_ClaimPopup": {
-        "max_hit": "{max_rounds}"
-      }
-    }
+    "pattern_msg": "请输入 1 到 100 之间的整数"
   },
   "AlbumSync_Categories": {
     "$kind": "select",

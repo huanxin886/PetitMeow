@@ -316,18 +316,18 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "timeout": 15000,
-    "next": ["PetitClaimEncyclopedia_InDesk", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimEncyclopedia_TapPhoneEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "next": ["PetitClaimEncyclopedia_InDesk", "PetitClaimEncyclopedia_InSubpage", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_TapPhoneEntry", "[JumpBack]PetitUi_OpenPhoneMenu"],
     "on_error": ["PetitUi_AbortAfterGuard"]
   },
   "PetitClaimEncyclopedia_TapPhoneEntry": {
     "recognition": "OCR",
-    "expected": ["万象收藏", "图鉴"],
-    "roi": [0, 100, 1280, 600],
+    "expected": ["万象收藏", "萬象收藏", "图鉴"],
+    "roi": [70, 130, 560, 480],
     "action": "Click",
     "max_hit": 2,
     "post_delay": 800,
     "timeout": 8000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_InDesk"],
+    "next": ["PetitClaimEncyclopedia_InDesk", "PetitClaimEncyclopedia_InSubpage", "[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro"],
     "on_error": ["PetitUi_AbortAfterGuard"]
   },
   "PetitClaimEncyclopedia_SkipIntro": {
@@ -341,45 +341,34 @@
   },
   "PetitClaimEncyclopedia_InDesk": {
     "recognition": "OCR",
-    "expected": ["万象收藏", "收藏值"],
+    "expected": ["万象收藏", "萬象收藏", "收藏值"],
     "roi": [0, 0, 420, 120],
     "action": "DoNothing",
-    "post_delay": 400,
+    "post_delay": 250,
     "timeout": 6000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["PetitClaimEncyclopedia_RunLoop"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
-  "PetitClaimEncyclopedia_GroupLoop": {
-    "recognition": "Custom",
-    "custom_recognition": "PetitGiftBadgeReco",
-    "custom_recognition_param": {"mode": "encyclopedia_group"},
-    "action": "Click",
-    "max_hit": 30,
-    "post_delay": 600,
+  "PetitClaimEncyclopedia_InSubpage": {
+    "recognition": "OCR",
+    "expected": ["生物", "水生生物", "陆地生物", "海岸生物", "植物", "家具", "服饰", "服飾", "菜肴", "杂物", "雜物"],
+    "roi": [70, 10, 320, 82],
+    "action": "DoNothing",
+    "post_delay": 250,
     "timeout": 6000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["PetitClaimEncyclopedia_RunLoop"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
-  "PetitClaimEncyclopedia_ClaimBadge": {
-    "recognition": "Custom",
-    "custom_recognition": "PetitGiftBadgeReco",
-    "custom_recognition_param": {"mode": "encyclopedia_badge"},
-    "action": "Click",
-    "max_hit": 30,
-    "post_delay": 550,
-    "timeout": 6000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
-    "on_error": ["PetitUi_ReturnWorldHud"]
-  },
-  "PetitClaimEncyclopedia_ClaimPopup": {
-    "recognition": "Custom",
-    "custom_recognition": "PetitSafeClaimButtonReco",
-    "custom_recognition_param": {"mode": "safe_claim", "roi_720": [80, 80, 1120, 620]},
-    "action": "Click",
-    "max_hit": 30,
-    "post_delay": 550,
-    "timeout": 6000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "[JumpBack]PetitClaimEncyclopedia_SkipIntro", "PetitClaimEncyclopedia_ClaimPopup", "PetitClaimEncyclopedia_ClaimBadge", "PetitClaimEncyclopedia_GroupLoop", "PetitUi_ReturnWorldHud"],
+  "PetitClaimEncyclopedia_RunLoop": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitClaimEncyclopedia",
+    "custom_action_param": {
+      "max_rounds": 30
+    },
+    "max_hit": 1,
+    "timeout": 900000,
+    "next": ["PetitUi_ReturnWorldHud"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
 
