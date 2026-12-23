@@ -102,6 +102,12 @@
       "resume_page": 0
     },
     "max_hit": 1,
-    "timeout": 1800000
+    "timeout": 1800000,
+    "next": [
+      "PetitUi_ReturnWorldHud"
+    ],
+    "on_error": [
+      "PetitUi_ReturnWorldHud"
+    ]
   }
 }

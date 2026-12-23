@@ -594,6 +594,87 @@ int main() {
         expect_true(overwrite_res.skipped_categories.empty(), "overwrite mode must have empty skipped_categories");
     }
 
+    // 11. 末页防多余滑动：达到 max_pages_per_category 上限时不再触发多余向下 swipe（生物与非生物扩展大类一致）
+    {
+        auto count_down_swipes = [](const MockTouch& t) {
+            int cnt = 0;
+            for (const auto& sw : t.swipe_records) {
+                if (sw.y1 > sw.y2) ++cnt;
+            }
+            return cnt;
+        };
+
+        // 11a. 生物分类（fish），每页帧变化不触底：max_pages_per_category=2 时仅翻 1 次页，末页不滑动
+        {
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {30, 30, 30, 30, 90, 90, 90, 90, 150, 150, 150, 150};
+            SeqOcr ocr;
+            ocr.pages = {
+                {petit::OcrHit{"银鲢", petit::Rect{150, 200, 100, 24}, 0.95}},
+                {petit::OcrHit{"盘鲍", petit::Rect{150, 200, 100, 24}, 0.95}},
+            };
+            petit::CoordMapper mapper(1280, 720);
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 2;
+            cfg.boundary_repeats = 3;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "creature max_pages_per_category=2 scan should succeed");
+            expect_true(res.pages_scanned == 2, "creature scan should scan exactly 2 pages");
+            expect_true(count_down_swipes(touch) == 1,
+                        "creature scan must not swipe down after reaching last page (max_pages_per_category=2 -> 1 swipe)");
+        }
+
+        // 11b. 非生物扩展大类（furniture 单页无侧边栏）：max_pages_per_category=1 时零次向下翻页
+        {
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {180, 180, 180, 180, 180};
+            struct SingleExtOcr final : public petit::IOcrProvider {
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 100) {
+                        return {petit::OcrHit{"家具/起居", petit::Rect{80, 18, 120, 24}, 0.96},
+                                petit::OcrHit{"10/50", petit::Rect{80, 48, 80, 22}, 0.96}};
+                    }
+                    return {petit::OcrHit{"田园木制书桌", petit::Rect{240, 360, 120, 24}, 0.96}};
+                }
+            } ocr;
+            petit::CoordMapper mapper(1280, 720);
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"furniture"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+            cfg.boundary_repeats = 3;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "extended max_pages_per_category=1 scan should succeed");
+            expect_true(res.pages_scanned == 1, "extended scan should scan exactly 1 page");
+            expect_true(count_down_swipes(touch) == 0,
+                        "extended scan must not swipe down on last page (max_pages_per_category=1 -> 0 swipes)");
+        }
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_task_album_sync (all checks passed)\n";
         return 0;

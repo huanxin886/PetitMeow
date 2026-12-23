@@ -383,6 +383,9 @@ bool scan_extended_sub_grid(TaskContext& ctx,
         }
         prev_frame = std::move(cap.value);
 
+        if (page + 1 >= cfg.max_pages_per_category) {
+            break;
+        }
         const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(current_speed, 0, 3))];
         const auto [p_from, p_to] = album_swipe_down_points(*ctx.mapper, prof.swipe_dist_720);
         (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
@@ -689,6 +692,9 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             }
             prev_frame = std::move(cap.value);
 
+            if (page + 1 >= cfg.max_pages_per_category) {
+                break;
+            }
             const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(current_speed, 0, 3))];
             const auto [p_from, p_to] = album_swipe_down_points(*ctx.mapper, prof.swipe_dist_720);
             (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
