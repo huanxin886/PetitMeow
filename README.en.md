@@ -61,67 +61,42 @@ Calibrated against *Petit Planet*'s official Android specifications (**Official 
 
 ## Features
 
-- **Multi-Server Launch & Entry State Machine**: Globally switch between Official, Bilibili, Global, and custom game packages; automatically launches the game, taps start prompts, handles hot-update relaunches, guards splash screens and policy dialogs, and verifies the main-world HUD before running queued tasks.
-- **Daily Claims & Neighbor Chat (7 Tasks)**: Covers Mailbox, Event Center check-ins and rewards (strictly skipping purchase/top-up/gacha/redirect actions), Loomi Footprints, Encyclopedia, Galactic Bazaar daily rewards, built-in and custom batch gift codes, and Neighbor NPC chat (8 round tiers from `1` to `150` or `infinite` until manual stop).
-- **Five-Scenario Auto-Fishing**: Covers fixed spot, coastal patrol, river patrol, dedicated inland pond route, and Bazaar bridge fishing. Includes 4 unified cast strategies (classic default, with pre-cast body alignment, anti-windup clamping, early red-knob abort, and keeping the rod equipped after casts without repeatedly opening the toolbar), constant-speed camera turns with DPI adaptation, static-background-subtracted red-line control, 3-tier coastal sprint (`smart` / `always` / `off`), radiant catch auto-screenshots (bottom-right UID masked by default), incoming-call auto-hangup, zero-hunger auto-eat, and a local fishing statistics ledger.
-- **Timed Dual-Lane Coastal Pickup**: Patrols beaches along two anti-wade lanes, collects shells and coral branches by default, blocks snowballs, chains clamming tongs, and supports cached-map calibration plus two-tier unstuck recovery.
-- **White-Line Woodcutting, Paving & Island Mapping**: Follows road white lines directly for fruit shaking and woodcutting without forcing map opens, classifies 7 day/dusk/night road surface materials for pond and route tasks, and provides island panorama stitching, incremental updates, an in-app interactive minimap editor (whitelist/blacklist zones, node edits, 30-step undo, `.zip` export/import), a virtual-display floating minimap, and 3D beacon navigation.
-- **Resident Exploration Assist (11-Level Priority Scheduler)**: Companion mode for manual play or standalone subtasks covering auto-pickup, auto-cooking, bug catching, clamming tongs, rhythm challenge, manual-cast auto-reel, zero-hunger auto-eat, and auto-dialogue.
-- **Planet Blueprint Planning & Dry-Run Preview (Experimental / Read-Only)**: Ships blueprint pack management, 3-way diffing, protected KEEP zone validation, and zero-touch `dry_run` topological batch previews; automated live placement is currently blocked by the calibration gate and does not inject build touches.
-- **Multi-Backend Control, Preview & Live Calibration**: Supports Shizuku (recommended), Root, and Accessibility + MediaProjection; privileged modes unlock 720P / 1080P background virtual displays with dynamic foreground migration, built-in preview, and an overhauled vertical-scroll live calibration panel (51 point/ROI slots, per-slot reset, icon/overlay size preview, 1-frame 4-corner auto-calibration, and `.zip` backup import/export).
-- **Local MCP Server & Independent BYOK AI Assistant**: Both are disabled by default with zero mutual coupling. Local MCP exposes 62 tools and 6 read-only resources across three hot-toggleable permission tiers via a loopback `adb forward` stdio proxy and 256-bit Bearer token; the BYOK AI assistant uses your own OpenAI-compatible API key for approval-gated chat, scrubbed log diagnosis, and gift-code extraction.
-- **Safety Guards, Resource Quotas & Redacted Diagnostics**: RAII touch release on stop/error/exit, 300ms dual volume-key emergency stop, active default-on thermal throttling/cooldown and risk-popup circuit breaking, in-app 4-tier device configuration check with resettable pre-start risk warnings, real CPU core quota caps (≤ 50%) and collapsible columnar recognition precision switches in Settings, S0.5 unified 6-file redacted diagnostic bundle export (works even before any task starts), and dual default-off telemetry with a unified 6-category UID-masked diagnostic capture pack.
+- **Core Engine & Vision (MaaFramework `v6.0.0`)**: Zero-TCP in-process Agent, 90s idle ORT session reaper, and NNAPI hardware acceleration; bundles **9 dual-precision ONNX vision model pairs (18 files)** + **PP-OCRv6 small** across Simplified Chinese, Traditional Chinese, and English lexicons; supports **Ed25519 dual-layer hotfixes** and one-tap full `.zip` backups.
+- **Multi-Server Launch, Dailies & Shop Resupply (15 Tasks)**: Global Official / Bilibili / Global / Custom package selector; covers Mailbox, Event Center check-ins (strictly skipping purchase/gacha), scheduled Loomi Footprints, 6-category Album Sync, Galactic Bazaar daily, Star Code Visit, online-synced Gift Codes with per-UID hash memory, Open Meteors, 17-neighbor chat, Glenn Shop bulk buy / daily fish select (hard-locked never to tap Sell), and Stamina Resupply.
+- **Five-Scenario Auto-Fishing**: Fixed spot, Coastal (r115–r142 continuous P/PD patrol & harbor dock exits), River, Inland Lake (`inland_seg_v7` hot-spring water & 7 road materials), and Bazaar Bridge. Includes **5 cast strategies** (with `4.0 All-Day Adaptive`), default-on **knock-audio bite detection with dynamic game-UID isolation (music-safe)**, Star Order patrol checks, UID-masked radiant screenshots, and portable cookware stamina recovery.
+- **Gathering, Woodcutting, Flower Picking, Cooking & Rhythm**: Dual-lane coastal pickup, low-angle 5-class white-line woodcutting (`chop_viewgen_seg` + auto-equip axe + orchard selection + 100-step empty-tree stop), white-line flower picking (`3×3`/`3×2`), multi-dish Auto-Cooking (free-cooking mixed dishes, batch exploration, juicer fish/meat exclusion, never consumes radiant ingredients), 5x crafting assist, and audio Auto Rhythm (24 calibrated charts).
+- **Offline Workbenches & Unified Harvest Ledger**: Built-in **Flower Hybrid Workbench** (multi-goal solver, yield forecast, simulated-annealing layout), **Recipe Workbench**, **Album Handbook**, and **Unified Harvest Ledger** (`06:00` game day, multi-account isolation, `loomix.fun` direct-sell vs. soup profit comparison, custom action sequences & scheduling).
+- **Multi-Backend Control, Live Preview & 5 Remote Bots**: Supports Shizuku (recommended), Root (with Cloud Phone `uid=0` touch), and Accessibility; offers 720P/1080P virtual display, lossless primary-screen migration, PiP, floating keyboard, OLED black screensaver, anti-15fps focus boost, and 4 UI themes; remote control via **QQ Official Bot v2 / WeChat ClawBot / Telegram / Discord / KOOK** plus **14 notification channels** (R1–R5 anti-crosstalk).
+- **Local MCP, BYOK AI & Self-Hosted Telemetry**: Local MCP (62 tools + 6 resources) and BYOK AI Assistant are off by default; opt-in telemetry runs exclusively on self-hosted `telemetry.petitmeow.cn` (both master and screenshot toggles strictly off by default, max 1 UID-masked JPEG `<= 250 KiB`).
 
 <details>
-<summary>View all 30 tasks & 8 presets</summary>
+<summary>View all 48 tasks, 8 groups, 8 presets & 314 options</summary>
 
 ### One-Click Presets (8)
 
 | Preset ID | Label | Default Queue |
 | :--- | :--- | :--- |
-| `DailyClaims` | Daily Claims Suite | Mailbox + Event Center + Loomi Footprints + Encyclopedia + Galactic Bazaar daily (with optional launch / redeem codes / stop app) |
-| `FixedFishing` | Fixed Auto-Fishing | `PetitFixedFishing` default 20 casts with auto-aim, `v034_classic` cast, auto-eat, catch recognition, and gentle red-line pulse |
-| `CoastalFishing` | Coastal Patrol Fishing | Normal coastal fishing (`PatrolOnly = off`), default round-trip patrol, `smart` sprint, `v034_classic` cast, map locator, and cached nav |
-| `CoastalPatrolAcceptance` | Pure Coastal Patrol Acceptance | Dedicated no-map/no-fishing patrol preset (`PatrolOnly = on`, map/cache disabled) for standalone patrol & pier-bypass validation |
-| `CoastalPickup` | Timed Coastal Pickup | `PetitCoastalPickup` default 5 minutes; collects shells & coral branches only, blocks snowballs, and chains tongs |
-| `ExplorationFull` | Full Exploration Assist | `PetitExplorationAssist` enabling all 9 companion helpers (rhythm, dialogue, eat, reel, pickup, jump, tongs, bug catch, cooking) |
-| `AutoWoodcutting` | White-Line Woodcutting | `PetitAutoWoodcutting` default `shake_then_chop` along road white lines (optional launch / stop app) |
-| `InlandLakeFishing` | Inland Lake Fishing | `PetitInlandLakeFishing` default `white_line` road material and `v034_classic` cast strategy along pond paths |
+| `DailyClaims` | Daily Claims Suite | Mailbox + Events + Loomi Footprints + Encyclopedia + Galactic Bazaar daily (optional launch / gift codes / stop app) |
+| `FixedFishing` | Fixed Auto-Fishing | Stand facing water with rod equipped (default 20 casts): auto-aim, ONNX fish detection, audio hook, auto-eat & gentle red-line pulse |
+| `CoastalFishing` | Coastal Patrol Fishing | Start anywhere on island (default 20 catches / 15 min): continuous P/PD patrol, dock exits & Star Order linkage |
+| `CoastalPatrolAcceptance` | Pure Coastal Patrol Acceptance | No-map, no-fishing regression preset for validating shoreline cruising & obstacle bypass |
+| `CoastalPickup` | Timed Coastal Pickup | 5-minute dual-lane beach pickup collecting shells & coral, blocking snowballs & chaining tongs |
+| `ExplorationFull` | Full Exploration Assist | Companion mode enabling 9 helpers (rhythm, dialogue, eat, reel, pickup, jump, tongs, bug catch, cooking) |
+| `AutoWoodcutting` | Auto Woodcutting | White-line road fruit shaking & woodcutting with auto-pickup (no map init needed; auto-equips axe) |
+| `InlandLakeFishing` | Inland Lake Fishing | White-line or 7 road material pond patrol (default 15 min or 20 catches) |
 
-### Task Catalog (30 Tasks · 6 Groups · 184 Options)
+### 8 Groups & 48 Tasks Overview (314 Options)
 
-| Group | # | Task Name | Description |
-| :--- | ---: | :--- | :--- |
-| **Game Control** (`game_control`) | 1 | `PetitStartApp` | Launches the globally selected `Game_ClientServer` package (Official / Bilibili / Global / Custom) and chains launch verification |
-| | 2 | `PetitStopApp` | Force-stops the allowlisted target game package (synced with `Game_ClientServer`) |
-| **Routine** (`routine`) | 3 | `PetitClaimMail` | Claims daily and system mail sequentially with optional read-mail deletion |
-| | 4 | `PetitClaimEvents` | Traverses red-dot event tabs and 7-day tea check-in; strictly skips purchase / top-up / redirect / unlock / exchange / gacha |
-| | 5 | `PetitClaimFootprints` | Automatically locates and claims permanent & daily Loomi Footprints rewards |
-| | 6 | `PetitClaimEncyclopedia` | Scans gift badges and claims completed Encyclopedia rewards |
-| | 7 | `PetitClaimBazaarDaily` | Claims Galactic Bazaar daily panel rewards |
-| | 8 | `PetitRedeemCodes` | Redeems 11 built-in open-beta codes plus custom codes with summary report |
-| | 9 | `PetitNpcChat` | 17 resident presets, 8 round tiers (`1`–`150` or `infinite` manual stop), and reacquire wait |
-| **Fishing & Pickup** (`periodic`) | 10 | `PetitFixedFishing` | Spot auto-fishing with 4 cast strategies, quality filter, background-subtracted reeling, radiant screenshot, and auto-eat |
-| | 11 | `PetitCoastalFishing` | Multi-illuminant coastal patrol fishing with 4 cast strategies, 3-tier sprint, two-tier unstuck, and rod-kept-equipped cast flow |
-| | 12 | `PetitRiverFishing` | Inland river patrol fishing with 4 cast strategies and radiant screenshots |
-| | 13 | `PetitInlandLakeFishing` | Dedicated inland pond route fishing with 7 road material classifiers, bobber-splash confirmation, bounded return-to-road, and 4 cast strategies |
-| | 14 | `PetitBazaarBridgeFishing` | H-shaped 4-corner arch bridge patrol with 4 cast strategies and optional player avoidance |
-| | 15 | `PetitCoastalPickup` | Dual-lane anti-wade beach pickup for shells & coral, snowball block, tongs chaining, cached-map calibration, and two-tier unstuck |
-| **Mapping & Gathering** (`mapping`) | 16 | `PetitIslandMapInit` | Max-zoom flat tile stitching and terrain fusion (auto 2-finger pinch on Shizuku/Root; manual pinch prompt on Accessibility) |
-| | 17 | `PetitIslandMapUpdate` | Rigid alignment resampled into previous panorama frame while 100% preserving `user_overrides.json` |
-| | 18 | `PetitPlanetBlueprintBuild` | **Experimental / Read-Only Planning Preview**: pack management, 3-way diff, KEEP zone checks, and zero-touch `dry_run` preview (live builds blocked by calibration gate) |
-| **Exploration Assist** (`assist`) | 19 | `PetitExplorationAssist` | 11-level priority concurrent scheduler with mutual exclusion and cooldown guards |
-| | 20 | `PetitAutoCooking` | Keycap-free cooking animation skip, blue-slot allow, and reward dismissal |
-| | 21 | `PetitAutoPickup` | Interact capsule detection + local text gating, snowball block, and allow/block lists |
-| | 22 | `PetitAutoBugCatch` | Detects bug prompt and performs 0.42s hold-and-release capture |
-| | 23 | `PetitAutoTongs` | Detects clamming tongs prompt and performs 0.42s hold-and-release capture |
-| | 24 | `PetitAutoRhythm` | 30 FPS tuned rhythm challenge listener and 3-key replay |
-| | 25 | `PetitAutoReel` | Monitors bite after manual cast and runs pulse reel control |
-| | 26 | `PetitAutoEat` | Dual-track zero-stamina & low-stamina detection with overeat cancel guard |
-| | 27 | `PetitAutoDialogue` | Advances dialogue bubbles and pauses by default on branching choices |
-| | 28 | `PetitAutoNavigate` | 3D bullseye beacon tracking, adaptive pitch polarity, auto-navigate-to-coast, and stall flank bypass |
-| | 29 | `PetitAutoWoodcutting` | White-line road woodcutting (5 species modes), also compatible with island panorama cache & zone overrides |
-| **Developer** (`developer`) | 30 | `PetitInspectUI` | Offline diagnostic snapshot and text recognition dump saved locally to `debug/inspect/` |
+1. **Game Control** (`game_control`, 2): `PetitStartApp`, `PetitStopApp`
+2. **Routine** (`routine`, 13): `PetitClaimMail`, `PetitClaimEvents`, `PetitClaimFootprints`, `PetitClaimEncyclopedia`, `PetitAlbumSync`, `PetitClaimBazaarDaily`, `PetitVisitStarCode`, `PetitRedeemCodes`, `PetitOpenMeteors`, `PetitNpcChat`, `PetitShopBulkBuy`, `PetitGlenSellDailyFish`, `PetitStaminaResupply`
+3. **Auto-Fishing** (`periodic`, 5): `PetitFixedFishing`, `PetitCoastalFishing`, `PetitRiverFishing`, `PetitInlandLakeFishing`, `PetitBazaarBridgeFishing`
+4. **Gathering** (`gathering`, 6): `PetitCoastalPickup`, `PetitAutoTongs`, `PetitAutoBugCatch`, `PetitAutoPickup`, `PetitAutoWoodcutting`, `PetitAutoFlowerPicking`
+5. **Crafting & Rhythm** (`crafting`, 4): `PetitAutoCooking`, `PetitAssistCrafting`, `PetitAutoRhythm`, `PetitRhythmChallenge`
+6. **Mapping & Utilities** (`mapping`, 6): `PetitIslandMapInit`, `PetitIslandMapUpdate`, `PetitPlanetBlueprintBuild`, `PetitAutoNavigate`, `PetitAutoRecovery`, `PetitCustomSequence`
+7. **Exploration Assist** (`assist`, 4): `PetitExplorationAssist`, `PetitAutoReel`, `PetitAutoEat`, `PetitAutoDialogue`
+8. **Developer** (`developer`, 8): `PetitInspectUI` + 7 experimental extended dailies (`PetitExtStarAnchor`, `PetitExtYunguoCommission`, `PetitExtCropMarket`, `PetitExtPhoto78`, `PetitExtRebelStone`, `PetitExtNpcGift`, `PetitExtLucaTree`)
+
+> See the [Complete User Manual](docs/en/user/manual.md) for detailed option breakdowns and fishing speedup tips.
 
 </details>
 
@@ -157,7 +132,7 @@ See the [Backend Setup Guide](docs/en/user/setup-backends.md) for step-by-step i
 
 ## Documentation
 
-- User Guides: [Complete User Manual](docs/en/user/manual.md) · [Backend Setup Guide](docs/en/user/setup-backends.md) · [Live Calibration Guide](docs/en/user/calibration-guide.md) · [Local MCP Server Guide](docs/en/user/mcp-guide.md)
+- User Guides: [Complete User Manual](docs/en/user/manual.md) · [Backend Setup Guide](docs/en/user/setup-backends.md) · [Live Calibration Guide](docs/en/user/calibration-guide.md) · [Remote Control & Notification Guide](docs/en/user/qqbot-guide.md) · [Local MCP Server Guide](docs/en/user/mcp-guide.md)
 - Developer Reference: [Build Guide](BUILDING.en.md) · [Architecture & Module Overview](docs/en/dev/architecture.md) · [CI / CD Workflows](docs/en/dev/ci-workflows.md) · [Mobile Asset & Navigation Index](docs/en/dev/mobile-asset-and-nav-index.md) · [Documentation Index](docs/README.md)
 
 ## Community & Contributing
@@ -173,10 +148,10 @@ See the [Backend Setup Guide](docs/en/user/setup-backends.md) for step-by-step i
 - [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) (`AGPL-3.0-only`): Android host client foundation.
 - [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) (`AGPL-3.0-only`): Core vision algorithm references, keyless templates, and open-beta gift code list.
 - [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) (`GPL-3.0-only`): Fishing bite icon (`bite_icon.png`) and red-line tension anti-snap detection ideas.
-- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`LGPL-3.0-only`): Cross-platform image recognition and automation runtime.
+- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`LGPL-3.0-only`): Cross-platform image recognition and automation runtime (`v6.0.0`).
 - [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets) (`MIT`) / [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (`Apache-2.0`): Offline text recognition assets and dictionary.
 - [RikkaApps/Shizuku](https://github.com/RikkaApps/Shizuku): Rootless ADB privilege runtime.
-- [getsentry/sentry-java](https://github.com/getsentry/sentry-java) (`sentry-android-core`, `MIT`): Default-off opt-in anonymous crash and scrubbed failure diagnostics SDK.
+- Self-hosted telemetry endpoint `telemetry.petitmeow.cn`: Strictly default-off opt-in anonymous crash and scrubbed failure diagnostics (replaced Sentry Cloud in `v0.3.7-beta.4`).
 
 ### Contributors (PetitMeow & Upstream)
 
