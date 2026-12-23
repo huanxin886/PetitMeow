@@ -19,6 +19,7 @@
 | **ONNX Runtime C API Header** | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) `v1.17.3` (`onnxruntime_c_api.h`) | `MIT` | [licenses/OnnxRuntime-MIT.txt](licenses/OnnxRuntime-MIT.txt) | 仅作为 C++ Agent 动态调用运行时 `libonnxruntime.so`（`GetApi(17)`）的 ABI 头文件声明 |
 | **sentry-android-core** | [getsentry/sentry-java](https://github.com/getsentry/sentry-java) `8.58.0` | `MIT` | [licenses/Sentry-MIT.txt](licenses/Sentry-MIT.txt) | 可选匿名崩溃与脱敏失败诊断上报 SDK（默认关闭 opt-in，禁用 `auto-init`，默认零截图与零附件；仅在额外单独开启二级故障截图开关后附带最多 1 张涂黑右下角 UID 且 `<= 250 KiB` 的 JPEG，兼容自建 GlitchTip；与 `AGPL-3.0-only` 兼容） |
 | **种星手帐（loomix.fun）** | [loomix.fun](https://loomix.fun)（数据集 `20261208-g1.0.0-f43-r001` / 游戏版本 `1.0.0`） | `CC BY-NC-SA 4.0` | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) | 离线渔获收益测算使用的纯数值水生鱼种 1/2/3 星碎钱回收价与时鱼汤入锅标记（仅提取纯数值至 `app/src/main/assets/data/fish_prices.json`，零图片、零图标、零学名与描述文案；独立于程序源码 `AGPL-3.0-only`，本数据表及其修改仅限非商业用途并须以相同 `CC BY-NC-SA 4.0` 协议共享） |
+| **星布谷地 BWIKI / gameta.gg** | [wiki.biligame.com/xbgd](https://wiki.biligame.com/xbgd/) · [gameta.gg](https://gameta.gg)（经 `MaaPetit` 整理） | 归相应权利人所有 | — | 图鉴/鱼类/菜谱/花卉展示用的名称索引与元数据（`app/src/main/assets/data/wiki_icons.json` 映射指向星布谷地 BWIKI 公开图片，生物体长/描述/高亮提示与 `cooking_details.json` 菜谱详情整理自上游 `MaaPetit` / BWIKI / `gameta.gg`）；仅运行时按需缓存至应用临时目录，不打包分发游戏原图二进制，权利归相应权利人所有 |
 
 > 注：上游 `MaaPetit` 桌面客户端使用的 `MistEO/MXU` **未被** PetitMeow 引入，因此本仓库未复制 `MXU-AGPL-3.0.txt`。
 

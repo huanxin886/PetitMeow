@@ -55,8 +55,8 @@
       "required": true,
       "count": 317,
       "updated_at": "2026-12-16",
-      "size": 182987,
-      "sha256": "523e260693d9ad538fb31de70719197006856211b592d86f69960f62e9c7f31f",
+      "size": 280847,
+      "sha256": "8dc949952452801215f1a90f992c04a67d448c3706498556a599a8eeb310535e",
       "license": "AGPL-3.0-only",
       "source": "upstream creature catalog (317 species, 27 handbook sets)"
     },

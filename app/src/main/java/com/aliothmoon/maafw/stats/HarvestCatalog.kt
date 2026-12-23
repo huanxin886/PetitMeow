@@ -57,8 +57,25 @@ data class HarvestSpeciesSpec(
     val seasons: List<String> = emptyList(),
     val sources: List<String> = emptyList(),
     val aliases: List<String> = emptyList(),
+    val sizeMinCm: Double? = null,
+    val sizeMaxCm: Double? = null,
+    val description: String = "",
+    val descriptionTw: String = "",
+    val descriptionEn: String = "",
+    val highlights: List<String> = emptyList(),
 ) {
     val harvestKind: HarvestKind get() = HarvestKind.fromWire(kind) ?: HarvestKind.FISH
+
+    /** 按语言标签返回本地化图鉴描述，缺失时按 zh-CN -> zh-TW -> en 顺序回退。 */
+    fun localizedDescription(languageTag: String = "zh-CN"): String {
+        val norm = languageTag.trim().lowercase()
+        val preferred = when {
+            norm.startsWith("en") -> descriptionEn
+            norm.contains("tw") || norm.contains("hk") || norm.contains("hant") -> descriptionTw
+            else -> description
+        }
+        return preferred.ifBlank { description.ifBlank { descriptionTw.ifBlank { descriptionEn } } }
+    }
 }
 
 @Serializable
@@ -151,6 +168,18 @@ class HarvestCatalog(
         species.filter { it.harvestKind == kind }
 
     fun countByKind(kind: HarvestKind): Int = species.count { it.harvestKind == kind }
+
+    /**
+     * 按 ID、简体/繁体中文名、英文名或别名精确查找物种（不走子串/截断模糊匹配）。
+     */
+    fun findByNameOrAlias(query: String): HarvestSpeciesSpec? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+        byId[trimmed]?.let { return it }
+        byName[trimmed]?.let { return it }
+        val norm = normalizeLookupText(trimmed)
+        return if (norm.isEmpty()) null else byNormKey[norm]
+    }
 
     fun match(rawOcr: String, kindHint: HarvestKind? = null): HarvestMatchOutcome {
         val trimmed = rawOcr.trim()
