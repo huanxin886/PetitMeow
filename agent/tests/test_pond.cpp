@@ -2610,8 +2610,8 @@ PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
 PETIT_TEST(PondTuningConfigJsonAndClamp) {
     const auto def = PondFishingConfig::from_json("{}");
     EXPECT_TRUE(def.tuning.water_watch_enabled);
-    EXPECT_EQ(def.tuning.water_watch_slice_ms, 40);
-    EXPECT_NEAR(def.tuning.water_watch_min_score, 38.0, 1e-6);
+    EXPECT_EQ(def.tuning.water_watch_slice_ms, 30);
+    EXPECT_NEAR(def.tuning.water_watch_min_score, 36.0, 1e-6);
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
     EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
@@ -2621,12 +2621,12 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_NEAR(def.tuning.cruise_step_s, 0.18, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
-    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.65, 1e-6);
+    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.35, 1e-6);
     EXPECT_FALSE(def.nn_white_line_fast_path);
 
     const auto flat = PondFishingConfig::from_json(
-        R"({"water_watch_slice_ms":30,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");
-    EXPECT_EQ(flat.tuning.water_watch_slice_ms, 30);
+        R"({"water_watch_slice_ms":45,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");
+    EXPECT_EQ(flat.tuning.water_watch_slice_ms, 45);
     EXPECT_NEAR(flat.tuning.wl_min_fish_cy_720, 225.0, 1e-6);
     EXPECT_FALSE(flat.tuning.prefer_closest_fish);
     EXPECT_FALSE(flat.tuning.allow_visual_toast_catch_fallback);
