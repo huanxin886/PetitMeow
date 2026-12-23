@@ -57,6 +57,12 @@ bool is_any_major_album_page(TaskContext& ctx, const ImageView& fv) {
         .has_value();
 }
 
+bool is_album_hub_header(TaskContext& ctx, const ImageView& fv) {
+    if (fv.empty() || !ctx.ocr || !ctx.mapper) return false;
+    const Rect hub_hdr_roi = detail::map_720(*ctx.mapper, 20, 15, 240, 75);
+    return detail::find_ocr_roi(ctx, fv, hub_hdr_roi, {"万象收藏", "萬象收藏"}).has_value();
+}
+
 bool is_album_hub_page(TaskContext& ctx, const AlbumSyncProfile& ap, const ImageView& fv) {
     if (fv.empty() || !ctx.ocr || !ctx.mapper) return false;
     const Rect full_roi{0, 0, fv.width(), fv.height()};
@@ -112,7 +118,8 @@ bool return_to_album_hub(TaskContext& ctx, const AlbumSyncProfile& ap) {
         (void)ctx.touch->click(back_pt.x, back_pt.y);
         ctx.clock->sleep_s(0.75);
         auto cap = ctx.frames->capture();
-        if (cap.ok() && !cap.value.empty() && is_album_hub_page(ctx, ap, cap.value.view())) {
+        if (cap.ok() && !cap.value.empty() &&
+            (is_album_hub_header(ctx, cap.value.view()) || is_album_hub_page(ctx, ap, cap.value.view()))) {
             return true;
         }
     }
@@ -706,6 +713,21 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (!scanned_creature_cats.empty() || !res.collected_names.empty() || !res.skipped_categories.empty()) {
             emit_album_done(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
                             res.unmatched_names, cfg.overwrite);
+        }
+        // 与万象收藏领奖任务保持一致：扫描完成后依次退出大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD。
+        if (cfg.verify_entry && !ctx.should_stop()) {
+            if (auto exit_cap = ctx.frames->capture(); exit_cap.ok() && !exit_cap.value.empty()) {
+                if (is_any_major_album_page(ctx, exit_cap.value.view())) {
+                    (void)return_to_album_hub(ctx, ap);
+                }
+            }
+            if (!ctx.should_stop()) {
+                auto is_in_album_or_subpage = [&ctx](const ImageView& fv) {
+                    return is_album_hub_header(ctx, fv) || is_any_major_album_page(ctx, fv);
+                };
+                (void)detail::close_subapp_and_phone_to_world(
+                    ctx, is_in_album_or_subpage, /*close_phone_if_open=*/true);
+            }
         }
         res.ok = true;
         res.message = "图鉴同步完成（分类 " + std::to_string(res.categories_scanned) +

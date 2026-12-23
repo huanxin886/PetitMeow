@@ -250,7 +250,16 @@ int main() {
         expect_true(res.ok, "album sync should succeed");
         expect_true(res.categories_scanned == 1, "1 category scanned");
         expect_true(res.collected_names.size() == 2, "2 unique fish recognized");
-        expect_true(touch.clicks == 1, "clicked fish tab once");
+        expect_true(!touch.click_points.empty() &&
+                        touch.click_points[0].x == 76 && touch.click_points[0].y == 144,
+                    "first click should select fish tab");
+        bool extra_non_exit_clicks = false;
+        for (std::size_t i = 1; i < touch.click_points.size(); ++i) {
+            if (touch.click_points[i].x < 1200 || touch.click_points[i].y > 60) {
+                extra_non_exit_clicks = true;
+            }
+        }
+        expect_true(!extra_non_exit_clicks, "only top-right back/close clicks allowed after fish scan");
         expect_true(!touch.swipe_records.empty() && touch.swipe_records[0].x1 == 810,
                     "swipes should use right-panel x=810");
 
@@ -293,9 +302,16 @@ int main() {
         const auto res = petit::run_album_sync(ctx, cfg, &cat);
         expect_true(res.ok, "resumed sync should succeed");
         expect_true(res.categories_scanned == 1, "only shore scanned on resume");
-        expect_true(touch.click_points.size() == 1 &&
+        expect_true(!touch.click_points.empty() &&
                         touch.click_points[0].x == 76 && touch.click_points[0].y == 292,
                     "should click shore left-sidebar tab directly without re-scanning fish/insect");
+        bool clicked_other_tab = false;
+        for (std::size_t i = 1; i < touch.click_points.size(); ++i) {
+            if (touch.click_points[i].x < 1200 || touch.click_points[i].y > 60) {
+                clicked_other_tab = true;
+            }
+        }
+        expect_true(!clicked_other_tab, "post-scan clicks should only target top-right back/close controls");
     }
 
     // 4b. 中途断点续扫（resume_page > 0）：仍须先回顶以保证快进页数确定性，跳过前置页并仅上报后续页
@@ -673,6 +689,111 @@ int main() {
             expect_true(count_down_swipes(touch) == 0,
                         "extended scan must not swipe down on last page (max_pages_per_category=1 -> 0 swipes)");
         }
+    }
+
+    // 12. 收尾完整退回大世界：verify_entry=true 时依次退出「大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD」
+    {
+        enum class UiStage { SubPage, AlbumHub, PhoneMenu, WorldHud };
+        UiStage stage = UiStage::SubPage;
+        bool saw_back_arrow = false;
+        bool saw_hub_close = false;
+        bool saw_phone_close = false;
+
+        class ExitStateTouch final : public petit::ITouchBackend {
+        public:
+            UiStage& stage;
+            bool& saw_back_arrow;
+            bool& saw_hub_close;
+            bool& saw_phone_close;
+            ExitStateTouch(UiStage& st, bool& ba, bool& hc, bool& pc)
+                : stage(st), saw_back_arrow(ba), saw_hub_close(hc), saw_phone_close(pc) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (stage == UiStage::SubPage && x == 1224 && y == 46) {
+                    saw_back_arrow = true;
+                    stage = UiStage::AlbumHub;
+                } else if (stage == UiStage::AlbumHub && x >= 1200 && y <= 60) {
+                    saw_hub_close = true;
+                    stage = UiStage::PhoneMenu;
+                } else if (stage == UiStage::PhoneMenu && x <= 140 && y <= 110) {
+                    saw_phone_close = true;
+                    stage = UiStage::WorldHud;
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch(stage, saw_back_arrow, saw_hub_close, saw_phone_close);
+
+        class ExitStateOcr final : public petit::IOcrProvider {
+        public:
+            const UiStage& stage;
+            explicit ExitStateOcr(const UiStage& st) : stage(st) {}
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                std::vector<petit::OcrHit> scene;
+                switch (stage) {
+                case UiStage::SubPage:
+                    scene = {
+                        petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.96},
+                        petit::OcrHit{"水生生物", petit::Rect{90, 48, 120, 24}, 0.96},
+                        petit::OcrHit{"银鲢", petit::Rect{200, 200, 100, 24}, 0.95},
+                    };
+                    break;
+                case UiStage::AlbumHub:
+                    scene = {
+                        petit::OcrHit{"万象收藏", petit::Rect{40, 25, 110, 26}, 0.97},
+                    };
+                    break;
+                case UiStage::PhoneMenu:
+                    scene = {
+                        petit::OcrHit{"万象收藏", petit::Rect{220, 260, 100, 32}, 0.97},
+                        petit::OcrHit{"活动中心", petit::Rect{360, 260, 100, 32}, 0.97},
+                    };
+                    break;
+                case UiStage::WorldHud:
+                    scene = {
+                        petit::OcrHit{"背包", petit::Rect{1180, 25, 60, 32}, 0.97},
+                        petit::OcrHit{"活动中心", petit::Rect{980, 25, 90, 32}, 0.96},
+                    };
+                    break;
+                }
+                std::vector<petit::OcrHit> out;
+                for (const auto& h : scene) {
+                    const petit::Point c = h.box.center();
+                    if (c.x >= roi.x && c.x < roi.right() && c.y >= roi.y && c.y < roi.bottom()) {
+                        out.push_back(h);
+                    }
+                }
+                return out;
+            }
+        } ocr(stage);
+
+        FakeClock clock;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        frames.greens = {60, 60, 60, 60, 60, 60};
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        cfg.verify_entry = true;
+        cfg.max_pages_per_category = 1;
+
+        const auto res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(res.ok, "album sync with verify_entry=true exit flow should succeed");
+        expect_true(res.categories_scanned == 1, "should scan 1 creature category");
+        expect_true(saw_back_arrow, "should click top-right back arrow to exit major subpage to album hub");
+        expect_true(saw_hub_close, "should click top-right close X to exit album hub to phone menu");
+        expect_true(saw_phone_close, "should close phone menu to return to main world HUD");
+        expect_true(stage == UiStage::WorldHud, "final UI stage must be main world HUD");
     }
 
     if (g_failures == 0) {
