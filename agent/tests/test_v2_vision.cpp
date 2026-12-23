@@ -3,11 +3,14 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
@@ -882,4 +885,218 @@ PETIT_TEST(RhythmRetriggerLookaheadAndRound1Calibration) {
         EXPECT_TRUE(std::abs(fast_bar - 1.80) < 1e-6);
         EXPECT_TRUE(std::abs(fast_cal[0].offset_s - raw[0].offset_s) < 1e-6);
     }
+}
+
+PETIT_TEST(BinaryMaskMatchTemplateExactnessAndOverflowSafety) {
+    auto ref_masked_best = [](const petit::ImageView& src,
+                              const petit::ImageView& templ,
+                              const petit::ImageView& mask,
+                              petit::MatchMethod method) -> petit::MatchResult {
+        petit::MatchResult best;
+        best.score = -std::numeric_limits<double>::infinity();
+        const int out_w = src.width() - templ.width() + 1;
+        const int out_h = src.height() - templ.height() + 1;
+        for (int y = 0; y < out_h; ++y) {
+            for (int x = 0; x < out_w; ++x) {
+                const double s = petit::match_patch_score(
+                    src.subview({x, y, templ.width(), templ.height()}), templ, method, mask);
+                if (s > best.score) {
+                    best.score = s;
+                    best.location = {x, y};
+                    best.valid = true;
+                }
+            }
+        }
+        return best;
+    };
+
+    // 1. 常规尺寸二值掩膜（圆形 + 非凸多段，覆盖 Gray8 / BGR24 源与非紧凑 subview）与 double 参考误差 < 1e-9。
+    std::mt19937 rng(20261223u);
+    std::uniform_int_distribution<int> pix(10, 245);
+    petit::Image full_gray(96, 80, 1);
+    for (int y = 0; y < full_gray.height(); ++y) {
+        for (int x = 0; x < full_gray.width(); ++x) {
+            full_gray.row(y)[x] = static_cast<std::uint8_t>(pix(rng));
+        }
+    }
+    petit::Image full_bgr(72, 60, 3);
+    for (int y = 0; y < full_bgr.height(); ++y) {
+        std::uint8_t* r = full_bgr.row(y);
+        for (int x = 0; x < full_bgr.width() * 3; ++x) {
+            r[x] = static_cast<std::uint8_t>(pix(rng));
+        }
+    }
+    petit::Image tpl(23, 21, 1);
+    petit::Image bin_mask(23, 21, 1, 0);
+    for (int y = 0; y < tpl.height(); ++y) {
+        for (int x = 0; x < tpl.width(); ++x) {
+            tpl.row(y)[x] = static_cast<std::uint8_t>(pix(rng));
+            const double dx = x - 11.0;
+            const double dy = y - 10.0;
+            const double d2 = dx * dx + dy * dy;
+            // 环形非凸二值掩膜（每行既有单段也有两段，覆盖多 run 逻辑）。
+            if (d2 <= 90.0 && d2 >= 12.0) {
+                bin_mask.row(y)[x] = 255;
+            }
+        }
+    }
+    const petit::ImageView sub_gray = full_gray.subview({7, 5, 58, 49});
+    const petit::ImageView sub_bgr = full_bgr.subview({3, 4, 47, 41});
+    for (auto method : {petit::MatchMethod::CCoeffNormed, petit::MatchMethod::OneMinusSqDiffNormed}) {
+        const auto got_g = petit::match_template_best(sub_gray, tpl.view(), method, bin_mask.view());
+        const auto ref_g = ref_masked_best(sub_gray, tpl.view(), bin_mask.view(), method);
+        EXPECT_TRUE(got_g.valid && ref_g.valid);
+        EXPECT_EQ(got_g.location.x, ref_g.location.x);
+        EXPECT_EQ(got_g.location.y, ref_g.location.y);
+        EXPECT_NEAR(got_g.score, ref_g.score, 1e-9);
+
+        const auto got_b = petit::match_template_best(sub_bgr, tpl.view(), method, bin_mask.view());
+        const auto ref_b = ref_masked_best(sub_bgr, tpl.view(), bin_mask.view(), method);
+        EXPECT_TRUE(got_b.valid && ref_b.valid);
+        EXPECT_EQ(got_b.location.x, ref_b.location.x);
+        EXPECT_EQ(got_b.location.y, ref_b.location.y);
+        EXPECT_NEAR(got_b.score, ref_b.score, 1e-9);
+    }
+
+    // 2. 纯色图与常量模板（0/128/255）在二值掩膜下 CCoeffNormed 严格返回 0.0。
+    for (std::uint8_t v : {std::uint8_t{0}, std::uint8_t{128}, std::uint8_t{255}}) {
+        const petit::Image solid(40, 36, 1, v);
+        const auto m_src = petit::match_template_best(
+            solid.view(), tpl.view(), petit::MatchMethod::CCoeffNormed, bin_mask.view());
+        EXPECT_TRUE(m_src.valid);
+        EXPECT_NEAR(m_src.score, 0.0, 1e-12);
+
+        const petit::Image const_tpl(23, 21, 1, v);
+        const auto m_tpl = petit::match_template_best(
+            sub_gray, const_tpl.view(), petit::MatchMethod::CCoeffNormed, bin_mask.view());
+        EXPECT_TRUE(m_tpl.valid);
+        EXPECT_NEAR(m_tpl.score, 0.0, 1e-12);
+    }
+    const petit::Image black_src(32, 30, 1, 0);
+    const petit::Image black_tpl(23, 21, 1, 0);
+    const auto black_sq = petit::match_template_best(
+        black_src.view(), black_tpl.view(), petit::MatchMethod::OneMinusSqDiffNormed, bin_mask.view());
+    EXPECT_TRUE(black_sq.valid);
+    EXPECT_NEAR(black_sq.score, 1.0, 1e-12);
+
+    // 3. 超大二值掩膜防 32 位溢出测试：260x260 = 67600 有效像素全高亮度 (250..255)，
+    //    sum(iv^2) > 4.30e9 > UINT32_MAX，必须自动切换 uint64_t 路径且与 double 参考误差 < 1e-9。
+    petit::Image big_src(263, 263, 1);
+    petit::Image big_tpl(260, 260, 1);
+    petit::Image big_mask(260, 260, 1, 255);
+    std::uniform_int_distribution<int> hi_pix(250, 255);
+    for (int y = 0; y < big_src.height(); ++y) {
+        for (int x = 0; x < big_src.width(); ++x) {
+            big_src.row(y)[x] = static_cast<std::uint8_t>(hi_pix(rng));
+        }
+    }
+    for (int y = 0; y < big_tpl.height(); ++y) {
+        for (int x = 0; x < big_tpl.width(); ++x) {
+            const std::uint8_t v = static_cast<std::uint8_t>(hi_pix(rng));
+            big_tpl.row(y)[x] = v;
+            big_src.row(y + 2)[x + 1] = v;
+        }
+    }
+    for (auto method : {petit::MatchMethod::CCoeffNormed, petit::MatchMethod::OneMinusSqDiffNormed}) {
+        const auto got_big = petit::match_template_best(big_src.view(), big_tpl.view(), method, big_mask.view());
+        const auto ref_big = ref_masked_best(big_src.view(), big_tpl.view(), big_mask.view(), method);
+        EXPECT_TRUE(got_big.valid);
+        EXPECT_EQ(got_big.location.x, 1);
+        EXPECT_EQ(got_big.location.y, 2);
+        EXPECT_NEAR(got_big.score, 1.0, 1e-9);
+        EXPECT_NEAR(got_big.score, ref_big.score, 1e-9);
+    }
+
+    // 4. 半透明加权掩膜（含非 0/255 权值）正确回退通用加权路径，与参考实现一致。
+    petit::Image soft_mask(23, 21, 1, 0);
+    for (int y = 2; y < 19; ++y) {
+        for (int x = 2; x < 21; ++x) {
+            soft_mask.row(y)[x] = static_cast<std::uint8_t>(((x + y) % 3 == 0) ? 128 : 255);
+        }
+    }
+    const auto got_soft = petit::match_template_best(
+        sub_gray, tpl.view(), petit::MatchMethod::CCoeffNormed, soft_mask.view());
+    const auto ref_soft = ref_masked_best(
+        sub_gray, tpl.view(), soft_mask.view(), petit::MatchMethod::CCoeffNormed);
+    EXPECT_TRUE(got_soft.valid && ref_soft.valid);
+    EXPECT_EQ(got_soft.location.x, ref_soft.location.x);
+    EXPECT_EQ(got_soft.location.y, ref_soft.location.y);
+    EXPECT_NEAR(got_soft.score, ref_soft.score, 1e-9);
+}
+
+PETIT_TEST(FindGiftBadgesWarmWoodBackgroundAndOpSpan) {
+    const auto resolver = repo_resolver();
+    petit::ClaimVision cv;
+    EXPECT_TRUE(cv.load_from_resolver(resolver).ok());
+    const auto badge_path = resolver.resolve_image("ui/gift_badge.png");
+    EXPECT_TRUE(badge_path.has_value());
+    auto loaded_badge = petit::load_png_file(*badge_path);
+    EXPECT_TRUE(loaded_badge.ok());
+
+    // 构造 1280x720 大面积暖木桌面（BGR 约 50, 128, 216，全屏触发 HSV H<=22 && S>=100 && V>=145 橙棕掩膜）。
+    petit::Image wood_only(1280, 720, 3);
+    for (int y = 0; y < wood_only.height(); ++y) {
+        std::uint8_t* row = wood_only.row(y);
+        for (int x = 0; x < wood_only.width(); ++x) {
+            const int grain = ((x * 3 + y * 7) % 15) - 7;
+            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(48 + grain / 2, 35, 65));
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(126 + grain, 108, 146));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(214 + grain, 196, 232));
+        }
+    }
+
+    const petit::Rect full_roi{0, 0, 1280, 720};
+    petit::common::OperationTracer tracer("PetitGiftBadgeTest", "PetitGiftBadgeTest", "test");
+    petit::common::ScopedOpTracerBinding bind(&tracer);
+
+    // 1. 纯暖木桌面无礼盒：白丝带预筛直接拦空，0 误检。
+    const auto empty_hits = cv.find_gift_badges(wood_only.view(), full_roi, 1.0, 0.56);
+    EXPECT_EQ(empty_hits.size(), std::size_t{0});
+
+    // 2. 在大面积暖木背景中植入 1.0x 原尺度与 1.22x 跨尺度真实礼盒角标（均含奇数坐标偏移）。
+    petit::Image wood_with_badges = wood_only;
+    const double base_s = resolver.resolve_image_scale_factor("ui/gift_badge.png");
+    const auto make_scaled_badge = [&](double mult) -> petit::Image {
+        const double eff = base_s * mult;
+        const int bw = std::max(4, static_cast<int>(std::lround(loaded_badge.value.width() * eff)));
+        const int bh = std::max(4, static_cast<int>(std::lround(loaded_badge.value.height() * eff)));
+        petit::Image flat(loaded_badge.value.width(), loaded_badge.value.height(), 3);
+        flat.fill_bgr(48, 126, 214);
+        blit_image(flat, loaded_badge.value, 0, 0);
+        return (bw == flat.width() && bh == flat.height())
+                   ? flat
+                   : petit::resize(flat.view(), bw, bh, eff > 1.0 ? petit::InterpMode::Bilinear : petit::InterpMode::Area);
+    };
+    const petit::Image badge_1x = make_scaled_badge(1.0);
+    const petit::Image badge_122x = make_scaled_badge(1.22);
+    const int x1 = 317;
+    const int y1 = 211;
+    const int x2 = 913;
+    const int y2 = 467;
+    blit_image(wood_with_badges, badge_1x, x1, y1);
+    blit_image(wood_with_badges, badge_122x, x2, y2);
+
+    const auto hits = cv.find_gift_badges(wood_with_badges.view(), full_roi, 1.0, 0.56);
+    EXPECT_EQ(hits.size(), std::size_t{2});
+    const petit::Point exp1{x1 + badge_1x.width() / 2, y1 + badge_1x.height() / 2};
+    const petit::Point exp2{x2 + badge_122x.width() / 2, y2 + badge_122x.height() / 2};
+    bool found1 = false;
+    bool found2 = false;
+    for (const auto& h : hits) {
+        if (std::hypot(h.center.x - exp1.x, h.center.y - exp1.y) <= 5.0) found1 = true;
+        if (std::hypot(h.center.x - exp2.x, h.center.y - exp2.y) <= 5.0) found2 = true;
+    }
+    EXPECT_TRUE(found1);
+    EXPECT_TRUE(found2);
+
+    // 3. 验证 find_gift_badges 已正确接入 PETIT_OP_SPAN 遥测打点。
+    const auto snap = tracer.snapshot_task_timing();
+    bool has_span = false;
+    for (const auto& op : snap.ops) {
+        if (op.category == petit::common::OpCategory::Other && op.tag == "find_gift_badges") {
+            has_span = true;
+            EXPECT_TRUE(op.count >= std::uint64_t{2});
+        }
+    }
+    EXPECT_TRUE(has_span);
 }

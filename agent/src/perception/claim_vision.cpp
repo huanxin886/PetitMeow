@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/op_span.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/utf8.hpp"
 #include "petit/png_loader.hpp"
@@ -261,31 +262,111 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
                                                     const Rect& roi,
                                                     double ui_scale,
                                                     double threshold) const {
+    PETIT_OP_SPAN(common::OpCategory::Other, "find_gift_badges");
     std::vector<BadgeHit> out;
     if (gift_badge_gray_.empty() || frame_bgr.empty() || frame_bgr.channels() < 3 || roi.empty()) return out;
     const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
     if (r.w < 10 || r.h < 10) return out;
     const double s = std::max(0.25, ui_scale);
 
-    // 同步电脑端 MaaPetit v0.2.5 (#169)：
+    // 同步电脑端 MaaPetit v0.2.5 (#169) 并增加无损白丝带邻域预筛：
     // 1) HSV 预筛覆盖纯红~红橙角标 (H<=22 || H>=168)，不再因 h>=2 漏掉偏红礼物标；
-    // 2) 用内切圆掩膜屏蔽模板四角背景像素，彻底解决「每日」浅黄气泡/亮青天幕背景与深色侧栏背景反差导致的 CCoeffNormed 暴跌。
+    // 2) 因合法角标必经二次盒内白丝带校验 (box_white_ribbon >= 3)，同步扫描 2x2 块宽松白丝带像素
+    //    并经可分离 1D 盒式膨胀与 omask 按位与，彻底打碎暖木桌面大块橙棕连通域且对带白丝带礼盒数学无损；
+    // 3) 用内切圆掩膜屏蔽模板四角背景像素，避免浅黄气泡/亮青天幕背景反差导致 CCoeffNormed 暴跌。
     const int hw = std::max(4, r.w / 2);
     const int hh = std::max(4, r.h / 2);
+    const int ch = frame_bgr.channels();
+    const int min_nz = std::max(3, static_cast<int>(std::lround(10.0 * s * s)));
     Image omask(hw, hh, 1, 0);
+    Image wmask(hw, hh, 1, 0);
     int nz = 0;
+    int wnz = 0;
+    auto is_loose_white_ribbon = [](const std::uint8_t* p) noexcept -> bool {
+        if (p[0] < 175 || p[1] < 185 || p[2] < 190) return false;
+        const int b = p[0];
+        const int g = p[1];
+        const int rv = p[2];
+        return (std::max({rv, g, b}) - std::min({rv, g, b})) <= 60;
+    };
     for (int y = 0; y < hh; ++y) {
+        const int sy0 = r.y + y * 2;
+        const std::uint8_t* row0 = frame_bgr.row(sy0);
+        const std::uint8_t* row1 = frame_bgr.row(sy0 + 1);
+        std::uint8_t* orow = omask.row(y);
+        std::uint8_t* wrow = wmask.row(y);
         for (int x = 0; x < hw; ++x) {
-            const std::uint8_t* p = frame_bgr.ptr(r.x + x * 2, r.y + y * 2);
+            const std::size_t off0 = static_cast<std::size_t>(r.x + x * 2) * static_cast<std::size_t>(ch);
+            const std::uint8_t* p = row0 + off0;
             std::uint8_t h = 0, sat = 0, v = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
             if ((h <= 22 || h >= 168) && sat >= 100 && v >= 145) {
-                omask.row(y)[x] = 255;
+                orow[x] = 255;
                 ++nz;
+            }
+            const std::size_t off1 = off0 + static_cast<std::size_t>(ch);
+            if (is_loose_white_ribbon(p) || is_loose_white_ribbon(row0 + off1) ||
+                is_loose_white_ribbon(row1 + off0) || is_loose_white_ribbon(row1 + off1)) {
+                wrow[x] = 255;
+                ++wnz;
             }
         }
     }
-    if (nz < std::max(3, static_cast<int>(std::lround(10.0 * s * s)))) return out;
+    if (nz < min_nz || wnz == 0) return out;
+
+    // 可分离 1D 水平 + 垂直滑动窗口盒式膨胀（半径 >= 20*s 全分辨率像素），O(hw*hh) 剔除远离白丝带的纯木桌色块。
+    const int dil_rad = std::max(7, static_cast<int>(std::lround(10.0 * s)));
+    std::vector<std::uint8_t> hdil(static_cast<std::size_t>(hw) * static_cast<std::size_t>(hh), 0);
+    for (int y = 0; y < hh; ++y) {
+        const std::uint8_t* wrow = wmask.row(y);
+        std::uint8_t* hrow = hdil.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(hw);
+        int cnt = 0;
+        const int init_end = std::min(hw - 1, dil_rad);
+        for (int i = 0; i <= init_end; ++i) {
+            if (wrow[i] != 0) ++cnt;
+        }
+        for (int x = 0; x < hw; ++x) {
+            if (cnt > 0) hrow[x] = 255;
+            if (x - dil_rad >= 0 && wrow[x - dil_rad] != 0) --cnt;
+            if (x + dil_rad + 1 < hw && wrow[x + dil_rad + 1] != 0) ++cnt;
+        }
+    }
+    std::vector<int> col_cnt(static_cast<std::size_t>(hw), 0);
+    const int init_y_end = std::min(hh - 1, dil_rad);
+    for (int iy = 0; iy <= init_y_end; ++iy) {
+        const std::uint8_t* hrow = hdil.data() + static_cast<std::size_t>(iy) * static_cast<std::size_t>(hw);
+        for (int x = 0; x < hw; ++x) {
+            if (hrow[x] != 0) ++col_cnt[static_cast<std::size_t>(x)];
+        }
+    }
+    int nz_after = 0;
+    for (int y = 0; y < hh; ++y) {
+        std::uint8_t* orow = omask.row(y);
+        for (int x = 0; x < hw; ++x) {
+            if (orow[x] != 0) {
+                if (col_cnt[static_cast<std::size_t>(x)] == 0) {
+                    orow[x] = 0;
+                } else {
+                    ++nz_after;
+                }
+            }
+        }
+        if (y - dil_rad >= 0) {
+            const std::uint8_t* rem =
+                hdil.data() + static_cast<std::size_t>(y - dil_rad) * static_cast<std::size_t>(hw);
+            for (int x = 0; x < hw; ++x) {
+                if (rem[x] != 0) --col_cnt[static_cast<std::size_t>(x)];
+            }
+        }
+        if (y + dil_rad + 1 < hh) {
+            const std::uint8_t* add =
+                hdil.data() + static_cast<std::size_t>(y + dil_rad + 1) * static_cast<std::size_t>(hw);
+            for (int x = 0; x < hw; ++x) {
+                if (add[x] != 0) ++col_cnt[static_cast<std::size_t>(x)];
+            }
+        }
+    }
+    if (nz_after < min_nz) return out;
 
     auto make_badge_circle_mask = [](int w, int h) -> Image {
         Image m(w, h, 1, 0);
@@ -310,7 +391,8 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
     const Image mask_base = make_badge_circle_mask(tpl_base.width(), tpl_base.height());
     static constexpr std::array<double, 6> kBadgeFallbackMults = {1.15, 1.22, 1.08, 0.90, 0.82, 1.30};
     std::vector<std::pair<Image, Image>> fallback_tpls;
-    const int pad = std::max(tpl_base.width(), tpl_base.height()) + static_cast<int>(std::lround(14.0 * s));
+    const int pad = std::max(tpl_base.width(), tpl_base.height()) / 2 + static_cast<int>(std::lround(10.0 * s));
+    const double fallback_gate = std::min(0.25, threshold - 0.40);
     const double dedup_dist = 16.0 * s;
 
     for (const auto& st : connected_components(omask.view())) {
@@ -323,7 +405,8 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         MatchResult best = match_template_best(sg.view(), tpl_base.view(), MatchMethod::CCoeffNormed, mask_base.view());
         int best_w = tpl_base.width();
         int best_h = tpl_base.height();
-        if (!best.valid || best.score < threshold) {
+        // 1.30x 跨尺度在 1.0x 基准模板下实测仍可达 ~0.44；仅基准得分过门控才尝试 6 个 fallback 尺度。
+        if (best.valid && best.score < threshold && best.score >= fallback_gate) {
             if (fallback_tpls.empty()) {
                 fallback_tpls.reserve(kBadgeFallbackMults.size());
                 for (double m : kBadgeFallbackMults) {
@@ -348,7 +431,6 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         const Rect box = Rect{sub.x + best.location.x, sub.y + best.location.y, best_w, best_h}
                              .clamped(frame_bgr.width(), frame_bgr.height());
         // 二次盒内红橙底 + 白色礼盒丝带双色核验：同时放行红橙/正红礼盒标并拦截纯黄星粒与纯红花朵。
-        const int ch = frame_bgr.channels();
         int box_red_orange = 0;
         int box_white_ribbon = 0;
         for (int by = box.y; by < box.bottom(); ++by) {

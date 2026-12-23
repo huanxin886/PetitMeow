@@ -712,6 +712,123 @@ double match_patch_masked(const ImageView& patch,
     return std::clamp(1.0 - sq_diff / den, -1.0, 1.0);
 }
 
+struct BinaryMaskRun {
+    std::size_t src_off;
+    const std::uint8_t* tp;
+    int len;
+};
+
+template <typename AccT, bool IsCCoeff, bool DenseSrc>
+MatchResult match_binary_mask_gray(const ImageView& src,
+                                   const std::vector<BinaryMaskRun>& runs,
+                                   int out_w,
+                                   int out_h,
+                                   std::uint64_t n_taps,
+                                   double mean_t,
+                                   double var_t_total,
+                                   double sq_t_d,
+                                   double min_var) {
+    MatchResult best;
+    best.score = -std::numeric_limits<double>::infinity();
+    const int sc = src.channels();
+    const double inv_n = 1.0 / static_cast<double>(n_taps);
+
+    for (int y = 0; y < out_h; ++y) {
+        const std::uint8_t* base_y = src.row(y);
+        for (int x = 0; x < out_w; ++x) {
+            AccT sum_i = 0;
+            AccT sq_i = 0;
+            AccT dot = 0;
+            const std::uint8_t* base_xy =
+                DenseSrc ? (base_y + x) : (base_y + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc));
+            for (const BinaryMaskRun& run : runs) {
+                const std::uint8_t* sp = base_xy + run.src_off;
+                const std::uint8_t* tp = run.tp;
+                const int len = run.len;
+                if constexpr (DenseSrc) {
+                    int i = 0;
+#if defined(__aarch64__)
+                    if (len >= 8) {
+                        uint32x4_t vs = vdupq_n_u32(0);
+                        uint32x4_t vq = vdupq_n_u32(0);
+                        uint32x4_t vd = vdupq_n_u32(0);
+                        for (; i + 16 <= len; i += 16) {
+                            const uint8x16_t va = vld1q_u8(sp + i);
+                            const uint8x16_t vb = vld1q_u8(tp + i);
+                            vs = vpadalq_u16(vs, vpaddlq_u8(va));
+                            const uint8x8_t alo = vget_low_u8(va);
+                            const uint8x8_t ahi = vget_high_u8(va);
+                            const uint8x8_t blo = vget_low_u8(vb);
+                            const uint8x8_t bhi = vget_high_u8(vb);
+                            vq = vpadalq_u16(vq, vmull_u8(alo, alo));
+                            vq = vpadalq_u16(vq, vmull_u8(ahi, ahi));
+                            vd = vpadalq_u16(vd, vmull_u8(alo, blo));
+                            vd = vpadalq_u16(vd, vmull_u8(ahi, bhi));
+                        }
+                        if (i + 8 <= len) {
+                            const uint8x8_t va = vld1_u8(sp + i);
+                            const uint8x8_t vb = vld1_u8(tp + i);
+                            vs = vpadalq_u16(vs, vmovl_u8(va));
+                            vq = vpadalq_u16(vq, vmull_u8(va, va));
+                            vd = vpadalq_u16(vd, vmull_u8(va, vb));
+                            i += 8;
+                        }
+                        sum_i += static_cast<AccT>(vaddvq_u32(vs));
+                        sq_i += static_cast<AccT>(vaddvq_u32(vq));
+                        dot += static_cast<AccT>(vaddvq_u32(vd));
+                    }
+#endif
+                    for (; i < len; ++i) {
+                        const AccT iv = sp[i];
+                        const AccT tv = tp[i];
+                        sum_i += iv;
+                        sq_i += iv * iv;
+                        dot += iv * tv;
+                    }
+                } else {
+                    for (int i = 0; i < len; ++i) {
+                        const AccT iv = sp[static_cast<std::size_t>(i) * static_cast<std::size_t>(sc)];
+                        const AccT tv = tp[i];
+                        sum_i += iv;
+                        sq_i += iv * iv;
+                        dot += iv * tv;
+                    }
+                }
+            }
+
+            double score = 0.0;
+            if constexpr (IsCCoeff) {
+                (void)sq_t_d;
+                const double var_i = exact_channel_variance(
+                    static_cast<std::uint64_t>(sum_i), static_cast<std::uint64_t>(sq_i), n_taps, inv_n);
+                if (var_i <= min_var) {
+                    score = 0.0;
+                } else {
+                    const double num = static_cast<double>(dot) - static_cast<double>(sum_i) * mean_t;
+                    const double den = std::sqrt(var_i * var_t_total);
+                    score = (den <= 1e-12) ? 0.0 : std::clamp(num / den, -1.0, 1.0);
+                }
+            } else {
+                (void)inv_n;
+                (void)mean_t;
+                (void)var_t_total;
+                (void)min_var;
+                const double sq_i_d = static_cast<double>(sq_i);
+                const double sq_diff = std::max(0.0, sq_i_d - 2.0 * static_cast<double>(dot) + sq_t_d);
+                const double den = std::sqrt(sq_i_d * sq_t_d);
+                score = (den <= 1e-12) ? ((sq_diff <= 1e-12) ? 1.0 : 0.0)
+                                       : std::clamp(1.0 - sq_diff / den, -1.0, 1.0);
+            }
+            if (score > best.score) {
+                best.score = score;
+                best.location = {x, y};
+                best.valid = true;
+            }
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 double match_patch_score(const ImageView& patch,
@@ -764,6 +881,100 @@ MatchResult match_template_best(const ImageView& src,
         if (mask.width() != tw || mask.height() != th || mask.channels() != 1) {
             return {};
         }
+        const int sc = src.channels();
+        // 单通道模板 + 二值掩膜 (0/255) 专用整型快速路径：按行合并连续段并用 uint32/uint64 累加，
+        // 消除内层 double[3] 与通道循环，外层每像素仅执行一次浮点归一化（与参考误差 < 1e-9）。
+        if (c == 1) {
+            bool is_binary = true;
+            std::uint64_t n_taps = 0;
+            std::uint64_t sum_t = 0;
+            std::uint64_t sq_t = 0;
+            std::vector<BinaryMaskRun> runs;
+            runs.reserve(static_cast<std::size_t>(th));
+            const int src_stride = src.stride();
+            for (int ty = 0; ty < th && is_binary; ++ty) {
+                const std::uint8_t* trow = templ.row(ty);
+                const std::uint8_t* mrow = mask.row(ty);
+                int tx = 0;
+                while (tx < tw) {
+                    const std::uint8_t mv = mrow[tx];
+                    if (mv == 0) {
+                        ++tx;
+                        continue;
+                    }
+                    if (mv != 255) {
+                        is_binary = false;
+                        break;
+                    }
+                    const int x0 = tx;
+                    int len = 0;
+                    // 单段上限 16384，保证 NEON uint32x4_t 累加器单段绝不溢出 (16384 * 255^2 < 2^31)。
+                    while (tx < tw && mrow[tx] == 255 && len < 16384) {
+                        const std::uint64_t tv = trow[tx];
+                        sum_t += tv;
+                        sq_t += tv * tv;
+                        ++n_taps;
+                        ++tx;
+                        ++len;
+                    }
+                    if (tx < tw && mrow[tx] != 0 && mrow[tx] != 255) {
+                        is_binary = false;
+                        break;
+                    }
+                    const std::size_t off =
+                        static_cast<std::size_t>(ty) * static_cast<std::size_t>(src_stride) +
+                        static_cast<std::size_t>(x0) * static_cast<std::size_t>(sc);
+                    runs.push_back(BinaryMaskRun{off, trow + x0, len});
+                }
+            }
+            if (is_binary) {
+                if (n_taps == 0) {
+                    return {};
+                }
+                const double w_sum = static_cast<double>(n_taps);
+                const double inv_n = 1.0 / w_sum;
+                const double mean_t = static_cast<double>(sum_t) / w_sum;
+                const double var_t_total = exact_channel_variance(sum_t, sq_t, n_taps, inv_n);
+                const double sq_t_d = static_cast<double>(sq_t);
+                const double min_var = 1e-4 * w_sum;
+                if (method == MatchMethod::CCoeffNormed && var_t_total <= min_var) {
+                    best.score = 0.0;
+                    best.location = {0, 0};
+                    best.valid = true;
+                    return best;
+                }
+                // <= 16384 像素时 255*255*16384 < 2^31，uint32_t 零溢出；超大模板自动切 uint64_t。
+                const bool use_u32 = (n_taps <= 16384u);
+                const bool is_ccoeff = (method == MatchMethod::CCoeffNormed);
+                const bool dense_src = (sc == 1);
+                if (use_u32) {
+                    if (is_ccoeff) {
+                        return dense_src
+                            ? match_binary_mask_gray<std::uint32_t, true, true>(
+                                  src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var)
+                            : match_binary_mask_gray<std::uint32_t, true, false>(
+                                  src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var);
+                    }
+                    return dense_src
+                        ? match_binary_mask_gray<std::uint32_t, false, true>(
+                              src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var)
+                        : match_binary_mask_gray<std::uint32_t, false, false>(
+                              src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var);
+                }
+                if (is_ccoeff) {
+                    return dense_src
+                        ? match_binary_mask_gray<std::uint64_t, true, true>(
+                              src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var)
+                        : match_binary_mask_gray<std::uint64_t, true, false>(
+                              src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var);
+                }
+                return dense_src
+                    ? match_binary_mask_gray<std::uint64_t, false, true>(
+                          src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var)
+                    : match_binary_mask_gray<std::uint64_t, false, false>(
+                          src, runs, out_w, out_h, n_taps, mean_t, var_t_total, sq_t_d, min_var);
+            }
+        }
         // 预提取非零掩膜像素，减少透明区无效乘法。
         struct MaskedTap {
             int x;
@@ -806,7 +1017,6 @@ MatchResult match_template_best(const ImageView& src,
             var_t_total += std::max(0.0, sq_t[k] - 2.0 * mean_t[k] * sum_t[k] + w_sum * mean_t[k] * mean_t[k]);
             norm_t_total += sq_t[k];
         }
-        const int sc = src.channels();
         for (int y = 0; y < out_h; ++y) {
             for (int x = 0; x < out_w; ++x) {
                 double sum_i[3] = {0.0, 0.0, 0.0};
