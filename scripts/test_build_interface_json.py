@@ -290,15 +290,14 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(compiler.main(["--check"]), 0)
 
     def test_immutable_metadata_manifest_and_presets_alignment(self) -> None:
-        self.assertEqual(self.disk_data["version"], "0.3.11-beta.1")
-        self.assertEqual(self.manifest_data["version"], "0.3.11-beta.1")
+        self.assertEqual(self.disk_data["version"], "0.3.11")
+        self.assertEqual(self.manifest_data["version"], "0.3.11")
         self.assertEqual(self.disk_data["interface_version"], 2)
 
         immutable_keys = [
             "interface_version",
             "name",
             "label",
-            "version",
             "mirrorchyan_rid",
             "mirrorchyan_multiplatform",
             "contact",
