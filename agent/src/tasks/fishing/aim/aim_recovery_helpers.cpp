@@ -121,6 +121,24 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
 
     const bool dragged_into_red =
         reticle_ever_seen || (std::hypot(stick_x, stick_y) >= 1.0 && !knob_red_rescue_tried);
+    BobberDetector::CastKnobRedCheck eff_knob_red = knob_red;
+    // Run 86：首跳/滑行 0.30s 内跨过薄石埂或水闸角时可能仅瞬红 ~150ms 后即滑入水面鱼旁；
+    // 若单帧复检 60ms 后已脱红回水，则不中断瞄准、继续命中目标鱼，杜绝误中止并抬指落水。
+    if (dragged_into_red && !knob_red_rescue_tried && !dragged_red_pullback_tried &&
+        !in_flight_moves.empty() && ((now - in_flight_moves.back().ts) < 0.30) &&
+        !ctx.should_stop() && ctx.frames) {
+        ctx.clock->sleep_s(0.06);
+        if (!ctx.should_stop()) {
+            if (auto ccap = ctx.frames->capture(); ccap.ok() && !ccap.value.empty()) {
+                const auto cchk = BobberDetector::detect_cast_knob_red_invalid(
+                    ccap.value.view(), *ctx.mapper, cast_pt);
+                if (!cchk.is_red_invalid) {
+                    return AimFlow::ContinueTick;
+                }
+                eff_knob_red = cchk;
+            }
+        }
+    }
     const double dragged_red_observe_max_s =
         std::max(kAimR24DraggedRedObserveMaxS, hot.dragged_red_pullback_wait_ms / 1000.0 + 0.08);
     if (dragged_red_pullback_tried && dragged_red_pullback_started_s >= 0.0 &&
@@ -203,17 +221,17 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
 
     const bool use_already_invalid =
         !dragged_red_pullback_tried &&
-        !(dragged_into_red && knob_red.red_pixels_720 < kAimR82StrongKnobRedExemptPx720);
+        !(dragged_into_red && eff_knob_red.red_pixels_720 < kAimR82StrongKnobRedExemptPx720);
     detail::emit_info(ctx, "t=" +
                                std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +
                                "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
-                               std::to_string(knob_red.red_pixels) +
+                               std::to_string(eff_knob_red.red_pixels) +
                                (knob_red_rescue_tried ? ", rescue_failed" : "") +
                                (dragged_red_pullback_tried ? ", pullback_failed" : "") +
                                (dragged_into_red ? ", dragged_into_red" : "") +
                                "），提前中止本竿并重新对准");
     res = abort_cast_rejected(ts.frame, use_already_invalid, /*early_knob_abort=*/true,
-                              knob_red.red_pixels_720);
+                              eff_knob_red.red_pixels_720);
     return AimFlow::ReturnOutcome;
 }
 

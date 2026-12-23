@@ -322,7 +322,8 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         const double raw_ey_for_osc = ey;
         const double cur_err_mag = std::hypot(raw_ex_for_osc, raw_ey_for_osc);
         const double prev_err_mag = std::hypot(prev_aim_ex, prev_aim_ey);
-        if (fast_jump_done && d_body_720 >= 12.0 && d_body_720 <= 130.0) {
+        // 极坐标角在距鱼心 <28px 时呈数学奇异（小幅过心抖动即翻 180°），仅在 [28, 130]px 环带累计绕鱼角。
+        if (fast_jump_done && d_body_720 >= 28.0 && d_body_720 <= 130.0) {
             const double cur_ang = std::atan2(
                 static_cast<double>(active_bobber_center.y) - ts.cur_fy,
                 static_cast<double>(active_bobber_center.x) - ts.cur_fx);
@@ -357,7 +358,10 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         has_prev_aim_err = true;
 
         const double orbit_deg = std::abs(v040_orbit_angle_rad) * (180.0 / common::kPi);
-        if (bh.state != BobberState::Hit && (orbit_deg >= 165.0 || v040_dir_flips >= 4)) {
+        const bool solid_center_exempt =
+            bh.ai_used && (bh.ai_label == ReticleClass::Solid) && (d_body_720 <= 25.0);
+        if (bh.state != BobberState::Hit && !solid_center_exempt &&
+            (orbit_deg >= 165.0 || v040_dir_flips >= 4)) {
             if (!v040_orbit_hold_used && d_body_720 <= 40.0) {
                 v040_orbit_hold_used = true;
                 last_sent_dx = 0.0;

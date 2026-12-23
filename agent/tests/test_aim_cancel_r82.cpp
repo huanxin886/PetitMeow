@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "aim_r24_test_support.hpp"
+#include "petit/food_vision.hpp"
 
 namespace {
 
@@ -607,6 +608,159 @@ PETIT_TEST(Phase3_PondDryShoreCancel_PullsSouthOntoLandInsteadOfNorthWater) {
     }
     EXPECT_TRUE(last_pre_up_y > cast_pt.y + 100);
     EXPECT_EQ(post_up_taps, 0);
+}
+
+// Run 86 测试 1：摇杆外缘红球（圆心偏 122px、外缘 148px）完整检出，且动态干岸取消时若已处强红球态不反向拖回水面
+PETIT_TEST(Run86_OuterKnobRedAt148px_DetectedAndPreCancelSkipsDragIntoWater) {
+    BobberHookResetGuard hook_guard;
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+
+    // 1. 单元测试：红球中心在 (cast_pt.x - 122, cast_pt.y - 6)，外缘达 148px（旧 128px 半径截半漏检）
+    {
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        draw_filled_circle(img, cast_pt.x - 122, cast_pt.y - 6, 26, 25, 30, 235);
+        const auto chk = BobberDetector::detect_cast_knob_red_invalid(img.view(), mapper, cast_pt);
+        EXPECT_TRUE(chk.is_red_invalid);
+        EXPECT_TRUE(chk.red_pixels_720 >= 1500.0);
+    }
+
+    // 2. 端到端测试：取消瞬间摇杆外缘已亮强红球 -> skip_drag 原位抬指（不向南回拖入水），0 次收竿
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        bool cancel_phase_red = false;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                return make_miss_ai_bobber(Point{640, 260});
+            });
+
+        auto live_fish = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 72.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        LambdaHudProbe hud([&]() {
+            for (const auto& ev : touch.events) {
+                if (ev.op == "up") return true;
+            }
+            return false;
+        });
+
+        const double t0 = clock.now_s();
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            if ((clock.now_s() - t0) >= 0.45) {
+                cancel_phase_red = true;
+                draw_filled_circle(img, cast_pt.x - 122, cast_pt.y - 6, 26, 25, 30, 235);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 260}, 0.20, 0.28, true, true, OceanSide::None, false, {},
+            live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 460});
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_TRUE(cancel_phase_red);
+
+        // 验证未触发向南拖入水（所有 move 均未进入 y > cast_pt.y + 80）
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") {
+                EXPECT_TRUE(ev.y <= cast_pt.y + 80);
+            }
+        }
+    }
+}
+
+// Run 86 测试 2：首跳滑行跨薄墙 1 帧瞬红后 60ms 复检脱红回水 -> 不误中止，继续稳定命中放竿
+PETIT_TEST(Run86_TransientInFlightWallCrossRed_DebouncesAndContinuesAiming) {
+    BobberHookResetGuard hook_guard;
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    bool jumped = false;
+    int red_frames_drawn = 0;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "move") jumped = true;
+            }
+            if (!jumped) return make_miss_ai_bobber(Point{760, 420});
+            BobberHit h = make_solid_ai_bobber(Point{642, 322}, 0.94);
+            h.ai_probs = {0.03, 0.03, 0.94, 0.0};
+            return h;
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 640;
+        f.cy = 320;
+        f.score = 78.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.04);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        // 首跳后仅 1 帧瞬红（模拟滑过薄隔板），60ms 后复检帧恢复正常水面
+        if (jumped && red_frames_drawn == 0) {
+            ++red_frames_drawn;
+            draw_filled_circle(img, cast_pt.x - 30, cast_pt.y - 60, 26, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 320}, 0.20, 2.5, true, true, OceanSide::None, false, {},
+        live_fish, std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_EQ(red_frames_drawn, 1);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_EQ(ar.status, AimCastStatus::HitCast);
+}
+
+// Run 86 测试 3：好友互动总结标题 ROI 完整包络实测 1280x720 左上标题 (138, 68, 225, 38)
+PETIT_TEST(Run86_FriendSummaryTitleRoi_CoversMeasuredTopLeftTitle) {
+    CoordMapper mapper(1280, 720);
+    const Rect roi = mapper.map_roi(kFriendSummaryTitleRoiSpec);
+    EXPECT_TRUE(roi.x <= 138);
+    EXPECT_TRUE(roi.y <= 68);
+    EXPECT_TRUE(roi.right() >= 138 + 225);
+    EXPECT_TRUE(roi.bottom() >= 68 + 38);
 }
 
 } // namespace

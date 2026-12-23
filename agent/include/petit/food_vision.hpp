@@ -94,8 +94,8 @@ struct FriendSummaryHit {
     double score = 0.0;    // 亮字形与暗圆底对比分
 };
 
-// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720）。
-inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
+// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720，[115..640, 55..235] 完整包络左上标题 (138,68,225,38) 与副标题）。
+inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -525.0, -305.0, 525.0, 180.0};
 // 覆盖 720p [1020..1180, 45..190]：同时兼容 PC/历史布局 (1062,123) 与移动端 16:9 布局 (1125,86)。
 inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 380.0, -315.0, 160.0, 145.0};
 inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 485.0, -274.0};

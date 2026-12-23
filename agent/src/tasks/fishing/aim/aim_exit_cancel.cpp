@@ -33,7 +33,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         (knob_red_pixels_720_hint >= 0.0) ? knob_red_pixels_720_hint : last_knob_red_pixels_720;
     const bool strong_knob_red_exempt =
         already_invalid && (cur_knob_red_720 >= kAimR82StrongKnobRedExemptPx720);
-    const bool skip_drag_to_cancel =
+    bool skip_drag_to_cancel =
         never_saw_reticle || zero_detect_cast_dropped || strong_knob_red_exempt;
 
     // Step B：其余全部非抛竿取消退出，沿原 contact_id=0 分 3–4 段平滑拖入红球取消态。
@@ -109,6 +109,19 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     bool drag_ok = false;
     bool cancel_red_confirmed = false;
     int red_confirm_polls = 0;
+
+    // Run 86：鱼塘动态干岸取消拖拽前先快检当前帧是否已处强红球态（>=500px@720p），
+    // 若浮标本就在干岸/墙面变红，严禁反向拖回水面变白落水，直接原位抬指零入水取消。
+    if (!skip_drag_to_cancel && dynamic_dry_shore_cancel && !ctx.should_stop() && ctx.frames) {
+        if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+            const auto pre_chk = BobberDetector::detect_cast_knob_red_invalid(
+                pre_cap.value.view(), *ctx.mapper, cast_pt);
+            if (pre_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720) {
+                skip_drag_to_cancel = true;
+                cancel_red_confirmed = true;
+            }
+        }
+    }
 
     if (!skip_drag_to_cancel) {
         const int start_x = cur_ax;

@@ -860,7 +860,9 @@ BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
     out.roi_center = center;
     out.threshold_pixels = kCastRedKnobMinPixels720 * s * s;
 
-    const double radius = 128.0 * s;
+    // 实测全屏拖拽时右下抛竿摇杆红球钳位圆心距 cast_pt 约 112-122px，球体外缘可达 148px；
+    // 170*s 扫描半径完整包络外缘红球（537-572px vs 旧 128*s 截半漏检 250-410px），白态噪声仍为 0-4px。
+    const double radius = 170.0 * s;
     const double radius_sq = radius * radius;
     const int half = std::max(16, static_cast<int>(std::ceil(radius)));
     const Rect roi = Rect{center.x - half, center.y - half, half * 2 + 1, half * 2 + 1}
