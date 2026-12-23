@@ -89,6 +89,13 @@ public:
 
     [[nodiscard]] bool available() const noexcept;
     [[nodiscard]] bool nnapi_available() const noexcept;
+    // Shift Left：校验 NNAPI 运行期是否具备同 ABI 系统库、核心 C API 符号与可用设备（并排除无硬件 NPU 的 Android x86/x86_64），
+    // 防止 libonnxruntime.so 仅导出符号却在缺失 libneuralnetworks.so 时解引用空函数指针触发 SIGSEGV。
+    [[nodiscard]] static bool is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
+                                                            bool system_lib_loaded,
+                                                            bool core_symbols_present,
+                                                            std::uint32_t device_count,
+                                                            bool is_x86_abi) noexcept;
     [[nodiscard]] std::uint32_t api_version() const noexcept;
     [[nodiscard]] const std::string& version_string() const noexcept;
     [[nodiscard]] const std::string& last_error() const noexcept;

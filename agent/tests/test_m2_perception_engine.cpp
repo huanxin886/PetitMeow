@@ -600,7 +600,15 @@ PETIT_TEST(M2ProbeStrictNoSilentFallbackRollbackAndWorkerExceptions) {
         EXPECT_EQ(calls, 0);
     }
 
-    // 5. 宿主机真实 ORT：禁止 NNAPI 探针静默回退 + 重载失败保护既有会话不丢失。
+    // 5. Shift Left：NNAPI 运行期安全门控单测（防止 Android 15 / x86_64 模拟器缺失同 ABI libneuralnetworks.so 触发 SIGSEGV）。
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(false, true, true, 2u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 2u, true));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, false, false, 0u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, false, 2u, false));
+    EXPECT_FALSE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 0u, false));
+    EXPECT_TRUE(OrtRuntime::is_nnapi_runtime_safe_for_abi(true, true, true, 1u, false));
+
+    // 6. 宿主机真实 ORT：禁止 NNAPI 探针静默回退 + 重载失败保护既有会话不丢失。
     const fs::path repo_res = resolve_repo_res_dir();
     if (repo_res.empty() || !OrtRuntime::instance().available()) {
         return;

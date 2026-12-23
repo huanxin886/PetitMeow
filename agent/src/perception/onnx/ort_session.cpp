@@ -290,6 +290,47 @@ bool is_xnnpack_disabled_by_env() noexcept {
     return v != nullptr && std::strcmp(v, "1") == 0;
 }
 
+#ifdef __ANDROID__
+bool probe_android_nnapi_runtime_ready() noexcept {
+#if defined(__x86_64__) || defined(__i386__)
+    return OrtRuntime::is_nnapi_runtime_safe_for_abi(
+        /*append_symbol_found=*/true, /*system_lib_loaded=*/false,
+        /*core_symbols_present=*/false, /*device_count=*/0u, /*is_x86_abi=*/true);
+#else
+    ::dlerror();
+    void* nn_handle = ::dlopen("libneuralnetworks.so", RTLD_LAZY | RTLD_LOCAL);
+    if (nn_handle == nullptr) {
+        return OrtRuntime::is_nnapi_runtime_safe_for_abi(
+            /*append_symbol_found=*/true, /*system_lib_loaded=*/false,
+            /*core_symbols_present=*/false, /*device_count=*/0u, /*is_x86_abi=*/false);
+    }
+    void* sym_get_count = ::dlsym(nn_handle, "ANeuralNetworks_getDeviceCount");
+    void* sym_get_dev = ::dlsym(nn_handle, "ANeuralNetworks_getDevice");
+    void* sym_feat = ::dlsym(nn_handle, "ANeuralNetworksDevice_getFeatureLevel");
+    void* sym_model = ::dlsym(nn_handle, "ANeuralNetworksModel_create");
+    void* sym_comp = ::dlsym(nn_handle, "ANeuralNetworksCompilation_create");
+    void* sym_exec = ::dlsym(nn_handle, "ANeuralNetworksExecution_create");
+    const bool core_syms_ok = (sym_get_count != nullptr && sym_get_dev != nullptr &&
+                               sym_feat != nullptr && sym_model != nullptr &&
+                               sym_comp != nullptr && sym_exec != nullptr);
+    std::uint32_t device_count = 0u;
+    if (core_syms_ok) {
+        using GetDeviceCountFn = int (*)(std::uint32_t*);
+        GetDeviceCountFn fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(sym_get_count), "function pointer size mismatch");
+        std::memcpy(&fn, &sym_get_count, sizeof(fn));
+        if (fn == nullptr || fn(&device_count) != 0) {
+            device_count = 0u;
+        }
+    }
+    ::dlclose(nn_handle);
+    return OrtRuntime::is_nnapi_runtime_safe_for_abi(
+        /*append_symbol_found=*/true, /*system_lib_loaded=*/true,
+        core_syms_ok, device_count, /*is_x86_abi=*/false);
+#endif
+}
+#endif
+
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
     if (text.empty()) return std::nullopt;
     int value = 0;
@@ -356,6 +397,11 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (!loaded || get_api_base == nullptr) {
         return;
     }
+#ifdef __ANDROID__
+    if (impl_->append_nnapi != nullptr && !probe_android_nnapi_runtime_ready()) {
+        impl_->append_nnapi = nullptr;
+    }
+#endif
 
     const ::OrtApiBase* base = get_api_base();
     if (base == nullptr) {
@@ -420,6 +466,16 @@ OrtRuntime::~OrtRuntime() {
 
 bool OrtRuntime::available() const noexcept { return impl_ && impl_->available; }
 bool OrtRuntime::nnapi_available() const noexcept { return impl_ && impl_->available && impl_->append_nnapi != nullptr; }
+bool OrtRuntime::is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
+                                               bool system_lib_loaded,
+                                               bool core_symbols_present,
+                                               std::uint32_t device_count,
+                                               bool is_x86_abi) noexcept {
+    if (!append_symbol_found || is_x86_abi) {
+        return false;
+    }
+    return system_lib_loaded && core_symbols_present && (device_count > 0u);
+}
 std::uint32_t OrtRuntime::api_version() const noexcept { return impl_ ? impl_->api_version : 0u; }
 const std::string& OrtRuntime::version_string() const noexcept {
     static const std::string kEmpty;
