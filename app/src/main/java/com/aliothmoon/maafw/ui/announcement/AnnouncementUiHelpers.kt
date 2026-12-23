@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.announcement.AnnouncementSyncError
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.MaaTone
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
+import com.aliothmoon.maafw.ui.components.stripNoticeInlineMarkup
 import timber.log.Timber
 import java.time.Instant
 import java.time.ZoneId
@@ -67,11 +68,11 @@ internal fun formatAnnouncementTimestamp(epochMs: Long?, fallbackIso: String = "
     }.getOrDefault(fallbackIso.take(16))
 }
 
-/** 从 Markdown 正文生成卡片摘要兜底文本。 */
+/** 从 Markdown 正文生成卡片摘要兜底文本（自动剥离颜色/炫彩/下划线/高亮及常见 Markdown 标记）。 */
 internal fun excerptFromMarkdown(markdown: String, maxChars: Int = 120): String {
     val flattened = markdown
         .lineSequence()
-        .map { it.trim() }
+        .map { stripNoticeInlineMarkup(it.trim()) }
         .filter { it.isNotEmpty() }
         .joinToString(" ")
         .replace(MARKDOWN_STRIP_RE, "")

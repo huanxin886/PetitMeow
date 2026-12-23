@@ -1,7 +1,11 @@
 package com.aliothmoon.maafw.ui.components
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -166,5 +170,112 @@ class NoticeDialogParserTest {
         assertEquals(104f, noticeSidebarWidthForAvailableDp(419.9f))
         assertEquals(132f, noticeSidebarWidthForAvailableDp(420f))
         assertEquals(132f, noticeSidebarWidthForAvailableDp(524f))
+    }
+
+    @Test
+    fun `color spec parser validates semantic, hex, and animated rainbow speeds safely`() {
+        assertEquals(NoticeColorSpec.Semantic("red"), parseNoticeColorSpec("RED"))
+        assertEquals(NoticeColorSpec.Semantic("orange"), parseNoticeColorSpec("orange"))
+        assertEquals(NoticeColorSpec.HexRgb(0xFF4D4F), parseNoticeColorSpec("#FF4D4F"))
+        assertEquals(NoticeColorSpec.HexRgb(0x00B8D9), parseNoticeColorSpec("#00b8d9"))
+        assertNull(parseNoticeColorSpec("#FFF"))
+        assertNull(parseNoticeColorSpec("#12345G"))
+        assertNull(parseNoticeColorSpec("red;background:url(x)"))
+        assertNull(parseNoticeColorSpec("unknown"))
+
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.RAINBOW, 1.0f),
+            parseNoticeColorSpec("rainbow"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.RAINBOW, 0.5f),
+            parseNoticeColorSpec("rainbow@slow"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.RAINBOW, 2.0f),
+            parseNoticeColorSpec("rainbow@fast"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.AURORA, 3.5f),
+            parseNoticeColorSpec("aurora@ultra"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.GOLDFLOW, 1.75f),
+            parseNoticeColorSpec("goldflow@1.75x"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.RAINBOW, NOTICE_RAINBOW_MIN_SPEED),
+            parseNoticeColorSpec("rainbow@0.01"),
+        )
+        assertEquals(
+            NoticeColorSpec.Animated(NoticeAnimatedPalette.RAINBOW, NOTICE_RAINBOW_MAX_SPEED),
+            parseNoticeColorSpec("rainbow@99"),
+        )
+        assertNull(parseNoticeColorSpec("rainbow@bogus"))
+    }
+
+    @Test
+    fun `animated color detector and inline markup stripper handle nesting and edge cases`() {
+        assertTrue(hasAnimatedNoticeColor("欢迎使用 {rainbow@fast:**PetitMeow**}"))
+        assertTrue(hasAnimatedNoticeColor("{aurora@0.8x:极光流光}"))
+        assertFalse(hasAnimatedNoticeColor("{red:静态警示} 与 {#FF4D4F:自定义红}"))
+        assertFalse(hasAnimatedNoticeColor("普通文本 C++ 与 a == b"))
+        val codeOnlyBlocks = parseNoticeMarkdownBlocks("```\n{rainbow@fast:示例}\n```", allowRichFallback = false)
+        assertFalse(codeOnlyBlocks.any(::blockHasAnimatedColor))
+
+        assertEquals(
+            "PetitMeow 不读内存 账号安全",
+            stripNoticeInlineMarkup("{rainbow@fast:**++PetitMeow++**} ==不读内存== {red:++账号安全++}"),
+        )
+        assertEquals(
+            "C++ 与 g++ 和 a == b",
+            stripNoticeInlineMarkup("C++ 与 g++ 和 a == b"),
+        )
+    }
+
+    @Test
+    fun `inline rich text preserves outer color and rainbow brush across nested bold and underline`() {
+        val palette = NoticeInlinePalette.fallback(
+            primaryColor = Color(0xFF2563EB),
+            codeBgColor = Color(0xFFE5E7EB),
+            boldColor = Color(0xFF111827),
+        )
+        val styled = buildNoticeInlineText(
+            text = "{red:**++严禁商用++**} {#00B8D9:自定义色} {rainbow@fast:**PetitMeow**} ==高亮== C++ 和 g++",
+            palette = palette,
+            highlightDates = false,
+            onExternalUrl = {},
+            animTimeSec = 0.75f,
+        )
+
+        assertEquals("严禁商用 自定义色 PetitMeow 高亮 C++ 和 g++", styled.text)
+        // 验证红字内嵌套加粗+下划线时，内层加粗不会把红字重置成默认 boldColor
+        val redStart = styled.text.indexOf("严禁商用")
+        val redEnd = redStart + "严禁商用".length
+        val redSpans = styled.spanStyles.filter { it.start <= redStart && it.end >= redEnd }
+        assertTrue(redSpans.any { it.item.color == palette.red })
+        assertTrue(redSpans.any { it.item.fontWeight == FontWeight.Bold && it.item.color == Color.Unspecified })
+        assertTrue(redSpans.any { it.item.textDecoration == TextDecoration.Underline })
+
+        // 验证自定义 6 位 hex 色值
+        val hexStart = styled.text.indexOf("自定义色")
+        val hexEnd = hexStart + "自定义色".length
+        assertTrue(styled.spanStyles.any { it.start <= hexStart && it.end >= hexEnd && it.item.color == Color(0xFF00B8D9) })
+
+        // 验证炫彩流光 Brush + 加粗不被内层覆盖
+        val rbStart = styled.text.indexOf("PetitMeow")
+        val rbEnd = rbStart + "PetitMeow".length
+        val rbSpans = styled.spanStyles.filter { it.start <= rbStart && it.end >= rbEnd }
+        assertTrue(rbSpans.any { it.item.brush != null })
+        assertTrue(rbSpans.any { it.item.fontWeight == FontWeight.Bold && it.item.color == Color.Unspecified })
+
+        // 验证荧光高亮底色且 C++ 和 g++ 不会被误解析为下划线
+        val hiStart = styled.text.indexOf("高亮")
+        val hiEnd = hiStart + "高亮".length
+        assertTrue(styled.spanStyles.any { it.start <= hiStart && it.end >= hiEnd && it.item.background == palette.highlightBg })
+        val cppStart = styled.text.indexOf("C++")
+        val cppEnd = styled.text.length
+        assertTrue(styled.spanStyles.none { it.start >= cppStart && it.end <= cppEnd && it.item.textDecoration == TextDecoration.Underline })
+        assertNotNull(styled)
     }
 }

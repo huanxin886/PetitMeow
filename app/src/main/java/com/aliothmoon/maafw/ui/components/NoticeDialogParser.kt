@@ -56,6 +56,131 @@ private val LICENSE_COPYRIGHT_RE = Regex("""^\s*Copyright\s+\(C\)""", RegexOptio
 
 private val INLINE_LINK_STRIP_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val INLINE_STYLE_STRIP_RE = Regex("""(\*\*|__|~~|`)""")
+private val INLINE_UNDERLINE_STRIP_RE = Regex("""\+\+([^\s+\n](?:[^+\n]*[^\s+\n])?)\+\+""")
+private val INLINE_HIGHLIGHT_STRIP_RE = Regex("""==([^\s=\n](?:[^=\n]*[^\s=\n])?)==""")
+
+internal enum class NoticeAnimatedPalette {
+    RAINBOW,
+    AURORA,
+    GOLDFLOW,
+}
+
+internal sealed interface NoticeColorSpec {
+    data class Semantic(val key: String) : NoticeColorSpec
+    data class HexRgb(val rgb24: Int) : NoticeColorSpec
+    data class Animated(val palette: NoticeAnimatedPalette, val speed: Float) : NoticeColorSpec
+}
+
+internal const val NOTICE_RAINBOW_MIN_SPEED = 0.2f
+internal const val NOTICE_RAINBOW_MAX_SPEED = 5.0f
+
+/**
+ * 公告安全行内颜色标签正则（单行、零 HTML、线性匹配防 ReDoS）：
+ * - 语义色：`{red:文本}` / `{orange:...}` / `{warn:...}` / `{blue:...}` / `{green:...}` / `{purple:...}` / `{gold:...}`
+ * - 六位十六进制色值：`{#FF4D4F:文本}`
+ * - 炫彩流动渐变 + 可选速度：`{rainbow:文本}` / `{rainbow@slow|normal|fast|ultra|1.5x:文本}` / `{aurora@...}` / `{goldflow@...}`
+ */
+internal val NOTICE_COLOR_TOKEN_PATTERN: String =
+    """\{(?i:(?:red|orange|amber|warn|blue|accent|info|green|ok|purple|gold|#[0-9a-f]{6}|(?:rainbow|aurora|goldflow)(?:@(?:slow|normal|fast|ultra|\d+(?:\.\d+)?x?))?)):[^\n{}]+\}"""
+
+internal val NOTICE_COLOR_TAG_RE = Regex(
+    """^\{([^:\n{}]+):([^\n{}]+)\}$""",
+)
+
+private val NOTICE_COLOR_FIND_RE = Regex(NOTICE_COLOR_TOKEN_PATTERN)
+
+private val NOTICE_ANIMATED_COLOR_FIND_RE = Regex(
+    """\{(?i:(?:rainbow|aurora|goldflow)(?:@(?:slow|normal|fast|ultra|\d+(?:\.\d+)?x?))?):[^\n{}]+\}""",
+)
+
+private val NOTICE_HEX_RGB_RE = Regex("""^#([0-9A-Fa-f]{6})$""")
+
+private val SEMANTIC_COLOR_KEYS = setOf(
+    "red",
+    "orange",
+    "amber",
+    "warn",
+    "blue",
+    "accent",
+    "info",
+    "green",
+    "ok",
+    "purple",
+    "gold",
+)
+
+/** 解析炫彩流光速度倍率（预设挡位或 `0.2..5.0` 自定义倍率），超范围安全钳制。 */
+internal fun parseNoticeRainbowSpeed(rawSpeed: String?): Float {
+    val token = rawSpeed?.trim()?.lowercase()?.removeSuffix("x").orEmpty()
+    if (token.isEmpty()) return 1.0f
+    return when (token) {
+        "slow" -> 0.5f
+        "normal", "medium" -> 1.0f
+        "fast" -> 2.0f
+        "ultra" -> 3.5f
+        else -> {
+            val parsed = token.toFloatOrNull() ?: return 1.0f
+            if (!parsed.isFinite()) 1.0f else parsed.coerceIn(NOTICE_RAINBOW_MIN_SPEED, NOTICE_RAINBOW_MAX_SPEED)
+        }
+    }
+}
+
+/** 将颜色标签键名（如 `red`、`#FF4D4F`、`rainbow@fast`、`aurora@1.5x`）解析为强类型样式定义。 */
+internal fun parseNoticeColorSpec(rawToken: String): NoticeColorSpec? {
+    val trimmed = rawToken.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase()
+    if (lower in SEMANTIC_COLOR_KEYS) {
+        return NoticeColorSpec.Semantic(lower)
+    }
+    NOTICE_HEX_RGB_RE.matchEntire(trimmed)?.let { hexMatch ->
+        val rgb = hexMatch.groupValues[1].toIntOrNull(16) ?: return null
+        return NoticeColorSpec.HexRgb(rgb)
+    }
+    val parts = lower.split('@', limit = 2)
+    val palette = when (parts[0]) {
+        "rainbow" -> NoticeAnimatedPalette.RAINBOW
+        "aurora" -> NoticeAnimatedPalette.AURORA
+        "goldflow" -> NoticeAnimatedPalette.GOLDFLOW
+        else -> return null
+    }
+    val speedRaw = parts.getOrNull(1)
+    if (speedRaw != null) {
+        val clean = speedRaw.removeSuffix("x")
+        val valid = clean in setOf("slow", "normal", "fast", "ultra") ||
+            clean.toFloatOrNull()?.isFinite() == true
+        if (!valid) return null
+    }
+    return NoticeColorSpec.Animated(
+        palette = palette,
+        speed = parseNoticeRainbowSpeed(speedRaw),
+    )
+}
+
+/** 仅当正文包含炫彩动态渐变标签时返回 true，静态公告零帧开销。 */
+internal fun hasAnimatedNoticeColor(text: String): Boolean =
+    text.contains('{') && NOTICE_ANIMATED_COLOR_FIND_RE.containsMatchIn(text)
+
+/** 剥离所有公告行内富文本语法（含颜色、炫彩、下划线、高亮与标准 Markdown），用于摘要与标签页标题。 */
+internal fun stripNoticeInlineMarkup(text: String): String {
+    var current = text
+    repeat(4) {
+        val next = NOTICE_COLOR_FIND_RE.replace(current) { match ->
+            val raw = match.value
+            val sep = raw.indexOf(':')
+            if (sep in 2 until raw.length - 1) raw.substring(sep + 1, raw.length - 1) else raw
+        }
+        if (next == current) return@repeat
+        current = next
+    }
+    return current
+        .replace(INLINE_LINK_STRIP_RE, "$1")
+        .replace(INLINE_UNDERLINE_STRIP_RE, "$1")
+        .replace(INLINE_HIGHLIGHT_STRIP_RE, "$1")
+        .replace(INLINE_STYLE_STRIP_RE, "")
+        .replace(Regex("""\*([^*]+)\*"""), "$1")
+        .trim()
+}
 
 internal fun normalizeLineEndings(raw: String): String =
     raw.replace("\r\n", "\n").replace('\r', '\n')
@@ -162,11 +287,7 @@ private fun chooseSplitHeadingLevel(headings: List<HeadingHit>): Int {
 }
 
 private fun stripInlineMarkdown(text: String): String =
-    text
-        .replace(INLINE_LINK_STRIP_RE, "$1")
-        .replace(INLINE_STYLE_STRIP_RE, "")
-        .replace(Regex("""\*([^*]+)\*"""), "$1")
-        .trim()
+    stripNoticeInlineMarkup(text)
 
 /** 将 Markdown 文本拆成适合 Compose `LazyColumn` 逐块渲染的轻量块列表；远程不可信文本须置 `allowRichFallback = false`。 */
 internal fun parseNoticeMarkdownBlocks(

@@ -153,6 +153,18 @@ fun MaaAnnouncementDialog(
         )
         val bodyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
         val dividerColor = noticeSubtleDividerColor()
+        val inlinePalette = rememberNoticeInlinePalette()
+        val hasAnimated = remember(renderItems) {
+            renderItems.any { item ->
+                when (item) {
+                    is AnnouncementRenderItem.SectionTitle -> hasAnimatedNoticeColor(item.title)
+                    is AnnouncementRenderItem.Block -> blockHasAnimatedColor(item.block)
+                    AnnouncementRenderItem.SectionDivider -> false
+                }
+            }
+        }
+        val animTimeState = rememberNoticeRainbowTimeState(hasAnimated)
+        val openUrl: (String) -> Unit = remember(context) { { context.openExternalUrlSafe(it) } }
 
         LazyColumn(
             state = listState,
@@ -169,15 +181,12 @@ fun MaaAnnouncementDialog(
             ) { _, item ->
                 when (item) {
                     is AnnouncementRenderItem.SectionTitle -> SelectionContainer {
-                        Text(
-                            text = buildNoticeInlineText(
-                                text = item.title,
-                                primaryColor = MaterialTheme.colorScheme.primary,
-                                codeBgColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                boldColor = MaterialTheme.colorScheme.onSurface,
-                                highlightDates = false,
-                                onExternalUrl = { context.openExternalUrlSafe(it) },
-                            ),
+                        NoticeRichText(
+                            text = item.title,
+                            palette = inlinePalette,
+                            highlightDates = false,
+                            onExternalUrl = openUrl,
+                            animTimeState = animTimeState,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 19.sp,
                                 lineHeight = 26.sp,
@@ -203,7 +212,9 @@ fun MaaAnnouncementDialog(
                         bodyStyle = bodyStyle,
                         bodyColor = bodyColor,
                         highlightDates = true,
-                        onExternalUrl = { context.openExternalUrlSafe(it) },
+                        onExternalUrl = openUrl,
+                        inlinePalette = inlinePalette,
+                        animTimeState = animTimeState,
                     )
                 }
             }
