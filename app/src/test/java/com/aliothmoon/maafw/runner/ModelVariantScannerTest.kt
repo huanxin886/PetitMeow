@@ -29,9 +29,11 @@ class ModelVariantScannerTest {
         writeModel(File(piRoot, "resource/model/coastal/beach_seg.onnx"))
         writeModel(File(piRoot, "resource/model/detect/beachcombing/beachcombing_det.onnx"))
         writeModel(File(piRoot, "resource/model/detect/beachcombing/beachcombing_det_crop.onnx"))
+        writeModel(File(piRoot, "resource/model/tree/chop_tile_seg.onnx"))
+        writeModel(File(piRoot, "resource/model/tree/chop_viewgen_seg.onnx"))
 
         val scanned = ModelVariantScanner.scanAll(piRoot).associateBy { it.spec.modelId }
-        assertEquals(7, scanned.size)
+        assertEquals(9, scanned.size)
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
@@ -40,6 +42,8 @@ class ModelVariantScannerTest {
             AiModelIds.BEACH_SEG,
             AiModelIds.BEACHCOMBING_DET,
             AiModelIds.BEACHCOMBING_DET_CROP,
+            AiModelIds.CHOP_TILE_SEG,
+            AiModelIds.CHOP_VIEWGEN_SEG,
         )) {
             val item = scanned.getValue(id)
             assertTrue("$id should be installed", item.isInstalled)
@@ -49,8 +53,8 @@ class ModelVariantScannerTest {
     }
 
     @Test
-    fun `bundled all 7 models with fp32 and int8 variants are discoverable and switchable`() {
-        val piRoot = temp.newFolder("pi_all_7_dual")
+    fun `bundled all 9 models with fp32 and int8 variants are discoverable and switchable`() {
+        val piRoot = temp.newFolder("pi_all_9_dual")
         val pairs = listOf(
             "resource/model/coastal/coastal_seg",
             "resource/model/detect/fishing/fish_det",
@@ -59,6 +63,8 @@ class ModelVariantScannerTest {
             "resource/model/coastal/beach_seg",
             "resource/model/detect/beachcombing/beachcombing_det",
             "resource/model/detect/beachcombing/beachcombing_det_crop",
+            "resource/model/tree/chop_tile_seg",
+            "resource/model/tree/chop_viewgen_seg",
         )
         for (base in pairs) {
             writeModel(File(piRoot, "$base.onnx"))
@@ -66,7 +72,7 @@ class ModelVariantScannerTest {
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(7, scanned.size)
+        assertEquals(9, scanned.size)
         for (item in scanned) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable", item.isSwitchable)
@@ -163,12 +169,12 @@ class ModelVariantScannerTest {
     }
 
     @Test
-    fun `repository bundled resource pack discovers all 7 models with fp32 and int8 variants`() {
+    fun `repository bundled resource pack discovers all 9 models with fp32 and int8 variants`() {
         val repoResourceDir = listOf(File("../resource"), File("resource"))
             .firstOrNull { File(it, "resource/model").isDirectory }
             ?: return
         val scanned = ModelVariantScanner.scanAll(repoResourceDir)
-        assertEquals(7, scanned.size)
+        assertEquals(9, scanned.size)
         for (item in scanned) {
             assertTrue("${item.spec.modelId} should be installed in repo resource", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable in repo resource", item.isSwitchable)
@@ -191,13 +197,15 @@ class ModelVariantScannerTest {
             "resource/model/coastal/beach_seg_int8.onnx",
             "resource/model/detect/beachcombing/beachcombing_det_int8.onnx",
             "resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
+            "resource/model/tree/chop_tile_seg_int8.onnx",
+            "resource/model/tree/chop_viewgen_seg_int8.onnx",
         )
         for (rel in int8RelPaths) {
             writeModel(File(piRoot, rel))
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(7, scanned.size)
+        assertEquals(9, scanned.size)
         for (item in scanned) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertFalse("${item.spec.modelId} must not expose switch with single int8 precision", item.isSwitchable)
@@ -214,7 +222,7 @@ class ModelVariantScannerTest {
         }
 
         val envAuto = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, emptyMap())
-        assertEquals(7, envAuto.size)
+        assertEquals(9, envAuto.size)
         assertTrue(envAuto.values.all { it == "int8" })
 
         // 用户按需导入高精度 FP32 扩展包至 overrides/model/ 后：变为可切换，AUTO 默认仍优先 INT8，显式 FP32 则生效 FP32
@@ -257,5 +265,32 @@ class ModelVariantScannerTest {
         assertEquals("v4", v4.activeVersionTag)
         assertTrue(v4.versionFellBack)
         assertEquals("inland_seg_v4_int8.onnx", v4.availableFiles[ModelPrecision.INT8])
+    }
+
+    @Test
+    fun `woodcutting models chop_tile_seg and chop_viewgen_seg match C++ registry contract`() {
+        val tileSpec = ModelVariantScanner.specFor(AiModelIds.CHOP_TILE_SEG)!!
+        assertEquals("tree", tileSpec.relativeDir)
+        assertEquals("chop_tile_seg", tileSpec.stem)
+        assertEquals("PETIT_MODEL_PRECISION_CHOP_TILE_SEG", tileSpec.envKey)
+
+        val viewgenSpec = ModelVariantScanner.specFor(AiModelIds.CHOP_VIEWGEN_SEG)!!
+        assertEquals("tree", viewgenSpec.relativeDir)
+        assertEquals("chop_viewgen_seg", viewgenSpec.stem)
+        assertEquals("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", viewgenSpec.envKey)
+
+        val piRoot = temp.newFolder("pi_woodcutting_hotfix")
+        writeModel(File(piRoot, "resource/model/tree/chop_tile_seg_int8.onnx"))
+        writeModel(File(piRoot, "model-hotfix/model/tree/chop_tile_seg.onnx"))
+        writeModel(File(piRoot, "resource/model/tree/chop_viewgen_seg_int8.onnx"))
+
+        val tile = ModelVariantScanner.scanModel(piRoot, tileSpec)
+        assertTrue(tile.isSwitchable)
+        assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), tile.availablePrecisions)
+
+        val viewgen = ModelVariantScanner.scanModel(piRoot, viewgenSpec)
+        assertTrue(viewgen.isInstalled)
+        assertFalse(viewgen.isSwitchable)
+        assertEquals(listOf(ModelPrecision.INT8), viewgen.availablePrecisions)
     }
 }

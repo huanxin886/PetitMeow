@@ -655,6 +655,8 @@ private fun ModelPrecisionEntryCard(
         AiModelIds.BEACH_SEG -> R.string.settings_ai_model_beach_seg
         AiModelIds.BEACHCOMBING_DET -> R.string.settings_ai_model_beachcombing_det
         AiModelIds.BEACHCOMBING_DET_CROP -> R.string.settings_ai_model_beachcombing_det_crop
+        AiModelIds.CHOP_TILE_SEG -> R.string.settings_ai_model_chop_tile_seg
+        AiModelIds.CHOP_VIEWGEN_SEG -> R.string.settings_ai_model_chop_viewgen_seg
         else -> null
     }
     val rawTitle = labelRes?.let { stringResource(it) } ?: item.modelId

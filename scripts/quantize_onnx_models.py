@@ -55,6 +55,7 @@ __all__ = [
     "ModelQuantSpec",
     "build_arg_parser",
     "canonicalize_fp16_model_to_fp32",
+    "check_dataset_hygiene",
     "decode_classify_logits_pure",
     "decode_segment_logits_numpy",
     "decode_yolo_output",
@@ -164,6 +165,77 @@ def _copy_metadata_props(src_model: Any, dst_path: Path) -> None:
             changed = True
     if changed:
         onnx.save(out_m, str(dst_path))
+
+
+def check_dataset_hygiene(
+    calib_entries: Sequence[Dict[str, Any]],
+    eval_entries: Sequence[Dict[str, Any]],
+    *,
+    near_dup_mad_threshold: float = 5.0,
+    compute_visual: bool = True,
+) -> Dict[str, Any]:
+    """检测校准集与验证集间的路径/内容重叠以及 64x36 RGB 缩略图最近邻 MAD 近重复。"""
+    calib_paths = [Path(e["path"]) for e in calib_entries]
+    eval_paths = [Path(e["path"]) for e in eval_entries]
+    norm_calib = {os.path.normcase(str(p.resolve())) for p in calib_paths}
+    exact_path_overlap = sum(1 for p in eval_paths if os.path.normcase(str(p.resolve())) in norm_calib)
+
+    sha_cache: Dict[str, str] = {}
+
+    def _get_sha(p: Path) -> str:
+        key = os.path.normcase(str(p.resolve()))
+        if key not in sha_cache:
+            sha_cache[key] = qfd.sha256_file(p)
+        return sha_cache[key]
+
+    calib_shas = {_get_sha(p) for p in calib_paths if p.is_file()}
+    exact_sha256_overlap = sum(1 for p in eval_paths if p.is_file() and _get_sha(p) in calib_shas)
+
+    near_dup_count: Optional[int] = None
+    min_mad: Optional[float] = None
+    median_mad: Optional[float] = None
+    if compute_visual and calib_paths and eval_paths:
+        try:
+            import numpy as np  # type: ignore[import-not-found]
+            from PIL import Image  # type: ignore[import-not-found]
+        except ImportError:
+            np = None  # type: ignore[assignment]
+            Image = None  # type: ignore[assignment]
+        if np is not None and Image is not None:
+            thumb_cache: Dict[str, Any] = {}
+
+            def _load_thumb(p: Path) -> Any:
+                key = os.path.normcase(str(p.resolve()))
+                if key not in thumb_cache:
+                    with Image.open(p) as im:
+                        arr = np.asarray(im.convert("RGB").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
+                    thumb_cache[key] = arr.reshape(-1)
+                return thumb_cache[key]
+
+            c_mat = np.stack([_load_thumb(p) for p in calib_paths if p.is_file()], axis=0)
+            if c_mat.shape[0] > 0:
+                nn_mads: List[float] = []
+                for p in eval_paths:
+                    if not p.is_file():
+                        continue
+                    ev = _load_thumb(p)
+                    mads = np.mean(np.abs(c_mat - ev[None, :]), axis=1)
+                    nn_mads.append(float(np.min(mads)))
+                if nn_mads:
+                    near_dup_count = sum(1 for m in nn_mads if m < near_dup_mad_threshold)
+                    min_mad = round(min(nn_mads), 4)
+                    median_mad = round(float(statistics.median(nn_mads)), 4)
+
+    return {
+        "calib_count": len(calib_entries),
+        "eval_count": len(eval_entries),
+        "exact_path_overlap": exact_path_overlap,
+        "exact_sha256_overlap": exact_sha256_overlap,
+        "near_dup_mad_threshold": near_dup_mad_threshold,
+        "near_dup_mad_lt_5_count": near_dup_count,
+        "min_cross_split_mad": min_mad,
+        "median_cross_split_mad": median_mad,
+    }
 
 
 def _build_unified_calib_reader(input_name: str, entries: Sequence[Dict[str, Any]], spec: ModelQuantSpec) -> Any:
@@ -481,6 +553,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     output_path = args.output or args.input.with_name(default_int8_filename(args.input))
     extra_excl = [s.strip() for s in args.extra_exclude_nodes.split(",") if s.strip()]
     deps = qfd.check_runtime_dependencies()
+    dataset_hygiene: Optional[Dict[str, Any]] = (
+        check_dataset_hygiene(calib_entries, eval_entries, compute_visual=not args.dry_run)
+        if (calib_entries and eval_entries)
+        else None
+    )
 
     if args.dry_run:
         plan: Dict[str, Any] = {
@@ -501,6 +578,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "eval_selected_count": len(eval_entries),
             "dependencies": deps,
         }
+        if dataset_hygiene is not None:
+            plan["dataset_hygiene"] = dataset_hygiene
         if args.input.is_file():
             raw_b, zip_b = qfd.measure_zip_deflate_size(args.input)
             plan["input_size"] = {"raw_bytes": raw_b, "zip_bytes": zip_b}
@@ -513,6 +592,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.input.is_file():
         print(f"error: input model not found: {args.input}", file=sys.stderr)
         return 1
+    if (
+        args.strict_gate
+        and dataset_hygiene is not None
+        and (dataset_hygiene["exact_path_overlap"] > 0 or dataset_hygiene["exact_sha256_overlap"] > 0)
+    ):
+        print(
+            f"error: cross-split dataset leakage detected for {spec.model_id} "
+            f"(exact_path_overlap={dataset_hygiene['exact_path_overlap']}, "
+            f"exact_sha256_overlap={dataset_hygiene['exact_sha256_overlap']})",
+            file=sys.stderr,
+        )
+        return 4
     missing = [k for k, ok in deps.items() if not ok]
     if missing:
         print(f"error: missing required packages: {', '.join(missing)}", file=sys.stderr)
@@ -614,6 +705,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
     if tune_history:
         result["auto_tune_history"] = tune_history
+    if dataset_hygiene is not None:
+        result["dataset_hygiene"] = dataset_hygiene
 
     if args.benchmark_runs > 0:
         sample_entry = eval_entries[0] if eval_entries else calib_entries[0]

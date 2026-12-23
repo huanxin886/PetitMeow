@@ -2438,6 +2438,8 @@
     <string name="settings_ai_model_beach_seg">Beach &amp; Shoal Segmentation (beach_seg)</string>
     <string name="settings_ai_model_beachcombing_det">Beachcombing Full-Frame Detector (beachcombing_det)</string>
     <string name="settings_ai_model_beachcombing_det_crop">Beachcombing Crop Verifier (beachcombing_det_crop)</string>
+    <string name="settings_ai_model_chop_tile_seg">Chop Tile Segmentation (chop_tile_seg)</string>
+    <string name="settings_ai_model_chop_viewgen_seg">Low-Angle Chop Segmentation (chop_viewgen_seg)</string>
     <string name="settings_ai_model_ocr_managed">Text recognition (OCR) is managed by the runtime framework; custom weights can be placed in overrides/model/ocr/</string>
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>

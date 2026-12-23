@@ -352,6 +352,16 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override val aiPrecisionBeachcombingDetCrop: StateFlow<ModelPrecision> =
         _aiPrecisionBeachcombingDetCrop.asStateFlow()
 
+    private val _aiPrecisionChopTileSeg =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionChopTileSeg))
+    override val aiPrecisionChopTileSeg: StateFlow<ModelPrecision> =
+        _aiPrecisionChopTileSeg.asStateFlow()
+
+    private val _aiPrecisionChopViewgenSeg =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionChopViewgenSeg))
+    override val aiPrecisionChopViewgenSeg: StateFlow<ModelPrecision> =
+        _aiPrecisionChopViewgenSeg.asStateFlow()
+
     private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
     override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
 
@@ -535,6 +545,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
         _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
         _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
+        _aiPrecisionChopTileSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopTileSeg)
+        _aiPrecisionChopViewgenSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopViewgenSeg)
         _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
         _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
         _redeemSelectedAccountHash.value =
@@ -883,6 +895,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             AiModelIds.BEACHCOMBING_DET_CROP -> {
                 context.dataStore.edit { it[aiPrecisionBeachcombingDetCrop] = precision.wire }
                 _aiPrecisionBeachcombingDetCrop.value = precision
+            }
+            AiModelIds.CHOP_TILE_SEG -> {
+                context.dataStore.edit { it[aiPrecisionChopTileSeg] = precision.wire }
+                _aiPrecisionChopTileSeg.value = precision
+            }
+            AiModelIds.CHOP_VIEWGEN_SEG -> {
+                context.dataStore.edit { it[aiPrecisionChopViewgenSeg] = precision.wire }
+                _aiPrecisionChopViewgenSeg.value = precision
             }
         }
     }

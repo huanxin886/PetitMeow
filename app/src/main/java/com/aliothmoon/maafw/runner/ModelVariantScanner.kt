@@ -33,6 +33,8 @@ object AiModelIds {
     const val BEACH_SEG = "beach_seg"
     const val BEACHCOMBING_DET = "beachcombing_det"
     const val BEACHCOMBING_DET_CROP = "beachcombing_det_crop"
+    const val CHOP_TILE_SEG = "chop_tile_seg"
+    const val CHOP_VIEWGEN_SEG = "chop_viewgen_seg"
 }
 
 /**
@@ -145,6 +147,18 @@ object ModelVariantScanner {
             stem = "beachcombing_det_crop",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP,
             legacyRelativeDirs = listOf("beachcombing"),
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.CHOP_TILE_SEG,
+            relativeDir = "tree",
+            stem = "chop_tile_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_TILE_SEG,
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.CHOP_VIEWGEN_SEG,
+            relativeDir = "tree",
+            stem = "chop_viewgen_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_CHOP_VIEWGEN_SEG,
         ),
     )
 

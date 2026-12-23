@@ -255,6 +255,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override val aiPrecisionBeachSeg = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionBeachcombingDet = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionBeachcombingDetCrop = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionChopTileSeg = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionChopViewgenSeg = MutableStateFlow(ModelPrecision.AUTO)
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) {
         when (modelId) {
@@ -265,6 +267,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
             AiModelIds.BEACH_SEG -> aiPrecisionBeachSeg.value = precision
             AiModelIds.BEACHCOMBING_DET -> aiPrecisionBeachcombingDet.value = precision
             AiModelIds.BEACHCOMBING_DET_CROP -> aiPrecisionBeachcombingDetCrop.value = precision
+            AiModelIds.CHOP_TILE_SEG -> aiPrecisionChopTileSeg.value = precision
+            AiModelIds.CHOP_VIEWGEN_SEG -> aiPrecisionChopViewgenSeg.value = precision
         }
     }
 
@@ -412,6 +416,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         aiPrecisionBeachSeg.value = ModelPrecision.AUTO
         aiPrecisionBeachcombingDet.value = ModelPrecision.AUTO
         aiPrecisionBeachcombingDetCrop.value = ModelPrecision.AUTO
+        aiPrecisionChopTileSeg.value = ModelPrecision.AUTO
+        aiPrecisionChopViewgenSeg.value = ModelPrecision.AUTO
         suppressDeviceConfigWarning.value = false
         redeemAutoSyncBeforeRun.value = false
         redeemSelectedAccountHash.value = "default"

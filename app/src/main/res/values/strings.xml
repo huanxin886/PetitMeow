@@ -2424,6 +2424,8 @@
     <string name="settings_ai_model_beach_seg">沙滩与浅滩分割（beach_seg）</string>
     <string name="settings_ai_model_beachcombing_det">赶海全图目标检测（beachcombing_det）</string>
     <string name="settings_ai_model_beachcombing_det_crop">赶海局部复核检测（beachcombing_det_crop）</string>
+    <string name="settings_ai_model_chop_tile_seg">砍树点分割（chop_tile_seg）</string>
+    <string name="settings_ai_model_chop_viewgen_seg">低视角砍树分割（chop_viewgen_seg）</string>
     <string name="settings_ai_model_ocr_managed">文字识别（OCR）引擎由运行框架托管，如需替换模型可通过 overrides/model/ocr/ 覆写</string>
     <string name="settings_ai_precision_single_variant">当前精度：%1$s（资源包仅含此版本）</string>
     <string name="settings_ai_precision_absent">未安装模型（将自动退回纯视觉算法）</string>

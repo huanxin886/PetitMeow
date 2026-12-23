@@ -2399,6 +2399,8 @@
     <string name="settings_ai_model_beach_seg">沙灘與淺灘分割（beach_seg）</string>
     <string name="settings_ai_model_beachcombing_det">趕海全圖目标偵測（beachcombing_det）</string>
     <string name="settings_ai_model_beachcombing_det_crop">趕海局部复核偵測（beachcombing_det_crop）</string>
+    <string name="settings_ai_model_chop_tile_seg">砍樹點分割（chop_tile_seg）</string>
+    <string name="settings_ai_model_chop_viewgen_seg">低視角砍樹分割（chop_viewgen_seg）</string>
     <string name="settings_ai_model_ocr_managed">文字辨識（OCR）引擎由運行框架託管，如需替換模型可通過 overrides/model/ocr/ 覆寫</string>
     <string name="settings_ai_precision_single_variant">目前精度：%1$s（資源包僅含此版本）</string>
     <string name="settings_ai_precision_absent">未安裝模型（將自動退回純視覺算法）</string>
