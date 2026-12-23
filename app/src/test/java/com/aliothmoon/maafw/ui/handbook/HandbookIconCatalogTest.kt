@@ -78,6 +78,37 @@ class HandbookIconCatalogTest {
     }
 
     @Test
+    fun `accountAvatarPresets are non-empty and 100 percent resolve to valid wiki icon paths`() {
+        val iconCatalog = loadRealCatalog()
+        val presets = iconCatalog.accountAvatarPresets
+        assertTrue("accountAvatarPresets must not be empty", presets.isNotEmpty())
+        assertEquals(10, presets.size)
+        assertEquals("accountAvatarPresets must not contain duplicates", presets.size, presets.distinct().size)
+
+        val unresolved = presets.filter { iconCatalog.resolveIconSpec(it) == null }
+        assertTrue("All accountAvatarPresets must resolve to valid wiki icon paths, missing=$unresolved", unresolved.isEmpty())
+        presets.forEach { preset ->
+            val spec = iconCatalog.resolveIconSpec(preset)!!
+            assertTrue("Preset path must be valid: ${spec.relativePath}", HandbookIconCatalog.isValidRelativePath(spec.relativePath))
+            assertTrue("Preset URL must use trusted baseUrl: ${spec.url}", spec.url.startsWith(DEFAULT_WIKI_ICON_BASE_URL))
+        }
+
+        // 未命中 paths 的非法预设名应在解析期自动过滤
+        val filtered = HandbookIconCatalog.fromJson(
+            """
+            {
+              "baseUrl": "$DEFAULT_WIKI_ICON_BASE_URL",
+              "accountAvatarPresets": ["好图标", "不存在的图标", "好图标"],
+              "paths": {
+                "好图标": "1/1c/oxe3oris4bh9gtz5jk8jso9rj55sih5.png"
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("好图标"), filtered.accountAvatarPresets)
+    }
+
+    @Test
     fun `all 165 recipes hit wiki icons at 100 percent`() {
         val root = locateRepoRoot()
         val iconCatalog = loadRealCatalog()

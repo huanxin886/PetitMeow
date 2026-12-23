@@ -373,6 +373,7 @@ class ConfigBackupService(
                         restore.copy(
                             backup = restore.backup.copy(fullData = mergedFullData),
                             calibrationImages = archive.payload.calibrationImages,
+                            accountAvatars = archive.payload.accountAvatars,
                             dataOnly = false,
                         ),
                     )
@@ -396,6 +397,7 @@ class ConfigBackupService(
             ConfigImport.Restore(
                 backup = syntheticBackup,
                 calibrationImages = archive.payload.calibrationImages,
+                accountAvatars = archive.payload.accountAvatars,
                 dataOnly = true,
             ),
         )
@@ -456,6 +458,7 @@ class ConfigBackupService(
         val payload = FullDataBackupPayload(
             bundle = import.backup.fullData ?: FullDataBackupBundle(),
             calibrationImages = import.calibrationImages,
+            accountAvatars = import.accountAvatars,
         )
         FullDataBackupHelper.restoreWithRollback(layout, payload)
         runCatching(onFullDataRestored)
@@ -487,7 +490,8 @@ class ConfigBackupService(
 
             val fullData = backup.fullData
             val hasNonEmptyFullPayload = (fullData != null && fullData.totalFileCount > 0) ||
-                import.calibrationImages.isNotEmpty()
+                import.calibrationImages.isNotEmpty() ||
+                import.accountAvatars.isNotEmpty()
             val layout = storageLayoutProvider()
             if (hasNonEmptyFullPayload) {
                 if (layout == null) {
@@ -496,6 +500,7 @@ class ConfigBackupService(
                 val payload = FullDataBackupPayload(
                     bundle = fullData ?: FullDataBackupBundle(),
                     calibrationImages = import.calibrationImages,
+                    accountAvatars = import.accountAvatars,
                 )
                 fullDataTx = FullDataBackupHelper.restoreWithRollback(layout, payload)
             } else if (fullData != null && layout != null) {

@@ -181,6 +181,7 @@ internal object FullDataBackupHelper {
         "account_stats/pickup_default/pickup_ledger.json",
     )
 
+    /** 账号目录下纯 JSON 文本账本清单；二进制自定义头像 `avatar.png` 由 [FullDataBackupAssets.collectAccountAvatars] 独立按二进制打包与校验，严禁混入 UTF-8 文本管线。 */
     private val ACCOUNT_SUB_FILES = listOf(
         "fishing/ledger.json",
         "harvest/harvest_ledger.json",
@@ -237,16 +238,18 @@ internal object FullDataBackupHelper {
         return collectCanonical(extRootCanon = extRootCanon, internalRootCanon = internalRootCanon)
     }
 
-    /** 采集完整用户数据载荷：结构化 JSON 包（含蓝图）+ 独立二进制实机框选 ROI 裁剪图。 */
+    /** 采集完整用户数据载荷：结构化 JSON 包（含蓝图）+ 独立二进制实机框选 ROI 裁剪图与账号自定义头像。 */
     @Throws(IOException::class)
     fun collectPayload(layout: StorageLayout): FullDataBackupPayload {
         val extRootCanon = layout.externalRoot.canonicalFile
         val internalRootCanon = layout.internalFilesDir?.takeIf { it.isDirectory }?.canonicalFile
         val bundle = collectCanonical(extRootCanon = extRootCanon, internalRootCanon = internalRootCanon)
         val images = FullDataBackupAssets.collectCalibrationImages(extRootCanon)
+        val avatars = FullDataBackupAssets.collectAccountAvatars(extRootCanon)
         return FullDataBackupPayload(
             bundle = bundle,
             calibrationImages = images,
+            accountAvatars = avatars,
         )
     }
 
@@ -462,6 +465,11 @@ internal object FullDataBackupHelper {
         for ((rel, bytes) in payload.calibrationImages) {
             FullDataBackupAssets.validateCalibrationImageRelPath(rel)
             FullDataBackupAssets.validateCalibrationImagePayload(rel, bytes)
+            plannedWrites += PlannedWrite.BinaryBytes(resolveContainedTarget(rootCanon, rel), rootCanon, bytes)
+        }
+        for ((rel, bytes) in payload.accountAvatars) {
+            FullDataBackupAssets.validateAccountAvatarRelPath(rel)
+            FullDataBackupAssets.validateAccountAvatarPayload(rel, bytes)
             plannedWrites += PlannedWrite.BinaryBytes(resolveContainedTarget(rootCanon, rel), rootCanon, bytes)
         }
 

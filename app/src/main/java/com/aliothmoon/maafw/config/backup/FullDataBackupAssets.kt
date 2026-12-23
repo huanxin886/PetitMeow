@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.config.backup
 
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
+import com.aliothmoon.maafw.stats.AccountAvatarStore
+import com.aliothmoon.maafw.stats.AccountScopedStats
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
 import io.github.huanxin886.petitmeow.core.storage.StorageLayout
 import java.io.File
@@ -12,7 +14,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import timber.log.Timber
 
 /**
- * 全量用户数据备份载荷：结构化 JSON 文本包 + 独立存储的二进制实机框选 ROI 裁剪图。
+ * 全量用户数据备份载荷：结构化 JSON 文本包 + 独立存储的二进制实机框选 ROI 裁剪图与账号自定义头像。
  *
  * 二进制图片绝不以 Base64 塞入 JSON，也绝不经 UTF-8 字符串往返，避免体积膨胀与字节破坏。
  */
@@ -20,17 +22,24 @@ data class FullDataBackupPayload(
     val bundle: FullDataBackupBundle,
     /** 相对 `StorageLayout.externalRoot` 的白名单图片路径（`pi/overrides/images/...`）-> 原始二进制字节。 */
     val calibrationImages: Map<String, ByteArray> = emptyMap(),
+    /** 相对 `StorageLayout.externalRoot` 的白名单账号头像路径（`account_stats/accounts/<acct_key>/avatar.png`）-> 原始 PNG 字节。 */
+    val accountAvatars: Map<String, ByteArray> = emptyMap(),
 ) {
     val totalFileCount: Int
-        get() = bundle.totalFileCount + calibrationImages.size
+        get() = bundle.totalFileCount + calibrationImages.size + accountAvatars.size
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is FullDataBackupPayload) return false
         if (bundle != other.bundle) return false
         if (calibrationImages.size != other.calibrationImages.size) return false
-        return calibrationImages.all { (path, bytes) ->
+        if (accountAvatars.size != other.accountAvatars.size) return false
+        val imagesEqual = calibrationImages.all { (path, bytes) ->
             other.calibrationImages[path]?.contentEquals(bytes) == true
+        }
+        if (!imagesEqual) return false
+        return accountAvatars.all { (path, bytes) ->
+            other.accountAvatars[path]?.contentEquals(bytes) == true
         }
     }
 
@@ -41,6 +50,11 @@ data class FullDataBackupPayload(
             imagesHash += path.hashCode() xor bytes.contentHashCode()
         }
         result = 31 * result + imagesHash
+        var avatarsHash = 0
+        for ((path, bytes) in accountAvatars) {
+            avatarsHash += path.hashCode() xor bytes.contentHashCode()
+        }
+        result = 31 * result + avatarsHash
         return result
     }
 }
@@ -55,17 +69,23 @@ internal object FullDataBackupAssets {
     const val BLUEPRINT_INDEX_REL = "${BLUEPRINTS_PREFIX}${BlueprintPackStore.FILE_INDEX}"
     const val BLUEPRINT_JOURNAL_REL = "${BLUEPRINTS_PREFIX}${BlueprintPackStore.FILE_JOURNAL}"
     const val CALIBRATION_IMAGES_PREFIX = "pi/overrides/images/"
+    const val ACCOUNT_AVATARS_PREFIX = "account_stats/accounts/"
 
     /** 实机框选图片允许的最大子目录深度（相对 `pi/overrides/images/`，0 表示根目录直接存放文件）。 */
     const val MAX_IMAGE_DIR_DEPTH = 4
     const val MAX_SINGLE_JSON_ENTRY_BYTES = 4 * 1024 * 1024
     const val MAX_SINGLE_IMAGE_ENTRY_BYTES = 8 * 1024 * 1024
+    const val MAX_SINGLE_AVATAR_ENTRY_BYTES = 2 * 1024 * 1024
     /** 采集侧图片总张数与总字节硬上限：超限立即显式抛异常，避免 OOM 或导出超限不可恢复的 ZIP。 */
     const val MAX_COLLECT_IMAGE_COUNT = 512
     const val MAX_COLLECT_IMAGE_TOTAL_BYTES = 48L * 1024L * 1024L
+    const val MAX_COLLECT_AVATAR_COUNT = 64
+    const val MAX_COLLECT_AVATAR_TOTAL_BYTES = 16L * 1024L * 1024L
 
     private val ALLOWED_IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".webp")
     private val SAFE_IMAGE_SEGMENT_REGEX = Regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+    private val ACCOUNT_AVATAR_REL_PATH_REGEX =
+        Regex("^account_stats/accounts/acct_[0-9a-f]{16}/${Regex.escape(AccountScopedStats.AVATAR_FILE_NAME)}$")
 
     private val PNG_MAGIC = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -140,6 +160,74 @@ internal object FullDataBackupAssets {
             out = result,
             state = state,
         )
+        return result
+    }
+
+    /**
+     * 采集 `<extRootCanon>/account_stats/accounts/<acct_key>/avatar.png` 二进制头像：
+     * - 仅纳入合法 `acct_<16hex>` 账号目录内的固定文件名 `avatar.png`；
+     * - 校验非符号链接、PNG 文件头魔数与单图/总量硬上限，避免经 JSON/UTF-8 往返破坏二进制载荷。
+     */
+    @Throws(IOException::class)
+    fun collectAccountAvatars(extRootCanon: File): Map<String, ByteArray> {
+        val result = LinkedHashMap<String, ByteArray>()
+        val accountsDir = StorageLayout(externalRoot = extRootCanon).accountsDir
+        if (!accountsDir.isDirectory || !FullDataBackupHelper.isContainedNonSymlink(extRootCanon, accountsDir)) {
+            return result
+        }
+        var totalBytes = 0L
+        accountsDir.listFiles { f -> f.isDirectory && AccountScopedStats.isValidAccountKey(f.name) }
+            .orEmpty()
+            .sortedBy { it.name }
+            .forEach { accountDir ->
+                if (!FullDataBackupHelper.isContainedNonSymlink(extRootCanon, accountDir)) return@forEach
+                val avatarFile = File(accountDir, AccountScopedStats.AVATAR_FILE_NAME)
+                if (!avatarFile.isFile || !FullDataBackupHelper.isContainedNonSymlink(extRootCanon, avatarFile)) {
+                    return@forEach
+                }
+                val rel = "$ACCOUNT_AVATARS_PREFIX${accountDir.name}/${AccountScopedStats.AVATAR_FILE_NAME}"
+                val fileLen = avatarFile.length()
+                if (fileLen <= 0L) return@forEach
+                val header = readHeaderPrefix(avatarFile, maxBytes = AccountAvatarStore.PNG_IHDR_MIN_HEADER_BYTES)
+                    ?: return@forEach
+                if (!AccountAvatarStore.hasValidPngIhdrBytes(header)) {
+                    Timber.w("Skipped account avatar with invalid PNG header/IHDR bounds during backup collect: %s", rel)
+                    return@forEach
+                }
+                if (fileLen > MAX_SINGLE_AVATAR_ENTRY_BYTES.toLong()) {
+                    throw BackupZipLimitException(
+                        "[${StorageErrorCode.IO_WRITE_FAILED}] Account avatar exceeds single-entry limit ($MAX_SINGLE_AVATAR_ENTRY_BYTES bytes): $rel",
+                    )
+                }
+                if (result.size >= MAX_COLLECT_AVATAR_COUNT) {
+                    throw BackupZipLimitException(
+                        "[${StorageErrorCode.IO_WRITE_FAILED}] Account avatar count exceeds backup limit ($MAX_COLLECT_AVATAR_COUNT)",
+                    )
+                }
+                if (totalBytes + fileLen > MAX_COLLECT_AVATAR_TOTAL_BYTES) {
+                    throw BackupZipLimitException(
+                        "[${StorageErrorCode.IO_WRITE_FAILED}] Account avatars total size exceeds backup limit ($MAX_COLLECT_AVATAR_TOTAL_BYTES bytes)",
+                    )
+                }
+                val bytes = try {
+                    avatarFile.readBytes()
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Timber.w(e, "Skipped unreadable account avatar during backup collect: %s", rel)
+                    null
+                } ?: return@forEach
+                if (bytes.size > MAX_SINGLE_AVATAR_ENTRY_BYTES || !AccountAvatarStore.hasValidPngIhdrBytes(bytes)) {
+                    Timber.w("Skipped account avatar changed during backup collect: %s", rel)
+                    return@forEach
+                }
+                if (totalBytes + bytes.size.toLong() > MAX_COLLECT_AVATAR_TOTAL_BYTES) {
+                    throw BackupZipLimitException(
+                        "[${StorageErrorCode.IO_WRITE_FAILED}] Account avatars total size exceeds backup limit ($MAX_COLLECT_AVATAR_TOTAL_BYTES bytes)",
+                    )
+                }
+                totalBytes += bytes.size.toLong()
+                result[rel] = bytes
+            }
         return result
     }
 
@@ -327,6 +415,37 @@ internal object FullDataBackupAssets {
         }
         if (!hasValidImageMagic(rel, bytes)) {
             throw IOException("[${StorageErrorCode.PATH_UNSAFE}] Calibration image magic header does not match extension: $rel")
+        }
+    }
+
+    fun isAccountAvatarRelPath(rel: String): Boolean =
+        ACCOUNT_AVATAR_REL_PATH_REGEX.matches(rel)
+
+    /** 严格校验账号自定义头像相对路径：仅放行 `account_stats/accounts/acct_<16hex>/avatar.png`。 */
+    @Throws(IOException::class)
+    fun validateAccountAvatarRelPath(rel: String) {
+        if (rel.isBlank() || '\u0000' in rel || rel.contains("..") || rel.startsWith("/") || rel.contains('\\')) {
+            throw IOException("[${StorageErrorCode.PATH_UNSAFE}] Unsafe account avatar backup path: $rel")
+        }
+        FullDataBackupHelper.assertNotSensitiveBackupPath(rel)
+        if (!ACCOUNT_AVATAR_REL_PATH_REGEX.matches(rel)) {
+            throw IOException("[${StorageErrorCode.PATH_UNSAFE}] Disallowed account avatar backup path: $rel")
+        }
+    }
+
+    /** 校验账号头像 PNG 载荷非空、不超单图上限、文件头符合 PNG 魔数且 IHDR 尺寸在安全上限内（防解压炸弹）。 */
+    @Throws(IOException::class)
+    fun validateAccountAvatarPayload(rel: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) {
+            throw IOException("[${StorageErrorCode.IO_WRITE_FAILED}] Empty account avatar payload rejected: $rel")
+        }
+        if (bytes.size > MAX_SINGLE_AVATAR_ENTRY_BYTES) {
+            throw BackupZipLimitException(
+                "[${StorageErrorCode.IO_WRITE_FAILED}] Account avatar exceeds single-entry limit ($MAX_SINGLE_AVATAR_ENTRY_BYTES bytes): $rel",
+            )
+        }
+        if (!hasValidImageMagic(rel, bytes) || !AccountAvatarStore.hasValidPngIhdrBytes(bytes)) {
+            throw IOException("[${StorageErrorCode.PATH_UNSAFE}] Account avatar PNG header or IHDR bounds invalid: $rel")
         }
     }
 

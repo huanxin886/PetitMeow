@@ -405,14 +405,14 @@ private fun RestorePreview(import: ConfigImport.Restore) {
         )
     }
     val fullData = backup.fullData
-    if (fullData != null || import.calibrationImages.isNotEmpty()) {
+    if (fullData != null || import.calibrationImages.isNotEmpty() || import.accountAvatars.isNotEmpty()) {
         val statsAndUserCount = (fullData?.statsFiles?.size ?: 0) +
             (fullData?.internalUserFiles?.size ?: 0) +
             (fullData?.customSequenceFiles?.size ?: 0)
         val calibrationAndMapCount = (fullData?.calibrationFiles?.size ?: 0) +
             (fullData?.islandOverrideFiles?.size ?: 0)
         val blueprintCount = fullData?.blueprintFiles?.size ?: 0
-        val imageCount = import.calibrationImages.size
+        val imageCount = import.calibrationImages.size + import.accountAvatars.size
         Text(
             stringResource(
                 R.string.config_import_full_data_counts,

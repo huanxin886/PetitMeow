@@ -52,6 +52,7 @@ internal object FullDataBackupZipCodec {
     /** 兼容读取旧版聚合 manifest（`full_data_bundle.json`）的独立上限，避免多份合法大 JSON 合计超 4 MiB 被误杀。 */
     const val MAX_MANIFEST_JSON_BYTES = 16 * 1024 * 1024
     const val MAX_SINGLE_IMAGE_ENTRY_BYTES = FullDataBackupAssets.MAX_SINGLE_IMAGE_ENTRY_BYTES
+    const val MAX_SINGLE_AVATAR_ENTRY_BYTES = FullDataBackupAssets.MAX_SINGLE_AVATAR_ENTRY_BYTES
 
     private const val IO_BUFFER_SIZE = 16 * 1024
 
@@ -132,6 +133,9 @@ internal object FullDataBackupZipCodec {
         payload.calibrationImages.forEach { (rel, bytes) ->
             stageEntry(rel, bytes, MAX_SINGLE_IMAGE_ENTRY_BYTES)
         }
+        payload.accountAvatars.forEach { (rel, bytes) ->
+            stageEntry(rel, bytes, MAX_SINGLE_AVATAR_ENTRY_BYTES)
+        }
 
         ZipOutputStream(output).use { zos ->
             for ((name, bytes) in plannedEntries) {
@@ -159,6 +163,7 @@ internal object FullDataBackupZipCodec {
         val customSeq = LinkedHashMap<String, String>()
         val blueprints = LinkedHashMap<String, String>()
         val images = LinkedHashMap<String, ByteArray>()
+        val avatars = LinkedHashMap<String, ByteArray>()
 
         val seenEntries = HashSet<String>()
         var entryCount = 0
@@ -200,6 +205,22 @@ internal object FullDataBackupZipCodec {
                     zis.closeEntry()
                     FullDataBackupAssets.validateCalibrationImagePayload(name, bytes)
                     images[name] = bytes
+                    continue
+                }
+
+                if (FullDataBackupAssets.isAccountAvatarRelPath(name)) {
+                    FullDataBackupAssets.validateAccountAvatarRelPath(name)
+                    val bytes = readBoundedEntryBytes(
+                        zis = zis,
+                        entryName = name,
+                        buffer = buffer,
+                        maxEntryBytes = MAX_SINGLE_AVATAR_ENTRY_BYTES,
+                        currentTotalBytes = totalBytes,
+                    )
+                    totalBytes += bytes.size.toLong()
+                    zis.closeEntry()
+                    FullDataBackupAssets.validateAccountAvatarPayload(name, bytes)
+                    avatars[name] = bytes
                     continue
                 }
 
@@ -266,6 +287,7 @@ internal object FullDataBackupZipCodec {
             payload = FullDataBackupPayload(
                 bundle = bundle,
                 calibrationImages = images,
+                accountAvatars = avatars,
             ),
             hasBundleManifest = manifestText != null,
         )

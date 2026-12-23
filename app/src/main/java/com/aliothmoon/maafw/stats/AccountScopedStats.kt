@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.stats
 
-import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
@@ -16,71 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
-
-const val ACCOUNT_INDEX_SCHEMA_VERSION = 1
-
-val AccountStatsJson: Json = AppJson.DefaultEncoded
-
-/** 单个游戏账号索引项：仅存本地加盐哈希键与用户别名，严禁保存明文 UID。 */
-@Serializable
-data class AccountProfileEntry(
-    val accountKey: String,
-    val slotNumber: Int,
-    val alias: String = "",
-    val createdAtMs: Long = 0L,
-    val lastSeenAtMs: Long = 0L,
-)
-
-@Serializable
-data class AccountIndexFile(
-    val schemaVersion: Int = ACCOUNT_INDEX_SCHEMA_VERSION,
-    val multiAccountEnabled: Boolean = true,
-    val activeAccountKey: String = AccountScopedStats.DEFAULT_ACCOUNT_KEY,
-    val nextSlotNumber: Int = 1,
-    val accounts: List<AccountProfileEntry> = emptyList(),
-)
-
-/** 最近一条渔获记录（供统计页与通知卡片展示，不含任何 UID 信息）。 */
-@Serializable
-data class LastCatchRecord(
-    val fishName: String,
-    val rarity: String = "normal",
-    val isRadiant: Boolean = false,
-    val isNew: Boolean = false,
-    val mode: String = "spot",
-    val timestampMs: Long = 0L,
-)
-
-/** 24 小时分时段统计桶与最近渔获持久化文件。 */
-@Serializable
-data class FishingHourlyFile(
-    val schemaVersion: Int = 1,
-    val updatedAtMs: Long = 0L,
-    val hourlyCounts: List<Int> = List(24) { 0 },
-    val lastCatch: LastCatchRecord? = null,
-)
-
-data class FishingHourlySnapshot(
-    val hourlyCounts: List<Int> = List(24) { 0 },
-    val bestHour: Int? = null,
-    val bestHourCount: Int = 0,
-    val lastCatch: LastCatchRecord? = null,
-    val updatedAtMs: Long = 0L,
-) {
-    companion object {
-        val EMPTY = FishingHourlySnapshot()
-    }
-}
-
-data class AccountRegistrySnapshot(
-    val multiAccountEnabled: Boolean = true,
-    val activeAccountKey: String = AccountScopedStats.DEFAULT_ACCOUNT_KEY,
-    val accounts: List<AccountProfileEntry> = emptyList(),
-    val hasUnrecognizedData: Boolean = false,
-)
 
 /**
  * 多游戏账号分账路由、24 小时时段统计与最后一条渔获管理器。
@@ -186,6 +121,12 @@ class AccountScopedStats(
             File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), HOURLY_FILE_NAME)
         }
 
+    /** 返回合法账号的自定义头像文件路径（仅限 `acct_<16hex>` 账号目录内的固定 `avatar.png`）。 */
+    fun accountAvatarFile(accountKey: String): File? {
+        if (!isValidAccountKey(accountKey)) return null
+        return File(File(File(statsRootDir, "accounts"), accountKey), AVATAR_FILE_NAME)
+    }
+
     fun activeAccountKey(): String = synchronized(lock) { effectiveAccountKeyLocked() }
 
     /** 获取或生成本地随机 32 字节盐值（仅存于私有目录，永不导出）；双损坏时返回 null 拒绝覆盖重建。 */
@@ -213,7 +154,7 @@ class AccountScopedStats(
                 nextSlotNumber = parsed.nextSlotNumber.coerceAtLeast(1)
                 for (entry in parsed.accounts) {
                     if (isValidAccountKey(entry.accountKey)) {
-                        accountsByKey[entry.accountKey] = entry
+                        accountsByKey[entry.accountKey] = sanitizeLoadedEntry(entry)
                     }
                 }
                 activeAccountKey = when {
@@ -237,6 +178,7 @@ class AccountScopedStats(
             }
             val effective = effectiveAccountKeyLocked()
             currentHourly = readHourlyOrEmpty(hourlyFileFor(effective))
+            AccountAvatarStore.clearMemoryCache()
             publishLocked()
             dispatchAccountDirsIfChangedLocked(effective)
             return true
@@ -320,9 +262,57 @@ class AccountScopedStats(
     /** 修改账号自定义别名（最长 24 字符，不涉及 UID）。 */
     fun renameAccount(accountKey: String, newAlias: String): Boolean = synchronized(lock) {
         val existing = accountsByKey[accountKey] ?: return false
-        val cleaned = newAlias.trim().take(24)
+        val cleaned = newAlias.trim().take(MAX_ALIAS_LENGTH)
         accountsByKey[accountKey] = existing.copy(alias = cleaned)
         persistIndexLocked()
+        publishLocked()
+        true
+    }
+
+    /**
+     * 更新账号名称与自定义头像元数据（支持运行期随时编辑，不修改账本统计）：
+     * - 严格校验 `accountKey` 满足 `^acct_[0-9a-f]{16}$`；
+     * - `avatarFileName` 非空时仅允许固定 `"avatar.png"`，拒绝任意路径穿越或非法文件名；
+     * - 持久化失败时回滚内存条目且不误删旧头像文件；清空或切回预设/默认并成功落盘后自动清理旧 `avatar.png`。
+     */
+    fun updateAccountProfile(
+        accountKey: String,
+        newAlias: String,
+        avatarFileName: String,
+        avatarIconName: String,
+        avatarToken: Long,
+    ): Boolean = synchronized(lock) {
+        if (!isValidAccountKey(accountKey)) return false
+        if (avatarFileName.isNotEmpty() && avatarFileName != AVATAR_FILE_NAME) {
+            Timber.w("Rejected unsafe account avatar file name for %s", accountKey)
+            return false
+        }
+        val existing = accountsByKey[accountKey] ?: return false
+        val cleanedAlias = newAlias.trim().take(MAX_ALIAS_LENGTH)
+        val cleanedIcon = avatarIconName.trim().take(MAX_AVATAR_ICON_NAME_LENGTH)
+        val safeToken = avatarToken.coerceAtLeast(0L)
+        val updated = existing.copy(
+            alias = cleanedAlias,
+            avatarFileName = avatarFileName,
+            avatarIconName = cleanedIcon,
+            avatarToken = safeToken,
+        )
+        accountsByKey[accountKey] = updated
+        if (!persistIndexLocked()) {
+            accountsByKey[accountKey] = existing
+            return false
+        }
+        if (avatarFileName.isEmpty()) {
+            accountAvatarFile(accountKey)?.let { avatarFile ->
+                AtomicFileStore.deleteWithBackup(avatarFile)
+            }
+        }
+        if (avatarFileName.isEmpty() ||
+            existing.avatarFileName != avatarFileName ||
+            existing.avatarToken != safeToken
+        ) {
+            AccountAvatarStore.evictAccount(accountKey)
+        }
         publishLocked()
         true
     }
@@ -342,6 +332,7 @@ class AccountScopedStats(
         }
         val accountDir = File(File(statsRootDir, "accounts"), sanitizeKey(accountKey))
         val deletedDir = if (accountDir.exists()) accountDir.deleteRecursively() else false
+        AccountAvatarStore.evictAccount(accountKey)
 
         if (activeAccountKey == accountKey) {
             activeAccountKey = DEFAULT_ACCOUNT_KEY
@@ -645,6 +636,9 @@ class AccountScopedStats(
         const val INDEX_FILE_NAME = "account_index.json"
         const val SALT_FILE_NAME = "account_salt.bin"
         const val HOURLY_FILE_NAME = "hourly_stats.json"
+        const val AVATAR_FILE_NAME = "avatar.png"
+        const val MAX_ALIAS_LENGTH = 24
+        const val MAX_AVATAR_ICON_NAME_LENGTH = 48
         const val PHASE_ACCOUNT_UID = "account_uid"
         const val PHASE_ACCOUNT_UID_LEGACY = "account_uid_detected"
 
@@ -672,108 +666,24 @@ class AccountScopedStats(
 
         private fun sanitizeKey(key: String): String =
             key.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { DEFAULT_ACCOUNT_KEY }
-    }
-}
 
-/** 进程级多账号分账与时段统计总线。 */
-object AccountScopedStatsBus {
-    private val lock = Any()
-    private var manager: AccountScopedStats? = null
-
-    private val _registryState = MutableStateFlow(AccountRegistrySnapshot())
-    val registryState: StateFlow<AccountRegistrySnapshot> = _registryState.asStateFlow()
-
-    private val _hourlyState = MutableStateFlow(FishingHourlySnapshot.EMPTY)
-    val hourlyState: StateFlow<FishingHourlySnapshot> = _hourlyState.asStateFlow()
-
-    fun initialize(
-        statsRootDir: File,
-        legacyFishingDir: File,
-        legacyHarvestDir: File,
-        clock: () -> Long = System::currentTimeMillis,
-        zoneId: ZoneId = ZoneId.systemDefault(),
-        isRunActive: () -> Boolean = { false },
-        onSwitchAccountDirs: (fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _ -> },
-        onFirstRealAccountCreated: (accountKey: String, fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _, _ -> },
-    ): AccountScopedStats {
-        val created = AccountScopedStats(
-            statsRootDir = statsRootDir,
-            legacyFishingDir = legacyFishingDir,
-            legacyHarvestDir = legacyHarvestDir,
-            clock = clock,
-            zoneId = zoneId,
-            isRunActive = isRunActive,
-            onSwitchAccountDirs = onSwitchAccountDirs,
-            onFirstRealAccountCreated = onFirstRealAccountCreated,
-        )
-        synchronized(lock) {
-            manager = created
-            syncFlowsLocked(created)
-        }
-        return created
-    }
-
-    fun reload(): Boolean = synchronized(lock) {
-        val active = manager ?: return false
-        val ok = active.reload()
-        syncFlowsLocked(active)
-        ok
-    }
-
-    fun onMetric(payload: ParsedMetricPayload) {
-        synchronized(lock) {
-            val active = manager ?: return
-            runCatching {
-                active.onMetric(payload)
-                syncFlowsLocked(active)
-            }.onFailure { err ->
-                Timber.w(err, "AccountScopedStatsBus.onMetric failed for phase=%s", payload.phase)
+        private fun sanitizeLoadedEntry(entry: AccountProfileEntry): AccountProfileEntry {
+            val safeAvatarFile = if (entry.avatarFileName == AVATAR_FILE_NAME) AVATAR_FILE_NAME else ""
+            val safeIconName = entry.avatarIconName.trim().take(MAX_AVATAR_ICON_NAME_LENGTH)
+            val safeToken = entry.avatarToken.coerceAtLeast(0L)
+            return if (
+                safeAvatarFile == entry.avatarFileName &&
+                safeIconName == entry.avatarIconName &&
+                safeToken == entry.avatarToken
+            ) {
+                entry
+            } else {
+                entry.copy(
+                    avatarFileName = safeAvatarFile,
+                    avatarIconName = safeIconName,
+                    avatarToken = safeToken,
+                )
             }
-        }
-    }
-
-    fun setMultiAccountEnabled(enabled: Boolean): Boolean = synchronized(lock) {
-        val active = manager ?: return true
-        val applied = active.setMultiAccountEnabled(enabled)
-        syncFlowsLocked(active)
-        applied
-    }
-
-    fun selectAccount(accountKey: String): Boolean = synchronized(lock) {
-        val active = manager ?: return false
-        val ok = active.selectAccount(accountKey)
-        syncFlowsLocked(active)
-        ok
-    }
-
-    fun renameAccount(accountKey: String, newAlias: String): Boolean = synchronized(lock) {
-        val active = manager ?: return false
-        val ok = active.renameAccount(accountKey, newAlias)
-        syncFlowsLocked(active)
-        ok
-    }
-
-    fun removeAccount(accountKey: String): Boolean = synchronized(lock) {
-        val active = manager ?: return false
-        val ok = active.removeAccount(accountKey)
-        syncFlowsLocked(active)
-        ok
-    }
-
-    fun currentManager(): AccountScopedStats? = synchronized(lock) { manager }
-
-    fun ensureSaltFile(): File? = synchronized(lock) { manager?.ensureSaltFile() }
-
-    private fun syncFlowsLocked(active: AccountScopedStats) {
-        _registryState.value = active.registryState.value
-        _hourlyState.value = active.hourlyState.value
-    }
-
-    internal fun resetForTest() {
-        synchronized(lock) {
-            manager = null
-            _registryState.value = AccountRegistrySnapshot()
-            _hourlyState.value = FishingHourlySnapshot.EMPTY
         }
     }
 }

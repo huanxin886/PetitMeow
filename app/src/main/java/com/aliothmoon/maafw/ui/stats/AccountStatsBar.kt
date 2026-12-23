@@ -21,26 +21,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,8 +132,10 @@ internal fun AccountSwitcherBar(
     if (!registry.multiAccountEnabled) return
 
     var pickerExpanded by remember { mutableStateOf(false) }
-    var renamingTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    var editingTargetKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingTarget = remember(editingTargetKey, registry.accounts) {
+        editingTargetKey?.let { key -> registry.accounts.firstOrNull { it.accountKey == key } }
+    }
     var removeStepOneTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
     var removeStepTwoTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
 
@@ -221,20 +217,10 @@ internal fun AccountSwitcherBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PersonOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                AccountAvatarBadge(
+                    entry = activeItem.entry,
+                    size = 34.dp,
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -269,13 +255,10 @@ internal fun AccountSwitcherBar(
                     activeItem.entry?.let { editable ->
                         AccountLinearActionButton(
                             icon = Icons.Outlined.Edit,
-                            contentDescription = stringResource(R.string.account_rename_action),
+                            contentDescription = stringResource(R.string.account_edit_action),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             enabled = true,
-                            onClick = {
-                                renameInput = editable.alias
-                                renamingTarget = editable
-                            },
+                            onClick = { editingTargetKey = editable.accountKey },
                         )
                     }
                     activeItem.removableTarget?.let { removable ->
@@ -402,34 +385,11 @@ internal fun AccountSwitcherBar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isSelected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant
-                                                },
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSelected) {
-                                                Icons.Outlined.Check
-                                            } else {
-                                                Icons.Outlined.PersonOutline
-                                            },
-                                            contentDescription = null,
-                                            tint = if (isSelected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
+                                    AccountAvatarBadge(
+                                        entry = item.entry,
+                                        size = 28.dp,
+                                        selectedOverlay = isSelected,
+                                    )
 
                                     Row(
                                         modifier = Modifier.weight(1f),
@@ -458,13 +418,12 @@ internal fun AccountSwitcherBar(
                                         item.entry?.let { editable ->
                                             AccountLinearActionButton(
                                                 icon = Icons.Outlined.Edit,
-                                                contentDescription = stringResource(R.string.account_rename_action),
+                                                contentDescription = stringResource(R.string.account_edit_action),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 enabled = true,
                                                 onClick = {
                                                     pickerExpanded = false
-                                                    renameInput = editable.alias
-                                                    renamingTarget = editable
+                                                    editingTargetKey = editable.accountKey
                                                 },
                                             )
                                         }
@@ -491,34 +450,11 @@ internal fun AccountSwitcherBar(
         }
     }
 
-    // 重命名弹窗
-    renamingTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renamingTarget = null },
-            title = { Text(text = stringResource(R.string.account_rename_dialog_title)) },
-            text = {
-                OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { if (it.length <= 24) renameInput = it },
-                    singleLine = true,
-                    label = { Text(text = stringResource(R.string.account_rename_placeholder)) },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        AccountScopedStatsBus.renameAccount(target.accountKey, renameInput)
-                        renamingTarget = null
-                    },
-                ) {
-                    Text(text = stringResource(R.string.common_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingTarget = null }) {
-                    Text(text = stringResource(R.string.dialog_cancel))
-                }
-            },
+    // 修改账号弹窗（头像 + 名称）
+    editingTarget?.let { target ->
+        AccountEditDialog(
+            entry = target,
+            onDismiss = { editingTargetKey = null },
         )
     }
 

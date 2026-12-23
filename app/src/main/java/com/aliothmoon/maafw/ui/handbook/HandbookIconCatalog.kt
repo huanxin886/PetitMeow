@@ -49,6 +49,7 @@ class HandbookIconCatalog(
     private val stripChars: List<String> = emptyList(),
     private val seedSuffix: String = "",
     private val flowerSpecials: Map<String, String> = emptyMap(),
+    val accountAvatarPresets: List<String> = emptyList(),
 ) {
     val iconCount: Int get() = paths.size
 
@@ -245,6 +246,14 @@ class HandbookIconCatalog(
                 }
             }
 
+            val accountAvatarPresets = if (isStructured) {
+                readStringList(root["accountAvatarPresets"] as? JsonArray)
+                    .filter { it in validPaths }
+                    .distinct()
+            } else {
+                emptyList()
+            }
+
             return HandbookIconCatalog(
                 baseUrl = baseUrl,
                 paths = validPaths,
@@ -253,6 +262,7 @@ class HandbookIconCatalog(
                 stripChars = stripChars,
                 seedSuffix = seedSuffix,
                 flowerSpecials = flowerSpecials,
+                accountAvatarPresets = accountAvatarPresets,
             )
         }
 
