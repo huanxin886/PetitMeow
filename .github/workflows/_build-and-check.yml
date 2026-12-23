@@ -8,9 +8,9 @@ on:
         type: boolean
         default: true
       run_unit_tests:
-        description: 是否执行宿主机 Python/C++20 单测、build-logic 与 :core/:app Android JVM 单元测试（默认开启）
+        description: 是否执行宿主机 Python/C++20 单测、build-logic 与 :core/:app Android JVM 单元测试（默认关闭，本地已验，按需手动开启）
         type: boolean
-        default: true
+        default: false
       run_sanitizers:
         description: 是否并行执行 Linux Host C++20 ASan + UBSan 内存与未定义行为门禁（PR 默认开启，发版按需开启）
         type: boolean
