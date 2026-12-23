@@ -113,7 +113,7 @@ void center_camera_yaw_only(TaskContext& ctx,
                             double& io_total_cam_dx,
                             double max_total_cam_dx = 260.0,
                             int max_iters = 2,
-                            CastStrategy cast_strategy = CastStrategy::V034Classic);
+                            CastStrategy cast_strategy = CastStrategy::V040Adaptive);
 
 struct FixedRecenterResult {
     bool attempted = false;

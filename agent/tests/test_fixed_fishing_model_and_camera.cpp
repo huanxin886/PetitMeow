@@ -965,18 +965,18 @@ PETIT_TEST(FixedFishingPostCatchRecenterWaterYawAndPitchSignedAndBounded) {
     }
 }
 
-// 用例 7：默认抛竿策略严格为 v034_classic；Clamped 重瞄仅用纯右侧 drag_camera，全程 0 左摇杆位移。
-PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetry) {
+// 用例 7：默认抛竿策略为 v040_adaptive；Clamped 重瞄仅用纯右侧 drag_camera，全程 0 左摇杆位移。
+PETIT_TEST(FixedFishingCastStrategyDefaultsV040AdaptiveAndZeroLeftStickInClampedRetry) {
     // 配置契约校验
     const auto def_cfg = petit::FixedFishingConfig::from_json("{}");
-    EXPECT_EQ(def_cfg.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(def_cfg.cast_strategy, petit::CastStrategy::V040Adaptive);
     EXPECT_TRUE(def_cfg.auto_aim);
     EXPECT_TRUE(def_cfg.require_fish_shadow);
     EXPECT_TRUE(def_cfg.recenter_water_after_catch);
     EXPECT_NEAR(def_cfg.recenter_tol_norm, 0.045, 1e-6);
 
     const auto off_cfg = petit::FixedFishingConfig::from_json(R"({"auto_aim":false})");
-    EXPECT_EQ(off_cfg.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(off_cfg.cast_strategy, petit::CastStrategy::V040Adaptive);
     EXPECT_FALSE(off_cfg.auto_aim);
     EXPECT_FALSE(off_cfg.require_fish_shadow);
     EXPECT_FALSE(off_cfg.recenter_water_after_catch);

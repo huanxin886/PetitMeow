@@ -81,7 +81,7 @@ class PondRoutePlanTest {
             val p = parameters(plan(preset, hd))
             assertEquals("white_line", p.getValue("route_material").jsonPrimitive.content)
             assertEquals("07:00-16:00", p.getValue("sun_hours").jsonPrimitive.content)
-            assertEquals("v034_classic", p.getValue("cast_strategy").jsonPrimitive.content)
+            assertEquals("v040_adaptive", p.getValue("cast_strategy").jsonPrimitive.content)
             assertEquals("20", p.getValue("max_catches").jsonPrimitive.content)
             assertEquals("true", p.getValue("enable_sprint").jsonPrimitive.content)
             assertEquals("false", p.getValue("nn_white_line_fast_path").jsonPrimitive.content)
@@ -151,7 +151,7 @@ class PondRoutePlanTest {
             pondPlan(mapOf("PondFish_TargetQuality" to OptionValue.SingleCase("gold_priority")), hd = false),
         )
         assertEquals("gold_priority", gpParam.getValue("target_quality").jsonPrimitive.content)
-        assertEquals("v034_classic", gpParam.getValue("cast_strategy").jsonPrimitive.content)
+        assertEquals("v040_adaptive", gpParam.getValue("cast_strategy").jsonPrimitive.content)
     }
 
     @Test

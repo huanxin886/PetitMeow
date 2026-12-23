@@ -341,7 +341,7 @@ struct FixedFishingConfig {
     double recenter_tol_norm = 0.045; // [0.02, 0.25] 钓后回正水面质心归一化容差（约水平 ±58px@720p）
     std::string target_quality = "all";
     bool use_onnx = true;
-    CastStrategy cast_strategy = CastStrategy::V034Classic;
+    CastStrategy cast_strategy = CastStrategy::V040Adaptive;
     int max_eat_attempts = kMaxEatAttempts;
     double initial_lift_hold_s = 1.10;
     double idle_confirm_min_s = 0.80;

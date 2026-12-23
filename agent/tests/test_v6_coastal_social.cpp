@@ -1650,7 +1650,8 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
 
         const auto ar = petit::aim_and_cast_reticle_guarded(
             ctx, {500, 320}, 0.20, 0.08, /*strict_hit=*/false, /*cancel_down=*/true,
-            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0),
+            petit::CastStrategy::V034Classic);
         EXPECT_TRUE(ar.cast_released);
         // 圈与鱼心重合且仍是 miss 时必须冻结手指，低速前视不能再把圈推离鱼身。
         EXPECT_TRUE(tb.moves.empty());
@@ -1696,7 +1697,8 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
 
         const auto ar = petit::aim_and_cast_reticle_guarded(
             ctx, {500, 320}, 0.20, 0.12, /*strict_hit=*/false, /*cancel_down=*/true,
-            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0),
+            petit::CastStrategy::V034Classic);
         EXPECT_TRUE(ar.cast_released);
         // 9px 已在 12px 冻结区内：保持手指不动，等分类器复检而不是叠加前视。
         EXPECT_TRUE(tb.moves.empty());
@@ -1742,7 +1744,8 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
 
         const auto ar = petit::aim_and_cast_reticle_guarded(
             ctx, {500, 320}, 0.20, 0.12, /*strict_hit=*/false, /*cancel_down=*/true,
-            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0),
+            petit::CastStrategy::V034Classic);
         EXPECT_TRUE(ar.cast_released);
         bool saw_reseeded_telemetry = false;
         for (const auto& l : logs) {

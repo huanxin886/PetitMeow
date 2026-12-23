@@ -2243,7 +2243,7 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
 
     const auto res = petit::aim_and_cast_reticle_guarded(
         ctx, {735, 328}, 0.20, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
-        petit::OceanSide::None, false, {}, live_fish);
+        petit::OceanSide::None, false, {}, live_fish, std::nullopt, petit::CastStrategy::V034Classic);
     EXPECT_TRUE(res.hit_fish);
     EXPECT_TRUE(res.cast_released);
     EXPECT_EQ(res.status, petit::AimCastStatus::HitCast);
@@ -2271,7 +2271,7 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
         ctx2.vision = &vb;
         const auto res2 = petit::aim_and_cast_reticle_guarded(
             ctx2, {735, 328}, 0.20, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
-            petit::OceanSide::None, false, {}, live_fish);
+            petit::OceanSide::None, false, {}, live_fish, std::nullopt, petit::CastStrategy::V034Classic);
         EXPECT_TRUE(res2.hit_fish);
         EXPECT_TRUE(res2.cast_released);
         EXPECT_EQ(idx2, 4);
@@ -2333,7 +2333,7 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
         ctx4.vision = &vb;
         const auto res4 = petit::aim_and_cast_reticle_guarded(
             ctx4, {735, 328}, 0.20, 5.0, /*strict_hit=*/true, /*cancel_down=*/true,
-            petit::OceanSide::None, false, {}, empty_live_fish);
+            petit::OceanSide::None, false, {}, empty_live_fish, std::nullopt, petit::CastStrategy::V034Classic);
         EXPECT_FALSE(res4.clamped);
         EXPECT_FALSE(res4.hit_fish);
         EXPECT_FALSE(res4.cast_released);
@@ -3014,14 +3014,15 @@ petit::BobberHit make_ai_bobber_hit(petit::BobberState st,
 
 } // namespace
 
-// 15. 抛竿策略枚举解析、默认 v034_classic、S1 严格枚举校验与 16 键黄金 semanticHash 零漂移。
-PETIT_TEST(CastStrategyParseValidationAndDefaultV034Classic) {
-    EXPECT_EQ(petit::FixedFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::PatrolFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
+// 15. 抛竿策略枚举解析、默认 v040_adaptive、S1 严格枚举校验与 16 键黄金 semanticHash 零漂移。
+PETIT_TEST(CastStrategyParseValidationAndDefaultV040Adaptive) {
+    EXPECT_EQ(petit::FixedFishingConfig{}.cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::PatrolFishingConfig{}.cast_strategy, petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::V034Classic)), std::string("v034_classic"));
     EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::MobileRefined)), std::string("mobile_refined"));
     EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::CenterRecheck)), std::string("center_recheck"));
     EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::FlickCast)), std::string("flick_cast"));
+    EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::V040Adaptive)), std::string("v040_adaptive"));
 
     petit::CastStrategy parsed = petit::CastStrategy::MobileRefined;
     EXPECT_TRUE(petit::try_parse_cast_strategy("v034_classic", parsed));
@@ -3032,6 +3033,8 @@ PETIT_TEST(CastStrategyParseValidationAndDefaultV034Classic) {
     EXPECT_EQ(parsed, petit::CastStrategy::CenterRecheck);
     EXPECT_TRUE(petit::try_parse_cast_strategy("flick_cast", parsed));
     EXPECT_EQ(parsed, petit::CastStrategy::FlickCast);
+    EXPECT_TRUE(petit::try_parse_cast_strategy("v040_adaptive", parsed));
+    EXPECT_EQ(parsed, petit::CastStrategy::V040Adaptive);
     // 严格模式拒绝大写、空白与未知枚举；宽松模式支持去空白大小写归一化。
     EXPECT_FALSE(petit::try_parse_cast_strategy("V034_CLASSIC", parsed, false));
     EXPECT_FALSE(petit::try_parse_cast_strategy(" flick_cast ", parsed, false));
@@ -3040,24 +3043,25 @@ PETIT_TEST(CastStrategyParseValidationAndDefaultV034Classic) {
     EXPECT_EQ(parsed, petit::CastStrategy::FlickCast);
     EXPECT_FALSE(petit::try_parse_cast_strategy("invalid_mode", parsed, true));
 
-    // PatrolFishingConfig::from_json 缺省与 4 策略解析
-    EXPECT_EQ(petit::PatrolFishingConfig::from_json("").cast_strategy, petit::CastStrategy::V034Classic);
+    // PatrolFishingConfig::from_json 缺省与策略解析
+    EXPECT_EQ(petit::PatrolFishingConfig::from_json("").cast_strategy, petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(petit::PatrolFishingConfig::from_json(R"({"patrol_only":false})").cast_strategy,
-              petit::CastStrategy::V034Classic);
+              petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(petit::PatrolFishingConfig::from_json(R"({"cast_strategy":"flick_cast"})").cast_strategy,
               petit::CastStrategy::FlickCast);
 
-    // S1 校验：缺省与 4 个合法 cast_strategy 的 16 键 semanticHash 必须逐字节保持完全一致
+    // S1 校验：缺省与合法 cast_strategy 的 16 键 semanticHash 必须逐字节保持完全一致
     const auto base = petit::parse_and_validate_patrol_fishing_config(
         R"({"patrol_only":false,"use_map":true,"continuous_sprint":true,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true})");
     EXPECT_TRUE(base.ok);
-    EXPECT_EQ(base.config.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(base.config.cast_strategy, petit::CastStrategy::V040Adaptive);
 
-    const std::array<std::pair<const char*, petit::CastStrategy>, 4> valid_cases = {{
+    const std::array<std::pair<const char*, petit::CastStrategy>, 5> valid_cases = {{
         {"v034_classic", petit::CastStrategy::V034Classic},
         {"mobile_refined", petit::CastStrategy::MobileRefined},
         {"center_recheck", petit::CastStrategy::CenterRecheck},
         {"flick_cast", petit::CastStrategy::FlickCast},
+        {"v040_adaptive", petit::CastStrategy::V040Adaptive},
     }};
     for (const auto& [name, expected] : valid_cases) {
         const std::string json =

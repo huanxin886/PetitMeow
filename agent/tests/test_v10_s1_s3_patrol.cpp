@@ -448,7 +448,10 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(param != nullptr && param->is_object());
     EXPECT_TRUE(param->find("patrol_only") != nullptr && param->find("patrol_only")->is_bool());
     EXPECT_FALSE(param->find("patrol_only")->as_bool(true));
-    EXPECT_TRUE(param->find("use_map")->as_bool(false));
+    EXPECT_FALSE(param->find("use_map")->as_bool(true));
+    EXPECT_FALSE(param->find("use_cached_map")->as_bool(true));
+    EXPECT_FALSE(param->find("auto_nav_to_coast")->as_bool(true));
+    EXPECT_EQ(param->find("cast_strategy")->as_string(), std::string("v040_adaptive"));
     EXPECT_TRUE(param->find("continuous_sprint") != nullptr && param->find("continuous_sprint")->is_bool());
     EXPECT_TRUE(param->find("continuous_sprint")->as_bool(false));
 
@@ -462,7 +465,7 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
 
     const JsonValue* opt_um = options->find("CoastalFish_UseMap");
     EXPECT_TRUE(opt_um != nullptr && opt_um->is_object());
-    EXPECT_EQ(opt_um->find("default_case")->as_string(), std::string("on"));
+    EXPECT_EQ(opt_um->find("default_case")->as_string(), std::string("off"));
     const JsonValue* um_cases = opt_um->find("cases");
     EXPECT_TRUE(um_cases != nullptr && um_cases->is_array());
     bool found_off_false = false;
@@ -520,7 +523,10 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
                     EXPECT_TRUE(topt != nullptr && topt->is_object());
                     if (pname == "CoastalFishing") {
                         EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("off"));
-                        EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("on"));
+                        EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("off"));
+                        EXPECT_EQ(topt->find("CoastalFish_AutoNavToCoast")->as_string(), std::string("off"));
+                        EXPECT_EQ(topt->find("CoastalFish_UseCachedMap")->as_string(), std::string("off"));
+                        EXPECT_EQ(topt->find("CoastalFish_CastStrategy")->as_string(), std::string("v040_adaptive"));
                         EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("smart"));
                         saw_coastal_preset_locked = true;
                     } else if (pname == "CoastalPatrolAcceptance") {

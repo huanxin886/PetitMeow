@@ -606,7 +606,7 @@ object PiPipelineDeepMerger {
             }
         }
 
-        // 抛竿策略为增量可选键：缺省按 C++ 默认 v034_classic 放行；存在时严格校验类型与枚举，不改动 16 键黄金语义子集
+        // 抛竿策略为增量可选键：缺省按 C++ 默认 v040_adaptive 放行；存在时严格校验类型与枚举，不改动 16 键黄金语义子集
         if ("cast_strategy" in requestedClean) {
             val rawCastStrategy = parseStrictString(requestedClean["cast_strategy"])
                 ?: return rejected(

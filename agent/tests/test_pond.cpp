@@ -189,7 +189,7 @@ PETIT_TEST(PondConfigClearsSprintModeAndParsesSunHoursM02) {
     EXPECT_EQ(defaults.route_material, "white_line");
     EXPECT_EQ(defaults.sunrise, 420);
     EXPECT_EQ(defaults.sunset, 960);
-    EXPECT_EQ(defaults.fishing.cast_strategy, CastStrategy::V034Classic);
+    EXPECT_EQ(defaults.fishing.cast_strategy, CastStrategy::V040Adaptive);
     EXPECT_NEAR(defaults.fishing.bite_timeout_s, 20.0, 1e-9);
     EXPECT_NEAR(defaults.fishing.reel_timeout_s, 60.0, 1e-9);
     EXPECT_EQ(defaults.fishing.effective_sprint_mode(), PatrolSprintMode::Off);
@@ -2316,7 +2316,7 @@ PETIT_TEST(PondStartupAndPostFishingAutoLockTopDownPitch) {
 
         const auto res = run_pond_fishing(
             f.ctx, PondFishingConfig::from_json(
-                       R"({"patrol_minutes":5,"use_onnx":true,"auto_eat":false,"post_fish_pitch_passes":3})"));
+                       R"({"patrol_minutes":5,"use_onnx":true,"auto_eat":false,"cast_strategy":"v034_classic","post_fish_pitch_passes":3})"));
         EXPECT_TRUE(res.ok);
         EXPECT_TRUE(res.fish_sighted >= 1);
         EXPECT_TRUE(res.casts_attempted >= 1);

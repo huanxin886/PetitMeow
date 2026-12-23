@@ -868,7 +868,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint=off"))
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint_mode=off"))
 
-        // 常规 CoastalFishing 预设在历史 remembered=on/off 下仍保持 patrol_only=false, use_map=true, sprint_mode=smart, continuous_sprint=true
+        // 常规 CoastalFishing 预设在历史 remembered=on/off 下仍保持 patrol_only=false, use_map=false（默认纯海岸视觉）, sprint_mode=smart, continuous_sprint=true
         val poisonedRememberedForRegular = mapOf(
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
@@ -892,7 +892,10 @@ class S1PatrolConfigIsolationAndBackupTest {
         val presetParam = coastalBuilt.plan.tasks.first { it.taskName == "PetitCoastalFishing" }
             .pipelineOverrides.single()["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
         assertFalse(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
-        assertTrue(presetParam["use_map"]!!.jsonPrimitive.boolean)
+        assertFalse(presetParam["use_map"]!!.jsonPrimitive.boolean)
+        assertFalse(presetParam["use_cached_map"]!!.jsonPrimitive.boolean)
+        assertFalse(presetParam["auto_nav_to_coast"]!!.jsonPrimitive.boolean)
+        assertEquals("v040_adaptive", presetParam["cast_strategy"]!!.jsonPrimitive.content)
         assertEquals("smart", presetParam["sprint_mode"]!!.jsonPrimitive.content)
         assertTrue(presetParam["continuous_sprint"]!!.jsonPrimitive.boolean)
     }

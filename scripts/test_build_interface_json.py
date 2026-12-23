@@ -224,6 +224,10 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_BiteTimeoutS",
     "BazaarFish_BiteTimeoutS",
     "Explore_EnableAutoReel",
+    # 海岸巡逻默认关闭地图定位导航、自动寻路到海边与离线地图缓存
+    "CoastalFish_UseMap",
+    "CoastalFish_AutoNavToCoast",
+    "CoastalFish_UseCachedMap",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -363,14 +367,21 @@ class TestBuildInterfaceJson(unittest.TestCase):
         )
         self.assertEqual(self.manifest_data["tasks"], {"count": 48, "groups": 8, "presets": 8, "options": 314})
 
-        # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
+        # 8 套预设：未变更 4 套与基线完全相等，4 套已升级至 4.0 默认算法 / 纯海岸视觉默认 / 碰钩声 / 白线砍树
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
         disk_presets = {p["name"]: p for p in self.disk_data["preset"]}
         self.assertEqual(list(disk_presets.keys()), list(base_presets.keys()))
-        for pname in ("DailyClaims", "CoastalPatrolAcceptance", "CoastalPickup", "ExplorationFull", "InlandLakeFishing"):
+        for pname in ("DailyClaims", "CoastalPatrolAcceptance", "CoastalPickup", "ExplorationFull"):
             self.assertEqual(disk_presets[pname], base_presets[pname], f"预设 {pname} 发生意外变更")
         self.assertEqual(disk_presets["FixedFishing"]["task"][0]["option"]["Fishing_UseKnockAudio"], "on")
-        self.assertEqual(disk_presets["CoastalFishing"]["task"][1]["option"]["CoastalFish_UseKnockAudio"], "on")
+        self.assertEqual(disk_presets["FixedFishing"]["task"][0]["option"]["Fishing_CastStrategy"], "v040_adaptive")
+        coastal_opt = disk_presets["CoastalFishing"]["task"][1]["option"]
+        self.assertEqual(coastal_opt["CoastalFish_UseKnockAudio"], "on")
+        self.assertEqual(coastal_opt["CoastalFish_CastStrategy"], "v040_adaptive")
+        self.assertEqual(coastal_opt["CoastalFish_UseMap"], "off")
+        self.assertEqual(coastal_opt["CoastalFish_AutoNavToCoast"], "off")
+        self.assertEqual(coastal_opt["CoastalFish_UseCachedMap"], "off")
+        self.assertEqual(disk_presets["InlandLakeFishing"]["task"][0]["option"]["PondFish_CastStrategy"], "v040_adaptive")
         wood_preset_opt = disk_presets["AutoWoodcutting"]["task"][0]["option"]
         self.assertEqual(wood_preset_opt["Wood_RouteStyle"], "white_line")
         self.assertEqual(wood_preset_opt["Wood_SunHours"], {"sunrise": "07:00", "sunset": "16:00"})
@@ -393,9 +404,9 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 238 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移、扩展日常拆分与黄钩咬钩图标文案清理升级）
+        # 未变更的 235 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移、扩展日常拆分、黄钩文案清理与海岸巡逻默认关闭地图升级）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 238)
+        self.assertEqual(len(unchanged_keys), 235)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 
@@ -466,7 +477,21 @@ class TestBuildInterfaceJson(unittest.TestCase):
             [c["name"] for c in disk_opts["Fishing_CastStrategy"]["cases"]],
             ["v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive"],
         )
-        self.assertEqual(disk_opts["Fishing_CastStrategy"]["default_case"], "v034_classic")
+        self.assertEqual(disk_opts["Fishing_CastStrategy"]["default_case"], "v040_adaptive")
+        self.assertEqual(disk_opts["CoastalFish_CastStrategy"]["default_case"], "v040_adaptive")
+        self.assertEqual(disk_opts["RiverFish_CastStrategy"]["default_case"], "v040_adaptive")
+        self.assertEqual(disk_opts["PondFish_CastStrategy"]["default_case"], "v040_adaptive")
+        self.assertEqual(disk_opts["BazaarFish_CastStrategy"]["default_case"], "v040_adaptive")
+        for opt_name, param_key in (
+            ("CoastalFish_UseMap", "use_map"),
+            ("CoastalFish_UseCachedMap", "use_cached_map"),
+            ("CoastalFish_AutoNavToCoast", "auto_nav_to_coast"),
+        ):
+            self.assertEqual(disk_opts[opt_name]["default_case"], "off")
+            self.assertEqual(
+                disk_opts[opt_name]["cases"][0]["pipeline_override"],
+                {"PetitCoastalFishing": {"custom_action_param": {param_key: False}}},
+            )
         self.assertEqual(
             disk_opts["Fishing_CastStrategy"]["cases"][-1]["pipeline_override"],
             {"PetitFixedFishing": {"custom_action_param": {"cast_strategy": "v040_adaptive"}}},

@@ -411,7 +411,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const ImageView& canal_mask_small = {},
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {},
     std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
-    CastStrategy cast_strategy = CastStrategy::V034Classic,
+    CastStrategy cast_strategy = CastStrategy::V040Adaptive,
     const LocalFishDetectFn& local_fish_detect_fn = {},
     const std::function<bool(const ImageView&, Point)>& authorize_release = {},
     bool use_onnx = true,
@@ -563,7 +563,7 @@ struct PatrolFishingConfig {
     double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
     std::string patrol_mode = "loop";  // "loop" | "one_way"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
-    CastStrategy cast_strategy = CastStrategy::V034Classic;
+    CastStrategy cast_strategy = CastStrategy::V040Adaptive;
     bool motion_lead = false;            // #884 甩狙 2.0 鱼影运动预判开关（默认关闭）
     bool auto_calibrate_reticle = true;  // #887 独立标定瞄准首次自动标定开关（默认开启）
     bool reticle_motion_lead = true;     // #887 独立标定瞄准移动鱼影提前量开关（默认开启）

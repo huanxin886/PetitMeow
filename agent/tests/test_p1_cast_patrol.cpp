@@ -337,13 +337,13 @@ PETIT_TEST(cast_536_consecutive_two_overshoot_degrades_to_segmented_aim) {
     EXPECT_EQ(petit::detail::get_flick_overshoots_for_test(), 0);
 }
 
-PETIT_TEST(cast_default_strategy_remains_v034_classic_across_all_fishing_tasks) {
-    EXPECT_EQ(petit::FixedFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::FixedFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::PatrolFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::PatrolFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::PondFishingConfig{}.fishing.cast_strategy, petit::CastStrategy::V034Classic);
-    EXPECT_EQ(petit::PondFishingConfig::from_json("{}").fishing.cast_strategy, petit::CastStrategy::V034Classic);
+PETIT_TEST(cast_default_strategy_defaults_v040_adaptive_across_all_fishing_tasks) {
+    EXPECT_EQ(petit::FixedFishingConfig{}.cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::PatrolFishingConfig{}.cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::PatrolFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::PondFishingConfig{}.fishing.cast_strategy, petit::CastStrategy::V040Adaptive);
+    EXPECT_EQ(petit::PondFishingConfig::from_json("{}").fishing.cast_strategy, petit::CastStrategy::V040Adaptive);
 }
 
 PETIT_TEST(route_recast_603_tracks_approach_and_expires_bounded) {
@@ -1281,7 +1281,8 @@ PETIT_TEST(fishing_cast_b4_cancel_move_reject_and_non_pond_stop_before_up) {
 
         const auto ar = petit::aim_and_cast_reticle_guarded(
             ctx, {640, 300}, 0.35, 0.4, /*strict_hit=*/true, /*cancel_down=*/true,
-            petit::OceanSide::None, /*guard_competitor=*/false, {});
+            petit::OceanSide::None, /*guard_competitor=*/false, {}, {}, std::nullopt,
+            petit::CastStrategy::V034Classic);
         EXPECT_TRUE(ar.cancelled);
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);

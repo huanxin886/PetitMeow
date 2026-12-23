@@ -351,13 +351,12 @@
   "CoastalFish_UseMap": {
     "$kind": "switch",
     "label": "使用地图定位导航",
-    "description": "开启时使用离线地图缓存与大地图辅助返海和校位；关闭后全程采用纯海岸视觉识别巡逻，绝不打开大地图。",
+    "description": "默认关闭（全程采用纯海岸视觉识别巡逻，绝不打开大地图）；开启后使用离线地图缓存与大地图辅助返海和校位。",
     "node": "PetitCoastalFishing",
     "param": "use_map",
-    "labels": [
-      "开启（地图辅助定位）",
-      "关闭（纯海岸视觉识别，零开图）"
-    ]
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认，纯海岸视觉识别，零开图）", "开启（地图辅助定位）"]
   },
   "CoastalFish_ContinuousSprint": {
     "$kind": "select",
@@ -412,15 +411,19 @@
   },
   "CoastalFish_AutoNavToCoast": {
     "$use": "auto_nav_to_coast",
-    "$vars": {
-      "node": "PetitCoastalFishing"
-    }
+    "$vars": { "node": "PetitCoastalFishing" },
+    "description": "默认关闭（假定已在海边直接巡逻）；开启后支持从岛上任意位置启动，先自动导航至海岸线再开始巡逻海钓（需同时开启地图定位导航）。",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认，假定已在海边）", "开启（不在海边先自动寻路）"]
   },
   "CoastalFish_UseCachedMap": {
     "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitCoastalFishing"
-    }
+    "$vars": { "node": "PetitCoastalFishing" },
+    "description": "默认关闭（仅纯视觉巡逻）；开启后优先复用当前岛屿离线导航图辅助返海与脱困，无缓存时自动降级为纯视觉。",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认，仅纯视觉）", "开启（离线地图缓存导航）"]
   },
   "CoastalFish_TargetQuality": {
     "$use": "fishing_target_quality",

@@ -425,7 +425,7 @@
       "name": "PetitCoastalFishing",
       "entry": "PetitCoastalFishing",
       "label": "海岸巡逻海钓",
-      "description": "支持从岛上任意位置启动（不在海边时先自动前往海边，抵达海岸后切回电脑端纯视觉与 ONNX 巡海算法）：采用 2D 等高线纯追踪与多光照水域分割，沿海岸往返巡逻、瞄准鱼影抛竿收线，遇木桥或礁石自动绕行与掉头，并支持自动领取右上角络米足迹与自定义停机。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+      "description": "站在海岸边启动，默认纯海岸视觉与 ONNX 巡海（零开图，如需从岛上任意位置先自动前往海边可在选项中开启地图导航）：采用 2D 等高线纯追踪与多光照水域分割，沿海岸往返巡逻、瞄准鱼影抛竿收线，遇木桥或礁石自动绕行与掉头，并支持自动领取右上角络米足迹与自定义停机。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
       "group": [
         "periodic"
       ],
@@ -2049,12 +2049,12 @@
     "Fishing_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
-      "default_case": "v034_classic",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）",
+          "label": "0.3.4 经典算法",
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -2109,7 +2109,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应",
+          "label": "4.0 全时段自适应（默认）",
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -2795,12 +2795,12 @@
     "CoastalFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
-      "default_case": "v034_classic",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）",
+          "label": "0.3.4 经典算法",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -2877,7 +2877,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应",
+          "label": "4.0 全时段自适应（默认）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -3563,12 +3563,12 @@
     "RiverFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
-      "default_case": "v034_classic",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）",
+          "label": "0.3.4 经典算法",
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -3623,7 +3623,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应",
+          "label": "4.0 全时段自适应（默认）",
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -4309,12 +4309,12 @@
     "PondFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
-      "default_case": "v034_classic",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）",
+          "label": "0.3.4 经典算法",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -4391,7 +4391,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应",
+          "label": "4.0 全时段自适应（默认）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -5077,12 +5077,12 @@
     "BazaarFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
-      "default_case": "v034_classic",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）",
+          "label": "0.3.4 经典算法",
           "pipeline_override": {
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
@@ -5137,7 +5137,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应",
+          "label": "4.0 全时段自适应（默认）",
           "pipeline_override": {
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
@@ -5661,9 +5661,20 @@
     "CoastalFish_UseMap": {
       "type": "switch",
       "label": "使用地图定位导航",
-      "description": "开启时使用离线地图缓存与大地图辅助返海和校位；关闭后全程采用纯海岸视觉识别巡逻，绝不打开大地图。",
-      "default_case": "on",
+      "description": "默认关闭（全程采用纯海岸视觉识别巡逻，绝不打开大地图）；开启后使用离线地图缓存与大地图辅助返海和校位。",
+      "default_case": "off",
       "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认，纯海岸视觉识别，零开图）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_map": false
+              }
+            }
+          }
+        },
         {
           "name": "on",
           "label": "开启（地图辅助定位）",
@@ -5671,17 +5682,6 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "use_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（纯海岸视觉识别，零开图）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "use_map": false
               }
             }
           }
@@ -5765,27 +5765,27 @@
     "CoastalFish_AutoNavToCoast": {
       "type": "switch",
       "label": "不在海边时先自动寻路到海边",
-      "description": "开启后支持从岛上任意位置启动：若当前视野不在海边，先自动导航至海岸线再开始巡逻海钓。",
-      "default_case": "on",
+      "description": "默认关闭（假定已在海边直接巡逻）；开启后支持从岛上任意位置启动，先自动导航至海岸线再开始巡逻海钓（需同时开启地图定位导航）。",
+      "default_case": "off",
       "cases": [
         {
-          "name": "on",
-          "label": "开启（一键海钓推荐）",
+          "name": "off",
+          "label": "关闭（默认，假定已在海边）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
-                "auto_nav_to_coast": true
+                "auto_nav_to_coast": false
               }
             }
           }
         },
         {
-          "name": "off",
-          "label": "关闭（假定已在海边）",
+          "name": "on",
+          "label": "开启（不在海边先自动寻路）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
-                "auto_nav_to_coast": false
+                "auto_nav_to_coast": true
               }
             }
           }
@@ -5795,27 +5795,27 @@
     "CoastalFish_UseCachedMap": {
       "type": "switch",
       "label": "使用离线岛屿地图缓存导航",
-      "description": "优先复用当前岛屿离线导航图辅助返海、区域过滤与脱困；无缓存时自动静默降级为纯视觉巡逻。",
-      "default_case": "on",
+      "description": "默认关闭（仅纯视觉巡逻）；开启后优先复用当前岛屿离线导航图辅助返海与脱困，无缓存时自动降级为纯视觉。",
+      "default_case": "off",
       "cases": [
         {
-          "name": "on",
-          "label": "开启（推荐）",
+          "name": "off",
+          "label": "关闭（默认，仅纯视觉）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
-                "use_cached_map": true
+                "use_cached_map": false
               }
             }
           }
         },
         {
-          "name": "off",
-          "label": "关闭（仅纯视觉）",
+          "name": "on",
+          "label": "开启（离线地图缓存导航）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
-                "use_cached_map": false
+                "use_cached_map": true
               }
             }
           }
@@ -12244,7 +12244,7 @@
             "Fishing_AutoAim": "on",
             "Fishing_RequireFishShadow": "on",
             "Fishing_PostCatchRecenterWater": "on",
-            "Fishing_CastStrategy": "v034_classic",
+            "Fishing_CastStrategy": "v040_adaptive",
             "Fishing_TargetQuality": "all",
             "Fishing_UseOnnx": "on",
             "Fishing_AutoEat": "on",
@@ -12267,7 +12267,7 @@
     {
       "name": "CoastalFishing",
       "label": "海岸巡逻海钓",
-      "description": "支持从岛上任意位置一键开钓（默认 20 条、15 分钟往返巡逻）：不在海边时先自动寻路前往海岸，再以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+      "description": "默认 20 条、15 分钟纯海岸视觉往返巡逻（默认关闭地图寻路/离线地图/自动寻路到海边，使用 4.0 全时段自适应算法）：以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
       "controller": [
         "petit_android"
       ],
@@ -12291,13 +12291,13 @@
           "option": {
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "off",
-            "CoastalFish_UseMap": "on",
+            "CoastalFish_UseMap": "off",
             "CoastalFish_ContinuousSprint": "smart",
             "CoastalFish_ShoreMode": "contour_2d",
-            "CoastalFish_AutoNavToCoast": "on",
-            "CoastalFish_UseCachedMap": "on",
+            "CoastalFish_AutoNavToCoast": "off",
+            "CoastalFish_UseCachedMap": "off",
             "CoastalFish_TargetQuality": "all",
-            "CoastalFish_CastStrategy": "v034_classic",
+            "CoastalFish_CastStrategy": "v040_adaptive",
             "CoastalFish_AutoEat": "on",
             "CoastalFish_OcrCatchName": "on",
             "CoastalFish_GentleRedline": "on",
@@ -12499,7 +12499,7 @@
           "name": "PetitInlandLakeFishing",
           "enabled": true,
           "option": {
-            "PondFish_CastStrategy": "v034_classic",
+            "PondFish_CastStrategy": "v040_adaptive",
             "PondFish_MaxCatches": {
               "max_catches": "20"
             },

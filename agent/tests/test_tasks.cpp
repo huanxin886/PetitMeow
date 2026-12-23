@@ -1593,10 +1593,10 @@ PETIT_TEST(SafeEatGuardedReleasesActiveContactsBeforePreCheck) {
 }
 
 PETIT_TEST(V034ClassicReelImmediateHoldOnBite) {
-    // 1. FixedFishingConfig::from_json 默认解析为 V034Classic，并正确解析全部 4 套抛竿策略。
-    EXPECT_EQ(petit::FixedFishingConfig::from_json("").cast_strategy, petit::CastStrategy::V034Classic);
+    // 1. FixedFishingConfig::from_json 默认解析为 V040Adaptive，并正确解析全部抛竿策略。
+    EXPECT_EQ(petit::FixedFishingConfig::from_json("").cast_strategy, petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"max_casts":5})").cast_strategy,
-              petit::CastStrategy::V034Classic);
+              petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"v034_classic"})").cast_strategy,
               petit::CastStrategy::V034Classic);
     EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"mobile_refined"})").cast_strategy,
@@ -1605,8 +1605,10 @@ PETIT_TEST(V034ClassicReelImmediateHoldOnBite) {
               petit::CastStrategy::CenterRecheck);
     EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"flick_cast"})").cast_strategy,
               petit::CastStrategy::FlickCast);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"v040_adaptive"})").cast_strategy,
+              petit::CastStrategy::V040Adaptive);
     EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"unknown"})").cast_strategy,
-              petit::CastStrategy::V034Classic);
+              petit::CastStrategy::V040Adaptive);
 
     // 2. 对比 V034Classic 与 MobileRefined 在 run_reel_loop 首帧的触控时序：
     //    - V034Classic：t=0 即刻 ensure_hold() 保持 contact 0 按下，首帧抓帧时 pressed[0]==true 且时间未插入 115ms 放指空窗；
@@ -1677,11 +1679,11 @@ PETIT_TEST(V034ClassicReelImmediateHoldOnBite) {
 }
 
 PETIT_TEST(FishingTimeoutSplit20s60sAndPatrolS1HashInvariance) {
-    // 1. 默认值统一对齐主人定稿：等咬 20s [8, 40]，拉鱼 60s [15, 120]，抛竿策略保持 v034_classic。
+    // 1. 默认值对齐：等咬 20s [8, 40]，拉鱼 60s [15, 120]，抛竿策略默认 v040_adaptive。
     const petit::FixedFishingConfig f_def{};
     EXPECT_NEAR(f_def.bite_timeout_s, 20.0, 1e-9);
     EXPECT_NEAR(f_def.reel_timeout_s, 60.0, 1e-9);
-    EXPECT_EQ(f_def.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(f_def.cast_strategy, petit::CastStrategy::V040Adaptive);
 
     const auto f_clamped = petit::FixedFishingConfig::from_json(R"({"bite_timeout_s":3,"reel_timeout_s":150})");
     EXPECT_NEAR(f_clamped.bite_timeout_s, 8.0, 1e-9);
@@ -1700,7 +1702,7 @@ PETIT_TEST(FishingTimeoutSplit20s60sAndPatrolS1HashInvariance) {
     const petit::PatrolFishingConfig p_def{};
     EXPECT_NEAR(p_def.bite_timeout_s, 20.0, 1e-9);
     EXPECT_NEAR(p_def.reel_timeout_s, 60.0, 1e-9);
-    EXPECT_EQ(p_def.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(p_def.cast_strategy, petit::CastStrategy::V040Adaptive);
 
     const auto p_parsed = petit::PatrolFishingConfig::from_json(R"({"bite_timeout_s":28,"reel_timeout_s":105})");
     EXPECT_NEAR(p_parsed.bite_timeout_s, 28.0, 1e-9);

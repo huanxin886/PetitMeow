@@ -111,7 +111,7 @@
           "Fishing_AutoAim": "on",
           "Fishing_RequireFishShadow": "on",
           "Fishing_PostCatchRecenterWater": "on",
-          "Fishing_CastStrategy": "v034_classic",
+          "Fishing_CastStrategy": "v040_adaptive",
           "Fishing_TargetQuality": "all",
           "Fishing_UseOnnx": "on",
           "Fishing_AutoEat": "on",
@@ -134,7 +134,7 @@
   {
     "name": "CoastalFishing",
     "label": "海岸巡逻海钓",
-    "description": "支持从岛上任意位置一键开钓（默认 20 条、15 分钟往返巡逻）：不在海边时先自动寻路前往海岸，再以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "description": "默认 20 条、15 分钟纯海岸视觉往返巡逻（默认关闭地图寻路/离线地图/自动寻路到海边，使用 4.0 全时段自适应算法）：以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
     "controller": [
       "petit_android"
     ],
@@ -158,13 +158,13 @@
         "option": {
           "CoastalFish_PatrolMode": "loop",
           "CoastalFish_PatrolOnly": "off",
-          "CoastalFish_UseMap": "on",
+          "CoastalFish_UseMap": "off",
           "CoastalFish_ContinuousSprint": "smart",
           "CoastalFish_ShoreMode": "contour_2d",
-          "CoastalFish_AutoNavToCoast": "on",
-          "CoastalFish_UseCachedMap": "on",
+          "CoastalFish_AutoNavToCoast": "off",
+          "CoastalFish_UseCachedMap": "off",
           "CoastalFish_TargetQuality": "all",
-          "CoastalFish_CastStrategy": "v034_classic",
+          "CoastalFish_CastStrategy": "v040_adaptive",
           "CoastalFish_AutoEat": "on",
           "CoastalFish_OcrCatchName": "on",
           "CoastalFish_GentleRedline": "on",
@@ -366,7 +366,7 @@
         "name": "PetitInlandLakeFishing",
         "enabled": true,
         "option": {
-          "PondFish_CastStrategy": "v034_classic",
+          "PondFish_CastStrategy": "v040_adaptive",
           "PondFish_MaxCatches": {
             "max_catches": "20"
           },

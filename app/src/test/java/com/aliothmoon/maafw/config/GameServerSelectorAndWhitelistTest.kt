@@ -266,9 +266,9 @@ class GameServerSelectorAndWhitelistTest {
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
 
         val baseExpectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")
-        val baseExpectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "直推快瞄", "0.3.7 极速精准", "4.0 全时段自适应")
+        val baseExpectedLabels = listOf("0.3.4 经典算法", "移动精准微调", "落点复核微调", "直推快瞄", "0.3.7 极速精准", "4.0 全时段自适应（默认）")
         val coastalExpectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "adaptive_flick", "independent_reticle", "v037_fast_precise", "v040_adaptive")
-        val coastalExpectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "直推快瞄", "甩狙 2.0", "独立标定瞄准", "0.3.7 极速精准", "4.0 全时段自适应")
+        val coastalExpectedLabels = listOf("0.3.4 经典算法", "移动精准微调", "落点复核微调", "直推快瞄", "甩狙 2.0", "独立标定瞄准", "0.3.7 极速精准", "4.0 全时段自适应（默认）")
         val taskOptionPairs = listOf(
             "PetitFixedFishing" to "Fishing_CastStrategy",
             "PetitCoastalFishing" to "CoastalFish_CastStrategy",
@@ -282,14 +282,14 @@ class GameServerSelectorAndWhitelistTest {
             val opt = def.options[optionName] as? OptionDefinition.Select
             assertTrue("Option $optionName should be Select", opt != null)
             opt!!
-            assertEquals("v034_classic", opt.defaultCase)
+            assertEquals("v040_adaptive", opt.defaultCase)
             val expectedCases = if (optionName == "CoastalFish_CastStrategy") coastalExpectedCases else baseExpectedCases
             val expectedLabels = if (optionName == "CoastalFish_CastStrategy") coastalExpectedLabels else baseExpectedLabels
             assertEquals(expectedCases, opt.cases.map { it.name })
             assertEquals(expectedLabels, opt.cases.map { it.label })
 
             val baseParam = baseNodes[taskName]!!.jsonObject["custom_action_param"]!!.jsonObject
-            assertEquals("v034_classic", baseParam["cast_strategy"]!!.jsonPrimitive.content)
+            assertEquals("v040_adaptive", baseParam["cast_strategy"]!!.jsonPrimitive.content)
         }
         assertFalse(
             "PetitAutoReel must not carry cast_strategy",
@@ -323,10 +323,10 @@ class GameServerSelectorAndWhitelistTest {
         val plan = (built as RunPlanResult.Success).plan
 
         val expectedByTask = mapOf(
-            "PetitFixedFishing" to "v034_classic",
+            "PetitFixedFishing" to "v040_adaptive",
             "PetitCoastalFishing" to "flick_cast",
-            "PetitRiverFishing" to "v034_classic",
-            "PetitBazaarBridgeFishing" to "v034_classic",
+            "PetitRiverFishing" to "v040_adaptive",
+            "PetitBazaarBridgeFishing" to "v040_adaptive",
         )
         for (item in plan.tasks) {
             val effective = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
@@ -377,9 +377,12 @@ class GameServerSelectorAndWhitelistTest {
         }
 
         val fixedPresetTask = def.templates.single { it.name == "FixedFishing" }.tasks.single { it.taskName == "PetitFixedFishing" }
-        assertEquals(OptionValue.SingleCase("v034_classic"), fixedPresetTask.optionValues["Fishing_CastStrategy"])
+        assertEquals(OptionValue.SingleCase("v040_adaptive"), fixedPresetTask.optionValues["Fishing_CastStrategy"])
         val coastalPresetTask = def.templates.single { it.name == "CoastalFishing" }.tasks.single { it.taskName == "PetitCoastalFishing" }
-        assertEquals(OptionValue.SingleCase("v034_classic"), coastalPresetTask.optionValues["CoastalFish_CastStrategy"])
+        assertEquals(OptionValue.SingleCase("v040_adaptive"), coastalPresetTask.optionValues["CoastalFish_CastStrategy"])
+        assertEquals(OptionValue.SingleCase("off"), coastalPresetTask.optionValues["CoastalFish_UseMap"])
+        assertEquals(OptionValue.SingleCase("off"), coastalPresetTask.optionValues["CoastalFish_AutoNavToCoast"])
+        assertEquals(OptionValue.SingleCase("off"), coastalPresetTask.optionValues["CoastalFish_UseCachedMap"])
         val patrolAcceptanceTask = def.templates.single { it.name == "CoastalPatrolAcceptance" }.tasks.single { it.taskName == "PetitCoastalFishing" }
         assertEquals(OptionValue.SingleCase("on"), patrolAcceptanceTask.optionValues["CoastalFish_PatrolOnly"])
         assertFalse(
@@ -430,6 +433,10 @@ class GameServerSelectorAndWhitelistTest {
         assertEquals("20", effective["max_catches"]!!.jsonPrimitive.content)
         assertEquals("15", effective["patrol_minutes"]!!.jsonPrimitive.content)
         assertEquals("5", effective["no_catch_stop_minutes"]!!.jsonPrimitive.content)
+        assertEquals("v040_adaptive", effective["cast_strategy"]!!.jsonPrimitive.content)
+        assertEquals("false", effective["use_map"]!!.jsonPrimitive.content)
+        assertEquals("false", effective["use_cached_map"]!!.jsonPrimitive.content)
+        assertEquals("false", effective["auto_nav_to_coast"]!!.jsonPrimitive.content)
         val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(coastalItem.entry, effective)
         assertTrue("Expected Valid S1 config for PetitCoastalFishing, got $normalized", normalized is PiNormalizedConfigResult.Valid)
     }
@@ -482,7 +489,7 @@ class GameServerSelectorAndWhitelistTest {
                 mergedOverrides = item.pipelineOverrides,
             )!!
             assertEquals("gold_priority", effective["target_quality"]!!.jsonPrimitive.content)
-            assertEquals("v034_classic", effective["cast_strategy"]!!.jsonPrimitive.content)
+            assertEquals("v040_adaptive", effective["cast_strategy"]!!.jsonPrimitive.content)
             val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(item.entry, effective)
             assertTrue("Expected Valid S1 config for $taskName gold_priority, got $normalized", normalized is PiNormalizedConfigResult.Valid)
         }

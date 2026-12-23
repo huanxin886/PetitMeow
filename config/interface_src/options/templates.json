@@ -3,14 +3,14 @@
     "fishing_cast_strategy": {
       "$kind": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「4.0 全时段自适应」；也可按水域与触控手感切换对比「0.3.4 经典算法」「移动精准微调」「落点复核微调」「直推快瞄」或「0.3.7 极速精准」。",
       "node": "${node}",
       "param": "cast_strategy",
-      "default_case": "v034_classic",
+      "default_case": "v040_adaptive",
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）"
+          "label": "0.3.4 经典算法"
         },
         {
           "name": "mobile_refined",
@@ -30,7 +30,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应"
+          "label": "4.0 全时段自适应（默认）"
         }
       ]
     },
@@ -42,7 +42,7 @@
       "cases": [
         {
           "name": "v034_classic",
-          "label": "0.3.4 经典算法（默认）"
+          "label": "0.3.4 经典算法"
         },
         {
           "name": "mobile_refined",
@@ -70,7 +70,7 @@
         },
         {
           "name": "v040_adaptive",
-          "label": "4.0 全时段自适应"
+          "label": "4.0 全时段自适应（默认）"
         }
       ]
     },
