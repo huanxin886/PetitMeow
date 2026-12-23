@@ -401,7 +401,8 @@ internal fun outcomeColor(outcome: String, isRunning: Boolean): Color {
     return when {
         isRunning -> palette.info.content
         outcome == RunDiagnosticReport.OUTCOME_OK -> palette.success.content
-        outcome == RunDiagnosticReport.OUTCOME_FAILED -> scheme.error
+        outcome == RunDiagnosticReport.OUTCOME_FAILED ||
+            outcome == RunDiagnosticReport.OUTCOME_PARTIAL -> scheme.error
         else -> palette.warning.content
     }
 }

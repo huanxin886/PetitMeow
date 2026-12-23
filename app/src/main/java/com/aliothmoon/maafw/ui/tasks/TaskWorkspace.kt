@@ -66,6 +66,7 @@ import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
+import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -149,7 +150,8 @@ internal fun TaskWorkspace(
 
     val hasFailureResult = state.runner.latestResult is ExecutionResult.CompletedWithFailures ||
         state.runner.latestResult is ExecutionResult.Failed ||
-        latestReport?.outcome == RunDiagnosticReport.OUTCOME_FAILED
+        latestReport?.outcome == RunDiagnosticReport.OUTCOME_FAILED ||
+        latestReport?.outcome == RunDiagnosticReport.OUTCOME_PARTIAL
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -173,35 +175,39 @@ internal fun TaskWorkspace(
             onIntent = onIntent,
         )
 
+        val taskStatusLookup = remember(
+            active?.tasks,
+            locked,
+            latestReport,
+            state.runner.activeExecution?.currentTaskName,
+            state.runner.latestResult,
+        ) {
+            deriveTaskLastRunMap(
+                tasks = active?.tasks.orEmpty(),
+                runLog = runLog(),
+                running = locked,
+                latestReport = latestReport,
+                activeTaskName = state.runner.activeExecution?.currentTaskName,
+            )
+        }
+
         LiveProgressStrip(
             metricsFlow = liveMetricsState,
             running = locked,
+            activeTaskName = state.runner.activeExecution?.currentTaskName,
             activeTaskLabel = state.runner.activeExecution?.currentTaskLabel,
             completedCount = state.runner.activeExecution?.completedTaskCount ?: 0,
             totalCount = state.runner.activeExecution?.totalTaskCount ?: 0,
-            hasErrorHighlight = hasFailureResult,
-            onOpenDiagnostics = {
-                openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
+            latestResult = state.runner.latestResult,
+            latestReportOutcome = latestReport?.outcome,
+            taskStatusLookup = taskStatusLookup,
+            onOpenDiagnostics = { openErrorsTab ->
+                openDiagnostics(if (openErrorsTab) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
             },
         )
 
         // 任务列表常驻上方，运行日志固定在下方分屏/抽屉区域（不再顶替任务列表）
         if (!logOpen || !logExpandedFull) {
-            val taskStatusLookup = remember(
-                active?.tasks,
-                locked,
-                latestReport,
-                state.runner.activeExecution?.currentTaskName,
-                state.runner.latestResult,
-            ) {
-                deriveTaskLastRunMap(
-                    tasks = active?.tasks.orEmpty(),
-                    runLog = runLog(),
-                    running = locked,
-                    latestReport = latestReport,
-                    activeTaskName = state.runner.activeExecution?.currentTaskName,
-                )
-            }
             TaskWorkspaceBody(
                 logOpen = false,
                 active = active,
@@ -383,11 +389,14 @@ internal fun TaskWorkspace(
 internal fun LiveProgressStrip(
     metricsFlow: StateFlow<LiveRunMetricsSnapshot>,
     running: Boolean,
+    activeTaskName: String? = null,
     activeTaskLabel: String?,
     completedCount: Int,
     totalCount: Int,
-    hasErrorHighlight: Boolean,
-    onOpenDiagnostics: () -> Unit,
+    latestResult: ExecutionResult? = null,
+    latestReportOutcome: String? = null,
+    taskStatusLookup: Map<String, TaskLastRunInfo> = emptyMap(),
+    onOpenDiagnostics: (openErrorsTab: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val metrics by metricsFlow.collectAsState()
@@ -419,15 +428,49 @@ internal fun LiveProgressStrip(
         ?: metrics.activeTaskName?.takeIf(String::isNotBlank)
         ?: stringResource(R.string.live_metrics_idle_task)
 
+    val lastTaskStatus = activeTaskName?.let { taskStatusLookup[it]?.status }
+        ?: activeTaskLabel?.let { taskStatusLookup[it]?.status }
+        ?: metrics.activeTaskName?.let { taskStatusLookup[it]?.status }
+        ?: metrics.activeTaskLabel?.let { taskStatusLookup[it]?.status }
+    val visual = resolveLiveProgressVisualState(
+        running = running,
+        latestResult = latestResult,
+        latestReportOutcome = latestReportOutcome,
+        metricsErrorCode = metrics.errorCode,
+        lastTaskStatus = lastTaskStatus,
+    )
+    val stripStatus = visual.status
+    val hasError = visual.isError
+    val isInterrupted = visual.isInterrupted
+    val statusDotColor = when {
+        hasError -> scheme.error
+        running -> scheme.primary
+        isInterrupted -> palette.warning.content
+        stripStatus == RunLogTaskStatus.Succeeded -> palette.success.content
+        else -> scheme.onSurfaceVariant
+    }
+    val localizedPhase = formatLivePhaseLabel(metrics.phase, allowRawInternalKey = false)
+    val terminalBadge = if (!running && stripStatus != null && stripStatus != RunLogTaskStatus.Running) {
+        taskStatusBadgeStyle(stripStatus)
+    } else {
+        null
+    }
+
     if (style.isArcFlatLedger) {
-        val hasError = hasErrorHighlight || metrics.errorCode != null
         val stripShape = RoundedCornerShape(style.radii.card)
         val stripBorder = when {
             hasError -> BorderStroke(style.layout.hairlineThickness, scheme.error.copy(alpha = 0.6f))
+            isInterrupted -> BorderStroke(style.layout.hairlineThickness, palette.warning.content.copy(alpha = 0.55f))
             else -> cardBorderOf(scheme, style)
         }
         val telemetrySegments = buildList {
-            metrics.phase?.takeIf(String::isNotBlank)?.let { add(it to scheme.onPrimaryContainer) }
+            if (running) {
+                localizedPhase?.let { add(it to scheme.onPrimaryContainer) }
+            } else if (terminalBadge != null) {
+                add(terminalBadge.first to terminalBadge.second)
+            } else {
+                localizedPhase?.let { add(it to scheme.onPrimaryContainer) }
+            }
             if (metrics.fps.hasSamples) {
                 add(
                     stringResource(
@@ -466,14 +509,14 @@ internal fun LiveProgressStrip(
             metrics.sigmaXy?.let { sigma ->
                 add("sigma=${String.format(Locale.ROOT, "%.1f", sigma)}" to scheme.onSurfaceVariant)
             }
-            metrics.errorCode?.let { code ->
+            visual.displayErrorCode?.let { code ->
                 add(code to scheme.error)
             }
         }
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .maaClickable(shape = stripShape, onClick = onOpenDiagnostics),
+                .maaClickable(shape = stripShape, onClick = { onOpenDiagnostics(hasError) }),
             shape = stripShape,
             color = cardContainerColorOf(scheme, style),
             border = stripBorder,
@@ -493,13 +536,7 @@ internal fun LiveProgressStrip(
                         modifier = Modifier
                             .size(MaaDesignTokens.IconSize.dotSm)
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    hasError -> scheme.error
-                                    running -> scheme.primary
-                                    else -> palette.success.content
-                                },
-                            ),
+                            .background(statusDotColor),
                     )
                     Text(
                         text = if (running && totalCount > 0) {
@@ -560,8 +597,9 @@ internal fun LiveProgressStrip(
     }
 
     val borderColor = when {
-        hasErrorHighlight || metrics.errorCode != null -> scheme.error.copy(alpha = 0.5f)
+        hasError -> scheme.error.copy(alpha = 0.5f)
         running -> scheme.primary.copy(alpha = 0.4f)
+        isInterrupted -> palette.warning.content.copy(alpha = 0.5f)
         else -> scheme.outlineVariant
     }
 
@@ -569,7 +607,7 @@ internal fun LiveProgressStrip(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(MaaTheme.style.radii.card))
-            .clickable(onClick = onOpenDiagnostics),
+            .clickable(onClick = { onOpenDiagnostics(hasError) }),
         shape = RoundedCornerShape(MaaTheme.style.radii.card),
         color = scheme.surfaceContainerLow,
         border = BorderStroke(MaaDesignTokens.Separator.thickness, borderColor),
@@ -589,13 +627,7 @@ internal fun LiveProgressStrip(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(
-                            when {
-                                hasErrorHighlight || metrics.errorCode != null -> scheme.error
-                                running -> scheme.primary
-                                else -> palette.success.content
-                            },
-                        ),
+                        .background(statusDotColor),
                 )
                 Text(
                     text = if (running && totalCount > 0) {
@@ -610,12 +642,28 @@ internal fun LiveProgressStrip(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                metrics.phase?.let { phase ->
+                if (running) {
+                    localizedPhase?.let { phase ->
+                        MetricPill(
+                            text = phase,
+                            fg = palette.info.content,
+                            bg = palette.info.container,
+                        )
+                    }
+                } else if (terminalBadge != null) {
                     MetricPill(
-                        text = phase,
-                        fg = palette.info.content,
-                        bg = palette.info.container,
+                        text = terminalBadge.first,
+                        fg = terminalBadge.second,
+                        bg = terminalBadge.third,
                     )
+                } else {
+                    localizedPhase?.let { phase ->
+                        MetricPill(
+                            text = phase,
+                            fg = palette.info.content,
+                            bg = palette.info.container,
+                        )
+                    }
                 }
                 if (elapsedMs > 0L || running) {
                     Text(
@@ -630,7 +678,7 @@ internal fun LiveProgressStrip(
                 Icon(
                     imageVector = Icons.Outlined.BugReport,
                     contentDescription = stringResource(R.string.run_log_diagnose),
-                    tint = if (hasErrorHighlight || metrics.errorCode != null) scheme.error else scheme.onSurfaceVariant,
+                    tint = if (hasError) scheme.error else scheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -704,7 +752,7 @@ internal fun LiveProgressStrip(
                         monospace = true,
                     )
                 }
-                metrics.errorCode?.let { code ->
+                visual.displayErrorCode?.let { code ->
                     MetricPill(
                         text = code,
                         fg = scheme.onErrorContainer,

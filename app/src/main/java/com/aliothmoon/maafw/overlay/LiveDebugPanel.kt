@@ -34,6 +34,7 @@ import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
 import com.aliothmoon.maafw.runner.RecentCastResult
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.tasks.formatLivePhaseLabel
 import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_ORDER
 import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import kotlinx.coroutines.delay
@@ -222,7 +223,8 @@ internal fun LiveDebugPanelContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = uiState.phase ?: stringResource(R.string.live_debug_stage_idle),
+                text = formatLivePhaseLabel(uiState.phase, allowRawInternalKey = true)
+                    ?: stringResource(R.string.live_debug_stage_idle),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,

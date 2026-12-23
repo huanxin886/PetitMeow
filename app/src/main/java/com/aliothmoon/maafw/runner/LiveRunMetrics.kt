@@ -27,6 +27,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import java.util.Locale
 import kotlin.math.floor
 
 /** Prefix for structured agent telemetry metric lines emitted on stdout (`@@PETIT:METRIC@@ <json>`). */
@@ -541,7 +542,9 @@ class LiveRunMetricsAccumulator(
                     }
                 }
             }
-            val nextPhase = payload.phase?.takeUnless { it == "cast_result" } ?: current.phase
+            val nextPhase = payload.phase
+                ?.takeUnless { it.trim().lowercase(Locale.ROOT) in NON_STAGE_METRIC_PHASES }
+                ?: current.phase
             val nextPhaseStartedAt = when {
                 nextPhase == null -> 0L
                 nextPhase != current.phase || current.phaseStartedAtMs == 0L -> now
@@ -661,6 +664,15 @@ class LiveRunMetricsAccumulator(
         const val MAX_MAP_ENTRIES = 32
         const val MAX_RECENT_CASTS = 8
         const val MAX_MODEL_EP_NOTES = 32
+        // 仅用于账本/账号/重置等侧信道同步的瞬时协议事件，不应覆盖界面展示的当前任务阶段。
+        val NON_STAGE_METRIC_PHASES = setOf(
+            "cast_result",
+            "fish_session_meta",
+            "account_uid",
+            "account_uid_detected",
+            "harvest_session_reset",
+            "redeem_account",
+        )
     }
 }
 
