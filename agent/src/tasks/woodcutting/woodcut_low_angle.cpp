@@ -190,8 +190,14 @@ public:
                 const int y1 = std::min(h, h * 718 / 720);
                 const Rect roi{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
                 const auto centroid = common::mask_centroid_norm(last_seg.white_line_mask.view(), 0, roi);
-                if (centroid.valid && centroid.count >= 120) {
-                    const double err_x = centroid.cx_px - 640.0;
+                const double sx = 1280.0 / static_cast<double>(w);
+                const double sy = 720.0 / static_cast<double>(h);
+                const double count_ref = static_cast<double>(centroid.count) * (sx * sy);
+                const double cx_ref = (w == 1280 && h == 720)
+                    ? centroid.cx_px
+                    : (centroid.cx_px + 0.5) * sx;
+                if (centroid.valid && count_ref >= 120.0) {
+                    const double err_x = cx_ref - 640.0;
                     if (std::abs(err_x) >= 65.0) {
                         const double step_angle = (err_x > 0.0) ? 0.0 : common::kPi;
                         for (int step = 0; step < 2 && !stopped(); ++step) {
@@ -499,9 +505,12 @@ private:
     std::optional<ChopViewGenSegResult> segment_frame(const ImageView& view) {
         frame_perception_.reset_for_frame(view, ops_.next_frame_seq());
         perception::onnx::ScopedFramePerception frame_scope(frame_perception_);
+        // 直接输出模型原生 480x288 掩膜，跳过 4 路全分辨率上采样；几何层已按归一化 1280x720 语义缩放。
         if (shared_vg_ != nullptr) {
             return shared_vg_->segment(
-                view, 1280, 720,
+                view,
+                ChopViewGenSegmenterAI::kInputW,
+                ChopViewGenSegmenterAI::kInputH,
                 ChopViewGenSegmenterAI::kDefaultWhiteLineThr,
                 ChopViewGenSegmenterAI::kDefaultWaterThr,
                 ChopViewGenSegmenterAI::kDefaultSoilThr,
@@ -511,7 +520,9 @@ private:
         }
         if (fallback_vg_ != nullptr) {
             return fallback_vg_->segment(
-                view, 1280, 720,
+                view,
+                ChopViewGenSegmenterAI::kInputW,
+                ChopViewGenSegmenterAI::kInputH,
                 ChopViewGenSegmenterAI::kDefaultWhiteLineThr,
                 ChopViewGenSegmenterAI::kDefaultWaterThr,
                 ChopViewGenSegmenterAI::kDefaultSoilThr,

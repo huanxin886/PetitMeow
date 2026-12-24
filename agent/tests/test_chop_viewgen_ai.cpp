@@ -173,6 +173,100 @@ void test_rail_fit_corner_deadend_and_tiles() {
     EXPECT_TRUE(obs_end.dead_end);
 }
 
+void fill_scaled_rect(petit::Image& img, int x0, int y0, int x1, int y1, std::uint8_t val = 255) {
+    const double sx = static_cast<double>(img.width()) / 1280.0;
+    const double sy = static_cast<double>(img.height()) / 720.0;
+    fill_rect(
+        img,
+        static_cast<int>(std::lround(static_cast<double>(x0) * sx)),
+        static_cast<int>(std::lround(static_cast<double>(y0) * sy)),
+        static_cast<int>(std::lround(static_cast<double>(x1) * sx)),
+        static_cast<int>(std::lround(static_cast<double>(y1) * sy)),
+        val);
+}
+
+void test_low_angle_masks_480x288_parity() {
+    using namespace petit;
+    constexpr int kSmallW = ChopViewGenSegmenterAI::kInputW;
+    constexpr int kSmallH = ChopViewGenSegmenterAI::kInputH;
+
+    // 1. 直行白线 + 沙土 + 缝隙双段就绪砍树砖（验证 7x3 闭运算合并）+ 待进站砖。
+    Image wl_ref(1280, 720, PixelFormat::Gray8, 0);
+    Image soil_ref(1280, 720, PixelFormat::Gray8, 0);
+    Image tiles_ref(1280, 720, PixelFormat::Gray8, 0);
+    Image wl_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    Image soil_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    Image tiles_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+
+    auto draw_scene = [](Image& wl, Image& soil, Image& tiles) {
+        fill_scaled_rect(wl, 646, 585, 655, 715);
+        fill_scaled_rect(soil, 600, 585, 700, 715);
+        fill_scaled_rect(tiles, 790, 535, 830, 565);
+        fill_scaled_rect(tiles, 845, 537, 885, 565);
+        fill_scaled_rect(tiles, 440, 605, 500, 635);
+    };
+    draw_scene(wl_ref, soil_ref, tiles_ref);
+    draw_scene(wl_small, soil_small, tiles_small);
+
+    const LowAngleObs obs_ref = analyze_low_angle_masks(wl_ref.view(), soil_ref.view(), tiles_ref.view(), nullptr);
+    const LowAngleObs obs_small = analyze_low_angle_masks(wl_small.view(), soil_small.view(), tiles_small.view(), nullptr);
+
+    EXPECT_EQ(obs_small.valid_rail, obs_ref.valid_rail);
+    EXPECT_EQ(obs_small.bottom_continues, obs_ref.bottom_continues);
+    EXPECT_NEAR(obs_small.rail_x_at_feet, obs_ref.rail_x_at_feet, 2.5);
+    EXPECT_NEAR(obs_small.rail_angle_deg, obs_ref.rail_angle_deg, 1.0);
+    EXPECT_EQ(obs_small.dead_end, obs_ref.dead_end);
+    EXPECT_EQ(obs_small.branch_side, obs_ref.branch_side);
+    EXPECT_EQ(obs_small.tiles.size(), obs_ref.tiles.size());
+    EXPECT_TRUE(obs_small.ready_tile.has_value());
+    EXPECT_TRUE(obs_small.approach_tile.has_value());
+    if (obs_ref.ready_tile.has_value() && obs_small.ready_tile.has_value()) {
+        EXPECT_EQ(obs_small.ready_tile->side, obs_ref.ready_tile->side);
+        EXPECT_NEAR(obs_small.ready_tile->cx, obs_ref.ready_tile->cx, 5.0);
+        EXPECT_NEAR(obs_small.ready_tile->cy, obs_ref.ready_tile->cy, 5.0);
+        EXPECT_TRUE(obs_small.ready_tile->bbox.y >= 390);
+    }
+    if (obs_ref.approach_tile.has_value() && obs_small.approach_tile.has_value()) {
+        EXPECT_EQ(obs_small.approach_tile->side, obs_ref.approach_tile->side);
+        EXPECT_NEAR(obs_small.approach_tile->cx, obs_ref.approach_tile->cx, 5.0);
+        EXPECT_NEAR(obs_small.approach_tile->cy, obs_ref.approach_tile->cy, 5.0);
+        EXPECT_TRUE(obs_small.approach_tile->bbox.y >= 390);
+    }
+
+    // 2. 90° 拐角分支（右侧）。
+    Image wl_corner_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    fill_scaled_rect(wl_corner_small, 640, 580, 960, 615);
+    const LowAngleObs obs_corner =
+        analyze_low_angle_masks(wl_corner_small.view(), soil_small.view(), tiles_small.view(), nullptr);
+    EXPECT_EQ(obs_corner.branch_side, +1);
+    EXPECT_EQ(obs_corner.turn_sign, -1);
+
+    // 3. 白线终点（空土壤 + wl_y_max < 692）。
+    Image wl_end_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    Image soil_empty_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    fill_scaled_rect(wl_end_small, 635, 590, 645, 650);
+    const LowAngleObs obs_end =
+        analyze_low_angle_masks(wl_end_small.view(), soil_empty_small.view(), tiles_small.view(), nullptr);
+    EXPECT_TRUE(obs_end.dead_end);
+    EXPECT_TRUE(!obs_end.bottom_continues);
+    EXPECT_EQ(obs_end.branch_side, 0);
+    EXPECT_TRUE(obs_end.wl_y_max < 692);
+
+    // 4. y < 390 噪声隔离不变量（对齐 test_d3_l0l1l2_services 4d）。
+    Image wl_empty_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    Image tile_iso_small(kSmallW, kSmallH, PixelFormat::Gray8, 0);
+    fill_scaled_rect(tile_iso_small, 450, 510, 510, 560);
+    fill_scaled_rect(tile_iso_small, 450, 200, 510, 390);
+    fill_scaled_rect(tile_iso_small, 478, 385, 482, 512);
+    const LowAngleObs obs_iso =
+        analyze_low_angle_masks(wl_empty_small.view(), soil_empty_small.view(), tile_iso_small.view(), nullptr);
+    EXPECT_EQ(obs_iso.tiles.size(), 1u);
+    if (obs_iso.tiles.size() == 1u) {
+        EXPECT_TRUE(obs_iso.tiles[0].bbox.y >= 390);
+        EXPECT_TRUE(obs_iso.tiles[0].cy >= 500.0 && obs_iso.tiles[0].cy <= 545.0);
+    }
+}
+
 void test_classify_low_angle_route_end() {
     using namespace petit;
     auto fill_bgr = [](Image& img, int x0, int y0, int x1, int y1, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
@@ -364,6 +458,7 @@ int main() {
     test_pitch_u_parsing();
     test_postprocess_5class_and_masks();
     test_rail_fit_corner_deadend_and_tiles();
+    test_low_angle_masks_480x288_parity();
     test_classify_low_angle_route_end();
     test_model_registry_and_live_onnx();
     if (g_failures > 0) {
