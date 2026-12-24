@@ -231,6 +231,172 @@ void test_resize_area_precision() {
     }
 }
 
+bool images_byte_equal(const petit::Image& a, const petit::Image& b) {
+    if (a.width() != b.width() || a.height() != b.height() || a.channels() != b.channels()) {
+        return false;
+    }
+    const int row_bytes = a.width() * a.channels();
+    for (int y = 0; y < a.height(); ++y) {
+        if (!std::equal(a.row(y), a.row(y) + row_bytes, b.row(y))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void test_resize_area_exact_8to3_and_tls_cache() {
+    // Exact8to3 多通道主尺寸（1280x720->480x288）及 NEON 8 组尾块边界（groups = 1, 3, 8, 11）。
+    verify_resize_accuracy(1280, 720, 480, 288, 1, "Exact8to3 1280x720->480x288 Gray8");
+    verify_resize_accuracy(1280, 720, 480, 288, 4, "Exact8to3 1280x720->480x288 BGRA32");
+    verify_resize_accuracy(8, 8, 3, 3, 3, "Exact8to3 8x8->3x3 BGR24 (min group=1)");
+    verify_resize_accuracy(24, 16, 9, 6, 1, "Exact8to3 24x16->9x6 Gray8 (groups=3)");
+    verify_resize_accuracy(24, 16, 9, 6, 3, "Exact8to3 24x16->9x6 BGR24 (groups=3)");
+    verify_resize_accuracy(24, 16, 9, 6, 4, "Exact8to3 24x16->9x6 BGRA32 (groups=3)");
+    verify_resize_accuracy(64, 32, 24, 12, 1, "Exact8to3 64x32->24x12 Gray8 (groups=8)");
+    verify_resize_accuracy(64, 32, 24, 12, 3, "Exact8to3 64x32->24x12 BGR24 (groups=8)");
+    verify_resize_accuracy(64, 32, 24, 12, 4, "Exact8to3 64x32->24x12 BGRA32 (groups=8)");
+    verify_resize_accuracy(88, 32, 33, 12, 1, "Exact8to3 88x32->33x12 Gray8 (groups=11 tail=3)");
+    verify_resize_accuracy(88, 32, 33, 12, 3, "Exact8to3 88x32->33x12 BGR24 (groups=11 tail=3)");
+    verify_resize_accuracy(88, 32, 33, 12, 4, "Exact8to3 88x32->33x12 BGRA32 (groups=11 tail=3)");
+    verify_resize_accuracy(160, 64, 60, 24, 2, "Exact8to3 160x64->60x24 2ch (generic)");
+
+    // 非连续 padded stride（奇数填充）与行尾哨兵字节校验，覆盖 c=1, 3, 4。
+    for (int ch : {1, 3, 4}) {
+        const petit::Image tight_src = make_patterned_image(1280, 720, ch);
+        const petit::Image tight_dst = petit::resize(tight_src.view(), 480, 288, petit::InterpMode::Area);
+        const int src_row_bytes = 1280 * ch;
+        const int dst_row_bytes = 480 * ch;
+        const int pad_src_stride = src_row_bytes + 19;
+        const int pad_dst_stride = dst_row_bytes + 17;
+        std::vector<std::uint8_t> pad_src(static_cast<std::size_t>(pad_src_stride) * 720u, 0xAAu);
+        for (int y = 0; y < 720; ++y) {
+            std::copy_n(tight_src.row(y), src_row_bytes,
+                        pad_src.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(pad_src_stride));
+        }
+        std::vector<std::uint8_t> pad_dst(static_cast<std::size_t>(pad_dst_stride) * 288u, 0x55u);
+        expect_true(petit::common::resize_area_u8(
+                        pad_src.data(), 1280, 720, pad_src_stride, ch,
+                        pad_dst.data(), 480, 288, pad_dst_stride),
+                    "Exact8to3 padded stride returns true");
+        bool match = true;
+        for (int y = 0; y < 288 && match; ++y) {
+            const std::uint8_t* pd = pad_dst.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(pad_dst_stride);
+            const std::uint8_t* td = tight_dst.row(y);
+            for (int i = 0; i < dst_row_bytes; ++i) {
+                if (pd[i] != td[i]) {
+                    match = false;
+                    break;
+                }
+            }
+            for (int i = dst_row_bytes; i < pad_dst_stride; ++i) {
+                if (pd[i] != 0x55u) {
+                    match = false;
+                    break;
+                }
+            }
+        }
+        expect_true(match, "Exact8to3 respects non-contiguous stride without overwriting sentinels");
+    }
+
+    // Exact8to3 直流守恒验证。
+    for (std::uint8_t v : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{127}, std::uint8_t{255}}) {
+        petit::Image solid(1280, 720, 3, v);
+        const petit::Image out = petit::resize(solid.view(), 480, 288, petit::InterpMode::Area);
+        bool exact = true;
+        for (int y = 0; y < out.height() && exact; ++y) {
+            const std::uint8_t* row = out.row(y);
+            for (int i = 0; i < out.width() * 3; ++i) {
+                if (row[i] != v) {
+                    exact = false;
+                    break;
+                }
+            }
+        }
+        expect_true(exact, "Exact8to3 DC preservation");
+    }
+
+    // 跨尺寸连续切换验证 thread_local span 缓存与行缓冲失效安全（含放大与通用通道切换后回到原尺寸）。
+    const petit::Image src_1280_c3 = make_patterned_image(1280, 720, 3);
+    const petit::Image ref_480_c3 = resize_area_reference_double(src_1280_c3.view(), 480, 288);
+    const petit::Image first_480_c3 = petit::resize(src_1280_c3.view(), 480, 288, petit::InterpMode::Area);
+    {
+        int max_diff = 0;
+        std::int64_t sum_diff = 0;
+        for (int y = 0; y < 288; ++y) {
+            const std::uint8_t* r = ref_480_c3.row(y);
+            const std::uint8_t* f = first_480_c3.row(y);
+            for (int i = 0; i < 480 * 3; ++i) {
+                const int d = std::abs(static_cast<int>(r[i]) - static_cast<int>(f[i]));
+                max_diff = std::max(max_diff, d);
+                sum_diff += d;
+            }
+        }
+        const double mae = static_cast<double>(sum_diff) / static_cast<double>(480 * 288 * 3);
+        expect_true(max_diff <= 1 && mae < 0.5, "Exact8to3 1280x720->480x288 BGR24 vs double box reference");
+    }
+
+    verify_resize_accuracy(1280, 720, 320, 192, 3, "TLS switch 1280x720->320x192 c=3");
+    verify_resize_accuracy(320, 240, 120, 90, 3, "TLS switch 320x240->120x90 c=3 (Exact8to3)");
+    verify_resize_accuracy(192, 144, 96, 96, 4, "TLS switch 192x144->96x96 c=4 (Exact2x)");
+    verify_resize_accuracy(137, 97, 53, 41, 3, "TLS switch 137x97->53x41 c=3 (General)");
+    verify_resize_accuracy(63, 45, 25, 19, 2, "TLS switch 63x45->25x19 c=2 (General)");
+    {
+        // petit::resize(..., Area) 放大路径会改走 Bilinear，此处直调 resize_area_u8 验证放大场景 TLS 缓存与盒式精度。
+        const petit::Image src_up = make_patterned_image(48, 36, 3);
+        const petit::Image ref_up = resize_area_reference_double(src_up.view(), 160, 120);
+        petit::Image got_up(160, 120, 3);
+        expect_true(petit::common::resize_area_u8(
+                        src_up.data(), 48, 36, src_up.stride(), 3,
+                        got_up.data(), 160, 120, got_up.stride()),
+                    "TLS switch 48x36->160x120 c=3 (upscale) returns true");
+        int max_diff = 0;
+        std::int64_t sum_diff = 0;
+        for (int y = 0; y < 120; ++y) {
+            const std::uint8_t* r = ref_up.row(y);
+            const std::uint8_t* g = got_up.row(y);
+            for (int i = 0; i < 160 * 3; ++i) {
+                const int d = std::abs(static_cast<int>(r[i]) - static_cast<int>(g[i]));
+                max_diff = std::max(max_diff, d);
+                sum_diff += d;
+            }
+        }
+        const double mae = static_cast<double>(sum_diff) / static_cast<double>(160 * 120 * 3);
+        expect_true(max_diff <= 1 && mae < 0.5, "TLS switch 48x36->160x120 c=3 (upscale)");
+    }
+
+    const petit::Image second_480_c3 = petit::resize(src_1280_c3.view(), 480, 288, petit::InterpMode::Area);
+    expect_true(images_byte_equal(first_480_c3, second_480_c3),
+                "Exact8to3 result identical after cross-size TLS cache churn");
+
+    // 双线程交错不同尺寸与通道调用，验证 thread_local 隔离零串扰。
+    const petit::Image src_1280_c1 = make_patterned_image(1280, 720, 1);
+    const petit::Image expect_480_c1 = petit::resize(src_1280_c1.view(), 480, 288, petit::InterpMode::Area);
+    const petit::Image src_137_c4 = make_patterned_image(137, 97, 4);
+    const petit::Image expect_53_c4 = petit::resize(src_137_c4.view(), 53, 41, petit::InterpMode::Area);
+    const petit::Image src_192_c3 = make_patterned_image(192, 144, 3);
+    const petit::Image expect_96_c3 = petit::resize(src_192_c3.view(), 96, 96, petit::InterpMode::Area);
+    std::atomic<bool> mt_ok{true};
+    std::thread t1([&]() {
+        for (int i = 0; i < 8; ++i) {
+            if (!images_byte_equal(petit::resize(src_1280_c3.view(), 480, 288, petit::InterpMode::Area), first_480_c3) ||
+                !images_byte_equal(petit::resize(src_192_c3.view(), 96, 96, petit::InterpMode::Area), expect_96_c3)) {
+                mt_ok.store(false, std::memory_order_relaxed);
+            }
+        }
+    });
+    std::thread t2([&]() {
+        for (int i = 0; i < 8; ++i) {
+            if (!images_byte_equal(petit::resize(src_1280_c1.view(), 480, 288, petit::InterpMode::Area), expect_480_c1) ||
+                !images_byte_equal(petit::resize(src_137_c4.view(), 53, 41, petit::InterpMode::Area), expect_53_c4)) {
+                mt_ok.store(false, std::memory_order_relaxed);
+            }
+        }
+    });
+    t1.join();
+    t2.join();
+    expect_true(mt_ok.load(std::memory_order_relaxed), "resize_area_u8 TLS cache thread-safe across concurrent sizes");
+}
+
 void test_error_codes_and_result() {
     using petit::ErrorCode;
     const std::array<std::pair<ErrorCode, const char*>, 25> kCodes = {{
@@ -711,6 +877,7 @@ void test_all_37_actions_emit_task_result() {
 
 int main() {
     test_resize_area_precision();
+    test_resize_area_exact_8to3_and_tls_cache();
     test_error_codes_and_result();
     test_log_rate_limiter();
     test_coord_mapper_720_and_custom_sequence_regression();

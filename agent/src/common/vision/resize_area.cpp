@@ -25,17 +25,37 @@ struct AreaSpansQ15 {
     std::vector<std::uint16_t> weights;
 };
 
+struct ResizeAreaTlsCache {
+    struct CachedSpanTable {
+        int src_len = -1;
+        int dst_len = -1;
+        AreaSpansQ15 table;
+        std::vector<double> tmp_w;
+
+        const AreaSpansQ15& get(int s_len, int d_len);
+    };
+
+    CachedSpanTable x_spans;
+    CachedSpanTable y_spans;
+    std::vector<std::uint16_t> hrow_a;
+    std::vector<std::uint16_t> hrow_b;
+    std::vector<std::uint32_t> acc_row;
+};
+
 constexpr std::uint32_t kAreaQ15Scale = 32768u;
 
-// 预计算扁平 Q15 覆盖权重表：使用累积误差扩散量化，保证任意缩比下每段权重严格非负且总和恒等于 32768。
-AreaSpansQ15 build_area_spans_q15(int src_len, int dst_len, double scale) {
-    AreaSpansQ15 table;
+// 预计算扁平 Q15 覆盖权重表：复用输出容器与 tmp_w 消除缓存重建堆分配，累积误差扩散量化保证权重非负且和恒为 32768。
+void build_area_spans_q15(int src_len,
+                          int dst_len,
+                          double scale,
+                          AreaSpansQ15& table,
+                          std::vector<double>& tmp_w) {
     table.start.resize(static_cast<std::size_t>(dst_len));
     table.offset.resize(static_cast<std::size_t>(dst_len + 1));
+    table.weights.clear();
     table.weights.reserve(static_cast<std::size_t>(dst_len) *
                           static_cast<std::size_t>(std::max(2, static_cast<int>(std::ceil(scale)) + 2)));
 
-    std::vector<double> tmp_w;
     int running_off = 0;
     for (int i = 0; i < dst_len; ++i) {
         const double f0 = static_cast<double>(i) * scale;
@@ -78,6 +98,15 @@ AreaSpansQ15 build_area_spans_q15(int src_len, int dst_len, double scale) {
         running_off += count;
     }
     table.offset[static_cast<std::size_t>(dst_len)] = running_off;
+}
+
+const AreaSpansQ15& ResizeAreaTlsCache::CachedSpanTable::get(int s_len, int d_len) {
+    if (src_len != s_len || dst_len != d_len) {
+        const double scale = static_cast<double>(s_len) / static_cast<double>(d_len);
+        build_area_spans_q15(s_len, d_len, scale, table, tmp_w);
+        src_len = s_len;
+        dst_len = d_len;
+    }
     return table;
 }
 
@@ -240,6 +269,221 @@ void area_horiz_4x_q7(const std::uint8_t* src, std::uint16_t* dst, int dst_w, in
     }
 }
 
+#if PETIT_HAS_NEON && defined(__aarch64__)
+// 8:3 精确重排表：每次取 2 个 uint8x16_t（共 32 字节表），将 (a,b) 与 (c,d) 配对后统一按 (3*(a+b) + (c+d)) << 4 求 Q7。
+alignas(16) constexpr std::uint8_t kExact8to3Idx0Ab[16] = {
+    0, 3, 6, 8, 11, 14, 16, 19,
+    1, 4, 7, 9, 12, 15, 17, 20,
+};
+alignas(16) constexpr std::uint8_t kExact8to3Idx0Cd[16] = {
+    2, 2, 5, 10, 10, 13, 18, 18,
+    2, 5, 5, 10, 13, 13, 18, 21,
+};
+alignas(16) constexpr std::uint8_t kExact8to3Idx1Ab[16] = {
+    6, 8, 11, 14, 16, 19, 22, 24,
+    7, 9, 12, 15, 17, 20, 23, 25,
+};
+alignas(16) constexpr std::uint8_t kExact8to3Idx1Cd[16] = {
+    5, 10, 10, 13, 18, 18, 21, 26,
+    5, 10, 13, 13, 18, 21, 21, 26,
+};
+alignas(16) constexpr std::uint8_t kExact8to3Idx2Ab[16] = {
+    11, 14, 16, 19, 22, 24, 27, 30,
+    12, 15, 17, 20, 23, 25, 28, 31,
+};
+alignas(16) constexpr std::uint8_t kExact8to3Idx2Cd[16] = {
+    10, 13, 18, 18, 21, 26, 26, 29,
+    13, 13, 18, 21, 21, 26, 29, 29,
+};
+
+inline uint8x16x2_t make_u8x16x2(uint8x16_t a, uint8x16_t b) noexcept {
+    uint8x16x2_t t;
+    t.val[0] = a;
+    t.val[1] = b;
+    return t;
+}
+
+inline uint16x8_t exact8to3_eval8(uint8x16x2_t tbl,
+                                  uint8x16_t idx_ab,
+                                  uint8x16_t idx_cd,
+                                  uint16x8_t v3) noexcept {
+    const uint8x16_t ab = vqtbl2q_u8(tbl, idx_ab);
+    const uint8x16_t cd = vqtbl2q_u8(tbl, idx_cd);
+    const uint16x8_t sum_ab = vaddl_u8(vget_low_u8(ab), vget_high_u8(ab));
+    const uint16x8_t sum_cd = vaddl_u8(vget_low_u8(cd), vget_high_u8(cd));
+    // 最大中间值 3*(255+255)+(255+255) = 2040，左移 4 位为 32640，严格小于 uint16_t 上限 65535。
+    return vshlq_n_u16(vmlaq_u16(sum_cd, sum_ab, v3), 4);
+}
+#endif
+
+// 水平精确 8:3 面积加权到 Q7（命中 1280->480 分割模型预处理）：每 8 输入映射 3 输出，零除法精确整数权。
+void area_horiz_8to3_q7(const std::uint8_t* src, std::uint16_t* dst, int dst_w, int c) {
+    const int groups = dst_w / 3;
+    int g = 0;
+
+    if (c == 3) {
+#if PETIT_HAS_NEON && defined(__aarch64__)
+        const uint8x16_t idx0_ab = vld1q_u8(kExact8to3Idx0Ab);
+        const uint8x16_t idx0_cd = vld1q_u8(kExact8to3Idx0Cd);
+        const uint8x16_t idx1_ab = vld1q_u8(kExact8to3Idx1Ab);
+        const uint8x16_t idx1_cd = vld1q_u8(kExact8to3Idx1Cd);
+        const uint8x16_t idx2_ab = vld1q_u8(kExact8to3Idx2Ab);
+        const uint8x16_t idx2_cd = vld1q_u8(kExact8to3Idx2Cd);
+        const uint16x8_t v3 = vdupq_n_u16(3u);
+
+        // 每轮处理 8 组（64 输入像素 -> 24 输出像素），恰好填满 3 次 vst3q_u16 且对 1280->480 零尾部。
+        for (; g + 8 <= groups; g += 8) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 24u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 9u;
+            const uint8x16x3_t v0 = vld3q_u8(p + 0);
+            const uint8x16x3_t v1 = vld3q_u8(p + 48);
+            const uint8x16x3_t v2 = vld3q_u8(p + 96);
+            const uint8x16x3_t v3_in = vld3q_u8(p + 144);
+
+            uint16x8x3_t out0;
+            uint16x8x3_t out1;
+            uint16x8x3_t out2;
+            for (int k = 0; k < 3; ++k) {
+                const uint8x16x2_t t01 = make_u8x16x2(v0.val[k], v1.val[k]);
+                const uint8x16x2_t t12 = make_u8x16x2(v1.val[k], v2.val[k]);
+                const uint8x16x2_t t23 = make_u8x16x2(v2.val[k], v3_in.val[k]);
+                out0.val[k] = exact8to3_eval8(t01, idx0_ab, idx0_cd, v3);
+                out1.val[k] = exact8to3_eval8(t12, idx1_ab, idx1_cd, v3);
+                out2.val[k] = exact8to3_eval8(t23, idx2_ab, idx2_cd, v3);
+            }
+            vst3q_u16(d + 0, out0);
+            vst3q_u16(d + 24, out1);
+            vst3q_u16(d + 48, out2);
+        }
+#endif
+        for (; g < groups; ++g) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 24u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 9u;
+
+            const std::uint32_t b0 = p[0], b1 = p[3], b2 = p[6], b3 = p[9];
+            const std::uint32_t b4 = p[12], b5 = p[15], b6 = p[18], b7 = p[21];
+            d[0] = static_cast<std::uint16_t>((3u * b0 + 3u * b1 + 2u * b2) << 4);
+            d[3] = static_cast<std::uint16_t>((b2 + 3u * b3 + 3u * b4 + b5) << 4);
+            d[6] = static_cast<std::uint16_t>((2u * b5 + 3u * b6 + 3u * b7) << 4);
+
+            const std::uint32_t g0 = p[1], g1 = p[4], g2 = p[7], g3 = p[10];
+            const std::uint32_t g4 = p[13], g5 = p[16], g6 = p[19], g7 = p[22];
+            d[1] = static_cast<std::uint16_t>((3u * g0 + 3u * g1 + 2u * g2) << 4);
+            d[4] = static_cast<std::uint16_t>((g2 + 3u * g3 + 3u * g4 + g5) << 4);
+            d[7] = static_cast<std::uint16_t>((2u * g5 + 3u * g6 + 3u * g7) << 4);
+
+            const std::uint32_t r0 = p[2], r1 = p[5], r2 = p[8], r3 = p[11];
+            const std::uint32_t r4 = p[14], r5 = p[17], r6 = p[20], r7 = p[23];
+            d[2] = static_cast<std::uint16_t>((3u * r0 + 3u * r1 + 2u * r2) << 4);
+            d[5] = static_cast<std::uint16_t>((r2 + 3u * r3 + 3u * r4 + r5) << 4);
+            d[8] = static_cast<std::uint16_t>((2u * r5 + 3u * r6 + 3u * r7) << 4);
+        }
+        return;
+    }
+
+    if (c == 1) {
+#if PETIT_HAS_NEON && defined(__aarch64__)
+        const uint8x16_t idx0_ab = vld1q_u8(kExact8to3Idx0Ab);
+        const uint8x16_t idx0_cd = vld1q_u8(kExact8to3Idx0Cd);
+        const uint8x16_t idx1_ab = vld1q_u8(kExact8to3Idx1Ab);
+        const uint8x16_t idx1_cd = vld1q_u8(kExact8to3Idx1Cd);
+        const uint8x16_t idx2_ab = vld1q_u8(kExact8to3Idx2Ab);
+        const uint8x16_t idx2_cd = vld1q_u8(kExact8to3Idx2Cd);
+        const uint16x8_t v3 = vdupq_n_u16(3u);
+
+        for (; g + 8 <= groups; g += 8) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 8u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 3u;
+            const uint8x16_t v0 = vld1q_u8(p + 0);
+            const uint8x16_t v1 = vld1q_u8(p + 16);
+            const uint8x16_t v2 = vld1q_u8(p + 32);
+            const uint8x16_t v3_in = vld1q_u8(p + 48);
+
+            vst1q_u16(d + 0, exact8to3_eval8(make_u8x16x2(v0, v1), idx0_ab, idx0_cd, v3));
+            vst1q_u16(d + 8, exact8to3_eval8(make_u8x16x2(v1, v2), idx1_ab, idx1_cd, v3));
+            vst1q_u16(d + 16, exact8to3_eval8(make_u8x16x2(v2, v3_in), idx2_ab, idx2_cd, v3));
+        }
+#endif
+        for (; g < groups; ++g) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 8u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 3u;
+            const std::uint32_t p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
+            const std::uint32_t p4 = p[4], p5 = p[5], p6 = p[6], p7 = p[7];
+            d[0] = static_cast<std::uint16_t>((3u * p0 + 3u * p1 + 2u * p2) << 4);
+            d[1] = static_cast<std::uint16_t>((p2 + 3u * p3 + 3u * p4 + p5) << 4);
+            d[2] = static_cast<std::uint16_t>((2u * p5 + 3u * p6 + 3u * p7) << 4);
+        }
+        return;
+    }
+
+    if (c == 4) {
+#if PETIT_HAS_NEON && defined(__aarch64__)
+        const uint8x16_t idx0_ab = vld1q_u8(kExact8to3Idx0Ab);
+        const uint8x16_t idx0_cd = vld1q_u8(kExact8to3Idx0Cd);
+        const uint8x16_t idx1_ab = vld1q_u8(kExact8to3Idx1Ab);
+        const uint8x16_t idx1_cd = vld1q_u8(kExact8to3Idx1Cd);
+        const uint8x16_t idx2_ab = vld1q_u8(kExact8to3Idx2Ab);
+        const uint8x16_t idx2_cd = vld1q_u8(kExact8to3Idx2Cd);
+        const uint16x8_t v3 = vdupq_n_u16(3u);
+
+        for (; g + 8 <= groups; g += 8) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 32u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 12u;
+            const uint8x16x4_t v0 = vld4q_u8(p + 0);
+            const uint8x16x4_t v1 = vld4q_u8(p + 64);
+            const uint8x16x4_t v2 = vld4q_u8(p + 128);
+            const uint8x16x4_t v3_in = vld4q_u8(p + 192);
+
+            uint16x8x4_t out0;
+            uint16x8x4_t out1;
+            uint16x8x4_t out2;
+            for (int k = 0; k < 4; ++k) {
+                const uint8x16x2_t t01 = make_u8x16x2(v0.val[k], v1.val[k]);
+                const uint8x16x2_t t12 = make_u8x16x2(v1.val[k], v2.val[k]);
+                const uint8x16x2_t t23 = make_u8x16x2(v2.val[k], v3_in.val[k]);
+                out0.val[k] = exact8to3_eval8(t01, idx0_ab, idx0_cd, v3);
+                out1.val[k] = exact8to3_eval8(t12, idx1_ab, idx1_cd, v3);
+                out2.val[k] = exact8to3_eval8(t23, idx2_ab, idx2_cd, v3);
+            }
+            vst4q_u16(d + 0, out0);
+            vst4q_u16(d + 32, out1);
+            vst4q_u16(d + 64, out2);
+        }
+#endif
+        for (; g < groups; ++g) {
+            const std::uint8_t* p = src + static_cast<std::size_t>(g) * 32u;
+            std::uint16_t* d = dst + static_cast<std::size_t>(g) * 12u;
+            for (int k = 0; k < 4; ++k) {
+                const std::uint32_t p0 = p[0 + k], p1 = p[4 + k], p2 = p[8 + k], p3 = p[12 + k];
+                const std::uint32_t p4 = p[16 + k], p5 = p[20 + k], p6 = p[24 + k], p7 = p[28 + k];
+                d[0 + k] = static_cast<std::uint16_t>((3u * p0 + 3u * p1 + 2u * p2) << 4);
+                d[4 + k] = static_cast<std::uint16_t>((p2 + 3u * p3 + 3u * p4 + p5) << 4);
+                d[8 + k] = static_cast<std::uint16_t>((2u * p5 + 3u * p6 + 3u * p7) << 4);
+            }
+        }
+        return;
+    }
+
+    const std::size_t ch = static_cast<std::size_t>(c);
+    for (; g < groups; ++g) {
+        const std::uint8_t* p = src + static_cast<std::size_t>(g) * 8u * ch;
+        std::uint16_t* d = dst + static_cast<std::size_t>(g) * 3u * ch;
+        for (std::size_t k = 0; k < ch; ++k) {
+            const std::uint32_t p0 = p[0 * ch + k];
+            const std::uint32_t p1 = p[1 * ch + k];
+            const std::uint32_t p2 = p[2 * ch + k];
+            const std::uint32_t p3 = p[3 * ch + k];
+            const std::uint32_t p4 = p[4 * ch + k];
+            const std::uint32_t p5 = p[5 * ch + k];
+            const std::uint32_t p6 = p[6 * ch + k];
+            const std::uint32_t p7 = p[7 * ch + k];
+            d[0 * ch + k] = static_cast<std::uint16_t>((3u * p0 + 3u * p1 + 2u * p2) << 4);
+            d[1 * ch + k] = static_cast<std::uint16_t>((p2 + 3u * p3 + 3u * p4 + p5) << 4);
+            d[2 * ch + k] = static_cast<std::uint16_t>((2u * p5 + 3u * p6 + 3u * p7) << 4);
+        }
+    }
+}
+
 void area_horiz_general_q7(const std::uint8_t* src,
                            std::uint16_t* dst,
                            int dst_w,
@@ -303,21 +547,25 @@ void area_horiz_general_q7(const std::uint8_t* src,
         }
         return;
     }
-    std::vector<std::uint32_t> acc(static_cast<std::size_t>(c), 128u);
+    thread_local std::vector<std::uint32_t> acc;
+    const std::size_t c_sz = static_cast<std::size_t>(c);
+    if (acc.size() < c_sz) {
+        acc.resize(c_sz);
+    }
     for (int x = 0; x < dst_w; ++x) {
         const int off0 = offsets[x];
         const int off1 = offsets[x + 1];
         const std::uint8_t* p = src + starts[x] * c;
-        std::fill(acc.begin(), acc.end(), 128u);
+        std::fill_n(acc.data(), c_sz, 128u);
         for (int j = off0; j < off1; ++j) {
             const std::uint32_t w = weights[j];
-            for (int k = 0; k < c; ++k) {
-                acc[static_cast<std::size_t>(k)] += static_cast<std::uint32_t>(p[k]) * w;
+            for (std::size_t k = 0; k < c_sz; ++k) {
+                acc[k] += static_cast<std::uint32_t>(p[k]) * w;
             }
             p += c;
         }
-        for (int k = 0; k < c; ++k) {
-            dst[x * c + k] = static_cast<std::uint16_t>(acc[static_cast<std::size_t>(k)] >> 8);
+        for (std::size_t k = 0; k < c_sz; ++k) {
+            dst[x * c + static_cast<int>(k)] = static_cast<std::uint16_t>(acc[k] >> 8);
         }
     }
 }
@@ -401,10 +649,7 @@ bool resize_area_u8(const std::uint8_t* src,
         return false;
     }
 
-    const double sx = static_cast<double>(src_w) / static_cast<double>(dst_w);
-    const double sy = static_cast<double>(src_h) / static_cast<double>(dst_h);
-
-    enum class HorizMode { General, Exact1x, Exact2x, Exact4x };
+    enum class HorizMode { General, Exact1x, Exact2x, Exact4x, Exact8to3 };
     HorizMode hmode = HorizMode::General;
     const std::int64_t src_w64 = static_cast<std::int64_t>(src_w);
     const std::int64_t dst_w64 = static_cast<std::int64_t>(dst_w);
@@ -414,21 +659,34 @@ bool resize_area_u8(const std::uint8_t* src,
         hmode = HorizMode::Exact2x;
     } else if (src_w64 == dst_w64 * 4LL) {
         hmode = HorizMode::Exact4x;
+    } else if (src_w64 * 3LL == dst_w64 * 8LL && (dst_w % 3 == 0)) {
+        hmode = HorizMode::Exact8to3;
     }
 
-    AreaSpansQ15 x_spans;
+    // 线程局部复用 span 表与行缓冲，消除每帧堆分配同时保持多线程无锁安全。
+    thread_local ResizeAreaTlsCache tls;
+    const AreaSpansQ15* x_spans = nullptr;
     if (hmode == HorizMode::General) {
-        x_spans = build_area_spans_q15(src_w, dst_w, sx);
+        x_spans = &tls.x_spans.get(src_w, dst_w);
     }
-    const AreaSpansQ15 y_spans = build_area_spans_q15(src_h, dst_h, sy);
+    const AreaSpansQ15& y_spans = tls.y_spans.get(src_h, dst_h);
 
     const int row_elems = static_cast<int>(dst_row_min);
-    std::vector<std::uint16_t> hrow_a(static_cast<std::size_t>(row_elems));
-    std::vector<std::uint16_t> hrow_b(static_cast<std::size_t>(row_elems));
-    std::vector<std::uint32_t> acc_row(static_cast<std::size_t>(row_elems));
+    const std::size_t row_elems_sz = static_cast<std::size_t>(row_elems);
+    // 计算函数与首项垂直初始化均会完整覆写 [0, row_elems)，仅在容量需求增大时扩容即可跳过清零。
+    if (tls.hrow_a.size() < row_elems_sz) {
+        tls.hrow_a.resize(row_elems_sz);
+    }
+    if (tls.hrow_b.size() < row_elems_sz) {
+        tls.hrow_b.resize(row_elems_sz);
+    }
+    if (tls.acc_row.size() < row_elems_sz) {
+        tls.acc_row.resize(row_elems_sz);
+    }
 
-    std::uint16_t* cached_buf = hrow_a.data();
-    std::uint16_t* work_buf = hrow_b.data();
+    std::uint16_t* cached_buf = tls.hrow_a.data();
+    std::uint16_t* work_buf = tls.hrow_b.data();
+    std::uint32_t* acc_ptr = tls.acc_row.data();
     int cached_sy = -1;
 
     auto compute_horiz = [&](int sy_idx, std::uint16_t* out_buf) {
@@ -443,8 +701,11 @@ bool resize_area_u8(const std::uint8_t* src,
         case HorizMode::Exact4x:
             area_horiz_4x_q7(srow, out_buf, dst_w, channels);
             break;
+        case HorizMode::Exact8to3:
+            area_horiz_8to3_q7(srow, out_buf, dst_w, channels);
+            break;
         case HorizMode::General:
-            area_horiz_general_q7(srow, out_buf, dst_w, channels, x_spans);
+            area_horiz_general_q7(srow, out_buf, dst_w, channels, *x_spans);
             break;
         }
     };
@@ -475,14 +736,14 @@ bool resize_area_u8(const std::uint8_t* src,
                 }
             }
             if (first_term) {
-                area_vert_init_q22(acc_row.data(), hptr, wy, row_elems);
+                area_vert_init_q22(acc_ptr, hptr, wy, row_elems);
                 first_term = false;
             } else {
-                area_vert_accum_q22(acc_row.data(), hptr, wy, row_elems);
+                area_vert_accum_q22(acc_ptr, hptr, wy, row_elems);
             }
         }
         std::uint8_t* drow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_stride);
-        area_vert_pack_u8(acc_row.data(), drow, row_elems);
+        area_vert_pack_u8(acc_ptr, drow, row_elems);
     }
     return true;
 }

@@ -76,23 +76,27 @@ void fill_letterbox_borders(float* dst_r,
     }
 }
 
-} // namespace
+struct LetterboxTlsCache {
+    Image resized;
+    std::vector<int> wx_map;
+    std::vector<int> px_map;
+    int key_sw = -1;
+    int key_nw = -1;
+    int key_sc = -1;
+    std::vector<std::int32_t> x0_off;
+    std::vector<std::int32_t> x1_off;
+    std::vector<std::int32_t> wx_q11;
+};
 
-bool pack_bgr_to_nchw_rgb_into(const ImageView& img,
-                               std::vector<float>& out_buf,
-                               const FishDetLutTable* lut) {
-    if (img.empty() || img.channels() < 3) {
-        out_buf.clear();
-        return false;
-    }
+// 将已校验的 BGR 图像按行写入指定的 NCHW 平面指针，供整图打包与满宽 letterbox 共享 NEON 快路径。
+void pack_bgr_to_nchw_planes(const ImageView& img,
+                             float* dst_r,
+                             float* dst_g,
+                             float* dst_b,
+                             const FishDetLutTable* lut) noexcept {
     const int w = img.width();
     const int h = img.height();
     const int c = img.channels();
-    const std::size_t plane = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    out_buf.resize(3u * plane);
-    float* dst_r = out_buf.data();
-    float* dst_g = dst_r + plane;
-    float* dst_b = dst_g + plane;
 
     if (lut != nullptr) {
         const auto& lr = lut->lut[0];
@@ -111,7 +115,7 @@ bool pack_bgr_to_nchw_rgb_into(const ImageView& img,
                 bb[x] = lb[p[0]];
             }
         }
-        return true;
+        return;
     }
 
 #if PETIT_ONNX_HAS_NEON
@@ -145,7 +149,7 @@ bool pack_bgr_to_nchw_rgb_into(const ImageView& img,
                 bb[x] = kU8ToFloatLut[p[0]];
             }
         }
-        return true;
+        return;
     }
 #endif
 
@@ -171,6 +175,23 @@ bool pack_bgr_to_nchw_rgb_into(const ImageView& img,
             }
         }
     }
+}
+
+} // namespace
+
+bool pack_bgr_to_nchw_rgb_into(const ImageView& img,
+                               std::vector<float>& out_buf,
+                               const FishDetLutTable* lut) {
+    if (img.empty() || img.channels() < 3) {
+        out_buf.clear();
+        return false;
+    }
+    const std::size_t plane = static_cast<std::size_t>(img.width()) * static_cast<std::size_t>(img.height());
+    out_buf.resize(3u * plane);
+    float* dst_r = out_buf.data();
+    float* dst_g = dst_r + plane;
+    float* dst_b = dst_g + plane;
+    pack_bgr_to_nchw_planes(img, dst_r, dst_g, dst_b, lut);
     return true;
 }
 
@@ -282,15 +303,29 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
         *out_letterbox_bgr = Image(input_w, input_h, 3, kLetterboxPadU8);
     }
 
-    // 兼容 fish_fusion 缩小采用 Area 的路径。
+    thread_local LetterboxTlsCache tls;
+
+    // 兼容 fish_fusion 缩小采用 Area 的路径，复用 thread_local 临时图消除每帧堆分配。
     if (use_area_when_downscale && scale < 1.0 && mask_opts == nullptr) {
-        Image resized(nw, nh, sc);
-        if (!common::resize_area_u8(src.data(), sw, sh, src.stride(), sc, resized.data(), nw, nh, resized.stride())) {
+        if (tls.resized.width() != nw || tls.resized.height() != nh || tls.resized.channels() != sc) {
+            tls.resized = Image(nw, nh, sc);
+        }
+        if (!common::resize_area_u8(src.data(), sw, sh, src.stride(), sc,
+                                    tls.resized.data(), nw, nh, tls.resized.stride())) {
             out_buf.clear();
             return false;
         }
+        if (pad_x == 0 && nw == input_w && lut == nullptr && out_letterbox_bgr == nullptr) {
+            if (pad_y == 0 && nh == input_h) {
+                return pack_bgr_to_nchw_rgb_into(tls.resized.view(), out_buf);
+            }
+            // pad_y > 0 时不可调用会 shrink out_buf 的整图入口，直接按平面偏移复用同一 NEON 打包内核以保留上下灰边。
+            const std::size_t top_off = static_cast<std::size_t>(pad_y) * static_cast<std::size_t>(input_w);
+            pack_bgr_to_nchw_planes(tls.resized.view(), dst_r + top_off, dst_g + top_off, dst_b + top_off, nullptr);
+            return true;
+        }
         for (int y = 0; y < nh; ++y) {
-            const std::uint8_t* srow = resized.row(y);
+            const std::uint8_t* srow = tls.resized.row(y);
             const std::size_t dst_row =
                 static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(input_w) +
                 static_cast<std::size_t>(pad_x);
@@ -331,51 +366,68 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
         }
     }
 
-    std::vector<int> wx_map;
-    std::vector<int> px_map;
+    const std::size_t nw_sz = static_cast<std::size_t>(nw);
     const int mask_ref_w = (mask_opts != nullptr && mask_opts->full_src_w > 0) ? mask_opts->full_src_w : full_w;
     const int mask_ref_h = (mask_opts != nullptr && mask_opts->full_src_h > 0) ? mask_opts->full_src_h : full_h;
     if (apply_mask) {
         if (has_water) {
             const int mw = water_v.width();
-            wx_map.resize(static_cast<std::size_t>(nw));
+            if (tls.wx_map.size() < nw_sz) {
+                tls.wx_map.resize(nw_sz);
+            }
             for (int x = 0; x < nw; ++x) {
                 const double sx_pos = static_cast<double>(roi.x) +
                                       (static_cast<double>(x) + 0.5) * static_cast<double>(roi.w) / nw;
-                wx_map[static_cast<std::size_t>(x)] =
+                tls.wx_map[static_cast<std::size_t>(x)] =
                     std::clamp(static_cast<int>(std::floor(sx_pos * static_cast<double>(mw) / mask_ref_w)), 0, mw - 1);
             }
         }
         if (has_pier) {
             const int pw = mask_opts->pier_mask_small.width();
-            px_map.resize(static_cast<std::size_t>(nw));
+            if (tls.px_map.size() < nw_sz) {
+                tls.px_map.resize(nw_sz);
+            }
             for (int x = 0; x < nw; ++x) {
                 const double sx_pos = static_cast<double>(roi.x) +
                                       (static_cast<double>(x) + 0.5) * static_cast<double>(roi.w) / nw;
-                px_map[static_cast<std::size_t>(x)] =
+                tls.px_map[static_cast<std::size_t>(x)] =
                     std::clamp(static_cast<int>(std::floor(sx_pos * static_cast<double>(pw) / mask_ref_w)), 0, pw - 1);
             }
         }
     }
 
-    // 预计算 Q11 定点水平双线性坐标与权重表：零逐像素 std::floor/std::lround/double 与零中间缩放图。
-    constexpr int kQBits = 11;
-    constexpr int kQScale = 1 << kQBits; // 2048
-    constexpr int kHalfRound = 1 << (2 * kQBits - 1);
-    const double step_x = static_cast<double>(sw) / static_cast<double>(nw);
+    // 按 (sw, nw, sc) 缓存 Q11 定点水平双线性坐标与权重表：零每帧堆分配且零逐像素浮点 floor/lround。
+    constexpr std::int32_t kQBits = 11;
+    constexpr std::int32_t kQScale = 1 << kQBits; // 2048
+    constexpr std::int32_t kHalfRound = 1 << (2 * kQBits - 1);
     const double step_y = static_cast<double>(sh) / static_cast<double>(nh);
 
-    std::vector<int> x0_off(static_cast<std::size_t>(nw));
-    std::vector<int> x1_off(static_cast<std::size_t>(nw));
-    std::vector<int> wx_q11(static_cast<std::size_t>(nw));
-    for (int x = 0; x < nw; ++x) {
-        const double fx = (static_cast<double>(x) + 0.5) * step_x - 0.5;
-        const int ix = static_cast<int>(std::floor(fx));
-        const int wq = std::clamp(static_cast<int>(std::lround((fx - static_cast<double>(ix)) * kQScale)), 0, kQScale);
-        x0_off[static_cast<std::size_t>(x)] = std::clamp(ix, 0, sw - 1) * sc;
-        x1_off[static_cast<std::size_t>(x)] = std::clamp(ix + 1, 0, sw - 1) * sc;
-        wx_q11[static_cast<std::size_t>(x)] = wq;
+    if (tls.key_sw != sw || tls.key_nw != nw || tls.key_sc != sc) {
+        const double step_x = static_cast<double>(sw) / static_cast<double>(nw);
+        if (tls.x0_off.size() < nw_sz) {
+            tls.x0_off.resize(nw_sz);
+            tls.x1_off.resize(nw_sz);
+            tls.wx_q11.resize(nw_sz);
+        }
+        for (int x = 0; x < nw; ++x) {
+            const double fx = (static_cast<double>(x) + 0.5) * step_x - 0.5;
+            const int ix = static_cast<int>(std::floor(fx));
+            const std::int32_t wq = static_cast<std::int32_t>(
+                std::clamp(static_cast<int>(std::lround((fx - static_cast<double>(ix)) * kQScale)), 0, kQScale));
+            tls.x0_off[static_cast<std::size_t>(x)] = static_cast<std::int32_t>(std::clamp(ix, 0, sw - 1) * sc);
+            tls.x1_off[static_cast<std::size_t>(x)] = static_cast<std::int32_t>(std::clamp(ix + 1, 0, sw - 1) * sc);
+            tls.wx_q11[static_cast<std::size_t>(x)] = wq;
+        }
+        tls.key_sw = sw;
+        tls.key_nw = nw;
+        tls.key_sc = sc;
     }
+
+    const std::int32_t* x0_ptr = tls.x0_off.data();
+    const std::int32_t* x1_ptr = tls.x1_off.data();
+    const std::int32_t* wx_ptr = tls.wx_q11.data();
+    const int* wx_map_ptr = tls.wx_map.data();
+    const int* px_map_ptr = tls.px_map.data();
 
     const float* lut_r = (lut != nullptr) ? lut->lut[0] : kU8ToFloatLut.data();
     const float* lut_g = (lut != nullptr) ? lut->lut[1] : kU8ToFloatLut.data();
@@ -383,11 +435,17 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
     const float keep = 1.0f - blend;
     const float pad_mix = kLetterboxPadFloat * blend;
 
+#if PETIT_ONNX_HAS_NEON
+    const int32x4_t vhalf = vdupq_n_s32(kHalfRound);
+    const float32x4_t vinv255 = vdupq_n_f32(kInv255);
+#endif
+
     for (int y = 0; y < nh; ++y) {
         const double fy = (static_cast<double>(y) + 0.5) * step_y - 0.5;
         const int iy = static_cast<int>(std::floor(fy));
-        const int wy1 = std::clamp(static_cast<int>(std::lround((fy - static_cast<double>(iy)) * kQScale)), 0, kQScale);
-        const int wy0 = kQScale - wy1;
+        const std::int32_t wy1 = static_cast<std::int32_t>(
+            std::clamp(static_cast<int>(std::lround((fy - static_cast<double>(iy)) * kQScale)), 0, kQScale));
+        const std::int32_t wy0 = kQScale - wy1;
         const std::uint8_t* r0 = src.row(std::clamp(iy, 0, sh - 1));
         const std::uint8_t* r1 = src.row(std::clamp(iy + 1, 0, sh - 1));
 
@@ -401,29 +459,109 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
                                     ? (out_letterbox_bgr->row(pad_y + y) + pad_x * 3)
                                     : nullptr;
 
-        if (!apply_mask && bgr_dst == nullptr) {
-            // 主快路径：融合 Q11 定点双线性 + 查表归一化写入 NCHW。
-            for (int x = 0; x < nw; ++x) {
-                const int o0 = x0_off[static_cast<std::size_t>(x)];
-                const int o1 = x1_off[static_cast<std::size_t>(x)];
-                const int wx1 = wx_q11[static_cast<std::size_t>(x)];
-                const int wx0 = kQScale - wx1;
+        if (!apply_mask && bgr_dst == nullptr && lut == nullptr && sc == 3) {
+            // 主快路径：与 kQBits=11 标量定点公式逐位等价（最大中间值 255*2048^2+2^21 = 1071644672 < INT32_MAX）。
+            auto bilinear_px = [&](int px_x) noexcept {
+                const std::int32_t o0 = x0_ptr[px_x];
+                const std::int32_t o1 = x1_ptr[px_x];
+                const std::int32_t wx1 = wx_ptr[px_x];
+                const std::int32_t wx0 = kQScale - wx1;
                 const std::uint8_t* p00 = r0 + o0;
                 const std::uint8_t* p10 = r0 + o1;
                 const std::uint8_t* p01 = r1 + o0;
                 const std::uint8_t* p11 = r1 + o1;
 
-                const int tb = p00[0] * wx0 + p10[0] * wx1;
-                const int bb = p01[0] * wx0 + p11[0] * wx1;
-                const int vb = (tb * wy0 + bb * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t tb = p00[0] * wx0 + p10[0] * wx1;
+                const std::int32_t bb = p01[0] * wx0 + p11[0] * wx1;
+                const std::int32_t vb = (tb * wy0 + bb * wy1 + kHalfRound) >> (2 * kQBits);
 
-                const int tg = p00[1] * wx0 + p10[1] * wx1;
-                const int bg = p01[1] * wx0 + p11[1] * wx1;
-                const int vg = (tg * wy0 + bg * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t tg = p00[1] * wx0 + p10[1] * wx1;
+                const std::int32_t bg = p01[1] * wx0 + p11[1] * wx1;
+                const std::int32_t vg = (tg * wy0 + bg * wy1 + kHalfRound) >> (2 * kQBits);
 
-                const int tr = p00[2] * wx0 + p10[2] * wx1;
-                const int br = p01[2] * wx0 + p11[2] * wx1;
-                const int vr = (tr * wy0 + br * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t tr = p00[2] * wx0 + p10[2] * wx1;
+                const std::int32_t br = p01[2] * wx0 + p11[2] * wx1;
+                const std::int32_t vr = (tr * wy0 + br * wy1 + kHalfRound) >> (2 * kQBits);
+
+                dr[px_x] = kU8ToFloatLut[static_cast<std::size_t>(vr)];
+                dg[px_x] = kU8ToFloatLut[static_cast<std::size_t>(vg)];
+                db[px_x] = kU8ToFloatLut[static_cast<std::size_t>(vb)];
+            };
+
+            int x = 0;
+#if PETIT_ONNX_HAS_NEON
+            const int32x4_t vwy0 = vdupq_n_s32(wy0);
+            const int32x4_t vwy1 = vdupq_n_s32(wy1);
+            auto eval_store4 = [&](const std::int32_t* t_arr, const std::int32_t* b_arr, float* out_ptr) noexcept {
+                const int32x4_t t = vld1q_s32(t_arr);
+                const int32x4_t bv = vld1q_s32(b_arr);
+                const int32x4_t acc = vaddq_s32(vmlaq_s32(vmulq_s32(t, vwy0), bv, vwy1), vhalf);
+                const int32x4_t vi = vshrq_n_s32(acc, 2 * kQBits);
+                // vi ∈ [0, 255] 且与 make_u8_to_float_lut() 同为 IEEE-754 float(vi)*kInv255，保证 0 ULP 零偏差。
+                vst1q_f32(out_ptr, vmulq_f32(vcvtq_f32_s32(vi), vinv255));
+            };
+            for (; x + 4 <= nw; x += 4) {
+                alignas(16) std::int32_t tb[4];
+                alignas(16) std::int32_t bb[4];
+                alignas(16) std::int32_t tg[4];
+                alignas(16) std::int32_t bg[4];
+                alignas(16) std::int32_t tr[4];
+                alignas(16) std::int32_t br[4];
+                // 仅按精确 3 字节读源像素以防行尾 1 字节越界；水平累加后交 NEON 批量垂直加权与写出。
+                for (int i = 0; i < 4; ++i) {
+                    const std::int32_t o0 = x0_ptr[x + i];
+                    const std::int32_t o1 = x1_ptr[x + i];
+                    const std::int32_t wx1 = wx_ptr[x + i];
+                    const std::int32_t wx0 = kQScale - wx1;
+                    const std::uint8_t* p00 = r0 + o0;
+                    const std::uint8_t* p10 = r0 + o1;
+                    const std::uint8_t* p01 = r1 + o0;
+                    const std::uint8_t* p11 = r1 + o1;
+                    tb[i] = p00[0] * wx0 + p10[0] * wx1;
+                    bb[i] = p01[0] * wx0 + p11[0] * wx1;
+                    tg[i] = p00[1] * wx0 + p10[1] * wx1;
+                    bg[i] = p01[1] * wx0 + p11[1] * wx1;
+                    tr[i] = p00[2] * wx0 + p10[2] * wx1;
+                    br[i] = p01[2] * wx0 + p11[2] * wx1;
+                }
+                eval_store4(tr, br, dr + x);
+                eval_store4(tg, bg, dg + x);
+                eval_store4(tb, bb, db + x);
+            }
+#else
+            for (; x + 4 <= nw; x += 4) {
+                bilinear_px(x + 0);
+                bilinear_px(x + 1);
+                bilinear_px(x + 2);
+                bilinear_px(x + 3);
+            }
+#endif
+            for (; x < nw; ++x) {
+                bilinear_px(x);
+            }
+        } else if (!apply_mask && bgr_dst == nullptr) {
+            // 通用无掩膜快路径（LUT 非空或源通道数 != 3）。
+            for (int x = 0; x < nw; ++x) {
+                const std::int32_t o0 = x0_ptr[x];
+                const std::int32_t o1 = x1_ptr[x];
+                const std::int32_t wx1 = wx_ptr[x];
+                const std::int32_t wx0 = kQScale - wx1;
+                const std::uint8_t* p00 = r0 + o0;
+                const std::uint8_t* p10 = r0 + o1;
+                const std::uint8_t* p01 = r1 + o0;
+                const std::uint8_t* p11 = r1 + o1;
+
+                const std::int32_t tb = p00[0] * wx0 + p10[0] * wx1;
+                const std::int32_t bb = p01[0] * wx0 + p11[0] * wx1;
+                const std::int32_t vb = (tb * wy0 + bb * wy1 + kHalfRound) >> (2 * kQBits);
+
+                const std::int32_t tg = p00[1] * wx0 + p10[1] * wx1;
+                const std::int32_t bg = p01[1] * wx0 + p11[1] * wx1;
+                const std::int32_t vg = (tg * wy0 + bg * wy1 + kHalfRound) >> (2 * kQBits);
+
+                const std::int32_t tr = p00[2] * wx0 + p10[2] * wx1;
+                const std::int32_t br = p01[2] * wx0 + p11[2] * wx1;
+                const std::int32_t vr = (tr * wy0 + br * wy1 + kHalfRound) >> (2 * kQBits);
 
                 dr[x] = lut_r[vr];
                 dg[x] = lut_g[vg];
@@ -449,21 +587,21 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
                 }
             }
             for (int x = 0; x < nw; ++x) {
-                const int o0 = x0_off[static_cast<std::size_t>(x)];
-                const int o1 = x1_off[static_cast<std::size_t>(x)];
-                const int wx1 = wx_q11[static_cast<std::size_t>(x)];
-                const int wx0 = kQScale - wx1;
+                const std::int32_t o0 = x0_ptr[x];
+                const std::int32_t o1 = x1_ptr[x];
+                const std::int32_t wx1 = wx_ptr[x];
+                const std::int32_t wx0 = kQScale - wx1;
                 const std::uint8_t* p00 = r0 + o0;
                 const std::uint8_t* p10 = r0 + o1;
                 const std::uint8_t* p01 = r1 + o0;
                 const std::uint8_t* p11 = r1 + o1;
 
-                const int vb = ((p00[0] * wx0 + p10[0] * wx1) * wy0 +
-                                (p01[0] * wx0 + p11[0] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
-                const int vg = ((p00[1] * wx0 + p10[1] * wx1) * wy0 +
-                                (p01[1] * wx0 + p11[1] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
-                const int vr = ((p00[2] * wx0 + p10[2] * wx1) * wy0 +
-                                (p01[2] * wx0 + p11[2] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t vb = ((p00[0] * wx0 + p10[0] * wx1) * wy0 +
+                                         (p01[0] * wx0 + p11[0] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t vg = ((p00[1] * wx0 + p10[1] * wx1) * wy0 +
+                                         (p01[1] * wx0 + p11[1] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
+                const std::int32_t vr = ((p00[2] * wx0 + p10[2] * wx1) * wy0 +
+                                         (p01[2] * wx0 + p11[2] * wx1) * wy1 + kHalfRound) >> (2 * kQBits);
 
                 if (bgr_dst != nullptr) {
                     bgr_dst[x * 3 + 0] = static_cast<std::uint8_t>(vb);
@@ -475,8 +613,8 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
                 float fg = lut_g[vg];
                 float fb = lut_b[vb];
                 if (apply_mask) {
-                    const bool in_pier = (prow != nullptr && prow[px_map[static_cast<std::size_t>(x)]] != 0);
-                    const bool in_water = (wrow == nullptr || wrow[wx_map[static_cast<std::size_t>(x)]] != 0);
+                    const bool in_pier = (prow != nullptr && prow[px_map_ptr[x]] != 0);
+                    const bool in_water = (wrow == nullptr || wrow[wx_map_ptr[x]] != 0);
                     if (in_pier || !in_water) {
                         fr = fr * keep + pad_mix;
                         fg = fg * keep + pad_mix;
