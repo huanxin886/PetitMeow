@@ -356,7 +356,8 @@ internal class RunsTelemetryReporter(
             "fixed",
             "assist",
         )
-        private val VALID_INFERENCE_EPS = setOf("auto", "cpu", "xnnpack", "ncnn")
+        // 兼容历史离线队列中的旧版推理后端遥测值（现役仅产出 auto/cpu）。
+        private val VALID_INFERENCE_EPS = setOf("auto", "cpu", "nnapi", "xnnpack", "ncnn")
         private val PRESET_ID_ALLOWED_RE = Regex("""^[A-Za-z0-9._-]{1,64}$""")
         private val FISHING_TASK_NAMES = setOf(
             "petitfixedfishing",

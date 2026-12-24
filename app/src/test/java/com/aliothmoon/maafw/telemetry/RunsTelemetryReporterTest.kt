@@ -1173,6 +1173,7 @@ class RunsTelemetryReporterTest {
     @Test
     fun `normalizeInferenceEp and sanitizePresetName enforce strict allowlists`() {
         assertEquals("auto", RunsTelemetryReporter.normalizeInferenceEp("AUTO"))
+        assertEquals("nnapi", RunsTelemetryReporter.normalizeInferenceEp("nnapi"))
         assertEquals("xnnpack", RunsTelemetryReporter.normalizeInferenceEp("xnnpack"))
         assertEquals("cpu", RunsTelemetryReporter.normalizeInferenceEp("CPU"))
         assertEquals("ncnn", RunsTelemetryReporter.normalizeInferenceEp("ncnn"))

@@ -504,6 +504,40 @@ class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
         self.assertEqual(removed, ["ai.onnx.ml"])
         self.assertEqual([o.domain for o in m.opset_import], [""])
 
+        # 控制流子图（If）内引用的非默认域必须保留，仅剥离真正未引用的冗余域。
+        sub_then = helper.make_graph(
+            [helper.make_node("CustomOp", ["x"], ["y"], domain="com.custom")],
+            "then_g",
+            [],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2])],
+        )
+        sub_else = helper.make_graph(
+            [helper.make_node("Relu", ["x"], ["y"])],
+            "else_g",
+            [],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2])],
+        )
+        if_graph = helper.make_graph(
+            [helper.make_node("If", ["cond"], ["y"], then_branch=sub_then, else_branch=sub_else)],
+            "if_parent",
+            [
+                helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 2]),
+            ],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2])],
+        )
+        m_if = helper.make_model(
+            if_graph,
+            opset_imports=[
+                helper.make_opsetid("", 13),
+                helper.make_opsetid("com.custom", 1),
+                helper.make_opsetid("ai.onnx.ml", 5),
+            ],
+        )
+        removed_if = qom.strip_unused_opset_imports(m_if)
+        self.assertEqual(removed_if, ["ai.onnx.ml"])
+        self.assertEqual([o.domain for o in m_if.opset_import], ["", "com.custom"])
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dst = root / "out.onnx"

@@ -150,16 +150,27 @@ def canonicalize_fp16_model_to_fp32(model: Any) -> Tuple[Any, bool]:
 
 
 def strip_unused_opset_imports(model: Any) -> List[str]:
-    """剥离未被任何图/函数节点引用的冗余 ``opset_import`` 域（如残留 ``ai.onnx.ml`` opset 5）。
+    """剥离未被任何图/子图/函数节点引用的冗余 ``opset_import`` 域（如残留 ``ai.onnx.ml`` opset 5）。
 
-    返回被移除的域名列表；默认域（``""`` / ``"ai.onnx"``）始终保留。
+    递归遍历控制流节点属性中的 ``GRAPH`` / ``GRAPHS`` 子图；返回被移除的域名列表，默认域始终保留。
     """
+    from onnx import AttributeProto  # type: ignore[import-not-found]
+
     used_domains = {"", "ai.onnx"}
-    for node in model.graph.node:
-        used_domains.add(node.domain or "")
-    for fn in getattr(model, "functions", ()):
-        for node in fn.node:
+
+    def _collect_from_nodes(nodes: Any) -> None:
+        for node in nodes:
             used_domains.add(node.domain or "")
+            for attr in getattr(node, "attribute", ()):
+                if attr.type == AttributeProto.GRAPH and attr.HasField("g"):
+                    _collect_from_nodes(attr.g.node)
+                elif attr.type == AttributeProto.GRAPHS:
+                    for subg in attr.graphs:
+                        _collect_from_nodes(subg.node)
+
+    _collect_from_nodes(model.graph.node)
+    for fn in getattr(model, "functions", ()):
+        _collect_from_nodes(fn.node)
 
     kept = []
     removed: List[str] = []
