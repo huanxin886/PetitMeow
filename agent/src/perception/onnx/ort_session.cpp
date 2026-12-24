@@ -294,7 +294,7 @@ std::uint64_t fnv1a_update(std::uint64_t hash, const void* data, std::size_t n) 
     return hash;
 }
 
-// 轻量 fingerprint（文件大小 + 首尾 64KiB FNV-1a）+ EP + ORT 版本，避免整模型 SHA256 冷启动开销。
+// 全文件流式 FNV-1a 指纹（64KiB 分块，3MB 模型 <1ms）+ EP + ORT 版本，避免原位同大小热更命中脏缓存。
 std::filesystem::path resolve_ort_opt_cache_path(const std::filesystem::path& model_path,
                                                  ActiveExecutionProvider ep,
                                                  std::string_view ort_version) {
@@ -316,13 +316,15 @@ std::filesystem::path resolve_ort_opt_cache_path(const std::filesystem::path& mo
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(std::min<std::uint64_t>(fsize, kChunk)));
     std::uint64_t hash = 14695981039346656037ull;
     hash = fnv1a_update(hash, &fsize, sizeof(fsize));
-    ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(ifs.gcount()));
-    if (fsize > kChunk) {
-        ifs.seekg(static_cast<std::streamoff>(fsize - kChunk), std::ios::beg);
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(kChunk));
-        hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(ifs.gcount()));
+    std::uint64_t total_read = 0u;
+    while (ifs) {
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got <= 0) break;
+        hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(got));
+        total_read += static_cast<std::uint64_t>(got);
     }
+    if (total_read != fsize) return {};
     const char* ep_str = active_ep_to_string(ep);
     hash = fnv1a_update(hash, ep_str, std::strlen(ep_str));
     hash = fnv1a_update(hash, ort_version.data(), ort_version.size());
@@ -794,17 +796,19 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
                 return nullptr;
             }
             if (!write_opt_tmp_path.empty() && api->SetOptimizedModelFilePath != nullptr) {
+                std::string opt_path_err;
 #ifdef _WIN32
                 const std::wstring wtmp = write_opt_tmp_path.wstring();
-                if (::OrtStatus* st = api->SetOptimizedModelFilePath(opts.get(), wtmp.c_str()); st != nullptr) {
-                    api->ReleaseStatus(st);
-                }
+                if (!consume_status(api, api->SetOptimizedModelFilePath(opts.get(), wtmp.c_str()), &opt_path_err)) {
 #else
                 const std::string utmp = write_opt_tmp_path.string();
-                if (::OrtStatus* st = api->SetOptimizedModelFilePath(opts.get(), utmp.c_str()); st != nullptr) {
-                    api->ReleaseStatus(st);
-                }
+                if (!consume_status(api, api->SetOptimizedModelFilePath(opts.get(), utmp.c_str()), &opt_path_err)) {
 #endif
+                    perception::onnx::ModelDiagnostics::instance().emit_log(
+                        common::LogLevel::Warn,
+                        "设置 ORT 优化图缓存写出路径失败，本次将跳过写缓存: " +
+                            perception::onnx::sanitize_and_truncate_ep_error(opt_path_err));
+                }
             }
 
             SessionGuard new_session(api);
@@ -866,7 +870,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         return built;
     };
 
-    // 构建后端尝试链：Auto 下对未标记 s8s8/u8u8 的旧版 U8S8 *_int8.onnx 自动跳过 XNNPACK 直走 CPU EP。
+    // 构建后端尝试链：Auto 下对纯 FP16 激活图或未标记 s8s8 的旧版 U8S8 *_int8.onnx 自动跳过 XNNPACK 直走 CPU EP。
     const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
     bool skip_xnn_for_legacy_int8 = false;
     if (ep == InferenceEp::Auto && !xnnpack_disabled) {

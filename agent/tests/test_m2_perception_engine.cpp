@@ -88,6 +88,27 @@ PETIT_TEST(M2InferenceEpParsingAndMaaMapping) {
 
     const auto auto_strict = build_ort_ep_chain(InferenceEp::Auto, /*allow_ep_fallback=*/false, /*xnnpack_disabled=*/false);
     EXPECT_EQ(auto_strict.size(), std::size_t{1});
+
+    // 回归守卫：sanitize_and_truncate_ep_error 脱敏/去换行/UTF-8 边界截断 + emit_xnnpack_fallback_log_once 防刷屏。
+    const std::string sanitized = perception::onnx::sanitize_and_truncate_ep_error(
+        "xnnpack init failed\nAuthorization: Bearer secret_dummy_token_123456\r\n中文后缀", 64u);
+    EXPECT_EQ(sanitized.find('\n'), std::string::npos);
+    EXPECT_EQ(sanitized.find('\r'), std::string::npos);
+    EXPECT_EQ(sanitized.find("secret_dummy_token_123456"), std::string::npos);
+
+    int emitted_logs = 0;
+    std::string captured_msg;
+    perception::onnx::ModelDiagnostics::instance().set_emitter(
+        common::ProtocolEmitter([&](std::string_view line) {
+            ++emitted_logs;
+            captured_msg = std::string(line);
+        }));
+    EXPECT_TRUE(emit_xnnpack_fallback_log_once("failed\nAuthorization: Bearer dummy_ep_token_999"));
+    EXPECT_FALSE(emit_xnnpack_fallback_log_once("second error"));
+    EXPECT_FALSE(emit_xnnpack_fallback_log_once("third error"));
+    perception::onnx::ModelDiagnostics::instance().clear_emitter();
+    EXPECT_EQ(emitted_logs, 1);
+    EXPECT_EQ(captured_msg.find("dummy_ep_token_999"), std::string::npos);
     EXPECT_EQ(auto_strict[0], ActiveExecutionProvider::Xnnpack);
 
     const auto auto_no_xnn = build_ort_ep_chain(InferenceEp::Auto, /*allow_ep_fallback=*/true, /*xnnpack_disabled=*/true);
@@ -492,12 +513,39 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     EXPECT_FALSE(should_use_xnnpack_for_model(legacy_int8, &reason));
     EXPECT_EQ(reason, std::string("legacy_u8s8_int8"));
     EXPECT_TRUE(should_use_xnnpack_for_model(s8s8_int8, &reason));
-    EXPECT_TRUE(should_use_xnnpack_for_model(u8u8_int8, &reason));
+    EXPECT_FALSE(should_use_xnnpack_for_model(u8u8_int8, &reason));
+    EXPECT_EQ(reason, std::string("quant_scheme=u8u8"));
     EXPECT_FALSE(should_use_xnnpack_for_model(u8s8_tagged, &reason));
     EXPECT_EQ(reason, std::string("quant_scheme=u8s8"));
 
-    // 真实 ORT 优化图缓存验证：首载落盘 .ort，二载直接命中缓存，损坏缓存自动剔除并回退原模型加载成功。
+    // 真实仓库模型结构探测：纯 FP16 激活图（beachcombing_det*.onnx）必须跳过 XNNPACK，FP16-B 与 FP32 正常放行。
     const fs::path repo_res = resolve_repo_res_dir();
+    if (!repo_res.empty()) {
+        const fs::path bc_fp16 = repo_res / "model/detect/beachcombing/beachcombing_det.onnx";
+        const fs::path bc_crop_fp16 = repo_res / "model/detect/beachcombing/beachcombing_det_crop.onnx";
+        const fs::path inland_fp16b = repo_res / "model/inland/inland_seg_v7.onnx";
+        const fs::path coastal_fp32 = repo_res / "model/coastal/coastal_seg.onnx";
+        if (fs::is_regular_file(bc_fp16)) {
+            const OnnxModelDescriptor d = inspect_onnx_model_descriptor(bc_fp16);
+            EXPECT_TRUE(d.has_fp16_activation_cast);
+            EXPECT_FALSE(should_use_xnnpack_for_model(bc_fp16, &reason));
+            EXPECT_EQ(reason, std::string("fp16_activation_graph"));
+        }
+        if (fs::is_regular_file(bc_crop_fp16)) {
+            EXPECT_FALSE(should_use_xnnpack_for_model(bc_crop_fp16, &reason));
+            EXPECT_EQ(reason, std::string("fp16_activation_graph"));
+        }
+        if (fs::is_regular_file(inland_fp16b)) {
+            const OnnxModelDescriptor d = inspect_onnx_model_descriptor(inland_fp16b);
+            EXPECT_FALSE(d.has_fp16_activation_cast);
+            EXPECT_TRUE(should_use_xnnpack_for_model(inland_fp16b, &reason));
+        }
+        if (fs::is_regular_file(coastal_fp32)) {
+            EXPECT_TRUE(should_use_xnnpack_for_model(coastal_fp32, &reason));
+        }
+    }
+
+    // 真实 ORT 优化图缓存验证：首载落盘 .opt.onnx，二载命中缓存，同大小改中间字节必换缓存键，损坏缓存安全回退。
     if (repo_res.empty() || !OrtRuntime::instance().available()) {
         return;
     }
@@ -546,6 +594,39 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     for (std::size_t i = 0; i < out1.size(); ++i) {
         EXPECT_NEAR(out1[i], out2[i], 1e-5);
     }
+
+    // 同大小模型仅修改中间字节（落在首尾 64KiB 之外）：全文件指纹必须失效并生成新缓存文件。
+    const fs::path mid_model = tmp_dir / "reticle_mid_mutated.onnx";
+    fs::copy_file(reticle_path, mid_model, fs::copy_options::overwrite_existing);
+    {
+        OrtSession sm1;
+        EXPECT_TRUE(sm1.load_result(mid_model, 2, InferenceEp::Auto).ok());
+    }
+    const auto mid_size = fs::file_size(mid_model);
+    EXPECT_TRUE(mid_size > 131072u);
+    {
+        std::fstream fs_mut(mid_model, std::ios::binary | std::ios::in | std::ios::out);
+        const auto mid_off = static_cast<std::streamoff>(mid_size / 2u);
+        fs_mut.seekg(mid_off, std::ios::beg);
+        char b = 0;
+        fs_mut.read(&b, 1);
+        b = static_cast<char>(b ^ 0x01);
+        fs_mut.seekp(mid_off, std::ios::beg);
+        fs_mut.write(&b, 1);
+    }
+    {
+        OrtSession sm2;
+        EXPECT_TRUE(sm2.load_result(mid_model, 2, InferenceEp::Auto).ok());
+    }
+    std::size_t mid_cache_files = 0;
+    for (const auto& entry : fs::directory_iterator(cache_dir)) {
+        const std::string fname = entry.path().filename().string();
+        if (fname.rfind("reticle_mid_mutated_", 0) == 0 &&
+            fname.size() >= 9u && fname.compare(fname.size() - 9u, 9u, ".opt.onnx") == 0) {
+            ++mid_cache_files;
+        }
+    }
+    EXPECT_EQ(mid_cache_files, std::size_t{2});
 
     // 破坏缓存内容 -> 必须安全回退加载原模型并覆盖写回有效缓存。
     {

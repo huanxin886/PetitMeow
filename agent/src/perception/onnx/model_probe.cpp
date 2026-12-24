@@ -139,8 +139,150 @@ bool parse_quant_scheme_entry(const std::uint8_t* data, std::size_t len, std::st
     return true;
 }
 
-// 仅遍历 ModelProto 顶层字段并 seek 跳过权重 graph（field 7），<0.05ms 读取 petit.quant_scheme 元数据。
-std::string read_onnx_quant_scheme_metadata(std::ifstream& ifs, std::uint64_t total_size) {
+bool skip_protobuf_field_in_buf(const std::uint8_t* data,
+                                std::size_t len,
+                                std::size_t& pos,
+                                std::uint64_t wire_type) noexcept {
+    if (wire_type == 0u) {
+        std::uint64_t ignored = 0;
+        return read_protobuf_varint(data, len, pos, ignored);
+    }
+    if (wire_type == 1u) {
+        if (len - pos < 8u) return false;
+        pos += 8u;
+        return true;
+    }
+    if (wire_type == 2u) {
+        std::uint64_t slen = 0;
+        if (!read_protobuf_varint(data, len, pos, slen) || slen > len - pos) return false;
+        pos += static_cast<std::size_t>(slen);
+        return true;
+    }
+    if (wire_type == 5u) {
+        if (len - pos < 4u) return false;
+        pos += 4u;
+        return true;
+    }
+    return false;
+}
+
+bool attr_is_cast_to_fp16(const std::uint8_t* data, std::size_t len) noexcept {
+    constexpr std::uint64_t kOnnxTensorFloat16 = 10u;
+    std::size_t pos = 0;
+    bool is_to_attr = false;
+    bool has_fp16_val = false;
+    while (pos < len) {
+        std::uint64_t tag = 0;
+        if (!read_protobuf_varint(data, len, pos, tag)) return false;
+        const std::uint64_t wire_type = tag & 0x07u;
+        const std::uint64_t field_num = tag >> 3u;
+        if (field_num == 1u && wire_type == 2u) {
+            std::uint64_t slen = 0;
+            if (!read_protobuf_varint(data, len, pos, slen) || slen > len - pos) return false;
+            const std::string_view name(reinterpret_cast<const char*>(data + pos), static_cast<std::size_t>(slen));
+            is_to_attr = (name == "to");
+            pos += static_cast<std::size_t>(slen);
+        } else if (field_num == 3u && wire_type == 0u) {
+            std::uint64_t ival = 0;
+            if (!read_protobuf_varint(data, len, pos, ival)) return false;
+            has_fp16_val = (ival == kOnnxTensorFloat16);
+        } else {
+            if (!skip_protobuf_field_in_buf(data, len, pos, wire_type)) return false;
+        }
+    }
+    return is_to_attr && has_fp16_val;
+}
+
+bool node_casts_to_fp16(const std::uint8_t* data, std::size_t len) noexcept {
+    std::size_t pos = 0;
+    bool is_cast = false;
+    bool has_to_fp16 = false;
+    while (pos < len) {
+        std::uint64_t tag = 0;
+        if (!read_protobuf_varint(data, len, pos, tag)) return false;
+        const std::uint64_t wire_type = tag & 0x07u;
+        const std::uint64_t field_num = tag >> 3u;
+        if (field_num == 4u && wire_type == 2u) {
+            std::uint64_t slen = 0;
+            if (!read_protobuf_varint(data, len, pos, slen) || slen > len - pos) return false;
+            const std::string_view op(reinterpret_cast<const char*>(data + pos), static_cast<std::size_t>(slen));
+            is_cast = (op == "Cast");
+            pos += static_cast<std::size_t>(slen);
+        } else if (field_num == 5u && wire_type == 2u) {
+            std::uint64_t alen = 0;
+            if (!read_protobuf_varint(data, len, pos, alen) || alen > len - pos) return false;
+            if (attr_is_cast_to_fp16(data + pos, static_cast<std::size_t>(alen))) {
+                has_to_fp16 = true;
+            }
+            pos += static_cast<std::size_t>(alen);
+        } else {
+            if (!skip_protobuf_field_in_buf(data, len, pos, wire_type)) return false;
+        }
+    }
+    return is_cast && has_to_fp16;
+}
+
+// 扫描 GraphProto 前若干 NodeProto（field 1）识别 Cast(to=FLOAT16)，扫描完立刻 seek 到 graph_end 保持 <0.05ms。
+bool probe_graph_fp16_activation_cast(std::ifstream& ifs, std::uint64_t graph_end) {
+    constexpr int kMaxProbeNodes = 64;
+    constexpr int kMaxGraphFields = 256;
+    constexpr std::uint64_t kMaxNodeBytes = 8192u;
+    int probed_nodes = 0;
+    bool found = false;
+    for (int i = 0; i < kMaxGraphFields && probed_nodes < kMaxProbeNodes && !found; ++i) {
+        const auto cur_pos = ifs.tellg();
+        if (cur_pos < 0 || static_cast<std::uint64_t>(cur_pos) >= graph_end) {
+            break;
+        }
+        std::uint64_t tag = 0;
+        if (!read_stream_varint(ifs, tag)) {
+            break;
+        }
+        const std::uint64_t wire_type = tag & 0x07u;
+        const std::uint64_t field_num = tag >> 3u;
+        if (wire_type == 0u) {
+            std::uint64_t ignored = 0;
+            if (!read_stream_varint(ifs, ignored)) break;
+        } else if (wire_type == 1u) {
+            if (!ifs.seekg(8, std::ios::cur)) break;
+        } else if (wire_type == 5u) {
+            if (!ifs.seekg(4, std::ios::cur)) break;
+        } else if (wire_type == 2u) {
+            std::uint64_t plen = 0;
+            if (!read_stream_varint(ifs, plen)) break;
+            const auto after_len = ifs.tellg();
+            if (after_len < 0 || plen > graph_end - static_cast<std::uint64_t>(after_len)) break;
+            if (field_num == 1u) {
+                ++probed_nodes;
+                if (plen > 0u && plen <= kMaxNodeBytes) {
+                    std::vector<std::uint8_t> node_buf(static_cast<std::size_t>(plen));
+                    ifs.read(reinterpret_cast<char*>(node_buf.data()), static_cast<std::streamsize>(plen));
+                    if (static_cast<std::uint64_t>(ifs.gcount()) != plen) break;
+                    if (node_casts_to_fp16(node_buf.data(), node_buf.size())) {
+                        found = true;
+                        break;
+                    }
+                } else {
+                    if (!ifs.seekg(static_cast<std::streamoff>(plen), std::ios::cur)) break;
+                }
+            } else {
+                // 已过前置 NodeProto 段进入权重 initializer（field 5）且尚未命中时直接结束图扫描。
+                if (field_num == 5u && probed_nodes > 0) {
+                    break;
+                }
+                if (!ifs.seekg(static_cast<std::streamoff>(plen), std::ios::cur)) break;
+            }
+        } else {
+            break;
+        }
+    }
+    ifs.clear();
+    ifs.seekg(static_cast<std::streamoff>(graph_end), std::ios::beg);
+    return found;
+}
+
+// 遍历 ModelProto 顶层字段：抽检 graph 前置节点（field 7）与 metadata_props（field 14），seek 跳过大权重保持 <0.05ms。
+void read_onnx_model_probe_fields(std::ifstream& ifs, std::uint64_t total_size, OnnxModelDescriptor& desc) {
     constexpr int kMaxTopLevelFields = 128;
     constexpr std::uint64_t kMaxMetaEntryBytes = 4096u;
     ifs.clear();
@@ -168,13 +310,18 @@ std::string read_onnx_quant_scheme_metadata(std::ifstream& ifs, std::uint64_t to
             if (!read_stream_varint(ifs, plen)) break;
             const auto after_len = ifs.tellg();
             if (after_len < 0 || plen > total_size - static_cast<std::uint64_t>(after_len)) break;
-            if (field_num == 14u && plen > 0u && plen <= kMaxMetaEntryBytes) {
+            if (field_num == 7u && plen > 0u) {
+                const std::uint64_t graph_end = static_cast<std::uint64_t>(after_len) + plen;
+                if (probe_graph_fp16_activation_cast(ifs, graph_end)) {
+                    desc.has_fp16_activation_cast = true;
+                }
+            } else if (field_num == 14u && plen > 0u && plen <= kMaxMetaEntryBytes) {
                 std::vector<std::uint8_t> entry(static_cast<std::size_t>(plen));
                 ifs.read(reinterpret_cast<char*>(entry.data()), static_cast<std::streamsize>(plen));
                 if (static_cast<std::uint64_t>(ifs.gcount()) != plen) break;
                 std::string scheme;
                 if (parse_quant_scheme_entry(entry.data(), entry.size(), scheme)) {
-                    return scheme;
+                    desc.quant_scheme = std::move(scheme);
                 }
             } else {
                 if (!ifs.seekg(static_cast<std::streamoff>(plen), std::ios::cur)) break;
@@ -183,7 +330,6 @@ std::string read_onnx_quant_scheme_metadata(std::ifstream& ifs, std::uint64_t to
             break;
         }
     }
-    return {};
 }
 
 bool is_legacy_int8_filename(std::string_view filename) noexcept {
@@ -227,7 +373,7 @@ OnnxModelDescriptor inspect_onnx_model_descriptor(const std::filesystem::path& m
         desc.has_magic_ok = has_onnx_model_proto_magic(
             header, static_cast<std::size_t>(nread), desc.size_bytes);
         if (desc.has_magic_ok) {
-            desc.quant_scheme = read_onnx_quant_scheme_metadata(ifs, desc.size_bytes);
+            read_onnx_model_probe_fields(ifs, desc.size_bytes, desc);
         }
     }
     return desc;
@@ -237,12 +383,17 @@ bool should_use_xnnpack_for_model(const std::filesystem::path& model_path,
                                   std::string* skip_reason_out) {
     if (skip_reason_out != nullptr) skip_reason_out->clear();
     const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(model_path);
-    // 显式标注 XNNPACK 原生量化方案（s8s8 / u8u8）直接放行加速。
-    if (desc.quant_scheme == "s8s8" || desc.quant_scheme == "u8u8") {
+    // 全图纯 FP16 激活模型（含 Cast(to=FLOAT16)）在 ARM64 XNNPACK 上会产生严重异常输出，强制直走 CPU EP。
+    if (desc.has_fp16_activation_cast) {
+        if (skip_reason_out != nullptr) *skip_reason_out = "fp16_activation_graph";
+        return false;
+    }
+    // 仅对经真机实测验证的 XNNPACK 原生量化方案（s8s8）放行加速，拒绝 u8s8 与未验证方案。
+    if (desc.quant_scheme == "s8s8") {
         return true;
     }
-    if (desc.quant_scheme == "u8s8") {
-        if (skip_reason_out != nullptr) *skip_reason_out = "quant_scheme=u8s8";
+    if (!desc.quant_scheme.empty()) {
+        if (skip_reason_out != nullptr) *skip_reason_out = "quant_scheme=" + desc.quant_scheme;
         return false;
     }
     if (is_legacy_int8_filename(desc.filename)) {

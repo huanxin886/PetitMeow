@@ -97,11 +97,12 @@ class PetitAgentEnvTest {
             piRoot = piRoot,
             foregroundSafeInsets = cutout,
         )
-        assertEquals(4, virtualEnv.size)
+        assertEquals(5, virtualEnv.size)
         assertEquals("virtual", virtualEnv[PetitAgentEnv.KEY_DISPLAY_MODE])
         assertEquals("0,0,0,0", virtualEnv[PetitAgentEnv.KEY_SAFE_INSETS])
         assertFalse(virtualEnv.containsKey(PetitAgentEnv.KEY_SAFE_INSETS_REF_SHORT_SIDE))
         assertEquals(File(piRoot, "overrides").absolutePath, virtualEnv[PetitAgentEnv.KEY_OVERRIDES_DIR])
+        assertEquals(File(piRoot, "runtime/ort_opt_cache").absolutePath, virtualEnv[PetitAgentEnv.KEY_ORT_CACHE_DIR])
 
         val foregroundEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
@@ -109,7 +110,7 @@ class PetitAgentEnvTest {
             piRoot = piRoot,
             foregroundSafeInsets = cutout,
         )
-        assertEquals(5, foregroundEnv.size)
+        assertEquals(6, foregroundEnv.size)
         assertEquals("foreground", foregroundEnv[PetitAgentEnv.KEY_DISPLAY_MODE])
         assertEquals("110,0,0,0", foregroundEnv[PetitAgentEnv.KEY_SAFE_INSETS])
         assertEquals("1264", foregroundEnv[PetitAgentEnv.KEY_SAFE_INSETS_REF_SHORT_SIDE])

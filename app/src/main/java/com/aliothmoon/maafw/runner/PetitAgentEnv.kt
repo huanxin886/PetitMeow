@@ -32,6 +32,7 @@ object PetitAgentEnv {
     const val KEY_HOTFIX_1080P_DIR = "PETIT_HOTFIX_1080P_DIR"
     const val KEY_MODEL_HOTFIX_DIR = "PETIT_MODEL_HOTFIX_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
+    const val KEY_ORT_CACHE_DIR = "PETIT_ORT_CACHE_DIR"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
@@ -70,6 +71,7 @@ object PetitAgentEnv {
     const val HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_HOTFIX
     const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
     const val RUNTIME_DIR_NAME = "runtime"
+    const val ORT_OPT_CACHE_DIR_NAME = "ort_opt_cache"
     const val ACCOUNT_SALT_FILE_NAME = AppStorageRegistry.FILE_ACCOUNT_SALT
 
     data class SafeInsets(
@@ -136,6 +138,8 @@ object PetitAgentEnv {
     }
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
+
+    fun ortCacheDir(piRoot: File): File = File(File(piRoot, RUNTIME_DIR_NAME), ORT_OPT_CACHE_DIR_NAME)
 
     fun hotfixDir(piRoot: File): File = File(piRoot, HOTFIX_DIR_NAME)
 
@@ -207,6 +211,7 @@ object PetitAgentEnv {
             put(KEY_DISPLAY_MODE, effectiveDisplay)
             put(KEY_SAFE_INSETS, insets.format())
             put(KEY_OVERRIDES_DIR, overridesDir(piRoot).absolutePath)
+            put(KEY_ORT_CACHE_DIR, ortCacheDir(piRoot).absolutePath)
             if (hotfixResourceDir(probePiRoot).isDirectory) {
                 put(KEY_HOTFIX_DIR, hotfixResourceDir(piRoot).absolutePath)
             }
