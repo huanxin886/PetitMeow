@@ -48,7 +48,7 @@ constexpr std::array<NormRect, 5> kHudExcludeRects = {{
     {0.000, 0.000, 0.245, 0.095}, // 左上岛屿标题
     {0.720, 0.000, 1.000, 0.095}, // 右上区域负荷开关与关闭 X
     {0.000, 0.250, 0.065, 0.680}, // 左侧缩放条 +/-
-    {0.030, 0.675, 0.390, 0.790}, // 左下友邻/设施/房屋页签（留出 x<0.030 左侧离屏 ◀）
+    {0.030, 0.645, 0.432, 0.790}, // 左下友邻/设施/房屋页签（实测 x=68..545, y=469..537，留出 x<0.030 左侧离屏 ◀）
     {0.000, 0.785, 1.000, 1.000}, // 底部友邻头像栏与右下 UID
 }};
 
@@ -185,6 +185,7 @@ Image build_valid_hud_mask(int w, int h, const Rect& act, bool apply_hud) {
 std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
                                               const ImageView& valid_mask,
                                               const ImageView& lum_gray,
+                                              const pl_detail::HsvLabCache& cache,
                                               double scale) {
     const int w = frame_bgr.width();
     const int h = frame_bgr.height();
@@ -346,6 +347,82 @@ std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
     auto plates = collect_plates(glyph_mask, mh);
     if (plates.empty()) {
         plates = collect_plates(stroked_cream, std::max(3, mh));
+    }
+
+    // 补充棕色描边铭牌通道：在雪地/白广场等亮背景下，cream_mask 易与外晕融合导致常规通道漏检；
+    // 游戏 UI 铭牌外描边呈稳定深棕色（H∈[4..32], S>=35, V∈[18..155]）且水平笔画跳变密集（htrans>=3.5）。
+    {
+        Image brown_mask(w, h, PixelFormat::Gray8, 0);
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* vrow = valid_mask.row(y);
+            std::uint8_t* brow = brown_mask.row(y);
+            for (int x = 0; x < w; ++x) {
+                if (vrow[x] == 0) continue;
+                const std::size_t idx = cache.at(x, y);
+                const std::uint8_t hh = cache.h_u8[idx];
+                const std::uint8_t ss = cache.s_u8[idx];
+                const std::uint8_t vv = cache.v_u8[idx];
+                if (hh >= 4u && hh <= 32u && ss >= 35u && vv >= 18u && vv <= 155u) {
+                    brow[x] = 255;
+                }
+            }
+        }
+        const int bmw = std::max(3, static_cast<int>(std::lround(6.0 * scale)));
+        const int bmh = std::max(1, static_cast<int>(std::lround(2.5 * scale)));
+        const Image bmerged = morph_close_rect(brown_mask.view(), bmw, bmh);
+
+        const int min_pw = std::max(8, static_cast<int>(std::lround(13.0 * scale)));
+        const int max_pw = std::max(40, static_cast<int>(std::lround(320.0 * scale)));
+        const int min_ph = std::max(6, static_cast<int>(std::lround(10.0 * scale)));
+        const int max_ph = std::max(14, static_cast<int>(std::lround(38.0 * scale)));
+        const int min_brn_px = std::max(15, static_cast<int>(std::lround(40.0 * scale * scale)));
+
+        auto rect_iou = [](const Rect& a, const Rect& b) -> double {
+            const int ix0 = std::max(a.x, b.x);
+            const int iy0 = std::max(a.y, b.y);
+            const int ix1 = std::min(a.right(), b.right());
+            const int iy1 = std::min(a.bottom(), b.bottom());
+            const int iw = std::max(0, ix1 - ix0);
+            const int ih = std::max(0, iy1 - iy0);
+            const double inter = static_cast<double>(iw * ih);
+            if (inter <= 0.0) return 0.0;
+            const double uni = static_cast<double>(a.w * a.h + b.w * b.h) - inter;
+            return (uni > 0.0) ? (inter / uni) : 0.0;
+        };
+
+        for (const auto& st : connected_components(bmerged.view())) {
+            if (st.w < min_pw || st.w > max_pw || st.h < min_ph || st.h > max_ph) continue;
+            int brn_px = 0;
+            int cream_px = 0;
+            int h_trans_cnt = 0;
+            for (int yy = st.y; yy < st.y + st.h; ++yy) {
+                const std::uint8_t* br = brown_mask.row(yy);
+                const std::uint8_t* cr = cream_mask.row(yy);
+                for (int xx = st.x; xx < st.x + st.w; ++xx) {
+                    const bool bon = (br[xx] != 0);
+                    if (bon) ++brn_px;
+                    if (cr[xx] != 0) ++cream_px;
+                    if (xx > st.x && bon != (br[xx - 1] != 0)) ++h_trans_cnt;
+                }
+            }
+            const double area_d = static_cast<double>(std::max(1, st.w * st.h));
+            const double brn_ratio = static_cast<double>(brn_px) / area_d;
+            const double cream_ratio = static_cast<double>(cream_px) / area_d;
+            const double h_trans = static_cast<double>(h_trans_cnt) / static_cast<double>(st.h);
+            if (brn_px < min_brn_px || cream_ratio < 0.20 ||
+                brn_ratio < 0.14 || brn_ratio > 0.72 || h_trans < 3.5) {
+                continue;
+            }
+            const Rect cand{st.x, st.y, st.w, st.h};
+            bool dup = false;
+            for (const Rect& ex : plates) {
+                if (rect_iou(ex, cand) >= 0.35) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) plates.push_back(cand);
+        }
     }
 
     std::sort(plates.begin(), plates.end(), [](const Rect& a, const Rect& b) {
@@ -1007,12 +1084,12 @@ std::optional<MapWhiteArrowInfo> find_local_white_arrow(
             const std::uint8_t hh = cache.h_u8[idx];
             const std::uint8_t ss = cache.s_u8[idx];
             const std::uint8_t vv = cache.v_u8[idx];
-            if (vr[gx] != 0 && ss <= 78u && vv >= 168u) {
-                wm[x] = 255;
-            }
             const bool brown_stroke = (hh >= 4u && hh <= 32u && ss >= 35u && vv >= 18u && vv <= 145u);
             if (brown_stroke || lr[gx] < 152u) {
                 sm[x] = 255;
+            } else if (vr[gx] != 0 && ss <= 78u && vv >= 168u) {
+                // 严格排除深色描边像素，防止冬季雪地背景跨描边与离屏白三角连通融合。
+                wm[x] = 255;
             }
         }
     }
@@ -1028,8 +1105,6 @@ std::optional<MapWhiteArrowInfo> find_local_white_arrow(
         for (int x = ex0; x < ex1; ++x) wm[x] = 0;
     }
 
-    white_mask = morph_close_ellipse(white_mask.view(), 3, 3);
-
     const double scale2 = scale * scale;
     const int min_a = std::max(7, static_cast<int>(std::lround(22.0 * scale2)));
     const int max_a = std::max(200, static_cast<int>(std::lround(1400.0 * scale2)));
@@ -1044,186 +1119,204 @@ std::optional<MapWhiteArrowInfo> find_local_white_arrow(
     const double vp_cx = act.x + act.w * 0.5;
     const double vp_cy = act.y + act.h * 0.5;
 
-    for (int sy = 0; sy < rh; ++sy) {
-        for (int sx = 0; sx < rw; ++sx) {
-            const std::size_t sidx = static_cast<std::size_t>(sy) * static_cast<std::size_t>(rw) +
-                                     static_cast<std::size_t>(sx);
-            if (white_mask.row(sy)[sx] == 0 || vis[sidx] != 0) continue;
-            vis[sidx] = 1;
-            pts.clear();
-            pts.push_back({sx, sy});
-            int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
-            double sum_x = 0.0, sum_y = 0.0;
-            for (std::size_t head = 0; head < pts.size(); ++head) {
-                const Point pt = pts[head];
-                x0 = std::min(x0, pt.x);
-                x1 = std::max(x1, pt.x);
-                y0 = std::min(y0, pt.y);
-                y1 = std::max(y1, pt.y);
-                sum_x += static_cast<double>(pt.x);
-                sum_y += static_cast<double>(pt.y);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = pt.x + pl_detail::kDx8[d];
-                    const int ny = pt.y + pl_detail::kDy8[d];
-                    if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
-                    const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(rw) +
-                                             static_cast<std::size_t>(nx);
-                    if (vis[nidx] == 0 && white_mask.row(ny)[nx] != 0) {
-                        vis[nidx] = 1;
-                        pts.push_back({nx, ny});
+    // 优先在未做闭运算的描边隔离掩膜上检出白三角（保住雪地上 1px 描边）；
+    // 仅在无命中时再尝试闭运算兜底（且闭运算后仍强制挖回描边屏障）。
+    auto scan_white_mask = [&](const Image& wmask) {
+        std::fill(vis.begin(), vis.end(), 0);
+        for (int sy = 0; sy < rh; ++sy) {
+            for (int sx = 0; sx < rw; ++sx) {
+                const std::size_t sidx = static_cast<std::size_t>(sy) * static_cast<std::size_t>(rw) +
+                                         static_cast<std::size_t>(sx);
+                if (wmask.row(sy)[sx] == 0 || vis[sidx] != 0) continue;
+                vis[sidx] = 1;
+                pts.clear();
+                pts.push_back({sx, sy});
+                int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
+                double sum_x = 0.0, sum_y = 0.0;
+                for (std::size_t head = 0; head < pts.size(); ++head) {
+                    const Point pt = pts[head];
+                    x0 = std::min(x0, pt.x);
+                    x1 = std::max(x1, pt.x);
+                    y0 = std::min(y0, pt.y);
+                    y1 = std::max(y1, pt.y);
+                    sum_x += static_cast<double>(pt.x);
+                    sum_y += static_cast<double>(pt.y);
+                    for (int d = 0; d < 8; ++d) {
+                        const int nx = pt.x + pl_detail::kDx8[d];
+                        const int ny = pt.y + pl_detail::kDy8[d];
+                        if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(rw) +
+                                                 static_cast<std::size_t>(nx);
+                        if (vis[nidx] == 0 && wmask.row(ny)[nx] != 0) {
+                            vis[nidx] = 1;
+                            pts.push_back({nx, ny});
+                        }
                     }
                 }
-            }
-            const int area = static_cast<int>(pts.size());
-            const int bw = x1 - x0 + 1;
-            const int bh = y1 - y0 + 1;
-            if (area < min_a || area > max_a || bw < 3 || bh < 3) continue;
-            if (static_cast<double>(std::max(bw, bh)) / static_cast<double>(std::min(bw, bh)) > 2.6) continue;
+                const int area = static_cast<int>(pts.size());
+                const int bw = x1 - x0 + 1;
+                const int bh = y1 - y0 + 1;
+                if (area < min_a || area > max_a || bw < 3 || bh < 3) continue;
+                if (static_cast<double>(std::max(bw, bh)) / static_cast<double>(std::min(bw, bh)) > 2.6) continue;
 
-            std::vector<Vec2d> corners;
-            corners.reserve(pts.size() * 4u);
-            for (const Point& pt : pts) {
-                const double px = static_cast<double>(pt.x);
-                const double py = static_cast<double>(pt.y);
-                corners.push_back({px - 0.5, py - 0.5});
-                corners.push_back({px + 0.5, py - 0.5});
-                corners.push_back({px + 0.5, py + 0.5});
-                corners.push_back({px - 0.5, py + 0.5});
-            }
-            const double hull_area = hull_polygon_area(compute_convex_hull(std::move(corners)));
-            if (hull_area <= 1.0) continue;
-            const double solidity = std::min(1.0, static_cast<double>(area) / hull_area);
-            if (solidity < 0.52) continue;
+                std::vector<Vec2d> corners;
+                corners.reserve(pts.size() * 4u);
+                for (const Point& pt : pts) {
+                    const double px = static_cast<double>(pt.x);
+                    const double py = static_cast<double>(pt.y);
+                    corners.push_back({px - 0.5, py - 0.5});
+                    corners.push_back({px + 0.5, py - 0.5});
+                    corners.push_back({px + 0.5, py + 0.5});
+                    corners.push_back({px - 0.5, py + 0.5});
+                }
+                const double hull_area = hull_polygon_area(compute_convex_hull(std::move(corners)));
+                if (hull_area <= 1.0) continue;
+                const double solidity = std::min(1.0, static_cast<double>(area) / hull_area);
+                if (solidity < 0.52) continue;
 
-            constexpr int kPad = 3;
-            const int sx0 = std::max(0, x0 - kPad);
-            const int sy0 = std::max(0, y0 - kPad);
-            const int sx1 = std::min(rw, x1 + 1 + kPad);
-            const int sy1 = std::min(rh, y1 + 1 + kPad);
-            const int sw = sx1 - sx0;
-            const int sh = sy1 - sy0;
-            Image local_comp(sw, sh, PixelFormat::Gray8, 0);
-            for (const Point& pt : pts) {
-                local_comp.row(pt.y - sy0)[pt.x - sx0] = 255;
-            }
-            const Image dilated = dilate_binary(local_comp.view(), k_ring.view(), 1);
-            int ring_px = 0, stroke_hits = 0;
-            for (int yy = 0; yy < sh; ++yy) {
-                const std::uint8_t* lc = local_comp.row(yy);
-                const std::uint8_t* dl = dilated.row(yy);
-                const std::uint8_t* sm = stroke_mask.row(sy0 + yy);
-                for (int xx = 0; xx < sw; ++xx) {
-                    if (dl[xx] != 0 && lc[xx] == 0) {
-                        ++ring_px;
-                        if (sm[sx0 + xx] != 0) ++stroke_hits;
+                constexpr int kPad = 3;
+                const int sx0 = std::max(0, x0 - kPad);
+                const int sy0 = std::max(0, y0 - kPad);
+                const int sx1 = std::min(rw, x1 + 1 + kPad);
+                const int sy1 = std::min(rh, y1 + 1 + kPad);
+                const int sw = sx1 - sx0;
+                const int sh = sy1 - sy0;
+                Image local_comp(sw, sh, PixelFormat::Gray8, 0);
+                for (const Point& pt : pts) {
+                    local_comp.row(pt.y - sy0)[pt.x - sx0] = 255;
+                }
+                const Image dilated = dilate_binary(local_comp.view(), k_ring.view(), 1);
+                int ring_px = 0, stroke_hits = 0;
+                for (int yy = 0; yy < sh; ++yy) {
+                    const std::uint8_t* lc = local_comp.row(yy);
+                    const std::uint8_t* dl = dilated.row(yy);
+                    const std::uint8_t* sm = stroke_mask.row(sy0 + yy);
+                    for (int xx = 0; xx < sw; ++xx) {
+                        if (dl[xx] != 0 && lc[xx] == 0) {
+                            ++ring_px;
+                            if (sm[sx0 + xx] != 0) ++stroke_hits;
+                        }
                     }
                 }
-            }
-            if (ring_px <= 0) continue;
-            const double stroke_ratio = static_cast<double>(stroke_hits) / static_cast<double>(ring_px);
-            if (stroke_ratio < 0.18) continue;
+                if (ring_px <= 0) continue;
+                const double stroke_ratio = static_cast<double>(stroke_hits) / static_cast<double>(ring_px);
+                if (stroke_ratio < 0.18) continue;
 
-            const double cx_local = sum_x / static_cast<double>(area);
-            const double cy_local = sum_y / static_cast<double>(area);
-            const double gx = static_cast<double>(rx0) + cx_local;
-            const double gy = static_cast<double>(ry0) + cy_local;
+                const double cx_local = sum_x / static_cast<double>(area);
+                const double cy_local = sum_y / static_cast<double>(area);
+                const double gx = static_cast<double>(rx0) + cx_local;
+                const double gy = static_cast<double>(ry0) + cy_local;
 
-            const double rvx = gx - pcx;
-            const double rvy = gy - pcy;
-            const double rnorm = std::hypot(rvx, rvy);
+                const double rvx = gx - pcx;
+                const double rvy = gy - pcy;
+                const double rnorm = std::hypot(rvx, rvy);
 
-            double vx = 0.0, vy = 0.0;
-            if (gx >= plate.right() && std::abs(gy - pcy) <= plate.h * 0.95) {
-                vx = 1.0;
-                vy = 0.0;
-            } else if (gx <= plate.x && std::abs(gy - pcy) <= plate.h * 0.95) {
-                vx = -1.0;
-                vy = 0.0;
-            } else if (gy <= plate.y && std::abs(gx - pcx) <= plate.w * 0.65) {
-                vx = 0.0;
-                vy = -1.0;
-            } else if (gy >= plate.bottom() && std::abs(gx - pcx) <= plate.w * 0.65) {
-                vx = 0.0;
-                vy = 1.0;
-            } else {
-                const double inv_n = 1.0 / static_cast<double>(area);
-                double cxx = 0.0, cyy = 0.0, cxy = 0.0;
-                for (const Point& pt : pts) {
-                    const double dx = static_cast<double>(pt.x) - cx_local;
-                    const double dy = static_cast<double>(pt.y) - cy_local;
-                    cxx += dx * dx;
-                    cyy += dy * dy;
-                    cxy += dx * dy;
-                }
-                cxx *= inv_n;
-                cyy *= inv_n;
-                cxy *= inv_n;
-                const double trace = cxx + cyy;
-                const double det_term = std::hypot(cxx - cyy, 2.0 * cxy);
-                const double lam_max = std::max(1e-6, 0.5 * (trace + det_term));
-                const double lam_min = std::max(1e-6, 0.5 * (trace - det_term));
-                const double theta = 0.5 * std::atan2(2.0 * cxy, cxx - cyy);
-                const double u1x = std::cos(theta), u1y = std::sin(theta);
-                const double u2x = -u1y, u2y = u1x;
-                double m3_1 = 0.0, m3_2 = 0.0;
-                for (const Point& pt : pts) {
-                    const double dx = static_cast<double>(pt.x) - cx_local;
-                    const double dy = static_cast<double>(pt.y) - cy_local;
-                    const double p1 = dx * u1x + dy * u1y;
-                    const double p2 = dx * u2x + dy * u2y;
-                    m3_1 += p1 * p1 * p1;
-                    m3_2 += p2 * p2 * p2;
-                }
-                const double s1 = (m3_1 * inv_n) / std::max(1e-6, std::pow(lam_max, 1.5));
-                const double s2 = (m3_2 * inv_n) / std::max(1e-6, std::pow(lam_min, 1.5));
-                if (area >= 24 && std::abs(s1) >= std::abs(s2) && std::abs(s1) >= 0.12) {
-                    vx = (s1 > 0.0) ? u1x : -u1x;
-                    vy = (s1 > 0.0) ? u1y : -u1y;
-                } else if (area >= 24 && std::abs(s2) >= 0.12) {
-                    vx = (s2 > 0.0) ? u2x : -u2x;
-                    vy = (s2 > 0.0) ? u2y : -u2y;
+                double vx = 0.0, vy = 0.0;
+                if (gx >= plate.right() && std::abs(gy - pcy) <= plate.h * 0.95) {
+                    vx = 1.0;
+                    vy = 0.0;
+                } else if (gx <= plate.x && std::abs(gy - pcy) <= plate.h * 0.95) {
+                    vx = -1.0;
+                    vy = 0.0;
+                } else if (gy <= plate.y && std::abs(gx - pcx) <= plate.w * 0.65) {
+                    vx = 0.0;
+                    vy = -1.0;
+                } else if (gy >= plate.bottom() && std::abs(gx - pcx) <= plate.w * 0.65) {
+                    vx = 0.0;
+                    vy = 1.0;
                 } else {
-                    if (rnorm < 1e-3) continue;
-                    vx = rvx / rnorm;
-                    vy = rvy / rnorm;
+                    const double inv_n = 1.0 / static_cast<double>(area);
+                    double cxx = 0.0, cyy = 0.0, cxy = 0.0;
+                    for (const Point& pt : pts) {
+                        const double dx = static_cast<double>(pt.x) - cx_local;
+                        const double dy = static_cast<double>(pt.y) - cy_local;
+                        cxx += dx * dx;
+                        cyy += dy * dy;
+                        cxy += dx * dy;
+                    }
+                    cxx *= inv_n;
+                    cyy *= inv_n;
+                    cxy *= inv_n;
+                    const double trace = cxx + cyy;
+                    const double det_term = std::hypot(cxx - cyy, 2.0 * cxy);
+                    const double lam_max = std::max(1e-6, 0.5 * (trace + det_term));
+                    const double lam_min = std::max(1e-6, 0.5 * (trace - det_term));
+                    const double theta = 0.5 * std::atan2(2.0 * cxy, cxx - cyy);
+                    const double u1x = std::cos(theta), u1y = std::sin(theta);
+                    const double u2x = -u1y, u2y = u1x;
+                    double m3_1 = 0.0, m3_2 = 0.0;
+                    for (const Point& pt : pts) {
+                        const double dx = static_cast<double>(pt.x) - cx_local;
+                        const double dy = static_cast<double>(pt.y) - cy_local;
+                        const double p1 = dx * u1x + dy * u1y;
+                        const double p2 = dx * u2x + dy * u2y;
+                        m3_1 += p1 * p1 * p1;
+                        m3_2 += p2 * p2 * p2;
+                    }
+                    const double s1 = (m3_1 * inv_n) / std::max(1e-6, std::pow(lam_max, 1.5));
+                    const double s2 = (m3_2 * inv_n) / std::max(1e-6, std::pow(lam_min, 1.5));
+                    if (area >= 24 && std::abs(s1) >= std::abs(s2) && std::abs(s1) >= 0.12) {
+                        vx = (s1 > 0.0) ? u1x : -u1x;
+                        vy = (s1 > 0.0) ? u1y : -u1y;
+                    } else if (area >= 24 && std::abs(s2) >= 0.12) {
+                        vx = (s2 > 0.0) ? u2x : -u2x;
+                        vy = (s2 > 0.0) ? u2y : -u2y;
+                    } else {
+                        if (rnorm < 1e-3) continue;
+                        vx = rvx / rnorm;
+                        vy = rvy / rnorm;
+                    }
+                    if (rnorm > 2.0 && (vx * rvx + vy * rvy) < 0.0) {
+                        vx = -vx;
+                        vy = -vy;
+                    }
                 }
-                if (rnorm > 2.0 && (vx * rvx + vy * rvy) < 0.0) {
+
+                const double out_x = gx - vp_cx;
+                const double out_y = gy - vp_cy;
+                const double out_norm = std::hypot(out_x, out_y);
+                if (out_norm > 1.0 && ((vx * out_x + vy * out_y) / out_norm) < -0.25) {
                     vx = -vx;
                     vy = -vy;
                 }
-            }
 
-            const double out_x = gx - vp_cx;
-            const double out_y = gy - vp_cy;
-            const double out_norm = std::hypot(out_x, out_y);
-            if (out_norm > 1.0 && ((vx * out_x + vy * out_y) / out_norm) < -0.25) {
-                vx = -vx;
-                vy = -vy;
-            }
-
-            const double dist = std::hypot(gx - pcx, gy - pcy);
-            const double max_dist = std::max(48.0, 110.0 * scale);
-            if (dist > max_dist) continue;
-            const double prox = std::max(0.0, 1.0 - dist / max_dist);
-            const double conf = std::min(
-                0.98, 0.35 + 0.30 * std::min(1.0, stroke_ratio / 0.55) + 0.20 * solidity + 0.15 * prox);
-            if (conf > best_score) {
-                best_score = conf;
-                double ang = std::fmod(std::atan2(vy, vx) * kRadToDeg, 360.0);
-                if (ang < 0.0) ang += 360.0;
-                MapWhiteArrowInfo info{};
-                info.bbox = {rx0 + x0, ry0 + y0, bw, bh};
-                info.centroid = {gx, gy};
-                info.direction_vec = {vx, vy};
-                info.direction_angle_deg = ang;
-                info.cardinal_direction = angle_to_cardinal8(ang);
-                info.area = area;
-                info.solidity = solidity;
-                info.stroke_ratio = stroke_ratio;
-                info.confidence = conf;
-                best = std::move(info);
+                const double dist = std::hypot(gx - pcx, gy - pcy);
+                const double max_dist = std::max(48.0, 110.0 * scale);
+                if (dist > max_dist) continue;
+                const double prox = std::max(0.0, 1.0 - dist / max_dist);
+                const double conf = std::min(
+                    0.98, 0.35 + 0.30 * std::min(1.0, stroke_ratio / 0.55) + 0.20 * solidity + 0.15 * prox);
+                if (conf > best_score) {
+                    best_score = conf;
+                    double ang = std::fmod(std::atan2(vy, vx) * kRadToDeg, 360.0);
+                    if (ang < 0.0) ang += 360.0;
+                    MapWhiteArrowInfo info{};
+                    info.bbox = {rx0 + x0, ry0 + y0, bw, bh};
+                    info.centroid = {gx, gy};
+                    info.direction_vec = {vx, vy};
+                    info.direction_angle_deg = ang;
+                    info.cardinal_direction = angle_to_cardinal8(ang);
+                    info.area = area;
+                    info.solidity = solidity;
+                    info.stroke_ratio = stroke_ratio;
+                    info.confidence = conf;
+                    best = std::move(info);
+                }
             }
         }
+    };
+
+    scan_white_mask(white_mask);
+    if (!best.has_value()) {
+        Image closed_wm = morph_close_ellipse(white_mask.view(), 3, 3);
+        for (int y = 0; y < rh; ++y) {
+            std::uint8_t* cw = closed_wm.row(y);
+            const std::uint8_t* sm = stroke_mask.row(y);
+            for (int x = 0; x < rw; ++x) {
+                if (sm[x] != 0) cw[x] = 0;
+            }
+        }
+        scan_white_mask(closed_wm);
     }
     return best;
 }
@@ -1353,7 +1446,7 @@ MapPlayerLocateFrameResult locate_map_player(
     const pl_detail::HsvLabCache cache = pl_detail::HsvLabCache::build(view);
 
     const std::vector<Rect> plates = detect_nameplate_candidates(
-        view, valid_mask.view(), lum_gray.view(), scale);
+        view, valid_mask.view(), lum_gray.view(), cache, scale);
     out.candidate_plate_count = static_cast<int>(plates.size());
 
     std::vector<MapPlayerDetection> detections;
@@ -1509,8 +1602,9 @@ MapPanPlan plan_pan_direction(
         return {dir, static_cast<int>(std::lround(240.0 * res_mul)), "pull_off_screen"};
     }
 
+    // 螺旋外扩扫图，避免首两步 south->north 立即折返原点空耗定位预算。
     static constexpr std::array<const char*, 11> kSweepPlan = {{
-        "south", "north", "east", "east", "south", "west", "west", "north", "west", "south", "east",
+        "south", "east", "north", "north", "west", "west", "south", "south", "east", "east", "south",
     }};
     const int start_idx = std::max(0, not_found_step) % static_cast<int>(kSweepPlan.size());
     for (std::size_t off = 0; off < kSweepPlan.size(); ++off) {
@@ -1604,7 +1698,7 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
     auto pan_mobile_map = [&](const std::string& direction, int hold_ms) {
         const int fw = ctx.mapper->frame_width();
         const int fh = ctx.mapper->frame_height();
-        const double ratio = std::clamp(static_cast<double>(hold_ms) / 340.0, 0.10, 0.34);
+        const double ratio = std::clamp(static_cast<double>(hold_ms) / 340.0, 0.12, 0.48);
         Vec2d dir_xy{0.0, 0.0};
         if (direction == "east") dir_xy = {1.0, 0.0};
         else if (direction == "west") dir_xy = {-1.0, 0.0};
@@ -1627,15 +1721,21 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
     std::map<std::string, bool> stalled;
     std::map<std::string, int> stall_hits;
     std::string last_dir;
-    int not_found_step = 0;
+    MapPlayerLocateState prev_state = MapPlayerLocateState::NotFound;
+    int sweep_cursor = 0;
+    int reversal_damp = 0;
+    bool saw_offscreen_south = false;
+    int offscreen_south_pans = 0;
     int pan_steps = 0;
     bool reached_boundary = false;
     bool zoomed_to_max = false;
+    bool allow_one_post_zoom_cap = false;
     Image last_frame;
+    Image pending_frame;
     MapPlayerLocateFrameResult last_result{};
 
     for (int step = 0; step < max_steps + 7; ++step) {
-        if (ctx.should_stop() || is_timed_out()) {
+        if (ctx.should_stop() || (is_timed_out() && !allow_one_post_zoom_cap)) {
             summary.succeeded = false;
             summary.final_state = last_result.state;
             summary.detection = last_result.primary;
@@ -1646,11 +1746,16 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             summary.message = ctx.should_stop() ? "Task stopped by user." : "timeout";
             break;
         }
+        allow_one_post_zoom_cap = false;
 
-        auto cap = ctx.frames->capture();
-        if (!cap.ok() || cap.value.empty()) break;
-        last_frame = std::move(cap.value);
-        if (is_timed_out()) {
+        if (!pending_frame.empty()) {
+            last_frame = std::move(pending_frame);
+        } else {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            last_frame = std::move(cap.value);
+        }
+        if (is_timed_out() && !zoomed_to_max) {
             summary.succeeded = false;
             summary.final_state = last_result.state;
             summary.detection = last_result.primary;
@@ -1663,14 +1768,101 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
         }
         last_result = locate_map_player(last_frame.view(), target_name, ocr_reader, true, std::nullopt, planet_name);
 
-        if (last_result.state == MapPlayerLocateState::NotFound) {
-            ++not_found_step;
-        } else {
-            not_found_step = 0;
+        if (last_result.state == MapPlayerLocateState::OffScreen && last_result.primary.has_value() &&
+            !zoomed_to_max) {
+            const Rect act_s = pl_detail::active_16_9_frame_rect(last_frame.view(), std::nullopt, nullptr);
+            const double ny_s = (last_result.primary->player_pos.y - static_cast<double>(act_s.y)) /
+                                static_cast<double>(std::max(1, act_s.h));
+            const bool arrow_south = last_result.primary->white_arrow.has_value() &&
+                                     last_result.primary->white_arrow->direction_vec.y > 0.45;
+            if (ny_s >= 0.58 || arrow_south) {
+                saw_offscreen_south = true;
+                offscreen_south_pans = 0;
+            }
+        } else if (last_result.state == MapPlayerLocateState::InView) {
+            saw_offscreen_south = false;
+            offscreen_south_pans = 0;
         }
 
-        const MapPanPlan plan = plan_pan_direction(
-            last_result, stalled, last_dir, std::max(0, not_found_step - 1));
+        // 宽视野南岸在向南拖图 1~2 次后角色易沉入底部友邻头像栏背后导致离屏箭头被隐藏；
+        // 直接切最大平面倍率让南岸升回头像栏上方继续闭环定位，避免盲扫 spiral 超时。
+        if (zoom_max_after_found && !zoomed_to_max && saw_offscreen_south &&
+            last_result.state == MapPlayerLocateState::NotFound && offscreen_south_pans <= 2) {
+            if (!ensure_max_map_zoom(ctx, deadline_s)) {
+                summary.succeeded = false;
+                summary.final_state = last_result.state;
+                summary.detection = last_result.primary;
+                summary.pan_steps = pan_steps;
+                summary.elapsed_seconds = ctx.clock->now_s() - t0;
+                summary.reached_boundary = reached_boundary;
+                summary.frame = last_frame.clone();
+                summary.message = is_timed_out()
+                                      ? "timeout"
+                                      : (ctx.should_stop() ? "Task stopped by user." : "zoom_max_failed");
+                return summary;
+            }
+            zoomed_to_max = true;
+            allow_one_post_zoom_cap = true;
+            saw_offscreen_south = false;
+            offscreen_south_pans = 0;
+            prev_state = MapPlayerLocateState::NotFound;
+            reversal_damp = 0;
+            stalled.clear();
+            stall_hits.clear();
+            last_dir.clear();
+            pending_frame = Image{};
+            continue;
+        }
+
+        MapPanPlan plan{};
+        const std::string opp_last = opposite_dir(last_dir);
+        const bool opp_stalled = opp_last.empty() || stalled[opp_last];
+        if (last_result.state == MapPlayerLocateState::NotFound &&
+            prev_state != MapPlayerLocateState::NotFound && !opp_stalled) {
+            // 上一拍刚看到角色，本拍滑出视野：先短步回拉反向避免重置回 kSweepPlan[0]="south" 越拖越远。
+            plan = {opp_last, 150, "recover_overshoot"};
+        } else {
+            plan = plan_pan_direction(last_result, stalled, last_dir, sweep_cursor);
+            if (last_result.state == MapPlayerLocateState::NotFound && !plan.direction.empty()) {
+                ++sweep_cursor;
+                reversal_damp = 0;
+            } else if (!plan.direction.empty() && !opp_last.empty() && plan.direction == opp_last) {
+                // 离屏/居中来回反向过冲时按二分法指数衰减拖图步长，防止固定大步长在角色两侧无限振荡超时。
+                reversal_damp = std::min(3, reversal_damp + 1);
+                plan.hold_ms = std::max(75, plan.hold_ms >> reversal_damp);
+            } else if (!plan.direction.empty() && plan.direction != last_dir) {
+                reversal_damp = 0;
+            }
+        }
+        prev_state = last_result.state;
+        // PR #54 快速居中：宽视野仅需拉入安全内框 [0.18..0.82]x[0.16..0.60] 即可放心放大 8 档 '+'（防止海岸边缘反复拖图超时）；
+        // 最大平面倍率下 register_grid_player 全屏配准高达 ncc=0.94+，未贴 HUD 或临近超时预算时即可直接返回配准。
+        if (zoom_max_after_found && last_result.state == MapPlayerLocateState::InView &&
+            last_result.primary.has_value() && !last_frame.empty()) {
+            const Rect act = pl_detail::active_16_9_frame_rect(last_frame.view(), std::nullopt, nullptr);
+            const double nx = (last_result.primary->player_pos.x - static_cast<double>(act.x)) /
+                              static_cast<double>(std::max(1, act.w));
+            const double ny = (last_result.primary->player_pos.y - static_cast<double>(act.y)) /
+                              static_cast<double>(std::max(1, act.h));
+            const bool is_blurred =
+                last_result.primary->orange_arrow.has_value() && last_result.primary->orange_arrow->is_blurred;
+            const bool in_bottom_left_hud = (nx < 0.42 && ny > 0.76);
+            const bool in_top_right_hud = (nx > 0.88 && ny < 0.27);
+            const bool near_deadline =
+                (deadline_s > 0.0 && (deadline_s - ctx.clock->now_s()) <= 2.2) || (pan_steps >= 4);
+            if (!zoomed_to_max && nx >= 0.18 && nx <= 0.82 && ny >= 0.16 && ny <= 0.60) {
+                plan = {{}, 0, "ready_for_zoom_max"};
+            } else if (zoomed_to_max && !is_blurred && !in_bottom_left_hud && !in_top_right_hud &&
+                       nx >= 0.12 && nx <= 0.88 && ny >= 0.12 && ny <= 0.78) {
+                // 最大平面倍率全屏配准在非 HUD 遮挡区均高达 ncc=0.94+，南岸边缘（ny<=0.78）无需反复撞边界超时。
+                plan = {{}, 0, "in_view_max_zoom_fast"};
+            } else if (zoomed_to_max && (near_deadline || reached_boundary) &&
+                       (!is_blurred || last_result.primary->identity_confirmed) &&
+                       (target_name.empty() || last_result.primary->identity_confirmed) &&
+                       nx >= 0.06 && nx <= 0.94 && ny >= 0.08 && ny <= 0.86) {
+                plan = {{}, 0, "in_view_max_zoom_budget"};
+            }
+        }
         const int eff_limit = max_steps + (zoomed_to_max ? 6 : 0);
 
         if (plan.direction.empty() || step >= eff_limit) {
@@ -1693,9 +1885,12 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
                     return summary;
                 }
                 zoomed_to_max = true;
+                allow_one_post_zoom_cap = true;
+                reversal_damp = 0;
                 stalled.clear();
                 stall_hits.clear();
                 last_dir.clear();
+                pending_frame = Image{};
                 continue;
             }
             if (plan.reason == "boundary_stalled" || plan.reason == "centered_blurred_boundary" ||
@@ -1727,6 +1922,9 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
         const Image before_pan = last_frame.clone();
         pan_mobile_map(plan.direction, plan.hold_ms);
         ++pan_steps;
+        if (saw_offscreen_south && plan.direction == "south") {
+            ++offscreen_south_pans;
+        }
         last_dir = plan.direction;
         if (settle_s > 0.0) {
             const double target_dl = ctx.clock->now_s() + settle_s;
@@ -1765,6 +1963,8 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
                     stalled[opp] = false;
                 }
             }
+            // 复用本拍拖图后截图作为下一轮定位输入，省去每步一次重复抓屏以留足重定位预算。
+            pending_frame = std::move(after_cap.value);
         }
     }
 

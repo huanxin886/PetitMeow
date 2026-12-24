@@ -75,6 +75,11 @@ struct StitchTileInput {
     int grid_row = 0;
     // 可选玩家自身框（箭头+头顶名字）：融合时优先使用其他重叠瓦片的无玩家像素。
     std::optional<Rect> player_mask_rect;
+    // 扫图阶段逐帧实测记录的累计画布参考坐标（安全裁剪区像素尺度，北为 -y、东为 +x）；
+    // 为 true 时平面拼接器优先以实测位移收紧搜索窗并直接锚定跨行真实重叠瓦片对。
+    bool has_measured_pos = false;
+    double measured_x_px = 0.0;
+    double measured_y_px = 0.0;
 };
 
 struct StitchConfig {

@@ -83,6 +83,10 @@ struct FlatGridStitchConfig {
     bool rectify_chunk_grid = true;
     bool repair_black_holes = true;
     double default_tile_size_px = 32.0;
+    // 扫图器实际执行的单步拖拽像素与蛇形标记（>16 时启用普适位置先验约束，<=0 保持向后兼容）。
+    double nominal_step_x_px = 0.0;
+    double nominal_step_y_px = 0.0;
+    bool serpentine_sweep = false;
 };
 
 struct FlatGridStitchOutput {
@@ -96,5 +100,11 @@ struct FlatGridStitchOutput {
 // PR #54 Tier-A 行优先 + 全局 Huber IRLS 束平差平面网格拼接器（最大倍率下先估计梯形投影，再用负荷网格约束拼接，逐格高重叠拼接）。
 Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileInput>& tiles,
                                                    const FlatGridStitchConfig& cfg = {});
+
+// 使用与扫图器完全一致的纯 C++ 无 HUD 高通去暗角 + 内部/撞墙双模态 + 物理墙先验测距器，
+// 按抓拍顺序为平面扫图瓦片重算实测参考坐标 (measured_x_px, measured_y_px)（供离线回归校验与单元测试直测）。
+void retrack_flat_grid_tiles_measured_pos(std::vector<StitchTileInput>& tiles,
+                                          double nominal_step_x_px = 0.0,
+                                          double nominal_step_y_px = 0.0);
 
 } // namespace petit::nav

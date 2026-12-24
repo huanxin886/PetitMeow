@@ -390,7 +390,9 @@ bool match_row_strips(const RowStrip& a,
                       double min_ncc,
                       double& out_dx,
                       double& out_dy,
-                      double& out_ncc) {
+                      double& out_ncc,
+                      int min_dy_override,
+                      int max_dy_override) {
     const int aw = a.p1.w, ah = a.p1.h;
     const int bw = b.p1.w, bh = b.p1.h;
     if (aw < 64 || ah < 48 || bw < 64 || bh < 48) return false;
@@ -399,8 +401,14 @@ bool match_row_strips(const RowStrip& a,
     const int inset_y = std::min(12, std::max(4, (th - tpl_h) / 10));
     const int min_w = std::min(aw, bw);
     const int patch_w = std::clamp(static_cast<int>(std::lround(min_w * 0.35)), 48, std::max(48, min_w - 24));
-    // 相邻两扫图行之间必然存在真实纵向步幅（>= th/8），严禁在 dy≈0 处与周期性水平绿网格线自锁折叠！
-    const int min_row_dy = std::max(16, th / 8);
+    // 相邻两扫图行之间必然存在真实纵向步幅（>= th/8），严禁在 dy≈0 处与周期性水平绿网格线自锁折叠；
+    // Phase 2b 相位重锁可显式传入 [min_dy_override, max_dy_override] 将搜索域收敛到单一 16x16 区块相位窗口。
+    const int default_min_dy = std::max(16, th / 8);
+    const int default_max_dy = std::max(default_min_dy + 2, th - 16);
+    const int min_row_dy = (min_dy_override > 0) ? std::clamp(min_dy_override, 1, default_max_dy) : default_min_dy;
+    const int max_row_dy =
+        (max_dy_override > 0) ? std::clamp(max_dy_override, min_row_dy + 1, std::max(min_row_dy + 1, th - 8))
+                              : default_max_dy;
 
     struct Vote {
         double dx = 0.0;
@@ -417,7 +425,7 @@ bool match_row_strips(const RowStrip& a,
 
         auto make_v_src = [&](int pw, int ph, const Rect& tr, int scale) -> Rect {
             const int min_dy_s = std::max(1, min_row_dy / scale - 2);
-            const int max_dy = std::max(min_dy_s + 2, (th - 16) / scale);
+            const int max_dy = std::max(min_dy_s + 2, max_row_dy / scale + 2);
             int sy0 = 0, sy1 = ph;
             if (!reverse_dir) {
                 // tpl 来自 B 顶部，在 A 中搜：match_y - tr.y = dy ∈ [min_dy_s, max_dy]
@@ -488,7 +496,7 @@ bool match_row_strips(const RowStrip& a,
         const double raw_dy = my1 - static_cast<double>(tpl1.y);
         const double cand_dx = reverse_dir ? -raw_dx : raw_dx;
         const double cand_dy = reverse_dir ? -raw_dy : raw_dy;
-        if (cand_dy < static_cast<double>(min_row_dy) || cand_dy > static_cast<double>(th - 16)) return;
+        if (cand_dy < static_cast<double>(min_row_dy) || cand_dy > static_cast<double>(max_row_dy)) return;
         votes.push_back({cand_dx, cand_dy, ncc1, reverse_dir});
     };
 

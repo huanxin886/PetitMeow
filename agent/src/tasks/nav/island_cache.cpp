@@ -1104,6 +1104,19 @@ Result<bool> save_user_overrides(const fs::path& path, const UserMapOverrides& o
     root.set("cell_overrides", std::move(cov));
 
     root.set("runtime_false_positives", to_json_string_array(ov.runtime_false_positives));
+    JsonValue spts = JsonValue::array();
+    for (const auto& sp : ov.start_points) {
+        if (sp.task_tag.empty()) continue;
+        JsonValue item = JsonValue::object();
+        item.set("task_tag", sp.task_tag);
+        item.set("x", sp.x);
+        item.set("y", sp.y);
+        item.set("yaw_deg", sp.yaw_deg);
+        item.set("has_yaw", sp.has_yaw);
+        item.set("label", sp.label);
+        spts.push_back(std::move(item));
+    }
+    root.set("start_points", std::move(spts));
     std::string err;
     if (!petit::common::write_file_atomic(
             path, root.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
@@ -1164,6 +1177,20 @@ Result<UserMapOverrides> load_user_overrides(const fs::path& path) {
         }
     }
     read_string_array(o.find("runtime_false_positives"), ov.runtime_false_positives);
+    if (const auto* f = o.find("start_points"); f != nullptr && f->is_array()) {
+        for (const auto& v : f->as_array()) {
+            if (!v.is_object()) continue;
+            TaskStartPoint sp{};
+            if (const auto* s = v.find("task_tag")) sp.task_tag = s->as_string_or("");
+            if (sp.task_tag.empty()) continue;
+            if (const auto* s = v.find("x")) sp.x = s->as_double(0.0);
+            if (const auto* s = v.find("y")) sp.y = s->as_double(0.0);
+            if (const auto* s = v.find("yaw_deg")) sp.yaw_deg = s->as_double(0.0);
+            if (const auto* s = v.find("has_yaw"); s != nullptr && s->is_bool()) sp.has_yaw = s->as_bool(false);
+            if (const auto* s = v.find("label")) sp.label = s->as_string_or("");
+            ov.start_points.push_back(std::move(sp));
+        }
+    }
     return Result<UserMapOverrides>::success(std::move(ov));
 }
 
@@ -1242,6 +1269,8 @@ Result<bool> save_calibration(const fs::path& path, const CalibrationData& calib
     o.set("deg_per_camera_px", calib.deg_per_camera_px);
     o.set("arrow_foot_offset_px", calib.arrow_foot_offset_px);
     o.set("px_to_tile_vo", calib.px_to_tile_vo);
+    o.set("move_startup_deadtime_s", calib.move_startup_deadtime_s);
+    o.set("vo_translation_calibrated", calib.vo_translation_calibrated);
     o.set("yaw_calibrated", calib.yaw_calibrated);
     o.set("speed_calibrated", calib.speed_calibrated);
     o.set("self_player_name", calib.self_player_name);
@@ -1274,6 +1303,12 @@ Result<CalibrationData> load_calibration(const fs::path& path) {
         c.arrow_foot_offset_px = f->as_double(c.arrow_foot_offset_px);
     }
     if (const auto* f = o.find("px_to_tile_vo")) c.px_to_tile_vo = f->as_double(c.px_to_tile_vo);
+    if (const auto* f = o.find("move_startup_deadtime_s")) {
+        c.move_startup_deadtime_s = f->as_double(c.move_startup_deadtime_s);
+    }
+    if (const auto* f = o.find("vo_translation_calibrated")) {
+        c.vo_translation_calibrated = f->as_bool(c.vo_translation_calibrated);
+    }
     if (const auto* f = o.find("yaw_calibrated")) c.yaw_calibrated = f->as_bool(c.yaw_calibrated);
     if (const auto* f = o.find("speed_calibrated")) c.speed_calibrated = f->as_bool(c.speed_calibrated);
     if (const auto* f = o.find("self_player_name")) c.self_player_name = f->as_string_or("");

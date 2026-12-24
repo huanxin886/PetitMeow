@@ -30,6 +30,7 @@ struct PairShiftConstraint {
     bool is_prior = false;
     bool horizontal = true;
     bool is_row_anchor = false; // turn / boundary 行间锚定边，严禁在 IRLS 跨行离群剔除中误删
+    bool phase_locked = false;  // 已通过 16x16 绿网格周期相位核验
 };
 
 struct FeaturePlane {
@@ -48,7 +49,7 @@ struct PreparedFlatTile {
     std::vector<std::uint8_t> player_mask;
     std::vector<std::uint8_t> dyn_mask;
     std::vector<std::uint8_t> hud_mask;      // 固定静态 HUD 排除区（友邻胶囊、右上角标题、顶底 UI 唇边）
-    std::vector<std::uint8_t> compose_valid; // 255 表示参与明暗场拟合与多频段接缝合成的有效地图像素
+    std::vector<std::uint8_t> compose_valid; // 三态：0=黑边/固定HUD(硬无效), 128=玩家/动态标签(软屏蔽可兜底), 255=干净地表
     std::vector<double> gcol_prof;           // 单瓦片 16x16 绿色网格线 1D 列投影（用于跨无纹理广场相位锁）
     std::vector<double> grow_prof;           // 单瓦片 16x16 绿色网格线 1D 行投影
     double ocean_ratio = 0.0;
@@ -156,7 +157,9 @@ bool match_row_strips(const RowStrip& a,
                       double min_ncc,
                       double& out_dx,
                       double& out_dy,
-                      double& out_ncc);
+                      double& out_ncc,
+                      int min_dy_override = 0,
+                      int max_dy_override = 0);
 
 bool refine_overlapping_tile_pair(const PreparedFlatTile& a,
                                   const PreparedFlatTile& b,

@@ -31,7 +31,7 @@ constexpr std::array<Rect, 5> kFixedUiExclusions1280 = {{
     {930, 16, 250, 60},  // 右上区域负荷开关
     {1180, 16, 100, 84}, // 右上关闭 X 按钮
     {8, 172, 84, 300},   // 左侧缩放条 +/-
-    {54, 504, 426, 66},  // 左下友邻/设施/房屋胶囊（留空 x<54 放行 ◀）
+    {54, 466, 496, 104}, // 左下友邻/设施/房屋胶囊（实测 x=68..545, y=469..537，留空 x<54 放行 ◀）
 }};
 
 constexpr std::array<std::string_view, 19> kUiNameStopwords = {{
@@ -638,8 +638,10 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
     const HsvLabCache c = HsvLabCache::build(view);
 
     Image mask(w, h, PixelFormat::Gray8, 0);
+    Image bevel_mask(w, h, PixelFormat::Gray8, 0);
     for (int y = 0; y < h; ++y) {
         std::uint8_t* mr = mask.row(y);
+        std::uint8_t* br = bevel_mask.row(y);
         const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         for (int x = 0; x < w; ++x) {
             const std::size_t idx = roff + static_cast<std::size_t>(x);
@@ -654,6 +656,12 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
                                           c.v_u8[idx] >= 130 && c.a_u8[idx] >= 138 && c.b_u8[idx] >= 150);
             if (bright_orange || vignette_orange) {
                 mr[x] = 255;
+                br[x] = 255;
+            } else if (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 24 && c.s_u8[idx] >= 150 &&
+                       c.v_u8[idx] >= 165 && c.a_u8[idx] >= 132 && c.b_u8[idx] >= 172) {
+                // 箭头左侧与中部金黄斜边像素（实测 HSV=(20..22,171..233,187..193), a=134..137, b=178..193）：
+                // 仅作核心种子通过校验后的有界邻域补全，不参与种子起检以保持零误报。
+                br[x] = 255;
             }
         }
     }
@@ -732,29 +740,87 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
                 comp_in_vignette && area >= 100 &&
                 (med_s >= 150.0 && med_v >= 140.0 && med_a >= 140.0 && med_b >= 152.0);
             if (!pass_bright && !pass_vignette) continue;
-            const TriangleYawResult tri = extract_yaw_from_points(pts, cx, cy);
-            if (!tri.valid) continue;
-            const double solidity = static_cast<double>(area) / std::max(1.0, tri.hull_area);
-            if (solidity < 0.72) continue;
+
+            // 从已通过校验的核心橙色种子向相邻金黄斜边有界补全（不越出种子 bbox 外扩 4px），
+            // 恢复被 Lab a>=138 裁掉的左侧斜边与底角，消除 ~7-8° 航向偏斜。
+            std::vector<Point> shape_pts = pts;
+            double shape_sx = sx;
+            double shape_sy = sy;
+            int s_min_x = min_x, s_max_x = max_x, s_min_y = min_y, s_max_y = max_y;
+            const int gx0 = std::max(0, min_x - 4);
+            const int gx1 = std::min(w - 1, max_x + 4);
+            const int gy0 = std::max(0, min_y - 4);
+            const int gy1 = std::min(h - 1, max_y + 4);
+            const int grow_w = gx1 - gx0 + 1;
+            const int grow_h = gy1 - gy0 + 1;
+            std::vector<std::uint8_t> gvis(static_cast<std::size_t>(grow_w * grow_h), 0);
+            for (const Point& sp : pts) {
+                gvis[static_cast<std::size_t>((sp.y - gy0) * grow_w + (sp.x - gx0))] = 1;
+            }
+            const std::size_t max_shape_pts = static_cast<std::size_t>(area) * 2u;
+            for (std::size_t head = 0; head < shape_pts.size() && shape_pts.size() < max_shape_pts; ++head) {
+                const Point p = shape_pts[head];
+                for (int d = 0; d < 8; ++d) {
+                    const int nx = p.x + kDx8[d];
+                    const int ny = p.y + kDy8[d];
+                    if (nx < gx0 || nx > gx1 || ny < gy0 || ny > gy1) continue;
+                    const std::size_t lidx = static_cast<std::size_t>((ny - gy0) * grow_w + (nx - gx0));
+                    if (gvis[lidx] != 0 || bevel_mask.row(ny)[nx] == 0) continue;
+                    gvis[lidx] = 1;
+                    shape_pts.push_back({nx, ny});
+                    shape_sx += nx;
+                    shape_sy += ny;
+                    s_min_x = std::min(s_min_x, nx);
+                    s_max_x = std::max(s_max_x, nx);
+                    s_min_y = std::min(s_min_y, ny);
+                    s_max_y = std::max(s_max_y, ny);
+                    if (shape_pts.size() >= max_shape_pts) break;
+                }
+            }
+            const int s_area = static_cast<int>(shape_pts.size());
+            const int s_bw = s_max_x - s_min_x + 1;
+            const int s_bh = s_max_y - s_min_y + 1;
+            const double s_fill = static_cast<double>(s_area) / static_cast<double>(s_bw * s_bh);
+            const double s_cx = shape_sx / static_cast<double>(s_area);
+            const double s_cy = shape_sy / static_cast<double>(s_area);
+
+            TriangleYawResult tri = extract_yaw_from_points(shape_pts, s_cx, s_cy);
+            double out_cx = s_cx, out_cy = s_cy;
+            int out_area = s_area, out_min_x = s_min_x, out_min_y = s_min_y, out_bw = s_bw, out_bh = s_bh;
+            if (!tri.valid || s_fill < 0.30 || s_fill > 0.88 ||
+                (static_cast<double>(s_area) / std::max(1.0, tri.hull_area)) < 0.72) {
+                tri = extract_yaw_from_points(pts, cx, cy);
+                if (!tri.valid) continue;
+                const double solidity = static_cast<double>(area) / std::max(1.0, tri.hull_area);
+                if (solidity < 0.72) continue;
+                out_cx = cx;
+                out_cy = cy;
+                out_area = area;
+                out_min_x = min_x;
+                out_min_y = min_y;
+                out_bw = bw;
+                out_bh = bh;
+            }
+            const double final_solidity = static_cast<double>(out_area) / std::max(1.0, tri.hull_area);
 
             const double rad = tri.yaw_deg * kDegToRad;
             const double ux = std::sin(rad);
             const double uy = -std::cos(rad);
             const double foot_off = (arrow_foot_offset_px >= 0.0)
                                         ? arrow_foot_offset_px
-                                        : (kFeetBackOffsetRatio * std::sqrt(static_cast<double>(area)));
+                                        : (kFeetBackOffsetRatio * std::sqrt(static_cast<double>(out_area)));
 
             const double chrom_sc = std::clamp(((med_a - 128.0) * med_s) / 9000.0, 0.25, 1.0);
-            const double geom_sc = std::clamp(solidity * (tri.tri_area / std::max(1.0, tri.hull_area)), 0.25, 1.0);
+            const double geom_sc = std::clamp(final_solidity * (tri.tri_area / std::max(1.0, tri.hull_area)), 0.25, 1.0);
 
             PlayerArrowHit hit{};
-            hit.centroid_px = {cx, cy};
+            hit.centroid_px = {out_cx, out_cy};
             hit.apex_px = tri.apex;
-            hit.foot_px = {cx - ux * foot_off, cy - uy * foot_off};
+            hit.foot_px = {out_cx - ux * foot_off, out_cy - uy * foot_off};
             hit.yaw_deg = tri.yaw_deg;
             hit.confidence = 0.55 * geom_sc + 0.45 * chrom_sc;
-            hit.area_px = area;
-            hit.bbox_px = {min_x, min_y, bw, bh};
+            hit.area_px = out_area;
+            hit.bbox_px = {out_min_x, out_min_y, out_bw, out_bh};
             hit.tier = PlayerLocateTier::Arrow;
             hit.yaw_known = true;
             hits.push_back(std::move(hit));

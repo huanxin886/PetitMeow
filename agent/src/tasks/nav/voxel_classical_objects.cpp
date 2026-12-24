@@ -127,7 +127,10 @@ ClassicalObjectsStage detect_classical_objects_stage(const ImageView& view,
     }
 
     const std::vector<std::uint8_t> canopy_mask = morph_open_u8(canopy_bool, w, h, 3);
-    const double canopy_px = estimate_canopy_scale(canopy_mask, w, h, tile_px);
+    // flat_max_zoom 经 BPP 对齐后 tile_size_px=16（0.6m/格），实测单棵树冠约 45x48px（约 2.5~2.8*tile_px），
+    // 直接传 16px 会把所有真树滤出 estimate_canopy_scale 上限并导致礁石/浅水光晕被误标为 building。
+    const double canopy_base_px = (meta.flat_max_zoom && tile_px < 24.0) ? (tile_px * 2.5) : tile_px;
+    const double canopy_px = estimate_canopy_scale(canopy_mask, w, h, canopy_base_px);
     const double a_ref = canopy_px * canopy_px;
 
     const LabeledCC canopy_cc = connected_components_8(canopy_mask, w, h);
@@ -177,6 +180,13 @@ ClassicalObjectsStage detect_classical_objects_stage(const ImageView& view,
         const double area_d = static_cast<double>(comp_area);
         const double bbox_area = static_cast<double>(bb.w) * static_cast<double>(bb.h);
         const double fill_ratio = area_d / std::max(1.0, bbox_area);
+        const int min_dim = std::min(bb.w, bb.h);
+        const int max_dim = std::max(bb.w, bb.h);
+        const double sym_ar = static_cast<double>(max_dim) / std::max(1.0, static_cast<double>(min_dim));
+        // 拒绝 1D 细长线条伪建筑（如草坪/海岸硬边或残留网格线段，如 3x87px）。
+        if (min_dim <= std::max(4, static_cast<int>(std::lround(0.35 * canopy_px))) && sym_ar >= 4.5) {
+            return false;
+        }
         if ((bbox_area > 50.0 * a_ref && fill_ratio < 0.35) ||
             (bbox_area > 60.0 * a_ref && fill_ratio < 0.25)) {
             return false;

@@ -1549,7 +1549,7 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
     petit::CoordMapper mapper(1280, 720);
     std::vector<std::string> logs;
 
-    // 8a. calib.deg_per_camera_px == 0.0 时，record_yaw_delta 与 record_motion 均按 0.25°/px 回退生效。
+    // 8a. calib.deg_per_camera_px == 0.0 时，record_yaw_delta 与 record_motion 均按 0.215°/px 回退生效。
     {
         nav::CalibrationData zero_calib{};
         zero_calib.deg_per_camera_px = 0.0;
@@ -1572,7 +1572,7 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
 
         const petit::Image empty_img;
         (void)nav.record_motion(empty_img, empty_img, nav::MotionCommand{0.0, false, false, 0.0, 0.0, 40.0});
-        EXPECT_NEAR(nav.pose().yaw_deg, 40.0, 1e-3);
+        EXPECT_NEAR(nav.pose().yaw_deg, 30.0 + 40.0 * 0.215, 1e-3);
     }
 
     // 8b. 同拍转向 + 前进通过 camera_dx_px 融合 VO 旋转，不重复累加（对比 1.0x vs 1.425x），并端到端核验 run_auto_navigate_with_nav。

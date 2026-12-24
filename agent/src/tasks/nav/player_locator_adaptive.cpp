@@ -166,8 +166,10 @@ PlayerArrowHit search_below_name_label(const HsvLabCache& c,
     }.clamped(c.w, c.h);
 
     Image om(sroi.w, sroi.h, PixelFormat::Gray8, 0);
+    Image om_bevel(sroi.w, sroi.h, PixelFormat::Gray8, 0);
     for (int y = 0; y < sroi.h; ++y) {
         std::uint8_t* orow = om.row(y);
+        std::uint8_t* brow = om_bevel.row(y);
         for (int x = 0; x < sroi.w; ++x) {
             const std::size_t idx = c.at(sroi.x + x, sroi.y + y);
             // 已有棕小方块锚点时收紧饱和度/明度避免把棕小方块本体并入橙三角掩膜。
@@ -178,6 +180,11 @@ PlayerArrowHit search_below_name_label(const HsvLabCache& c,
                                           c.v_u8[idx] >= 150 && c.a_u8[idx] >= 134 && c.b_u8[idx] >= 145);
             if (is_orange) {
                 orow[x] = 255;
+                brow[x] = 255;
+            } else if (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 24 && c.s_u8[idx] >= 150 &&
+                       c.v_u8[idx] >= 165 && c.a_u8[idx] >= 132 && c.b_u8[idx] >= 172) {
+                // 仅作核心橙三角邻域补全用的金黄斜边像素，避免吞入棕小方块本体。
+                brow[x] = 255;
             }
         }
     }
@@ -254,10 +261,59 @@ PlayerArrowHit search_below_name_label(const HsvLabCache& c,
             }
 
             if (ka >= big_thr) {
+                // 从已检出核心橙三角种子向相邻金黄斜边有界补全，修复斜边缺失导致的航向偏斜。
+                std::vector<Point> shape_pts = pts;
+                double shape_sx = sx, shape_sy = sy;
+                int smin_x = min_x, smax_x = max_x, smin_y = min_y, smax_y = max_y;
+                const int gx0 = std::max(0, min_x - 4);
+                const int gx1 = std::min(sroi.w - 1, max_x + 4);
+                const int gy0 = std::max(0, min_y - 4);
+                const int gy1 = std::min(sroi.h - 1, max_y + 4);
+                const int grow_w = gx1 - gx0 + 1;
+                const int grow_h = gy1 - gy0 + 1;
+                std::vector<std::uint8_t> gvis(static_cast<std::size_t>(grow_w * grow_h), 0);
+                for (const Point& sp : pts) {
+                    gvis[static_cast<std::size_t>((sp.y - gy0) * grow_w + (sp.x - gx0))] = 1;
+                }
+                const std::size_t max_shape = static_cast<std::size_t>(ka) * 2u;
+                for (std::size_t head = 0; head < shape_pts.size() && shape_pts.size() < max_shape; ++head) {
+                    const Point p = shape_pts[head];
+                    for (int d = 0; d < 8; ++d) {
+                        const int nx = p.x + kDx8[d];
+                        const int ny = p.y + kDy8[d];
+                        if (nx < gx0 || nx > gx1 || ny < gy0 || ny > gy1) continue;
+                        const std::size_t lidx = static_cast<std::size_t>((ny - gy0) * grow_w + (nx - gx0));
+                        if (gvis[lidx] != 0 || om_bevel.row(ny)[nx] == 0) continue;
+                        gvis[lidx] = 1;
+                        shape_pts.push_back({nx, ny});
+                        shape_sx += nx;
+                        shape_sy += ny;
+                        smin_x = std::min(smin_x, nx);
+                        smax_x = std::max(smax_x, nx);
+                        smin_y = std::min(smin_y, ny);
+                        smax_y = std::max(smax_y, ny);
+                        if (shape_pts.size() >= max_shape) break;
+                    }
+                }
                 std::vector<Point> gpts;
-                gpts.reserve(pts.size());
-                for (const Point& p : pts) gpts.push_back({sroi.x + p.x, sroi.y + p.y});
-                const auto tri = extract_yaw_from_points(gpts, ox, oy);
+                gpts.reserve(shape_pts.size());
+                for (const Point& p : shape_pts) gpts.push_back({sroi.x + p.x, sroi.y + p.y});
+                const double g_ox = sroi.x + shape_sx / static_cast<double>(shape_pts.size());
+                const double g_oy = sroi.y + shape_sy / static_cast<double>(shape_pts.size());
+                TriangleYawResult tri = extract_yaw_from_points(gpts, g_ox, g_oy);
+                double use_ox = g_ox, use_oy = g_oy;
+                if (!tri.valid || (static_cast<double>(shape_pts.size()) / std::max(1.0, tri.hull_area)) < 0.72) {
+                    gpts.clear();
+                    gpts.reserve(pts.size());
+                    for (const Point& p : pts) gpts.push_back({sroi.x + p.x, sroi.y + p.y});
+                    tri = extract_yaw_from_points(gpts, ox, oy);
+                    use_ox = ox;
+                    use_oy = oy;
+                } else {
+                    cand.centroid_px = {g_ox, g_oy};
+                    cand.area_px = static_cast<int>(shape_pts.size());
+                    cand.bbox_px = {sroi.x + smin_x, sroi.y + smin_y, smax_x - smin_x + 1, smax_y - smin_y + 1};
+                }
                 if (tri.valid) {
                     cand.apex_px = tri.apex;
                     if (vec_yaw.has_value() && std::abs(angle_diff_deg(tri.yaw_deg, *vec_yaw)) > 75.0) {
@@ -272,8 +328,8 @@ PlayerArrowHit search_below_name_label(const HsvLabCache& c,
                         const double rad = cand.yaw_deg * kDegToRad;
                         const double foot_off = (arrow_foot_offset_px >= 0.0)
                                                     ? arrow_foot_offset_px
-                                                    : (kFeetBackOffsetRatio * std::sqrt(static_cast<double>(ka)));
-                        cand.foot_px = {ox - std::sin(rad) * foot_off, oy + std::cos(rad) * foot_off};
+                                                    : (kFeetBackOffsetRatio * std::sqrt(static_cast<double>(cand.area_px)));
+                        cand.foot_px = {use_ox - std::sin(rad) * foot_off, use_oy + std::cos(rad) * foot_off};
                     }
                     cand.tier = PlayerLocateTier::Arrow;
                     cand.yaw_known = true;

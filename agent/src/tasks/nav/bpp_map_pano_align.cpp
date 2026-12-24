@@ -582,6 +582,7 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
     const int win_c0 = (kPadChunks + best_dk) * kChunkSize;
     const int win_r0 = (kPadChunks + best_dm) * kChunkSize;
     double best_sub_score = -1.0;
+    double best_sub_iou = best_iou;
     int res_dc = 0;
     int res_dr = 0;
     for (int dc = -4; dc <= 4; ++dc) {
@@ -590,9 +591,11 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
         for (int dr = -4; dr <= 4; ++dr) {
             const int r0 = win_r0 + dr;
             if (r0 < 0 || r0 + gh > wide_cells_y) continue;
-            const double sc = eval_window(r0, c0);
+            double sub_iou = 0.0;
+            const double sc = eval_window(r0, c0, &sub_iou);
             if (sc > best_sub_score) {
                 best_sub_score = sc;
+                best_sub_iou = sub_iou;
                 res_dc = dc;
                 res_dr = dr;
             }
@@ -611,6 +614,17 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
     out.iou_island = best_iou;
     out.x_lines = materialize_lattice_lines(fit_x, k_ref + best_dk, k_ref + best_dk + target_cx);
     out.y_lines = materialize_lattice_lines(fit_y, m_ref + best_dm, m_ref + best_dm + target_cy);
+    // 若局部 ±3 格微移显著提升陆地轮廓+地形边缘一致性（>+0.025），将残差格自动折算并补偿进重采样晶格线，
+    // 消除偶发绿线相位偏置造成的全局 1~2 格错位（同时保留 residual_* 原值供诊断门禁审计）。
+    if ((res_dc != 0 || res_dr != 0) && std::abs(res_dc) <= 3 && std::abs(res_dr) <= 3 &&
+        best_sub_score > best_score + 0.025) {
+        const double shift_x_px = static_cast<double>(res_dc) * (fit_x.slope / static_cast<double>(kChunkSize));
+        const double shift_y_px = static_cast<double>(res_dr) * (fit_y.slope / static_cast<double>(kChunkSize));
+        for (double& x : out.x_lines) x += shift_x_px;
+        for (double& y : out.y_lines) y += shift_y_px;
+        out.alignment_score = best_sub_score;
+        out.iou_island = best_sub_iou;
+    }
 
     const int out_cell_px =
         (target_cell_px > 0)

@@ -109,7 +109,7 @@ inline double cell_base_cost(GridCellKind kind) {
 // 按相邻两格高程档差 (dst_elev - src_elev) 评估附加转移代价与起跳需求：
 // - 0 <-> 1 对应沙滩与 1 层草地缓坡过渡（无需起跳，仅施加 0.2 微幅上坡偏置）；
 // - >=1 层的台地间 1 层上爬（1->2, 2->3）需起跳并附加 3.0 爬坡代价，使 <=3 格平路短绕行优先于起跳；
-// - 1 层下跳（2->1, 3->2）附加 1.2 代价，避免无谓跳下高台再绕远爬回；
+// - 1 层下跳（2->1, 3->2）同样需起跳（实测无跳下崖会被安全空气墙拦死，仅移 0.012m）并附加 2.0 代价；
 // - 跨 >=2 层（|dz| >= 2）视为陡崖不可直越（+INF）。
 inline double elevation_step_extra_cost(std::uint8_t src_elev,
                                         std::uint8_t dst_elev,
@@ -128,13 +128,10 @@ inline double elevation_step_extra_cost(std::uint8_t src_elev,
     if (src_elev == 0u || dst_elev == 0u) {
         return (dz > 0) ? 0.2 : 0.0;
     }
-    if (dz > 0) {
-        if (out_requires_jump != nullptr) {
-            *out_requires_jump = true;
-        }
-        return 3.0;
+    if (out_requires_jump != nullptr) {
+        *out_requires_jump = true;
     }
-    return 1.2;
+    return (dz > 0) ? 3.0 : 2.0;
 }
 
 inline bool cell_requires_jump(GridCellKind kind) {
@@ -152,7 +149,7 @@ struct GridData {
     std::vector<std::uint8_t> cells;
     // 运行期软绕行附加代价（0 表示无额外代价，不写入 grid.bin 以保持 100% 磁盘兼容）。
     std::vector<float> soft_cost;
-    // BPP 逐格地形高程档位（0=水/沙滩, 1=低草地, 2=中台地, 3=高台地；空向量表示无高程数据，
+    // BPP 逐格地形高程档位（0=水/沙滩, 1=低草地, 2=中台地, 3=高台地, 4=山顶台地；空向量表示无高程数据，
     // 持久化走独立 elevation.bin 以保持 grid.bin 与 Kotlin 侧 100% 兼容）。
     std::vector<std::uint8_t> elevation;
 
@@ -356,6 +353,16 @@ struct CellOverride {
     std::string kind = "blocked"; // "blocked" | "walkable"
 };
 
+// 任务地图寻路开始点（按 task_tag 绑定，坐标单位 tile，与 Kotlin TaskStartPoint 1:1 对齐）。
+struct TaskStartPoint {
+    std::string task_tag;
+    double x = 0.0;
+    double y = 0.0;
+    double yaw_deg = 0.0;
+    bool has_yaw = false;
+    std::string label;
+};
+
 // user_overrides.json（与 Android Kotlin UserMapOverrides 严格精确对齐）。
 struct UserMapOverrides {
     int schema_version = 1;
@@ -370,6 +377,7 @@ struct UserMapOverrides {
     std::map<std::string, std::string> type_overrides;
     std::vector<CellOverride> cell_overrides;
     std::vector<std::string> runtime_false_positives;
+    std::vector<TaskStartPoint> start_points;
 };
 
 // calibration.json 运动学与定位标定参数（未标定初值对齐手机端外圈实测移速：满推 ~1.31 / 慢走 ~0.77 tiles/s）。
@@ -379,42 +387,55 @@ struct CalibrationData {
     // v_walk 保持 1.30 不动：它的单位是建图 tile 而不是世界格，tile 对应的米数
     // 由建图时的 tile_size_px 与全景尺度共同决定，需要实建一次图才能定，不能直接套 m/s。
     // 但 sprint 与 slow 相对 walk 的比例是与尺度无关的，可以直接用实测值。
-    double v_walk = 1.30;             // tiles / s
-    double v_sprint = 1.82;           // tiles / s（实测 1.398×walk）
-    double v_slow_walk = 0.75;        // tiles / s（摇杆内圈档，不是 Ctrl 的 0.293×）
-    double deg_per_camera_px = 0.25;  // deg / 720p px
+    double v_walk = 1.30;                // tiles / s（无 BPP 未知尺度时的向后兼容初值）
+    double v_sprint = 1.82;              // tiles / s（实测 1.3985×walk）
+    double v_slow_walk = 0.75;           // tiles / s（摇杆内圈慢走档）
+    double deg_per_camera_px = 0.215;    // deg / 720p px（对齐 kCameraBaseDegPerPx720 与实抓 0.212°/px）
     double arrow_foot_offset_px = 18.0;
-    double px_to_tile_vo = 0.015;     // 3D 主画面像素位移 -> tile 位移
+    double px_to_tile_vo = 0.015;        // 3D 主画面像素位移 -> tile 位移（未标定时默认不参与位置融合）
+    double move_startup_deadtime_s = 0.195; // C++ 65ms 落指驻留 + 游戏本体 ~130ms 起步滞后
+    bool vo_translation_calibrated = false;
     bool yaw_calibrated = false;
     bool speed_calibrated = false;
     std::string self_player_name;
 };
 
+// BPP 网格物理尺度固定为 0.6 m/cell：实抓 cmd 150 稳态速度 2.895 / 4.049 / 0.80 m/s 对应 4.825 / 6.748 / 1.333 格/s。
+inline void apply_bpp_metric_defaults(CalibrationData& calib) noexcept {
+    calib.v_walk = 4.825;
+    calib.v_sprint = 6.748;
+    calib.v_slow_walk = 1.333;
+    if (!calib.yaw_calibrated) {
+        calib.deg_per_camera_px = 0.215;
+    }
+    calib.move_startup_deadtime_s = 0.195;
+}
+
 // 按标定参数计算摇杆推幅 move_magnitude∈[0,1] 与冲刺态下的有效移速（tiles/s）：
-// 非冲刺半推（基准 0.45）按实测 v_slow_walk 分段线性插值，满推 (1.0) 精确落至 v_walk；
-// PoseEstimator2D::predict_and_fuse 与 NavSession::record_motion 共享本函数，消除预测位移偏离。
+// 实抓 cmd 150 验证摇杆响应为三档阶跃平台（而非分段线性）：
+// - mag <= 0.15：死区 0；
+// - 0.15 < mag <= 0.65：内圈慢走恒速平台 v_slow_walk（涵盖半推 0.45 与实测 r=27.5..72px）；
+// - mag > 0.65：外圈满速平台 v_walk（实测 r=84..152px 恒定 ±0.005m）。
 inline double effective_motion_speed_tiles_s(const CalibrationData& calib,
                                              double move_magnitude,
                                              bool sprinting) noexcept {
     const double mag = std::isfinite(move_magnitude) ? std::clamp(move_magnitude, 0.0, 1.0) : 0.0;
-    if (mag <= 0.0) {
+    constexpr double kStickDeadzoneMag = 0.15;
+    constexpr double kStickSlowUpperMag = 0.65;
+    if (mag <= kStickDeadzoneMag) {
         return 0.0;
     }
     if (sprinting) {
-        const double v_sprint = (std::isfinite(calib.v_sprint) && calib.v_sprint > 0.0) ? calib.v_sprint : 0.0;
-        return v_sprint * mag;
+        return (std::isfinite(calib.v_sprint) && calib.v_sprint > 0.0) ? calib.v_sprint : 0.0;
     }
-    constexpr double kSlowStickMag = 0.45;
     const double v_walk = (std::isfinite(calib.v_walk) && calib.v_walk > 0.0) ? calib.v_walk : 0.0;
-    const double v_slow = (std::isfinite(calib.v_slow_walk) && calib.v_slow_walk > 0.0 &&
-                           calib.v_slow_walk <= v_walk)
-                              ? calib.v_slow_walk
-                              : (v_walk * kSlowStickMag);
-    if (mag <= kSlowStickMag) {
-        return v_slow * (mag / kSlowStickMag);
+    if (mag <= kStickSlowUpperMag) {
+        return (std::isfinite(calib.v_slow_walk) && calib.v_slow_walk > 0.0 &&
+                calib.v_slow_walk <= v_walk)
+                   ? calib.v_slow_walk
+                   : (v_walk * (0.80 / 2.895));
     }
-    const double t = (mag - kSlowStickMag) / (1.0 - kSlowStickMag);
-    return v_slow + (v_walk - v_slow) * t;
+    return v_walk;
 }
 
 // daily_progress.json（按 06:00 UTC+8 服务端日重置）。

@@ -89,7 +89,8 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     std::string sweep_mode = normalize_sweep_mode(cfg.sweep_mode);
     petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（模式=" + sweep_mode + "）：打开移动端大地图……");
 
-    if (!open_mobile_map(ctx)) {
+    std::string phone_profile_name;
+    if (!open_mobile_map(ctx, 1.35, &phone_profile_name)) {
         petit::detail::emit_err(ctx, "打开移动端大地图失败或已停止");
         return false;
     }
@@ -123,6 +124,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     }
 
     CalibrationData calib{};
+    if (!phone_profile_name.empty()) {
+        // 仅采信手机菜单顶栏高置信昵称，避免 M 图 16px 半透明小字 OCR 错字污染后续重定位。
+        calib.self_player_name = phone_profile_name;
+    }
     sanitize_calibration(calib);
     auto sweep_res = use_pr54_flat_grid
                          ? nav::detail::capture_flat_grid_serpentine_tiles(
@@ -177,10 +182,9 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     {
         const auto loc = locate_player_adaptive(center_frame.view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
                                                 calib.self_player_name, planet_name, calib.arrow_foot_offset_px);
-        if (loc.found) {
-            if (calib.self_player_name.empty() && !loc.player.matched_name.empty()) {
-                calib.self_player_name = loc.player.matched_name;
-            }
+        // 严格拒收贴边 NameOnly / 无航向低置信命中，防止误将离屏名牌或底栏按钮写成初始锚点。
+        if (loc.found && loc.player.tier == PlayerLocateTier::Arrow &&
+            loc.player.yaw_known && loc.player.confidence >= 0.65) {
             center_arrow = loc.player;
             center_arrow->matched_name.clear();
         }
@@ -208,6 +212,9 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         fcfg.rectify_chunk_grid = true;
         fcfg.repair_black_holes = true;
         fcfg.default_tile_size_px = cfg.tile_size_px;
+        fcfg.nominal_step_x_px = sweep_res.value.nominal_step_x_px;
+        fcfg.nominal_step_y_px = sweep_res.value.nominal_step_y_px;
+        fcfg.serpentine_sweep = sweep_res.value.serpentine_sweep;
         auto flat_res = stitch_flat_grid_rows(sweep_res.value.tiles, fcfg);
         if (flat_res.ok()) {
             grid_projection = flat_res.value.grid_projection;
@@ -273,7 +280,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
             center_frame.view(), *center_arrow, stitch_res.value.panorama_bgr.view(), meta);
     }
     if (!center_arrow && sweep_res.value.player_tile_idx.has_value() && sweep_res.value.player_tile_hit.has_value() &&
-        *sweep_res.value.player_tile_idx < sweep_res.value.tiles.size()) {
+        *sweep_res.value.player_tile_idx < sweep_res.value.tiles.size() &&
+        sweep_res.value.player_tile_hit->tier == PlayerLocateTier::Arrow &&
+        sweep_res.value.player_tile_hit->yaw_known &&
+        sweep_res.value.player_tile_hit->confidence >= 0.65) {
         const Image& pframe = sweep_res.value.tiles[*sweep_res.value.player_tile_idx].bgr;
         PlayerArrowHit phit = *sweep_res.value.player_tile_hit;
         phit.matched_name.clear();
@@ -320,6 +330,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
 
     const auto tier = bpp::resolve_rebuild_tier(true, bpp_probe.available);
     fill_bpp_meta(meta, bpp_probe, tier);
+    if (meta.bpp_used && !calib.speed_calibrated) {
+        // BPP 网格固定 0.6 m/cell：先注入实抓稳态物理速度与转镜斜率初值，避免自动标定跳过时跌回 1.30 格/s。
+        apply_bpp_metric_defaults(calib);
+    }
     WeightedTraversableGrid wgrid(choose_base_grid(bpp_probe, det_res.value.grid, tier));
     int tree_count = 0;
     int fruit_count = 0;
@@ -335,20 +349,22 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         }
     }
 
-    if (cfg.run_auto_calibration && !ctx.should_stop()) {
+    if ((cfg.run_auto_calibration || (use_pr54_flat_grid && !center_arrow.has_value())) && !ctx.should_stop()) {
         if (!center_arrow.has_value()) {
-            // 若全图瓦片均未命中玩家箭头（如站位恰在暗角/底部栏缝隙），主动重探一次大地图（含南向优先翻屏）后再标定。
+            // 若全图瓦片均未命中高置信玩家箭头（如角色在东/南岸边缘），主动重探一次大地图（先宽后放大）再锚定或标定。
             Pose2D pred{};
             pred.x = static_cast<double>(meta.grid_w) * 0.5;
             pred.y = static_cast<double>(meta.grid_h) * 0.5;
+            std::string rp_name;
             const auto reprobe = reprobe_player_on_map(
                 ctx, meta, pred, calib, cfg.assume_min_zoom, cfg.manual_zoom_grace_s, nullptr,
-                stitch_res.value.panorama_bgr.view());
+                stitch_res.value.panorama_bgr.view(), &rp_name);
+            if (!rp_name.empty()) calib.self_player_name = rp_name;
             if (reprobe.has_value()) {
                 center_arrow = reprobe;
             }
         }
-        if (center_arrow.has_value()) {
+        if (cfg.run_auto_calibration && center_arrow.has_value()) {
             nav::detail::run_multi_speed_flat_calibration(ctx, wgrid, meta, objects, *center_arrow, calib,
                                                           cfg.assume_min_zoom, cfg.manual_zoom_grace_s,
                                                           stitch_res.value.panorama_bgr.view());

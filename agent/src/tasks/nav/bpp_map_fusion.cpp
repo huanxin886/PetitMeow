@@ -305,6 +305,66 @@ void apply_exact_cache_nav_fusion(GridData& base,
         }
     }
 
+    // 2b. 普适水下河床多边形封堵：部分岛屿环岛河道在游戏 Navmesh 中仍保留了 y≈0.00..0.05m 的平坦河底多边形
+    //     （cov>=0.75 且未落入 Fishing 钓点格），原逻辑会把环河河床误标为 elev=1 Walkable 导致寻路直冲不可达死岸。
+    //     以 Fishing 钓点与已有 river_like 孔洞为种子，在距 RiverBank <= 3 格且位于水位面 |hv|<=0.15m、
+    //     非 OpenArea / 非 Beach / 非 SeaCatchingArea / 非 Cliff / 非 Farmland / 非视觉桥的连续河槽内 4 邻域泛洪标为 WaterDeep。
+    const bool has_vis = (visual != nullptr && !visual->empty() &&
+                          visual->width == gw && visual->height == gh);
+    std::vector<std::uint8_t> rb_near3(total, 0);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            if (!rb_m.at(c, r)) continue;
+            for (int dr = -3; dr <= 3; ++dr) {
+                const int nr = r + dr;
+                if (nr < 0 || nr >= gh) continue;
+                for (int dc = -3; dc <= 3; ++dc) {
+                    const int nc = c + dc;
+                    if (nc >= 0 && nc < gw) {
+                        rb_near3[static_cast<std::size_t>(nr) * static_cast<std::size_t>(gw) +
+                                 static_cast<std::size_t>(nc)] = 1u;
+                    }
+                }
+            }
+        }
+    }
+    std::vector<std::uint8_t> submerged_river(total, 0);
+    q.clear();
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                    static_cast<std::size_t>(c);
+            if (fish_m.at(c, r) || river_like[idx] != 0) {
+                submerged_river[idx] = 1u;
+                q.push_back(static_cast<int>(idx));
+            }
+        }
+    }
+    while (!q.empty()) {
+        const int cur = q.back();
+        q.pop_back();
+        const int cr = cur / gw;
+        const int cc = cur % gw;
+        constexpr int kD4r[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (const auto& d : kD4r) {
+            const int nr = cr + d[0];
+            const int nc = cc + d[1];
+            if (nr < 0 || nr >= gh || nc < 0 || nc >= gw) continue;
+            const std::size_t nidx = static_cast<std::size_t>(nr) * static_cast<std::size_t>(gw) +
+                                     static_cast<std::size_t>(nc);
+            if (submerged_river[nidx] != 0 || rb_near3[nidx] == 0) continue;
+            if (open_m.at(nc, nr) || beach_m.at(nc, nr) || sea_m.at(nc, nr) ||
+                cliff_m.at(nc, nr) || farm_m.at(nc, nr)) {
+                continue;
+            }
+            if (has_vis && visual->get(nc, nr) == GridCellKind::Bridge) continue;
+            const float nhv = fusion.nav.height_at(nc, nr);
+            if (!std::isfinite(nhv) || nhv < -0.15f || nhv > 0.15f) continue;
+            submerged_river[nidx] = 1u;
+            q.push_back(static_cast<int>(nidx));
+        }
+    }
+
     std::vector<std::uint8_t> water_body(total, 0);
     std::vector<std::uint8_t> inland_mask(total, 0);
     for (int r = 0; r < gh; ++r) {
@@ -312,14 +372,11 @@ void apply_exact_cache_nav_fusion(GridData& base,
             const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
                                     static_cast<std::size_t>(c);
             const bool wb = (ext_ocean[idx] != 0) || fish_m.at(c, r) || (river_like[idx] != 0) ||
-                            (sea_m.at(c, r) && !dry_land[idx]);
+                            (submerged_river[idx] != 0) || (sea_m.at(c, r) && !dry_land[idx]);
             water_body[idx] = wb ? 1u : 0u;
             inland_mask[idx] = !wb ? 1u : 0u;
         }
     }
-
-    const bool has_vis = (visual != nullptr && !visual->empty() &&
-                          visual->width == gw && visual->height == gh);
 
     const BppMapTuningProfile tuning = active_bpp_map_tuning_profile();
     const auto& fc = tuning.fusion_costs;
@@ -345,6 +402,13 @@ void apply_exact_cache_nav_fusion(GridData& base,
 
             if (is_vis_bridge && cov >= fc.bridge_cov_min && std::isfinite(hv)) {
                 base.set(c, r, GridCellKind::Bridge);
+                continue;
+            }
+            if (submerged_river[idx] != 0) {
+                base.set(c, r, GridCellKind::WaterDeep);
+                if (base.elevation.size() == total) {
+                    base.elevation[idx] = 0u;
+                }
                 continue;
             }
             if (cov >= fc.walkable_cov_min && std::isfinite(hv) && hv >= fc.walkable_hv_min && !is_fish) {

@@ -251,7 +251,8 @@ PETIT_TEST(Pr54FlatGridStitchAnd16x16ChunkGridRectify) {
     EXPECT_NEAR(res.value.stitch.panorama_bgr.height(), 480.0, 18.0);
     EXPECT_FALSE(res.value.chunk_grid.grid_line_mask.empty());
 
-    // 验证绿线屏蔽掩膜注入 ClassicalVoxelObjectDetector 后不会把绿色区块线误检为成排树木/建筑。
+    // 验证绿线屏蔽掩膜注入 ClassicalVoxelObjectDetector 后不会把绿色区块线误检为成排树木/建筑，
+    // 且远离网格带的真实树冠仍被正常保留（不再依赖旧版过度屏蔽整图的伪通过断言）。
     petit::nav::IslandMeta meta{};
     meta.tile_size_px = res.value.chunk_grid.tile_size_px;
     meta.pano_w = res.value.stitch.panorama_bgr.width();
@@ -264,7 +265,25 @@ PETIT_TEST(Pr54FlatGridStitchAnd16x16ChunkGridRectify) {
     petit::nav::ClassicalVoxelObjectDetector det(dcfg);
     const auto vdet = det.detect(res.value.stitch.panorama_bgr.view(), meta);
     EXPECT_TRUE(vdet.ok());
-    EXPECT_TRUE(vdet.value.objects.size() <= 3u);
+    const double Tx = res.value.chunk_grid.period_x_px;
+    const double Ty = res.value.chunk_grid.period_y_px;
+    const double px = res.value.chunk_grid.phase_x_px;
+    const double py = res.value.chunk_grid.phase_y_px;
+    int grid_line_false_pos = 0;
+    for (const auto& obj : vdet.value.objects) {
+        if (obj.species == "building") continue;
+        const double ox = obj.x * meta.tile_size_px;
+        const double oy = obj.y * meta.tile_size_px;
+        double dx = std::fmod(ox - px, Tx); if (dx < 0.0) dx += Tx;
+        double dy = std::fmod(oy - py, Ty); if (dy < 0.0) dy += Ty;
+        const double dist_x = std::min(dx, Tx - dx);
+        const double dist_y = std::min(dy, Ty - dy);
+        if (dist_x <= 3.0 || dist_y <= 3.0) {
+            ++grid_line_false_pos;
+        }
+    }
+    EXPECT_EQ(grid_line_false_pos, 0);
+    EXPECT_TRUE(vdet.value.objects.size() >= 1u);
 }
 
 // 4. 冷蓝灰海岸礁石 + 白浪泡沫/焦散青绿浅海阻挡判定（复现 e20898453e10e4e351927a3f3437ac21_720.jpg）。

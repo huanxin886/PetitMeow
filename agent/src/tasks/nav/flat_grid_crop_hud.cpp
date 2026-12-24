@@ -359,38 +359,97 @@ Image repair_pano_black_holes(const ImageView& pano_bgr, int max_passes) {
         }
     }
 
-    for (int pass = 0; pass < std::max(1, max_passes); ++pass) {
-        bool any_filled = false;
-        Image next = out.clone();
-        for (int y = 1; y + 1 < h; ++y) {
-            for (int x = 1; x + 1 < w; ++x) {
-                const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
-                                        static_cast<std::size_t>(x);
-                if (ext_black[idx] != 0 || !is_black_at(x, y)) continue;
-                int sb = 0, sg = 0, sr = 0, cnt = 0;
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (dx == 0 && dy == 0) continue;
-                        if (!is_black_at(x + dx, y + dy)) {
-                            const std::uint8_t* np = out.row(y + dy) + static_cast<std::size_t>(x + dx) * 3u;
-                            sb += np[0];
-                            sg += np[1];
-                            sr += np[2];
-                            ++cnt;
-                        }
+    // 内部黑洞采用 BFS 波前从洞口有效像素逐层向内均值填充（O(洞像素)），
+    // 确保大尺寸角色/遮挡空洞也能就近用地面/浅海色补全，避免残余黑洞落入外海填充被刷成深海蓝。
+    const int eff_passes = (max_passes > 0) ? max_passes : 6;
+    std::vector<std::uint8_t> hole_mask(n, 0);
+    std::vector<int> q_cur;
+    for (int y = 1; y + 1 < h; ++y) {
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 1; x + 1 < w; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            if (ext_black[idx] == 0 && is_black_at(x, y)) {
+                hole_mask[idx] = 1;
+            }
+        }
+    }
+    for (int y = 1; y + 1 < h; ++y) {
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 1; x + 1 < w; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            if (hole_mask[idx] == 0) continue;
+            bool touch_valid = false;
+            for (int dy = -1; dy <= 1 && !touch_valid; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    if (!is_black_at(x + dx, y + dy)) {
+                        touch_valid = true;
+                        break;
                     }
                 }
-                if (cnt >= 2) {
-                    next.set_bgr(x, y,
-                                 static_cast<std::uint8_t>(sb / cnt),
-                                 static_cast<std::uint8_t>(sg / cnt),
-                                 static_cast<std::uint8_t>(sr / cnt));
-                    any_filled = true;
+            }
+            if (touch_valid) {
+                hole_mask[idx] = 2;
+                q_cur.push_back(static_cast<int>(idx));
+            }
+        }
+    }
+    // 对调用方显式请求小步数（如单测验证局部补洞）时仍按波前扩展，最多覆盖整张图内部黑洞。
+    const int wave_limit = (eff_passes <= 6) ? std::max(w, h) : eff_passes;
+    std::vector<int> q_next;
+    for (int wave = 0; wave < wave_limit && !q_cur.empty(); ++wave) {
+        q_next.clear();
+        std::vector<std::pair<int, std::array<std::uint8_t, 3>>> updates;
+        updates.reserve(q_cur.size());
+        for (const int cur : q_cur) {
+            const int x = cur % w;
+            const int y = cur / w;
+            int sb = 0, sg = 0, sr = 0, cnt = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= h) continue;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = x + dx;
+                    if (nx < 0 || nx >= w) continue;
+                    if (!is_black_at(nx, ny)) {
+                        const std::uint8_t* np = out.row(ny) + static_cast<std::size_t>(nx) * 3u;
+                        sb += np[0];
+                        sg += np[1];
+                        sr += np[2];
+                        ++cnt;
+                    }
+                }
+            }
+            if (cnt >= 1) {
+                updates.push_back({cur,
+                                   {static_cast<std::uint8_t>(sb / cnt),
+                                    static_cast<std::uint8_t>(sg / cnt),
+                                    static_cast<std::uint8_t>(sr / cnt)}});
+            }
+        }
+        for (const auto& [cur, bgr] : updates) {
+            const int x = cur % w;
+            const int y = cur / w;
+            out.set_bgr(x, y, bgr[0], bgr[1], bgr[2]);
+            hole_mask[static_cast<std::size_t>(cur)] = 0;
+        }
+        for (const auto& [cur, _] : updates) {
+            const int x = cur % w;
+            const int y = cur / w;
+            for (int d = 0; d < 4; ++d) {
+                const int nx = x + kDx4[d];
+                const int ny = y + kDy4[d];
+                if (nx <= 0 || ny <= 0 || nx + 1 >= w || ny + 1 >= h) continue;
+                const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                         static_cast<std::size_t>(nx);
+                if (hole_mask[nidx] == 1) {
+                    hole_mask[nidx] = 2;
+                    q_next.push_back(static_cast<int>(nidx));
                 }
             }
         }
-        out = std::move(next);
-        if (!any_filled) break;
+        q_cur.swap(q_next);
     }
     return out;
 }
@@ -432,6 +491,49 @@ Image fill_pano_exterior_black_margins(const ImageView& pano_bgr) {
 
     static constexpr int kDx4[4] = {-1, 1, 0, 0};
     static constexpr int kDy4[4] = {0, 0, -1, 1};
+
+    // 严格仅标记与画布外边界 4-连通的外部黑边，绝不将岛内未填补空洞刷成深海蓝！
+    std::vector<std::uint8_t> ext_black(n, 0);
+    std::vector<int> ext_q;
+    ext_q.reserve(static_cast<std::size_t>(2 * (w + h)));
+    auto seed_ext = [&](int x, int y) {
+        const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
+        if (dist[idx] == -1 && ext_black[idx] == 0) {
+            ext_black[idx] = 1;
+            ext_q.push_back(static_cast<int>(idx));
+        }
+    };
+    for (int x = 0; x < w; ++x) {
+        seed_ext(x, 0);
+        seed_ext(x, h - 1);
+    }
+    for (int y = 0; y < h; ++y) {
+        seed_ext(0, y);
+        seed_ext(w - 1, y);
+    }
+    for (std::size_t head = 0; head < ext_q.size(); ++head) {
+        const int cur = ext_q[head];
+        const int cx = cur % w;
+        const int cy = cur / w;
+        for (int d = 0; d < 4; ++d) {
+            const int nx = cx + kDx4[d];
+            const int ny = cy + kDy4[d];
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                     static_cast<std::size_t>(nx);
+            if (dist[nidx] == -1 && ext_black[nidx] == 0) {
+                ext_black[nidx] = 1;
+                ext_q.push_back(static_cast<int>(nidx));
+            }
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (dist[i] == -1 && ext_black[i] == 0) {
+            // 内部残余黑洞不参与外海填色，保持 dist=0 以阻断深海色向岛内扩散。
+            dist[i] = 0;
+        }
+    }
+    if (ext_q.empty()) return out;
 
     // 采样紧邻外围黑边的有效像素中位深海色（优先取海洋像素，严禁将海滩黄沙/草地外推到外海黑边）。
     std::vector<int> oc_b, oc_g, oc_r;

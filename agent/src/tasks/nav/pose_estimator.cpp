@@ -664,10 +664,26 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
     double dy_kin = 0.0;
     double step_kin = 0.0;
     const double mag = cmd.moving ? std::clamp(cmd.move_magnitude, 0.0, 1.0) : 0.0;
-    if (cmd.moving && dt > 0.0 && mag > 0.0) {
+    if (cmd.moving && dt > 0.0 && mag > 0.15) {
         const double eff_speed_tiles_s = effective_motion_speed_tiles_s(calib, mag, cmd.sprinting);
+        double eff_dt = dt;
+        if (cmd.is_fresh_start) {
+            const double base_dead = (std::isfinite(calib.move_startup_deadtime_s) &&
+                                      calib.move_startup_deadtime_s >= 0.0)
+                                         ? std::min(0.5, calib.move_startup_deadtime_s)
+                                         : 0.195;
+            // 疾跑起步死区实测约步行死区的一半（~0.095s vs ~0.195s）。
+            eff_dt -= cmd.sprinting ? std::min(0.095, base_dead) : base_dead;
+        }
+        if (std::isfinite(cmd.pivot_deg) && std::abs(cmd.pivot_deg) >= 45.0) {
+            eff_dt -= 0.10;
+        }
+        if (cmd.is_cliff_transition) {
+            eff_dt -= 0.50;
+        }
+        eff_dt = std::max(0.0, eff_dt);
         const double move_rad = (pose_.yaw_deg + cmd.move_rel_deg) * kDegToRad;
-        step_kin = eff_speed_tiles_s * dt;
+        step_kin = eff_speed_tiles_s * eff_dt;
         // 0° 朝北 (-y)，+90° 朝东 (+x)。
         dx_kin = step_kin * std::sin(move_rad);
         dy_kin = -step_kin * std::cos(move_rad);
@@ -711,30 +727,36 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
         reset_visual_window();
 
         if (vo->valid && !vo->match_failed && std::isfinite(vo->w_vo) && vo->w_vo > 0.0) {
-            const bool vo_has_rot = (vo->inliers >= 2);
+            const bool vo_has_rot = (vo->inliers >= 4);
             const double vo_dyaw = vo_has_rot ? (-vo->d_yaw_deg) : 0.0;
-            // 3D 俯斜视角转镜时水平地面光流易被误判为横移，反号或幅值不足 40% 时忽略 VO 保留运动学。
+            const bool has_cam_turn = (std::abs(eff_dyaw) >= 1.5);
+            // 3D 俯斜视角转镜时水平地面光流易被误判为横移，反号或幅值不足 40% 时忽略 VO 保留运动学；
+            // 纯直行无转镜指令时游戏相机偏航不会自发旋转，禁用 2D 平面光流 vo_dyaw 以杜绝透视发散/低纹理误拽航向。
             const bool turn_mismatch =
-                std::abs(eff_dyaw) >= 1.5 &&
+                has_cam_turn &&
                 (!vo_has_rot || (vo_dyaw * eff_dyaw <= 0.0) || std::abs(vo_dyaw) < 0.40 * std::abs(eff_dyaw));
             if (!turn_mismatch) {
                 w_vo = std::clamp(vo->w_vo, 0.0, 0.85);
-                if (vo_has_rot) {
-                    const double yaw_corr = (w_vo * 0.5) * (vo_dyaw - eff_dyaw);
+                if (has_cam_turn && vo_has_rot) {
+                    const double max_corr = std::min(10.0, 0.25 * std::abs(eff_dyaw));
+                    const double yaw_corr =
+                        std::clamp((w_vo * 0.5) * (vo_dyaw - eff_dyaw), -max_corr, max_corr);
                     pose_.yaw_deg = normalize_angle_deg(pose_.yaw_deg + yaw_corr);
                     applied_dyaw = eff_dyaw + yaw_corr;
                 }
-                // 画面内容向 (dx_px, dy_px) 平移 => 相机相对地面向 (-dx_px, -dy_px) 移动。
-                const double local_x = -vo->dx_px * calib.px_to_tile_vo;
-                const double local_y = -vo->dy_px * calib.px_to_tile_vo;
-                const double c = std::cos(mid_yaw_rad);
-                const double s = std::sin(mid_yaw_rad);
-                const double dx_vo = c * local_x - s * local_y;
-                const double dy_vo = s * local_x + c * local_y;
-                pose_.x += w_vo * (dx_vo - eff_dx);
-                pose_.y += w_vo * (dy_vo - eff_dy);
-                step_dist = std::hypot(eff_dx + w_vo * (dx_vo - eff_dx),
-                                       eff_dy + w_vo * (dy_vo - eff_dy));
+                if (vo->translation_enabled) {
+                    // 画面内容向 (dx_px, dy_px) 平移 => 相机相对地面向 (-dx_px, -dy_px) 移动。
+                    const double local_x = -vo->dx_px * calib.px_to_tile_vo;
+                    const double local_y = -vo->dy_px * calib.px_to_tile_vo;
+                    const double c = std::cos(mid_yaw_rad);
+                    const double s = std::sin(mid_yaw_rad);
+                    const double dx_vo = c * local_x - s * local_y;
+                    const double dy_vo = s * local_x + c * local_y;
+                    pose_.x += w_vo * (dx_vo - eff_dx);
+                    pose_.y += w_vo * (dy_vo - eff_dy);
+                    step_dist = std::hypot(eff_dx + w_vo * (dx_vo - eff_dx),
+                                           eff_dy + w_vo * (dy_vo - eff_dy));
+                }
             }
         }
     }
@@ -787,45 +809,72 @@ void PoseEstimator2D::apply_map_anchor(double x, double y, double yaw_deg,
     // 任意摇杆推角（含斜推/倒推）或停步后原地转镜下，只要锚点间无卡墙且净位移足够，直接利用模型预期方位
     // pred_bearing = atan2(cmd_dx_, -cmd_dy_) 与实际位移方位 real_bearing = atan2(real_dx, -real_dy)
     // 之差精确反推真实相机航向：inferred = pose_.yaw_deg + angle_diff(real_bearing, pred_bearing)。
+    // 若已掌握可靠相机航向（pose_.yaw_known==true），提高直行度与转镜门槛，避免弯曲多段路径用弦线歪推覆写正确航向。
     const double cmd_net = std::hypot(cmd_dx_, cmd_dy_);
+    const double min_straightness = pose_.yaw_known ? 0.94 : 0.80;
+    const double max_mid_walk_dyaw = pose_.yaw_known ? 25.0 : 95.0;
     const bool can_infer =
         has_anchor_ && !had_stall_ && targets_since_anchor_ == 0 &&
         (walk_sec_ + sprint_sec_) >= 0.30 && cmd_path_len_ >= 0.45 &&
-        (cmd_net / std::max(1e-6, cmd_path_len_)) >= 0.80 &&
+        (cmd_net / std::max(1e-6, cmd_path_len_)) >= min_straightness &&
         walk_after_turn_tiles_ <= 0.60 &&
-        std::abs(walk_dyaw_deg_) <= 95.0 && std::abs(post_walk_dyaw_deg_) <= 95.0;
+        std::abs(walk_dyaw_deg_) <= max_mid_walk_dyaw && std::abs(post_walk_dyaw_deg_) <= 95.0;
 
     if (can_infer) {
         const double real_dx = x - anchor_xy_.x;
         const double real_dy = y - anchor_xy_.y;
         const double real_net = std::hypot(real_dx, real_dy);
-        if (real_net >= 0.45) {
+        const double progress_ratio = real_net / std::max(1e-6, cmd_net);
+        // 实测锯齿水崖 |off|<=45° 时死停(0.00~0.10)，60°~75° 时衰减滑移(0.17~0.54)；
+        // 平直悬崖实抓 cmd 150 遵守 v_slide = v_free * sin(θ)，45° 斜撞完成率达 0.707 且方位角错 45°！
+        // 阈值提至 0.78 可同时拦截锯齿崖与平直崖 <=45° 滑墙，杜绝墙面切线方位角覆写相机航向；
+        // 上界 max(8.5, 2.2 * cmd_net) 兼顾未标定 1.30->4.85 首步速差，同时彻底拦截误锚点引发的异常瞬移向量反推假航向。
+        const double max_plausible_net = std::max(8.5, 2.2 * cmd_net);
+        if (real_net >= 0.45 && progress_ratio >= 0.78 && real_net <= max_plausible_net) {
             const double pred_bearing = normalize_angle_deg(std::atan2(cmd_dx_, -cmd_dy_) * kRadToDeg);
             const double real_bearing = normalize_angle_deg(std::atan2(real_dx, -real_dy) * kRadToDeg);
             const double inferred = normalize_angle_deg(
                 pose_.yaw_deg + angle_diff_deg(real_bearing, pred_bearing));
+            // 按位移基线动态估算几何方位角不确定度：短步受定位抖动与转身滞后影响大（实抓 ~0.4 格可达 16°~25°），长步收敛至 <5°。
+            const double geo_sigma_deg = std::clamp(
+                std::atan2(std::max(0.15, sigma_xy), real_net) * kRadToDeg, 4.0, 35.0);
             if (heading_unknown) {
                 nyaw = inferred;
                 last_yaw_inferred_ = true;
-                eff_sy = std::min(eff_sy, 10.0);
+                eff_sy = std::min(eff_sy, std::max(6.0, geo_sigma_deg));
             } else if (body_decoupled_from_camera) {
                 nyaw = inferred;
                 last_yaw_inferred_ = true;
-                eff_sy = std::min(eff_sy, 12.0);
+                eff_sy = std::min(eff_sy, std::max(8.0, geo_sigma_deg));
             } else if (real_net >= 0.85 &&
                        std::abs(walk_dyaw_deg_) <= 45.0 &&
                        std::abs(post_walk_dyaw_deg_) <= 8.0 &&
-                       std::abs(angle_diff_deg(inferred, nyaw)) >= 35.0) {
+                       std::abs(angle_diff_deg(inferred, nyaw)) >= ((real_net >= 2.0) ? 15.0 : 35.0)) {
                 nyaw = inferred;
                 last_yaw_inferred_ = true;
-                eff_sy = 12.0;
+                eff_sy = std::max(6.0, geo_sigma_deg);
             }
         }
     }
 
     // 核心防反走锁：未触发位移反推时，若刚斜推/倒推摇杆或停步原地转镜（橙箭头仍留旧身体朝向）或传入航向未知，
     // 严禁用身体箭头覆写已知的 pose_.yaw_deg！
-    if (!last_yaw_inferred_ && pose_.yaw_known && (!yaw_known || body_decoupled_from_camera)) {
+    // 但若无卡滞且硬锚点相对预测位姿出现大残差（> max(5.0, 0.35 * cmd_net)，等效航向偏离 > ~20°），
+    // 说明旧航向已被实测位置证伪，必须解锁并标为 yaw_known=false 以触发前探重新标定真相机航向。
+    const double pos_residual = std::hypot(x - pose_.x, y - pose_.y);
+    // 重度滑墙或偏航失真保护：常规无卡滞时 > max(5.0, 0.35*cmd_net) 解锁；
+    // 即便此前发生卡滞，只要硬锚残差仍 > max(5.0, 0.50*cmd_net)，也说明旧航向已被证伪，必须解锁触发前探重标。
+    const bool massive_drift =
+        has_anchor_ && !last_yaw_inferred_ &&
+        ((!had_stall_ && cmd_net >= 4.0 && pos_residual > std::max(5.0, 0.35 * cmd_net)) ||
+         (pos_residual > std::max(5.0, 0.50 * cmd_net)));
+    bool next_yaw_known = last_yaw_inferred_ ? true : (yaw_known || pose_.yaw_known);
+    if (massive_drift) {
+        nyaw = yaw_known ? normalize_angle_deg(yaw_deg) : pose_.yaw_deg;
+        eff_sy = std::max(eff_sy, 35.0);
+        next_yaw_known = false;
+        last_yaw_locked_ = false;
+    } else if (!last_yaw_inferred_ && pose_.yaw_known && (!yaw_known || body_decoupled_from_camera)) {
         nyaw = pose_.yaw_deg;
         last_yaw_locked_ = true;
     }
@@ -835,7 +884,7 @@ void PoseEstimator2D::apply_map_anchor(double x, double y, double yaw_deg,
     pose_.yaw_deg = nyaw;
     pose_.sigma_xy = std::max(0.0, sigma_xy);
     pose_.sigma_yaw_deg = eff_sy;
-    pose_.yaw_known = last_yaw_inferred_ ? true : (yaw_known || pose_.yaw_known);
+    pose_.yaw_known = next_yaw_known;
     has_anchor_ = true;
     anchor_xy_ = {x, y};
     reset_inference_accumulators();
@@ -958,13 +1007,17 @@ void sanitize_calibration(CalibrationData& calib) {
     }
 
     if (!std::isfinite(calib.deg_per_camera_px) || calib.deg_per_camera_px <= 1e-6) {
-        calib.deg_per_camera_px = 0.25;
+        calib.deg_per_camera_px = 0.215;
     } else {
         calib.deg_per_camera_px = std::clamp(calib.deg_per_camera_px, 0.08, 0.45);
     }
 
     if (!std::isfinite(calib.px_to_tile_vo) || calib.px_to_tile_vo <= 1e-5 || calib.px_to_tile_vo > 0.25) {
         calib.px_to_tile_vo = 0.015;
+    }
+    if (!std::isfinite(calib.move_startup_deadtime_s) || calib.move_startup_deadtime_s < 0.0 ||
+        calib.move_startup_deadtime_s > 0.5) {
+        calib.move_startup_deadtime_s = 0.195;
     }
     if (!std::isfinite(calib.arrow_foot_offset_px) || calib.arrow_foot_offset_px < 0.0 ||
         calib.arrow_foot_offset_px > 80.0) {

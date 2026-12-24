@@ -45,8 +45,10 @@ Mask compute_ground(const NavGrid& nav, const LayerMasks& layers) {
             mask_set(coast, w, c, r, co);
             const bool above_shore = nav.coverage_at(c, r) >= 0.35f && !std::isnan(hv) &&
                                      hv >= -0.05f;
+            const bool dry_rb = mask_at(river_bank.cells, w, h, c, r) &&
+                                (std::isnan(hv) || hv >= 0.25f);
             const bool ev = (mask_at(open_area.cells, w, h, c, r) ||
-                             mask_at(river_bank.cells, w, h, c, r) ||
+                             dry_rb ||
                              mask_at(cliff.cells, w, h, c, r) ||
                              mask_at(farmland.cells, w, h, c, r) ||
                              mask_at(fishing.cells, w, h, c, r)) &&
@@ -525,7 +527,9 @@ Result<TerrainModel> fuse_to_terrain_model(const NavGrid& nav,
             } else {
                 ++model.grass_cells;
                 const int lv = level[idx];
-                const int e = std::clamp(lv > 0 ? lv : 1, 1, 3);
+                // 保留真实 NVDB 全部 4 档陆地高程（1=0.01m, 2=0.61m, 3=1.21m, 4=1.81m 山顶），
+                // 避免把 1.81m 山顶压平进 3 层而丢失 3<->4 崖阶边界；elevation_counts 仍按 0..3+ 兼容汇总。
+                const int e = std::clamp(lv > 0 ? lv : 1, 1, 4);
                 if (mask_at(fishing.cells, w, h, c, r)) {
                     cls = 1;
                     walk = 1;

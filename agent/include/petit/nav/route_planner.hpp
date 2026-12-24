@@ -64,6 +64,8 @@ public:
 
     // 连续 2 次起跳失败将无向边加入当次会话黑名单（返回 true 表示已封边）。
     bool record_jump_failure(const GridEdge& edge);
+    // 立即将单条无向边加入当次会话黑名单（返回 true 表示首次封边）。
+    bool blacklist_edge(const GridEdge& edge);
     // 将以 (gx, gy) 为端点的全部 8 邻域无向边加入当次会话黑名单，返回新增封边数。
     int block_jump_cell_edges(int gx, int gy);
     void record_jump_success(const GridEdge& edge);

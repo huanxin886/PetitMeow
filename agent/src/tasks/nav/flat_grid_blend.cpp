@@ -307,7 +307,7 @@ std::pair<Image, Image> join_strips_multiband(const std::vector<Image>& strips,
                     cp[0] = sp[0];
                     cp[1] = sp[1];
                     cp[2] = sp[2];
-                    vrow[st0 + x] = 255;
+                    vrow[st0 + x] = mrow[x];
                 }
             }
         }
@@ -376,8 +376,8 @@ std::pair<Image, Image> join_strips_multiband(const std::vector<Image>& strips,
                 for (int x = 0; x < sw; ++x) {
                     const int gx = s_left + x;
                     const int bx = gx - start_b;
-                    const bool ca = (varow[gx] != 0);
-                    const bool cb = (vbrow[bx] != 0);
+                    const bool ca = (varow[gx] == 255);
+                    const bool cb = (vbrow[bx] == 255);
                     const std::uint8_t* pa = carow + static_cast<std::size_t>(gx) * 3u;
                     const std::uint8_t* pb = brow + static_cast<std::size_t>(bx) * 3u;
                     std::uint8_t* da = darow + static_cast<std::size_t>(x) * 3u;
@@ -426,13 +426,21 @@ std::pair<Image, Image> join_strips_multiband(const std::vector<Image>& strips,
                 pcrow[x * 3 + 2] = cp[2];
                 pvrow[x] = vrow[gx];
 
-                const bool vb = (mbrow[x] != 0);
-                if (vb && (static_cast<float>(gx) >= sy || vrow[gx] == 0)) {
+                const std::uint8_t va_px = vrow[gx];
+                const std::uint8_t vb_px = mbrow[x];
+                if (vb_px == 255 && (va_px != 255 || static_cast<float>(gx) >= sy)) {
                     const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * 3u;
                     crow[gx * 3 + 0] = bp[0];
                     crow[gx * 3 + 1] = bp[1];
                     crow[gx * 3 + 2] = bp[2];
                     vrow[gx] = 255;
+                } else if (vb_px == 128 && va_px == 0) {
+                    // 无干净替补瓦片时保留原像素并记为 128，绝不将静止角色或误检静态地物挖成黑洞。
+                    const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * 3u;
+                    crow[gx * 3 + 0] = bp[0];
+                    crow[gx * 3 + 1] = bp[1];
+                    crow[gx * 3 + 2] = bp[2];
+                    vrow[gx] = 128;
                 }
             }
         }
@@ -466,8 +474,8 @@ std::pair<Image, Image> join_strips_multiband(const std::vector<Image>& strips,
                     for (int x = 0; x < fw; ++x) {
                         const int gx = lo_x + x;
                         const int bx = gx - start_b;
-                        va[roff + static_cast<std::size_t>(x)] = pvr[bx];
-                        vb[roff + static_cast<std::size_t>(x)] = mbr[bx];
+                        va[roff + static_cast<std::size_t>(x)] = (pvr[bx] == 255) ? 255 : 0;
+                        vb[roff + static_cast<std::size_t>(x)] = (mbr[bx] == 255) ? 255 : 0;
                         hard_b[roff + static_cast<std::size_t>(x)] = (static_cast<float>(gx) >= sv) ? 1.0f : 0.0f;
                     }
                 }

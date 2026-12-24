@@ -97,7 +97,7 @@ void swipe_controlled_no_inertia(TaskContext& ctx,
 
 // 移动端大地图入口/关闭/缩放与区域负荷显示切换：严禁发送 Android keyevent 4；
 // 最小/最大缩放统一点左侧 '-' / '+' 钮，不依赖真机上不稳定的多指捏合。
-bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35);
+bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35, std::string* out_profile_name = nullptr);
 bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 
 // 统一 RAII 移动端大地图浮层守卫（替代散落 4 处的 MapOverlayGuard / LocalMapCloseGuard / MapCloseGuard）：
@@ -182,7 +182,8 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                                                     bool assume_min_zoom = true,
                                                     double grace_s = 0.0,
                                                     bool* out_map_opened = nullptr,
-                                                    const ImageView& pano_bgr = {});
+                                                    const ImageView& pano_bgr = {},
+                                                    std::string* out_confirmed_name = nullptr);
 
 // ---- 非 PII 不透明目标键与进程内线程安全会话锚点缓存 ----
 
@@ -212,6 +213,19 @@ struct UnstuckState {
     double last_attempt_s = -1e9;
 };
 
+// 地图寻路检查点密度：控制长途行进中打开 M 地图校准位置的频率（精度足够高时可选 Low 减少开图）。
+enum class MapCheckpointDensity {
+    Low,
+    Medium,
+    High,
+};
+
+bool is_valid_map_checkpoint_density(std::string_view raw) noexcept;
+MapCheckpointDensity parse_map_checkpoint_density(
+    std::string_view raw,
+    MapCheckpointDensity fallback = MapCheckpointDensity::Medium) noexcept;
+std::string_view map_checkpoint_density_wire_name(MapCheckpointDensity d) noexcept;
+
 struct NavSessionOptions {
     bool use_cached_map = true;
     std::string island_id;                 // 可选显式覆盖；空则开图指纹匹配
@@ -219,13 +233,17 @@ struct NavSessionOptions {
     float sigma_reprobe_thresh = 1.6f;
     int reprobe_every_n_events = 7;
     double min_reprobe_interval_s = 12.0;
+    double long_leg_reprobe_tiles = 30.0;  // 跨岛长路线强制中途开图纠偏里程阈值（由检查点密度档位控制）
+    MapCheckpointDensity checkpoint_density = MapCheckpointDensity::Medium;
     std::filesystem::path pi_root;         // 可选显式覆盖；空则走 resolve_pi_root(ctx)
     bool assume_min_zoom = true;           // 无障碍单指模式默认跳过 8s 手动捏合等待
     double manual_zoom_grace_s = 0.0;
     double match_ncc_thresh = 0.78;
-    bool auto_jump_on_prompt = false;      // 碰到右下角黄色跳跃图标时是否自动按跳（默认关闭，由各任务开关显式启用）
+    bool auto_jump_on_prompt = false;      // 碰到右下角真实跳跃图标时是否自动按跳（默认关闭，由各任务开关显式启用）
     UnstuckConfig unstuck{};
 };
+
+void apply_checkpoint_density(MapCheckpointDensity density, NavSessionOptions& opt) noexcept;
 
 // 生命周期约束：try_attach 会缓存 ctx.clock 指针用于 <= 12 Hz 限频，ctx.clock 需长于本会话存活。
 class NavSession {
@@ -270,7 +288,7 @@ public:
     int frame_counter() const noexcept { return frame_counter_; }
     double attach_ncc() const noexcept { return attach_ncc_; }
     int minimap_write_count() const noexcept;
-    bool is_stalled() const noexcept { return stall_.is_stalled(); }
+    bool is_stalled() const noexcept { return stall_.is_stalled() || wall_slide_streak_ >= 2; }
     int count_active_zones_for(std::string_view task_tag = {}) const noexcept {
         return count_active_zones(effective_task_tag(task_tag));
     }
@@ -286,6 +304,10 @@ public:
     // 原地转镜（无位移）时的朝向角增量记录。
     Pose2D record_yaw_delta(float delta_deg);
 
+    // 结算多指持续按住左摇杆期间尚未入账的墙钟位移（如 step_along_path 外部 ONNX 推理或松杆前）；
+    // release_after=true 时同步安全松开左摇杆并重置连续持杆计时起点。
+    void flush_held_motion(TaskContext& ctx, VirtualJoystick& joy, bool release_after = false);
+
     // 按 ReprobePolicy 与 min_reprobe_interval_s 限频触发 M 图闭环纠偏；
     // 在满足有效直行位移条件时利用实测位移/单向拉镜通过 EMA 在线微调 v_walk / deg_per_camera_px 并持久化 calibration.json；
     // 仅发射不透明 @@PETIT:METRIC@@ 字段（零 PII），并刷新 minimap_state.json。
@@ -294,6 +316,9 @@ public:
                        bool stalled,
                        bool target_missing,
                        bool force = false);
+
+    // 判断当前是否已达「寻路检查点密度」对应的开图校准条件（不执行开图），供外部在开图前先结算持杆位移。
+    bool is_reprobe_due(const TaskContext& ctx, bool include_long_leg = true) const noexcept;
 
     void notify_event_completed();
 
@@ -305,6 +330,10 @@ public:
     // 记录某跳跃格连续失败；累计 >= 2 次时调用 grid_.block_jump_cell_edges(gx, gy) 封锁 8 邻接边并返回 true。
     bool record_jump_fail_at_cell(int gx, int gy);
     void reset_jump_fail_at_cell(int gx, int gy);
+
+    // 记录平地无跳跃按钮阻挡格；在锚定精度可信（sigma_xy <= 1.2）且累计 2 次确认阻挡时，
+    // 永久标为 Blocked 并持久化至 user_overrides.json（绝不覆写桥梁/台阶或手动 walkable 覆写）。
+    bool learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy);
 
     // 写出 MinimapStateSnapshot（默认 <= 12 Hz，force=true 立即写出）；
     // 写入 pano_w / pano_h / pano_updated_at / phase / targets_total / targets_done；绝不含 PII。
@@ -430,6 +459,9 @@ private:
     std::vector<std::string> tsp_order_;
     int consecutive_jump_fails_ = 0;
     std::map<std::pair<int, int>, int> jump_cell_fails_;
+    std::map<std::pair<int, int>, int> learned_obstacle_hits_;
+    double last_reprobe_hit_yaw_deg_ = 0.0;
+    bool last_reprobe_hit_yaw_known_ = false;
     GridEdge flat_stall_edge_{};
     int flat_stall_steps_ = 0;
     int frame_counter_ = 0;
@@ -449,8 +481,12 @@ private:
     double reprobe_pred_dy_tiles_ = 0.0;
     double reprobe_cam_drag_dx_ = 0.0;
     double reprobe_cam_drag_abs_dx_ = 0.0;
+    int wall_slide_streak_ = 0;
+    bool prev_step_holding_ = false;
+    double prev_move_rel_deg_ = 0.0;
     bool reprobe_had_stall_ = false;
     double last_hold_motion_clock_s_ = -1.0;
+    std::uint64_t frozen_turn_frame_hash_ = 0;
 
     UnstuckState unstuck_state_{};
 
