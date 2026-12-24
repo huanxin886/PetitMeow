@@ -518,6 +518,12 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
         (prev_or_cached_seg != nullptr && !prev_or_cached_seg->ocean_mask.empty() &&
          prev_or_cached_seg->ocean_mask.channels() == 1);
 
+    FishRoiPreprocessOptions eff_roi_opts = opts.roi_opts;
+    if (eff_roi_opts.max_scale_720 <= 0.0) {
+        // 默认收口与 water_fish_vision / patrol_coastal 对齐的 720p 尺度上限 0.72，防止窄海带 ROI 过度放大掉检。
+        eff_roi_opts.max_scale_720 = 0.72;
+    }
+
     if (opts.skip_seg_when_cached && has_valid_prev) {
         out.seg = *prev_or_cached_seg;
         out.reused_cached_seg = true;
@@ -527,7 +533,7 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
             out.fish_boxes = fish.detect_with_ocean_mask(
                 bgr_frame, prev_or_cached_seg->ocean_mask.view(), prev_or_cached_seg->pier_mask.view(),
                 opts.conf_fish, opts.conf_gold, opts.nms_iou, opts.fallback_full_frame_if_no_roi,
-                opts.roi_opts, &used_roi);
+                eff_roi_opts, &used_roi);
             if (!used_roi.empty()) out.fish_search_roi = used_roi;
             out.fish_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ft0).count();
         }
@@ -539,7 +545,7 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
     const bool can_fish = fish.ready();
     if (!can_seg && !can_fish) return out;
 
-    FishRoiPreprocessOptions prev_roi_opts = opts.roi_opts;
+    FishRoiPreprocessOptions prev_roi_opts = eff_roi_opts;
     prev_roi_opts.pad_px_720 = std::max(prev_roi_opts.pad_px_720, 48);
     prev_roi_opts.mask_dilate_small_px = std::max(prev_roi_opts.mask_dilate_small_px, 4);
 
@@ -600,7 +606,7 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
             out.fish_boxes = fish.detect_with_ocean_mask(
                 bgr_frame, out.seg->ocean_mask.view(), out.seg->pier_mask.view(),
                 opts.conf_fish, opts.conf_gold, opts.nms_iou, opts.fallback_full_frame_if_no_roi,
-                opts.roi_opts, &used_roi);
+                eff_roi_opts, &used_roi);
             if (!used_roi.empty()) out.fish_search_roi = used_roi;
         } else {
             auto [boxes, fms] = run_fish_task();
