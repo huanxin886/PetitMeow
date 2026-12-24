@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.ui.components
 
-import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -53,7 +52,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.theme.isReduceMotionEnabled
 
 private const val RAINBOW_BASE_CYCLE_SECONDS = 3.0f
 private const val RAINBOW_CYCLE_WIDTH_DP = 240f
@@ -187,16 +188,10 @@ internal fun rememberNoticeInlinePalette(): NoticeInlinePalette {
 @Composable
 internal fun rememberNoticeRainbowTimeState(active: Boolean): State<Float> {
     val context = LocalContext.current
-    val elapsedSecState = remember(active) { mutableFloatStateOf(0f) }
-    LaunchedEffect(active) {
-        if (!active) {
-            elapsedSecState.floatValue = 0f
-            return@LaunchedEffect
-        }
-        val scale = runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        }.getOrDefault(1f)
-        if (scale <= 0f) {
+    val localReduceMotion = LocalReduceMotion.current
+    val elapsedSecState = remember(active, localReduceMotion) { mutableFloatStateOf(0f) }
+    LaunchedEffect(active, localReduceMotion) {
+        if (!active || localReduceMotion || isReduceMotionEnabled(context)) {
             elapsedSecState.floatValue = 0f
             return@LaunchedEffect
         }

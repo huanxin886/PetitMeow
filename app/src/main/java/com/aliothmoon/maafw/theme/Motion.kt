@@ -19,10 +19,10 @@ import androidx.compose.ui.platform.LocalContext
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
-/** 系统关闭动画（开发者选项动画时长缩放为 0）时返回 true */
+/** 系统关闭动画（开发者选项动画时长缩放 <= 0）时返回 true */
 fun isReduceMotionEnabled(context: Context): Boolean =
     runCatching {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
     }.getOrDefault(false)
 
 /** 在组合树中缓存系统减动效状态，供 [MaaFwTheme] 下发 */
