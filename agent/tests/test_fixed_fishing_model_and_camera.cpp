@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -22,6 +23,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
+#include "../src/tasks/fishing/aim/aim_session.hpp"
 
 namespace petit::detail {
 using FixedTestBobberHookFn =
@@ -1914,6 +1916,423 @@ PETIT_TEST(FixedWaitSegCacheHitRefreshAndInvalidation) {
     // 4. 显式失效（模拟弹窗恢复/转镜/回正）后必须不再命中。
     cache.invalidate();
     EXPECT_FALSE(cache.usable(105.0, 1280, 720, first.scene.kind));
+}
+
+namespace {
+
+void draw_dark_ellipse_fish(petit::Image& img,
+                            int cx,
+                            int cy,
+                            int rx = 24,
+                            int ry = 12,
+                            std::uint8_t b = 90,
+                            std::uint8_t g = 52,
+                            std::uint8_t r = 10) {
+    const int x0 = std::max(0, cx - rx);
+    const int x1 = std::min(img.width() - 1, cx + rx);
+    const int y0 = std::max(0, cy - ry);
+    const int y1 = std::min(img.height() - 1, cy + ry);
+    for (int y = y0; y <= y1; ++y) {
+        const double ny = static_cast<double>(y - cy) / std::max(1, ry);
+        for (int x = x0; x <= x1; ++x) {
+            const double nx = static_cast<double>(x - cx) / std::max(1, rx);
+            if (nx * nx + ny * ny <= 1.0) {
+                img.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+}
+
+} // namespace
+
+// P1-3 回归：定点等鱼静止水域 64x36 EMA 运动门控（静止跳过、小暗鱼影立刻触发、超过 1.5s 安全重锚定必触发、镜头移位重置）。
+PETIT_TEST(FixedWaitMotionEmaGateSkipsStaticTriggersOnDarkFishAndReanchors) {
+    petit::CoordMapper mapper(1280, 720);
+    FixedRecordingTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::BiteDetector bite;
+    petit::FoodVision food;
+    petit::DialogueDetector dialogue;
+    FixedTagHud hud;
+    petit::VisionBundle vision;
+
+    auto make_cfg = []() {
+        petit::FixedFishingConfig cfg = petit::FixedFishingConfig::from_json(
+            R"({"max_casts":1,"auto_aim":true,"require_fish_shadow":true,"recenter_water_after_catch":false,"use_onnx":true})");
+        cfg.wait_fish_poll_s = 0.25;
+        cfg.auto_claim_footprints = false;
+        return cfg;
+    };
+
+    // 子用例 A：静止水面（含 ±1 灰阶微纹）在 1.5s 窗内仅首帧执行 fish_det，后续帧全部跳过。
+    {
+        FixedTestClock clock;
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        fish_eng->provider = [](int) { return std::vector<MockFishSpec>{}; };
+        petit::FishDetector fish_det(fish_eng);
+        int idx = 0;
+        FixedLambdaFrames frames([&](int) {
+            petit::Image img = make_ocean_frame(true);
+            if ((idx++ % 2) == 1) {
+                // 极轻微全局波纹，仍低于 mean_abs_diff < 2.2 门限。
+                img.fill_rect_bgr({260, 110, 760, 280}, 199, 127, 27);
+            }
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedWaterAnchor anchor{};
+        petit::FishShadowTracker tracker{};
+        petit::FixedWaitFishState state{};
+        const auto res = petit::wait_for_fish_shadow(
+            ctx, make_cfg(), stick, anchor, tracker, {},
+            /*use_custom_stop=*/true, /*custom_deadline_s=*/101.1, state, {});
+        EXPECT_EQ(res.status, petit::FixedWaitStatus::CustomDurationReached);
+        EXPECT_TRUE(res.poll_iterations >= 4);
+        EXPECT_EQ(fish_eng->calls, 1);
+    }
+
+    // 子用例 B：跨过 1.5s 安全重锚定窗后必再次执行 fish_det。
+    {
+        FixedTestClock clock;
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        fish_eng->provider = [](int) { return std::vector<MockFishSpec>{}; };
+        petit::FishDetector fish_det(fish_eng);
+        FixedLambdaFrames frames([&](int) { return make_ocean_frame(true); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedWaterAnchor anchor{};
+        petit::FishShadowTracker tracker{};
+        petit::FixedWaitFishState state{};
+        const auto res = petit::wait_for_fish_shadow(
+            ctx, make_cfg(), stick, anchor, tracker, {},
+            /*use_custom_stop=*/true, /*custom_deadline_s=*/102.1, state, {});
+        EXPECT_EQ(res.status, petit::FixedWaitStatus::CustomDurationReached);
+        EXPECT_EQ(fish_eng->calls, 2);
+    }
+
+    // 子用例 C：第 3 帧（t=100.50s，远早于 1.5s）水域出现小暗鱼影时立刻突破门控触发 fish_det 并确认 Found。
+    {
+        FixedTestClock clock;
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        bool current_frame_has_fish = false;
+        fish_eng->provider = [&](int) -> std::vector<MockFishSpec> {
+            if (!current_frame_has_fish) {
+                return {};
+            }
+            return {MockFishSpec{640.0, 250.0, 32.0, 18.0, 0.90, 0}};
+        };
+        petit::FishDetector fish_det(fish_eng);
+        int frame_idx = 0;
+        FixedLambdaFrames frames([&](int) {
+            ++frame_idx;
+            petit::Image img = make_ocean_frame(true);
+            current_frame_has_fish = (frame_idx >= 3);
+            if (current_frame_has_fish) {
+                draw_dark_ellipse_fish(img, 640, 250, 14, 8, 95, 58, 12);
+            }
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedWaterAnchor anchor{};
+        petit::FishShadowTracker tracker{};
+        petit::FixedWaitFishState state{};
+        const auto res = petit::wait_for_fish_shadow(
+            ctx, make_cfg(), stick, anchor, tracker, {},
+            /*use_custom_stop=*/true, /*custom_deadline_s=*/103.0, state, {});
+        EXPECT_EQ(res.status, petit::FixedWaitStatus::Found);
+        // 第 1 帧空水调用 + 第 3 帧暗鱼触发 + 120ms 复检；绝未等到 1.5s 重锚定。
+        EXPECT_TRUE(res.confirm_t_s <= 100.70);
+        EXPECT_EQ(fish_eng->calls, 3);
+    }
+
+    // 子用例 D：大幅镜头偏移导致缓存失效时立刻重置门控并重跑 fish_det。
+    {
+        FixedTestClock clock;
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        fish_eng->provider = [](int) { return std::vector<MockFishSpec>{}; };
+        petit::FishDetector fish_det(fish_eng);
+        int frame_idx = 0;
+        FixedLambdaFrames frames([&](int) {
+            ++frame_idx;
+            if (frame_idx == 2) {
+                // 移位到陆地触发 thumb_matches 失效并重置门控；第 3 帧回到海面必重新执行 fish_det。
+                return make_ocean_frame(true, 0, 0, 0, 0);
+            }
+            return make_ocean_frame(true);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedWaterAnchor anchor{};
+        petit::FishShadowTracker tracker{};
+        petit::FixedWaitFishState state{};
+        const auto res = petit::wait_for_fish_shadow(
+            ctx, make_cfg(), stick, anchor, tracker, {},
+            /*use_custom_stop=*/true, /*custom_deadline_s=*/100.6, state, {});
+        EXPECT_EQ(res.status, petit::FixedWaitStatus::CustomDurationReached);
+        EXPECT_TRUE(fish_eng->calls >= 2);
+    }
+}
+
+// P1-4 回归：局部 ZNCC 模板鱼影追踪（平移暗椭圆误差 <=2px、平坦/消失/越界拒收、4 步/0.35s 周期回退 ONNX）。
+PETIT_TEST(AimLocalFishZnccTrackerTracksDarkEllipseAndRejectsFlatOrLost) {
+    // 1. 单元行为：模板方差门限、平移追踪精度、4 步上限、0.35s 年龄上限、消失帧/越界拒收。
+    {
+        petit::aim_internal::LocalFishZnccTracker tracker{};
+        petit::Image flat_sea = make_ocean_frame(true, 0, 0, 1280, 720);
+        EXPECT_FALSE(tracker.capture(flat_sea.view(), {620, 300}, 1.0, 10.0));
+        EXPECT_FALSE(tracker.can_pure_track(10.04));
+
+        petit::Image f0 = make_ocean_frame(true, 0, 0, 1280, 720);
+        draw_dark_ellipse_fish(f0, 620, 300);
+        EXPECT_TRUE(tracker.capture(f0.view(), {620, 300}, 1.0, 10.0));
+        EXPECT_TRUE(tracker.can_pure_track(10.04));
+
+        const petit::Rect valid_rect{0, 0, 1280, 720};
+        const std::vector<petit::Point> shifts{{5, -3}, {10, -5}, {16, -7}, {20, -10}};
+        petit::Point pred{620, 300};
+        for (std::size_t i = 0; i < shifts.size(); ++i) {
+            const petit::Point truth{620 + shifts[i].x, 300 + shifts[i].y};
+            petit::Image fi = make_ocean_frame(true, 0, 0, 1280, 720);
+            draw_dark_ellipse_fish(fi, truth.x, truth.y);
+            const auto r = tracker.track(fi.view(), pred, 1.0, valid_rect, 10.0 + 0.04 * static_cast<double>(i + 1));
+            EXPECT_TRUE(r.accepted);
+            EXPECT_TRUE(r.zncc >= petit::aim_internal::LocalFishZnccTracker::kMinZnccScore);
+            const double err = std::hypot(static_cast<double>(r.pos.x - truth.x),
+                                          static_cast<double>(r.pos.y - truth.y));
+            EXPECT_TRUE(err <= 2.0);
+            pred = r.pos;
+        }
+        // 第 5 步超过连续纯追踪 <=4 步上限，必须回退 ONNX。
+        EXPECT_FALSE(tracker.can_pure_track(10.20));
+        const auto over_step = tracker.track(f0.view(), pred, 1.0, valid_rect, 10.20);
+        EXPECT_FALSE(over_step.accepted);
+
+        // 超过 0.35s 安全重锚定窗，必须回退 ONNX。
+        EXPECT_TRUE(tracker.capture(f0.view(), {620, 300}, 1.0, 20.0));
+        EXPECT_FALSE(tracker.can_pure_track(20.35));
+        EXPECT_FALSE(tracker.track(f0.view(), {620, 300}, 1.0, valid_rect, 20.35).accepted);
+
+        // 鱼影消失（平坦水面）必须拒收并立即失效。
+        EXPECT_TRUE(tracker.capture(f0.view(), {620, 300}, 1.0, 30.0));
+        const auto lost = tracker.track(flat_sea.view(), {620, 300}, 1.0, valid_rect, 30.04);
+        EXPECT_FALSE(lost.accepted);
+        EXPECT_FALSE(tracker.valid());
+
+        // 落点超出有效区域必须拒收并失效。
+        EXPECT_TRUE(tracker.capture(f0.view(), {620, 300}, 1.0, 40.0));
+        petit::Image shifted = make_ocean_frame(true, 0, 0, 1280, 720);
+        draw_dark_ellipse_fish(shifted, 635, 300);
+        const petit::Rect clipped_valid{0, 0, 625, 720};
+        const auto oob = tracker.track(shifted.view(), {620, 300}, 1.0, clipped_valid, 40.04);
+        EXPECT_FALSE(oob.accepted);
+        EXPECT_FALSE(tracker.valid());
+    }
+
+    // 2. 集成验证：在 aim_and_cast_reticle_guarded 中，平移暗椭圆帧复用 ZNCC 跳过中间 ONNX 调用并在鱼影消失时立刻回退 ONNX。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        petit::Image dummy_tpl(16, 16, 3);
+        dummy_tpl.fill_bgr(245, 245, 245);
+        vb.bobber.set_templates(dummy_tpl, dummy_tpl);
+
+        int frame_idx = 0;
+        int onnx_calls = 0;
+        int onnx_calls_at_frame4 = -1;
+        int fish_x = 620;
+        const int fish_y = 300;
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            if (frame_idx == 4 && onnx_calls_at_frame4 < 0) {
+                onnx_calls_at_frame4 = onnx_calls;
+            }
+            petit::BobberHit h{};
+            h.scale = 1.0;
+            h.ring_cov = 0.85;
+            h.ring_transitions = 2;
+            if (frame_idx <= 5) {
+                h.state = petit::BobberState::Miss;
+                h.center = {500 + frame_idx * 14, 360 - frame_idx * 6};
+                h.ai_used = true;
+                h.ai_label = petit::ReticleClass::Miss;
+                h.ai_confidence = 0.90;
+                h.ai_probs = {0.02, 0.90, 0.04, 0.04};
+            } else {
+                h.state = petit::BobberState::Hit;
+                h.center = {fish_x, fish_y};
+                h.ai_used = true;
+                h.ai_label = petit::ReticleClass::Solid;
+                h.ai_confidence = 0.95;
+                h.ai_probs = {0.01, 0.03, 0.95, 0.01};
+            }
+            return h;
+        });
+
+        FixedLambdaFrames frames([&](int) {
+            ++frame_idx;
+            clock.sleep_s(0.04);
+            petit::Image img = make_ocean_frame(false, 0, 0, 1280, 720);
+            fish_x = 620 + std::min(frame_idx - 1, 5) * 4;
+            draw_dark_ellipse_fish(img, fish_x, fish_y);
+            return img;
+        });
+
+        auto full_fn = [&](const petit::ImageView&) -> std::vector<petit::FishShadow> {
+            ++onnx_calls;
+            petit::FishShadow f{};
+            f.cx = fish_x;
+            f.cy = fish_y;
+            f.box = {fish_x - 24, fish_y - 12, 48, 24};
+            f.score = 72.0;
+            return {f};
+        };
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        // 前 3 帧内共 1 次首帧 ONNX + 2 步纯 ZNCC（t 增量均 < 0.35s），第 4 帧入口处 ONNX 调用仍应为 1。
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {620, 300}, 0.20, 3.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, full_fn, std::nullopt, petit::CastStrategy::V040Adaptive);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(onnx_calls_at_frame4, 1);
+        EXPECT_TRUE(onnx_calls >= 2);
+    }
+
+    // 3. 集成验证：鱼影在第 2 帧消失（t=0.04s < 0.06s 同步间隔）时 ZNCC 拒收并立即当帧回退 ONNX。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        petit::Image dummy_tpl(16, 16, 3);
+        dummy_tpl.fill_bgr(245, 245, 245);
+        vb.bobber.set_templates(dummy_tpl, dummy_tpl);
+
+        int frame_idx = 0;
+        int onnx_calls = 0;
+        int onnx_calls_at_frame2 = -1;
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            petit::BobberHit h{};
+            h.scale = 1.0;
+            h.ring_cov = 0.85;
+            h.ring_transitions = 2;
+            if (frame_idx <= 2) {
+                h.state = petit::BobberState::Miss;
+                h.center = {500 + frame_idx * 10, 360};
+                h.ai_used = true;
+                h.ai_label = petit::ReticleClass::Miss;
+                h.ai_confidence = 0.90;
+                h.ai_probs = {0.02, 0.90, 0.04, 0.04};
+            } else {
+                h.state = petit::BobberState::Hit;
+                h.center = {620, 300};
+                h.ai_used = true;
+                h.ai_label = petit::ReticleClass::Solid;
+                h.ai_confidence = 0.95;
+                h.ai_probs = {0.01, 0.03, 0.95, 0.01};
+            }
+            return h;
+        });
+
+        FixedLambdaFrames frames([&](int) {
+            if (frame_idx == 2 && onnx_calls_at_frame2 < 0) {
+                onnx_calls_at_frame2 = onnx_calls;
+            }
+            ++frame_idx;
+            clock.sleep_s(0.04);
+            petit::Image img = make_ocean_frame(false, 0, 0, 1280, 720);
+            if (frame_idx == 1) {
+                draw_dark_ellipse_fish(img, 620, 300);
+            }
+            return img;
+        });
+
+        auto full_fn = [&](const petit::ImageView&) -> std::vector<petit::FishShadow> {
+            ++onnx_calls;
+            if (frame_idx == 1) {
+                petit::FishShadow f{};
+                f.cx = 620;
+                f.cy = 300;
+                f.box = {596, 288, 48, 24};
+                f.score = 72.0;
+                return {f};
+            }
+            return {};
+        };
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        (void)petit::aim_and_cast_reticle_guarded(
+            ctx, {620, 300}, 0.20, 2.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, full_fn, std::nullopt, petit::CastStrategy::V040Adaptive);
+        // 第 2 帧鱼影消失触发 ZNCC 拒收，应在第 3 帧采样前就已回退调用至少 2 次 ONNX。
+        EXPECT_TRUE(onnx_calls_at_frame2 >= 2);
+    }
 }
 
 int main() {

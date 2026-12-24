@@ -374,8 +374,27 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     res.final_bobber = bh.center;
 
     // 实时鱼影位置同步前置到 Hit 判定之前。
+    // 两次 ONNX 重锚定之间优先走 <0.3ms 局部 ZNCC 30Hz 跟踪；失锁/超 4 步/超 0.35s 或终审阶段立即回退 ONNX ROI。
     const double fish_sync_interval_s = prof.fast_damped_first_jump ? 0.06 : 0.12;
-    if (has_live_fish_fn && (first_live_snap || (now - last_fish_sync_t) >= fish_sync_interval_s)) {
+    // 若外部（如 verify_step / apply_relocated_fish）刷新了 ONNX 观测时间，立刻作废旧模板防止跟错邻鱼。
+    if (zncc_tracker.valid() && (last_real_fish_obs_t > zncc_tracker.last_onnx_confirm_s() + 1e-6)) {
+        zncc_tracker.invalidate();
+    }
+    const bool in_non_verify_phase =
+        !first_live_snap &&
+        (bh.state != BobberState::Hit) &&
+        (bh.state != BobberState::Red) &&
+        (hit_refine_started_s < 0.0) &&
+        (hit_refine_ticks == 0) &&
+        ever_saw_real_fish &&
+        last_sync_saw_fish &&
+        (fish_miss_ticks == 0);
+    const bool zncc_window_open = in_non_verify_phase && zncc_tracker.can_pure_track(now);
+    const bool zncc_due =
+        zncc_window_open && ((now - last_fish_sync_t) >= LocalFishZnccTracker::kMinTrackIntervalS);
+    const bool onnx_due =
+        first_live_snap || ((now - last_fish_sync_t) >= fish_sync_interval_s);
+    if (has_live_fish_fn && (onnx_due || zncc_due)) {
         const auto [pred_now_x, pred_now_y] = prof.predictive_lead
             ? tracker.predict_position(now, s)
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
@@ -383,6 +402,41 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             std::clamp(static_cast<int>(std::lround(pred_now_x)), 0, std::max(0, fv.width() - 1)),
             std::clamp(static_cast<int>(std::lround(pred_now_y)), 0, std::max(0, fv.height() - 1)),
         };
+
+        bool zncc_accepted = false;
+        if (zncc_due) {
+            const double anchor_jump_px = std::hypot(
+                pred_now_x - static_cast<double>(zncc_tracker.last_anchor().x),
+                pred_now_y - static_cast<double>(zncc_tracker.last_anchor().y));
+            if (anchor_jump_px > 72.0 * s) {
+                zncc_tracker.invalidate();
+            } else {
+                const Rect valid_rect{safe_x0, safe_y0, safe_x1 - safe_x0 + 1, safe_y1 - safe_y0 + 1};
+                const auto zr = zncc_tracker.track(fv, pred_pt, s, valid_rect, now);
+                if (zr.accepted) {
+                    const double zx = static_cast<double>(zr.pos.x);
+                    const double zy = static_cast<double>(zr.pos.y);
+                    const double d_prev_720 =
+                        std::hypot(zx - static_cast<double>(res.final_fish.x),
+                                   zy - static_cast<double>(res.final_fish.y)) / s;
+                    const double obs_jump = std::hypot(zx - pred_now_x, zy - pred_now_y);
+                    if (prof.predictive_lead && obs_jump <= 72.0 * s) {
+                        tracker.observe(now, zx, zy, s);
+                    } else {
+                        tracker.reset(now, zx, zy, s);
+                    }
+                    if (d_prev_720 > 16.0) {
+                        v037_occluded_sweep_steps = 0;
+                    }
+                    res.final_fish = zr.pos;
+                    origin_guard.try_follow(res.final_fish, s);
+                    last_fish_sync_t = now;
+                    zncc_accepted = true;
+                }
+            }
+        }
+
+        if (!zncc_accepted) {
         const double d_bob_to_pred_720 =
             std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                        static_cast<double>(bh.center.y) - pred_now_y) / s;
@@ -548,12 +602,14 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                 } else {
                     origin_guard.try_follow(res.final_fish, s);
                 }
+                (void)zncc_tracker.capture(fv, Point{matched_fish.cx, matched_fish.cy}, s, now);
             }
             fish_miss_ticks = 0;
             last_sync_saw_fish = true;
             ever_saw_real_fish = true;
             last_real_fish_obs_t = now;
         } else {
+            zncc_tracker.invalidate();
             last_sync_saw_fish = false;
             tracker.note_miss();
             if (prof.predictive_lead) {
@@ -616,6 +672,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             (now - started) >= miss_abort_min_s) {
             detail::emit_info(ctx, "瞄准期间鱼影连续消失（疑似浅滩误报或已游离），取消抛竿");
             return AimFlow::BreakLoop;
+        }
         }
     }
 
