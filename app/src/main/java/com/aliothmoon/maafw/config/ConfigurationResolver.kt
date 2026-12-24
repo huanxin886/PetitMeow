@@ -43,15 +43,23 @@ object ConfigurationResolver {
      * 污染新建验收方案、预设创建或重新添加的任务，同时绝不覆写已保存旧方案中的原始选择。
      */
     const val OPTION_COASTAL_PATROL_ONLY = "CoastalFish_PatrolOnly"
-    const val OPTION_COASTAL_USE_MAP = "CoastalFish_UseMap"
+    const val OPTION_COASTAL_MAP_NAV_TO_START = "CoastalFish_MapNavToStart"
     const val OPTION_COASTAL_CONTINUOUS_SPRINT = "CoastalFish_ContinuousSprint"
     const val SPRINT_CASE_SMART = "smart"
     const val SPRINT_CASE_ALWAYS = "always"
     const val SPRINT_CASE_OFF = "off"
+    val INIT_START_POINT_OPTIONS: Set<String> = setOf(
+        "CoastalFish_InitStartPoint",
+        "RiverFish_InitStartPoint",
+        "PondFish_InitStartPoint",
+        "CoastalPickup_InitStartPoint",
+        "Wood_InitStartPoint",
+        "Flower_InitStartPoint",
+    )
     val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(
         OPTION_COASTAL_PATROL_ONLY,
         OPTION_COASTAL_CONTINUOUS_SPRINT,
-    )
+    ) + INIT_START_POINT_OPTIONS
 
     /**
      * 受保护的路线与检测器控制选项（按任务 entry 索引）：

@@ -152,6 +152,7 @@ class RunLogComposer(
             }
             if (isPetitMetricLine(event.line)) {
                 val payload = parsePetitMetricLine(event.line) ?: return null
+                StartPointOptionResetBus.onMetricPayload(payload, executionId)
                 onMetric?.invoke(payload)
                 if (payload.extras["event"] == OP_TIMING_EVENT_ROUND_METRICS) {
                     payload.roundIndexOrNull()?.let { r -> onTraceContext?.invoke(r, null) }

@@ -593,8 +593,10 @@ class PanoCacheInvalidationAndSchemaTest {
         runTest(testDispatcher) {
             val expectedTags = setOf(
                 "woodcutting",
+                "flower_picking",
                 "coastal_fishing",
                 "river_fishing",
+                "pond_fishing",
                 "bazaar_fishing",
                 "coastal_pickup",
                 "bug_catch",

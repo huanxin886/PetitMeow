@@ -729,6 +729,24 @@ fun IslandMapCanvas(
 
             // 6. 树木与建筑/地标节点
             val baseRadius = (totalScale * 0.34f).coerceIn(3.5f, 11.5f)
+            // 6a. 已标定的任务开始点（青绿菱形标记 + 白描边，便于一眼辨识）
+            for (sp in overrides.startPoints) {
+                val spCenter = Offset(wx(sp.x), wy(sp.y))
+                if (spCenter.x < -24f || spCenter.y < -24f || spCenter.x > size.width + 24f || spCenter.y > size.height + 24f) {
+                    continue
+                }
+                val r = (baseRadius * 1.35f).coerceIn(6f, 15f)
+                val diamond = Path().apply {
+                    moveTo(spCenter.x, spCenter.y - r)
+                    lineTo(spCenter.x + r, spCenter.y)
+                    lineTo(spCenter.x, spCenter.y + r)
+                    lineTo(spCenter.x - r, spCenter.y)
+                    close()
+                }
+                drawPath(diamond, color = Color(0xFF06B6D4))
+                drawPath(diamond, color = Color.White, style = Stroke(width = 2.2f))
+                drawCircle(color = Color.White, radius = (r * 0.28f).coerceAtLeast(2f), center = spCenter)
+            }
             val activeTargetId = minimapState?.targetId.orEmpty()
             for (obj in mergedObjects) {
                 val center = Offset(wx(obj.x), wy(obj.y))

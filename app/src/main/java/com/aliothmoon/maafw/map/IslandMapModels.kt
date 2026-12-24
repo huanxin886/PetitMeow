@@ -21,6 +21,8 @@ object MapSpecies {
     const val PLAIN = "plain"
     const val BUILDING = "building"
     const val LANDMARK = "landmark"
+    /** 仅用于地图编辑器放置任务开始点标记，落盘至 `user_overrides.start_points`。 */
+    const val START_POINT = "start_point"
 
     val ALL: Set<String> = setOf(FRUIT, PLAIN, BUILDING, LANDMARK)
     val TREE_SPECIES: Set<String> = setOf(FRUIT, PLAIN)
@@ -39,8 +41,10 @@ object MapFilterConstants {
     const val TASK_WOODCUTTING = "woodcutting"
     const val TASK_COASTAL_FISHING = "coastal_fishing"
     const val TASK_RIVER_FISHING = "river_fishing"
+    const val TASK_POND_FISHING = "pond_fishing"
     const val TASK_BAZAAR_FISHING = "bazaar_fishing"
     const val TASK_COASTAL_PICKUP = "coastal_pickup"
+    const val TASK_FLOWER_PICKING = "flower_picking"
     const val TASK_BUG_CATCH = "bug_catch"
     const val TASK_TONGS = "tongs"
     const val TASK_NPC_CHAT = "npc_chat"
@@ -54,8 +58,10 @@ object MapFilterConstants {
         TASK_WOODCUTTING,
         TASK_COASTAL_FISHING,
         TASK_RIVER_FISHING,
+        TASK_POND_FISHING,
         TASK_BAZAAR_FISHING,
         TASK_COASTAL_PICKUP,
+        TASK_FLOWER_PICKING,
         TASK_BUG_CATCH,
         TASK_TONGS,
         TASK_NPC_CHAT,
@@ -208,6 +214,20 @@ data class CellOverride(
     val kind: String = CellOverrideKind.BLOCKED,
 )
 
+/** 任务地图寻路开始点（按 taskTag 绑定，坐标单位 tile，与 C++20 `TaskStartPoint` 1:1 对齐）。 */
+@Serializable
+data class TaskStartPoint(
+    @SerialName("task_tag")
+    val taskTag: String,
+    val x: Float,
+    val y: Float,
+    @SerialName("yaw_deg")
+    val yawDeg: Float = 0f,
+    @SerialName("has_yaw")
+    val hasYaw: Boolean = false,
+    val label: String = "",
+)
+
 /**
  * 用户覆写配置（`user_overrides.json`），与 C++20 `island_cache.cpp` 严格 1:1 字段对齐。
  * 每次原子保存单调递增 [revision]，供运行中的 C++20 Agent 零重启热重载。
@@ -237,6 +257,8 @@ data class UserMapOverrides(
     val cellOverrides: List<CellOverride> = emptyList(),
     @SerialName("runtime_false_positives")
     val runtimeFalsePositives: List<String> = emptyList(),
+    @SerialName("start_points")
+    val startPoints: List<TaskStartPoint> = emptyList(),
 )
 
 /** 实时小地图状态快照（`minimap_state.json`，由 C++20 Agent <=12Hz 原子写出，与 `nav_types.hpp` 1:1 对齐）。 */

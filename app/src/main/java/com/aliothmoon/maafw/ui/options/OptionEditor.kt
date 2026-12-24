@@ -7,10 +7,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,12 +140,14 @@ private fun OptionDescriptionAndChildren(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
-    option.description?.let {
-        MaaDescriptionPanel {
-            MaaMarkdown(
-                text = it,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+    if (!isInitStartPointOption(option.name)) {
+        option.description?.let {
+            MaaDescriptionPanel {
+                MaaMarkdown(
+                    text = it,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
         }
     }
     val children = option.activeCases.flatMap { it.children }
@@ -239,6 +248,9 @@ private fun OptionSwitch(
     )
 }
 
+internal fun isInitStartPointOption(optionName: String): Boolean =
+    optionName.endsWith("_InitStartPoint")
+
 @Composable
 private fun SwitchEditor(
     option: OptionEditorState,
@@ -248,6 +260,63 @@ private fun SwitchEditor(
     val cases = option.standardSwitchCases()
     if (cases == null) {
         SelectEditor(option, locked, onSetOption)
+        return
+    }
+    if (isInitStartPointOption(option.name) && !option.description.isNullOrBlank()) {
+        var showHelpDialog by remember(option.name) { mutableStateOf(false) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            option.icon?.let { MaaPiIcon(it, optionIconSize(option.depth), null) }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+            ) {
+                Text(
+                    text = option.label,
+                    style = optionLabelStyle(option.depth),
+                )
+                IconButton(
+                    onClick = { showHelpDialog = true },
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = stringResource(R.string.option_init_start_point_help_cd),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                    )
+                }
+            }
+            OptionSwitch(option, cases, locked, onSetOption)
+        }
+        if (showHelpDialog) {
+            AlertDialog(
+                onDismissRequest = { showHelpDialog = false },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                title = { Text(stringResource(R.string.option_init_start_point_help_title)) },
+                text = {
+                    MaaMarkdown(
+                        text = option.description,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showHelpDialog = false }) {
+                        Text(stringResource(R.string.option_init_start_point_help_confirm))
+                    }
+                },
+            )
+        }
         return
     }
     MaaLabeledControlRow(
