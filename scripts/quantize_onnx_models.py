@@ -76,6 +76,7 @@ __all__ = [
     "quantize_onnx_model",
     "resize_area_exact_numpy",
     "resolve_model_spec",
+    "strip_unused_opset_imports",
 ]
 
 
@@ -148,23 +149,62 @@ def canonicalize_fp16_model_to_fp32(model: Any) -> Tuple[Any, bool]:
     return model, True
 
 
-def _copy_metadata_props(src_model: Any, dst_path: Path) -> None:
-    """将源模型的 ``metadata_props``（如 ``imgsz``、``names``）无损回写至量化产物。"""
-    if not src_model.metadata_props:
-        return
+def strip_unused_opset_imports(model: Any) -> List[str]:
+    """剥离未被任何图/函数节点引用的冗余 ``opset_import`` 域（如残留 ``ai.onnx.ml`` opset 5）。
+
+    返回被移除的域名列表；默认域（``""`` / ``"ai.onnx"``）始终保留。
+    """
+    used_domains = {"", "ai.onnx"}
+    for node in model.graph.node:
+        used_domains.add(node.domain or "")
+    for fn in getattr(model, "functions", ()):
+        for node in fn.node:
+            used_domains.add(node.domain or "")
+
+    kept = []
+    removed: List[str] = []
+    for imp in model.opset_import:
+        dom = imp.domain or ""
+        if dom in used_domains:
+            kept.append(imp)
+        else:
+            removed.append(dom)
+    if removed:
+        del model.opset_import[:]
+        model.opset_import.extend(kept)
+    return removed
+
+
+def _finalize_exported_model(src_model: Any, dst_path: Path, quant_scheme: str) -> List[str]:
+    """回写源模型 ``metadata_props``、写入 ``petit.quant_scheme`` 并剥离冗余 opset 域。"""
     import onnx  # type: ignore[import-not-found]
 
     out_m = onnx.load(str(dst_path))
-    existing = {p.key for p in out_m.metadata_props}
+    prop_map = {p.key: p for p in out_m.metadata_props}
     changed = False
     for prop in src_model.metadata_props:
-        if prop.key not in existing:
+        if prop.key not in prop_map:
             entry = out_m.metadata_props.add()
             entry.key = prop.key
             entry.value = prop.value
+            prop_map[prop.key] = entry
             changed = True
+    # 供运行期 Auto EP 路由区分 XNNPACK 原生 s8s8/u8u8 与旧版 u8s8。
+    if "petit.quant_scheme" in prop_map:
+        if prop_map["petit.quant_scheme"].value != quant_scheme:
+            prop_map["petit.quant_scheme"].value = quant_scheme
+            changed = True
+    else:
+        entry = out_m.metadata_props.add()
+        entry.key = "petit.quant_scheme"
+        entry.value = quant_scheme
+        changed = True
+    removed_domains = strip_unused_opset_imports(out_m)
+    if removed_domains:
+        changed = True
     if changed:
         onnx.save(out_m, str(dst_path))
+    return removed_domains
 
 
 def check_dataset_hygiene(
@@ -359,7 +399,8 @@ def quantize_onnx_model(
             calibrate_method=calib_map[calibration_method],
             extra_options=extra_options,
         )
-        _copy_metadata_props(orig_model, tmp_out)
+        quant_scheme = "s8s8" if mode == "qdq-s8s8" else "u8s8"
+        removed_domains = _finalize_exported_model(orig_model, tmp_out, quant_scheme)
         onnx.checker.check_model(str(tmp_out))
         os.replace(str(tmp_out), str(output_model))
 
@@ -367,6 +408,8 @@ def quantize_onnx_model(
         "model_id": spec.model_id,
         "family": spec.family,
         "mode": mode,
+        "quant_scheme": quant_scheme,
+        "removed_opset_domains": removed_domains,
         "source_was_fp16": was_fp16,
         "orig_opset": orig_opset,
         "target_opset": eff_opset,
@@ -493,6 +536,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-id", type=str, default=None, help=f"预置模型 ID（{', '.join(MODEL_SPECS)}）")
     p.add_argument("--family", choices=("detect", "segment", "classify"), default=None, help="模型族（未知 model-id 时必填）")
     p.add_argument("--mode", choices=("qdq-u8s8", "qdq-s8s8"), default="qdq-u8s8", help="量化格式（默认 qdq-u8s8）")
+    p.add_argument(
+        "--quant-scheme",
+        choices=("s8s8", "u8s8"),
+        default=None,
+        help="量化方案快捷开关（s8s8 启用 QInt8xQInt8 per-channel 供 XNNPACK+KleidiAI 加速并写入 metadata petit.quant_scheme）",
+    )
     p.add_argument("--calib-dir", type=Path, default=None, help="校准图像目录")
     p.add_argument("--calib-list", type=Path, default=None, help="校准图像路径清单文件")
     p.add_argument("--calib-manifest", type=Path, default=None, help="带裁窗坐标的校准 JSON 清单")
@@ -551,6 +600,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2 if isinstance(exc, ValueError) else 1
 
     output_path = args.output or args.input.with_name(default_int8_filename(args.input))
+    eff_mode = f"qdq-{args.quant_scheme}" if args.quant_scheme is not None else args.mode
+    eff_quant_scheme = "s8s8" if eff_mode == "qdq-s8s8" else "u8s8"
     extra_excl = [s.strip() for s in args.extra_exclude_nodes.split(",") if s.strip()]
     deps = qfd.check_runtime_dependencies()
     dataset_hygiene: Optional[Dict[str, Any]] = (
@@ -568,7 +619,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "num_classes": spec.num_classes,
             "input_exists": args.input.is_file(),
             "output_name": output_path.name,
-            "mode": args.mode,
+            "mode": eff_mode,
+            "quant_scheme": eff_quant_scheme,
             "exclude_preset": args.exclude_preset or spec.default_exclude,
             "op_types_preset": args.op_types,
             "calibration_method": args.calibration_method,
@@ -626,7 +678,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     cand_path,
                     spec,
                     calib_entries=calib_entries,
-                    mode=args.mode,
+                    mode=eff_mode,
                     exclude_preset=cand_excl,
                     extra_exclude=extra_excl,
                     op_types_preset=cand_ops,
@@ -669,7 +721,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             output_path,
             spec,
             calib_entries=calib_entries,
-            mode=args.mode,
+            mode=eff_mode,
             exclude_preset=args.exclude_preset,
             extra_exclude=extra_excl,
             op_types_preset=args.op_types,

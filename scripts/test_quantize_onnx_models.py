@@ -483,6 +483,56 @@ class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
         self.assertEqual(m32.graph.initializer[0].data_type, TensorProto.FLOAT)
         onnx.checker.check_model(m32)
 
+    def test_strip_unused_opset_imports_and_quant_scheme_metadata(self) -> None:
+        try:
+            import onnx  # type: ignore[import-not-found]
+            from onnx import TensorProto, helper  # type: ignore[import-not-found]
+        except Exception as exc:  # pragma: no cover
+            self.skipTest(f"onnx unavailable: {exc}")
+
+        graph = helper.make_graph(
+            [helper.make_node("Relu", ["x"], ["y"], name="r0")],
+            "opset_toy",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 2])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2])],
+        )
+        m = helper.make_model(
+            graph,
+            opset_imports=[helper.make_opsetid("", 13), helper.make_opsetid("ai.onnx.ml", 5)],
+        )
+        removed = qom.strip_unused_opset_imports(m)
+        self.assertEqual(removed, ["ai.onnx.ml"])
+        self.assertEqual([o.domain for o in m.opset_import], [""])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dst = root / "out.onnx"
+            m2 = helper.make_model(
+                graph,
+                opset_imports=[helper.make_opsetid("", 13), helper.make_opsetid("ai.onnx.ml", 5)],
+            )
+            onnx.save(m2, str(dst))
+            removed2 = qom._finalize_exported_model(m2, dst, "s8s8")
+            self.assertEqual(removed2, ["ai.onnx.ml"])
+            reloaded = onnx.load(str(dst))
+            self.assertEqual([o.domain for o in reloaded.opset_import], [""])
+            meta = {p.key: p.value for p in reloaded.metadata_props}
+            self.assertEqual(meta.get("petit.quant_scheme"), "s8s8")
+
+            img_dir = root / "imgs"
+            img_dir.mkdir()
+            (img_dir / "f_00.png").write_bytes(b"png")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = qom.main(
+                    ["--input", str(dst), "--model-id", "coastal_seg", "--quant-scheme", "s8s8",
+                     "--calib-dir", str(img_dir), "--dry-run"]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["mode"], "qdq-s8s8")
+            self.assertEqual(payload["quant_scheme"], "s8s8")
+
 
 if __name__ == "__main__":
     unittest.main()

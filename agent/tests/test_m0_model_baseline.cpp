@@ -724,6 +724,36 @@ void run_all_models_for_precision(const petit::ResourceResolver& resolver, const
                 return s.str();
             });
     }
+
+    // 9. chop_viewgen_seg (480x288 -> 1280x720, 5 类低视角分割)
+    {
+        const auto v = resolve_req("tree", "chop_viewgen_seg");
+        std::optional<petit::ChopViewGenSegResult> last_res;
+        constexpr int kW = petit::ChopViewGenSegmenterAI::kInputW, kH = petit::ChopViewGenSegmenterAI::kInputH;
+        run_staged_model_bench(
+            "chop_viewgen_seg", v, cfg, "", "logits", {1, 3, kH, kW},
+            [&]() { return petit::ChopViewGenSegmenterAI::preprocess_frame(inland_img.view(), kW, kH); },
+            [&](const std::vector<float>& out, const std::vector<int64_t>& shape) {
+                const int gh = (shape.size() == 4u) ? static_cast<int>(shape[2]) : kH;
+                const int gw = (shape.size() == 4u) ? static_cast<int>(shape[3]) : kW;
+                last_res = petit::ChopViewGenSegmenterAI::postprocess_logits(
+                    out.data(), gw, gh, inland_img.width(), inland_img.height());
+                EXPECT_TRUE(last_res.has_value());
+            },
+            [&](const std::vector<float>&, const std::vector<int64_t>&) {
+                petit::ChopViewGenSegmenterAI api;
+                EXPECT_TRUE(api.load(v.path, cfg.threads));
+                const auto r = api.segment(inland_img.view());
+                EXPECT_TRUE(r.has_value());
+                EXPECT_EQ(r->chop_tile_px, last_res->chop_tile_px);
+                EXPECT_EQ(r->soil_px, last_res->soil_px);
+                std::ostringstream s;
+                s << "wl_px=" << last_res->white_line_px << ",water_px=" << last_res->water_px
+                  << ",soil_px=" << last_res->soil_px << ",tile_px=" << last_res->chop_tile_px
+                  << ",tile_hash=" << hex64(hash_image_fnv1a(last_res->chop_tile_mask.view()));
+                return s.str();
+            });
+    }
 }
 
 } // namespace
