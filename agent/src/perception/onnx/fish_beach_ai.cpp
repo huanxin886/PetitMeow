@@ -95,7 +95,15 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
                             int intra_threads,
                             std::string* err_out,
                             InferenceEp ep) {
-    return session_.load(model_path, intra_threads, err_out, ep);
+    input_w_ = kInputW;
+    input_h_ = kInputH;
+    if (!session_.load(model_path, intra_threads, err_out, ep)) return false;
+    const std::vector<int64_t> shape = session_.input_shape(0);
+    if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
+        input_h_ = static_cast<int>(shape[2]);
+        input_w_ = static_cast<int>(shape[3]);
+    }
+    return true;
 }
 
 std::optional<Rect> FishDetectorOnnx::compute_ocean_search_roi(const ImageView& ocean_mask_small,
@@ -152,11 +160,15 @@ std::optional<Rect> FishDetectorOnnx::compute_ocean_search_roi(const ImageView& 
 
 std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_frame,
                                                           FishLetterboxMeta* out_meta,
-                                                          const FishDetLutTable* lut) {
+                                                          const FishDetLutTable* lut,
+                                                          int input_w,
+                                                          int input_h) {
+    const int eff_w = (input_w > 0) ? input_w : kInputW;
+    const int eff_h = (input_h > 0) ? input_h : kInputH;
     std::vector<float> tensor;
     LetterboxGeometry geom{};
     const bool ok = perception::onnx::letterbox_bgr_to_nchw_into(
-        bgr_frame, kInputW, kInputH, tensor, &geom, nullptr, 0.0, lut);
+        bgr_frame, eff_w, eff_h, tensor, &geom, nullptr, 0.0, lut);
     if (out_meta != nullptr) *out_meta = to_fish_meta(geom);
     return ok ? tensor : std::vector<float>{};
 }
@@ -167,14 +179,20 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& b
                                                               const ImageView& water_mask_small,
                                                               const ImageView& pier_mask_small,
                                                               const FishRoiPreprocessOptions& opts,
-                                                              const FishDetLutTable* lut) {
+                                                              const FishDetLutTable* lut,
+                                                              int input_w,
+                                                              int input_h) {
+    const int eff_w = (input_w > 0) ? input_w : kInputW;
+    const int eff_h = (input_h > 0) ? input_h : kInputH;
     std::vector<float> tensor;
     LetterboxGeometry geom{};
     double max_scale = 0.0;
     if (opts.max_scale_720 > 0.0 && !bgr_frame.empty()) {
         const double scale_720 = std::max(0.25, std::min(static_cast<double>(bgr_frame.width()) / 1280.0,
                                                          static_cast<double>(bgr_frame.height()) / 720.0));
-        max_scale = opts.max_scale_720 / scale_720;
+        // 按输入宽与基准 640 的比值自适应缩放 max_scale_720，保住 960x640 等高分辨率模型的原生尺度分布。
+        const double input_ratio = static_cast<double>(eff_w) / static_cast<double>(kInputW);
+        max_scale = (opts.max_scale_720 * input_ratio) / scale_720;
     }
     LetterboxMaskBlendOptions mask_opts{};
     const LetterboxMaskBlendOptions* mask_ptr = nullptr;
@@ -188,24 +206,43 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& b
         mask_ptr = &mask_opts;
     }
     const bool ok = perception::onnx::letterbox_bgr_to_nchw_into(
-        bgr_frame, kInputW, kInputH, tensor, &geom, &roi_rect, max_scale, lut, mask_ptr);
+        bgr_frame, eff_w, eff_h, tensor, &geom, &roi_rect, max_scale, lut, mask_ptr);
     if (out_meta != nullptr) *out_meta = to_fish_meta(geom);
     return ok ? tensor : std::vector<float>{};
 }
 
 std::vector<FishDetBox> FishDetectorOnnx::nms_per_class(std::vector<FishDetBox> candidates, double nms_iou) {
-    std::vector<YoloBox> tmp;
-    tmp.reserve(candidates.size());
+    std::sort(candidates.begin(), candidates.end(),
+              [](const FishDetBox& a, const FishDetBox& b) { return a.score > b.score; });
+    auto box_iou = [](const FishDetBox& a, const FishDetBox& b) noexcept -> double {
+        const double ix1 = std::max(a.x1, b.x1);
+        const double iy1 = std::max(a.y1, b.y1);
+        const double ix2 = std::min(a.x2, b.x2);
+        const double iy2 = std::min(a.y2, b.y2);
+        const double iw = std::max(0.0, ix2 - ix1);
+        const double ih = std::max(0.0, iy2 - iy1);
+        const double inter = iw * ih;
+        if (inter <= 0.0) return 0.0;
+        const double area_a = std::max(0.0, a.x2 - a.x1) * std::max(0.0, a.y2 - a.y1);
+        const double area_b = std::max(0.0, b.x2 - b.x1) * std::max(0.0, b.y2 - b.y1);
+        const double denom = area_a + area_b - inter;
+        return (denom > 1e-9) ? (inter / denom) : 0.0;
+    };
+    std::vector<FishDetBox> kept;
+    kept.reserve(candidates.size());
     for (const auto& c : candidates) {
-        tmp.push_back(YoloBox{c.x1, c.y1, c.x2, c.y2, static_cast<float>(c.score), c.class_id});
+        bool suppressed = false;
+        for (const auto& k : kept) {
+            if (k.class_id == c.class_id && box_iou(k, c) > nms_iou) {
+                suppressed = true;
+                break;
+            }
+        }
+        if (!suppressed) {
+            kept.push_back(c);
+        }
     }
-    const auto kept = perception::onnx::nms_yolo_boxes(std::move(tmp), nms_iou, true);
-    std::vector<FishDetBox> out;
-    out.reserve(kept.size());
-    for (const auto& b : kept) {
-        out.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score), b.class_id, b.class_id == 1});
-    }
-    return out;
+    return kept;
 }
 
 std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
@@ -214,13 +251,66 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
                                                         double conf_fish,
                                                         double conf_gold,
                                                         double nms_iou) {
+    int64_t d0 = 0;
+    int64_t d1 = 0;
+    if (out_shape.size() == 3u && out_shape[0] == 1) {
+        d0 = out_shape[1];
+        d1 = out_shape[2];
+    } else if (out_shape.size() == 2u) {
+        d0 = out_shape[0];
+        d1 = out_shape[1];
+    } else {
+        return {};
+    }
+    int64_t num_attrs = 0;
+    if (d0 == 10 && d1 != 10) {
+        num_attrs = 10;
+    } else if (d1 == 10 && d0 != 10) {
+        num_attrs = 10;
+    } else if (d0 == 6 && d1 != 6) {
+        num_attrs = 6;
+    } else if (d1 == 6 && d0 != 6) {
+        num_attrs = 6;
+    } else {
+        num_attrs = std::min(d0, d1);
+    }
+
+    // 6 类 bpp_fishing_v5 输出 [1, 10, N]：0=single_shadow, 1=five_school, 2=golden_shadow, 3..5=bobber/aim_ring(忽略)。
+    if (num_attrs == 10) {
+        const std::array<float, 6> per_cls = {
+            static_cast<float>(conf_fish),
+            static_cast<float>(conf_fish),
+            static_cast<float>(conf_gold),
+            2.0f, // bobber 不进入鱼影输出
+            2.0f, // aim_ring_solid 不进入鱼影输出
+            2.0f, // aim_ring_dashed 不进入鱼影输出
+        };
+        const auto boxes = perception::onnx::decode_yolo_ultralytics(
+            raw_output, out_shape, from_fish_meta(meta), 2.0f, nms_iou, 6, per_cls, true);
+        std::vector<FishDetBox> mapped;
+        mapped.reserve(boxes.size());
+        for (const auto& b : boxes) {
+            if (b.class_id == kBppFishClassSingle || b.class_id == kBppFishClassFiveSchool) {
+                mapped.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                            0, false, b.class_id});
+            } else if (b.class_id == kBppFishClassGolden) {
+                mapped.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                            1, true, b.class_id});
+            }
+        }
+        // 将 single_shadow(0) 与 five_school(1) 归一为鱼影 class_id=0 后再执行一次按类 NMS 去重重叠框。
+        return nms_per_class(std::move(mapped), nms_iou);
+    }
+
+    // 兼容旧版 2 类输出 [1, 6, N]：0=fish, 1=gold。
     const std::array<float, 2> per_cls = {static_cast<float>(conf_fish), static_cast<float>(conf_gold)};
     const auto boxes = perception::onnx::decode_yolo_ultralytics(
         raw_output, out_shape, from_fish_meta(meta), static_cast<float>(conf_fish), nms_iou, 2, per_cls, true);
     std::vector<FishDetBox> out;
     out.reserve(boxes.size());
     for (const auto& b : boxes) {
-        out.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score), b.class_id, b.class_id == 1});
+        out.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                 b.class_id, b.class_id == 1, b.class_id});
     }
     return out;
 }
@@ -242,10 +332,10 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView&
     OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
-            bgr_frame, kInputW, kInputH, sc.input_nchw, &geom, nullptr, 0.0, lut_ptr)) {
+            bgr_frame, input_w_, input_h_, sc.input_nchw, &geom, nullptr, 0.0, lut_ptr)) {
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det preprocess failed");
     }
-    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
@@ -294,7 +384,8 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
     if (opts.max_scale_720 > 0.0 && !bgr_frame.empty()) {
         const double scale_720 = std::max(0.25, std::min(static_cast<double>(bgr_frame.width()) / 1280.0,
                                                          static_cast<double>(bgr_frame.height()) / 720.0));
-        max_scale = opts.max_scale_720 / scale_720;
+        const double input_ratio = static_cast<double>(input_w_) / static_cast<double>(kInputW);
+        max_scale = (opts.max_scale_720 * input_ratio) / scale_720;
     }
     LetterboxMaskBlendOptions mask_opts{};
     const LetterboxMaskBlendOptions* mask_ptr = nullptr;
@@ -311,10 +402,10 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
     OnnxScratch& sc = tls_onnx_scratch();
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
-            bgr_frame, kInputW, kInputH, sc.input_nchw, &geom, &roi_rect, max_scale, lut_ptr, mask_ptr)) {
+            bgr_frame, input_w_, input_h_, sc.input_nchw, &geom, &roi_rect, max_scale, lut_ptr, mask_ptr)) {
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det roi preprocess failed");
     }
-    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);

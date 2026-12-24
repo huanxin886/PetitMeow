@@ -363,6 +363,47 @@ PETIT_TEST(V7FishLetterboxAndDecodeNms) {
     const auto dets_t = petit::FishDetectorOnnx::decode_output(raw_t.data(), {1, kN, 6}, meta720, 0.20, 0.26, 0.45);
     EXPECT_EQ(dets_t.size(), dets.size());
     EXPECT_NEAR(dets_t[0].score, dets[0].score, 1e-6);
+
+    // 6 类 bpp_fishing_v5 (960x640, [1, 10, N]) 解码与类别归一化验证：
+    // 0(single_shadow)+1(five_school) -> class_id=0 且跨类 NMS 去重；2(golden_shadow) -> class_id=1, is_gold=true；
+    // 3(bobber)/4(aim_ring_solid)/5(aim_ring_dashed) 严禁误入鱼影结果。
+    petit::FishLetterboxMeta meta960{};
+    (void)petit::FishDetectorOnnx::preprocess_letterbox(img720.view(), &meta960, nullptr, 960, 640);
+    EXPECT_EQ(meta960.input_w, 960);
+    EXPECT_EQ(meta960.input_h, 640);
+    EXPECT_NEAR(meta960.scale, 0.75, 1e-9);
+    EXPECT_EQ(meta960.pad_y, 50);
+
+    constexpr int kN6 = 6;
+    std::vector<float> raw6(10u * kN6, 0.0f);
+    auto put6 = [&](int idx, float cx, float cy, float bw, float bh, int cls, float score) {
+        raw6[0u * kN6 + idx] = cx;
+        raw6[1u * kN6 + idx] = cy;
+        raw6[2u * kN6 + idx] = bw;
+        raw6[3u * kN6 + idx] = bh;
+        raw6[static_cast<std::size_t>(4 + cls) * kN6 + idx] = score;
+    };
+    put6(0, 300.0f, 200.0f, 60.0f, 30.0f, petit::kBppFishClassSingle, 0.88f);      // 保留 single_shadow
+    put6(1, 303.0f, 201.0f, 60.0f, 30.0f, petit::kBppFishClassFiveSchool, 0.62f);  // 与 idx=0 高度重叠，应被跨类 NMS 抑制
+    put6(2, 600.0f, 320.0f, 54.0f, 28.0f, petit::kBppFishClassFiveSchool, 0.76f);  // 独立鱼群 -> class_id=0, raw=1
+    put6(3, 450.0f, 260.0f, 48.0f, 24.0f, petit::kBppFishClassGolden, 0.81f);      // 金鱼 -> class_id=1, is_gold=true
+    put6(4, 500.0f, 290.0f, 26.0f, 26.0f, petit::kBppFishClassBobber, 0.95f);      // 浮漂 -> 忽略
+    put6(5, 520.0f, 300.0f, 36.0f, 36.0f, petit::kBppFishClassAimSolid, 0.96f);    // 瞄准实圈 -> 忽略
+
+    const auto dets6 = petit::FishDetectorOnnx::decode_output(raw6.data(), {1, 10, kN6}, meta960, 0.20, 0.26, 0.45);
+    EXPECT_EQ(dets6.size(), std::size_t{3});
+    EXPECT_EQ(dets6[0].class_id, 0);
+    EXPECT_FALSE(dets6[0].is_gold);
+    EXPECT_EQ(dets6[0].raw_class_id, petit::kBppFishClassSingle);
+    EXPECT_NEAR(dets6[0].score, 0.88, 1e-5);
+    EXPECT_EQ(dets6[1].class_id, 1);
+    EXPECT_TRUE(dets6[1].is_gold);
+    EXPECT_EQ(dets6[1].raw_class_id, petit::kBppFishClassGolden);
+    EXPECT_NEAR(dets6[1].score, 0.81, 1e-5);
+    EXPECT_EQ(dets6[2].class_id, 0);
+    EXPECT_FALSE(dets6[2].is_gold);
+    EXPECT_EQ(dets6[2].raw_class_id, petit::kBppFishClassFiveSchool);
+    EXPECT_NEAR(dets6[2].score, 0.76, 1e-5);
 }
 
 PETIT_TEST(V7OrtSessionGracefulDegradation) {

@@ -570,22 +570,24 @@ void run_all_models_for_precision(const petit::ResourceResolver& resolver, const
     }
 
     auto eq_box = [](double a, double b, double eps) { EXPECT_NEAR(a, b, eps); };
-    // 4. fish_det
+    // 4. fish_det（按模型真实输入尺寸动态基准，兼容 640x384 2类与 960x640 6类 bpp_fishing_v5）
     {
         const auto v = resolve_req("detect/fishing", "fish_det");
+        petit::FishDetectorOnnx probe_api;
+        EXPECT_TRUE(probe_api.load(v.path, cfg.threads));
+        const int fw = probe_api.input_w();
+        const int fh = probe_api.input_h();
         petit::FishLetterboxMeta meta{};
         std::vector<petit::FishDetBox> last_boxes;
         run_staged_model_bench(
             "fish_det", v, cfg, "images", "output0",
-            {1, 3, petit::FishDetectorOnnx::kInputH, petit::FishDetectorOnnx::kInputW},
-            [&]() { return petit::FishDetectorOnnx::preprocess_letterbox(coastal_img.view(), &meta); },
+            {1, 3, fh, fw},
+            [&]() { return petit::FishDetectorOnnx::preprocess_letterbox(coastal_img.view(), &meta, nullptr, fw, fh); },
             [&](const std::vector<float>& out, const std::vector<int64_t>& shape) {
                 last_boxes = petit::FishDetectorOnnx::decode_output(out.data(), shape, meta, 0.20, 0.26, 0.45);
             },
             [&](const std::vector<float>& raw, const std::vector<int64_t>& shape) {
-                petit::FishDetectorOnnx api;
-                EXPECT_TRUE(api.load(v.path, cfg.threads));
-                const auto api_boxes = api.detect(coastal_img.view(), 0.20, 0.26, 0.45);
+                const auto api_boxes = probe_api.detect(coastal_img.view(), 0.20, 0.26, 0.45);
                 EXPECT_EQ(api_boxes.size(), last_boxes.size());
                 for (std::size_t i = 0; i < api_boxes.size(); ++i) {
                     EXPECT_EQ(api_boxes[i].class_id, last_boxes[i].class_id);
@@ -594,9 +596,11 @@ void run_all_models_for_precision(const petit::ResourceResolver& resolver, const
                     eq_box(api_boxes[i].x1, last_boxes[i].x1, 1e-4); eq_box(api_boxes[i].y1, last_boxes[i].y1, 1e-4);
                     eq_box(api_boxes[i].x2, last_boxes[i].x2, 1e-4); eq_box(api_boxes[i].y2, last_boxes[i].y2, 1e-4);
                 }
+                const std::size_t n_cls = (shape.size() == 3u && shape[1] > 4) ? static_cast<std::size_t>(shape[1] - 4) : 2u;
                 std::ostringstream s;
                 s << std::fixed << std::setprecision(4)
-                  << "boxes=" << last_boxes.size() << ",raw_max_cls=" << raw_max_yolo_class_score(raw, shape, 2u);
+                  << "in=" << fw << "x" << fh << ",boxes=" << last_boxes.size()
+                  << ",raw_max_cls=" << raw_max_yolo_class_score(raw, shape, n_cls);
                 if (!last_boxes.empty()) {
                     const auto& b0 = last_boxes[0];
                     s << ",top0=(cls=" << b0.class_id << ",s=" << b0.score << ",xy=["
