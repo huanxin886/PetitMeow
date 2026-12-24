@@ -541,3 +541,141 @@ PETIT_TEST(BeachDetLobsterWarningDistanceGateAndBoundedWait) {
         EXPECT_TRUE(timed_out);
     }
 }
+
+PETIT_TEST(BeachDetPickupRoiClampDecodeAndEmptyMask) {
+    const petit::BeachRoiPreprocessOptions opts{};
+
+    // 1. 空掩膜、全零掩膜、异常尺寸与极低占比 (< 0.8%) 短路校验。
+    double ratio = -1.0;
+    EXPECT_FALSE(petit::BeachDetectorAI::compute_pickup_search_roi({}, {}, 1280, 720, opts, &ratio).has_value());
+    EXPECT_NEAR(ratio, 0.0, 1e-9);
+
+    petit::Image empty_m(320, 180, 1, 0);
+    EXPECT_FALSE(petit::BeachDetectorAI::compute_pickup_search_roi(
+                     empty_m.view(), empty_m.view(), 1280, 720, opts, &ratio)
+                     .has_value());
+    EXPECT_NEAR(ratio, 0.0, 1e-9);
+
+    // src_w / src_h 过小 -> 拒绝返回 ROI。
+    petit::Image tiny_sand(320, 180, 1, 255);
+    EXPECT_FALSE(petit::BeachDetectorAI::compute_pickup_search_roi(
+                     tiny_sand.view(), {}, 12, 12, opts, &ratio)
+                     .has_value());
+    EXPECT_NEAR(ratio, 0.0, 1e-9);
+
+    // 20x20 = 400 px / (320x180 = 57600) ~= 0.00694 < 0.008 -> 短路跳过。
+    petit::Image low_sand(320, 180, 1, 0);
+    fill_mask_box(low_sand, 100, 80, 120, 100, 255);
+    EXPECT_FALSE(petit::BeachDetectorAI::compute_pickup_search_roi(
+                     low_sand.view(), {}, 1280, 720, opts, &ratio)
+                     .has_value());
+    EXPECT_NEAR(ratio, 400.0 / 57600.0, 1e-6);
+
+    // 25x20 = 500 px / 57600 ~= 0.00868 >= 0.008 -> 返回有效 ROI 且扩充到最小 280x200@720p。
+    petit::Image ok_sand(320, 180, 1, 0);
+    fill_mask_box(ok_sand, 100, 80, 125, 100, 255);
+    const auto r_min = petit::BeachDetectorAI::compute_pickup_search_roi(
+        ok_sand.view(), {}, 1280, 720, opts, &ratio);
+    EXPECT_TRUE(r_min.has_value());
+    EXPECT_NEAR(ratio, 500.0 / 57600.0, 1e-6);
+    EXPECT_TRUE(r_min->w >= 280 && r_min->h >= 200);
+    EXPECT_TRUE(r_min->x >= 0 && r_min->y >= 0 && r_min->right() <= 1280 && r_min->bottom() <= 720);
+
+    // 2. 合并沙滩+浅滩掩膜 Tight-ROI（含仅浅滩与跨尺寸 320x180 + 320x192），绝不漏掉浅滩目标。
+    petit::Image sand_m(320, 180, 1, 0);
+    petit::Image shoal_m(320, 180, 1, 0);
+    fill_mask_box(sand_m, 60, 80, 110, 120, 255);
+    fill_mask_box(shoal_m, 130, 50, 160, 90, 255);
+    const auto r_union = petit::BeachDetectorAI::compute_pickup_search_roi(
+        sand_m.view(), shoal_m.view(), 1280, 720, opts, &ratio);
+    EXPECT_TRUE(r_union.has_value());
+    EXPECT_NEAR(ratio, 3200.0 / 57600.0, 1e-6);
+    EXPECT_EQ(r_union->x, 200);
+    EXPECT_EQ(r_union->y, 160);
+    EXPECT_EQ(r_union->w, 480);
+    EXPECT_EQ(r_union->h, 360);
+
+    // 仅传浅滩掩膜（沙滩为空）仍生成完整浅滩 Tight-ROI。
+    const auto r_shoal_only = petit::BeachDetectorAI::compute_pickup_search_roi(
+        {}, shoal_m.view(), 1280, 720, opts, &ratio);
+    EXPECT_TRUE(r_shoal_only.has_value());
+    EXPECT_TRUE(r_shoal_only->x <= 520 && r_shoal_only->right() >= 640);
+    EXPECT_TRUE(r_shoal_only->y <= 200 && r_shoal_only->bottom() >= 360);
+
+    // 跨尺寸合并（沙滩 320x180 + 浅滩 320x192）。
+    petit::Image shoal_192(320, 192, 1, 0);
+    fill_mask_box(shoal_192, 180, 48, 220, 96, 255);
+    const auto r_mixed = petit::BeachDetectorAI::compute_pickup_search_roi(
+        sand_m.view(), shoal_192.view(), 1280, 720, opts, &ratio);
+    EXPECT_TRUE(r_mixed.has_value());
+    EXPECT_TRUE(r_mixed->x <= 240 && r_mixed->right() >= 880);
+    EXPECT_TRUE(r_mixed->y <= 180 && r_mixed->bottom() >= 480);
+
+    // 3. max_scale 钳制（<= 1.25 * (input_w / 960.0)）与 ROI letterbox 预处理检查。
+    EXPECT_NEAR(petit::BeachDetectorAI::compute_roi_max_scale(1280, 720, 960, opts), 1.25, 1e-6);
+    EXPECT_NEAR(petit::BeachDetectorAI::compute_roi_max_scale(1280, 720, 640, opts), 1.25 * (640.0 / 960.0), 1e-6);
+    EXPECT_NEAR(petit::BeachDetectorAI::compute_roi_max_scale(640, 360, 960, opts), 1.25, 1e-6);
+    EXPECT_NEAR(petit::BeachDetectorAI::compute_roi_max_scale(1920, 1080, 960, opts), 1.25 / 1.5, 1e-6);
+
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(20, 40, 60);
+    const petit::Rect roi{400, 180, 640, 360};
+    frame.fill_rect_bgr(roi, 30, 90, 210);
+    petit::BeachLetterboxMeta meta{};
+    const auto tensor = petit::BeachDetectorAI::preprocess_letterbox_roi(frame.view(), roi, 960, 544, &meta, opts);
+    constexpr std::size_t kPlane = 960u * 544u;
+    EXPECT_EQ(tensor.size(), 3u * kPlane);
+    EXPECT_NEAR(meta.scale, 1.25, 1e-6); // 未钳制为 min(960/640, 544/360) = 1.50
+    EXPECT_EQ(meta.resized_w, 800);
+    EXPECT_EQ(meta.resized_h, 450);
+    EXPECT_EQ(meta.pad_x, 80);
+    EXPECT_EQ(meta.pad_y, 47);
+    EXPECT_EQ(meta.offset_x, 400);
+    EXPECT_EQ(meta.offset_y, 180);
+    EXPECT_EQ(meta.clip_w, 1280);
+    EXPECT_EQ(meta.clip_h, 720);
+    EXPECT_NEAR(tensor[0], 114.0 / 255.0, 1e-5);
+    const std::size_t mid_idx = 272u * 960u + 480u;
+    EXPECT_NEAR(tensor[mid_idx], 210.0 / 255.0, 1e-5);
+    EXPECT_NEAR(tensor[kPlane + mid_idx], 90.0 / 255.0, 1e-5);
+    EXPECT_NEAR(tensor[2u * kPlane + mid_idx], 30.0 / 255.0, 1e-5);
+
+    // 空 ROI 预处理安全返回空张量（使用独立 meta 避免覆盖上方已校验的 meta）。
+    petit::BeachLetterboxMeta empty_meta{};
+    const auto empty_tensor =
+        petit::BeachDetectorAI::preprocess_letterbox_roi(frame.view(), {0, 0, 0, 0}, 960, 544, &empty_meta, opts);
+    EXPECT_TRUE(empty_tensor.empty());
+
+    // 4. detect_in_roi 坐标反算（含 max_scale 钳制偏移）及未加载 / 空 ROI 错误路径。
+    constexpr int kN = 1;
+    std::vector<float> raw(19u * kN, 0.0f);
+    raw[0] = 480.0f; // 80 + 320 * 1.25 -> 原图 x = 400 + 320 = 720
+    raw[1] = 272.0f; // 47 + 180 * 1.25 -> 原图 y = 180 + 180 = 360
+    raw[2] = 50.0f;  // 50 / 1.25 = 40
+    raw[3] = 40.0f;  // 40 / 1.25 = 32
+    raw[4 + petit::kBeachClassCrab] = 0.85f;
+    const auto decoded = petit::BeachDetectorAI::decode_yolo15(raw.data(), {1, 19, kN}, meta, 0.25f, 0.45f);
+    EXPECT_EQ(static_cast<int>(decoded.size()), 1);
+    EXPECT_EQ(decoded[0].class_id, petit::kBeachClassCrab);
+    EXPECT_NEAR(decoded[0].cx(), 720.0, 1e-3);
+    EXPECT_NEAR(decoded[0].cy(), 360.0, 1e-3);
+    EXPECT_NEAR(decoded[0].width(), 40.0, 1e-3);
+    EXPECT_NEAR(decoded[0].height(), 32.0, 1e-3);
+
+    petit::BeachDetectorAI unloaded;
+    EXPECT_FALSE(unloaded.detect_in_roi_result(frame.view(), roi).ok());
+    EXPECT_TRUE(unloaded.detect_in_roi(frame.view(), roi).empty());
+
+    const fs::path full_fp32 = resolve_repo_resource_dir_bdet() / "model/detect/beachcombing/beachcombing_det.onnx";
+    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(full_fp32)) {
+        petit::BeachDetectorAI det;
+        EXPECT_TRUE(det.load(full_fp32, 1));
+        EXPECT_FALSE(det.detect_in_roi_result(frame.view(), {0, 0, 0, 0}).ok());
+        const auto roi_dets = det.detect_in_roi(frame.view(), roi, 0.25f, 0.45f, opts);
+        for (const auto& d : roi_dets) {
+            EXPECT_TRUE(d.class_id >= 0 && d.class_id < 15);
+            EXPECT_TRUE(d.x1 >= static_cast<double>(roi.x) && d.x2 <= 1280.0);
+            EXPECT_TRUE(d.y1 >= static_cast<double>(roi.y) && d.y2 <= 720.0);
+        }
+    }
+}

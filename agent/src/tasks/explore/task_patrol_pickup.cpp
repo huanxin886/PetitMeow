@@ -75,6 +75,236 @@ bool try_blend_beach_target_steer(double target_x,
     return true;
 }
 
+// 合并 beach_seg 净化浅滩掩膜与连通潮间带掩膜，确保 Tight-ROI 不漏掉浅滩龙虾/螃蟹/虾。
+ImageView merge_shoal_masks_for_pickup_roi(const CoastalSceneSegment& scene, Image& scratch) {
+    const bool has_beach_shoal = !scene.beach_shoal_mask_small.empty() &&
+                                 scene.beach_shoal_mask_small.channels() == 1;
+    const bool has_tidal = !scene.tidal_mask_small.empty() &&
+                           scene.tidal_mask_small.channels() == 1;
+    if (has_beach_shoal && has_tidal &&
+        scene.beach_shoal_mask_small.width() == scene.tidal_mask_small.width() &&
+        scene.beach_shoal_mask_small.height() == scene.tidal_mask_small.height()) {
+        const int w = scene.beach_shoal_mask_small.width();
+        const int h = scene.beach_shoal_mask_small.height();
+        scratch = Image(w, h, 1, 0);
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* a = scene.beach_shoal_mask_small.row(y);
+            const std::uint8_t* b = scene.tidal_mask_small.row(y);
+            std::uint8_t* dst = scratch.row(y);
+            for (int x = 0; x < w; ++x) {
+                dst[x] = (a[x] != 0u || b[x] != 0u) ? 255u : 0u;
+            }
+        }
+        return scratch.view();
+    }
+    if (has_beach_shoal) return scene.beach_shoal_mask_small.view();
+    if (has_tidal) return scene.tidal_mask_small.view();
+    return {};
+}
+
+// 赶海单帧检测调度：
+// - P1-5a：有有效 beach_seg 掩膜时合并沙滩+浅滩求 Tight-ROI，占比 <0.8% 短路跳过 beach_det；无 beach_seg 时全图兼容。
+// - P1-5b：跳过高置信明确目标，按龙虾避险优先级/近距/不确定度排序后单帧最多调用 detect_crop Top-2。
+BeachTargetPlan evaluate_beachcombing_frame_throttled(const ImageView& frame_bgr,
+                                                      CoastalSceneSegment& scene,
+                                                      const BeachDetectorAI* full_det,
+                                                      const BeachDetectorAI* crop_det,
+                                                      const CoordMapper* mapper,
+                                                      const BeachFilterOptions& opts = {}) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return {};
+    }
+    if (full_det == nullptr || !full_det->ready()) {
+        return evaluate_beachcombing_frame(frame_bgr, scene, nullptr, nullptr, mapper, opts);
+    }
+
+    std::vector<BeachDetection> raw_dets;
+    if (scene.used_beach_seg_onnx) {
+        Image shoal_scratch;
+        const ImageView sand_v = (!scene.beach_sand_mask_small.empty() &&
+                                  scene.beach_sand_mask_small.channels() == 1)
+                                     ? scene.beach_sand_mask_small.view()
+                                     : ImageView{};
+        const ImageView shoal_v = merge_shoal_masks_for_pickup_roi(scene, shoal_scratch);
+        const bool has_pickup_mask = !sand_v.empty() || !shoal_v.empty();
+        if (has_pickup_mask) {
+            const BeachRoiPreprocessOptions roi_opts{};
+            const auto roi = BeachDetectorAI::compute_pickup_search_roi(
+                sand_v, shoal_v, frame_bgr.width(), frame_bgr.height(), roi_opts);
+            if (!roi.has_value()) {
+                // beach_seg 有效但沙滩+浅滩占比 < 0.8%：标记已走检测路径以抑制无意义的 LAB 全图回退。
+                BeachTargetPlan skipped{};
+                skipped.used_onnx_detector = true;
+                return skipped;
+            }
+            const double frame_area =
+                std::max(1.0, static_cast<double>(frame_bgr.width()) * static_cast<double>(frame_bgr.height()));
+            const double roi_area = static_cast<double>(roi->w) * static_cast<double>(roi->h);
+            raw_dets = (roi_area / frame_area >= 0.90)
+                           ? full_det->detect(frame_bgr, opts.base_conf, BeachDetectorAI::kDefaultNmsIou)
+                           : full_det->detect_in_roi(
+                                 frame_bgr, *roi, opts.base_conf, BeachDetectorAI::kDefaultNmsIou, roi_opts);
+        } else {
+            raw_dets = full_det->detect(frame_bgr, opts.base_conf, BeachDetectorAI::kDefaultNmsIou);
+        }
+    } else {
+        raw_dets = full_det->detect(frame_bgr, opts.base_conf, BeachDetectorAI::kDefaultNmsIou);
+    }
+
+    std::vector<BeachDetection> used_reefs;
+    const int erased = apply_reef_rock_erasure_to_scene(
+        raw_dets, frame_bgr.width(), frame_bgr.height(), scene, mapper,
+        opts.reef_rock_conf, opts.reef_erase_pad_px, &used_reefs);
+
+    const ImageView shoal_for_filter =
+        !scene.beach_shoal_mask_small.empty() ? scene.beach_shoal_mask_small.view() : scene.tidal_mask_small.view();
+
+    std::vector<BeachDetection> prepared_dets;
+    if (crop_det != nullptr && crop_det->ready()) {
+        constexpr std::size_t kMaxCropVerifiesPerFrame = 2;
+        constexpr float kCropSkipHighConf = 0.60f;
+        const double frame_s = std::max(0.25, std::min(static_cast<double>(frame_bgr.width()) / 1280.0,
+                                                       static_cast<double>(frame_bgr.height()) / 720.0));
+        const double player_x = static_cast<double>(frame_bgr.width()) * 0.5;
+        const double player_y = static_cast<double>(frame_bgr.height()) * 0.58;
+        const double warn_dist_px = std::max(0.0, opts.lobster_warning_max_dist_px_720) * frame_s;
+        const float track_conf = std::max(0.14f, opts.base_conf * 0.65f);
+
+        struct CropCandidate {
+            std::size_t index = 0;
+            bool hazard_priority = false;
+            double dist_px = 0.0;
+            float uncertainty = 0.0f;
+        };
+        std::vector<CropCandidate> candidates;
+        for (std::size_t i = 0; i < raw_dets.size(); ++i) {
+            const BeachDetection& d = raw_dets[i];
+            if (!is_beach_clawed_lobster(d.class_id) || d.confidence < opts.base_conf) {
+                continue;
+            }
+            const double dist_px = std::hypot(d.cx() - player_x, d.cy() - player_y);
+            const bool is_remote = opts.force_crop_verify ||
+                                   (dist_px > opts.remote_lobster_dist_px_720 * frame_s) ||
+                                   (d.width() < opts.remote_lobster_max_box_w_720 * frame_s);
+            if (!is_remote) {
+                continue;
+            }
+            const bool in_warn_radius = (dist_px <= warn_dist_px);
+            const bool has_warn = d.has_warning();
+            // 避险圈外且非预警的高置信明确螯龙虾直接跳过 crop，避免浪费推理预算。
+            if (!opts.force_crop_verify && !has_warn && !in_warn_radius && d.confidence >= kCropSkipHighConf) {
+                continue;
+            }
+            candidates.push_back(CropCandidate{
+                i,
+                has_warn || in_warn_radius,
+                dist_px,
+                std::abs(d.confidence - opts.lobster_crop_verified_conf)});
+        }
+
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [frame_s](const CropCandidate& a, const CropCandidate& b) {
+                             if (a.hazard_priority != b.hazard_priority) return a.hazard_priority;
+                             if (std::abs(a.dist_px - b.dist_px) > 24.0 * frame_s) return a.dist_px < b.dist_px;
+                             if (std::abs(a.uncertainty - b.uncertainty) > 1e-4f) return a.uncertainty < b.uncertainty;
+                             return a.index < b.index;
+                         });
+
+        std::vector<bool> dropped(raw_dets.size(), false);
+        const std::size_t verify_count = std::min(kMaxCropVerifiesPerFrame, candidates.size());
+        for (std::size_t k = 0; k < verify_count; ++k) {
+            const std::size_t idx = candidates[k].index;
+            const BeachDetection& cand = raw_dets[idx];
+            const Point center{
+                static_cast<int>(std::lround(cand.cx())),
+                static_cast<int>(std::lround(cand.cy()))};
+            const auto crop_dets = crop_det->detect_crop(
+                frame_bgr, center, opts.crop_verify_size, track_conf, BeachDetectorAI::kDefaultNmsIou);
+            const auto verified = verify_clawed_lobster_with_crop_detections(
+                cand, crop_dets, frame_s, opts.lobster_crop_verified_conf);
+            if (verified.has_value()) {
+                raw_dets[idx] = *verified;
+            } else {
+                dropped[idx] = true;
+            }
+        }
+
+        prepared_dets.reserve(raw_dets.size());
+        for (std::size_t i = 0; i < raw_dets.size(); ++i) {
+            if (!dropped[i]) {
+                prepared_dets.push_back(raw_dets[i]);
+            }
+        }
+    } else {
+        prepared_dets = std::move(raw_dets);
+    }
+
+    // 传入 crop_det=nullptr，杜绝下游 filter_and_rank_beach_detections 再次触发无上限串行 detect_crop。
+    BeachTargetPlan plan = filter_and_rank_beach_detections(
+        prepared_dets,
+        frame_bgr.width(),
+        frame_bgr.height(),
+        scene.ocean.mask_small.view(),
+        shoal_for_filter,
+        scene.beach_sand_mask_small.view(),
+        opts,
+        {},
+        nullptr);
+    plan.reef_rocks = std::move(used_reefs);
+    plan.reef_rocks_erased = erased;
+    return plan;
+}
+
+// 直行期 coastal_seg/beach_seg 隔帧复用缓存：仅在无转向/无交互/未贴边且 32x18 亮度 MAD < 6.5 时最多跳过 1 帧。
+struct CoastalSegReuseCache {
+    static constexpr int kThumbW = 32;
+    static constexpr int kThumbH = 18;
+    static constexpr double kMaxMad = 6.5;
+    static constexpr int kMaxConsecutiveSkips = 1;
+
+    Image thumb_gray;
+    CoastalSceneSegment scene;
+    bool valid = false;
+    bool allow_next_reuse = false;
+    int consecutive_skips = 0;
+
+    static Image build_luma_thumb(const ImageView& bgr) {
+        if (bgr.empty() || bgr.channels() < 3) return {};
+        const Image small_bgr = resize(bgr, kThumbW, kThumbH, InterpMode::Area);
+        return small_bgr.empty() ? Image{} : to_gray8(small_bgr.view());
+    }
+
+    void invalidate() noexcept {
+        valid = false;
+        allow_next_reuse = false;
+        consecutive_skips = 0;
+        thumb_gray = {};
+    }
+
+    bool try_reuse(const Image& cur_thumb, bool eligible_state, CoastalSceneSegment& out_scene) {
+        if (!valid || !allow_next_reuse || !eligible_state ||
+            consecutive_skips >= kMaxConsecutiveSkips ||
+            thumb_gray.empty() || cur_thumb.empty()) {
+            return false;
+        }
+        if (mean_absdiff_gray(thumb_gray.view(), cur_thumb.view()) >= kMaxMad) {
+            return false;
+        }
+        // 深拷贝掩膜，防止下游 apply_reef_rock_erasure_to_scene 原地改写缓存帧。
+        out_scene = scene;
+        ++consecutive_skips;
+        return true;
+    }
+
+    void store(Image cur_thumb, const CoastalSceneSegment& cur_scene) {
+        thumb_gray = std::move(cur_thumb);
+        scene = cur_scene;
+        valid = true;
+        consecutive_skips = 0;
+        allow_next_reuse = false;
+    }
+};
+
 } // namespace
 
 // ---- PetitCoastalPickup（双道沙滩防涉水 + 拾取 + 钳子 + 周期调度） ----
@@ -327,6 +557,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         std::int64_t nav_recovery_rev = nav.active() ? nav.overrides().revision : 0;
         bool prev_out_of_zone = false;
         LobsterWarningPauseGuard lobster_warn_guard{};
+        CoastalSegReuseCache seg_cache{};
 
         auto handle_net_check = [&](const ImageView& fv, bool throttled, bool require_visual_hint) -> int {
             const int rc = explore::check_network_result(
@@ -339,6 +570,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 prev_frame = {};
                 stall_ticks = 0;
                 lost_streak = 0;
+                seg_cache.invalidate();
                 nav_track.reset(last_pitch_t);
             }
             return rc;
@@ -361,6 +593,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (reset_hard_stall_on_arrive) hard_stall_rounds = 0;
             }
             prev_frame = {};
+            seg_cache.invalidate();
             nav_track.clear_after_recovery(ctx.clock->now_s());
             return true;
         };
@@ -371,6 +604,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) {
                 stick.release_move();
+                seg_cache.invalidate();
                 nav_track.reset(ctx.clock->now_s());
                 std::string cap_err;
                 const auto sv_err = cap.ok() ? std::string_view{} : std::string_view(cap.error);
@@ -386,6 +620,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             bool did_nav_recovery = false;
             bool nav_did_discrete_step = false;
             bool commanded_walk = false;
+            bool tick_had_turn_or_interact = false;
+            bool reused_seg_this_tick = false;
             double walk_angle = -VirtualJoystick::kPi * 0.5;
             double walk_mag = 0.0;
             if (nav.active()) {
@@ -394,10 +630,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     nav_recovery_rev = nav.overrides().revision;
                     nav_recovery_cooldown_until = -1e9;
                     nav_recovery_stalls = 0;
+                    seg_cache.invalidate();
                 }
             }
-            if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
-                stick.release_move();
+            if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5)) {
+                seg_cache.invalidate();
+                if (!stick.is_multitouch()) {
+                    stick.release_move();
+                }
             }
             if (const int net_rc = handle_net_check(fv, /*throttled=*/true, /*require_visual_hint=*/true);
                 net_rc < 0) {
@@ -411,6 +651,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (rec.was_blocked) {
                     last_pitch_t = ctx.clock->now_s();
                     prev_frame = {};
+                    seg_cache.invalidate();
                     nav_track.reset(last_pitch_t);
                     continue;
                 }
@@ -418,6 +659,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             if ((now - last_pitch_t) >= 12.0) {
                 (void)stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true);
                 last_pitch_t = now;
+                seg_cache.invalidate();
+                tick_had_turn_or_interact = true;
             }
             if (now - last_hb_t >= 15.0) {
                 last_hb_t = now;
@@ -434,6 +677,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 const auto fst = ctx.food->inspect(fv, *ctx.mapper);
                 if (fst.hunger_zero || fst.low_stamina_toast) {
                     stick.release_move();
+                    seg_cache.invalidate();
+                    tick_had_turn_or_interact = true;
                     (void)run_safe_eat_guarded(ctx, AutoEatConfig{}, false);
                     nav_track.reset(ctx.clock->now_s());
                 }
@@ -455,13 +700,25 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (ctx.coastal_ai && ctx.coastal_ai->beach_det.ready()) ? &ctx.coastal_ai->beach_det : nullptr;
             const BeachDetectorAI* beach_crop_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->beach_crop_det.ready()) ? &ctx.coastal_ai->beach_crop_det : nullptr;
-            CoastalSceneSegment scene =
-                segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai,
-                                      /*force_beach_seg=*/true);
+            const Image cur_seg_thumb = CoastalSegReuseCache::build_luma_thumb(fv);
+            const bool seg_reuse_eligible =
+                startup_coast_checked && !tick_had_turn_or_interact &&
+                stall_ticks == 0 && lost_streak == 0 && !prev_out_of_zone &&
+                !lobster_warn_guard.waiting && now >= skip_pickup_until;
+            CoastalSceneSegment scene{};
+            if (seg_cache.try_reuse(cur_seg_thumb, seg_reuse_eligible, scene)) {
+                reused_seg_this_tick = true;
+                seg_cache.allow_next_reuse = false;
+            } else {
+                seg_cache.invalidate();
+                scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai,
+                                              /*force_beach_seg=*/true);
+                seg_cache.store(cur_seg_thumb, scene);
+            }
             BeachTargetPlan beach_plan{};
             if (beach_det_ai != nullptr) {
-                // 严守串行：15 类全图检测 + class 14 礁岩 4px 从 deep_ocean 擦除 + 远距螯龙虾 512x512 复核 + {6,9} 预警提取。
-                beach_plan = evaluate_beachcombing_frame(fv, scene, beach_det_ai, beach_crop_ai, ctx.mapper);
+                // P1-5a Tight-ROI / 无滩区短路 + P1-5b Top-2 裁窗复核（严格串行，保持避险零削弱与礁岩 4px 擦除）。
+                beach_plan = evaluate_beachcombing_frame_throttled(fv, scene, beach_det_ai, beach_crop_ai, ctx.mapper);
             }
             const OceanSegmentResult& ocean = scene.ocean;
 
@@ -492,6 +749,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             last_pitch_t = ctx.clock->now_s();
                             prev_frame = {};
                             side = OceanSide::None;
+                            seg_cache.invalidate();
                             nav_track.reset(last_pitch_t);
                             continue;
                         }
@@ -543,6 +801,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
             // 1. 严禁涉水：前方水 >= 0.22 或脚下水 >= 0.20 立即向内陆急转 ±190。
             if (coast.ahead_water_ratio >= 0.22 || coast.feet_water_ratio >= 0.20) {
+                seg_cache.invalidate();
                 ++res.water_evades;
                 PETIT_DBG_LOG(ctx, "[PICKUP] water_evade ahead=" + std::to_string(static_cast<int>(std::lround(coast.ahead_water_ratio * 100.0))) + "% feet=" + std::to_string(static_cast<int>(std::lround(coast.feet_water_ratio * 100.0))) + "%");
                 if (now - last_water_log_t >= 5.0) {
@@ -592,6 +851,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 beach_plan.active_warning.has_value();
             bool warn_timed_out = false;
             if (lobster_warn_guard.should_pause(now, has_near_warning, &warn_timed_out)) {
+                seg_cache.invalidate();
                 stick.release_move();
                 if (now - last_sal_log_t >= 2.0) {
                     last_sal_log_t = now;
@@ -606,6 +866,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 continue;
             }
             if (warn_timed_out) {
+                seg_cache.invalidate();
+                tick_had_turn_or_interact = true;
                 detail::emit_info(ctx, "警戒姿态停步等待已达 4.5s 上限，进入 3.0s 冷却绕离跳过以防站桩");
             }
 
@@ -614,6 +876,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (now - last_tongs_t) >= 0.75) {
                 if (auto th = tool_svc.detect_yellow_catch(sctx, tick_fp, services::ToolKind::Tongs);
                     th.has_value()) {
+                    seg_cache.invalidate();
                     stick.release_move();
                     const Point act_pt = ctx.mapper->point("cast_button");
                     (void)detail::hold_click_action(ctx, act_pt, 0.42);
@@ -666,6 +929,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
                 if (saw_pier_npc) {
                     // 码头 NPC 硬避让：后退 0.9s + 向内陆绕离 1.4s，绝不按交互键误出海。
+                    seg_cache.invalidate();
                     ++res.pier_npc_avoided;
                     detail::emit_warn(ctx, "检测到码头 NPC，后退绕离避免误出海（累计 " +
                                                std::to_string(res.pier_npc_avoided) + " 次）");
@@ -680,10 +944,13 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     continue;
                 }
                 if (saw_snowball && !target_tag.has_value()) {
+                    seg_cache.invalidate();
+                    tick_had_turn_or_interact = true;
                     ++res.snowballs_blocked;
                     detail::emit_info(ctx, "已拦截跳过雪球（累计 " + std::to_string(res.snowballs_blocked) + " 次）");
                     skip_pickup_until = ctx.clock->now_s() + 1.8;
                 } else if (!out_of_zone && target_tag.has_value() && now >= skip_pickup_until) {
+                    seg_cache.invalidate();
                     const double s = std::max(0.25, ctx.mapper->scale());
                     const double dist_px = std::hypot(target_tag->box.center().x - fv.width() * 0.5,
                                                       target_tag->box.center().y - fv.height() * 0.58) / s;
@@ -725,6 +992,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
             // 4. 自动跳跃提示。
             if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
+                seg_cache.invalidate();
+                tick_had_turn_or_interact = true;
                 (void)stick.tap_slot("jump_button", 0.04);
             }
 
@@ -786,8 +1055,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (std::abs(steer_dx) >= 8.0) {
                     (void)stick.drag_camera(steer_dx, 0.0, 3, 0.014, true);
                     nav_track.add_cam_dx(steer_dx);
+                    seg_cache.invalidate();
+                    tick_had_turn_or_interact = true;
                 }
             } else {
+                seg_cache.invalidate();
+                tick_had_turn_or_interact = true;
                 ++lost_streak;
                 if (lost_streak == 4) {
                     const int net_rc = handle_net_check(fv, /*throttled=*/false, /*require_visual_hint=*/false);
@@ -881,6 +1154,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         stall_ticks = 0;
                         nav_recovery_stalls = 0;
                         nav_did_discrete_step = true;
+                        seg_cache.invalidate();
+                        tick_had_turn_or_interact = true;
                     }
                 } else {
                     stall_ticks = 0;
@@ -891,6 +1166,19 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             } else if (prev_frame.empty()) {
                 prev_frame = cap.value.clone();
                 last_motion_t = now;
+            }
+
+            // 仅当本拍真正执行了分割且全程直行无转向/无交互/未贴边时，才授权下一帧按 MAD < 6.5 复用一次。
+            const bool not_near_edge =
+                coast.steer_err_x_720.has_value() && std::abs(*coast.steer_err_x_720) <= 65.0 &&
+                coast.ahead_water_ratio < 0.14 && coast.feet_water_ratio < 0.12 &&
+                ocean.ocean_ratio >= 0.04 && !scene.on_tidal_flat;
+            if (!reused_seg_this_tick && !tick_had_turn_or_interact && not_near_edge &&
+                !out_of_zone && stall_ticks == 0 && lost_streak == 0 && !lobster_warn_guard.waiting &&
+                now >= skip_pickup_until) {
+                seg_cache.allow_next_reuse = true;
+            } else if (!reused_seg_this_tick) {
+                seg_cache.invalidate();
             }
 
             nav_track.update_after_tick(stick, nav_did_discrete_step, commanded_walk, walk_angle, walk_mag,

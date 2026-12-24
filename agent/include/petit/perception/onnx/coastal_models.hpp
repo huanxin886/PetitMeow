@@ -472,6 +472,14 @@ struct BeachLetterboxMeta {
     int clip_h = 0;
 };
 
+struct BeachRoiPreprocessOptions {
+    int pad_px_720 = 40;              // 按 720p 短边比例外扩 Tight-ROI，保留边缘龙虾钳与半出框小目标
+    double min_pickup_ratio = 0.008;  // 有效沙滩+浅滩占比低于 0.8% 视为无拾取区，直接跳过 beach_det
+    double min_roi_w_720 = 280.0;     // 最小搜索宽（防止单点噪声掩膜过度裁剪）
+    double min_roi_h_720 = 200.0;     // 最小搜索高
+    double max_scale_960 = 1.25;      // 基准 960 输入宽下的缩放上限：实际 max_scale <= 1.25 * (input_w / 960.0)
+};
+
 class BeachDetectorAI {
 public:
     static constexpr int kDefaultFullW = 960;
@@ -501,6 +509,20 @@ public:
     std::vector<BeachDetection> detect(
         const ImageView& bgr_frame, float conf = kDefaultConf, float nms_iou = kDefaultNmsIou) const;
 
+    [[nodiscard]] Result<std::vector<BeachDetection>> detect_in_roi_result(
+        const ImageView& bgr_frame,
+        const Rect& roi_rect,
+        float conf = kDefaultConf,
+        float nms_iou = kDefaultNmsIou,
+        const BeachRoiPreprocessOptions& opts = BeachRoiPreprocessOptions{}) const;
+
+    std::vector<BeachDetection> detect_in_roi(
+        const ImageView& bgr_frame,
+        const Rect& roi_rect,
+        float conf = kDefaultConf,
+        float nms_iou = kDefaultNmsIou,
+        const BeachRoiPreprocessOptions& opts = BeachRoiPreprocessOptions{}) const;
+
     [[nodiscard]] Result<std::vector<BeachDetection>> detect_crop_result(
         const ImageView& bgr_frame, Point center_xy, int crop_size = kDefaultCropSize,
         float conf = kDefaultConf, float nms_iou = kDefaultNmsIou) const;
@@ -509,6 +531,25 @@ public:
         const ImageView& bgr_frame, Point center_xy, int crop_size = kDefaultCropSize,
         float conf = kDefaultConf, float nms_iou = kDefaultNmsIou) const;
 
+    static std::optional<Rect> compute_pickup_search_roi(
+        const ImageView& sand_mask_small,
+        const ImageView& shoal_mask_small,
+        int src_w,
+        int src_h,
+        const BeachRoiPreprocessOptions& opts = BeachRoiPreprocessOptions{},
+        double* out_pickup_ratio = nullptr);
+    static double compute_roi_max_scale(
+        int frame_w,
+        int frame_h,
+        int input_w,
+        const BeachRoiPreprocessOptions& opts = BeachRoiPreprocessOptions{}) noexcept;
+    static std::vector<float> preprocess_letterbox_roi(
+        const ImageView& bgr_frame,
+        const Rect& roi_rect,
+        int input_w,
+        int input_h,
+        BeachLetterboxMeta* out_meta = nullptr,
+        const BeachRoiPreprocessOptions& opts = BeachRoiPreprocessOptions{});
     static Rect compute_crop_rect(int frame_w, int frame_h, Point center_xy, int crop_size = kDefaultCropSize) noexcept;
     static std::vector<float> letterbox_bgr(
         const ImageView& bgr_frame, int input_w, int input_h, BeachLetterboxMeta* out_meta = nullptr,

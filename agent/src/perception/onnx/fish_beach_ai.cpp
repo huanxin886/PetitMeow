@@ -568,6 +568,141 @@ void BeachDetectorAI::reset() noexcept {
     input_h_ = default_input_h_;
 }
 
+std::optional<Rect> BeachDetectorAI::compute_pickup_search_roi(const ImageView& sand_mask_small,
+                                                                 const ImageView& shoal_mask_small,
+                                                                 int src_w,
+                                                                 int src_h,
+                                                                 const BeachRoiPreprocessOptions& opts,
+                                                                 double* out_pickup_ratio) {
+    if (out_pickup_ratio != nullptr) {
+        *out_pickup_ratio = 0.0;
+    }
+    const bool has_sand = !sand_mask_small.empty() && sand_mask_small.channels() == 1;
+    const bool has_shoal = !shoal_mask_small.empty() && shoal_mask_small.channels() == 1;
+    if ((!has_sand && !has_shoal) || src_w < 16 || src_h < 16) {
+        return std::nullopt;
+    }
+
+    // 合并沙滩与浅滩并选用像素数更大的网格作主遍历基准，防止跨尺寸（如 320x192 与 320x180）时漏掉窄浅滩。
+    const bool use_sand_grid =
+        has_sand &&
+        (!has_shoal ||
+         static_cast<std::int64_t>(sand_mask_small.width()) * sand_mask_small.height() >=
+             static_cast<std::int64_t>(shoal_mask_small.width()) * shoal_mask_small.height());
+    const ImageView& primary = use_sand_grid ? sand_mask_small : shoal_mask_small;
+    const ImageView& secondary = use_sand_grid ? shoal_mask_small : sand_mask_small;
+    const bool has_secondary = has_sand && has_shoal;
+    const bool same_size = has_secondary &&
+                           secondary.width() == primary.width() &&
+                           secondary.height() == primary.height();
+
+    const int mw = primary.width();
+    const int mh = primary.height();
+    const int sw = has_secondary ? secondary.width() : 0;
+    const int sh = has_secondary ? secondary.height() : 0;
+    int min_x = mw;
+    int max_x = -1;
+    int min_y = mh;
+    int max_y = -1;
+    int nz = 0;
+
+    for (int y = 0; y < mh; ++y) {
+        const std::uint8_t* prow = primary.row(y);
+        const std::uint8_t* srow = nullptr;
+        if (has_secondary) {
+            const int sy_idx = same_size ? y : static_cast<int>((static_cast<std::int64_t>(y) * sh) / mh);
+            srow = secondary.row(sy_idx);
+        }
+        for (int x = 0; x < mw; ++x) {
+            bool active = (prow[x] != 0u);
+            if (!active && srow != nullptr) {
+                const int sx_idx = same_size ? x : static_cast<int>((static_cast<std::int64_t>(x) * sw) / mw);
+                active = (srow[sx_idx] != 0u);
+            }
+            if (active) {
+                ++nz;
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+
+    const double ratio = static_cast<double>(nz) / (static_cast<double>(mw) * static_cast<double>(mh));
+    if (out_pickup_ratio != nullptr) {
+        *out_pickup_ratio = ratio;
+    }
+    if (nz <= 0 || max_x < min_x || max_y < min_y || ratio < std::max(0.0, opts.min_pickup_ratio)) {
+        return std::nullopt;
+    }
+
+    const double sx = static_cast<double>(src_w) / static_cast<double>(mw);
+    const double sy = static_cast<double>(src_h) / static_cast<double>(mh);
+    const double scale_720 = std::max(0.25, std::min(static_cast<double>(src_w) / 1280.0,
+                                                     static_cast<double>(src_h) / 720.0));
+    const int pad = std::max(0, static_cast<int>(std::lround(static_cast<double>(opts.pad_px_720) * scale_720)));
+    int rx0 = std::clamp(static_cast<int>(std::floor(static_cast<double>(min_x) * sx)) - pad, 0, src_w);
+    int ry0 = std::clamp(static_cast<int>(std::floor(static_cast<double>(min_y) * sy)) - pad, 0, src_h);
+    int rx1 = std::clamp(static_cast<int>(std::ceil(static_cast<double>(max_x + 1) * sx)) + pad, rx0, src_w);
+    int ry1 = std::clamp(static_cast<int>(std::ceil(static_cast<double>(max_y + 1) * sy)) + pad, ry0, src_h);
+
+    const int min_w = std::min(src_w, std::max(64, static_cast<int>(std::lround(opts.min_roi_w_720 * scale_720))));
+    const int min_h = std::min(src_h, std::max(64, static_cast<int>(std::lround(opts.min_roi_h_720 * scale_720))));
+    if (rx1 - rx0 < min_w) {
+        const int cx = (rx0 + rx1) / 2;
+        rx0 = std::clamp(cx - min_w / 2, 0, std::max(0, src_w - min_w));
+        rx1 = std::min(src_w, rx0 + min_w);
+    }
+    if (ry1 - ry0 < min_h) {
+        const int cy = (ry0 + ry1) / 2;
+        ry0 = std::clamp(cy - min_h / 2, 0, std::max(0, src_h - min_h));
+        ry1 = std::min(src_h, ry0 + min_h);
+    }
+    return (rx1 > rx0 && ry1 > ry0) ? std::optional<Rect>(Rect{rx0, ry0, rx1 - rx0, ry1 - ry0}) : std::nullopt;
+}
+
+double BeachDetectorAI::compute_roi_max_scale(int frame_w,
+                                              int frame_h,
+                                              int input_w,
+                                              const BeachRoiPreprocessOptions& opts) noexcept {
+    if (opts.max_scale_960 <= 0.0 || frame_w <= 0 || frame_h <= 0 || input_w <= 0) {
+        return 0.0;
+    }
+    const double scale_720 = std::max(0.25, std::min(static_cast<double>(frame_w) / 1280.0,
+                                                     static_cast<double>(frame_h) / 720.0));
+    const double eff_cap =
+        opts.max_scale_960 * (static_cast<double>(input_w) / static_cast<double>(kDefaultFullW));
+    // 标准与低分辨率（<=720p）直接受 <= max_scale_960 * (input_w/960) 钳制；
+    // 高分辨率（>720p）再除以 scale_720，避免同一物理小目标被过度放大掉检。
+    return std::min(eff_cap, eff_cap / scale_720);
+}
+
+std::vector<float> BeachDetectorAI::preprocess_letterbox_roi(const ImageView& bgr_frame,
+                                                             const Rect& roi_rect,
+                                                             int input_w,
+                                                             int input_h,
+                                                             BeachLetterboxMeta* out_meta,
+                                                             const BeachRoiPreprocessOptions& opts) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3 || input_w <= 0 || input_h <= 0) {
+        if (out_meta != nullptr) *out_meta = BeachLetterboxMeta{};
+        return {};
+    }
+    const Rect clamped_roi = roi_rect.clamped(bgr_frame.width(), bgr_frame.height());
+    if (clamped_roi.empty()) {
+        if (out_meta != nullptr) *out_meta = BeachLetterboxMeta{};
+        return {};
+    }
+    std::vector<float> tensor;
+    LetterboxGeometry geom{};
+    const double max_scale = compute_roi_max_scale(bgr_frame.width(), bgr_frame.height(), input_w, opts);
+    const bool ok = perception::onnx::letterbox_bgr_to_nchw_into(
+        bgr_frame, input_w, input_h, tensor, &geom, &clamped_roi, max_scale, nullptr, nullptr,
+        0, 0, bgr_frame.width(), bgr_frame.height());
+    if (out_meta != nullptr) *out_meta = to_beach_meta(geom);
+    return ok ? tensor : std::vector<float>{};
+}
+
 Rect BeachDetectorAI::compute_crop_rect(int frame_w, int frame_h, Point center_xy, int crop_size) noexcept {
     if (frame_w <= 0 || frame_h <= 0) return {};
     const int min_dim = std::min(frame_w, frame_h);
@@ -657,6 +792,54 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_result(const ImageVi
 
 std::vector<BeachDetection> BeachDetectorAI::detect(const ImageView& bgr_frame, float conf, float nms_iou) const {
     auto res = detect_result(bgr_frame, conf, nms_iou);
+    return res.ok() ? std::move(res.value) : std::vector<BeachDetection>{};
+}
+
+Result<std::vector<BeachDetection>> BeachDetectorAI::detect_in_roi_result(
+    const ImageView& bgr_frame,
+    const Rect& roi_rect,
+    float conf,
+    float nms_iou,
+    const BeachRoiPreprocessOptions& opts) const {
+    if (!ready()) {
+        return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelLoadFailed, "beachcombing_det not loaded");
+    }
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "empty input frame");
+    }
+    const Rect clamped_roi = roi_rect.clamped(bgr_frame.width(), bgr_frame.height());
+    if (clamped_roi.empty()) {
+        return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "empty beach roi");
+    }
+    const double max_scale = compute_roi_max_scale(bgr_frame.width(), bgr_frame.height(), input_w_, opts);
+    OnnxScratch& sc = tls_onnx_scratch();
+    LetterboxGeometry geom{};
+    if (!perception::onnx::letterbox_bgr_to_nchw_into(
+            bgr_frame, input_w_, input_h_, sc.input_nchw, &geom, &clamped_roi, max_scale, nullptr, nullptr,
+            0, 0, bgr_frame.width(), bgr_frame.height())) {
+        return Result<std::vector<BeachDetection>>::failure(
+            ErrorCode::PerceptionEmptyFrame, "beachcombing roi preprocess failed");
+    }
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    if (!rr.ok()) {
+        ModelDiagnostics::instance().report_model_error("beachcombing_det", rr.code, rr.error);
+        return Result<std::vector<BeachDetection>>::failure(rr.code, std::move(rr.error));
+    }
+    if (!validate_output_elements(sc.output_buf, sc.output_shape)) {
+        ModelDiagnostics::instance().report_model_error("beachcombing_det", ErrorCode::ModelShapeMismatch, "invalid roi output");
+        return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid beachcombing_det output");
+    }
+    return Result<std::vector<BeachDetection>>::success(
+        decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou));
+}
+
+std::vector<BeachDetection> BeachDetectorAI::detect_in_roi(const ImageView& bgr_frame,
+                                                           const Rect& roi_rect,
+                                                           float conf,
+                                                           float nms_iou,
+                                                           const BeachRoiPreprocessOptions& opts) const {
+    auto res = detect_in_roi_result(bgr_frame, roi_rect, conf, nms_iou, opts);
     return res.ok() ? std::move(res.value) : std::vector<BeachDetection>{};
 }
 
