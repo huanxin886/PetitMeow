@@ -288,4 +288,46 @@ class LogExportCollectorTest {
             plan.optional.map { it.relativeTo(base).invariantSeparatorsPath },
         )
     }
+
+    @Test
+    fun `collectEvidenceScreenshots excludes stale prior-run on_error shots when scoped by runId`() {
+        val runStartMs = 1_798_120_663_921L
+        val runEndMs = 1_798_120_666_824L
+        val stalePriorRun = File(base, "log/on_error/2026.12.24-21.57.12.757_PetitAutoCooking.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(0x01))
+            setLastModified(runStartMs - 31_164L)
+        }
+        val inRunShot = File(base, "log/on_error/2026.12.24-21.57.46.700_PetitAutoCooking.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(0x02))
+            setLastModified(runStartMs + 2_779L)
+        }
+        val postFlushShot = File(base, "log/on_error/2026.12.24-21.57.50.000_PetitAutoCooking.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(0x03))
+            setLastModified(runEndMs + 3_176L)
+        }
+
+        val scoped = LogExportCollector.collectEvidenceScreenshots(
+            roots = listOf(File(base, "log")),
+            runId = "run-current-1",
+            windowStartMs = runStartMs,
+            windowEndMs = runEndMs,
+        )
+        assertEquals(
+            setOf(inRunShot.name, postFlushShot.name),
+            scoped.map { it.name }.toSet(),
+        )
+        assertTrue(stalePriorRun.name !in scoped.map { it.name })
+
+        // 无 runId 的宽泛时间窗导出仍保持 2 分钟兼容行为
+        val unscoped = LogExportCollector.collectEvidenceScreenshots(
+            roots = listOf(File(base, "log")),
+            runId = null,
+            windowStartMs = runStartMs,
+            windowEndMs = runEndMs,
+        )
+        assertTrue(stalePriorRun.name in unscoped.map { it.name })
+    }
 }

@@ -171,8 +171,12 @@ object LogExportCollector {
         windowEndMs: Long? = null,
         limit: Int = DEFAULT_EVIDENCE_LIMIT,
     ): List<File> {
-        val minTs = windowStartMs?.let { (it - DEFAULT_EVIDENCE_SLACK_MS).coerceAtLeast(0L) }
-        val maxTs = windowEndMs?.let { it + DEFAULT_EVIDENCE_SLACK_MS }
+        val scopedRun = !runId.isNullOrBlank()
+        // 当明确按单次运行（current_run）导出时，收紧 on_error/ 向前容差至 2s，避免混入上一轮运行遗留的旧失败图。
+        val preSlackMs = if (scopedRun) CURRENT_RUN_EVIDENCE_PRE_SLACK_MS else DEFAULT_EVIDENCE_SLACK_MS
+        val postSlackMs = if (scopedRun) CURRENT_RUN_EVIDENCE_POST_SLACK_MS else DEFAULT_EVIDENCE_SLACK_MS
+        val minTs = windowStartMs?.let { (it - preSlackMs).coerceAtLeast(0L) }
+        val maxTs = windowEndMs?.let { it + postSlackMs }
         val seen = HashSet<String>()
         val out = mutableListOf<File>()
         for (root in roots) {
@@ -475,6 +479,8 @@ object LogExportCollector {
     private const val DEFAULT_FRAMEWORK_WINDOW_SLACK_MS = 5L * 60L * 1_000L
     private const val DEFAULT_LOGCAT_WINDOW_SLACK_MS = 10L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_SLACK_MS = 2L * 60L * 1_000L
+    private const val CURRENT_RUN_EVIDENCE_PRE_SLACK_MS = 2_000L
+    private const val CURRENT_RUN_EVIDENCE_POST_SLACK_MS = 15_000L
     private const val DEFAULT_EVIDENCE_LIMIT = 8
     const val DEFAULT_PRIVILEGED_DEATH_LIMIT = 3
     const val DEFAULT_PRIVILEGED_DEATH_MAX_BYTES = 64 * 1024
