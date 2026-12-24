@@ -15,8 +15,10 @@
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/model_metrics.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 
 #ifdef _WIN32
+#include <process.h>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -29,6 +31,7 @@
 #endif
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include "onnxruntime_c_api.h"
@@ -266,6 +269,100 @@ void close_unused_lib_handle(void* handle, bool owns_handle) noexcept {
 bool is_xnnpack_disabled_by_env() noexcept {
     const char* v = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
     return v != nullptr && std::strcmp(v, "1") == 0;
+}
+
+std::string sanitize_cache_token(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('_');
+        }
+    }
+    return out.empty() ? std::string("unknown") : out;
+}
+
+std::uint64_t fnv1a_update(std::uint64_t hash, const void* data, std::size_t n) noexcept {
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < n; ++i) {
+        hash ^= static_cast<std::uint64_t>(bytes[i]);
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+// 轻量 fingerprint（文件大小 + 首尾 64KiB FNV-1a）+ EP + ORT 版本，避免整模型 SHA256 冷启动开销。
+std::filesystem::path resolve_ort_opt_cache_path(const std::filesystem::path& model_path,
+                                                 ActiveExecutionProvider ep,
+                                                 std::string_view ort_version) {
+    std::filesystem::path cache_dir;
+    if (const char* env_dir = std::getenv("PETIT_ORT_CACHE_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
+        cache_dir = std::filesystem::path(env_dir);
+    } else {
+        std::error_code tec;
+        cache_dir = std::filesystem::temp_directory_path(tec) / "petit_ort_opt_cache";
+        if (tec) return {};
+    }
+    std::error_code ec;
+    const auto fsize = static_cast<std::uint64_t>(std::filesystem::file_size(model_path, ec));
+    if (ec || fsize < 8u) return {};
+
+    std::ifstream ifs(model_path, std::ios::binary);
+    if (!ifs.is_open()) return {};
+    constexpr std::size_t kChunk = 65536u;
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(std::min<std::uint64_t>(fsize, kChunk)));
+    std::uint64_t hash = 14695981039346656037ull;
+    hash = fnv1a_update(hash, &fsize, sizeof(fsize));
+    ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(ifs.gcount()));
+    if (fsize > kChunk) {
+        ifs.seekg(static_cast<std::streamoff>(fsize - kChunk), std::ios::beg);
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(kChunk));
+        hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(ifs.gcount()));
+    }
+    const char* ep_str = active_ep_to_string(ep);
+    hash = fnv1a_update(hash, ep_str, std::strlen(ep_str));
+    hash = fnv1a_update(hash, ort_version.data(), ort_version.size());
+
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+    const auto stem_u8 = model_path.stem().u8string();
+    const std::string stem = sanitize_cache_token(std::string_view(reinterpret_cast<const char*>(stem_u8.data()), stem_u8.size()));
+    const std::string ver = sanitize_cache_token(ort_version);
+    // SetOptimizedModelFilePath 在 ORT_ENABLE_ALL 下写出的是 ONNX protobuf（非 FlatBuffer .ort），用 .opt.onnx 后缀避免误解析。
+    return cache_dir / (stem + "_" + hex + "_" + ep_str + "_" + ver + ".opt.onnx");
+}
+
+std::filesystem::path make_ort_cache_tmp_path(const std::filesystem::path& cache_file) {
+    static std::atomic<std::uint64_t> seq{0};
+#ifdef _WIN32
+    const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+    const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+    const auto n = seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    std::filesystem::path tmp = cache_file;
+    tmp += ".tmp." + std::to_string(pid) + "." + std::to_string(n);
+    return tmp;
+}
+
+bool replace_file_atomic(const std::filesystem::path& src, const std::filesystem::path& dst) noexcept {
+#ifdef _WIN32
+    return ::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::error_code ec;
+    std::filesystem::rename(src, dst, ec);
+    return !ec;
+#endif
+}
+
+bool is_valid_ort_cache_file(const std::filesystem::path& cache_file) {
+    if (cache_file.empty()) return false;
+    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(cache_file);
+    return desc.exists && desc.size_bytes >= 8u && desc.has_magic_ok;
 }
 
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
@@ -640,80 +737,151 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
     const int threads = std::max(1, intra_threads);
 
     auto try_create = [&](ActiveExecutionProvider target_ep, std::string& err) -> std::unique_ptr<Impl> {
-        SessionOptionsGuard opts(api);
-        if (!consume_status(api, api->CreateSessionOptions(opts.out_ptr()), &err)) {
-            return nullptr;
-        }
-        // 关闭 ORT 忙等自旋并记录真实生效状态（intra/inter 两项均成功才记为 true）。
-        bool intra_spin_disabled = false;
-        bool inter_spin_disabled = false;
-        if (api->AddSessionConfigEntry != nullptr) {
-            if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.intra_op.allow_spinning", "0");
-                st != nullptr) {
-                api->ReleaseStatus(st);
-            } else {
-                intra_spin_disabled = true;
-            }
-            if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.inter_op.allow_spinning", "0");
-                st != nullptr) {
-                api->ReleaseStatus(st);
-            } else {
-                inter_spin_disabled = true;
-            }
-        }
-        const bool spin_disabled = intra_spin_disabled && inter_spin_disabled;
-
-        ActiveExecutionProvider attached_ep = ActiveExecutionProvider::Cpu;
-        if (target_ep == ActiveExecutionProvider::Xnnpack) {
-            if (is_xnnpack_disabled_by_env() || api->SessionOptionsAppendExecutionProvider == nullptr) {
-                err = "XNNPACK disabled or unavailable";
+        const std::filesystem::path cache_file =
+            resolve_ort_opt_cache_path(model_path, target_ep, runtime.version_string());
+        auto build_session = [&](const std::filesystem::path& src_path,
+                                 const std::filesystem::path& write_opt_tmp_path,
+                                 std::string& local_err) -> std::unique_ptr<Impl> {
+            SessionOptionsGuard opts(api);
+            if (!consume_status(api, api->CreateSessionOptions(opts.out_ptr()), &local_err)) {
                 return nullptr;
             }
-            const std::string thread_str = std::to_string(threads);
-            const char* ep_keys[1] = {"intra_op_num_threads"};
-            const char* ep_vals[1] = {thread_str.c_str()};
-            if (!consume_status(
-                    api, api->SessionOptionsAppendExecutionProvider(opts.get(), "XNNPACK", ep_keys, ep_vals, 1u),
-                    &err)) {
+            // 关闭 ORT 忙等自旋并启用 denormal-as-zero 消除次正规数软件陷阱减速。
+            bool intra_spin_disabled = false;
+            bool inter_spin_disabled = false;
+            if (api->AddSessionConfigEntry != nullptr) {
+                if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.intra_op.allow_spinning", "0");
+                    st != nullptr) {
+                    api->ReleaseStatus(st);
+                } else {
+                    intra_spin_disabled = true;
+                }
+                if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.inter_op.allow_spinning", "0");
+                    st != nullptr) {
+                    api->ReleaseStatus(st);
+                } else {
+                    inter_spin_disabled = true;
+                }
+                if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.set_denormal_as_zero", "1");
+                    st != nullptr) {
+                    api->ReleaseStatus(st);
+                }
+            }
+            const bool spin_disabled = intra_spin_disabled && inter_spin_disabled;
+
+            ActiveExecutionProvider attached_ep = ActiveExecutionProvider::Cpu;
+            if (target_ep == ActiveExecutionProvider::Xnnpack) {
+                if (is_xnnpack_disabled_by_env() || api->SessionOptionsAppendExecutionProvider == nullptr) {
+                    local_err = "XNNPACK disabled or unavailable";
+                    return nullptr;
+                }
+                const std::string thread_str = std::to_string(threads);
+                const char* ep_keys[1] = {"intra_op_num_threads"};
+                const char* ep_vals[1] = {thread_str.c_str()};
+                if (!consume_status(
+                        api, api->SessionOptionsAppendExecutionProvider(opts.get(), "XNNPACK", ep_keys, ep_vals, 1u),
+                        &local_err)) {
+                    return nullptr;
+                }
+                attached_ep = ActiveExecutionProvider::Xnnpack;
+            }
+
+            const int ort_intra_threads = (attached_ep == ActiveExecutionProvider::Xnnpack) ? 1 : threads;
+            if (!consume_status(api, api->SetIntraOpNumThreads(opts.get(), ort_intra_threads), &local_err) ||
+                !consume_status(api, api->SetInterOpNumThreads(opts.get(), 1), &local_err) ||
+                !consume_status(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), &local_err) ||
+                !consume_status(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), &local_err)) {
                 return nullptr;
             }
-            attached_ep = ActiveExecutionProvider::Xnnpack;
-        }
-
-        const int ort_intra_threads = (attached_ep == ActiveExecutionProvider::Xnnpack) ? 1 : threads;
-        if (!consume_status(api, api->SetIntraOpNumThreads(opts.get(), ort_intra_threads), &err) ||
-            !consume_status(api, api->SetInterOpNumThreads(opts.get(), 1), &err) ||
-            !consume_status(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), &err) ||
-            !consume_status(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), &err)) {
-            return nullptr;
-        }
-
-        SessionGuard new_session(api);
+            if (!write_opt_tmp_path.empty() && api->SetOptimizedModelFilePath != nullptr) {
 #ifdef _WIN32
-        const std::wstring wpath = model_path.wstring();
-        const bool created = consume_status(
-            api, api->CreateSession(runtime.impl_->env, wpath.c_str(), opts.get(), new_session.out_ptr()), &err);
+                const std::wstring wtmp = write_opt_tmp_path.wstring();
+                if (::OrtStatus* st = api->SetOptimizedModelFilePath(opts.get(), wtmp.c_str()); st != nullptr) {
+                    api->ReleaseStatus(st);
+                }
 #else
-        const std::string upath = model_path.string();
-        const bool created = consume_status(
-            api, api->CreateSession(runtime.impl_->env, upath.c_str(), opts.get(), new_session.out_ptr()), &err);
+                const std::string utmp = write_opt_tmp_path.string();
+                if (::OrtStatus* st = api->SetOptimizedModelFilePath(opts.get(), utmp.c_str()); st != nullptr) {
+                    api->ReleaseStatus(st);
+                }
 #endif
-        if (!created || new_session.get() == nullptr) {
-            return nullptr;
+            }
+
+            SessionGuard new_session(api);
+#ifdef _WIN32
+            const std::wstring wpath = src_path.wstring();
+            const bool created = consume_status(
+                api, api->CreateSession(runtime.impl_->env, wpath.c_str(), opts.get(), new_session.out_ptr()), &local_err);
+#else
+            const std::string upath = src_path.string();
+            const bool created = consume_status(
+                api, api->CreateSession(runtime.impl_->env, upath.c_str(), opts.get(), new_session.out_ptr()), &local_err);
+#endif
+            if (!created || new_session.get() == nullptr) {
+                return nullptr;
+            }
+            auto next = std::make_unique<Impl>();
+            next->api = api;
+            next->session = new_session.release();
+            next->active_ep = attached_ep;
+            next->allow_spinning_disabled = spin_disabled;
+            next->intra_threads = threads;
+            return next;
+        };
+
+        // 命中已验证的优化图缓存时直接加载（不覆写自身）；加载异常则清理坏缓存、打日志并无感回退原模型。
+        if (!cache_file.empty() && is_valid_ort_cache_file(cache_file)) {
+            std::string cache_err;
+            if (auto cached_impl = build_session(cache_file, {}, cache_err); cached_impl != nullptr) {
+                return cached_impl;
+            }
+            perception::onnx::ModelDiagnostics::instance().emit_log(
+                common::LogLevel::Warn,
+                "ORT 优化图缓存加载失败，清理并回退原模型: " +
+                    perception::onnx::sanitize_and_truncate_ep_error(cache_err));
+            std::error_code rec;
+            std::filesystem::remove(cache_file, rec);
         }
-        auto next = std::make_unique<Impl>();
-        next->api = api;
-        next->session = new_session.release();
-        next->active_ep = attached_ep;
-        next->allow_spinning_disabled = spin_disabled;
-        next->intra_threads = threads;
-        return next;
+
+        // 未命中缓存时写入临时文件并原子 rename，避免并发/强杀留下半截 .ort 文件污染后续启动。
+        std::filesystem::path tmp_path;
+        if (!cache_file.empty()) {
+            std::error_code dec;
+            std::filesystem::create_directories(cache_file.parent_path(), dec);
+            if (!dec) {
+                tmp_path = make_ort_cache_tmp_path(cache_file);
+            }
+        }
+        auto built = build_session(model_path, tmp_path, err);
+        if (!tmp_path.empty()) {
+            std::error_code rec;
+            if (built != nullptr && is_valid_ort_cache_file(tmp_path)) {
+                if (!replace_file_atomic(tmp_path, cache_file)) {
+                    std::filesystem::remove(tmp_path, rec);
+                }
+            } else {
+                std::filesystem::remove(tmp_path, rec);
+            }
+        }
+        return built;
     };
 
-    // 构建后端尝试链：Auto 按 XNNPACK -> CPU，Cpu 仅 CPU。
+    // 构建后端尝试链：Auto 下对未标记 s8s8/u8u8 的旧版 U8S8 *_int8.onnx 自动跳过 XNNPACK 直走 CPU EP。
     const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
+    bool skip_xnn_for_legacy_int8 = false;
+    if (ep == InferenceEp::Auto && !xnnpack_disabled) {
+        std::string skip_reason;
+        if (!should_use_xnnpack_for_model(model_path, &skip_reason)) {
+            skip_xnn_for_legacy_int8 = true;
+            const auto u8name = model_path.filename().u8string();
+            const std::string fname(reinterpret_cast<const char*>(u8name.data()), u8name.size());
+            perception::onnx::ModelDiagnostics::instance().emit_log(
+                common::LogLevel::Info,
+                "Auto 跳过 XNNPACK 直走 CPU EP: model=" + fname + " reason=" + skip_reason);
+        }
+    }
     const std::vector<ActiveExecutionProvider> ep_chain =
-        build_ort_ep_chain(ep, allow_ep_fallback, xnnpack_disabled);
+        build_ort_ep_chain(ep, allow_ep_fallback, xnnpack_disabled || skip_xnn_for_legacy_int8);
     if (ep_chain.empty()) {
         return Result<void>::failure(ErrorCode::ModelEpFallback, "XNNPACK disabled by environment");
     }

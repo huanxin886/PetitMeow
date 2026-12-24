@@ -46,12 +46,15 @@ if (NOT MSVC)
     add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
 endif()
 
-# Android Release 专属包体优化（-Os + ThinLTO + 隐藏内部符号可见性），严禁作用于宿主机 MinGW 单测构建。
-# 使用 -Os 替代默认 -O2/-O3 防止跨 TU 过度内联与循环展开反向撑大 .text。
+# Android Release 专属优化（默认 -Os + ThinLTO + 隐藏内部符号可见性），热路径库可传 -O3 覆盖，严禁作用于宿主机构建。
 function(petit_apply_android_release_lto target_name)
     if (ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(_opt_flag "-Os")
+        if (ARGC GREATER 1 AND NOT "${ARGV1}" STREQUAL "")
+            set(_opt_flag "${ARGV1}")
+        endif()
         target_compile_options("${target_name}" PRIVATE
-            -Os
+            ${_opt_flag}
             -flto=thin
             -fvisibility=hidden
             -fvisibility-inlines-hidden
@@ -156,7 +159,7 @@ else()
         target_compile_options(petit_common PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
-petit_apply_android_release_lto(petit_common)
+petit_apply_android_release_lto(petit_common -O3)
 
 # L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_services / petit_tasks。
 add_library(petit_perception STATIC
@@ -229,7 +232,7 @@ else()
         target_compile_options(petit_perception PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
-petit_apply_android_release_lto(petit_perception)
+petit_apply_android_release_lto(petit_perception -O3)
 
 # L2 跨任务统一服务静态库（GuardPolicy / GuardArbiter / 对话 / 弹窗与断网守卫 / 手机菜单 / 工具与进食）：
 # 仅链 petit_perception + petit_common，从编译与链接期物理锁死零反向依赖 petit_tasks。

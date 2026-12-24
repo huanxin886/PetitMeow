@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <fstream>
 #include <system_error>
+#include <vector>
 
 #include "petit/common/io/binary_le.hpp"
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 namespace {
@@ -94,6 +96,101 @@ bool has_onnx_model_proto_magic(const std::uint8_t* data,
     return payload_varint <= remaining;
 }
 
+bool read_stream_varint(std::ifstream& ifs, std::uint64_t& out) noexcept {
+    out = 0;
+    for (int i = 0; i < 10; ++i) {
+        int ch = ifs.get();
+        if (ch == EOF) {
+            return false;
+        }
+        const std::uint8_t byte = static_cast<std::uint8_t>(ch);
+        if (i == 9 && byte > 0x01u) {
+            return false;
+        }
+        out |= static_cast<std::uint64_t>(byte & 0x7Fu) << (static_cast<unsigned>(i) * 7u);
+        if ((byte & 0x80u) == 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool parse_quant_scheme_entry(const std::uint8_t* data, std::size_t len, std::string& out_value) {
+    std::size_t pos = 0;
+    std::string_view key;
+    std::string_view val;
+    while (pos < len) {
+        std::uint64_t tag = 0;
+        if (!read_protobuf_varint(data, len, pos, tag)) return false;
+        const std::uint64_t wire_type = tag & 0x07u;
+        const std::uint64_t field_num = tag >> 3u;
+        if (wire_type != 2u) return false;
+        std::uint64_t slen = 0;
+        if (!read_protobuf_varint(data, len, pos, slen) || slen > len - pos) return false;
+        const std::string_view sv(reinterpret_cast<const char*>(data + pos), static_cast<std::size_t>(slen));
+        if (field_num == 1u) key = sv;
+        else if (field_num == 2u) val = sv;
+        pos += static_cast<std::size_t>(slen);
+    }
+    if (key != "petit.quant_scheme") {
+        return false;
+    }
+    out_value = common::to_lower_ascii(common::trim_ascii_view(val));
+    return true;
+}
+
+// 仅遍历 ModelProto 顶层字段并 seek 跳过权重 graph（field 7），<0.05ms 读取 petit.quant_scheme 元数据。
+std::string read_onnx_quant_scheme_metadata(std::ifstream& ifs, std::uint64_t total_size) {
+    constexpr int kMaxTopLevelFields = 128;
+    constexpr std::uint64_t kMaxMetaEntryBytes = 4096u;
+    ifs.clear();
+    ifs.seekg(0, std::ios::beg);
+    for (int i = 0; i < kMaxTopLevelFields; ++i) {
+        const auto cur_pos = ifs.tellg();
+        if (cur_pos < 0 || static_cast<std::uint64_t>(cur_pos) >= total_size) {
+            break;
+        }
+        std::uint64_t tag = 0;
+        if (!read_stream_varint(ifs, tag)) {
+            break;
+        }
+        const std::uint64_t wire_type = tag & 0x07u;
+        const std::uint64_t field_num = tag >> 3u;
+        if (wire_type == 0u) {
+            std::uint64_t ignored = 0;
+            if (!read_stream_varint(ifs, ignored)) break;
+        } else if (wire_type == 1u) {
+            if (!ifs.seekg(8, std::ios::cur)) break;
+        } else if (wire_type == 5u) {
+            if (!ifs.seekg(4, std::ios::cur)) break;
+        } else if (wire_type == 2u) {
+            std::uint64_t plen = 0;
+            if (!read_stream_varint(ifs, plen)) break;
+            const auto after_len = ifs.tellg();
+            if (after_len < 0 || plen > total_size - static_cast<std::uint64_t>(after_len)) break;
+            if (field_num == 14u && plen > 0u && plen <= kMaxMetaEntryBytes) {
+                std::vector<std::uint8_t> entry(static_cast<std::size_t>(plen));
+                ifs.read(reinterpret_cast<char*>(entry.data()), static_cast<std::streamsize>(plen));
+                if (static_cast<std::uint64_t>(ifs.gcount()) != plen) break;
+                std::string scheme;
+                if (parse_quant_scheme_entry(entry.data(), entry.size(), scheme)) {
+                    return scheme;
+                }
+            } else {
+                if (!ifs.seekg(static_cast<std::streamoff>(plen), std::ios::cur)) break;
+            }
+        } else {
+            break;
+        }
+    }
+    return {};
+}
+
+bool is_legacy_int8_filename(std::string_view filename) noexcept {
+    const std::string low = common::to_lower_ascii(filename);
+    return low.find("_int8.") != std::string::npos || low.find("_int8_") != std::string::npos;
+}
+
 } // namespace
 
 OnnxModelDescriptor inspect_onnx_model_descriptor(const std::filesystem::path& model_path) {
@@ -129,8 +226,30 @@ OnnxModelDescriptor inspect_onnx_model_descriptor(const std::filesystem::path& m
     if (nread >= 2) {
         desc.has_magic_ok = has_onnx_model_proto_magic(
             header, static_cast<std::size_t>(nread), desc.size_bytes);
+        if (desc.has_magic_ok) {
+            desc.quant_scheme = read_onnx_quant_scheme_metadata(ifs, desc.size_bytes);
+        }
     }
     return desc;
+}
+
+bool should_use_xnnpack_for_model(const std::filesystem::path& model_path,
+                                  std::string* skip_reason_out) {
+    if (skip_reason_out != nullptr) skip_reason_out->clear();
+    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(model_path);
+    // 显式标注 XNNPACK 原生量化方案（s8s8 / u8u8）直接放行加速。
+    if (desc.quant_scheme == "s8s8" || desc.quant_scheme == "u8u8") {
+        return true;
+    }
+    if (desc.quant_scheme == "u8s8") {
+        if (skip_reason_out != nullptr) *skip_reason_out = "quant_scheme=u8s8";
+        return false;
+    }
+    if (is_legacy_int8_filename(desc.filename)) {
+        if (skip_reason_out != nullptr) *skip_reason_out = "legacy_u8s8_int8";
+        return false;
+    }
+    return true;
 }
 
 } // namespace petit

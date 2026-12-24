@@ -1,9 +1,12 @@
 #include "test_framework.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -15,6 +18,7 @@
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
 
@@ -429,6 +433,128 @@ PETIT_TEST(M2ReticleClsLazyThreadCap) {
     auto* reticle = reg.get_reticle(30.0);
     EXPECT_TRUE(reticle != nullptr && reticle->ready());
     EXPECT_EQ(reticle->intra_threads(), 2);
+}
+
+PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path tmp_dir = fs::temp_directory_path() / ("petit_ort_probe_cache_" + std::to_string(stamp));
+    fs::create_directories(tmp_dir);
+    struct TempCleanup {
+        fs::path dir;
+        ~TempCleanup() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } cleanup{tmp_dir};
+
+    auto write_minimal_onnx = [](const fs::path& p, const std::string& quant_scheme) {
+        std::string bytes;
+        // field 1 (ir_version=8): tag 0x08, val 0x08
+        bytes.push_back(0x08);
+        bytes.push_back(0x08);
+        if (!quant_scheme.empty()) {
+            const std::string key = "petit.quant_scheme";
+            std::string entry;
+            entry.push_back(0x0A); // field 1 string key
+            entry.push_back(static_cast<char>(key.size()));
+            entry.append(key);
+            entry.push_back(0x12); // field 2 string value
+            entry.push_back(static_cast<char>(quant_scheme.size()));
+            entry.append(quant_scheme);
+            // field 14 (metadata_props): tag (14<<3)|2 = 0x72
+            bytes.push_back(0x72);
+            bytes.push_back(static_cast<char>(entry.size()));
+            bytes.append(entry);
+        }
+        std::ofstream ofs(p, std::ios::binary);
+        ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+
+    const fs::path fp32_model = tmp_dir / "fish_det.onnx";
+    const fs::path fp16_model = tmp_dir / "fish_det_fp16.onnx";
+    const fs::path legacy_int8 = tmp_dir / "fish_det_int8.onnx";
+    const fs::path s8s8_int8 = tmp_dir / "fish_det_s8_int8.onnx";
+    const fs::path u8u8_int8 = tmp_dir / "fish_det_u8_int8.onnx";
+    const fs::path u8s8_tagged = tmp_dir / "custom_quant.onnx";
+    write_minimal_onnx(fp32_model, "");
+    write_minimal_onnx(fp16_model, "");
+    write_minimal_onnx(legacy_int8, "");
+    write_minimal_onnx(s8s8_int8, "s8s8");
+    write_minimal_onnx(u8u8_int8, "u8u8");
+    write_minimal_onnx(u8s8_tagged, "u8s8");
+
+    std::string reason;
+    EXPECT_TRUE(should_use_xnnpack_for_model(fp32_model, &reason));
+    EXPECT_TRUE(should_use_xnnpack_for_model(fp16_model, &reason));
+    EXPECT_FALSE(should_use_xnnpack_for_model(legacy_int8, &reason));
+    EXPECT_EQ(reason, std::string("legacy_u8s8_int8"));
+    EXPECT_TRUE(should_use_xnnpack_for_model(s8s8_int8, &reason));
+    EXPECT_TRUE(should_use_xnnpack_for_model(u8u8_int8, &reason));
+    EXPECT_FALSE(should_use_xnnpack_for_model(u8s8_tagged, &reason));
+    EXPECT_EQ(reason, std::string("quant_scheme=u8s8"));
+
+    // 真实 ORT 优化图缓存验证：首载落盘 .ort，二载直接命中缓存，损坏缓存自动剔除并回退原模型加载成功。
+    const fs::path repo_res = resolve_repo_res_dir();
+    if (repo_res.empty() || !OrtRuntime::instance().available()) {
+        return;
+    }
+    const fs::path cache_dir = tmp_dir / "opt_cache";
+    const std::string cache_dir_str = cache_dir.string();
+#ifdef _WIN32
+    _putenv_s("PETIT_ORT_CACHE_DIR", cache_dir_str.c_str());
+#else
+    setenv("PETIT_ORT_CACHE_DIR", cache_dir_str.c_str(), 1);
+#endif
+    struct EnvRestore {
+        ~EnvRestore() {
+#ifdef _WIN32
+            _putenv_s("PETIT_ORT_CACHE_DIR", "");
+#else
+            unsetenv("PETIT_ORT_CACHE_DIR");
+#endif
+        }
+    } env_restore;
+
+    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    OrtSession s1;
+    EXPECT_TRUE(s1.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    std::size_t ort_files = 0;
+    fs::path created_cache;
+    for (const auto& entry : fs::directory_iterator(cache_dir)) {
+        const std::string fname = entry.path().filename().string();
+        if (fname.size() >= 9u && fname.compare(fname.size() - 9u, 9u, ".opt.onnx") == 0) {
+            ++ort_files;
+            created_cache = entry.path();
+        }
+    }
+    EXPECT_EQ(ort_files, std::size_t{1});
+    const auto mtime_after_s1 = fs::last_write_time(created_cache);
+
+    OrtSession s2;
+    EXPECT_TRUE(s2.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    // 第二次加载必须直接命中现有缓存（不重建覆写）。
+    EXPECT_EQ(fs::last_write_time(created_cache), mtime_after_s1);
+    const std::vector<float> inp(3u * 96u * 96u, 0.25f);
+    std::vector<float> out1, out2;
+    std::vector<int64_t> sh1, sh2;
+    EXPECT_TRUE(s1.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out1, sh1).ok());
+    EXPECT_TRUE(s2.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out2, sh2).ok());
+    EXPECT_EQ(out1.size(), out2.size());
+    for (std::size_t i = 0; i < out1.size(); ++i) {
+        EXPECT_NEAR(out1[i], out2[i], 1e-5);
+    }
+
+    // 破坏缓存内容 -> 必须安全回退加载原模型并覆盖写回有效缓存。
+    {
+        std::ofstream corrupt(created_cache, std::ios::binary | std::ios::trunc);
+        const char junk[] = {0x08, 0x08, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F};
+        corrupt.write(junk, sizeof(junk));
+    }
+    OrtSession s3;
+    EXPECT_TRUE(s3.load_result(reticle_path, 2, InferenceEp::Auto).ok());
 }
 
 int main() {
