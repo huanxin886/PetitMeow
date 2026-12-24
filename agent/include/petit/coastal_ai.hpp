@@ -193,7 +193,11 @@ struct CoastalAiBundle {
 
     std::string active_inland_version() const;
     bool allow_parallel() const noexcept { return allow_parallel_; }
-    const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
+    CoastalAiLoadReport load_report() const {
+        // 持 report_mu_ 按值返回快照，消除后台懒加载/卸载写 report_ 时的跨线程数据竞争。
+        std::lock_guard<std::mutex> lock(report_mu_);
+        return load_report_;
+    }
 
     // 双模型并行/串行推理入口：使用常驻 SingleWorkerExecutor 消除每帧 std::async 线程建毁开销。
     CoastalParallelResult segment_and_detect_fish_parallel(

@@ -131,6 +131,18 @@ PETIT_TEST(U7RequiredModelsForActionPreciseMinimalSets) {
     EXPECT_TRUE(std::find(fixed.begin(), fixed.end(), ModelId::CoastalSeg) == fixed.end());
     EXPECT_TRUE(std::find(fixed.begin(), fixed.end(), ModelId::BeachSeg) == fixed.end());
     EXPECT_TRUE(std::find(fixed.begin(), fixed.end(), ModelId::InlandSeg) == fixed.end());
+
+    // 河钓与街市桥钓开局不预载 InlandSeg（仅 white_line 转鱼塘时懒加载）；鱼塘仍预载 InlandSeg。
+    for (const char* act : {"PetitRiverFishing", "PetitBazaarBridgeFishing"}) {
+        const auto m = ModelRegistry::required_models_for_action(act, &dual_par);
+        EXPECT_FALSE(dual_par);
+        EXPECT_EQ(m.size(), std::size_t{2});
+        EXPECT_TRUE(std::find(m.begin(), m.end(), ModelId::FishDet) != m.end());
+        EXPECT_TRUE(std::find(m.begin(), m.end(), ModelId::ReticleCls) != m.end());
+        EXPECT_TRUE(std::find(m.begin(), m.end(), ModelId::InlandSeg) == m.end());
+    }
+    const auto pond = ModelRegistry::required_models_for_action("PetitInlandLakeFishing", &dual_par);
+    EXPECT_TRUE(std::find(pond.begin(), pond.end(), ModelId::InlandSeg) != pond.end());
 }
 
 PETIT_TEST(U7LoadTelemetryDebugGateAutoTouchAndReLoadAfterEvict) {
