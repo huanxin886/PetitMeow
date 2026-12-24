@@ -34,6 +34,7 @@ object PetitAgentEnv {
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
     const val KEY_NNAPI_PROBE_CACHE = "PETIT_NNAPI_PROBE_CACHE"
+    const val KEY_NATIVE_LIB_DIR = "PETIT_NATIVE_LIB_DIR"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
     const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
@@ -259,7 +260,7 @@ object PetitAgentEnv {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
             }
             if (inferenceEp != null) {
-                // 双重防御：即便上游传入历史枚举（AUTO/XNNPACK/NCNN），注入给 Agent 的仍规整为真实可选档位
+                // 双重防御：即便上游传入已下线的历史枚举（XNNPACK/NCNN），注入给 Agent 的仍规整为真实可选档位
                 put(KEY_INFERENCE_EP, inferenceEp.toSelectable().wire)
             }
             // 始终注入持久化 NNAPI 探针缓存路径：未显式覆写时默认落 `<piRoot>/cache/petit_nnapi_probe_cache.json`。

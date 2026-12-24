@@ -533,6 +533,10 @@ class LocalAccessibilityRunnerPort(
                     put(AgentResultChannel.ENV_RESULT_DIR, resultChannel.directoryPath())
                     putAll(plan.piEnv)
                     putAll(petitEnv)
+                    // 供无障碍进程内 Agent 同样定位 libagentexec.so / libpetit_agent.so 拉起独立 NNAPI 探针子进程
+                    if (!nativeLibraryDir.isNullOrBlank()) {
+                        put(PetitAgentEnv.KEY_NATIVE_LIB_DIR, nativeLibraryDir)
+                    }
                 }
                 val onAgentOutput: (String, Boolean) -> Unit = { line, fromStderr ->
                     if (!fromStderr) {

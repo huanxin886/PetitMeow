@@ -5,9 +5,21 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <thread>
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/math/stats.hpp"
@@ -107,13 +119,81 @@ bool is_pending_or_crashed_verdict(const NnapiProbeVerdict& v) noexcept {
     return v.pending_probe || v.reason == "pending_probe" || v.reason == "probe_crashed";
 }
 
-void normalize_crashed_sentinel(NnapiProbeVerdict& v) {
+// 仅用于磁盘加载或跨进程重启恢复：将未完成的探针哨兵与首帧哨兵统一归一为永久降级，防止重启死循环。
+void normalize_persisted_crash_sentinels(NnapiProbeVerdict& v) {
     if (is_pending_or_crashed_verdict(v)) {
         v.enable_nnapi = false;
         v.pending_probe = false;
+        v.first_run_pending = false;
+        v.first_run_verified = false;
         v.reason = "probe_crashed";
+        return;
+    }
+    if (v.first_run_pending || v.reason == "runtime_crashed") {
+        v.enable_nnapi = false;
+        v.pending_probe = false;
+        v.first_run_pending = false;
+        v.first_run_verified = false;
+        v.reason = "runtime_crashed";
+        return;
+    }
+    if (v.reason == "probe_timeout" || v.reason == "probe_spawn_failed") {
+        v.enable_nnapi = false;
+        v.pending_probe = false;
+        v.first_run_pending = false;
+        v.first_run_verified = false;
     }
 }
+
+// 进程内 lookup() 归一：仅折叠探针哨兵或已落盘的崩溃原因，严禁把本进程正在执行的 first_run_pending 误判为崩溃。
+void normalize_inmemory_verdict(NnapiProbeVerdict& v) {
+    if (is_pending_or_crashed_verdict(v)) {
+        v.enable_nnapi = false;
+        v.pending_probe = false;
+        v.first_run_pending = false;
+        v.first_run_verified = false;
+        v.reason = "probe_crashed";
+        return;
+    }
+    if (v.reason == "runtime_crashed" || v.reason == "probe_timeout" || v.reason == "probe_spawn_failed") {
+        v.enable_nnapi = false;
+        v.pending_probe = false;
+        v.first_run_pending = false;
+        v.first_run_verified = false;
+    }
+}
+
+std::mutex& process_isolated_probe_hook_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+IsolatedNnapiProbeHook& process_isolated_probe_hook_storage() {
+    static IsolatedNnapiProbeHook hook;
+    return hook;
+}
+
+#if !defined(_WIN32)
+bool path_list_contains_dir(std::string_view list, std::string_view dir) noexcept {
+    if (list.empty() || dir.empty()) {
+        return false;
+    }
+    std::size_t start = 0u;
+    while (start <= list.size()) {
+        const std::size_t sep = list.find(':', start);
+        const std::string_view item =
+            (sep == std::string_view::npos) ? list.substr(start) : list.substr(start, sep - start);
+        if (item == dir) {
+            return true;
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        start = sep + 1u;
+    }
+    return false;
+}
+#endif
 
 double resolve_baseline_ms(const NnapiProbeVerdict& v) noexcept {
     return (v.baseline_p50_ms > 0.0) ? v.baseline_p50_ms : v.xnnpack_p50_ms;
@@ -200,6 +280,210 @@ std::string sanitize_and_truncate_ep_error(std::string_view raw, std::size_t max
     return out;
 }
 
+void set_process_isolated_nnapi_probe_hook(IsolatedNnapiProbeHook hook) {
+    std::lock_guard<std::mutex> lock(process_isolated_probe_hook_mutex());
+    process_isolated_probe_hook_storage() = std::move(hook);
+}
+
+void clear_process_isolated_nnapi_probe_hook() {
+    std::lock_guard<std::mutex> lock(process_isolated_probe_hook_mutex());
+    process_isolated_probe_hook_storage() = nullptr;
+}
+
+IsolatedNnapiProbeHook get_process_isolated_nnapi_probe_hook() {
+    std::lock_guard<std::mutex> lock(process_isolated_probe_hook_mutex());
+    return process_isolated_probe_hook_storage();
+}
+
+ScopedProcessIsolatedNnapiProbeHook::ScopedProcessIsolatedNnapiProbeHook(IsolatedNnapiProbeHook hook) {
+    std::lock_guard<std::mutex> lock(process_isolated_probe_hook_mutex());
+    prev_ = std::move(process_isolated_probe_hook_storage());
+    process_isolated_probe_hook_storage() = std::move(hook);
+}
+
+ScopedProcessIsolatedNnapiProbeHook::~ScopedProcessIsolatedNnapiProbeHook() {
+    std::lock_guard<std::mutex> lock(process_isolated_probe_hook_mutex());
+    process_isolated_probe_hook_storage() = std::move(prev_);
+}
+
+IsolatedProbeOutcome run_isolated_nnapi_probe_subprocess(const IsolatedNnapiProbeRequest& req) {
+#if defined(_WIN32)
+    (void)req;
+    return IsolatedProbeOutcome{};
+#else
+    if (req.cache_path.empty()) {
+        return IsolatedProbeOutcome{};
+    }
+
+    const char* native_dir_env = std::getenv("PETIT_NATIVE_LIB_DIR");
+    if (native_dir_env == nullptr || native_dir_env[0] == '\0') {
+        return IsolatedProbeOutcome{};
+    }
+
+    const std::filesystem::path native_dir(native_dir_env);
+    const std::filesystem::path agent_bin = native_dir / "libpetit_agent.so";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(agent_bin, ec) || ec ||
+        ::access(agent_bin.c_str(), X_OK) != 0) {
+        return IsolatedProbeOutcome{};
+    }
+
+    const std::filesystem::path agent_exec = native_dir / "libagentexec.so";
+    const bool use_agent_exec =
+        std::filesystem::is_regular_file(agent_exec, ec) && !ec &&
+        ::access(agent_exec.c_str(), X_OK) == 0;
+
+    std::vector<std::string> arg_storage;
+    arg_storage.reserve(16u);
+    std::string exec_path;
+    if (use_agent_exec) {
+        exec_path = agent_exec.string();
+        arg_storage.push_back(exec_path);
+        arg_storage.push_back(std::to_string(static_cast<long>(::getpid())));
+        arg_storage.push_back(agent_bin.string());
+    } else {
+        exec_path = agent_bin.string();
+        arg_storage.push_back(exec_path);
+    }
+    arg_storage.emplace_back("--probe-nnapi");
+    arg_storage.emplace_back("--model-id");
+    arg_storage.push_back(req.model_id);
+    arg_storage.emplace_back("--model-path");
+    arg_storage.push_back(req.model_path.string());
+    arg_storage.emplace_back("--threads");
+    arg_storage.push_back(std::to_string(std::max(1, req.threads)));
+    arg_storage.emplace_back("--cache-path");
+    arg_storage.push_back(req.cache_path.string());
+    if (!req.fingerprint.empty()) {
+        arg_storage.emplace_back("--fingerprint");
+        arg_storage.push_back(req.fingerprint);
+    }
+
+    std::vector<char*> argv_ptrs;
+    argv_ptrs.reserve(arg_storage.size() + 1u);
+    for (std::string& s : arg_storage) {
+        argv_ptrs.push_back(s.data());
+    }
+    argv_ptrs.push_back(nullptr);
+
+    // 继承当前进程环境并确保 LD_LIBRARY_PATH 包含 PETIT_NATIVE_LIB_DIR，不改动父进程自身 environ。
+    const std::string native_dir_str = native_dir.string();
+    std::vector<std::string> env_storage;
+    bool has_ld_path = false;
+    if (environ != nullptr) {
+        for (char** p = environ; *p != nullptr; ++p) {
+            std::string_view entry(*p);
+            constexpr std::string_view kLdPrefix = "LD_LIBRARY_PATH=";
+            if (entry.rfind(kLdPrefix, 0u) == 0u) {
+                has_ld_path = true;
+                const std::string_view cur_val = entry.substr(kLdPrefix.size());
+                if (cur_val.empty()) {
+                    env_storage.push_back(std::string(kLdPrefix) + native_dir_str);
+                } else if (path_list_contains_dir(cur_val, native_dir_str)) {
+                    env_storage.emplace_back(entry);
+                } else {
+                    env_storage.push_back(std::string(kLdPrefix) + native_dir_str + ":" + std::string(cur_val));
+                }
+            } else {
+                env_storage.emplace_back(entry);
+            }
+        }
+    }
+    if (!has_ld_path) {
+        env_storage.push_back("LD_LIBRARY_PATH=" + native_dir_str);
+    }
+
+    std::vector<char*> envp_ptrs;
+    envp_ptrs.reserve(env_storage.size() + 1u);
+    for (std::string& s : env_storage) {
+        envp_ptrs.push_back(s.data());
+    }
+    envp_ptrs.push_back(nullptr);
+
+    // 重定向子进程 stdin/stdout 至 /dev/null，严禁子进程 ORT 输出污染父进程 stdout 协议流。
+    posix_spawn_file_actions_t file_actions;
+    const bool actions_ready = (::posix_spawn_file_actions_init(&file_actions) == 0);
+    struct FileActionsGuard {
+        posix_spawn_file_actions_t* ptr = nullptr;
+        ~FileActionsGuard() noexcept {
+            if (ptr != nullptr) {
+                (void)::posix_spawn_file_actions_destroy(ptr);
+            }
+        }
+    } actions_guard{actions_ready ? &file_actions : nullptr};
+    if (actions_ready) {
+        (void)::posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        (void)::posix_spawn_file_actions_addopen(&file_actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    }
+
+    pid_t child_pid = -1;
+    const int spawn_rc = ::posix_spawn(
+        &child_pid,
+        exec_path.c_str(),
+        actions_ready ? &file_actions : nullptr,
+        nullptr,
+        argv_ptrs.data(),
+        envp_ptrs.data());
+    if (spawn_rc != 0 || child_pid <= 0) {
+        IsolatedProbeOutcome out{};
+        out.status = IsolatedProbeStatus::SpawnFailed;
+        out.exit_code = spawn_rc;
+        out.detail = "posix_spawn failed: " + std::string(std::strerror(spawn_rc));
+        return out;
+    }
+
+    const int timeout_ms = std::clamp(req.timeout_ms, 500, 60000);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    int wait_status = 0;
+    for (;;) {
+        const pid_t wr = ::waitpid(child_pid, &wait_status, WNOHANG);
+        if (wr == child_pid) {
+            if (WIFEXITED(wait_status)) {
+                const int code = WEXITSTATUS(wait_status);
+                if (code == 0) {
+                    return IsolatedProbeOutcome{IsolatedProbeStatus::ExitedOk, 0, 0, {}};
+                }
+                if (code == 127) {
+                    return IsolatedProbeOutcome{
+                        IsolatedProbeStatus::SpawnFailed, code, 0, "execv failed (exit=127)"};
+                }
+                return IsolatedProbeOutcome{
+                    IsolatedProbeStatus::Crashed, code, 0, "probe subprocess exited with code " + std::to_string(code)};
+            }
+            if (WIFSIGNALED(wait_status)) {
+                const int sig = WTERMSIG(wait_status);
+                return IsolatedProbeOutcome{
+                    IsolatedProbeStatus::Crashed, 0, sig, "probe subprocess killed by signal " + std::to_string(sig)};
+            }
+            // WIFSTOPPED 等非终态继续等待直至退出或超时。
+        } else if (wr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return IsolatedProbeOutcome{
+                IsolatedProbeStatus::Crashed, -1, 0, "waitpid failed: " + std::string(std::strerror(errno))};
+        }
+
+        if (std::chrono::steady_clock::now() >= deadline) {
+            (void)::kill(child_pid, SIGKILL);
+            for (;;) {
+                const pid_t reap = ::waitpid(child_pid, &wait_status, 0);
+                if (reap == child_pid || (reap < 0 && errno != EINTR)) {
+                    break;
+                }
+            }
+            return IsolatedProbeOutcome{
+                IsolatedProbeStatus::TimedOut,
+                0,
+                SIGKILL,
+                "probe subprocess timed out after " + std::to_string(timeout_ms) + "ms"};
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+#endif
+}
+
 NnapiProbeCache::NnapiProbeCache(std::filesystem::path cache_path)
     : cache_path_(std::move(cache_path)) {}
 
@@ -208,26 +492,58 @@ void NnapiProbeCache::set_cache_path(std::filesystem::path cache_path) {
     cache_path_ = std::move(cache_path);
 }
 
-Result<void> NnapiProbeCache::load_from_disk() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (cache_path_.empty()) {
-        return Result<void>::success();
+NnapiProbeVerdict parse_verdict_json_object(const JsonValue& obj, bool normalize_crash_sentinels) {
+    NnapiProbeVerdict v{};
+    v.probed = true;
+    v.from_cache = true;
+    if (const auto* f = obj.find("enable_nnapi"); f && f->is_bool()) v.enable_nnapi = f->as_bool();
+    if (const auto* f = obj.find("pending_probe"); f && f->is_bool()) v.pending_probe = f->as_bool();
+    if (const auto* f = obj.find("first_run_pending"); f && f->is_bool()) v.first_run_pending = f->as_bool();
+    if (const auto* f = obj.find("first_run_verified"); f && f->is_bool()) v.first_run_verified = f->as_bool();
+    if (const auto* f = obj.find("baseline_ep"); f && f->is_string()) {
+        v.baseline_ep = parse_active_ep(f->as_string(), ActiveExecutionProvider::Xnnpack);
+    }
+    if (const auto* f = obj.find("reason"); f && f->is_string()) v.reason = f->as_string();
+    if (const auto* f = obj.find("fingerprint"); f && f->is_string()) v.fingerprint = f->as_string();
+    if (const auto* f = obj.find("max_abs_diff"); f && f->is_number()) v.max_abs_diff = static_cast<float>(f->as_double());
+    if (const auto* f = obj.find("mask_agreement"); f && f->is_number()) v.mask_agreement = f->as_double();
+    if (const auto* f = obj.find("nnapi_p50_ms"); f && f->is_number()) v.nnapi_p50_ms = f->as_double();
+    if (const auto* f = obj.find("xnnpack_p50_ms"); f && f->is_number()) v.xnnpack_p50_ms = f->as_double();
+    if (const auto* f = obj.find("baseline_p50_ms"); f && f->is_number()) {
+        v.baseline_p50_ms = f->as_double();
+        if (v.xnnpack_p50_ms <= 0.0) {
+            v.xnnpack_p50_ms = v.baseline_p50_ms;
+        }
+    } else {
+        v.baseline_p50_ms = v.xnnpack_p50_ms;
+    }
+    if (normalize_crash_sentinels) {
+        normalize_persisted_crash_sentinels(v);
+    }
+    return v;
+}
+
+Result<JsonValue> read_probe_cache_json_file(const std::filesystem::path& cache_path, bool& out_exists) {
+    out_exists = false;
+    if (cache_path.empty()) {
+        return Result<JsonValue>::success(JsonValue::object());
     }
     std::error_code ec;
-    if (!std::filesystem::exists(cache_path_, ec)) {
+    if (!std::filesystem::exists(cache_path, ec)) {
         if (ec) {
-            return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to stat nnapi probe cache");
+            return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "failed to stat nnapi probe cache");
         }
-        return Result<void>::success();
+        return Result<JsonValue>::success(JsonValue::object());
     }
+    out_exists = true;
     constexpr std::size_t kMaxProbeCacheBytes = 1024u * 1024u;
-    const auto fsize = std::filesystem::file_size(cache_path_, ec);
+    const auto fsize = std::filesystem::file_size(cache_path, ec);
     if (!ec && fsize > kMaxProbeCacheBytes) {
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "nnapi probe cache exceeds 1 MiB limit");
+        return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "nnapi probe cache exceeds 1 MiB limit");
     }
-    std::ifstream ifs(cache_path_, std::ios::binary);
+    std::ifstream ifs(cache_path, std::ios::binary);
     if (!ifs.is_open()) {
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to open nnapi probe cache");
+        return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "failed to open nnapi probe cache");
     }
     std::string raw;
     raw.reserve(static_cast<std::size_t>(std::min<std::uintmax_t>(ec ? 4096u : fsize, kMaxProbeCacheBytes)));
@@ -237,21 +553,37 @@ Result<void> NnapiProbeCache::load_from_disk() {
         const std::streamsize got = ifs.gcount();
         if (got > 0) {
             if (raw.size() + static_cast<std::size_t>(got) > kMaxProbeCacheBytes) {
-                return Result<void>::failure(ErrorCode::StorageIoFailed, "nnapi probe cache exceeds 1 MiB limit");
+                return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "nnapi probe cache exceeds 1 MiB limit");
             }
             raw.append(chunk, static_cast<std::size_t>(got));
         }
     }
     if (ifs.bad()) {
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "failed to read nnapi probe cache");
+        return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "failed to read nnapi probe cache");
     }
     auto parsed = parse_json(raw);
     if (!parsed.ok() || !parsed.value.is_object()) {
         // 损坏缓存隔离留证而非静默清空。
-        std::filesystem::path corrupt_path = cache_path_;
+        std::filesystem::path corrupt_path = cache_path;
         corrupt_path += ".corrupt";
-        std::filesystem::rename(cache_path_, corrupt_path, ec);
-        return Result<void>::failure(ErrorCode::StorageIoFailed, "corrupt nnapi probe cache JSON");
+        std::filesystem::rename(cache_path, corrupt_path, ec);
+        return Result<JsonValue>::failure(ErrorCode::StorageIoFailed, "corrupt nnapi probe cache JSON");
+    }
+    return parsed;
+}
+
+Result<void> NnapiProbeCache::load_from_disk(bool normalize_crash_sentinels) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cache_path_.empty()) {
+        return Result<void>::success();
+    }
+    bool exists = false;
+    auto parsed = read_probe_cache_json_file(cache_path_, exists);
+    if (!parsed.ok()) {
+        return Result<void>::failure(parsed.code, std::move(parsed.error));
+    }
+    if (!exists) {
+        return Result<void>::success();
     }
 
     const auto* entries_v = parsed.value.find("entries");
@@ -263,31 +595,34 @@ Result<void> NnapiProbeCache::load_from_disk() {
         if (!obj.is_object()) {
             continue;
         }
-        NnapiProbeVerdict v{};
-        v.probed = true;
-        v.from_cache = true;
-        if (const auto* f = obj.find("enable_nnapi"); f && f->is_bool()) v.enable_nnapi = f->as_bool();
-        if (const auto* f = obj.find("pending_probe"); f && f->is_bool()) v.pending_probe = f->as_bool();
-        if (const auto* f = obj.find("baseline_ep"); f && f->is_string()) {
-            v.baseline_ep = parse_active_ep(f->as_string(), ActiveExecutionProvider::Xnnpack);
-        }
-        if (const auto* f = obj.find("reason"); f && f->is_string()) v.reason = f->as_string();
-        if (const auto* f = obj.find("fingerprint"); f && f->is_string()) v.fingerprint = f->as_string();
-        if (const auto* f = obj.find("max_abs_diff"); f && f->is_number()) v.max_abs_diff = static_cast<float>(f->as_double());
-        if (const auto* f = obj.find("mask_agreement"); f && f->is_number()) v.mask_agreement = f->as_double();
-        if (const auto* f = obj.find("nnapi_p50_ms"); f && f->is_number()) v.nnapi_p50_ms = f->as_double();
-        if (const auto* f = obj.find("xnnpack_p50_ms"); f && f->is_number()) v.xnnpack_p50_ms = f->as_double();
-        if (const auto* f = obj.find("baseline_p50_ms"); f && f->is_number()) {
-            v.baseline_p50_ms = f->as_double();
-            if (v.xnnpack_p50_ms <= 0.0) {
-                v.xnnpack_p50_ms = v.baseline_p50_ms;
-            }
-        } else {
-            v.baseline_p50_ms = v.xnnpack_p50_ms;
-        }
-        // 重启后若发现上次探针留下的 pending_probe 哨兵（或已标记 probe_crashed），一律判定永久降级防重启死循环。
-        normalize_crashed_sentinel(v);
-        entries_[model_id] = std::move(v);
+        // 重启后若发现上次探针留下的 pending_probe 或首 3 帧真实推理期间留下的 first_run_pending 哨兵，
+        // 一律归一为永久降级（probe_crashed / runtime_crashed），彻底阻断重启死循环。
+        entries_[model_id] = parse_verdict_json_object(obj, normalize_crash_sentinels);
+    }
+    return Result<void>::success();
+}
+
+Result<void> NnapiProbeCache::merge_entry_from_disk(std::string_view model_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cache_path_.empty()) {
+        return Result<void>::success();
+    }
+    bool exists = false;
+    auto parsed = read_probe_cache_json_file(cache_path_, exists);
+    if (!parsed.ok()) {
+        return Result<void>::failure(parsed.code, std::move(parsed.error));
+    }
+    if (!exists) {
+        return Result<void>::success();
+    }
+    const auto* entries_v = parsed.value.find("entries");
+    if (entries_v == nullptr || !entries_v->is_object()) {
+        return Result<void>::success();
+    }
+    const std::string key(model_id);
+    const auto* obj = entries_v->find(key);
+    if (obj != nullptr && obj->is_object()) {
+        entries_[key] = parse_verdict_json_object(*obj, /*normalize_crash_sentinels=*/true);
     }
     return Result<void>::success();
 }
@@ -314,6 +649,8 @@ Result<void> NnapiProbeCache::save_to_disk() const {
         const double base_ms = resolve_baseline_ms(v);
         item.set("enable_nnapi", v.enable_nnapi);
         item.set("pending_probe", v.pending_probe);
+        item.set("first_run_pending", v.first_run_pending);
+        item.set("first_run_verified", v.first_run_verified);
         item.set("baseline_ep", active_ep_to_string(v.baseline_ep));
         item.set("reason", v.reason);
         item.set("fingerprint", v.fingerprint);
@@ -351,7 +688,7 @@ std::optional<NnapiProbeVerdict> NnapiProbeCache::lookup(std::string_view model_
     } else if (copy.xnnpack_p50_ms <= 0.0 && copy.baseline_p50_ms > 0.0) {
         copy.xnnpack_p50_ms = copy.baseline_p50_ms;
     }
-    normalize_crashed_sentinel(copy);
+    normalize_inmemory_verdict(copy);
     return copy;
 }
 
@@ -364,6 +701,8 @@ Result<void> NnapiProbeCache::mark_pending_probe(std::string_view model_id,
     sentinel.enable_nnapi = false;
     sentinel.from_cache = false;
     sentinel.pending_probe = true;
+    sentinel.first_run_pending = false;
+    sentinel.first_run_verified = false;
     sentinel.baseline_ep = baseline_ep;
     sentinel.reason = "pending_probe";
     sentinel.baseline_p50_ms = baseline_p50_ms;
@@ -376,6 +715,115 @@ Result<void> NnapiProbeCache::mark_pending_probe(std::string_view model_id,
             common::LogLevel::Warn,
             "NNAPI 探针防崩溃哨兵落盘失败: model=" + std::string(model_id) +
                 " err=" + sanitize_and_truncate_ep_error(save_res.error));
+    }
+    return save_res;
+}
+
+Result<void> NnapiProbeCache::mark_first_run_pending(std::string_view model_id,
+                                                     std::string_view fingerprint) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string key(model_id);
+        auto& v = entries_[key];
+        if (!fingerprint.empty() && v.fingerprint != fingerprint) {
+            v = NnapiProbeVerdict{};
+            v.fingerprint = std::string(fingerprint);
+        }
+        v.probed = true;
+        v.from_cache = false;
+        v.enable_nnapi = true;
+        v.pending_probe = false;
+        v.first_run_pending = true;
+        v.first_run_verified = false;
+        if (v.reason.empty()) {
+            v.reason = "approved";
+        }
+        if (v.fingerprint.empty()) {
+            v.fingerprint = std::string(fingerprint);
+        }
+    }
+    auto save_res = save_to_disk();
+    if (!save_res.ok()) {
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Warn,
+            "NNAPI 首帧防崩哨兵落盘失败: model=" + std::string(model_id) +
+                " err=" + sanitize_and_truncate_ep_error(save_res.error));
+    }
+    return save_res;
+}
+
+Result<void> NnapiProbeCache::clear_first_run_pending(std::string_view model_id,
+                                                      std::string_view fingerprint) {
+    bool modified = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(std::string(model_id));
+        if (it != entries_.end() &&
+            (fingerprint.empty() || it->second.fingerprint == fingerprint) &&
+            it->second.enable_nnapi) {
+            if (it->second.first_run_pending || !it->second.first_run_verified) {
+                it->second.first_run_pending = false;
+                it->second.first_run_verified = true;
+                modified = true;
+            }
+        }
+    }
+    if (!modified) {
+        return Result<void>::success();
+    }
+    auto save_res = save_to_disk();
+    if (!save_res.ok()) {
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Warn,
+            "NNAPI 首帧防崩哨兵清除落盘失败: model=" + std::string(model_id) +
+                " err=" + sanitize_and_truncate_ep_error(save_res.error));
+    }
+    return save_res;
+}
+
+Result<void> NnapiProbeCache::revert_first_run_pending(std::string_view model_id,
+                                                       std::string_view fingerprint) {
+    bool modified = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(std::string(model_id));
+        if (it != entries_.end() &&
+            (fingerprint.empty() || it->second.fingerprint == fingerprint) &&
+            it->second.first_run_pending) {
+            it->second.first_run_pending = false;
+            modified = true;
+        }
+    }
+    if (!modified) {
+        return Result<void>::success();
+    }
+    return save_to_disk();
+}
+
+Result<void> NnapiProbeCache::record_probe_failure(std::string_view model_id,
+                                                   std::string_view fingerprint,
+                                                   std::string_view reason,
+                                                   ActiveExecutionProvider baseline_ep,
+                                                   double baseline_p50_ms) {
+    NnapiProbeVerdict v{};
+    v.probed = true;
+    v.enable_nnapi = false;
+    v.from_cache = false;
+    v.pending_probe = false;
+    v.first_run_pending = false;
+    v.first_run_verified = false;
+    v.baseline_ep = baseline_ep;
+    v.reason = reason.empty() ? std::string("probe_failed") : std::string(reason);
+    v.baseline_p50_ms = baseline_p50_ms;
+    v.xnnpack_p50_ms = baseline_p50_ms;
+    v.fingerprint = std::string(fingerprint);
+    store(model_id, v);
+    auto save_res = save_to_disk();
+    if (!save_res.ok()) {
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Warn,
+            "NNAPI 探针失败结果落盘失败: model=" + std::string(model_id) +
+                " reason=" + v.reason + " err=" + sanitize_and_truncate_ep_error(save_res.error));
     }
     return save_res;
 }
@@ -396,7 +844,8 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
                                                 const ProbeBackendRunner& nnapi_runner,
                                                 const NnapiProbeConfig& cfg,
                                                 const common::ProtocolEmitter* emitter,
-                                                int mask_num_classes) {
+                                                int mask_num_classes,
+                                                InferenceEp requested_ep) {
     if (auto cached = lookup(model_id, fingerprint); cached.has_value()) {
         return *cached;
     }
@@ -437,7 +886,7 @@ NnapiProbeVerdict NnapiProbeCache::probe_or_get(std::string_view model_id,
             }
         }
         if (emitter != nullptr && emitter->valid()) {
-            ModelDiagnostics::emit_ep_fallback(*emitter, model_id, InferenceEp::Nnapi,
+            ModelDiagnostics::emit_ep_fallback(*emitter, model_id, requested_ep,
                                                verdict.baseline_ep, verdict.reason, &verdict);
         }
         // 人类可读探针日志统一走全局 ModelDiagnostics 日志通道，避免污染调用方传入的纯指标 emitter。
@@ -558,10 +1007,96 @@ void NnapiProbeCache::mark_circuit_demoted(std::string_view model_id,
     v.from_cache = false;
     v.enable_nnapi = false;
     v.pending_probe = false;
+    v.first_run_pending = false;
+    v.first_run_verified = false;
     v.fingerprint = std::string(fingerprint);
     v.reason = reason.empty() ? std::string("circuit_open") : std::string(reason);
     store(model_id, v);
     (void)save_to_disk();
+}
+
+void finalize_isolated_probe_resolution(InferenceEp requested_ep,
+                                        std::string_view model_id,
+                                        NnapiProbeCache& cache,
+                                        const IsolatedProbeOutcome& outcome,
+                                        NnapiEpResolution& res,
+                                        const common::ProtocolEmitter* emitter) {
+    const common::ProtocolEmitter active_emitter =
+        (emitter != nullptr && emitter->valid()) ? *emitter : ModelDiagnostics::instance().emitter_copy();
+
+    auto record_and_fallback = [&](std::string_view reason, std::string_view detail) {
+        (void)cache.record_probe_failure(
+            model_id, res.fingerprint, reason, ActiveExecutionProvider::Xnnpack, 0.0);
+        res.effective_ep = InferenceEp::Xnnpack;
+        res.baseline_ep = ActiveExecutionProvider::Xnnpack;
+        res.baseline_p50_ms = 0.0;
+        res.fallback_reason = std::string(reason);
+        const auto stored = cache.lookup(model_id, res.fingerprint);
+        if (active_emitter.valid()) {
+            ModelDiagnostics::emit_ep_fallback(
+                active_emitter, model_id, requested_ep, ActiveExecutionProvider::Xnnpack, reason,
+                stored.has_value() ? &*stored : nullptr);
+        }
+        std::string msg = "NNAPI 隔离子进程自检回退 XNNPACK: model=" + std::string(model_id) +
+                          " reason=" + std::string(reason);
+        if (outcome.term_signal > 0) {
+            msg += " sig=" + std::to_string(outcome.term_signal);
+        } else if (outcome.exit_code != 0) {
+            msg += " exit=" + std::to_string(outcome.exit_code);
+        }
+        if (!detail.empty()) {
+            const std::string clean = sanitize_and_truncate_ep_error(detail);
+            if (!clean.empty()) {
+                msg += " detail=" + clean;
+            }
+        }
+        ModelDiagnostics::instance().emit_log(common::LogLevel::Warn, msg);
+    };
+
+    switch (outcome.status) {
+    case IsolatedProbeStatus::ExitedOk: {
+        // 单写者模式下父进程已从临时文件合并当前模型条目；若直接调用方让子进程写共享文件，则仅合并该单条目。
+        auto refreshed = cache.lookup(model_id, res.fingerprint);
+        if (!refreshed.has_value()) {
+            (void)cache.merge_entry_from_disk(model_id);
+            refreshed = cache.lookup(model_id, res.fingerprint);
+        }
+        if (!refreshed.has_value()) {
+            record_and_fallback("probe_failed", "isolated probe exited 0 without cache entry");
+            return;
+        }
+        res.baseline_p50_ms = resolve_baseline_ms(*refreshed);
+        res.baseline_ep = refreshed->baseline_ep;
+        res.fallback_reason = refreshed->reason;
+        if (refreshed->enable_nnapi) {
+            res.effective_ep = InferenceEp::Nnapi;
+            res.needs_first_run_guard = !refreshed->first_run_verified;
+            return;
+        }
+        res.effective_ep = InferenceEp::Xnnpack;
+        if (active_emitter.valid()) {
+            ModelDiagnostics::emit_ep_fallback(
+                active_emitter, model_id, requested_ep, refreshed->baseline_ep, refreshed->reason, &*refreshed);
+        }
+        const common::LogLevel lvl =
+            (refreshed->reason == "nnapi_unavailable") ? common::LogLevel::Info : common::LogLevel::Warn;
+        ModelDiagnostics::instance().emit_log(
+            lvl,
+            "NNAPI 隔离子进程自检回退 " + std::string(active_ep_to_upper_string(refreshed->baseline_ep)) +
+                ": model=" + std::string(model_id) + " reason=" + refreshed->reason);
+        return;
+    }
+    case IsolatedProbeStatus::TimedOut:
+        record_and_fallback("probe_timeout", outcome.detail);
+        return;
+    case IsolatedProbeStatus::SpawnFailed:
+        record_and_fallback("probe_spawn_failed", outcome.detail);
+        return;
+    case IsolatedProbeStatus::Crashed:
+    default:
+        record_and_fallback("probe_crashed", outcome.detail);
+        return;
+    }
 }
 
 std::string NnapiProbeCache::make_fingerprint(std::string_view filename,

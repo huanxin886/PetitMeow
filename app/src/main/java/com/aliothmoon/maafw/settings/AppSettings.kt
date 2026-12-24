@@ -13,8 +13,9 @@ import com.aliothmoon.preferences.PrefSchema
  * `UserConfiguration` 是运行配置的聚合根，走 schemaVersion 信封 + 版本不符即重置；
  * 提权后端这类设置不该跟着运行配置一起被重置，所以另起一个 Preferences DataStore
  *
- * 字段一律声明成 String：`@PrefSchema` 生成的 key 按字段类型选 preferencesKey，
- * 枚举与布尔都以文本落盘，改默认值不会让老数据变成非法值（见 [AppSettingsManager] 的解析）
+ * 字段默认声明成 String：`@PrefSchema` 生成的 key 按字段类型选 preferencesKey，
+ * 枚举与多数布尔以文本落盘，改默认值不会让老数据变成非法值（见 [AppSettingsManager] 的解析）；
+ * 仅内部一次性迁移完成标记允许直接使用原生 Boolean。
  */
 @PrefSchema
 data class AppSettings(
@@ -255,11 +256,20 @@ data class AppSettings(
 
     /**
      * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
-     * `"cpu"`（默认：稳定、零冷启探针等待）/ `"nnapi"`（实验性硬件加速，遇崩自动回退 CPU）；
-     * 历史配置 `"auto"` / `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"cpu"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     * `"auto"`（默认：先在隔离子进程中自检 NNAPI 硬件加速，未通过时依次回退 XNNPACK 与 CPU）/
+     * `"cpu"`（稳定兼容，全程跳过硬件探测）/
+     * `"nnapi"`（实验性硬件加速，遇崩自动回退 CPU）；
+     * 历史配置 `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
-    @PrefKey(default = "cpu")
-    val aiInferenceEp: String = "cpu",
+    @PrefKey(default = "auto")
+    val aiInferenceEp: String = "auto",
+
+    /**
+     * 0.4.2 曾将默认推理后端临时切至 CPU；升级至 0.4.3+ 后执行一次性自动恢复至 `"auto"` 的完成标记。
+     * 置 `true` 后用户主动选择的 `"cpu"` 将被永久保留，绝不再被覆盖。属于本机状态标记，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "false")
+    val aiInferenceEpAutoRestoredV043: Boolean = false,
 
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")

@@ -253,7 +253,10 @@ private:
 };
 
 // 按请求 EP 策略、是否允许回退与运行期能力构建 ORT 后端尝试链：
-// Auto / Xnnpack / Ncnn 严禁包含 NNAPI（仅 XNNPACK -> CPU），仅显式 InferenceEp::Nnapi 允许尝试 NNAPI。
+// - Cpu 仅 CPU；
+// - Nnapi 按 NNAPI -> XNNPACK -> CPU（allow_ep_fallback=false 时仅 NNAPI）；
+// - Auto / Xnnpack / Ncnn 在 OrtSession::load_result 层保持 XNNPACK -> CPU
+//   （Auto 的 NNAPI 决策已统一由上层 ModelRegistry + NnapiProbeCache 经隔离子进程裁决后传入 Nnapi 或 Xnnpack）。
 [[nodiscard]] std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
                                                                       bool allow_ep_fallback,
                                                                       bool nnapi_available,

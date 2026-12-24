@@ -12,15 +12,15 @@ namespace petit::perception::onnx {
 namespace {
 
 constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
-    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4},
-    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3},
-    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0},
-    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4},
-    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4},
-    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0},
-    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0},
-    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3},
-    {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5},
+    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4, "input", "logits"},
+    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3, "images", "logits"},
+    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0, "images", "output0"},
+    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4, "input", "logits"},
+    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4, "images", "logits"},
+    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0, "images", "output0"},
+    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0, "images", "output0"},
+    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3, "input", "logits"},
+    {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5, "input", "logits"},
 }};
 
 thread_local FramePerception* tls_active_frame_perception = nullptr;
@@ -249,6 +249,15 @@ const ModelDescriptor& model_descriptor(ModelId id) noexcept {
     return kModelDescriptors[(idx < kActiveModelCount) ? idx : 0u];
 }
 
+std::optional<ModelId> parse_model_id(std::string_view name) noexcept {
+    for (const auto& desc : kModelDescriptors) {
+        if (name == desc.name) {
+            return desc.id;
+        }
+    }
+    return std::nullopt;
+}
+
 std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view action_name,
                                                                bool* out_dual_parallel) {
     if (out_dual_parallel != nullptr) *out_dual_parallel = false;
@@ -323,12 +332,19 @@ bool ModelRegistry::release(ModelId id) noexcept {
     std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
     const bool was_ready = is_model_ready_slot(id);
     reset_model_slot(id);
+    std::string pending_fp;
     {
         std::lock_guard<std::mutex> meta_lock(mutex_);
+        if (first_run_pending_[idx]) {
+            pending_fp = loaded_fingerprints_[idx];
+        }
         clear_slot_metadata_locked(id);
         if (was_ready) {
             ++statuses_[idx].evict_count;
         }
+    }
+    if (!pending_fp.empty()) {
+        revert_first_run_pending_unlocked(id, pending_fp);
     }
     return was_ready;
 }
@@ -358,10 +374,17 @@ std::size_t ModelRegistry::release_idle(double now_s, double idle_ttl_s) noexcep
         }
         if (should_evict) {
             reset_model_slot(id);
+            std::string pending_fp;
             {
                 std::lock_guard<std::mutex> meta_lock(mutex_);
+                if (first_run_pending_[i]) {
+                    pending_fp = loaded_fingerprints_[i];
+                }
                 clear_slot_metadata_locked(id);
                 ++statuses_[i].evict_count;
+            }
+            if (!pending_fp.empty()) {
+                revert_first_run_pending_unlocked(id, pending_fp);
             }
             if (!evicted_names.empty()) evicted_names += ", ";
             evicted_names += model_descriptor(id).name;
@@ -392,10 +415,17 @@ std::size_t ModelRegistry::release_except(std::span<const ModelId> keep) noexcep
             continue;
         }
         reset_model_slot(id);
+        std::string pending_fp;
         {
             std::lock_guard<std::mutex> meta_lock(mutex_);
+            if (first_run_pending_[i]) {
+                pending_fp = loaded_fingerprints_[i];
+            }
             clear_slot_metadata_locked(id);
             ++statuses_[i].evict_count;
+        }
+        if (!pending_fp.empty()) {
+            revert_first_run_pending_unlocked(id, pending_fp);
         }
         if (!evicted_names.empty()) evicted_names += ", ";
         evicted_names += model_descriptor(id).name;

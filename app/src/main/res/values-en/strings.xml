@@ -1808,6 +1808,11 @@
     <string name="map_species_plain">Plain tree</string>
     <string name="map_species_building">Building</string>
     <string name="map_species_landmark">Landmark</string>
+    <string name="map_species_start_point">Task start point</string>
+    <string name="map_msg_start_point_saved">Task start point saved</string>
+    <string name="option_init_start_point_help_title">Navigation Start Point Guide</string>
+    <string name="option_init_start_point_help_cd">View navigation start point guide</string>
+    <string name="option_init_start_point_help_confirm">Got it</string>
     <string name="map_brush_blocked">Blocked</string>
     <string name="map_brush_walkable">Walkable</string>
     <string name="map_layer_section">Layers</string>
@@ -1833,8 +1838,10 @@
     <string name="map_zone_scope_woodcutting">woodcutting</string>
     <string name="map_zone_scope_coastal_fishing">coastal fishing</string>
     <string name="map_zone_scope_river_fishing">river fishing</string>
+    <string name="map_zone_scope_pond_fishing">pond fishing</string>
     <string name="map_zone_scope_bazaar_fishing">bazaar fishing</string>
     <string name="map_zone_scope_coastal_pickup">coastal pickup</string>
+    <string name="map_zone_scope_flower_picking">flower picking</string>
     <string name="map_zone_scope_bug_catch">bug catch</string>
     <string name="map_zone_scope_tongs">tongs</string>
     <string name="map_zone_scope_npc_chat">NPC chat</string>
@@ -2426,8 +2433,9 @@
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_ep_title">Inference</string>
-    <string name="settings_ai_ep_desc">Uses CPU inference by default (stable, zero cold-start probe delay); NNAPI is experimental hardware acceleration and some vendor drivers may crash (auto-falls back to CPU on crash)</string>
-    <string name="settings_ai_ep_cpu">CPU (Recommended, Default)</string>
+    <string name="settings_ai_ep_desc">Auto mode probes NNAPI hardware acceleration in an isolated subprocess first (crashes never affect the main process), falling back to XNNPACK then CPU if it fails; CPU mode skips hardware probing entirely</string>
+    <string name="settings_ai_ep_auto">Auto (Recommended, Default)</string>
+    <string name="settings_ai_ep_cpu">CPU (Stable Compatibility)</string>
     <string name="settings_ai_ep_nnapi">NNAPI (Experimental HW Accel)</string>
     <string name="settings_ai_threads_title">Inference Thread Cap</string>
     <string name="settings_ai_threads_summary">Detected %1$d cores · Cap %2$d (≤50%%)</string>

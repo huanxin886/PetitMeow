@@ -189,7 +189,7 @@ class ResetAllDefaultsUseCaseTest {
             assertFalse(settings.telemetryEnabled.value)
             assertFalse(settings.telemetryAttachScreenshots.value)
             assertEquals(0, settings.aiInferenceThreads.value)
-            assertEquals(InferenceEp.CPU, settings.aiInferenceEp.value)
+            assertEquals(InferenceEp.AUTO, settings.aiInferenceEp.value)
             assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
             assertFalse(settings.fishDetLutEnabled.value)
             assertFalse(settings.experimentalTasksEnabled.value)

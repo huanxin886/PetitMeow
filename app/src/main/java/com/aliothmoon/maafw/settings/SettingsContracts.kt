@@ -78,7 +78,7 @@ data class InferenceSettingsUiState(
     val maxAllowedThreads: Int = 1,
     /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
-    val inferenceEp: InferenceEp = InferenceEp.CPU,
+    val inferenceEp: InferenceEp = InferenceEp.AUTO,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
 ) {

@@ -1,11 +1,19 @@
 #include "petit/perception/onnx/model_registry.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <utility>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
@@ -40,40 +48,6 @@ std::vector<float> make_deterministic_probe_input(const std::vector<int64_t>& sh
     return buf;
 }
 
-const char* output_tensor_name_for_model(ModelId id) noexcept {
-    switch (id) {
-    case ModelId::FishDet:
-    case ModelId::BeachcombingDet:
-    case ModelId::BeachcombingDetCrop:
-        return "output0";
-    case ModelId::ReticleCls:
-    case ModelId::CoastalSeg:
-    case ModelId::InlandSeg:
-    case ModelId::BeachSeg:
-    case ModelId::ChopTileSeg:
-    case ModelId::ChopViewgenSeg:
-    default:
-        return "logits";
-    }
-}
-
-const char* default_input_name_for_model(ModelId id) noexcept {
-    switch (id) {
-    case ModelId::ReticleCls:
-    case ModelId::InlandSeg:
-    case ModelId::ChopTileSeg:
-    case ModelId::ChopViewgenSeg:
-        return "input";
-    case ModelId::CoastalSeg:
-    case ModelId::BeachSeg:
-    case ModelId::FishDet:
-    case ModelId::BeachcombingDet:
-    case ModelId::BeachcombingDetCrop:
-    default:
-        return "images";
-    }
-}
-
 template <ModelId Id>
 void dispatch_session_outcome(void* ctx, bool ok, double elapsed_ms) {
     if (ctx != nullptr) {
@@ -95,6 +69,40 @@ std::string format_ms_1(double ms) {
     const double safe = (std::isfinite(ms) && ms > 0.0) ? ms : 0.0;
     std::snprintf(buf, sizeof(buf), "%.1f", safe);
     return std::string(buf);
+}
+
+std::uint64_t current_process_pid_u64() noexcept {
+#if defined(_WIN32)
+    return static_cast<std::uint64_t>(::_getpid());
+#else
+    return static_cast<std::uint64_t>(::getpid());
+#endif
+}
+
+std::filesystem::path make_ephemeral_probe_cache_path(const std::filesystem::path& shared_cache_path,
+                                                      std::string_view model_id) {
+    static std::atomic<std::uint64_t> probe_seq{0};
+    std::filesystem::path base_dir;
+    if (!shared_cache_path.empty()) {
+        base_dir = shared_cache_path.parent_path();
+        if (base_dir.empty()) {
+            base_dir = std::filesystem::path(".");
+        }
+    } else {
+        std::error_code tec;
+        base_dir = std::filesystem::temp_directory_path(tec);
+        if (tec) {
+            base_dir.clear();
+        }
+    }
+    if (base_dir.empty()) {
+        return {};
+    }
+    const std::uint64_t pid = current_process_pid_u64();
+    const std::uint64_t seq = probe_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    return base_dir / ("petit_nnapi_probe_tmp_" + std::to_string(pid) + "_" + std::to_string(seq) + "_" +
+                       std::string(model_id) + "_" + std::to_string(stamp) + ".json");
 }
 
 } // namespace
@@ -245,7 +253,24 @@ void ModelRegistry::clear_slot_metadata_locked(ModelId id) noexcept {
     statuses_[idx].load_error.clear();
     loaded_paths_[idx].clear();
     loaded_fingerprints_[idx].clear();
+    first_run_pending_[idx] = false;
+    first_run_success_streak_[idx] = 0;
     breakers_[idx].reset();
+}
+
+void ModelRegistry::revert_first_run_pending_unlocked(ModelId id, std::string_view fp) noexcept {
+    if (fp.empty()) {
+        return;
+    }
+    try {
+        (void)nnapi_cache_.revert_first_run_pending(model_descriptor(id).name, fp);
+    } catch (...) {
+    }
+}
+
+void ModelRegistry::set_isolated_nnapi_probe_hook(IsolatedNnapiProbeHook hook) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    isolated_probe_hook_ = std::move(hook);
 }
 
 bool ModelRegistry::is_model_ready_slot(ModelId id) const noexcept {
@@ -443,13 +468,20 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
                                  " 不可用(" + primary.fallback_reason + ")，已回退 " + primary.filename);
     }
 
-    // 决定最终执行后端（严格位于 mutex_ 外）：仅显式请求 InferenceEp::Nnapi 时进入缓存前置决策与探针门禁；
-    // Auto / Xnnpack / Cpu / Ncnn 一律跳过 rt.nnapi_available()，杜绝默认路径触碰 libneuralnetworks.so。
+    // 决定最终执行后端（严格位于 mutex_ 外）：Auto 与显式 Nnapi 进入缓存前置 + 隔离子进程探针决策；
+    // 缓存未命中且存在隔离子进程执行器时，父进程绝不提前调用 rt.nnapi_available()，杜绝主进程 dlopen 崩溃；
+    // Cpu / Xnnpack / Ncnn 直接短路跳过。
     auto choose_effective_ep = [&](const std::filesystem::path& model_path,
                                    std::string_view fname,
                                    double& out_probe_ms) -> NnapiEpResolution {
         out_probe_ms = 0.0;
         const auto& rt = OrtRuntime::instance();
+        const auto emitter = ModelDiagnostics::instance().emitter_copy();
+        IsolatedNnapiProbeHook inst_hook;
+        {
+            std::lock_guard<std::mutex> meta_lock(mutex_);
+            inst_hook = isolated_probe_hook_;
+        }
         return resolve_nnapi_ep_with_cache(
             cfg_snap.inference_ep,
             desc.name,
@@ -460,68 +492,83 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             },
             [&]() { return rt.nnapi_available(); },
             [&](std::string_view fp) -> NnapiProbeVerdict {
-                const auto emitter = ModelDiagnostics::instance().emitter_copy();
-                // 缓存未命中时对基线与 NNAPI 各仅建 1 个临时会话并复用跑完 warmup + iters：
-                // - NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强检 using_nnapi()）；
-                // - 基线会话记录真实 active_ep（CPU 或 XNNPACK），跑完即释放再建 NNAPI，防双会话峰值内存并存。
-                const int probe_total_runs =
-                    std::max(0, cfg_snap.nnapi_probe.probe_warmup) + std::max(1, cfg_snap.nnapi_probe.probe_iters);
-                struct ProbeSessionBundle {
-                    OrtSession session;
-                    std::vector<int64_t> in_shape;
-                    std::vector<float> input;
-                    std::string in_name;
-                };
-                auto probe_runner = [&](InferenceEp target_ep) -> ProbeBackendRunner {
-                    return make_reused_probe_runner<ProbeSessionBundle>(
-                        probe_total_runs,
-                        [model_path, target_threads, target_ep, id](ProbeSessionBundle& b) -> Result<void> {
-                            auto lr = b.session.load_result(
-                                model_path, target_threads, target_ep, 0u, target_ep != InferenceEp::Nnapi);
-                            if (!lr.ok()) return lr;
-                            if (target_ep == InferenceEp::Nnapi && !b.session.using_nnapi()) {
-                                return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi fell back during probe");
-                            }
-                            b.in_shape = b.session.input_shape(0);
-                            b.input = make_deterministic_probe_input(b.in_shape);
-                            if (b.input.empty()) {
-                                return Result<void>::failure(ErrorCode::ModelShapeMismatch, "dynamic or empty input shape");
-                            }
-                            b.in_name = b.session.input_name(0);
-                            if (b.in_name.empty()) b.in_name = default_input_name_for_model(id);
-                            return Result<void>::success();
-                        },
-                        [id](ProbeSessionBundle& b) -> Result<ProbeRunOutput> {
-                            ProbeRunOutput out{};
-                            out.active_ep = b.session.active_ep();
-                            auto rr = b.session.run_float_into_result(
-                                b.in_name.c_str(), b.input.data(), b.in_shape,
-                                output_tensor_name_for_model(id), out.tensor, out.shape, &out.elapsed_ms);
-                            return rr.ok() ? Result<ProbeRunOutput>::success(std::move(out))
-                                           : Result<ProbeRunOutput>::failure(rr.code, rr.error);
-                        },
-                        [](ProbeSessionBundle& b) noexcept {
-                            b.session.reset(); b.input.clear(); b.in_shape.clear(); b.in_name.clear();
-                        });
-                };
-
                 const std::string probe_tag = common::normalize_op_tag(std::string("probe_") + desc.name, "model_probe");
                 const auto probe_t0 = std::chrono::steady_clock::now();
                 NnapiProbeVerdict verdict{};
                 {
                     common::ScopedOpSpan probe_span(common::OpCategory::ModelLoad, probe_tag);
-                    verdict = nnapi_cache_.probe_or_get(
-                        desc.name, fp,
-                        probe_runner(InferenceEp::Xnnpack),
-                        probe_runner(InferenceEp::Nnapi),
-                        cfg_snap.nnapi_probe, &emitter, desc.mask_num_classes);
+                    verdict = run_inprocess_nnapi_probe_for_model(
+                        id, model_path, target_threads, fp, nnapi_cache_, cfg_snap.nnapi_probe, &emitter,
+                        cfg_snap.inference_ep);
                     probe_span.set_inference_meta(
                         verdict.enable_nnapi ? "NNAPI" : upper_ep_tag(verdict.baseline_ep), /*cold=*/true);
                 }
                 out_probe_ms =
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe_t0).count();
                 return verdict;
-            });
+            },
+            [&](std::string_view fp) -> IsolatedProbeOutcome {
+                // 串行化冷探针阶段并执行 Single-Writer 隔离：子进程只写专属临时文件，
+                // 父进程在子进程退出后仅合并当前 model_id 条目并统一原子落盘，彻底消除跨进程 Lost Update。
+                std::lock_guard<std::mutex> probe_lock(nnapi_probe_mutex_);
+                if (nnapi_cache_.lookup(desc.name, fp).has_value()) {
+                    return IsolatedProbeOutcome{IsolatedProbeStatus::ExitedOk, 0, 0, {}};
+                }
+                const std::filesystem::path ephem_cache =
+                    make_ephemeral_probe_cache_path(nnapi_cache_.cache_path(), desc.name);
+                if (ephem_cache.empty()) {
+                    return IsolatedProbeOutcome{};
+                }
+                struct EphemCleanupGuard {
+                    std::filesystem::path path;
+                    ~EphemCleanupGuard() noexcept {
+                        if (path.empty()) return;
+                        std::error_code rec;
+                        std::filesystem::remove(path, rec);
+                        std::filesystem::path tmp_sidecar = path;
+                        tmp_sidecar += ".tmp";
+                        std::filesystem::remove(tmp_sidecar, rec);
+                    }
+                } ephem_guard{ephem_cache};
+
+                IsolatedNnapiProbeHook active_hook = inst_hook ? inst_hook : get_process_isolated_nnapi_probe_hook();
+                IsolatedNnapiProbeRequest req{};
+                req.model_id = desc.name;
+                req.model_path = model_path;
+                req.threads = target_threads;
+                req.cache_path = ephem_cache;
+                req.fingerprint = std::string(fp);
+                req.timeout_ms = kDefaultIsolatedNnapiProbeTimeoutMs;
+
+                const std::string probe_tag =
+                    common::normalize_op_tag(std::string("probe_") + desc.name, "model_probe");
+                const auto probe_t0 = std::chrono::steady_clock::now();
+                IsolatedProbeOutcome outcome{};
+                {
+                    common::ScopedOpSpan probe_span(common::OpCategory::ModelLoad, probe_tag);
+                    outcome = active_hook ? active_hook(req) : run_isolated_nnapi_probe_subprocess(req);
+                    if (outcome.status != IsolatedProbeStatus::NotAvailable) {
+                        probe_span.set_inference_meta(
+                            outcome.status == IsolatedProbeStatus::ExitedOk ? "NNAPI_SUBPROC" : "XNNPACK",
+                            /*cold=*/true);
+                    }
+                }
+                if (outcome.status == IsolatedProbeStatus::ExitedOk) {
+                    NnapiProbeCache tmp_cache(ephem_cache);
+                    if (tmp_cache.load_from_disk(/*normalize_crash_sentinels=*/false).ok()) {
+                        if (const auto v = tmp_cache.lookup(desc.name, fp); v.has_value()) {
+                            nnapi_cache_.store(desc.name, *v);
+                            (void)nnapi_cache_.save_to_disk();
+                        }
+                    }
+                }
+                if (outcome.status != IsolatedProbeStatus::NotAvailable) {
+                    out_probe_ms =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe_t0).count();
+                }
+                return outcome;
+            },
+            &emitter);
     };
 
     double total_probe_ms = 0.0;
@@ -531,18 +578,32 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         double probe_ms = 0.0;
         NnapiEpResolution ep_res = choose_effective_ep(variant.path, variant.filename, probe_ms);
         total_probe_ms += probe_ms;
+        // 实机首帧防崩哨兵：仅对首次刚 approved、尚未验证满 3 帧的指纹在加载/首帧推理前原子落盘一次，
+        // 避免热路径反复写盘；若加载期间厂商驱动崩溃，下次重启直接归一为 runtime_crashed 永久降级。
+        bool marked_first_run_pending = false;
+        if (ep_res.effective_ep == InferenceEp::Nnapi && ep_res.needs_first_run_guard && !ep_res.fingerprint.empty()) {
+            (void)nnapi_cache_.mark_first_run_pending(desc.name, ep_res.fingerprint);
+            marked_first_run_pending = true;
+        }
         std::string load_err;
         ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Cpu;
         const auto session_t0 = std::chrono::steady_clock::now();
         if (!load_model_path_unlocked(id, variant.path, target_threads, ep_res.effective_ep, &load_err, &actual_ep)) {
+            if (marked_first_run_pending) {
+                revert_first_run_pending_unlocked(id, ep_res.fingerprint);
+            }
             if (ep_res.emit_unavailable_fallback && !is_fallback_variant) {
                 const auto emitter = ModelDiagnostics::instance().emitter_copy();
-                ModelDiagnostics::emit_ep_fallback(emitter, desc.name, InferenceEp::Nnapi,
+                ModelDiagnostics::emit_ep_fallback(emitter, desc.name, cfg_snap.inference_ep,
                                                    ActiveExecutionProvider::Cpu, "nnapi_unavailable");
             }
             if (!err_accum.empty()) err_accum += "; ";
             err_accum += (is_fallback_variant ? ("fallback(" + variant.filename + "): ") : std::string{}) + load_err;
             return false;
+        }
+        if (marked_first_run_pending && actual_ep != ActiveExecutionProvider::Nnapi) {
+            revert_first_run_pending_unlocked(id, ep_res.fingerprint);
+            marked_first_run_pending = false;
         }
         const double session_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - session_t0).count();
@@ -576,6 +637,8 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             statuses_[idx] = st;
             loaded_paths_[idx] = variant.path;
             loaded_fingerprints_[idx] = std::move(ep_res.fingerprint);
+            first_run_pending_[idx] = marked_first_run_pending;
+            first_run_success_streak_[idx] = 0;
             const double slow_limit = std::max(cfg_snap.nnapi_probe.circuit_slow_floor_ms,
                                                ep_res.baseline_p50_ms * cfg_snap.nnapi_probe.circuit_slow_multiplier);
             breakers_[idx].configure(cfg_snap.nnapi_probe.circuit_failure_threshold,
@@ -592,7 +655,7 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         telem.nnapi_probe_hit_cache = ep_res.probe_hit_cache;
         const auto emitter = ModelDiagnostics::instance().emitter_copy();
         if (ep_res.emit_unavailable_fallback) {
-            ModelDiagnostics::emit_ep_fallback(emitter, desc.name, InferenceEp::Nnapi,
+            ModelDiagnostics::emit_ep_fallback(emitter, desc.name, cfg_snap.inference_ep,
                                                actual_ep, "nnapi_unavailable");
         }
         ModelDiagnostics::emit_ep_summary(emitter, desc.name, cfg_snap.inference_ep, actual_ep,
@@ -677,6 +740,9 @@ bool ModelRegistry::record_runtime_outcome(ModelId id, bool ok, double elapsed_m
         clk_ctx = clock_ctx_;
     }
     const double touched_now_s = need_touch ? ((clk_fn != nullptr) ? clk_fn(clk_ctx) : steady_now_s()) : 0.0;
+    bool should_clear_first_run = false;
+    std::string first_run_fp;
+    bool tripped = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // 全后端推理自动刷新 last_used_s，防止长任务运行超过 idle_ttl_s 后被 release_idle 误卸载。
@@ -686,15 +752,37 @@ bool ModelRegistry::record_runtime_outcome(ModelId id, bool ok, double elapsed_m
         if (statuses_[idx].active_ep != ActiveExecutionProvider::Nnapi) {
             return false;
         }
-        if (!breakers_[idx].record_outcome(ok, elapsed_ms, &trip_reason)) {
-            return false;
+        tripped = breakers_[idx].record_outcome(ok, elapsed_ms, &trip_reason);
+        if (tripped) {
+            first_run_pending_[idx] = false;
+            first_run_success_streak_[idx] = 0;
+            count = (trip_reason == "consecutive_infer_errors")
+                        ? breakers_[idx].consecutive_failures()
+                        : breakers_[idx].consecutive_slow();
+            fp = loaded_fingerprints_[idx];
+            reload_path = loaded_paths_[idx];
+            reload_threads = std::max(1, statuses_[idx].intra_threads);
+        } else if (first_run_pending_[idx]) {
+            if (ok) {
+                ++first_run_success_streak_[idx];
+                if (first_run_success_streak_[idx] >= kNnapiFirstRunVerifyFrames) {
+                    first_run_pending_[idx] = false;
+                    first_run_success_streak_[idx] = 0;
+                    should_clear_first_run = true;
+                    first_run_fp = loaded_fingerprints_[idx];
+                }
+            } else {
+                first_run_success_streak_[idx] = 0;
+            }
         }
-        count = (trip_reason == "consecutive_infer_errors")
-                    ? breakers_[idx].consecutive_failures()
-                    : breakers_[idx].consecutive_slow();
-        fp = loaded_fingerprints_[idx];
-        reload_path = loaded_paths_[idx];
-        reload_threads = std::max(1, statuses_[idx].intra_threads);
+    }
+
+    if (!tripped) {
+        // 严格在 mutex_ 外落盘清除首帧防崩哨兵，避免磁盘 I/O 阻塞并发只读状态查询。
+        if (should_clear_first_run && !first_run_fp.empty()) {
+            (void)nnapi_cache_.clear_first_run_pending(model_descriptor(id).name, first_run_fp);
+        }
+        return false;
     }
 
     // 写盘降级记录与重载 XNNPACK 严格在 mutex_ 之外（仅持本模型 load_mutexes_[idx]），持锁后二次校验防 TOCTOU。
@@ -772,16 +860,195 @@ void ModelRegistry::set_nnapi_runtime_state_for_tests(ModelId id,
                                                       std::string fingerprint,
                                                       int failure_threshold,
                                                       int slow_threshold,
-                                                      double slow_limit_ms) {
+                                                      double slow_limit_ms,
+                                                      bool mark_first_run_pending) {
     const std::size_t idx = model_id_index(id);
     std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
+    if (mark_first_run_pending && !fingerprint.empty()) {
+        (void)nnapi_cache_.mark_first_run_pending(model_descriptor(id).name, fingerprint);
+    }
     std::lock_guard<std::mutex> meta_lock(mutex_);
     statuses_[idx].active_ep = ActiveExecutionProvider::Nnapi;
     statuses_[idx].intra_threads = std::max(1, statuses_[idx].intra_threads);
     loaded_paths_[idx] = reload_path;
     loaded_fingerprints_[idx] = std::move(fingerprint);
+    first_run_pending_[idx] = mark_first_run_pending;
+    first_run_success_streak_[idx] = 0;
     breakers_[idx].configure(failure_threshold, slow_threshold, slow_limit_ms);
     breakers_[idx].reset();
+}
+
+NnapiProbeVerdict run_inprocess_nnapi_probe_for_model(ModelId id,
+                                                      const std::filesystem::path& model_path,
+                                                      int intra_threads,
+                                                      std::string_view fingerprint,
+                                                      NnapiProbeCache& cache,
+                                                      const NnapiProbeConfig& cfg,
+                                                      const common::ProtocolEmitter* emitter,
+                                                      InferenceEp requested_ep) {
+    const ModelDescriptor& desc = model_descriptor(id);
+    const int safe_threads = std::max(1, intra_threads);
+    const int probe_total_runs = std::max(0, cfg.probe_warmup) + std::max(1, cfg.probe_iters);
+
+    // 缓存未命中时对基线与 NNAPI 各仅建 1 个临时会话并复用跑完 warmup + iters：
+    // - NNAPI 探针严禁静默回退（allow_ep_fallback=false + 强检 using_nnapi()）；
+    // - 基线会话允许 XNNPACK -> CPU 并记录真实 active_ep，跑完即释放再建 NNAPI，防双会话峰值内存并存。
+    struct ProbeSessionBundle {
+        OrtSession session;
+        std::vector<int64_t> in_shape;
+        std::vector<float> input;
+        std::string in_name;
+    };
+
+    auto probe_runner = [&](InferenceEp target_ep) -> ProbeBackendRunner {
+        return make_reused_probe_runner<ProbeSessionBundle>(
+            probe_total_runs,
+            [model_path, safe_threads, target_ep, &desc](ProbeSessionBundle& b) -> Result<void> {
+                auto lr = b.session.load_result(
+                    model_path, safe_threads, target_ep, 0u, target_ep != InferenceEp::Nnapi);
+                if (!lr.ok()) {
+                    return lr;
+                }
+                if (target_ep == InferenceEp::Nnapi && !b.session.using_nnapi()) {
+                    return Result<void>::failure(ErrorCode::ModelEpFallback, "nnapi fell back during probe");
+                }
+                b.in_shape = b.session.input_shape(0);
+                b.input = make_deterministic_probe_input(b.in_shape);
+                if (b.input.empty()) {
+                    return Result<void>::failure(ErrorCode::ModelShapeMismatch, "dynamic or empty input shape");
+                }
+                b.in_name = b.session.input_name(0);
+                if (b.in_name.empty()) {
+                    b.in_name = desc.default_input_name;
+                }
+                return Result<void>::success();
+            },
+            [&desc](ProbeSessionBundle& b) -> Result<ProbeRunOutput> {
+                ProbeRunOutput out{};
+                out.active_ep = b.session.active_ep();
+                auto rr = b.session.run_float_into_result(
+                    b.in_name.c_str(), b.input.data(), b.in_shape,
+                    desc.output_tensor_name, out.tensor, out.shape, &out.elapsed_ms);
+                return rr.ok() ? Result<ProbeRunOutput>::success(std::move(out))
+                               : Result<ProbeRunOutput>::failure(rr.code, rr.error);
+            },
+            [](ProbeSessionBundle& b) noexcept {
+                b.session.reset();
+                b.input.clear();
+                b.in_shape.clear();
+                b.in_name.clear();
+            });
+    };
+
+    return cache.probe_or_get(
+        desc.name,
+        fingerprint,
+        probe_runner(InferenceEp::Xnnpack),
+        probe_runner(InferenceEp::Nnapi),
+        cfg,
+        emitter,
+        desc.mask_num_classes,
+        requested_ep);
+}
+
+int run_nnapi_probe_cli(int argc, char** argv) {
+    if (argc < 2 || argv == nullptr || argv[1] == nullptr || std::string_view(argv[1]) != "--probe-nnapi") {
+        std::fprintf(stderr,
+                     "usage: --probe-nnapi --model-id <name> --model-path <path> "
+                     "[--threads <N>] --cache-path <path> [--fingerprint <fp>]\n");
+        return 2;
+    }
+
+    std::string model_id_str;
+    std::filesystem::path model_path;
+    std::filesystem::path cache_path;
+    std::string fingerprint;
+    int threads = 1;
+
+    for (int i = 2; i < argc; ++i) {
+        if (argv[i] == nullptr) {
+            return 2;
+        }
+        const std::string_view arg(argv[i]);
+        auto next_val = [&](std::string_view opt) -> const char* {
+            if (i + 1 >= argc || argv[i + 1] == nullptr || argv[i + 1][0] == '\0') {
+                std::fprintf(stderr, "[probe-nnapi] missing value for %.*s\n",
+                             static_cast<int>(opt.size()), opt.data());
+                return nullptr;
+            }
+            return argv[++i];
+        };
+
+        if (arg == "--model-id") {
+            const char* v = next_val(arg);
+            if (v == nullptr) return 2;
+            model_id_str = v;
+        } else if (arg == "--model-path") {
+            const char* v = next_val(arg);
+            if (v == nullptr) return 2;
+            model_path = std::filesystem::path(v);
+        } else if (arg == "--threads") {
+            const char* v = next_val(arg);
+            if (v == nullptr) return 2;
+            char* end = nullptr;
+            const long parsed = std::strtol(v, &end, 10);
+            if (end == v || *end != '\0' || parsed <= 0 || parsed > 64) {
+                std::fprintf(stderr, "[probe-nnapi] invalid --threads value: %s\n", v);
+                return 2;
+            }
+            threads = static_cast<int>(parsed);
+        } else if (arg == "--cache-path") {
+            const char* v = next_val(arg);
+            if (v == nullptr) return 2;
+            cache_path = std::filesystem::path(v);
+        } else if (arg == "--fingerprint") {
+            const char* v = next_val(arg);
+            if (v == nullptr) return 2;
+            fingerprint = v;
+        } else {
+            std::fprintf(stderr, "[probe-nnapi] unknown argument: %.*s\n",
+                         static_cast<int>(arg.size()), arg.data());
+            return 2;
+        }
+    }
+
+    const auto parsed_id = parse_model_id(model_id_str);
+    if (!parsed_id.has_value() || model_path.empty() || cache_path.empty()) {
+        std::fprintf(stderr,
+                     "[probe-nnapi] required args missing or unknown model_id='%s'\n",
+                     model_id_str.c_str());
+        return 2;
+    }
+
+    const ModelDescriptor& desc = model_descriptor(*parsed_id);
+    const auto& rt = OrtRuntime::instance();
+    if (fingerprint.empty()) {
+        const auto file_desc = inspect_onnx_model_descriptor(model_path);
+        const auto u8name = model_path.filename().u8string();
+        const std::string fname(u8name.begin(), u8name.end());
+        fingerprint = NnapiProbeCache::make_fingerprint(fname, file_desc.size_bytes, rt.version_string());
+    }
+
+    NnapiProbeCache cache(cache_path);
+    // 子进程读写共享缓存时保留父进程中其他活跃模型的 first_run_pending，避免多模型连续加载互相误杀。
+    (void)cache.load_from_disk(/*normalize_crash_sentinels=*/false);
+    if (cache.lookup(desc.name, fingerprint).has_value()) {
+        return 0;
+    }
+
+    if (!rt.nnapi_available()) {
+        const auto save_res = cache.record_probe_failure(
+            desc.name, fingerprint, "nnapi_unavailable", ActiveExecutionProvider::Xnnpack, 0.0);
+        if (!save_res.ok()) {
+            std::fprintf(stderr, "[probe-nnapi] failed to write cache: %s\n", save_res.error.c_str());
+            return 1;
+        }
+        return 0;
+    }
+
+    (void)run_inprocess_nnapi_probe_for_model(
+        *parsed_id, model_path, threads, fingerprint, cache, NnapiProbeConfig{}, nullptr);
+    return 0;
 }
 
 } // namespace petit::perception::onnx

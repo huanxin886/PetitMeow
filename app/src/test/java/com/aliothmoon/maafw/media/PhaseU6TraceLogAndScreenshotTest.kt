@@ -749,7 +749,7 @@ class PhaseU6TraceLogAndScreenshotTest {
         every { updateChannel } returns MutableStateFlow(com.aliothmoon.maafw.update.UpdateChannel.STABLE)
         every { runMode } returns MutableStateFlow(RunMode.BACKGROUND)
         every { resolutionPreset } returns MutableStateFlow(com.aliothmoon.maafw.runner.ResolutionPresets.builtIn.first())
-        every { aiInferenceEp } returns MutableStateFlow(com.aliothmoon.maafw.runner.InferenceEp.CPU)
+        every { aiInferenceEp } returns MutableStateFlow(com.aliothmoon.maafw.runner.InferenceEp.AUTO)
     }
 
     private class FakeRunnerPort : RunnerPort {

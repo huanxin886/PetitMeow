@@ -298,7 +298,7 @@ interface AppSettingsGateway {
         private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
-        private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.CPU)
+        private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.AUTO)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)

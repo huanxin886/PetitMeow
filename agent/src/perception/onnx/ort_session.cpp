@@ -690,7 +690,8 @@ std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
                                                         bool xnnpack_disabled) {
     // - allow_ep_fallback == false 时严格仅尝试指定后端（用于 NNAPI 探针，严禁静默回退自比）；
     // - allow_ep_fallback == true 时：Cpu 仅 CPU；Nnapi 按 NNAPI -> XNNPACK -> CPU；
-    //   Auto / Xnnpack / Ncnn 均按 XNNPACK -> CPU（严禁包含 NNAPI）。
+    //   Auto / Xnnpack / Ncnn 在 OrtSession::load_result 层均按 XNNPACK -> CPU
+    //   （Auto 的 NNAPI 决策已统一由上层 ModelRegistry + NnapiProbeCache 经隔离子进程裁决后传入 Nnapi 或 Xnnpack）。
     if (ep == InferenceEp::Cpu) {
         return {ActiveExecutionProvider::Cpu};
     }
@@ -932,8 +933,9 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         return next;
     };
 
-    // 构建后端尝试链：仅显式 InferenceEp::Nnapi 允许查询 runtime.nnapi_available()，
-    // Auto / Xnnpack / Cpu / Ncnn 绝不触发 NNAPI 硬件探测，XNNPACK 不可用时干净落地 CPU。
+    // 构建后端尝试链：仅当上层显式传入 InferenceEp::Nnapi 时才在本层查询 runtime.nnapi_available()；
+    // Auto 的 NNAPI 决策已统一由上层 ModelRegistry + NnapiProbeCache 隔离子进程裁决并转换为 Nnapi / Xnnpack，
+    // 直接传入 Auto / Xnnpack / Cpu / Ncnn 时保持 XNNPACK -> CPU（Cpu 仅 CPU）干净落地。
     const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
     const bool nnapi_ready = (ep == InferenceEp::Nnapi) && runtime.nnapi_available();
     const std::vector<ActiveExecutionProvider> ep_chain =

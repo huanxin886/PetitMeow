@@ -17,7 +17,8 @@ class AppSettingsDefaultsAndExportTest {
     fun `inference settings default to auto threads and auto per-model precision`() {
         val defaults = AppSettings()
         assertEquals("0", defaults.aiInferenceThreads)
-        assertEquals("cpu", defaults.aiInferenceEp)
+        assertEquals("auto", defaults.aiInferenceEp)
+        assertFalse(defaults.aiInferenceEpAutoRestoredV043)
         assertEquals("auto", defaults.aiPrecisionCoastalSeg)
         assertEquals("auto", defaults.aiPrecisionFishDet)
         assertEquals("auto", defaults.aiPrecisionReticleCls)
@@ -54,6 +55,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "aiInferenceEp is hardware-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.aiInferenceEp.name in portableKeys,
+        )
+        assertFalse(
+            "aiInferenceEpAutoRestoredV043 is a local migration flag and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.aiInferenceEpAutoRestoredV043.name in portableKeys,
         )
         assertFalse(AppSettingsSchema.aiPrecisionCoastalSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionFishDet.name in portableKeys)
@@ -212,34 +217,81 @@ class AppSettingsDefaultsAndExportTest {
         gateway.setAutoFetchAnnouncements(false)
         assertFalse(gateway.autoFetchAnnouncements.value)
         gateway.resetAllDefaults()
-        assertEquals(InferenceEp.CPU, gateway.aiInferenceEp.value)
+        assertEquals(InferenceEp.AUTO, gateway.aiInferenceEp.value)
         assertTrue(gateway.volumeKeyEmergencyStop.value)
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
         assertTrue(gateway.autoFetchAnnouncements.value)
     }
 
     @Test
-    fun `aiInferenceEp defaults to cpu, exposes only CPU and NNAPI, and self-heals legacy values`() {
-        assertEquals("cpu", AppSettings().aiInferenceEp)
-        assertEquals(listOf(InferenceEp.CPU, InferenceEp.NNAPI), InferenceEp.SELECTABLE_OPTIONS)
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(null))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(""))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("auto"))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("xnnpack"))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("ncnn"))
+    fun `aiInferenceEp defaults to auto, exposes AUTO CPU NNAPI, self-heals retired values, and runs one-shot v042 CPU to AUTO restore`() {
+        assertEquals("auto", AppSettings().aiInferenceEp)
+        assertFalse(AppSettings().aiInferenceEpAutoRestoredV043)
+        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU, InferenceEp.NNAPI), InferenceEp.SELECTABLE_OPTIONS)
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(null))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(""))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("auto"))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("ncnn"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("cpu"))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire("nnapi"))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire(" NNAPI "))
 
-        // 自愈写回：有效规范值或空串无需写回，历史下线值或非规范大小写自动规整
+        // 自愈写回：有效规范值（auto/cpu/nnapi）或空串无需写回，历史下线值或非规范大小写自动规整
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget(""))
+        assertNull(AppSettingsManager.inferenceEpSelfHealTarget("auto"))
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget("cpu"))
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget("nnapi"))
-        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("auto"))
-        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("xnnpack"))
-        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("ncnn"))
+        assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("AUTO"))
+        assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("xnnpack"))
+        assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("ncnn"))
         assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("CPU"))
-        assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("cuda"))
+        assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("cuda"))
         assertEquals("nnapi", AppSettingsManager.inferenceEpSelfHealTarget(" NNAPI "))
+
+        // 一次性 0.4.2 CPU -> AUTO 自动恢复矩阵
+        val migratedFromV042Cpu = AppSettingsManager.resolveStoredInferenceEp(
+            stored = "cpu",
+            autoRestoredV043 = false,
+        )
+        assertEquals(InferenceEp.AUTO, migratedFromV042Cpu.effectiveEp)
+        assertEquals("auto", migratedFromV042Cpu.writeBackEp)
+        assertTrue(migratedFromV042Cpu.markAutoRestoredV043)
+
+        // 标记置 true 后永久尊重用户主动选定的 CPU，不写回不覆盖
+        val keptManualCpu = AppSettingsManager.resolveStoredInferenceEp(
+            stored = "cpu",
+            autoRestoredV043 = true,
+        )
+        assertEquals(InferenceEp.CPU, keptManualCpu.effectiveEp)
+        assertNull(keptManualCpu.writeBackEp)
+        assertFalse(keptManualCpu.markAutoRestoredV043)
+        assertFalse(keptManualCpu.needsPersist)
+
+        // 历史 xnnpack / ncnn 无论标记真假均自愈为 AUTO
+        val healedXnnpack = AppSettingsManager.resolveStoredInferenceEp(
+            stored = "xnnpack",
+            autoRestoredV043 = false,
+        )
+        assertEquals(InferenceEp.AUTO, healedXnnpack.effectiveEp)
+        assertEquals("auto", healedXnnpack.writeBackEp)
+        assertTrue(healedXnnpack.markAutoRestoredV043)
+
+        val healedNcnn = AppSettingsManager.resolveStoredInferenceEp(
+            stored = "ncnn",
+            autoRestoredV043 = true,
+        )
+        assertEquals(InferenceEp.AUTO, healedNcnn.effectiveEp)
+        assertEquals("auto", healedNcnn.writeBackEp)
+        assertFalse(healedNcnn.markAutoRestoredV043)
+
+        // 原有 nnapi / auto / 空值首次加载保持生效档位不变，并顺手置位迁移完成标记
+        val keptNnapiFirstLoad = AppSettingsManager.resolveStoredInferenceEp(
+            stored = "nnapi",
+            autoRestoredV043 = false,
+        )
+        assertEquals(InferenceEp.NNAPI, keptNnapiFirstLoad.effectiveEp)
+        assertNull(keptNnapiFirstLoad.writeBackEp)
+        assertTrue(keptNnapiFirstLoad.markAutoRestoredV043)
     }
 }

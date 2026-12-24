@@ -52,11 +52,65 @@ enum class ActiveExecutionProvider : std::uint8_t {
 
 namespace perception::onnx {
 
-// 仅用户显式选择 InferenceEp::Nnapi 时才允许触发 NNAPI 硬件探测与探针；
-// Auto / Xnnpack / Cpu / Ncnn 一律跳过，杜绝默认路径 dlopen("libneuralnetworks.so")。
+// Auto 与显式 Nnapi 允许尝试 NNAPI（Auto 通过隔离子进程自检 + 缓存按 NNAPI -> XNNPACK -> CPU 裁决）；
+// Cpu / Xnnpack / Ncnn 明确跳过 NNAPI，杜绝无谓硬件探测。
 [[nodiscard]] constexpr bool should_attempt_nnapi_for_policy(InferenceEp ep) noexcept {
-    return ep == InferenceEp::Nnapi;
+    return ep == InferenceEp::Auto || ep == InferenceEp::Nnapi;
 }
+
+inline constexpr int kNnapiFirstRunVerifyFrames = 3;
+inline constexpr int kDefaultIsolatedNnapiProbeTimeoutMs = 10000;
+
+// 独立短命探针子进程执行结果状态。
+enum class IsolatedProbeStatus : std::uint8_t {
+    NotAvailable = 0, // 当前平台/环境无可用外部可执行体（例如宿主机未配置 PETIT_NATIVE_LIB_DIR）
+    ExitedOk = 1,     // 子进程正常退出（exit 0）
+    Crashed = 2,      // 子进程被信号击杀（SIGSEGV/SIGABRT/SIGBUS 等）或非零异常退出
+    TimedOut = 3,     // 子进程超过硬超时上限被 SIGKILL 强杀
+    SpawnFailed = 4,  // posix_spawn 无法拉起子进程
+};
+
+struct IsolatedProbeOutcome {
+    IsolatedProbeStatus status = IsolatedProbeStatus::NotAvailable;
+    int exit_code = 0;
+    int term_signal = 0;
+    std::string detail;
+};
+
+struct IsolatedNnapiProbeRequest {
+    std::string model_id;
+    std::filesystem::path model_path;
+    int threads = 1;
+    std::filesystem::path cache_path;
+    std::string fingerprint;
+    int timeout_ms = kDefaultIsolatedNnapiProbeTimeoutMs;
+};
+
+// 可注入隔离子进程探针钩子（支持进程级与 ModelRegistry 实例级覆盖，供宿主机单测 100% 覆测崩溃/超时/通过/降级分支）。
+using IsolatedNnapiProbeHook = std::function<IsolatedProbeOutcome(const IsolatedNnapiProbeRequest&)>;
+
+void set_process_isolated_nnapi_probe_hook(IsolatedNnapiProbeHook hook);
+void clear_process_isolated_nnapi_probe_hook();
+[[nodiscard]] IsolatedNnapiProbeHook get_process_isolated_nnapi_probe_hook();
+
+// RAII 进程级隔离探针钩子守卫：构造时接管、析构时自动恢复旧钩子，防止单测异常退栈污染后续用例。
+class ScopedProcessIsolatedNnapiProbeHook {
+public:
+    explicit ScopedProcessIsolatedNnapiProbeHook(IsolatedNnapiProbeHook hook);
+    ~ScopedProcessIsolatedNnapiProbeHook();
+
+    ScopedProcessIsolatedNnapiProbeHook(const ScopedProcessIsolatedNnapiProbeHook&) = delete;
+    ScopedProcessIsolatedNnapiProbeHook& operator=(const ScopedProcessIsolatedNnapiProbeHook&) = delete;
+
+private:
+    IsolatedNnapiProbeHook prev_;
+};
+
+// POSIX/Android 独立短命探针子进程启动器：
+// 读取 PETIT_NATIVE_LIB_DIR，优先经 libagentexec.so 挂载 PDEATHSIG 启动 libpetit_agent.so --probe-nnapi；
+// 使用 posix_spawn（避免多线程 JVM 内裸 fork() 死锁），配合 10s 单调时钟硬超时 SIGKILL + waitpid 回收防僵尸。
+// Windows 或未配置 PETIT_NATIVE_LIB_DIR / 缺失 libpetit_agent.so 时返回 NotAvailable。
+[[nodiscard]] IsolatedProbeOutcome run_isolated_nnapi_probe_subprocess(const IsolatedNnapiProbeRequest& req);
 
 // NNAPI 首次自检与精度/耗时门禁配置。
 struct NnapiProbeConfig {
@@ -76,8 +130,10 @@ struct NnapiProbeVerdict {
     bool enable_nnapi = false;
     bool from_cache = false;
     bool pending_probe = false;
+    bool first_run_pending = false;
+    bool first_run_verified = false;
     ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Xnnpack;
-    std::string reason; // "approved" | "probe_failed" | "shape_or_nan" | "accuracy_exceeded" | "slower_than_xnnpack" | "circuit_open" | "nnapi_unavailable" | "pending_probe" | "probe_crashed"
+    std::string reason; // "approved" | "probe_failed" | "shape_or_nan" | "accuracy_exceeded" | "slower_than_xnnpack" | "circuit_open" | "nnapi_unavailable" | "pending_probe" | "probe_crashed" | "probe_timeout" | "probe_spawn_failed" | "runtime_crashed"
     float max_abs_diff = 0.0f;
     double mask_agreement = 1.0;
     double nnapi_p50_ms = 0.0;
@@ -178,7 +234,11 @@ public:
     [[nodiscard]] const std::filesystem::path& cache_path() const noexcept { return cache_path_; }
 
     // 从磁盘加载已有自检记录；文件不存在返回 success，损坏文件隔离并返回 StorageIoFailed。
-    [[nodiscard]] Result<void> load_from_disk();
+    // normalize_crash_sentinels=true（默认，用于进程重启恢复）将未完成的 pending_probe / first_run_pending 归一为永久降级；
+    // normalize_crash_sentinels=false 用于短命子进程读写共享缓存时保留父进程中其他活跃模型的首帧哨兵状态。
+    [[nodiscard]] Result<void> load_from_disk(bool normalize_crash_sentinels = true);
+    // 从磁盘仅读取并合并指定 model_id 的最新条目到内存缓存（避免覆写或误归一同进程内其他模型的活跃哨兵状态）。
+    [[nodiscard]] Result<void> merge_entry_from_disk(std::string_view model_id);
     // 原子持久化至磁盘（cache_path 为空时为纯内存缓存，直接返回 success）。
     [[nodiscard]] Result<void> save_to_disk() const;
 
@@ -195,15 +255,36 @@ public:
         ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Cpu,
         double baseline_p50_ms = 0.0);
 
+    // 实机首帧防崩哨兵：模型首次以 enable_nnapi=true 在特权主进程跑真实推理前原子落盘 first_run_pending=true；
+    // 若在前 3 帧真实推理期间崩溃重启，下次 load_from_disk() 自动归一为 enable_nnapi=false, reason="runtime_crashed"。
+    [[nodiscard]] Result<void> mark_first_run_pending(std::string_view model_id,
+                                                      std::string_view fingerprint);
+    // 连续成功跑满 3 帧真实推理后调用，原子清除 first_run_pending 并固化 first_run_verified=true，避免热路径反复写盘。
+    [[nodiscard]] Result<void> clear_first_run_pending(std::string_view model_id,
+                                                       std::string_view fingerprint);
+    // 模型正常卸载或优雅回退（进程未崩溃）时撤回未完成的首帧哨兵（保持 first_run_verified=false），避免误判为崩溃。
+    [[nodiscard]] Result<void> revert_first_run_pending(std::string_view model_id,
+                                                        std::string_view fingerprint);
+
+    // 供父进程在隔离子进程探针崩溃（"probe_crashed"）、超时（"probe_timeout"）或不可用时立即固化降级并原子落盘，
+    // 彻底杜绝重复拉起。
+    [[nodiscard]] Result<void> record_probe_failure(
+        std::string_view model_id,
+        std::string_view fingerprint,
+        std::string_view reason,
+        ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Xnnpack,
+        double baseline_p50_ms = 0.0);
+
     // 对单模型执行 NNAPI vs 基线后端（XNNPACK/CPU）离线自检（先查缓存，未命中则落盘哨兵后双跑校验并覆盖落盘；
-    // 回退时通过 emitter 上报 MODEL_EP_FALLBACK）。
+    // 回退时通过 emitter 上报 MODEL_EP_FALLBACK，requested_ep 保持真实调用策略如 Auto 或 Nnapi）。
     [[nodiscard]] NnapiProbeVerdict probe_or_get(std::string_view model_id,
                                                  std::string_view fingerprint,
                                                  const ProbeBackendRunner& xnnpack_runner,
                                                  const ProbeBackendRunner& nnapi_runner,
                                                  const NnapiProbeConfig& cfg = {},
                                                  const common::ProtocolEmitter* emitter = nullptr,
-                                                 int mask_num_classes = 0);
+                                                 int mask_num_classes = 0,
+                                                 InferenceEp requested_ep = InferenceEp::Nnapi);
 
     // 供运行期熔断器调用：将指定模型永久降级为 XNNPACK 并落盘。
     void mark_circuit_demoted(std::string_view model_id,
@@ -222,32 +303,47 @@ private:
     std::map<std::string, NnapiProbeVerdict> entries_;
 };
 
-// 显式 NNAPI 缓存前置决策结果（供 ModelRegistry 与宿主机单测共享同一真源）。
+// NNAPI 缓存前置与隔离子进程决策结果（供 ModelRegistry 与宿主机单测共享同一真源）。
 struct NnapiEpResolution {
     InferenceEp effective_ep = InferenceEp::Xnnpack;
     double baseline_p50_ms = 0.0;
     bool probe_hit_cache = false;
     bool ran_probe = false;
+    bool used_isolated_probe = false;
+    bool needs_first_run_guard = false;
     bool emit_unavailable_fallback = false;
     ActiveExecutionProvider baseline_ep = ActiveExecutionProvider::Xnnpack;
+    std::string fallback_reason;
     std::string fingerprint;
 };
 
-// 统一 EP 决策入口：
-// 1) 仅 requested_ep == InferenceEp::Nnapi 允许触碰缓存/硬件探测/探针；
-//    Auto / Xnnpack / Ncnn / Cpu 均短路直返，绝不调用 hw_available_fn() 或探针。
-// 2) requested_ep == InferenceEp::Nnapi 时严格先查 cache.lookup(model_id, fp) 再调 hw_available_fn()：
-//    - 缓存命中且 enable_nnapi == false（含上次崩溃留下的 pending_probe / probe_crashed）时直接跳过硬件探测；
-//    - 缓存命中且 enable_nnapi == true 时复核 hw_available_fn()，可用则直启 NNAPI，否则回退；
-//    - 缓存未命中时先复核 hw_available_fn()，可用才执行带哨兵的双跑探针。
-template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
+// 处理隔离子进程探针返回结果（重读磁盘缓存或固化 probe_crashed / probe_timeout / probe_spawn_failed 并上报）。
+void finalize_isolated_probe_resolution(InferenceEp requested_ep,
+                                        std::string_view model_id,
+                                        NnapiProbeCache& cache,
+                                        const IsolatedProbeOutcome& outcome,
+                                        NnapiEpResolution& res,
+                                        const common::ProtocolEmitter* emitter = nullptr);
+
+// 统一 EP 决策入口（支持隔离子进程探针执行器）：
+// 1) Auto 与 Nnapi 允许走缓存前置 + 隔离子进程自检；Cpu / Xnnpack / Ncnn 均短路直返，绝不调用 hw_available_fn() 或探针。
+// 2) 缓存前置：先查 cache.lookup(model_id, fp)：
+//    - 命中且 enable_nnapi == false（含 probe_crashed / probe_timeout / runtime_crashed / slower_than_xnnpack 等）直接回退 Xnnpack，
+//      绝不调 hw_available_fn() 或拉起子进程；
+//    - 命中且 enable_nnapi == true 时复核 hw_available_fn()，可用则直启 NNAPI，否则回退。
+// 3) 缓存未命中：
+//    - 优先尝试隔离子进程探针执行器（绝不先在父进程调 hw_available_fn()，防止厂商 dlopen("libneuralnetworks.so") 直接击溃主进程）；
+//    - 仅当当前环境无外部隔离可执行体（返回 NotAvailable）时，安全回退至进程内探针路径（先查 hw_available_fn() 再跑 run_probe_fn()）。
+template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn, typename IsolatedProbeFn>
 [[nodiscard]] inline NnapiEpResolution resolve_nnapi_ep_with_cache(
     InferenceEp requested_ep,
     std::string_view model_id,
     NnapiProbeCache& cache,
     FingerprintFn&& fingerprint_fn,
     HwAvailableFn&& hw_available_fn,
-    RunProbeFn&& run_probe_fn) {
+    RunProbeFn&& run_probe_fn,
+    IsolatedProbeFn&& isolated_probe_fn,
+    const common::ProtocolEmitter* emitter = nullptr) {
     NnapiEpResolution res{};
     if (requested_ep == InferenceEp::Cpu) {
         res.effective_ep = InferenceEp::Cpu;
@@ -264,6 +360,7 @@ template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
         res.probe_hit_cache = true;
         res.baseline_p50_ms = (cached->baseline_p50_ms > 0.0) ? cached->baseline_p50_ms : cached->xnnpack_p50_ms;
         res.baseline_ep = cached->baseline_ep;
+        res.fallback_reason = cached->reason;
         if (!cached->enable_nnapi) {
             res.effective_ep = InferenceEp::Xnnpack;
             return res;
@@ -274,6 +371,15 @@ template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
             return res;
         }
         res.effective_ep = InferenceEp::Nnapi;
+        res.needs_first_run_guard = !cached->first_run_verified;
+        return res;
+    }
+
+    const IsolatedProbeOutcome iso = isolated_probe_fn(res.fingerprint);
+    if (iso.status != IsolatedProbeStatus::NotAvailable) {
+        res.ran_probe = true;
+        res.used_isolated_probe = true;
+        finalize_isolated_probe_resolution(requested_ep, model_id, cache, iso, res, emitter);
         return res;
     }
 
@@ -287,8 +393,30 @@ template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
     const NnapiProbeVerdict verdict = run_probe_fn(res.fingerprint);
     res.baseline_p50_ms = (verdict.baseline_p50_ms > 0.0) ? verdict.baseline_p50_ms : verdict.xnnpack_p50_ms;
     res.baseline_ep = verdict.baseline_ep;
+    res.fallback_reason = verdict.reason;
     res.effective_ep = verdict.enable_nnapi ? InferenceEp::Nnapi : InferenceEp::Xnnpack;
+    res.needs_first_run_guard = verdict.enable_nnapi && !verdict.first_run_verified;
     return res;
+}
+
+// 无隔离子进程执行器的 6 参数便捷重载（直接走进程内探针路径，兼容既有单测调用）。
+template <typename FingerprintFn, typename HwAvailableFn, typename RunProbeFn>
+[[nodiscard]] inline NnapiEpResolution resolve_nnapi_ep_with_cache(
+    InferenceEp requested_ep,
+    std::string_view model_id,
+    NnapiProbeCache& cache,
+    FingerprintFn&& fingerprint_fn,
+    HwAvailableFn&& hw_available_fn,
+    RunProbeFn&& run_probe_fn) {
+    return resolve_nnapi_ep_with_cache(
+        requested_ep,
+        model_id,
+        cache,
+        std::forward<FingerprintFn>(fingerprint_fn),
+        std::forward<HwAvailableFn>(hw_available_fn),
+        std::forward<RunProbeFn>(run_probe_fn),
+        [](std::string_view) { return IsolatedProbeOutcome{}; },
+        nullptr);
 }
 
 // 供日志输出的错误文本脱敏与 UTF-8 安全单行截断辅助。

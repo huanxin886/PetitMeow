@@ -437,8 +437,10 @@ private fun LocalVisionInferenceRows(
 ) {
     val selectedEp = inference.inferenceEp.toSelectable()
     val epValue = when (selectedEp) {
+        InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+        InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
         InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
-        else -> stringResource(R.string.settings_ai_ep_cpu)
+        InferenceEp.XNNPACK, InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_auto)
     }
     var epExpanded by rememberSaveable { mutableStateOf(false) }
     val epRevealToken = anchorRevealToken(SettingAnchors.AI_INFERENCE_EP)
@@ -460,8 +462,10 @@ private fun LocalVisionInferenceRows(
         ) {
             val epOptions = InferenceEp.SELECTABLE_OPTIONS.map { ep ->
                 val label = when (ep) {
+                    InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+                    InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
                     InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
-                    else -> stringResource(R.string.settings_ai_ep_cpu)
+                    InferenceEp.XNNPACK, InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_auto)
                 }
                 ep to label
             }

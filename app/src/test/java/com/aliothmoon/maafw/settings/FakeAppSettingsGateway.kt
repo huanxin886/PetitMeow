@@ -242,7 +242,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         aiInferenceThreads.value = CpuTopologyProbe.clampConfiguredThreads(threads, maxAllowedInferenceThreads)
     }
 
-    override val aiInferenceEp = MutableStateFlow(InferenceEp.CPU)
+    override val aiInferenceEp = MutableStateFlow(InferenceEp.AUTO)
 
     override suspend fun setAiInferenceEp(ep: InferenceEp) {
         aiInferenceEp.value = ep.toSelectable()
@@ -414,7 +414,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         thermalGuardEnabled.value = true
         developerModeEnabled.value = false
         aiInferenceThreads.value = 0
-        aiInferenceEp.value = InferenceEp.CPU
+        aiInferenceEp.value = InferenceEp.AUTO
         aiPrecisionCoastalSeg.value = ModelPrecision.AUTO
         aiPrecisionFishDet.value = ModelPrecision.AUTO
         aiPrecisionReticleCls.value = ModelPrecision.AUTO

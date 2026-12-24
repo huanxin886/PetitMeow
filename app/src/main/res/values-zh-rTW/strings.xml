@@ -1786,6 +1786,11 @@
     <string name="map_species_plain">普通樹</string>
     <string name="map_species_building">建築</string>
     <string name="map_species_landmark">地标</string>
+    <string name="map_species_start_point">任務開始點</string>
+    <string name="map_msg_start_point_saved">已儲存任務開始點</string>
+    <string name="option_init_start_point_help_title">初始化導航點說明</string>
+    <string name="option_init_start_point_help_cd">檢視初始化導航點說明</string>
+    <string name="option_init_start_point_help_confirm">知道了</string>
     <string name="map_brush_blocked">不可通行</string>
     <string name="map_brush_walkable">強制可通行</string>
     <string name="map_layer_section">圖層顯示</string>
@@ -1811,8 +1816,10 @@
     <string name="map_zone_scope_woodcutting">僅砍樹</string>
     <string name="map_zone_scope_coastal_fishing">海岸海釣</string>
     <string name="map_zone_scope_river_fishing">河道釣魚</string>
+    <string name="map_zone_scope_pond_fishing">魚塘釣魚</string>
     <string name="map_zone_scope_bazaar_fishing">街市繞橋釣</string>
     <string name="map_zone_scope_coastal_pickup">定時趕海</string>
+    <string name="map_zone_scope_flower_picking">自動採花</string>
     <string name="map_zone_scope_bug_catch">自動捕蟲</string>
     <string name="map_zone_scope_tongs">鉗子趕海</string>
     <string name="map_zone_scope_npc_chat">友鄰對話</string>
@@ -3229,8 +3236,9 @@
 
     <!-- 推理計算後端 (M2) -->
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">預設使用 CPU 推理（穩定、零冷啟探針等待）；NNAPI 為實驗性硬體加速，部分機型廠商驅動可能觸發閃退（遇崩自動回退 CPU）</string>
-    <string name="settings_ai_ep_cpu">CPU（推薦·預設）</string>
+    <string name="settings_ai_ep_desc">自動模式先在隔離子進程中自檢 NNAPI 硬體加速（崩潰不影響主進程），未通過時依序回退 XNNPACK 與 CPU；CPU 模式全程跳過硬體探測</string>
+    <string name="settings_ai_ep_auto">自動（推薦·預設）</string>
+    <string name="settings_ai_ep_cpu">CPU（穩定相容）</string>
     <string name="settings_ai_ep_nnapi">NNAPI（實驗性硬體加速）</string>
 
     <!-- 補齊繁體中文介面文案 -->

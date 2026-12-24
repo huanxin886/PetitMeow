@@ -58,23 +58,27 @@ class InferenceEpAndDiagnosticsM2Test {
     val temp = TemporaryFolder()
 
     @Test
-    fun `InferenceEp restricts selectable options to CPU and NNAPI, maps legacy values to CPU, and stays non-portable`() {
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(null))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(""))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("  AUTO "))
+    fun `InferenceEp exposes AUTO CPU NNAPI, maps retired values to AUTO, and stays non-portable`() {
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(null))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(""))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("  AUTO "))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire("nnapi"))
         assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire(" NNAPI "))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("xnnpack"))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("CPU"))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire(" ncnn "))
-        assertEquals(InferenceEp.CPU, InferenceEp.fromWire("cuda"))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" ncnn "))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("cuda"))
         assertEquals(
-            listOf(InferenceEp.CPU, InferenceEp.NNAPI),
+            listOf(InferenceEp.AUTO, InferenceEp.CPU, InferenceEp.NNAPI),
             InferenceEp.SELECTABLE_OPTIONS,
         )
         assertFalse(
             "aiInferenceEp is hardware-bound and must never be exported in PORTABLE_SETTINGS",
             "aiInferenceEp" in AppSettingsManager.portableSettingKeyNames(),
+        )
+        assertFalse(
+            "aiInferenceEpAutoRestoredV043 is local migration state and must never be exported in PORTABLE_SETTINGS",
+            "aiInferenceEpAutoRestoredV043" in AppSettingsManager.portableSettingKeyNames(),
         )
         assertTrue(
             "inferenceEp must be allowed in config.redacted.json whitelist",
@@ -83,7 +87,7 @@ class InferenceEpAndDiagnosticsM2Test {
     }
 
     @Test
-    fun `PETIT_INFERENCE_EP normalizes legacy EPs to cpu, propagates through PetitAgentEnv and resolveEffectivePiEnv, and invalidates agent reuse on change`() {
+    fun `PETIT_INFERENCE_EP normalizes retired EPs to auto, propagates through PetitAgentEnv and resolveEffectivePiEnv, and invalidates agent reuse on change`() {
         val piRoot = temp.newFolder("pi_m2_ep")
         val cpuEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
@@ -92,7 +96,7 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.CPU,
         )
-        val legacyAutoEnv = PetitAgentEnv.build(
+        val autoEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
             runMode = RunMode.BACKGROUND,
             piRoot = piRoot,
@@ -107,7 +111,7 @@ class InferenceEpAndDiagnosticsM2Test {
             inferenceEp = InferenceEp.NNAPI,
         )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
-        assertEquals("cpu", legacyAutoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("auto", autoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
         assertEquals("nnapi", nnapiEnv[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val plan = RunPlan(
@@ -128,7 +132,7 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.XNNPACK,
         )
-        assertEquals("cpu", effectiveEnvFromLegacy[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("auto", effectiveEnvFromLegacy[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val effectiveEnvNnapi = resolveEffectivePiEnv(
             plan = plan,

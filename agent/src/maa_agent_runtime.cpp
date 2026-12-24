@@ -30,6 +30,7 @@
 #include "petit/ort_session.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/rhythm_audio.hpp"
@@ -1027,6 +1028,9 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
     if (argc >= 2 && argv[1] != nullptr && std::string_view(argv[1]) == "--probe") {
         return petit::run_probe_cli(argc, argv);
+    }
+    if (argc >= 2 && argv[1] != nullptr && std::string_view(argv[1]) == "--probe-nnapi") {
+        return petit::perception::onnx::run_nnapi_probe_cli(argc, argv);
     }
     if (argc < 2 || argv[argc - 1] == nullptr || argv[argc - 1][0] == '\0') {
         std::fprintf(stderr, "usage: %s [args...] <socket_identifier>\n",
