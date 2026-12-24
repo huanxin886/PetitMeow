@@ -8,9 +8,7 @@ import android.os.SystemClock
 import android.view.Display
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.third.Ln
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.lang.reflect.Proxy
@@ -69,7 +67,10 @@ object DisplayPinEnforcer {
     private const val LISTENER_DESCRIPTOR = "android.app.ITaskStackListener"
     private const val DEBOUNCE_DELAY_MS = 120L
 
-    private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO.limitedParallelism(1))
+    private val scope = PrivilegedCoroutineGuard.createGuardedScope(
+        tag = "DisplayPinEnforcer",
+        dispatcher = MaaDispatchers.IO.limitedParallelism(1),
+    )
     private val sessionSeq = AtomicLong(0L)
     private val activeDisplayId = AtomicInteger(Display.INVALID_DISPLAY)
     private val hintedTargetPackage = AtomicReference<String?>(null)
@@ -191,7 +192,9 @@ object DisplayPinEnforcer {
         pendingCheckJob = scope.launch {
             delay(DEBOUNCE_DELAY_MS)
             if (sessionSeq.get() != seq) return@launch
-            checkAndPinIfDrifted(seq)
+            PrivilegedCoroutineGuard.runGuardedStep("DisplayPinEnforcer.checkAndPin") {
+                checkAndPinIfDrifted(seq)
+            }
         }
     }
 

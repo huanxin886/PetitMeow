@@ -32,6 +32,7 @@ import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.remote.internal.PermissionGrantHelper
 import com.aliothmoon.maafw.remote.internal.PowerController
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
+import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
 import com.aliothmoon.maafw.remote.internal.RemoteDisplayControlHelper
 import com.aliothmoon.maafw.remote.internal.RemotePreviewSessionCoordinator
@@ -105,6 +106,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     init {
         RemoteBootTrace.mark("CTOR_START")
+        PrivilegedCoroutineGuard.installProcessUncaughtExceptionHandler(
+            logDirProvider = { logDir },
+            isMainThread = PrivilegedCoroutineGuard::isAndroidMainLooperThread,
+        )
         Workarounds.apply()
         DriverClass.setInputLeaseManager(previewSession.inputLease)
         DriverClass.setAutomationRunningChecker {
@@ -249,6 +254,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             degradedReason = report.degradedReason,
         )
         this.logDir = resolvedLogDir.effectiveLogDir
+        PrivilegedCoroutineGuard.setLogDirProvider { this.logDir }
         if (!report.piDebugDirWritable) Ln.w("$TAG: PI debug dir not writable, agent file logs degraded")
         RemoteDisplayControlHelper.pruneMaafwBackupsAsync(this.logDir, this.piRoot)
         if (!resolvedLogDir.usedFallback) {
@@ -753,17 +759,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 } catch (_: InterruptedException) {
                     return@Thread
                 }
-                val pid = appPid.get()
-                if (pid <= 0) continue
-                if (!File("/proc/$pid").exists()) {
-                    Ln.w("$TAG: app process (pid=$pid) gone, destroying remote service")
-                    destroy()
-                    return@Thread
+                var shouldExit = false
+                PrivilegedCoroutineGuard.runGuardedStep("RemoteService.heartbeatWatchdog") {
+                    val pid = appPid.get()
+                    if (pid <= 0) return@runGuardedStep
+                    if (!File("/proc/$pid").exists()) {
+                        Ln.w("$TAG: app process (pid=$pid) gone, destroying remote service")
+                        destroy()
+                        shouldExit = true
+                    }
                 }
+                if (shouldExit) return@Thread
             }
         }.apply {
             name = "remote-heartbeat-watchdog"
             isDaemon = true
+            uncaughtExceptionHandler =
+                PrivilegedCoroutineGuard.workerThreadExceptionHandler("RemoteService.heartbeatWatchdog")
         }.start()
     }
 

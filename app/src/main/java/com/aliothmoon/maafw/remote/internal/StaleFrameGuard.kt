@@ -10,9 +10,7 @@ import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.remote.internal.ActivityUtils.DisplayOccupancy
 import com.aliothmoon.maafw.remote.internal.StaleFrameDetector.Observation
 import com.aliothmoon.maafw.third.Ln
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,7 +36,10 @@ object StaleFrameGuard {
     /** `start_app` 之后冷启动开屏宽限期（覆盖 Unity 白屏/黑屏开屏阶段）。 */
     const val COLD_START_APP_LAUNCH_WINDOW_MS = 30_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO.limitedParallelism(1))
+    private val scope = PrivilegedCoroutineGuard.createGuardedScope(
+        tag = "StaleFrameGuard",
+        dispatcher = MaaDispatchers.IO.limitedParallelism(1),
+    )
 
     private var job: Job? = null
     private var livenessCheckedMs = 0L
@@ -148,21 +149,23 @@ object StaleFrameGuard {
             val silentTouchDetector = SilentTouchLossDetector()
             livenessCheckedMs = 0L
             try {
-                while (isActive && activeSessionSeq.get() == sessionToken && isRunActive()) {
+                while (isActive && activeSessionSeq.get() == sessionToken && checkRunActiveGuarded(isRunActive)) {
                     delay(TICK_MS)
                     if (activeSessionSeq.get() != sessionToken) break
-                    tick(
-                        sessionToken = sessionToken,
-                        detector = detector,
-                        triage = triage,
-                        silentTouchDetector = silentTouchDetector,
-                        expectedDisplayGeneration = expectedDisplayGeneration,
-                        targetPackageProvider = targetPackageProvider,
-                        isColdStartActive = isColdStartActive,
-                        onVerdict = onVerdict,
-                        deliveredTouchCountProvider = deliveredTouchCountProvider,
-                        onSilentTouchUnresponsive = onSilentTouchUnresponsive,
-                    )
+                    PrivilegedCoroutineGuard.runGuardedStep("StaleFrameGuard.tick") {
+                        tick(
+                            sessionToken = sessionToken,
+                            detector = detector,
+                            triage = triage,
+                            silentTouchDetector = silentTouchDetector,
+                            expectedDisplayGeneration = expectedDisplayGeneration,
+                            targetPackageProvider = targetPackageProvider,
+                            isColdStartActive = isColdStartActive,
+                            onVerdict = onVerdict,
+                            deliveredTouchCountProvider = deliveredTouchCountProvider,
+                            onSilentTouchUnresponsive = onSilentTouchUnresponsive,
+                        )
+                    }
                 }
             } finally {
                 // 仅当本协程仍归属当前活跃会话时才关闭守卫，绝不覆盖后续 restart/start 的 guardActive
@@ -171,6 +174,14 @@ object StaleFrameGuard {
                 }
             }
         }
+    }
+
+    private fun checkRunActiveGuarded(isRunActive: () -> Boolean): Boolean {
+        var active = true
+        PrivilegedCoroutineGuard.runGuardedStep("StaleFrameGuard.isRunActive") {
+            active = isRunActive()
+        }
+        return active
     }
 
     @Synchronized

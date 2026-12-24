@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
+import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.AgentResultChannel
@@ -144,21 +145,29 @@ class MaaRunner(
         private val onBatchedOutput: (batch: String, fromStderr: Boolean) -> Unit,
     ) : AutoCloseable {
         private val flusher = Executors.newSingleThreadScheduledExecutor { target ->
-            Thread(target, "inproc-agent-out-flush").apply { isDaemon = true }
+            Thread(target, "inproc-agent-out-flush").apply {
+                isDaemon = true
+                uncaughtExceptionHandler =
+                    PrivilegedCoroutineGuard.workerThreadExceptionHandler("MaaRunner.inprocOutputFlush")
+            }
         }
         private val stdoutBatcher = AgentOutputBatcher(false, flusher, onBatchedOutput)
         private val stderrBatcher = AgentOutputBatcher(true, flusher, onBatchedOutput)
 
         fun accept(line: String, fromStderr: Boolean) {
-            val tag = if (fromStderr) "agent!" else "agent|"
-            Ln.i("$tag ${line.stripAnsiEscapes()}")
-            onImmediateLine(line, fromStderr)
-            if (fromStderr) stderrBatcher.add(line) else stdoutBatcher.add(line)
+            PrivilegedCoroutineGuard.runGuardedStep("MaaRunner.inprocOutputAccept") {
+                val tag = if (fromStderr) "agent!" else "agent|"
+                Ln.i("$tag ${line.stripAnsiEscapes()}")
+                onImmediateLine(line, fromStderr)
+                if (fromStderr) stderrBatcher.add(line) else stdoutBatcher.add(line)
+            }
         }
 
         fun flush() {
-            stdoutBatcher.flush()
-            stderrBatcher.flush()
+            PrivilegedCoroutineGuard.runGuardedStep("MaaRunner.inprocOutputFlush") {
+                stdoutBatcher.flush()
+                stderrBatcher.flush()
+            }
         }
 
         override fun close() {

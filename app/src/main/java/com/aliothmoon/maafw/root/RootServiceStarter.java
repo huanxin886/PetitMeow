@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.Parcel;
 
 import com.aliothmoon.maafw.RemoteService;
+import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.Ln;
 
@@ -28,6 +29,7 @@ public final class RootServiceStarter {
         if (Looper.getMainLooper() == null) {
             Looper.prepareMainLooper();
         }
+        PrivilegedCoroutineGuard.installForRootStarter();
 
         RootUserService.CreatedService createdService = RootUserService.create(args);
         if (createdService == null) {

@@ -236,17 +236,25 @@ object GameFpsMonitor {
 
         override fun start(): Boolean {
             running = true
-            worker = thread(name = "game-fps-sampler", isDaemon = true) {
+            worker = thread(start = false, isDaemon = true, name = "game-fps-sampler") {
                 val estimator = FrameCountFpsEstimator()
-                estimator.sample(NativeBridgeLib.getFrameCount(), System.nanoTime())
+                PrivilegedCoroutineGuard.runGuardedStep("GameFpsMonitor.initSample") {
+                    estimator.sample(NativeBridgeLib.getFrameCount(), System.nanoTime())
+                }
                 while (running) {
                     try {
                         Thread.sleep(FRAME_COUNT_INTERVAL_MS)
                     } catch (_: InterruptedException) {
                         break
                     }
-                    estimator.sample(NativeBridgeLib.getFrameCount(), System.nanoTime())?.let { fps = it }
+                    PrivilegedCoroutineGuard.runGuardedStep("GameFpsMonitor.sample") {
+                        estimator.sample(NativeBridgeLib.getFrameCount(), System.nanoTime())?.let { fps = it }
+                    }
                 }
+            }.apply {
+                uncaughtExceptionHandler =
+                    PrivilegedCoroutineGuard.workerThreadExceptionHandler("GameFpsMonitor.sampler")
+                start()
             }
             return true
         }

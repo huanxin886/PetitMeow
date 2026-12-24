@@ -4,10 +4,7 @@ import com.aliothmoon.maafw.MaaDispatchers
 import android.os.SystemClock
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.third.Ln
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +40,10 @@ object AppWatchdog {
     /** PI 自己重启目标应用时会有一拍查不到进程，连续两拍都查不到才算没了 */
     private const val DEAD_CONFIRM_POLLS = 2
 
-    private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO.limitedParallelism(1))
+    private val scope = PrivilegedCoroutineGuard.createGuardedScope(
+        tag = "AppWatchdog",
+        dispatcher = MaaDispatchers.IO.limitedParallelism(1),
+    )
 
     private val _state = MutableStateFlow(STATE_IDLE)
     val state: StateFlow<Int> = _state.asStateFlow()
@@ -78,16 +78,26 @@ object AppWatchdog {
         _state.value = if (displayId != DefaultDisplayConfig.DISPLAY_NONE) STATE_WATCHING else STATE_IDLE
         Ln.i("AppWatchdog: start watching display $displayId")
         job = scope.launch {
-            while (isActive && isRunActive()) {
+            while (isActive && checkRunActiveGuarded(isRunActive)) {
                 delay(POLL_INTERVAL_MS)
-                if (!isRunActive()) break
-                tick()
+                if (!checkRunActiveGuarded(isRunActive)) break
+                PrivilegedCoroutineGuard.runGuardedStep("AppWatchdog.tick") {
+                    tick()
+                }
             }
             if (isActive) {
                 Ln.i("AppWatchdog: run finished, stop watching")
                 _state.value = STATE_IDLE
             }
         }
+    }
+
+    private fun checkRunActiveGuarded(isRunActive: () -> Boolean): Boolean {
+        var active = true
+        PrivilegedCoroutineGuard.runGuardedStep("AppWatchdog.isRunActive") {
+            active = isRunActive()
+        }
+        return active
     }
 
     @Synchronized
