@@ -27,6 +27,8 @@
 #include "petit/stamina_resupply.hpp"
 #include "petit/task_album_sync.hpp"
 #include "petit/task_custom_sequence.hpp"
+#include "petit/task_daily_friend_chat.hpp"
+#include "petit/task_daily_neighbor.hpp"
 #include "petit/task_open_meteors.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
@@ -169,6 +171,16 @@ DEFINE_ACTION(act_npc_chat, "PetitNpcChat", true, {
                              " 轮，取消输入弹窗 " + std::to_string(r.text_modals_cancelled) +
                              " 次，信标寻路 " + std::to_string(r.nav_attempts) + " 次）";
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), line);
+    return r.ok;
+})
+DEFINE_ACTION(act_daily_friend_chat, "PetitDailyFriendChat", true, {
+    const auto r = petit::run_daily_friend_chat(ctx, petit::DailyFriendChatConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_daily_neighbor, "PetitDailyNeighbor", true, {
+    const auto r = petit::run_daily_neighbor(ctx, petit::DailyNeighborConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
@@ -481,6 +493,8 @@ const ActionReg kActions[] = {
     {"PetitVisitStarCode", act_visit_star_code},
     {"PetitRedeemCodes", act_redeem_codes},
     {"PetitOpenMeteors", act_open_meteors},
+    {"PetitDailyFriendChat", act_daily_friend_chat},
+    {"PetitDailyNeighbor", act_daily_neighbor},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},

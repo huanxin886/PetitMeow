@@ -407,6 +407,8 @@ add_library(petit_tasks STATIC
     src/tasks/routine/album_sync_catalog.cpp
     src/tasks/routine/task_album_sync.cpp
     src/tasks/routine/task_star_visit.cpp
+    src/tasks/routine/task_daily_friend_chat.cpp
+    src/tasks/routine/task_daily_neighbor.cpp
     src/tasks/routine/footprints_scheduler.cpp
     src/tasks/routine/harvest_catalog.cpp
     src/tasks/routine/harvest_toast_ocr.cpp
@@ -897,6 +899,9 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_s8_astra_low_cpp)
     # S8 自动复位友呼好友列表分页、切页重试与挚友置顶偏移
     petit_add_host_test(test_recovery_friend_paging)
+    # 每日好友聊天（黑白名单全名匹配、卡片聚类、消息/表情按钮与翻页固定/随机发送）
+    petit_add_host_test(test_daily_friend_chat)
+    petit_add_host_test(test_daily_neighbor)
     # S8 自动进食奇迹料理自动确认与瀑布岸壁好友弹窗防误判
     petit_add_host_test(test_eat_popup_timeout)
     # Unit 4 #1031/#1099/#421 策略元数据、收获单调时间戳、空会话复位与拾取统计指标

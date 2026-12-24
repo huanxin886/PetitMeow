@@ -84,7 +84,7 @@ private fun OverlayOptionItem(
             OptionKind.Checkbox -> OverlayCheckboxCasesEditor(option, locked, onSetOption)
             OptionKind.Input -> OverlayInputEditor(option, locked, onSetOption)
         }
-        if (!isInitStartPointOption(option.name)) {
+        if (!com.aliothmoon.maafw.ui.options.hasOptionHelpDialog(option.name)) {
             option.description?.let { OverlayDescription(it) }
         }
         val children = option.activeCases.flatMap { it.children }
@@ -134,7 +134,8 @@ private fun OverlaySwitchEditor(
         return
     }
     val (onCase, offCase) = cases
-    val hasCircleHelp = isInitStartPointOption(option.name) && !option.description.isNullOrBlank()
+    val helpSpec = com.aliothmoon.maafw.ui.options.optionHelpDialogSpec(option.name)
+    val hasCircleHelp = helpSpec != null && !option.description.isNullOrBlank()
     var showHelp by remember(option.name) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
         Row(
@@ -155,7 +156,7 @@ private fun OverlaySwitchEditor(
                 if (hasCircleHelp) {
                     Icon(
                         imageVector = Icons.Outlined.ErrorOutline,
-                        contentDescription = stringResource(R.string.option_init_start_point_help_cd),
+                        contentDescription = stringResource(helpSpec.contentDescriptionRes),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .size(MaaDesignTokens.IconSize.xs)
@@ -242,8 +243,47 @@ private fun OverlayInputEditor(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
+    val helpSpec = com.aliothmoon.maafw.ui.options.optionHelpDialogSpec(option.name)
+    val hasCircleHelp = helpSpec != null && !option.description.isNullOrBlank()
+    var showHelp by remember(option.name) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
-        OverlayOptionLabel(option)
+        if (hasCircleHelp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+            ) {
+                MaaPiIcon(option.icon, MaaDesignTokens.IconSize.xs, null)
+                Text(text = option.label, style = MaterialTheme.typography.labelSmall)
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = stringResource(helpSpec.contentDescriptionRes),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(MaaDesignTokens.IconSize.xs)
+                        .maaClickable { showHelp = !showHelp },
+                )
+            }
+            if (showHelp) {
+                OverlayDescription(option.description)
+            }
+        } else {
+            OverlayOptionLabel(option)
+        }
+        if (option.name == com.aliothmoon.maafw.ui.options.DAILY_NEIGHBOR_PLAN_OPTION) {
+            val raw = option.inputs.firstOrNull()?.value.orEmpty()
+            val entries = remember(raw) { com.aliothmoon.maafw.ui.options.DailyNeighborPlanCatalog.parse(raw) }
+            Text(
+                text = if (entries.isEmpty()) {
+                    stringResource(R.string.daily_neighbor_overlay_all_summary)
+                } else {
+                    stringResource(R.string.daily_neighbor_overlay_card_summary_fmt, entries.size)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return
+        }
         option.inputs.forEach { field ->
             var text by remember(option.name, field.name, field.value) { mutableStateOf(field.value) }
             val valid = validateInputCandidate(field.pipelineType, field.verify, text)

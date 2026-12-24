@@ -48,6 +48,8 @@ EXPECTED_NEW = {
     "PetitInlandLakeFishing",
     "PetitAlbumSync",
     "PetitOpenMeteors",
+    "PetitDailyFriendChat",
+    "PetitDailyNeighbor",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitCoastalPickup",
@@ -63,6 +65,8 @@ EXPECTED_REMOVED_TASKS = {
 }
 EXPECTED_ADDED_TASKS = {
     "PetitOpenMeteors",
+    "PetitDailyFriendChat",
+    "PetitDailyNeighbor",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
@@ -93,6 +97,8 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitVisitStarCode",
         "PetitRedeemCodes",
         "PetitOpenMeteors",
+        "PetitDailyFriendChat",
+        "PetitDailyNeighbor",
         "PetitNpcChat",
         "PetitShopBulkBuy",
         "PetitGlenSellDailyFish",
@@ -258,6 +264,17 @@ EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
     "Meteor_Types",
     "Meteor_MaxOpen",
+    "FriendChat_FilterEnabled",
+    "FriendChat_FilterMode",
+    "FriendChat_FilterNames",
+    "FriendChat_EmojiMode",
+    "FriendChat_FixedEmoji",
+    "FriendChat_CustomEmojiPos",
+    "DailyNeighbor_Plan",
+    "DailyNeighbor_PreferFavorite",
+    "DailyNeighbor_GiftCategory",
+    "DailyNeighbor_GiftItems",
+    "DailyNeighbor_NavTimeout",
     "Fishing_FootprintsPeriodicInterval",
     "Fishing_UseKnockAudio",
     "CoastalFish_FootprintsPeriodicInterval",
@@ -401,7 +418,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("48 项任务", welcome[1])
+        self.assertIn("50 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -431,7 +448,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 48, "groups": 8, "presets": 8, "options": 338})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 50, "groups": 8, "presets": 8, "options": 349})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -467,7 +484,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 48 项任务", new_desc)
+        self.assertIn("共 50 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -479,7 +496,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 338)
+        self.assertEqual(len(disk_opts), 349)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
@@ -836,7 +853,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 48)
+        self.assertEqual(len(new_tasks), 50)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -875,7 +892,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 12, "experimental": 9})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 9})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -891,6 +908,19 @@ class TestBuildInterfaceJson(unittest.TestCase):
         # 校验原有 5 项新增任务与 7 项拆分扩展日常实验任务的核心结构、标签与选项列表
         expected_added_contracts = {
             "PetitOpenMeteors": ("routine", "new", None, ["Meteor_Types", "Meteor_MaxOpen"]),
+            "PetitDailyFriendChat": ("routine", "new", None, ["FriendChat_FilterEnabled", "FriendChat_EmojiMode"]),
+            "PetitDailyNeighbor": (
+                "routine",
+                "new",
+                None,
+                [
+                    "DailyNeighbor_Plan",
+                    "DailyNeighbor_PreferFavorite",
+                    "DailyNeighbor_GiftCategory",
+                    "DailyNeighbor_GiftItems",
+                    "DailyNeighbor_NavTimeout",
+                ],
+            ),
             "PetitGlenSellDailyFish": (
                 "routine",
                 "new",

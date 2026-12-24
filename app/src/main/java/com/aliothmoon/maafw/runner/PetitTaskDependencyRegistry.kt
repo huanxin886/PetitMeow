@@ -34,6 +34,8 @@ object PetitTaskDependencyRegistry {
         "PetitClaimBazaarDaily",
         "PetitRedeemCodes",
         "PetitOpenMeteors",
+        "PetitDailyFriendChat",
+        "PetitDailyNeighbor",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",

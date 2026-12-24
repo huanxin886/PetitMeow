@@ -37,9 +37,11 @@ class UnifiedNotificationKernelTest {
     private val shanghai: ZoneId = ZoneId.of("Asia/Shanghai")
 
     @Test
-    fun `task domain resolver covers all 48 known tasks and resolves bazaar, woodcutting and ext daily cleanly`() {
-        assertEquals(48, TaskDomainResolver.ALL_KNOWN_TASK_IDS.size)
-        assertEquals(48, TaskDomainResolver.TASKS_BY_DOMAIN.values.sumOf { it.size })
+    fun `task domain resolver covers all 50 known tasks and resolves bazaar, woodcutting and ext daily cleanly`() {
+        assertEquals(50, TaskDomainResolver.ALL_KNOWN_TASK_IDS.size)
+        assertEquals(50, TaskDomainResolver.TASKS_BY_DOMAIN.values.sumOf { it.size })
+        assertEquals(TaskDomains.ROUTINE, TaskDomainResolver.resolveDomain("PetitDailyFriendChat"))
+        assertEquals(TaskDomains.ROUTINE, TaskDomainResolver.resolveDomain("PetitDailyNeighbor"))
 
         val woodRef = TaskDomainResolver.taskRefOf("PetitAutoWoodcutting", displayName = "Auto Woodcutting")
         val bazaarRef = TaskDomainResolver.taskRefOf("PetitBazaarBridgeFishing", displayName = "Bazaar Bridge")

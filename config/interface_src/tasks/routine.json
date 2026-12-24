@@ -269,6 +269,45 @@
     ]
   },
   {
+    "name": "PetitDailyFriendChat",
+    "entry": "PetitDailyFriendChat",
+    "label": "每日好友聊天",
+    "description": "确认处于游戏主世界且无阻塞弹窗后，自动打开手机进入「友呼 → 星空好友」，支持通过 OCR 全名进行黑白名单筛选（默认与全部好友互动），依次点击消息按钮与表情按钮随机或按指定排/列发送表情。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "FriendChat_FilterEnabled",
+      "FriendChat_EmojiMode"
+    ]
+  },
+  {
+    "name": "PetitDailyNeighbor",
+    "entry": "PetitDailyNeighbor",
+    "label": "每日友邻",
+    "description": "自动打开手机地图「友邻」栏，识别每位星湾友邻的每日闲聊与每日送礼完成状态（灰字与左侧黄色 ✓ 钩自动跳过），点击「寻找」结合地图与蓝色信标寻路接近友邻（支持自动进出友邻房屋），支持可视化友邻小卡片按角色独立开关送礼与聊天，并内置 12 位友邻喜爱/忌口智能背包翻页送礼。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "DailyNeighbor_Plan",
+      "DailyNeighbor_PreferFavorite",
+      "DailyNeighbor_GiftCategory",
+      "DailyNeighbor_GiftItems",
+      "DailyNeighbor_NavTimeout"
+    ]
+  },
+  {
     "name": "PetitNpcChat",
     "entry": "PetitNpcChat",
     "label": "友邻 NPC 对话",

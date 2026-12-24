@@ -165,6 +165,8 @@ object HotfixRuntimeCapabilities {
         "PetitVisitStarCode",
         "PetitRedeemCodes",
         "PetitOpenMeteors",
+        "PetitDailyFriendChat",
+        "PetitDailyNeighbor",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",

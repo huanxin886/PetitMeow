@@ -1,0 +1,313 @@
+{
+  "FriendChat_FilterEnabled": {
+    "$kind": "switch",
+    "label": "筛选互动好友",
+    "description": "默认关闭：与「星空好友」列表中的**全部好友**依次互动发送表情。\n\n开启后展开「名单模式」与「好友名单」，系统将通过 OCR 识别好友**全名**进行精确筛选：\n- **白名单模式**：仅与名单中填写的好友互动，全部完成后自动提前结束。\n- **黑名单模式**：跳过名单中填写的好友，与其余全部好友互动。\n- 多个好友全名请用英文逗号 `,`（也兼容中文逗号 `，`）分隔，系统会自动去除首尾空格。",
+    "node": "PetitDailyFriendChat",
+    "param": "filter_enabled",
+    "default": "off",
+    "names": [
+      "off",
+      "on"
+    ],
+    "values": [
+      false,
+      true
+    ],
+    "labels": [
+      "关闭（默认与全部好友互动）",
+      "开启（按黑白名单筛选好友）"
+    ],
+    "case_options": {
+      "on": [
+        "FriendChat_FilterMode",
+        "FriendChat_FilterNames"
+      ]
+    }
+  },
+  "FriendChat_FilterMode": {
+    "$kind": "select",
+    "label": "名单模式",
+    "description": "白名单仅与名单内好友互动；黑名单跳过名单内好友、与其余全部好友互动。",
+    "node": "PetitDailyFriendChat",
+    "param": "filter_mode",
+    "default_case": "whitelist",
+    "cases": [
+      {
+        "name": "whitelist",
+        "label": "白名单（仅与名单内好友互动）"
+      },
+      {
+        "name": "blacklist",
+        "label": "黑名单（跳过名单内好友）"
+      }
+    ]
+  },
+  "FriendChat_FilterNames": {
+    "$kind": "input",
+    "label": "好友名单（全名）",
+    "description": "通过 OCR 全名精确匹配好友；多个好友之间用英文逗号 `,`（或中文逗号 `，`）分隔。",
+    "node": "PetitDailyFriendChat",
+    "param": "filter_names",
+    "pipeline_type": "string",
+    "input_label": "好友全名（多个用 , 分隔）",
+    "default": ""
+  },
+  "FriendChat_EmojiMode": {
+    "$kind": "select",
+    "label": "表情发送方式",
+    "description": "随机模式每次从表情面板随机挑选一个表情发送；固定模式可按「第几排第几列」固定发送同一表情。",
+    "node": "PetitDailyFriendChat",
+    "param": "emoji_mode",
+    "default_case": "random",
+    "cases": [
+      {
+        "name": "random",
+        "label": "随机表情（默认）"
+      },
+      {
+        "name": "fixed",
+        "label": "固定表情（按排/列选择）",
+        "option": [
+          "FriendChat_FixedEmoji"
+        ]
+      }
+    ]
+  },
+  "FriendChat_FixedEmoji": {
+    "$kind": "select",
+    "label": "固定表情（第几排第几列）",
+    "description": "按游戏聊天表情面板 5 列 × 5 排实机标定全部 24 个表情（第 5 排第 5 列为空位）；第 4–5 排将自动滑到底部硬停位点击，也支持选择「自定义排/列」手动指定。",
+    "node": "PetitDailyFriendChat",
+    "default_case": "r1c1",
+    "cases": [
+      {
+        "name": "r1c1",
+        "label": "第1排第1列 · 微笑",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 1
+        }
+      },
+      {
+        "name": "r1c2",
+        "label": "第1排第2列 · 大笑",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 2
+        }
+      },
+      {
+        "name": "r1c3",
+        "label": "第1排第3列 · 委屈",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 3
+        }
+      },
+      {
+        "name": "r1c4",
+        "label": "第1排第4列 · 大哭",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 4
+        }
+      },
+      {
+        "name": "r1c5",
+        "label": "第1排第5列 · 害羞",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 5
+        }
+      },
+      {
+        "name": "r2c1",
+        "label": "第2排第1列 · 沮丧",
+        "params": {
+          "emoji_row": 2,
+          "emoji_col": 1
+        }
+      },
+      {
+        "name": "r2c2",
+        "label": "第2排第2列 · 卖萌",
+        "params": {
+          "emoji_row": 2,
+          "emoji_col": 2
+        }
+      },
+      {
+        "name": "r2c3",
+        "label": "第2排第3列 · 呆住",
+        "params": {
+          "emoji_row": 2,
+          "emoji_col": 3
+        }
+      },
+      {
+        "name": "r2c4",
+        "label": "第2排第4列 · 耍酷",
+        "params": {
+          "emoji_row": 2,
+          "emoji_col": 4
+        }
+      },
+      {
+        "name": "r2c5",
+        "label": "第2排第5列 · 惊讶",
+        "params": {
+          "emoji_row": 2,
+          "emoji_col": 5
+        }
+      },
+      {
+        "name": "r3c1",
+        "label": "第3排第1列 · 疑惑",
+        "params": {
+          "emoji_row": 3,
+          "emoji_col": 1
+        }
+      },
+      {
+        "name": "r3c2",
+        "label": "第3排第2列 · 嗨",
+        "params": {
+          "emoji_row": 3,
+          "emoji_col": 2
+        }
+      },
+      {
+        "name": "r3c3",
+        "label": "第3排第3列 · 点赞",
+        "params": {
+          "emoji_row": 3,
+          "emoji_col": 3
+        }
+      },
+      {
+        "name": "r3c4",
+        "label": "第3排第4列 · 思考",
+        "params": {
+          "emoji_row": 3,
+          "emoji_col": 4
+        }
+      },
+      {
+        "name": "r3c5",
+        "label": "第3排第5列 · 鼓掌",
+        "params": {
+          "emoji_row": 3,
+          "emoji_col": 5
+        }
+      },
+      {
+        "name": "r4c1",
+        "label": "第4排第1列 · 握手",
+        "params": {
+          "emoji_row": 4,
+          "emoji_col": 1
+        }
+      },
+      {
+        "name": "r4c2",
+        "label": "第4排第2列 · 抱抱",
+        "params": {
+          "emoji_row": 4,
+          "emoji_col": 2
+        }
+      },
+      {
+        "name": "r4c3",
+        "label": "第4排第3列 · 拜托",
+        "params": {
+          "emoji_row": 4,
+          "emoji_col": 3
+        }
+      },
+      {
+        "name": "r4c4",
+        "label": "第4排第4列 · 送花",
+        "params": {
+          "emoji_row": 4,
+          "emoji_col": 4
+        }
+      },
+      {
+        "name": "r4c5",
+        "label": "第4排第5列 · 跳舞",
+        "params": {
+          "emoji_row": 4,
+          "emoji_col": 5
+        }
+      },
+      {
+        "name": "r5c1",
+        "label": "第5排第1列 · 早安",
+        "params": {
+          "emoji_row": 5,
+          "emoji_col": 1
+        }
+      },
+      {
+        "name": "r5c2",
+        "label": "第5排第2列 · 晚安",
+        "params": {
+          "emoji_row": 5,
+          "emoji_col": 2
+        }
+      },
+      {
+        "name": "r5c3",
+        "label": "第5排第3列 · 庆祝",
+        "params": {
+          "emoji_row": 5,
+          "emoji_col": 3
+        }
+      },
+      {
+        "name": "r5c4",
+        "label": "第5排第4列 · 爱心",
+        "params": {
+          "emoji_row": 5,
+          "emoji_col": 4
+        }
+      },
+      {
+        "name": "custom",
+        "label": "自定义排/列（1–5 排 × 1–5 列）",
+        "params": {
+          "emoji_row": 1,
+          "emoji_col": 1
+        },
+        "option": [
+          "FriendChat_CustomEmojiPos"
+        ]
+      }
+    ]
+  },
+  "FriendChat_CustomEmojiPos": {
+    "$kind": "input",
+    "label": "自定义表情位置",
+    "description": "输入目标表情所在的第几排（1–5，第 4–5 排将自动滑到底部点击）与第几列（1–5；第 5 排第 5 列为空位，会自动回落至第 5 排第 4 列）。",
+    "node": "PetitDailyFriendChat",
+    "inputs": [
+      {
+        "name": "emoji_row",
+        "label": "第几排（1–5）",
+        "pipeline_type": "int",
+        "default": "1",
+        "verify": "^[1-5]$",
+        "pattern_msg": "请输入 1 到 5 之间的整数"
+      },
+      {
+        "name": "emoji_col",
+        "label": "第几列（1–5）",
+        "pipeline_type": "int",
+        "default": "1",
+        "verify": "^[1-5]$",
+        "pattern_msg": "请输入 1 到 5 之间的整数"
+      }
+    ]
+  }
+}

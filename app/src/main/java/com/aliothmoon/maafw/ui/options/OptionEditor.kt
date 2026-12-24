@@ -94,21 +94,43 @@ private fun CardedOptionItem(
     onSetOption: (String, OptionValue) -> Unit,
 ) {
     val switchCases = option.standardSwitchCases()
+    val helpSpec = optionHelpDialogSpec(option.name)
+    val useHeaderHelpSwitch = helpSpec != null && switchCases != null && !option.description.isNullOrBlank()
+    val useHeaderHelpGeneric = helpSpec != null && switchCases == null && !option.description.isNullOrBlank()
+    val customHeader = useHeaderHelpSwitch || useHeaderHelpGeneric
     MaaCard(
-        title = option.label,
-        leading = option.icon?.let { { MaaPiIcon(it, optionIconSize(option.depth), null) } },
-        trailing = if (switchCases != null) {
+        title = if (customHeader) null else option.label,
+        leading = if (customHeader) null else option.icon?.let { { MaaPiIcon(it, optionIconSize(option.depth), null) } },
+        trailing = if (!customHeader && switchCases != null) {
             { OptionSwitch(option, switchCases, locked, onSetOption) }
         } else {
             null
         },
     ) {
-        when (option.kind) {
-            OptionKind.Select, OptionKind.Switch ->
-                if (switchCases == null) ChoiceChipFlow(option, locked, onSetOption)
+        if (useHeaderHelpSwitch) {
+            HelpSwitchRow(
+                option = option,
+                cases = switchCases,
+                helpSpec = helpSpec,
+                labelStyle = MaterialTheme.typography.titleMedium,
+                locked = locked,
+                onSetOption = onSetOption,
+            )
+        } else {
+            if (useHeaderHelpGeneric) {
+                HelpTitleRow(
+                    option = option,
+                    helpSpec = helpSpec,
+                    labelStyle = MaterialTheme.typography.titleMedium,
+                )
+            }
+            when (option.kind) {
+                OptionKind.Select, OptionKind.Switch ->
+                    if (switchCases == null) ChoiceChipFlow(option, locked, onSetOption)
 
-            OptionKind.Checkbox -> CheckboxCases(option, locked, onSetOption)
-            OptionKind.Input -> InputFields(option, locked, onSetOption)
+                OptionKind.Checkbox -> CheckboxCases(option, locked, onSetOption)
+                OptionKind.Input -> InputFields(option, locked, onSetOption)
+            }
         }
         OptionDescriptionAndChildren(option, locked, onSetOption)
     }
@@ -140,7 +162,7 @@ private fun OptionDescriptionAndChildren(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
-    if (!isInitStartPointOption(option.name)) {
+    if (!hasOptionHelpDialog(option.name)) {
         option.description?.let {
             MaaDescriptionPanel {
                 MaaMarkdown(
@@ -248,8 +270,158 @@ private fun OptionSwitch(
     )
 }
 
+internal data class OptionHelpDialogSpec(
+    val titleRes: Int,
+    val contentDescriptionRes: Int,
+)
+
 internal fun isInitStartPointOption(optionName: String): Boolean =
     optionName.endsWith("_InitStartPoint")
+
+internal fun optionHelpDialogSpec(optionName: String): OptionHelpDialogSpec? = when {
+    isInitStartPointOption(optionName) -> OptionHelpDialogSpec(
+        titleRes = R.string.option_init_start_point_help_title,
+        contentDescriptionRes = R.string.option_init_start_point_help_cd,
+    )
+    optionName == "FriendChat_FilterEnabled" -> OptionHelpDialogSpec(
+        titleRes = R.string.option_friend_chat_filter_help_title,
+        contentDescriptionRes = R.string.option_friend_chat_filter_help_cd,
+    )
+    optionName == DAILY_NEIGHBOR_PLAN_OPTION -> OptionHelpDialogSpec(
+        titleRes = R.string.option_daily_neighbor_plan_help_title,
+        contentDescriptionRes = R.string.option_daily_neighbor_plan_help_cd,
+    )
+    else -> null
+}
+
+internal fun hasOptionHelpDialog(optionName: String): Boolean =
+    optionHelpDialogSpec(optionName) != null
+
+@Composable
+private fun HelpSwitchRow(
+    option: OptionEditorState,
+    cases: Pair<OptionCaseState, OptionCaseState>,
+    helpSpec: OptionHelpDialogSpec,
+    labelStyle: androidx.compose.ui.text.TextStyle,
+    locked: Boolean,
+    onSetOption: (String, OptionValue) -> Unit,
+) {
+    var showHelpDialog by remember(option.name) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+    ) {
+        option.icon?.let { MaaPiIcon(it, optionIconSize(option.depth), null) }
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        ) {
+            Text(
+                text = option.label,
+                style = labelStyle,
+            )
+            IconButton(
+                onClick = { showHelpDialog = true },
+                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = stringResource(helpSpec.contentDescriptionRes),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                )
+            }
+        }
+        OptionSwitch(option, cases, locked, onSetOption)
+    }
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(stringResource(helpSpec.titleRes)) },
+            text = {
+                MaaMarkdown(
+                    text = option.description.orEmpty(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelpDialog = false }) {
+                    Text(stringResource(R.string.option_init_start_point_help_confirm))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HelpTitleRow(
+    option: OptionEditorState,
+    helpSpec: OptionHelpDialogSpec,
+    labelStyle: androidx.compose.ui.text.TextStyle,
+) {
+    var showHelpDialog by remember(option.name) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+    ) {
+        option.icon?.let { MaaPiIcon(it, optionIconSize(option.depth), null) }
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        ) {
+            Text(
+                text = option.label,
+                style = labelStyle,
+            )
+            IconButton(
+                onClick = { showHelpDialog = true },
+                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = stringResource(helpSpec.contentDescriptionRes),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                )
+            }
+        }
+    }
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(stringResource(helpSpec.titleRes)) },
+            text = {
+                MaaMarkdown(
+                    text = option.description.orEmpty(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelpDialog = false }) {
+                    Text(stringResource(R.string.option_init_start_point_help_confirm))
+                }
+            },
+        )
+    }
+}
 
 @Composable
 private fun SwitchEditor(
@@ -262,61 +434,16 @@ private fun SwitchEditor(
         SelectEditor(option, locked, onSetOption)
         return
     }
-    if (isInitStartPointOption(option.name) && !option.description.isNullOrBlank()) {
-        var showHelpDialog by remember(option.name) { mutableStateOf(false) }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-        ) {
-            option.icon?.let { MaaPiIcon(it, optionIconSize(option.depth), null) }
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
-            ) {
-                Text(
-                    text = option.label,
-                    style = optionLabelStyle(option.depth),
-                )
-                IconButton(
-                    onClick = { showHelpDialog = true },
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
-                        contentDescription = stringResource(R.string.option_init_start_point_help_cd),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                    )
-                }
-            }
-            OptionSwitch(option, cases, locked, onSetOption)
-        }
-        if (showHelpDialog) {
-            AlertDialog(
-                onDismissRequest = { showHelpDialog = false },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                },
-                title = { Text(stringResource(R.string.option_init_start_point_help_title)) },
-                text = {
-                    MaaMarkdown(
-                        text = option.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { showHelpDialog = false }) {
-                        Text(stringResource(R.string.option_init_start_point_help_confirm))
-                    }
-                },
-            )
-        }
+    val helpSpec = optionHelpDialogSpec(option.name)
+    if (helpSpec != null && !option.description.isNullOrBlank()) {
+        HelpSwitchRow(
+            option = option,
+            cases = cases,
+            helpSpec = helpSpec,
+            labelStyle = optionLabelStyle(option.depth),
+            locked = locked,
+            onSetOption = onSetOption,
+        )
         return
     }
     MaaLabeledControlRow(
@@ -387,8 +514,17 @@ private fun InputEditor(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
+    val helpSpec = optionHelpDialogSpec(option.name)
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
-        OptionLabelRow(option)
+        if (helpSpec != null && !option.description.isNullOrBlank()) {
+            HelpTitleRow(
+                option = option,
+                helpSpec = helpSpec,
+                labelStyle = optionLabelStyle(option.depth),
+            )
+        } else {
+            OptionLabelRow(option)
+        }
         InputFields(option, locked, onSetOption)
     }
 }
@@ -399,6 +535,14 @@ private fun InputFields(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
+    if (option.name == DAILY_NEIGHBOR_PLAN_OPTION) {
+        DailyNeighborPlanEditor(
+            option = option,
+            locked = locked,
+            onSetOption = onSetOption,
+        )
+        return
+    }
     if (option.name == SHOP_BUY_ITEMS_LIST_OPTION) {
         ShopBuyListEditor(
             option = option,
