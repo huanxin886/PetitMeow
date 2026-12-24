@@ -10,6 +10,7 @@
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 
 namespace petit::perception::onnx {
 namespace {
@@ -322,14 +323,16 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
     const auto fb_dirs = make_fallback_dirs(desc);
     std::string_view effective_pref = raw_pref;
     if (desc.auto_budget_aware && st.requested == ModelPrecision::Auto) {
-        if (target_threads <= 1) {
-            const auto probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "int8");
-            if (!probe.path.empty() && probe.resolved == ModelPrecision::Int8 && !probe.fell_back) {
-                effective_pref = "int8";
-            }
+        const auto int8_probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "int8");
+        const bool has_valid_int8 =
+            !int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back;
+        // 单核低配机或经实测验证支持 XNNPACK 原生 S8S8 的 INT8 模型在多核下同样优于 FP16-B/FP32，直接优先选用；
+        // 仅当盘面为旧版 U8S8 *_int8.onnx 时多核机继续回退 FP32/FP16-B。
+        if (has_valid_int8 && (target_threads <= 1 || should_use_xnnpack_for_model(int8_probe.path))) {
+            effective_pref = "int8";
         } else {
-            const auto probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "fp32");
-            if (!probe.path.empty() && probe.resolved == ModelPrecision::Fp32 && !probe.fell_back) {
+            const auto fp_probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "fp32");
+            if (!fp_probe.path.empty() && fp_probe.resolved == ModelPrecision::Fp32 && !fp_probe.fell_back) {
                 effective_pref = "fp32";
             }
         }

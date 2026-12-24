@@ -636,6 +636,40 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     }
     OrtSession s3;
     EXPECT_TRUE(s3.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+
+    // 全套 9 个 S8S8 *_int8.onnx 均须通过 should_use_xnnpack_for_model，且多核 Auto 下 auto_budget_aware 自动选用 S8S8。
+    const std::vector<fs::path> all_s8s8 = {
+        repo_res / "model/coastal/coastal_seg_int8.onnx",
+        repo_res / "model/coastal/beach_seg_int8.onnx",
+        repo_res / "model/coastal/reticle_cls_int8.onnx",
+        repo_res / "model/detect/fishing/fish_det_int8.onnx",
+        repo_res / "model/detect/beachcombing/beachcombing_det_int8.onnx",
+        repo_res / "model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
+        repo_res / "model/inland/inland_seg_v7_int8.onnx",
+        repo_res / "model/tree/chop_tile_seg_int8.onnx",
+        repo_res / "model/tree/chop_viewgen_seg_int8.onnx",
+    };
+    for (const auto& mp : all_s8s8) {
+        if (fs::is_regular_file(mp)) {
+            const OnnxModelDescriptor d = inspect_onnx_model_descriptor(mp);
+            EXPECT_EQ(d.quant_scheme, std::string("s8s8"));
+            EXPECT_FALSE(d.has_fp16_activation_cast);
+            EXPECT_TRUE(should_use_xnnpack_for_model(mp, &reason));
+        }
+    }
+    {
+        ResourceResolver resolver(repo_res, fs::path{});
+        CoastalAiBundle bundle;
+        CoastalAiLoadOptions opts{};
+        opts.inference = InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+        opts.inference_ep = InferenceEp::Auto;
+        opts.lazy_load = true;
+        bundle.configure_lazy(resolver, opts);
+        const auto* inland = bundle.resolve_inland_segmenter("v7", &resolver);
+        EXPECT_TRUE(inland != nullptr && inland->ready());
+        EXPECT_EQ(bundle.load_report().inland_seg.filename, std::string("inland_seg_v7_int8.onnx"));
+        EXPECT_EQ(bundle.load_report().inland_seg.resolved, ModelPrecision::Int8);
+    }
 }
 
 int main() {
