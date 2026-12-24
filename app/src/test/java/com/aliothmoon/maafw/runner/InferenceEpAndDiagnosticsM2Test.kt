@@ -58,27 +58,23 @@ class InferenceEpAndDiagnosticsM2Test {
     val temp = TemporaryFolder()
 
     @Test
-    fun `InferenceEp exposes AUTO CPU NNAPI, maps retired values to AUTO, and stays non-portable`() {
+    fun `InferenceEp exposes AUTO and CPU, maps retired values to AUTO, and stays non-portable`() {
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(null))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(""))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("  AUTO "))
-        assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire("nnapi"))
-        assertEquals(InferenceEp.NNAPI, InferenceEp.fromWire(" NNAPI "))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("nnapi"))
+        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" NNAPI "))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("CPU"))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" ncnn "))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("cuda"))
         assertEquals(
-            listOf(InferenceEp.AUTO, InferenceEp.CPU, InferenceEp.NNAPI),
+            listOf(InferenceEp.AUTO, InferenceEp.CPU),
             InferenceEp.SELECTABLE_OPTIONS,
         )
         assertFalse(
             "aiInferenceEp is hardware-bound and must never be exported in PORTABLE_SETTINGS",
             "aiInferenceEp" in AppSettingsManager.portableSettingKeyNames(),
-        )
-        assertFalse(
-            "aiInferenceEpAutoRestoredV043 is local migration state and must never be exported in PORTABLE_SETTINGS",
-            "aiInferenceEpAutoRestoredV043" in AppSettingsManager.portableSettingKeyNames(),
         )
         assertTrue(
             "inferenceEp must be allowed in config.redacted.json whitelist",
@@ -103,16 +99,8 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.AUTO,
         )
-        val nnapiEnv = PetitAgentEnv.build(
-            backend = RemoteBackend.SHIZUKU,
-            runMode = RunMode.BACKGROUND,
-            piRoot = piRoot,
-            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
-            inferenceEp = InferenceEp.NNAPI,
-        )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
         assertEquals("auto", autoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
-        assertEquals("nnapi", nnapiEnv[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val plan = RunPlan(
             projectName = "PetitMeow",
@@ -130,20 +118,9 @@ class InferenceEpAndDiagnosticsM2Test {
             localPiRoot = piRoot,
             effectivePiRoot = piRoot,
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
-            inferenceEp = InferenceEp.XNNPACK,
+            inferenceEp = InferenceEp.fromWire("nnapi"),
         )
         assertEquals("auto", effectiveEnvFromLegacy[PetitAgentEnv.KEY_INFERENCE_EP])
-
-        val effectiveEnvNnapi = resolveEffectivePiEnv(
-            plan = plan,
-            backend = RemoteBackend.ACCESSIBILITY,
-            runMode = RunMode.FOREGROUND,
-            localPiRoot = piRoot,
-            effectivePiRoot = piRoot,
-            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
-            inferenceEp = InferenceEp.NNAPI,
-        )
-        assertEquals("nnapi", effectiveEnvNnapi[PetitAgentEnv.KEY_INFERENCE_EP])
 
         val agents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = listOf("--mode", "default")))
         val resultDir = File("/data/local/tmp/petit-run-results")
@@ -155,7 +132,7 @@ class InferenceEpAndDiagnosticsM2Test {
                 loadedResultDir = resultDir,
                 requestedResultDir = resultDir,
                 loadedPiEnv = cpuEnv,
-                requestedPiEnv = nnapiEnv,
+                requestedPiEnv = autoEnv,
                 activeCount = agents.size,
                 allAlive = { true },
             ),
@@ -350,7 +327,7 @@ class InferenceEpAndDiagnosticsM2Test {
             assertEquals("xnnpack", parsedResult.actualEp)
 
             // 3. TelemetryController：启动时冻结 inferenceEp，且跨 execution_id 迟到 EP 事件严格丢弃
-            val epFlow = MutableStateFlow(InferenceEp.NNAPI)
+            val epFlow = MutableStateFlow(InferenceEp.AUTO)
             val settings = mockk<AppSettingsGateway>(relaxed = true) {
                 every { loaded } returns MutableStateFlow(true)
                 every { telemetryEnabled } returns MutableStateFlow(false)
@@ -431,7 +408,7 @@ class InferenceEpAndDiagnosticsM2Test {
 
             val report = store.loadReport("run-curr")
             assertNotNull(report)
-            assertEquals("Frozen startup inferenceEp must survive mid-run setting change", "nnapi", report!!.inferenceEp)
+            assertEquals("Frozen startup inferenceEp must survive mid-run setting change", "auto", report!!.inferenceEp)
             assertEquals(1, report.modelEpNotes.size)
             assertTrue(report.modelEpNotes.single().contains("model=coastal_seg"))
             assertTrue(report.modelEpNotes.single().contains("actual_ep=xnnpack"))

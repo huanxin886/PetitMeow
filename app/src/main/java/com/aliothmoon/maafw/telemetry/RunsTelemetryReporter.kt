@@ -356,7 +356,7 @@ internal class RunsTelemetryReporter(
             "fixed",
             "assist",
         )
-        private val VALID_INFERENCE_EPS = InferenceEp.entries.map { it.wire }.toSet()
+        private val VALID_INFERENCE_EPS = setOf("auto", "cpu", "xnnpack", "ncnn")
         private val PRESET_ID_ALLOWED_RE = Regex("""^[A-Za-z0-9._-]{1,64}$""")
         private val FISHING_TASK_NAMES = setOf(
             "petitfixedfishing",

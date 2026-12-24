@@ -1131,10 +1131,6 @@ class MaaRunner(
         val agentPiEnv = buildMap {
             putAll(payload.piEnv)
             put(AgentResultChannel.ENV_RESULT_DIR, resultDir.absolutePath)
-            // 供进程内 libpetit_agent_inproc.so 定位 libagentexec.so / libpetit_agent.so 拉起独立短命 NNAPI 探针子进程
-            if (payload.nativeLibraryDir.isNotBlank()) {
-                put(PetitAgentEnv.KEY_NATIVE_LIB_DIR, payload.nativeLibraryDir)
-            }
         }
         val started = mutableListOf<ActiveAgent>()
         payload.agents.forEachIndexed { index, agent ->

@@ -107,7 +107,7 @@ class ResetAllDefaultsUseCaseTest {
                 telemetryEnabled.value = true
                 telemetryAttachScreenshots.value = true
                 aiInferenceThreads.value = 3
-                aiInferenceEp.value = InferenceEp.NNAPI
+                aiInferenceEp.value = InferenceEp.CPU
                 aiPrecisionFishDet.value = ModelPrecision.INT8
                 fishDetLutEnabled.value = true
                 experimentalTasksEnabled.value = true

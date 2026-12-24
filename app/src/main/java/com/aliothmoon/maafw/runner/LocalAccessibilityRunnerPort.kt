@@ -75,7 +75,7 @@ class LocalAccessibilityRunnerPort(
     private val saveOnError: () -> Boolean,
     /** 本地视觉推理线程预算（0=自动取 <=50% 上限；null 表示兼容不注入） */
     private val inferenceThreadsProvider: () -> Int? = { null },
-    /** 本地视觉推理计算后端（auto/nnapi/xnnpack/cpu/ncnn；null 表示兼容不注入） */
+    /** 本地视觉推理计算后端（auto/cpu；null 表示兼容不注入） */
     private val inferenceEpProvider: () -> InferenceEp? = { null },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
@@ -516,7 +516,6 @@ class LocalAccessibilityRunnerPort(
                     foregroundSafeInsets = safeInsets,
                     inferenceThreads = inferenceThreadsProvider(),
                     inferenceEp = inferenceEpProvider(),
-                    nnapiProbeCacheFile = PetitAgentEnv.ensureAppNnapiProbeCacheFile(appContext, piRoot)?.absolutePath,
                     modelPrecisions = modelPrecisionsProvider(),
                     displayDpi = PetitAgentEnv.readForegroundDisplayDpi(appContext),
                     displayShortSide = PetitAgentEnv.readForegroundDisplayShortSide(appContext),
@@ -533,10 +532,6 @@ class LocalAccessibilityRunnerPort(
                     put(AgentResultChannel.ENV_RESULT_DIR, resultChannel.directoryPath())
                     putAll(plan.piEnv)
                     putAll(petitEnv)
-                    // 供无障碍进程内 Agent 同样定位 libagentexec.so / libpetit_agent.so 拉起独立 NNAPI 探针子进程
-                    if (!nativeLibraryDir.isNullOrBlank()) {
-                        put(PetitAgentEnv.KEY_NATIVE_LIB_DIR, nativeLibraryDir)
-                    }
                 }
                 val onAgentOutput: (String, Boolean) -> Unit = { line, fromStderr ->
                     if (!fromStderr) {

@@ -139,46 +139,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             return resolved.takeIf { it != stored }
         }
 
-        /** 推理后端持久化解析与一次性 0.4.2 CPU → Auto 恢复决策结果。 */
-        internal data class InferenceEpResolution(
-            val effectiveEp: InferenceEp,
-            val writeBackEp: String?,
-            val markAutoRestoredV043: Boolean,
-        ) {
-            val needsPersist: Boolean get() = writeBackEp != null || markAutoRestoredV043
-        }
-
-        /** 磁盘存在已下线（xnnpack/ncnn）或非规范推理后端名时返回待写回的规范 wire 值；有效或空串返回 null */
+        /** 磁盘存在已下线（nnapi/xnnpack/ncnn）或非规范推理后端名时返回待写回的规范 wire 值；有效或空串返回 null */
         internal fun inferenceEpSelfHealTarget(stored: String): String? {
             if (stored.isEmpty()) return null
             val resolved = InferenceEp.fromWire(stored).wire
             return resolved.takeIf { it != stored }
-        }
-
-        /**
-         * 解析持久化推理后端并计算一次性 `0.4.2 CPU -> Auto` 恢复动作：
-         * - 尚未置 [autoRestoredV043] 且存盘为 `"cpu"`（忽略大小写/首尾空白）时，立即生效为 [InferenceEp.AUTO]
-         *   并计划原子写回 `aiInferenceEp = "auto"` 与 `aiInferenceEpAutoRestoredV043 = true`；
-         * - 尚未置 [autoRestoredV043] 且存盘为其他值（含 `"auto"` / `""` / 历史 `"xnnpack"` / `"ncnn"` / `"nnapi"`）时，
-         *   正常走 [InferenceEp.fromWire] 与自愈，并置 `aiInferenceEpAutoRestoredV043 = true`；
-         * - 已置 [autoRestoredV043] 后，永久尊重用户主动选择的 `"cpu"`，仅对非法/历史值执行常规自愈。
-         */
-        internal fun resolveStoredInferenceEp(
-            stored: String,
-            autoRestoredV043: Boolean,
-        ): InferenceEpResolution {
-            if (!autoRestoredV043 && stored.trim().equals(InferenceEp.CPU.wire, ignoreCase = true)) {
-                return InferenceEpResolution(
-                    effectiveEp = InferenceEp.AUTO,
-                    writeBackEp = InferenceEp.AUTO.wire,
-                    markAutoRestoredV043 = true,
-                )
-            }
-            return InferenceEpResolution(
-                effectiveEp = InferenceEp.fromWire(stored),
-                writeBackEp = inferenceEpSelfHealTarget(stored),
-                markAutoRestoredV043 = !autoRestoredV043,
-            )
         }
 
         /** 便携导入写盘前的泛化净化，避免把已下线样式名带入新设备 DataStore */
@@ -582,37 +547,24 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
         _aiInferenceThreads.value =
             CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
-        val epResolution = resolveStoredInferenceEp(
-            stored = s.aiInferenceEp,
-            autoRestoredV043 = s.aiInferenceEpAutoRestoredV043,
-        )
-        _aiInferenceEp.value = epResolution.effectiveEp
-        if (allowSelfHeal && epResolution.needsPersist) {
-            // 异步原子执行一次性 0.4.2 CPU -> Auto 恢复与历史 xnnpack/ncnn 自愈；
-            // edit 内复检标记与原值，防止并发覆盖用户刚刚手动选择的 CPU 档位
+        val effectiveEp = InferenceEp.fromWire(s.aiInferenceEp)
+        _aiInferenceEp.value = effectiveEp
+        val writeBackEp = inferenceEpSelfHealTarget(s.aiInferenceEp)
+        if (allowSelfHeal && writeBackEp != null) {
+            // 读取旧配置遇 nnapi/xnnpack/ncnn 或非规范值时自动归一化并写回 "auto" / "cpu"，
+            // edit 内复检原值防止覆盖用户刚切的新档位。
             scope.launch {
                 try {
                     context.dataStore.edit { prefs ->
-                        val alreadyRestored = prefs[AppSettingsSchema.aiInferenceEpAutoRestoredV043] ?: false
                         val currentStoredEp = prefs[AppSettingsSchema.aiInferenceEp]
-                        if (epResolution.markAutoRestoredV043) {
-                            if (!alreadyRestored) {
-                                if (epResolution.writeBackEp != null &&
-                                    currentStoredEp != null &&
-                                    currentStoredEp == s.aiInferenceEp
-                                ) {
-                                    prefs[AppSettingsSchema.aiInferenceEp] = epResolution.writeBackEp
-                                }
-                                prefs[AppSettingsSchema.aiInferenceEpAutoRestoredV043] = true
-                            }
-                        } else if (epResolution.writeBackEp != null && currentStoredEp == s.aiInferenceEp) {
-                            prefs[AppSettingsSchema.aiInferenceEp] = epResolution.writeBackEp
+                        if (currentStoredEp == s.aiInferenceEp) {
+                            prefs[AppSettingsSchema.aiInferenceEp] = writeBackEp
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Timber.w(e, "Failed to migrate or self-heal aiInferenceEp")
+                    Timber.w(e, "Failed to self-heal aiInferenceEp")
                 }
             }
         }
@@ -698,14 +650,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             if (preservedCdk.isNotEmpty()) {
                 prefs[AppSettingsSchema.mirrorchyanCdk] = preservedCdk
             }
-            // 重置后默认已回归 AUTO，直接置位迁移标记确保之后手选 CPU 永不被覆写
-            prefs[AppSettingsSchema.aiInferenceEpAutoRestoredV043] = true
         }
         applySnapshotToFlows(
-            defaults.copy(
-                mirrorchyanCdk = preservedCdk,
-                aiInferenceEpAutoRestoredV043 = true,
-            ),
+            defaults.copy(mirrorchyanCdk = preservedCdk),
             allowSelfHeal = false,
         )
         com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(
@@ -952,8 +899,6 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         val normalized = ep.toSelectable()
         context.dataStore.edit { prefs ->
             prefs[aiInferenceEp] = normalized.wire
-            // 用户显式选档后即置迁移完成标记，确保此后主动选择的 CPU 永不被一次性迁移回改
-            prefs[aiInferenceEpAutoRestoredV043] = true
         }
         _aiInferenceEp.value = normalized
     }

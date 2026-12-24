@@ -97,15 +97,11 @@ class PetitAgentEnvTest {
             piRoot = piRoot,
             foregroundSafeInsets = cutout,
         )
-        assertEquals(5, virtualEnv.size)
+        assertEquals(4, virtualEnv.size)
         assertEquals("virtual", virtualEnv[PetitAgentEnv.KEY_DISPLAY_MODE])
         assertEquals("0,0,0,0", virtualEnv[PetitAgentEnv.KEY_SAFE_INSETS])
         assertFalse(virtualEnv.containsKey(PetitAgentEnv.KEY_SAFE_INSETS_REF_SHORT_SIDE))
         assertEquals(File(piRoot, "overrides").absolutePath, virtualEnv[PetitAgentEnv.KEY_OVERRIDES_DIR])
-        assertEquals(
-            PetitAgentEnv.nnapiProbeCacheFile(piRoot).absolutePath,
-            virtualEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE],
-        )
 
         val foregroundEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
@@ -113,14 +109,10 @@ class PetitAgentEnvTest {
             piRoot = piRoot,
             foregroundSafeInsets = cutout,
         )
-        assertEquals(6, foregroundEnv.size)
+        assertEquals(5, foregroundEnv.size)
         assertEquals("foreground", foregroundEnv[PetitAgentEnv.KEY_DISPLAY_MODE])
         assertEquals("110,0,0,0", foregroundEnv[PetitAgentEnv.KEY_SAFE_INSETS])
         assertEquals("1264", foregroundEnv[PetitAgentEnv.KEY_SAFE_INSETS_REF_SHORT_SIDE])
-        assertEquals(
-            PetitAgentEnv.nnapiProbeCacheFile(piRoot).absolutePath,
-            foregroundEnv[PetitAgentEnv.KEY_NNAPI_PROBE_CACHE],
-        )
 
         val a11yEnv = PetitAgentEnv.build(
             backend = RemoteBackend.ACCESSIBILITY,
@@ -341,14 +333,13 @@ class PetitAgentEnvTest {
     }
 
     @Test
-    fun `默认推理后端为auto且支持三档切换并归整历史xnnpack与ncnn配置`() {
+    fun `默认推理后端为auto且支持两档切换并归整历史nnapi与xnnpack和ncnn配置`() {
         val piRoot = temp.newFolder("pi_ep_compat")
         val defaultEp = InferenceEp.fromWire(AppSettings().aiInferenceEp)
         assertEquals(InferenceEp.AUTO, defaultEp)
-        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU, InferenceEp.NNAPI), InferenceEp.SELECTABLE_OPTIONS)
-        assertEquals("PETIT_NATIVE_LIB_DIR", PetitAgentEnv.KEY_NATIVE_LIB_DIR)
+        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
 
-        for (autoRaw in listOf("auto", "AUTO", "xnnpack", "XNNPACK", "ncnn", "NCNN", "", "unknown")) {
+        for (autoRaw in listOf("auto", "AUTO", "nnapi", "NNAPI", "xnnpack", "XNNPACK", "ncnn", "NCNN", "", "unknown")) {
             val resolved = InferenceEp.fromWire(autoRaw)
             assertEquals("raw '$autoRaw' must map to AUTO", InferenceEp.AUTO, resolved)
             val env = PetitAgentEnv.build(
@@ -361,17 +352,6 @@ class PetitAgentEnvTest {
             assertEquals("auto", env[PetitAgentEnv.KEY_INFERENCE_EP])
         }
 
-        // 已下线枚举（XNNPACK/NCNN）兜底输出 auto；AUTO/CPU/NNAPI 三档原样透传
-        for (retiredEnum in listOf(InferenceEp.AUTO, InferenceEp.XNNPACK, InferenceEp.NCNN)) {
-            val env = PetitAgentEnv.build(
-                backend = RemoteBackend.SHIZUKU,
-                runMode = RunMode.BACKGROUND,
-                piRoot = piRoot,
-                foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
-                inferenceEp = retiredEnum,
-            )
-            assertEquals("auto", env[PetitAgentEnv.KEY_INFERENCE_EP])
-        }
         val cpuEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
             runMode = RunMode.BACKGROUND,
@@ -380,14 +360,5 @@ class PetitAgentEnvTest {
             inferenceEp = InferenceEp.fromWire("cpu"),
         )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
-
-        val nnapiEnv = PetitAgentEnv.build(
-            backend = RemoteBackend.SHIZUKU,
-            runMode = RunMode.BACKGROUND,
-            piRoot = piRoot,
-            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
-            inferenceEp = InferenceEp.fromWire("nnapi"),
-        )
-        assertEquals("nnapi", nnapiEnv[PetitAgentEnv.KEY_INFERENCE_EP])
     }
 }

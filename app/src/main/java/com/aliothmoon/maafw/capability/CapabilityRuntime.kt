@@ -504,7 +504,6 @@ object CapabilityFactory {
                     piRoot = resolvedPiRoot,
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
                     inferenceEp = appSettings.aiInferenceEp.value,
-                    nnapiProbeCacheFile = PetitAgentEnv.ensureAppNnapiProbeCacheFile(appContext, resolvedPiRoot)?.absolutePath,
                     displayDpi = effectiveDpi,
                     displayShortSide = effectiveShortSide,
                     fishDetLut = appSettings.fishDetLutConfigSnapshot(),

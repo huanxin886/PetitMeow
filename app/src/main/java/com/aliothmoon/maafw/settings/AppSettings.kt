@@ -256,20 +256,11 @@ data class AppSettings(
 
     /**
      * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
-     * `"auto"`（默认：先在隔离子进程中自检 NNAPI 硬件加速，未通过时依次回退 XNNPACK 与 CPU）/
-     * `"cpu"`（稳定兼容，全程跳过硬件探测）/
-     * `"nnapi"`（实验性硬件加速，遇崩自动回退 CPU）；
-     * 历史配置 `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     * `"auto"`（默认：按 XNNPACK → CPU 自动选优）/ `"cpu"`（稳定兼容，仅使用 CPU）；
+     * 历史配置 `"nnapi"` / `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
     @PrefKey(default = "auto")
     val aiInferenceEp: String = "auto",
-
-    /**
-     * 0.4.2 曾将默认推理后端临时切至 CPU；升级至 0.4.3+ 后执行一次性自动恢复至 `"auto"` 的完成标记。
-     * 置 `true` 后用户主动选择的 `"cpu"` 将被永久保留，绝不再被覆盖。属于本机状态标记，严禁加入 PORTABLE_SETTINGS。
-     */
-    @PrefKey(default = "false")
-    val aiInferenceEpAutoRestoredV043: Boolean = false,
 
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")

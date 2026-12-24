@@ -33,8 +33,6 @@ object PetitAgentEnv {
     const val KEY_MODEL_HOTFIX_DIR = "PETIT_MODEL_HOTFIX_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
-    const val KEY_NNAPI_PROBE_CACHE = "PETIT_NNAPI_PROBE_CACHE"
-    const val KEY_NATIVE_LIB_DIR = "PETIT_NATIVE_LIB_DIR"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
     const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
@@ -73,7 +71,6 @@ object PetitAgentEnv {
     const val MODEL_HOTFIX_DIR_NAME = AppStorageRegistry.DIR_PI_MODEL_HOTFIX
     const val RUNTIME_DIR_NAME = "runtime"
     const val ACCOUNT_SALT_FILE_NAME = AppStorageRegistry.FILE_ACCOUNT_SALT
-    const val NNAPI_PROBE_CACHE_FILE_NAME = AppStorageRegistry.FILE_NNAPI_PROBE_CACHE
 
     data class SafeInsets(
         val left: Int = 0,
@@ -156,33 +153,6 @@ object PetitAgentEnv {
     fun accountSaltFile(piRoot: File): File = File(piRoot, ACCOUNT_SALT_FILE_NAME)
 
     /**
-     * `<piRoot>/cache/petit_nnapi_probe_cache.json`：特权后端（Shizuku uid=2000 / Root uid=0，含镜像目录）
-     * 与 App 共同可读写且跨强杀持久保留的 NNAPI 探针缓存文件；`cache/` 已被 `PiMirror` 排除在镜像指纹之外。
-     */
-    fun nnapiProbeCacheFile(piRoot: File): File =
-        File(File(piRoot, AppStorageRegistry.DIR_PI_CACHE), NNAPI_PROBE_CACHE_FILE_NAME)
-
-    /** 确保 `<piRoot>/cache/` 父目录存在并返回缓存文件路径（用于非镜像态特权启动前预建目录）。 */
-    fun ensurePiNnapiProbeCacheFile(piRoot: File): File =
-        nnapiProbeCacheFile(piRoot).also { file ->
-            runCatching { file.parentFile?.mkdirs() }
-        }
-
-    /**
-     * App 进程私有持久目录（`context.noBackupFilesDir`）下的 NNAPI 探针缓存文件，
-     * 适用于与 App 同 UID 的无障碍模式与离线视觉探针（不进云备份、不含敏感信息、跨后台强杀持久保留）。
-     */
-    fun ensureAppNnapiProbeCacheFile(context: Context, fallbackPiRoot: File? = null): File? =
-        runCatching {
-            val baseDir = context.noBackupFilesDir
-                ?: context.filesDir
-                ?: fallbackPiRoot?.let { File(it, AppStorageRegistry.DIR_PI_CACHE) }
-                ?: return@runCatching null
-            baseDir.mkdirs()
-            File(baseDir, NNAPI_PROBE_CACHE_FILE_NAME)
-        }.getOrNull()
-
-    /**
      * 将主应用侧本地加盐文件同步复制到 [piRoot]/account_salt.bin，供非镜像与 Shizuku/Root 镜像模式共享同一份本地 salt。
      * 失败时静默返回 false，不阻塞主任务启动。
      */
@@ -218,7 +188,6 @@ object PetitAgentEnv {
         foregroundSafeInsets: SafeInsets,
         inferenceThreads: Int? = null,
         inferenceEp: InferenceEp? = null,
-        nnapiProbeCacheFile: String? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
         displayShortSide: Int? = null,
@@ -260,13 +229,8 @@ object PetitAgentEnv {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
             }
             if (inferenceEp != null) {
-                // 双重防御：即便上游传入已下线的历史枚举（XNNPACK/NCNN），注入给 Agent 的仍规整为真实可选档位
                 put(KEY_INFERENCE_EP, inferenceEp.toSelectable().wire)
             }
-            // 始终注入持久化 NNAPI 探针缓存路径：未显式覆写时默认落 `<piRoot>/cache/petit_nnapi_probe_cache.json`。
-            val effectiveNnapiProbeCache = nnapiProbeCacheFile?.trim()?.takeIf(String::isNotEmpty)
-                ?: nnapiProbeCacheFile(piRoot).absolutePath
-            put(KEY_NNAPI_PROBE_CACHE, effectiveNnapiProbeCache)
             if (modelPrecisions.isNotEmpty()) {
                 for (spec in ModelVariantScanner.MANAGED_MODELS) {
                     val raw = modelPrecisions[spec.modelId]?.trim()?.lowercase(Locale.ROOT)

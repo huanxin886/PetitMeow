@@ -1173,7 +1173,6 @@ class RunsTelemetryReporterTest {
     @Test
     fun `normalizeInferenceEp and sanitizePresetName enforce strict allowlists`() {
         assertEquals("auto", RunsTelemetryReporter.normalizeInferenceEp("AUTO"))
-        assertEquals("nnapi", RunsTelemetryReporter.normalizeInferenceEp(" nnapi "))
         assertEquals("xnnpack", RunsTelemetryReporter.normalizeInferenceEp("xnnpack"))
         assertEquals("cpu", RunsTelemetryReporter.normalizeInferenceEp("CPU"))
         assertEquals("ncnn", RunsTelemetryReporter.normalizeInferenceEp("ncnn"))
@@ -1347,11 +1346,11 @@ class RunsTelemetryReporterTest {
             options = emptyMap(),
             tags = emptyMap(),
             span = NoOpSpan.getInstance(),
-            metrics = RunTelemetryMetrics(inferenceEp = "NNAPI"),
+            metrics = RunTelemetryMetrics(inferenceEp = "CPU"),
         )
         @Suppress("UNCHECKED_CAST")
         val validCtx = validFailure.toSentryEvent("PetitMeow").contexts["run_metrics"] as Map<String, Any>
-        assertEquals("nnapi", validCtx["inference_ep"])
+        assertEquals("cpu", validCtx["inference_ep"])
 
         val invalidFailure = validFailure.copy(metrics = RunTelemetryMetrics(inferenceEp = "bad_ep"))
         @Suppress("UNCHECKED_CAST")

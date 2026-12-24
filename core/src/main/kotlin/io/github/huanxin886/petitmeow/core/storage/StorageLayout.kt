@@ -31,7 +31,6 @@ object AppStorageRegistry {
     const val DIR_PI_MODEL_HOTFIX = "model-hotfix"
     const val DIR_PI_CACHE = "cache"
     const val DIR_PI_CACHE_ISLANDS = "cache/islands"
-    const val FILE_NNAPI_PROBE_CACHE = "petit_nnapi_probe_cache.json"
     const val FILE_ACCOUNT_SALT = "account_salt.bin"
     const val FILE_ACCOUNT_INDEX = "account_index.json"
     const val FILE_HOURLY_STATS = "hourly_stats.json"
