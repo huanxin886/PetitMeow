@@ -152,9 +152,112 @@ jobs:
           path: ${{ runner.temp }}/release-changelog.md
           retention-days: 1
 
+  prepare-ort:
+    name: 准备 XNNPACK+KleidiAI ORT（${{ matrix.abi }}）
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    env:
+      ORT_VERSION: v1.29.0
+      BUILD_NDK_VERSION: '29.0.13599879'
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 缓存预编译 XNNPACK+KleidiAI libonnxruntime.so
+        id: ort_cache
+        uses: actions/cache@v5
+        with:
+          path: .ort-xnnpack-out/${{ matrix.abi }}
+          key: ort-xnnpack-${{ env.ORT_VERSION }}-${{ runner.os }}-${{ env.BUILD_NDK_VERSION }}-${{ matrix.abi }}-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
+
+      - name: 安装 ninja 与 patch（缓存未命中）
+        if: steps.ort_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build patch
+
+      - name: 配置预装 Android SDK 与 sdkmanager（缓存未命中）
+        if: steps.ort_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin="${sdk_root}/cmdline-tools/latest/bin"
+          if [[ ! -x "${sdk_bin}/sdkmanager" ]]; then
+            echo "::error::未找到预装 sdkmanager: ${sdk_bin}/sdkmanager"
+            exit 1
+          fi
+          echo "ANDROID_HOME=${sdk_root}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${sdk_root}" >> "${GITHUB_ENV}"
+          echo "${sdk_bin}" >> "${GITHUB_PATH}"
+
+      - name: 缓存 Android NDK（缓存未命中）
+        if: steps.ort_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.BUILD_NDK_VERSION }}
+          key: android-ndk-only-${{ runner.os }}-${{ env.BUILD_NDK_VERSION }}
+          restore-keys: |
+            android-ndk-${{ runner.os }}-${{ env.BUILD_NDK_VERSION }}-
+
+      - name: 安装 Android NDK 29（缓存未命中）
+        if: steps.ort_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! -d "${ANDROID_HOME}/ndk/${BUILD_NDK_VERSION}" ]]; then
+            set +o pipefail
+            yes | sdkmanager --licenses >/dev/null || true
+            set -o pipefail
+            sdkmanager --sdk_root="${ANDROID_HOME}" --install "ndk;${BUILD_NDK_VERSION}"
+          fi
+
+      - name: 交叉编译并校验 XNNPACK+KleidiAI libonnxruntime.so
+        env:
+          TARGET_ABI: ${{ matrix.abi }}
+          CACHE_HIT: ${{ steps.ort_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ "${CACHE_HIT}" != "true" ]]; then
+            ndk_dir="${ANDROID_HOME}/ndk/${BUILD_NDK_VERSION}"
+            python3 scripts/build_ort_xnnpack.py \
+              --abi "${TARGET_ABI}" \
+              --ort-tag "${ORT_VERSION}" \
+              --ndk-dir "${ndk_dir}" \
+              --work-dir "${RUNNER_TEMP}/ort-xnnpack-build" \
+              --out-dir .ort-xnnpack-out \
+              --clean-build-dir
+          else
+            python3 scripts/build_ort_xnnpack.py \
+              --verify-only \
+              --abi "${TARGET_ABI}" \
+              --ort-tag "${ORT_VERSION}" \
+              --out-dir .ort-xnnpack-out
+          fi
+
+      - name: 上传预编译 ORT Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ort-xnnpack-${{ github.run_id }}-${{ matrix.abi }}
+          path: .ort-xnnpack-out/
+          retention-days: 1
+          if-no-files-found: error
+
   build:
     name: 构建发布版 APK（${{ matrix.label }}）与资源包
-    needs: prepare
+    needs: [prepare, prepare-ort]
     if: needs.prepare.outputs.should_release == 'true'
     strategy:
       fail-fast: false
@@ -192,6 +295,7 @@ jobs:
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
       bundle_models: ${{ matrix.bundle_models }}
+      ort_artifact_prefix: ort-xnnpack-${{ github.run_id }}
       # 正式 Tag Release 彻底禁止临时签名，必须使用仓库正式 Release Keystore Secrets
       allow_ephemeral_signing: false
     secrets: inherit

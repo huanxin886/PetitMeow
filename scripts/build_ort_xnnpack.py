@@ -7,11 +7,14 @@ Designed to stay 100% ABI-compatible with MaaXYZ MaaFramework / FastDeploy (v1.2
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 DEFAULT_ORT_REPO = "https://github.com/microsoft/onnxruntime.git"
@@ -40,6 +43,38 @@ def resolve_default_ndk() -> str:
 
 DEFAULT_NDK = resolve_default_ndk()
 ALLOWED_NEEDED = {"libdl.so", "liblog.so", "libm.so", "libc++_shared.so", "libc.so"}
+SUPPORTED_ABIS = ("arm64-v8a", "x86_64")
+
+
+def parse_abis(raw: str) -> list[str]:
+    text = raw.strip()
+    if not text or text == "all":
+        return list(SUPPORTED_ABIS)
+    abis: list[str] = []
+    for part in text.split(","):
+        abi = part.strip()
+        if not abi:
+            continue
+        if abi == "all":
+            for item in SUPPORTED_ABIS:
+                if item not in abis:
+                    abis.append(item)
+            continue
+        if abi not in SUPPORTED_ABIS:
+            raise ValueError(f"Unsupported ABI: {abi!r} (expected one of {SUPPORTED_ABIS} or 'all')")
+        if abi not in abis:
+            abis.append(abi)
+    if not abis:
+        raise ValueError(f"No valid ABIs specified in {raw!r}")
+    return abis
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def find_patch_executable() -> str:
@@ -79,13 +114,18 @@ def find_ca_bundle() -> str | None:
     return None
 
 
-def find_readelf(ndk_dir: Path) -> Path:
-    for prebuilt in ("windows-x86_64", "linux-x86_64", "darwin-x86_64"):
-        for name in ("llvm-readelf.exe", "llvm-readelf"):
-            p = ndk_dir / "toolchains" / "llvm" / "prebuilt" / prebuilt / "bin" / name
-            if p.is_file():
-                return p
-    raise FileNotFoundError(f"llvm-readelf not found under NDK: {ndk_dir}")
+def find_readelf(ndk_dir: Path | None) -> Path:
+    if ndk_dir is not None and ndk_dir.is_dir():
+        for prebuilt in ("windows-x86_64", "linux-x86_64", "darwin-x86_64"):
+            for name in ("llvm-readelf.exe", "llvm-readelf"):
+                p = ndk_dir / "toolchains" / "llvm" / "prebuilt" / prebuilt / "bin" / name
+                if p.is_file():
+                    return p
+    for name in ("llvm-readelf", "readelf"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    raise FileNotFoundError(f"llvm-readelf/readelf not found under NDK ({ndk_dir}) or PATH")
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -287,7 +327,12 @@ def verify_elf(so_path: Path, readelf: Path, abi: str, expected_ver: str) -> Non
         raise RuntimeError("No PT_LOAD segments found")
     for ln in load_lines:
         print(f"  {ln}", flush=True)
-        if not ln.endswith("0x4000"):
+        align_tok = ln.split()[-1]
+        try:
+            align_val = int(align_tok, 16)
+        except ValueError as exc:
+            raise RuntimeError(f"Unable to parse PT_LOAD alignment from: {ln}") from exc
+        if align_val != 0x4000:
             raise RuntimeError(f"PT_LOAD segment is not 16KB (0x4000) aligned: {ln}")
 
     syms = subprocess.check_output(
@@ -315,7 +360,45 @@ def verify_elf(so_path: Path, readelf: Path, abi: str, expected_ver: str) -> Non
         raise RuntimeError("No kai_* markers found in arm64-v8a binary; KleidiAI may not be linked!")
 
 
-def build_abi(args: argparse.Namespace, abi: str, patch_exe: str, ninja_exe: str, cmake_exe: str, readelf: Path) -> Path:
+def overlay_to_jnilibs(so_path: Path, jnilibs_dir: Path, abi: str) -> Path:
+    target_dir = jnilibs_dir / abi
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dst = target_dir / "libonnxruntime.so"
+    src_sha = sha256_file(so_path)
+    shutil.copy2(so_path, dst)
+    dst_sha = sha256_file(dst)
+    if dst_sha != src_sha:
+        raise RuntimeError(f"Overlay SHA-256 mismatch for {dst}: {dst_sha} != {src_sha}")
+    print(f"Overlay OK: {dst} (sha256={dst_sha[:16]}...)", flush=True)
+    return dst
+
+
+def verify_apk_ort(apk_path: Path, readelf: Path, expected_ver: str, expected_abis: list[str] | None = None) -> None:
+    if not apk_path.is_file():
+        raise FileNotFoundError(f"APK missing: {apk_path}")
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        ort_entries: dict[str, str] = {}
+        for name in zf.namelist():
+            m = re.fullmatch(r"lib/([^/]+)/libonnxruntime\.so", name)
+            if m:
+                ort_entries[m.group(1)] = name
+        if not ort_entries:
+            raise RuntimeError(f"No lib/<abi>/libonnxruntime.so found inside {apk_path}")
+        if expected_abis:
+            missing = [abi for abi in expected_abis if abi not in ort_entries]
+            if missing:
+                raise RuntimeError(f"APK {apk_path.name} missing libonnxruntime.so for ABIs: {missing}")
+        target_abis = expected_abis or sorted(ort_entries.keys())
+        with tempfile.TemporaryDirectory(prefix="ort-apk-verify-") as tmp:
+            tmp_dir = Path(tmp)
+            for abi in target_abis:
+                extracted = tmp_dir / f"{abi}-libonnxruntime.so"
+                extracted.write_bytes(zf.read(ort_entries[abi]))
+                verify_elf(extracted, readelf, abi, expected_ver)
+    print(f"APK ORT ELF verification passed: {apk_path.name} (ABIs={target_abis})", flush=True)
+
+
+def build_abi(args: argparse.Namespace, abi: str, patch_exe: str, ninja_exe: str, cmake_exe: str, readelf: Path, out_root: Path) -> Path:
     work_dir = Path(args.work_dir).resolve()
     src_dir = work_dir / "onnxruntime"
     build_dir = work_dir / f"build-{abi}"
@@ -325,7 +408,9 @@ def build_abi(args: argparse.Namespace, abi: str, patch_exe: str, ninja_exe: str
     cmake_args = build_cmake_args(src_dir, build_dir, ndk_dir, abi, args.api_level, patch_exe, ninja_exe)
     env = os.environ.copy()
     patch_dir = str(Path(patch_exe).parent)
-    env["PATH"] = patch_dir + os.pathsep + env.get("PATH", "")
+    path_parts = env.get("PATH", "").split(os.pathsep)
+    if patch_dir and patch_dir not in path_parts:
+        env["PATH"] = patch_dir + os.pathsep + env.get("PATH", "")
     # WinLibs CMake ships curl+GnuTLS without default trust anchors; point to a real CA bundle.
     ca_bundle = find_ca_bundle()
     if ca_bundle:
@@ -334,6 +419,7 @@ def build_abi(args: argparse.Namespace, abi: str, patch_exe: str, ninja_exe: str
         cmake_args.append(f"-DCMAKE_TLS_CAINFO={ca_bundle}")
         print(f"Using TLS CA bundle: {ca_bundle}", flush=True)
 
+    run_cmd([cmake_exe, "--version"], env=env)
     run_cmd([cmake_exe, *cmake_args], env=env)
     if args.configure_only:
         return build_dir / "libonnxruntime.so"
@@ -346,39 +432,59 @@ def build_abi(args: argparse.Namespace, abi: str, patch_exe: str, ninja_exe: str
     so_path = build_dir / "libonnxruntime.so"
     verify_elf(so_path, readelf, abi, ver)
 
-    out_dir = work_dir / "out" / abi
+    out_dir = out_root / abi
     out_dir.mkdir(parents=True, exist_ok=True)
     dst = out_dir / "libonnxruntime.so"
     shutil.copy2(so_path, dst)
     print(f"Copied verified artifact to {dst}", flush=True)
+    if args.clean_build_dir:
+        shutil.rmtree(build_dir, ignore_errors=True)
+        print(f"Cleaned temporary build dir: {build_dir}", flush=True)
     return dst
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--abi", choices=("arm64-v8a", "x86_64", "all"), default="arm64-v8a")
+    parser.add_argument("--abi", default="arm64-v8a", help="Target ABI: arm64-v8a, x86_64, all, or comma-separated")
     parser.add_argument("--ndk-dir", default=DEFAULT_NDK)
     parser.add_argument("--api-level", type=int, default=DEFAULT_API_LEVEL)
     parser.add_argument("--ort-repo", default=DEFAULT_ORT_REPO)
     parser.add_argument("--ort-tag", default=DEFAULT_ORT_TAG)
     parser.add_argument("--work-dir", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("--out-dir", default="", help="Output root for <abi>/libonnxruntime.so (default: <work-dir>/out)")
+    parser.add_argument("--overlay-jnilibs", default="", help="Optional jniLibs root to overlay verified .so files")
     parser.add_argument("--skip-clone", action="store_true")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--verify-apk", default="", help="Verify lib/<abi>/libonnxruntime.so embedded inside an APK")
+    parser.add_argument("--clean-build-dir", action="store_true", help="Remove build-<abi> after copying verified .so")
     parser.add_argument("--jobs", type=int, default=0)
     args = parser.parse_args()
 
     work_dir = Path(args.work_dir).resolve()
+    out_root = Path(args.out_dir).resolve() if args.out_dir else (work_dir / "out")
     src_dir = work_dir / "onnxruntime"
-    ndk_dir = Path(args.ndk_dir).resolve()
+    ndk_dir = Path(args.ndk_dir).resolve() if args.ndk_dir else None
     readelf = find_readelf(ndk_dir)
-    abis = ["arm64-v8a", "x86_64"] if args.abi == "all" else [args.abi]
+    abis = parse_abis(args.abi)
+
+    ver_file = src_dir / "VERSION_NUMBER"
+    expected_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else args.ort_tag.lstrip("v")
+
+    if args.verify_apk:
+        verify_apk_ort(Path(args.verify_apk).resolve(), readelf, expected_ver, abis if args.abi else None)
+        return 0
 
     if args.verify_only:
-        ver = (src_dir / "VERSION_NUMBER").read_text(encoding="utf-8").strip()
         for abi in abis:
-            verify_elf(work_dir / "out" / abi / "libonnxruntime.so", readelf, abi, ver)
+            so_path = out_root / abi / "libonnxruntime.so"
+            verify_elf(so_path, readelf, abi, expected_ver)
+            if args.overlay_jnilibs:
+                overlay_to_jnilibs(so_path, Path(args.overlay_jnilibs).resolve(), abi)
         return 0
+
+    if ndk_dir is None or not ndk_dir.is_dir():
+        raise FileNotFoundError(f"Valid --ndk-dir is required for building: {args.ndk_dir!r}")
 
     cmake_exe = shutil.which("cmake")
     ninja_exe = shutil.which("ninja")
@@ -391,7 +497,9 @@ def main() -> int:
     apply_resize_oob_patch(src_dir)
 
     for abi in abis:
-        build_abi(args, abi, patch_exe, ninja_exe, cmake_exe, readelf)
+        dst = build_abi(args, abi, patch_exe, ninja_exe, cmake_exe, readelf, out_root)
+        if not args.configure_only and args.overlay_jnilibs:
+            overlay_to_jnilibs(dst, Path(args.overlay_jnilibs).resolve(), abi)
     return 0
 
 

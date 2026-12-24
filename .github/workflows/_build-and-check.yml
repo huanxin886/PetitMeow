@@ -47,6 +47,14 @@ on:
         description: MaaFramework Android 预编译版本 tag
         type: string
         default: v6.0.0
+      ort_version:
+        description: XNNPACK+KleidiAI 版 ONNX Runtime 版本 tag（与 MaaFramework ABI 保持一致）
+        type: string
+        default: v1.29.0
+      ort_artifact_prefix:
+        description: 可选上游预编译 ORT Artifact 前缀（非空时直接复用，跳过各 ABI 腿重复构建）
+        type: string
+        default: ''
       ndk_version:
         description: Android NDK 版本（要求 NDK 29+ 以保证 16KB 页对齐）
         type: string
@@ -255,7 +263,7 @@ jobs:
     needs: preflight
     if: ${{ !failure() && !cancelled() && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') && (inputs.run_unit_tests || inputs.build_apk || inputs.build_resource_packs) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       signing_mode: ${{ steps.sign.outputs.signing_mode }}
       apk_filename: ${{ steps.package.outputs.apk_filename }}
@@ -284,11 +292,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: 安装 ninja 与 unzip
+      - name: 安装 ninja、unzip 与 patch
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build unzip
+          sudo apt-get install -y --no-install-recommends ninja-build unzip patch
 
       - name: 配置预装 Android SDK 与 sdkmanager
         run: |
@@ -342,6 +350,59 @@ jobs:
           set -euo pipefail
           # 铺满 aarch64 与 x86_64：下一步的 agent 交叉编译按 ABI 各拿一份 libMaaAgentServer.so
           python3 scripts/setup_maa_framework.py --tag "${MAA_VERSION}" --abi all
+
+      - name: 下载上游预编译 XNNPACK+KleidiAI ORT
+        if: inputs.ort_artifact_prefix != ''
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.ort_artifact_prefix }}-*
+          path: .ort-xnnpack-out
+          merge-multiple: true
+
+      - name: 缓存预编译 XNNPACK+KleidiAI ORT（独立工作流回退）
+        if: inputs.ort_artifact_prefix == ''
+        uses: actions/cache@v5
+        with:
+          path: .ort-xnnpack-out
+          key: ort-xnnpack-${{ inputs.ort_version }}-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
+          restore-keys: |
+            ort-xnnpack-${{ inputs.ort_version }}-${{ runner.os }}-${{ inputs.ndk_version }}-arm64-v8a-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
+            ort-xnnpack-${{ inputs.ort_version }}-${{ runner.os }}-${{ inputs.ndk_version }}-
+
+      - name: 覆盖 XNNPACK+KleidiAI 版 libonnxruntime.so 并校验 ELF
+        env:
+          ORT_VERSION: ${{ inputs.ort_version }}
+          RELEASE_ABI: ${{ inputs.release_abi }}
+        run: |
+          set -euo pipefail
+          ndk_dir="${ANDROID_HOME}/ndk/${BUILD_NDK_VERSION}"
+          missing_abis=()
+          IFS=',' read -ra abis <<< "${RELEASE_ABI}"
+          for abi in "${abis[@]}"; do
+            abi="${abi// /}"
+            [[ -z "${abi}" ]] && continue
+            if [[ ! -f ".ort-xnnpack-out/${abi}/libonnxruntime.so" ]]; then
+              missing_abis+=("${abi}")
+            fi
+          done
+          if (( ${#missing_abis[@]} > 0 )); then
+            missing_csv=$(IFS=','; echo "${missing_abis[*]}")
+            echo "[INFO] 缓存未命中，交叉编译 XNNPACK+KleidiAI libonnxruntime.so（${missing_csv}）..."
+            python3 scripts/build_ort_xnnpack.py \
+              --abi "${missing_csv}" \
+              --ort-tag "${ORT_VERSION}" \
+              --ndk-dir "${ndk_dir}" \
+              --work-dir "${RUNNER_TEMP}/ort-xnnpack-build" \
+              --out-dir .ort-xnnpack-out \
+              --clean-build-dir
+          fi
+          python3 scripts/build_ort_xnnpack.py \
+            --verify-only \
+            --abi "${RELEASE_ABI}" \
+            --ort-tag "${ORT_VERSION}" \
+            --ndk-dir "${ndk_dir}" \
+            --out-dir .ort-xnnpack-out \
+            --overlay-jnilibs app/src/main/jniLibs
 
       - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐
         shell: pwsh
@@ -560,6 +621,7 @@ jobs:
           BUILD_PACKS: ${{ inputs.build_resource_packs }}
           RESOLVED_VERSION: ${{ steps.meta.outputs.resolved_version }}
           RELEASE_ABI: ${{ inputs.release_abi }}
+          ORT_VERSION: ${{ inputs.ort_version }}
           APK_LABEL: ${{ inputs.apk_label }}
           BUNDLE_MODELS: ${{ inputs.bundle_models }}
           SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
@@ -644,6 +706,12 @@ jobs:
               echo "::error::release 签名模式下检测到临时 CI 测试证书（CN=PetitMeow CI），拒绝放行。"
               exit 1
             fi
+            ndk_dir="${ANDROID_HOME}/ndk/${BUILD_NDK_VERSION}"
+            python3 scripts/build_ort_xnnpack.py \
+              --verify-apk "ci-dist/${apk_name}" \
+              --abi "${RELEASE_ABI}" \
+              --ort-tag "${ORT_VERSION}" \
+              --ndk-dir "${ndk_dir}"
           fi
 
           if [[ "${BUILD_PACKS}" == "true" ]]; then
