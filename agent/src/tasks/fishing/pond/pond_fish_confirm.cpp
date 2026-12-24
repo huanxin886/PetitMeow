@@ -50,14 +50,26 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         pond_scene_water_valid(scene) &&
         (chain_ready_now || tuning.allow_fish_during_turn ||
          (!guiding_back && !pivot_turn_active && !canopy_coasting));
-    auto candidates = allow_fish_search
-                          ? (ts.pre_turn_scanned_fish.has_value()
-                                 ? std::move(*ts.pre_turn_scanned_fish)
-                                 : (ts.post_catch_pre_candidates.has_value()
-                                        ? std::move(*ts.post_catch_pre_candidates)
-                                        : pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(),
-                                                    /*confirming=*/false)))
-                          : std::vector<FishShadow>{};
+    auto resolve_candidates = [&]() -> std::vector<FishShadow> {
+        if (!allow_fish_search) return {};
+        if (ts.pre_turn_scanned_fish.has_value()) return std::move(*ts.pre_turn_scanned_fish);
+        if (ts.post_catch_pre_candidates.has_value()) return std::move(*ts.post_catch_pre_candidates);
+        if (ts.pre_seg_watch_candidates.has_value()) {
+            // 持杆刹停检查已用相同 confirming=false 阈值跑过同帧 fish_det；
+            // 此处按新鲜 ts.scene / ts.route 复核安全边界，仍有候选则直接复用免除二次推理，否则回退重检。
+            std::vector<FishShadow> reused = std::move(*ts.pre_seg_watch_candidates);
+            ts.pre_seg_watch_candidates.reset();
+            const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
+            const PondNavProfile* nav_p = &pond_prof->pond_nav;
+            std::erase_if(reused, [&](const FishShadow& fish) {
+                return !is_safe_target(scene, *ctx.mapper, route.feet, center(fish),
+                                       route.mask.view(), /*cast_dist_hyst_720=*/0.0, nav_p);
+            });
+            if (!reused.empty()) return reused;
+        }
+        return pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false);
+    };
+    auto candidates = resolve_candidates();
     const double pond_det_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
     if (allow_fish_search) {
         funnel.record_stage_s(FunnelStage::Recognition, pond_det_s);

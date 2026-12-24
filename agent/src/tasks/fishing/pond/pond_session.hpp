@@ -20,6 +20,8 @@
 #include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/pond.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
@@ -190,6 +192,8 @@ private:
 struct PondTickState {
     Image frame_img;
     ImageView frame;
+    // 声明在 frame_img 之后确保析构先解绑线程局部 ScopedFramePerception 再释放帧内存，杜绝悬空视图。
+    std::optional<perception::onnx::ScopedFramePerception> fp_scope;
     bool main_frame_fresh = false;
     bool pending_low_texture_verify = false;
     std::optional<bool> frame_rod_equipped;
@@ -204,6 +208,7 @@ struct PondTickState {
     bool bypass_step_active = false;
     bool vertex_deferred_this_tick = false;
     std::optional<std::vector<FishShadow>> post_catch_pre_candidates;
+    std::optional<std::vector<FishShadow>> pre_seg_watch_candidates;
     std::optional<std::vector<FishShadow>> pre_turn_scanned_fish;
     std::optional<detail::PondSceneSegment> cached_after_scene;
     std::optional<LineObservation> cached_after_route;
@@ -356,6 +361,8 @@ struct PondPatrolSession {
     RuntimeShotThrottle shot_throttle;
     std::string last_gb_diag = "none";
     double pond_find_t0 = 0.0, pond_nav_step_sum_s = 0.0, last_pond_fp_poll_s = -1e9, last_auto_jump_s = -1e9;
+    perception::FramePerception tick_fp{};
+    std::uint64_t tick_fp_seq = 0;
 
     PondPatrolSession(TaskContext& ctx_in, const PondFishingConfig& cfg_in, PatrolFishingResult& out_in);
 

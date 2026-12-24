@@ -232,16 +232,25 @@ void PondPatrolSession::prepare_frame_scene_and_watch(PondTickState& ts) {
         cfg.fishing.use_onnx,
         ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready(),
         ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel());
+    ts.pre_seg_watch_candidates.reset();
     if (stick.is_move_held() && !skip_search_once &&
         (tuning.water_watch_during_guide_back || guide_back_steps == 0) &&
         last_valid_water_scene.has_value()) {
-        const bool pre_seg_hit = use_onnx_pre_seg_check
-                                     ? onnx_watch_sees_reachable_fish(
-                                           frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                                           route_feet(*ctx.mapper), /*chain_relaxed=*/false)
-                                     : water_watch_sees_fish(
-                                           frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                                           route_feet(*ctx.mapper));
+        bool pre_seg_hit = false;
+        if (use_onnx_pre_seg_check) {
+            std::vector<FishShadow> pre_cands;
+            if (onnx_watch_sees_reachable_fish(
+                    frame, *last_valid_water_scene, last_valid_route_mask.view(),
+                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, &pre_cands)) {
+                pre_seg_hit = true;
+                // 保留同帧第 1 次全图 fish_det 候选透传至 run_fish_search_and_confirm_step，消除同帧双跑。
+                ts.pre_seg_watch_candidates = std::move(pre_cands);
+            }
+        } else {
+            pre_seg_hit = water_watch_sees_fish(
+                frame, *last_valid_water_scene, last_valid_route_mask.view(),
+                route_feet(*ctx.mapper));
+        }
         if (pre_seg_hit) {
             release_sprint_hold(TouchReleaseReason::Interact);
             clear_motion_anchor();

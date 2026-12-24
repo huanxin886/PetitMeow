@@ -606,6 +606,7 @@ void PondPatrolSession::run() {
 
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
         PETIT_OP_ROUND(ctx);
+        // ts.fp_scope 在 run_preamble_and_watchdog 截屏后绑定 tick_fp，并在本拍作用域结束时先于 frame_img 解绑。
         PondTickState ts{};
         auto step_or_finish = [](PondFlow f) -> int {
             if (f == PondFlow::BreakLoop) return 2;

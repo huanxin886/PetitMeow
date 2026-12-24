@@ -46,6 +46,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
     ts.frame_img = std::move(cap.value);
     ts.frame = ts.frame_img.view();
+    // 主循环单帧挂载共享感知缓存，使同拍 inland_seg/fish_det/OCR 复用降采样与缓冲，拍末自动 detach。
+    tick_fp.reset_for_frame(ts.frame, ++tick_fp_seq);
+    ts.fp_scope.emplace(tick_fp, /*detach_on_exit=*/true);
     const auto frame = ts.frame;
     const bool had_prev_main_frame = !prev_main_frame.empty();
     ts.main_frame_fresh =

@@ -4,6 +4,7 @@
 #include "../src/tasks/fishing/pond_cast_gate.hpp"
 #include "../src/tasks/fishing/pond_patrol_guard.hpp"
 #include "../src/tasks/fishing/pond_stall_watchdog.hpp"
+#include "../src/tasks/fishing/pond/pond_session.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -585,6 +586,95 @@ PETIT_TEST(PondCameraYawRotation_AllQuadrantsAndOptionalAngles) {
     const auto rot_opt = rotate_pond_optional_angle_by_camera_yaw(std::optional<double>{kPi / 2.0}, 45.0);
     EXPECT_TRUE(rot_opt.has_value());
     EXPECT_NEAR(*rot_opt, kPi / 4.0, 1e-6);
+}
+
+// Commit 4 回归：PondTickState 挂载 ScopedFramePerception 且同帧透传 pre_seg_watch_candidates 免除二次 fish_det。
+PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
+    class DummyClock final : public IClock {
+    public:
+        double t = 10.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += s; }
+    };
+    class StubTouch final : public ITouchBackend {
+    public:
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    class StubFrames final : public IFrameSource {
+    public:
+        Image img;
+        explicit StubFrames(Image f) : img(std::move(f)) {}
+        Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+    };
+
+    CoordMapper mapper(1280, 720);
+    DummyClock clk;
+    StubTouch tb;
+    TouchGuard guard(tb, capability_for_backend(BackendMode::Shizuku));
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(120, 140, 100);
+    StubFrames frames(frame.clone());
+
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.clock = &clk;
+    ctx.touch = &guard;
+    ctx.frames = &frames;
+
+    PondFishingConfig pcfg{};
+    pcfg.fishing.use_onnx = false;
+    pcfg.route_material = "white_line";
+    PatrolFishingResult out{};
+    pond_internal::PondPatrolSession session(ctx, pcfg, out);
+
+    // 1. 验证 ScopedFramePerception 在 PondTickState 生命周期内生效，销毁后自动解绑。
+    {
+        pond_internal::PondTickState ts{};
+        ts.frame_img = frame.clone();
+        ts.frame = ts.frame_img.view();
+        session.tick_fp.reset_for_frame(ts.frame, 1u);
+        ts.fp_scope.emplace(session.tick_fp, /*detach_on_exit=*/true);
+        EXPECT_TRUE(perception::onnx::ScopedFramePerception::matches_frame(ts.frame));
+    }
+    EXPECT_TRUE(perception::onnx::ScopedFramePerception::current() == nullptr);
+
+    // 2. 预置合法水域候选并标记早刹停：run_fish_search_and_confirm_step 必须消费复用候选而非误判空鱼进入冷却。
+    pond_internal::PondTickState ts{};
+    ts.frame_img = frame.clone();
+    ts.frame = ts.frame_img.view();
+    ts.scene.size = {1280, 720};
+    ts.scene.hud_valid = Image(320, 180, PixelFormat::Gray8, 255);
+    // 上半屏为水域、下半屏（含脚位 y=420）为干岸，确保 feet_wet_for_fish==false 且候选鱼影 (640,260) 落在水内。
+    ts.scene.water.mask_small = Image(320, 180, PixelFormat::Gray8, 0);
+    for (int y = 0; y < 95; ++y) {
+        std::uint8_t* row = ts.scene.water.mask_small.row(y);
+        for (int x = 0; x < 320; ++x) row[x] = 255;
+    }
+    ts.scene.water.river_ratio = 0.50;
+    ts.scene.water.river_area_720 = 200000.0;
+    ts.scene.water_px = 30400;
+    ts.route.feet = {640, 420};
+    ts.route.status = RouteStatus::Follow;
+    FishShadow cand{};
+    cand.cx = 640;
+    cand.cy = 260;
+    cand.box = {620, 245, 40, 30};
+    cand.score = 0.85;
+    cand.is_gold = false;
+    ts.pre_seg_watch_candidates = std::vector<FishShadow>{cand};
+    session.fishing_last_tick = false;
+    session.tuning.allow_fish_during_turn = true;
+    session.early_water_fish_braked = true;
+    session.water_watch_false_brake_until_s = -1e9;
+    // 用 is_stopping 让确认抛竿立即返回 BreakLoop，仅检验本帧复用消费且未落入误刹冷却。
+    ctx.is_stopping = []() { return true; };
+    (void)session.run_fish_search_and_confirm_step(ts);
+    EXPECT_FALSE(ts.pre_seg_watch_candidates.has_value());
+    EXPECT_TRUE(session.water_watch_false_brake_until_s < 0.0);
 }
 
 int main() {
