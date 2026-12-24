@@ -1627,6 +1627,74 @@ PETIT_TEST(RadiantTwoLineDialogueOcrSplitTypoAndTypewriterSettle) {
         EXPECT_EQ(settled.fish_name.value_or(""), std::string("红月雷龙"));
     }
 
+    // 13b2. 非传递阶梯 y_mid（Δy=8 <= line_tol=10，但首尾 Δy=16 > 10，旧比较器形成 A<C<B<A 环）严格弱序安全回归，
+    //       以及行内轻微抖动（Δy<=8）按阅读顺序还原完整鱼名与焕彩标志。
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi != droi) return {};
+            return {
+                {"的焕彩个体！", {droi.x + 345, droi.y + 62, 110, 18}, 0.99},
+                {"红月雷龙", {droi.x + 255, droi.y + 70, 86, 18}, 0.98},
+                {"钓到了难得一见的", {droi.x + 102, droi.y + 78, 148, 18}, 0.97},
+            };
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = make_bubble_frame(11);
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = false;
+        sopts.radiant_screenshot = true;
+        sopts.strict_pond_result = true;
+        sopts.max_dialogue_dismiss_clicks = 1;
+
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+    }
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi != droi) return {};
+            return {
+                {"的焕彩个体！", {droi.x + 345, droi.y + 70, 110, 18}, 0.99},
+                {"红月雷龙", {droi.x + 255, droi.y + 66, 86, 18}, 0.98},
+                {"钓到了难得一见的", {droi.x + 102, droi.y + 62, 148, 18}, 0.97},
+            };
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = make_bubble_frame(12);
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = false;
+        sopts.radiant_screenshot = true;
+        sopts.strict_pond_result = true;
+        sopts.max_dialogue_dismiss_clicks = 1;
+
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("红月雷龙"));
+    }
+
     // 13c. 鱼塘严格模式：仅识别出第 1 行「呼、哈……更好的生态让生物焕发了新光彩！」（鱼名未识别出），
     //      依然必须判 Caught + is_radiant=true，禁止因鱼名缺失清零 is_radiant 吞掉自动截图！
     {

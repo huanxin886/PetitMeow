@@ -390,10 +390,12 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         last_sync_saw_fish &&
         (fish_miss_ticks == 0);
     const bool zncc_window_open = in_non_verify_phase && zncc_tracker.can_pure_track(now);
+    const bool zncc_reanchor_due =
+        in_non_verify_phase && zncc_tracker.valid() && !zncc_tracker.can_pure_track(now);
     const bool zncc_due =
         zncc_window_open && ((now - last_fish_sync_t) >= LocalFishZnccTracker::kMinTrackIntervalS);
     const bool onnx_due =
-        first_live_snap || ((now - last_fish_sync_t) >= fish_sync_interval_s);
+        first_live_snap || zncc_reanchor_due || ((now - last_fish_sync_t) >= fish_sync_interval_s);
     if (has_live_fish_fn && (onnx_due || zncc_due)) {
         const auto [pred_now_x, pred_now_y] = prof.predictive_lead
             ? tracker.predict_position(now, s)
@@ -437,6 +439,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
 
         if (!zncc_accepted) {
+        zncc_tracker.invalidate();
         const double d_bob_to_pred_720 =
             std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                        static_cast<double>(bh.center.y) - pred_now_y) / s;

@@ -28,14 +28,33 @@ void sort_ocr_hits_reading_order(std::vector<OcrHit>& hits) {
         }
     }
     const int line_tol = (cnt_h > 0) ? std::max(8, (sum_h / cnt_h) * 6 / 10) : 12;
-    std::stable_sort(hits.begin(), hits.end(), [line_tol](const OcrHit& a, const OcrHit& b) {
-        const int ya = a.box.y + a.box.h / 2;
-        const int yb = b.box.y + b.box.h / 2;
-        if (std::abs(ya - yb) <= line_tol) {
-            return a.box.x < b.box.x;
-        }
-        return ya < yb;
+    const auto y_mid = [](const OcrHit& h) noexcept {
+        return h.box.y + h.box.h / 2;
+    };
+    // 严格弱序两阶段排序：先按 (y_mid, x) 全局排序，再按行锚点分桶并对每行按 x 升序排序，
+    // 避免非传递的 |ya - yb| <= line_tol 放进 std::stable_sort 比较器引发未定义行为。
+    std::stable_sort(hits.begin(), hits.end(), [&](const OcrHit& a, const OcrHit& b) {
+        const int ya = y_mid(a);
+        const int yb = y_mid(b);
+        if (ya != yb) return ya < yb;
+        return a.box.x < b.box.x;
     });
+    std::size_t line_begin = 0;
+    while (line_begin < hits.size()) {
+        const int anchor_y = y_mid(hits[line_begin]);
+        std::size_t line_end = line_begin + 1;
+        while (line_end < hits.size() && (y_mid(hits[line_end]) - anchor_y) <= line_tol) {
+            ++line_end;
+        }
+        if (line_end - line_begin > 1u) {
+            std::stable_sort(hits.begin() + static_cast<std::ptrdiff_t>(line_begin),
+                             hits.begin() + static_cast<std::ptrdiff_t>(line_end),
+                             [](const OcrHit& a, const OcrHit& b) {
+                                 return a.box.x < b.box.x;
+                             });
+        }
+        line_begin = line_end;
+    }
 }
 
 // 严格鱼塘模式（strict_pond_result=true）对话/吐司 OCR 提取（基于已识别 hits，避免同帧重复调 OCR）：
