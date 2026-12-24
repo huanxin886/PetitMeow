@@ -416,15 +416,52 @@ private suspend fun executeMoveCamera(platform: CapabilityPlatform, args: JsonOb
     }
 
     val segments = planCameraSegments(dx = dx, dy = dy, requestedSegments = requestedSteps)
+    val isAccessibility = platform.currentBackend() == RemoteBackend.ACCESSIBILITY
     var succeeded = true
     var appliedDx = 0
     var appliedDy = 0
     for ((idx, seg) in segments.withIndex()) {
         val dist = kotlin.math.hypot(seg.dx.toDouble(), seg.dy.toDouble())
-        val durMs = (dist * 1.4).roundToInt().coerceIn(80, 420)
-        val swipeSteps = (dist / 18.0).roundToInt().coerceIn(4, 16)
-        val ok = platform.swipe(seg.x1, seg.y1, seg.x2, seg.y2, durMs, swipeSteps, contact = 0)
-            .getOrElse { return mapPlatformFailure(it) }
+        // 对齐 C++ VirtualJoystick::drag_camera 恒速 540 px/s + 25ms 起手驻留 + 20ms 尾驻留 + 120ms 段间保护，
+        // 避免高速无驻留滑屏导致 ±100px 丢拖与多段 30% 损耗。
+        val durMs = (dist / 0.54).roundToInt().coerceIn(50, 600)
+        val swipeSteps = (durMs / 16.0).roundToInt().coerceIn(2, 40)
+        val ok = if (isAccessibility) {
+            platform.swipe(seg.x1, seg.y1, seg.x2, seg.y2, durMs + 45, swipeSteps, contact = 0)
+                .getOrElse { return mapPlatformFailure(it) }
+        } else {
+            val downOk = platform.touchDown(seg.x1, seg.y1, contact = 1)
+                .getOrElse { return mapPlatformFailure(it) }
+            if (!downOk) {
+                false
+            } else {
+                var lastX = seg.x1
+                var lastY = seg.y1
+                try {
+                    delay(25L)
+                    val stepDelay = (durMs.toLong() / swipeSteps).coerceAtLeast(1L)
+                    var moved = true
+                    for (i in 1..swipeSteps) {
+                        val t = i.toDouble() / swipeSteps
+                        lastX = (seg.x1 + (seg.x2 - seg.x1) * t).roundToInt()
+                        lastY = (seg.y1 + (seg.y2 - seg.y1) * t).roundToInt()
+                        delay(stepDelay)
+                        if (!platform.touchMove(lastX, lastY, contact = 1)
+                                .getOrElse { return mapPlatformFailure(it) }
+                        ) {
+                            moved = false
+                            break
+                        }
+                    }
+                    if (moved) delay(20L)
+                    moved
+                } finally {
+                    withContext(NonCancellable) {
+                        runCatching { platform.touchUp(lastX, lastY, contact = 1) }
+                    }
+                }
+            }
+        }
         if (!ok) {
             succeeded = false
             break
@@ -432,7 +469,7 @@ private suspend fun executeMoveCamera(platform: CapabilityPlatform, args: JsonOb
         appliedDx += seg.dx
         appliedDy += seg.dy
         if (idx + 1 < segments.size) {
-            delay(45L)
+            delay(120L)
         }
     }
 
