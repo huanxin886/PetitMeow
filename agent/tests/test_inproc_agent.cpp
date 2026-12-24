@@ -1,11 +1,13 @@
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "petit/common/runtime/log.hpp"
 #include "petit/inproc_agent_api.h"
+#include "petit/maa_agent_adapters.hpp"
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
@@ -363,6 +365,78 @@ void test_onnx_scratch_release_memory() {
     EXPECT_TRUE(tls.output_shape.empty() && tls.output_shape.capacity() == 0u);
 }
 
+void test_maa_ocr_provider_crops_roi_and_offsets_boxes() {
+    struct MockOcrState {
+        int last_w = 0;
+        int last_h = 0;
+        int last_type = 0;
+        std::vector<std::uint8_t> last_pixels;
+        std::string last_param;
+        int reco_calls = 0;
+        std::string response_json;
+    };
+    static MockOcrState s_ocr;
+    s_ocr = MockOcrState{};
+
+    auto api = make_fake_inproc_api();
+    api.ImageBufferCreate = []() -> MaaImageBuffer* { return reinterpret_cast<MaaImageBuffer*>(0x1); };
+    api.ImageBufferDestroy = [](MaaImageBuffer*) {};
+    api.ImageBufferSetRawData = [](MaaImageBuffer*, void* data, int32_t w, int32_t h, int32_t type) -> MaaBool {
+        s_ocr.last_w = w;
+        s_ocr.last_h = h;
+        s_ocr.last_type = type;
+        const auto bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3u;
+        s_ocr.last_pixels.resize(bytes);
+        if (data && bytes > 0) std::memcpy(s_ocr.last_pixels.data(), data, bytes);
+        return 1;
+    };
+    api.ContextRunRecognitionDirect = [](MaaContext*, const char*, const char* param, const MaaImageBuffer*) -> MaaRecoId {
+        ++s_ocr.reco_calls;
+        s_ocr.last_param = param ? param : "";
+        return 7;
+    };
+    api.StringBufferCreate = []() -> MaaStringBuffer* { return reinterpret_cast<MaaStringBuffer*>(0x2); };
+    api.StringBufferDestroy = [](MaaStringBuffer*) {};
+    api.StringBufferIsEmpty = [](const MaaStringBuffer*) -> MaaBool { return s_ocr.response_json.empty() ? 1 : 0; };
+    api.StringBufferGet = [](const MaaStringBuffer*) -> const char* { return s_ocr.response_json.c_str(); };
+    api.StringBufferSize = [](const MaaStringBuffer*) -> MaaSize { return s_ocr.response_json.size(); };
+    api.TaskerGetRecognitionDetail = [](const MaaTasker*, MaaRecoId, MaaStringBuffer*, MaaStringBuffer*, MaaBool*,
+                                        MaaRect*, MaaStringBuffer*, MaaImageBuffer*, MaaImageListBuffer*) -> MaaBool {
+        return 1;
+    };
+
+    petit::agent_rt::MaaOcrProvider ocr(
+        api, reinterpret_cast<MaaContext*>(0x3), reinterpret_cast<MaaTasker*>(0x4));
+
+    petit::Image frame(100, 60, 3);
+    frame.fill_bgr(10, 20, 30);
+    frame.set_bgr(30, 15, 111, 222, 233);
+
+    // 1. 越界子 ROI：先钳位到 (20,10,80,30)，送紧凑小图并传 {0,0,80,30}，返回值按 (20,10) 精确回算。
+    s_ocr.response_json = R"({"filtered":[{"text":"背包已满","score":0.95,"box":[10,5,32,12]}]})";
+    const auto hits = ocr.recognize(frame.view(), {20, 10, 200, 30});
+    EXPECT_TRUE(s_ocr.reco_calls == 1);
+    EXPECT_TRUE(s_ocr.last_w == 80 && s_ocr.last_h == 30 && s_ocr.last_type == 16);
+    EXPECT_TRUE(s_ocr.last_param.find("[0,0,80,30]") != std::string::npos);
+    const std::size_t off = (static_cast<std::size_t>(5) * 80u + 10u) * 3u;
+    EXPECT_TRUE(s_ocr.last_pixels[off + 0] == 111 &&
+                s_ocr.last_pixels[off + 1] == 222 &&
+                s_ocr.last_pixels[off + 2] == 233);
+    EXPECT_TRUE(hits.size() == 1u);
+    EXPECT_TRUE(hits[0].box.x == 30 && hits[0].box.y == 15 && hits[0].box.w == 32 && hits[0].box.h == 12);
+
+    // 2. 整帧 ROI：保持零偏移与原整帧语义。
+    s_ocr.response_json = R"({"filtered":[{"text":"确认","score":0.92,"box":[4,6,20,10]}]})";
+    const auto full_hits = ocr.recognize(frame.view(), {0, 0, 100, 60});
+    EXPECT_TRUE(s_ocr.last_w == 100 && s_ocr.last_h == 60);
+    EXPECT_TRUE(s_ocr.last_param.find("[0,0,100,60]") != std::string::npos);
+    EXPECT_TRUE(full_hits.size() == 1u && full_hits[0].box.x == 4 && full_hits[0].box.y == 6);
+
+    // 3. 完全越界非法 ROI：零调用返回空。
+    const auto empty_hits = ocr.recognize(frame.view(), {150, 80, 20, 20});
+    EXPECT_TRUE(empty_hits.empty() && s_ocr.reco_calls == 2);
+}
+
 } // namespace
 
 int main() {
@@ -371,6 +445,7 @@ int main() {
     test_partial_registration_rollback();
     test_empty_env_json_clears_previous_managed_env();
     test_onnx_scratch_release_memory();
+    test_maa_ocr_provider_crops_roi_and_offsets_boxes();
     std::cout << "[test_inproc_agent] ALL PASSED (46 actions + 3 recognitions verified)\n";
     return 0;
 }

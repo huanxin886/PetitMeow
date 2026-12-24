@@ -287,9 +287,19 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
     const petit::Rect region = roi.clamped(frame.width(), frame.height());
     if (region.empty()) return out;
+    const bool crop_to_roi =
+        (region.x > 0 || region.y > 0 || region.w < frame.width() || region.h < frame.height());
     petit::Image bgr_owned;
     petit::ImageView bgr_view = frame;
-    if (frame.channels() != 3 || frame.stride() != frame.width() * 3) {
+    petit::Rect send_roi = region;
+    if (crop_to_roi) {
+        // 先在 C++ 侧裁出紧凑 BGR24 小图送入 MaaFramework，避免整帧传输与后端重复拷贝/转换。
+        const petit::ImageView sub = frame.subview(region);
+        if (sub.empty()) return out;
+        bgr_owned = petit::to_bgr24(sub);
+        bgr_view = bgr_owned.view();
+        send_roi = {0, 0, region.w, region.h};
+    } else if (frame.channels() != 3 || frame.stride() != frame.width() * 3) {
         bgr_owned = petit::to_bgr24(frame);
         bgr_view = bgr_owned.view();
     }
@@ -297,10 +307,10 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     if (!img_buf) return out;
 
     petit::JsonValue roi_arr = petit::JsonValue::array();
-    roi_arr.push_back(region.x);
-    roi_arr.push_back(region.y);
-    roi_arr.push_back(region.w);
-    roi_arr.push_back(region.h);
+    roi_arr.push_back(send_roi.x);
+    roi_arr.push_back(send_roi.y);
+    roi_arr.push_back(send_roi.w);
+    roi_arr.push_back(send_roi.h);
 
     petit::JsonValue direct_param = petit::JsonValue::object();
     direct_param.set("roi", roi_arr);
@@ -339,7 +349,8 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
         }
         if (const auto* bv = item.find("box"); bv && bv->is_array() && bv->as_array().size() >= 4) {
             const auto& b = bv->as_array();
-            oh.box = {b[0].as_int(), b[1].as_int(), b[2].as_int(), b[3].as_int()};
+            // 裁剪小图后 OCR 返回局部坐标，按实际钳位后的 region 偏移精准回算整帧坐标。
+            oh.box = {b[0].as_int() + region.x, b[1].as_int() + region.y, b[2].as_int(), b[3].as_int()};
         }
         const bool compact_short_badge =
             (oh.text.size() <= 4u && oh.box.w >= 5 && oh.box.h >= 5 && oh.box.w <= 64 && oh.box.h <= 48);
