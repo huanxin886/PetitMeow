@@ -1507,6 +1507,14 @@ PETIT_TEST(CenterToastPillGateAndBagFullThrottle) {
     EXPECT_TRUE(petit::fishing_core::check_bag_full(ctx, pill.view(), &last_ocr_t, 0.8));
     EXPECT_EQ(ocr_calls, 1);
 
+    // 9c-2. 细笔画（2px 宽竖画）短文字胶囊：2px 步长仍稳定放行。
+    petit::Image thin_pill = sea.clone();
+    thin_pill.fill_rect_bgr({470, 184, 340, 44}, 48, 52, 58);
+    for (int i = 0; i < 4; ++i) {
+        thin_pill.fill_rect_bgr({530 + i * 44, 194, 2, 18}, 235, 238, 242);
+    }
+    EXPECT_TRUE(petit::fishing_core::has_center_toast_pill(thin_pill.view(), mapper));
+
     // 9d. 节流窗内（0.4s < 0.8s）重复胶囊帧：跳过 OCR；过窗后（+0.5s => 0.9s）再次放行。
     clk.t += 0.4;
     EXPECT_FALSE(petit::fishing_core::check_bag_full(ctx, pill.view(), &last_ocr_t, 0.8));

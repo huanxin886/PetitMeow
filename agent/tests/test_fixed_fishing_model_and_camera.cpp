@@ -1884,16 +1884,24 @@ PETIT_TEST(FixedWaitSegCacheHitRefreshAndInvalidation) {
     EXPECT_TRUE(first.scene.kind != petit::FixedWaterKind::Unknown);
     EXPECT_FALSE(first.scene.water_mask_small.empty());
 
-    // 2. 写入缓存后：TTL 内命中复用，超 18s 自动失效，分辨率变化或场景切换立即失效。
+    // 2. 写入缓存后：TTL 内静止/微纹帧命中复用，超 18s/分辨率变化/场景切换/视角转离大幅帧差立即失效。
     petit::FixedWaitSegCache cache{};
-    cache.store(100.0, 1280, 720, first.scene);
-    EXPECT_TRUE(cache.usable(105.0, 1280, 720, first.scene.kind));
-    EXPECT_FALSE(cache.usable(118.0, 1280, 720, first.scene.kind));
-    EXPECT_FALSE(cache.usable(105.0, 960, 540, first.scene.kind));
+    cache.store(100.0, 1280, 720, first.scene, nullptr, sea.view());
+    EXPECT_TRUE(cache.usable(105.0, 1280, 720, first.scene.kind, sea.view()));
+    EXPECT_FALSE(cache.usable(118.0, 1280, 720, first.scene.kind, sea.view()));
+    EXPECT_FALSE(cache.usable(105.0, 960, 540, first.scene.kind, sea.view()));
     const auto other_kind = (first.scene.kind == petit::FixedWaterKind::Ocean)
                                 ? petit::FixedWaterKind::BazaarCanal
                                 : petit::FixedWaterKind::Ocean;
-    EXPECT_FALSE(cache.usable(105.0, 1280, 720, other_kind));
+    EXPECT_FALSE(cache.usable(105.0, 1280, 720, other_kind, sea.view()));
+
+    petit::Image slight_ripple(1280, 720, 3);
+    slight_ripple.fill_bgr(199, 128, 22);
+    EXPECT_TRUE(cache.usable(105.0, 1280, 720, first.scene.kind, slight_ripple.view()));
+
+    petit::Image turned_to_land(1280, 720, 3);
+    turned_to_land.fill_bgr(90, 165, 195);
+    EXPECT_FALSE(cache.usable(105.0, 1280, 720, first.scene.kind, turned_to_land.view()));
 
     // 3. 传入可用缓存调用 detect_fixed_spot_scene_and_fish：reused_seg_cache==true 且保留水域掩膜。
     const auto cached_det = petit::detect_fixed_spot_scene_and_fish(

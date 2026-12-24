@@ -33,16 +33,19 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         reticle_ever_seen = true;
     }
-    // 实时接入 center_toast 胶囊视觉门控与 FoodVision 读数，避免健康帧无谓跑 OCR 或重复 inspect。
+    // 实时接入 center_toast 胶囊视觉门控与 FoodVision 读数，单帧仅执行 1 次 inspect；
+    // 背包打开早退时未完成体力检查，stamina_healthy 保持 false 维持 fail-safe。
     const bool has_toast_pill = fishing_core::has_center_toast_pill(fv, *ctx.mapper);
     bool stamina_healthy = false;
+    bool food_inspected_this_frame = false;
     if (ctx.food != nullptr) {
         const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+        food_inspected_this_frame = true;
         if (fst.hunger_zero || fst.low_stamina_toast) {
             res = abort_stamina(ts.frame);
             return AimFlow::ReturnOutcome;
         }
-        stamina_healthy = true;
+        stamina_healthy = !fst.food_bag_open;
     }
     const bool allow_ocr = should_run_aim_stamina_ocr(
         prof.strategy,
@@ -58,7 +61,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         last_stamina_ocr_t = now;
     }
     bool toast_rejected = false;
-    if (check_aim_toasts(fv, allow_ocr, &toast_rejected)) {
+    if (check_aim_toasts(fv, allow_ocr, &toast_rejected, /*skip_food_inspect=*/food_inspected_this_frame)) {
         res = abort_stamina(ts.frame);
         return AimFlow::ReturnOutcome;
     }
@@ -78,7 +81,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         if (red_started_s < 0.0) red_started_s = now;
         ++red_streak;
         if (red_streak >= 4 && (now - red_started_s) >= 0.45) {
-            if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
+            if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr, /*skip_food_inspect=*/food_inspected_this_frame)) {
                 res = abort_stamina(ts.frame);
                 return AimFlow::ReturnOutcome;
             }

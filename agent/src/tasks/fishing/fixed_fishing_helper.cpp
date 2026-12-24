@@ -431,6 +431,8 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
             CoastalParallelOptions par_opts{};
             par_opts.use_prev_mask_roi = true;
             par_opts.skip_seg_when_cached = true;
+            // 对齐 detect_fish_via_onnx_primary 尺度上限，避免缓存海面 ROI 过度放大导致小鱼影掉检。
+            par_opts.roi_opts.max_scale_720 = 0.72;
             const CoastalParallelResult par =
                 ctx.coastal_ai->segment_and_detect_fish_parallel(frame_bgr, cached_coastal_seg, par_opts);
             if (par.reused_cached_seg) {
@@ -1180,8 +1182,10 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
         wait_fp.reset_for_frame(fv, ++wait_frame_seq);
         perception::onnx::ScopedFramePerception wait_fp_scope(wait_fp);
 
-        // 1. 挂断来电（1.5s 节流）
+        // 1. 挂断来电（1.5s 节流；来电界面可能伴随镜头/画面变动，主动失效水域缓存）
         if (detail::dismiss_incoming_call_if_present(ctx, fv, state.last_call_check_t, 1.5)) {
+            tracker.reset();
+            seg_cache.invalidate();
             continue;
         }
 
@@ -1322,8 +1326,8 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
         }
 
-        // 9. 四水域统一检测与鱼影跟踪（静止机位 18s 内复用缓存分割结果，丢水/切场景立即失效）
-        const bool use_seg_cache = seg_cache.usable(cap_t, fv.width(), fv.height(), anchor.anchor_kind);
+        // 9. 四水域统一检测与鱼影跟踪（静止机位 18s 内复用缓存分割结果；缩略灰度帧差超阈值或丢水/切场景单帧立即失效）
+        const bool use_seg_cache = seg_cache.usable(cap_t, fv.width(), fv.height(), anchor.anchor_kind, fv);
         CoastalSegResult fresh_coastal_raw{};
         const FixedSpotDetection det = detect_fixed_spot_scene_and_fish(
             ctx, fv, cfg.use_onnx, cfg.target_quality, anchor.anchor_kind, /*confirming=*/false,
@@ -1334,7 +1338,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             det.scene.kind != FixedWaterKind::Unknown && !det.scene.water_mask_small.empty()) {
             if (!det.reused_seg_cache) {
                 seg_cache.store(cap_t, fv.width(), fv.height(), det.scene,
-                                fresh_coastal_raw.ocean_mask.empty() ? nullptr : &fresh_coastal_raw);
+                                fresh_coastal_raw.ocean_mask.empty() ? nullptr : &fresh_coastal_raw, fv);
             }
         } else {
             seg_cache.invalidate();

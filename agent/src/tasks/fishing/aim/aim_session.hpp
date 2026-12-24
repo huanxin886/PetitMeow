@@ -195,7 +195,8 @@ struct AimSession {
     void clear_in_flight() noexcept { in_flight_moves.clear(); }
     void reset_direct_settling(bool clear_anchor = true) noexcept;
     BobberHit detect_bobber_now(const ImageView& fv, std::optional<Point> pred);
-    bool check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected);
+    bool check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected,
+                          bool skip_food_inspect = false);
     Result<Image> capture_aim_frame();
     AimCastOutcome finish_hit_cast(Point bobber, Image frame, bool already_verified = false);
     AimCastOutcome abort_stamina(const Image& frame);

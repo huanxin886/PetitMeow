@@ -259,11 +259,12 @@ bool has_center_toast_pill(const ImageView& fv, const CoordMapper& mapper) noexc
     if (r.w < 24 || r.h < 12) return false;
 
     const double s = std::max(0.25, mapper.scale());
-    const int step = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    // 720p 下 2px 采样步长（<0.05ms），避免 4px 跳采漏掉细笔画中英文提示。
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
     const int ch = fv.channels();
     const int min_span_px = std::max(24, static_cast<int>(std::lround(80.0 * s)));
     const int row_total = (r.w + step - 1) / step;
-    const int min_row_dark = std::max(6, row_total / 10);
+    const int min_row_dark = std::max(12, row_total / 10);
 
     auto is_dark_pill_px = [](int b, int g, int rv) noexcept {
         return b < 135 && g < 135 && rv < 135 &&

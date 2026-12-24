@@ -363,9 +363,10 @@ BobberHit AimSession::detect_bobber_now(const ImageView& fv, std::optional<Point
     return out;
 }
 
-bool AimSession::check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected) {
+bool AimSession::check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected,
+                                  bool skip_food_inspect) {
     if (out_cast_rejected) *out_cast_rejected = false;
-    if (ctx.food != nullptr) {
+    if (!skip_food_inspect && ctx.food != nullptr) {
         const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
         if (fst.hunger_zero || fst.low_stamina_toast) {
             return true;

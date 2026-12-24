@@ -1,5 +1,9 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -57,9 +61,13 @@ struct FixedSpotDetection {
     bool reused_seg_cache = false;
 };
 
-// 定点钓鱼静止机位水域分割缓存（默认值 18s 周期自动刷新；弹窗/转镜/回正/切场景时主动失效）。
+// 定点钓鱼静止机位水域分割缓存（默认值 18s 周期自动刷新；弹窗/转镜/回正/切场景/帧差超阈值时立即失效）。
 inline constexpr double kFixedWaitSegCacheTtlS = 18.0;
 struct FixedWaitSegCache {
+    static constexpr int kThumbW = 32;
+    static constexpr int kThumbH = 18;
+    static constexpr double kDefaultMaxThumbMad = 14.0;
+
     FixedWaterScene scene{};
     CoastalSegResult coastal_raw{};
     bool has_coastal_raw = false;
@@ -67,6 +75,29 @@ struct FixedWaitSegCache {
     double cached_at_s = -1e9;
     int cached_w = 0;
     int cached_h = 0;
+    bool has_thumb = false;
+    std::array<std::uint8_t, static_cast<std::size_t>(kThumbW * kThumbH)> thumb_luma{};
+
+    static bool sample_thumb_luma(const ImageView& frame_bgr,
+                                  std::array<std::uint8_t, static_cast<std::size_t>(kThumbW * kThumbH)>& out) noexcept {
+        if (frame_bgr.empty() || frame_bgr.channels() < 3 || frame_bgr.width() <= 0 || frame_bgr.height() <= 0) {
+            return false;
+        }
+        const int fw = frame_bgr.width();
+        const int fh = frame_bgr.height();
+        const int ch = frame_bgr.channels();
+        for (int ty = 0; ty < kThumbH; ++ty) {
+            const int sy = std::clamp((ty * 2 + 1) * fh / (kThumbH * 2), 0, fh - 1);
+            const std::uint8_t* row = frame_bgr.row(sy);
+            for (int tx = 0; tx < kThumbW; ++tx) {
+                const int sx = std::clamp((tx * 2 + 1) * fw / (kThumbW * 2), 0, fw - 1);
+                const std::uint8_t* p = row + sx * ch;
+                const int luma = (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+                out[static_cast<std::size_t>(ty * kThumbW + tx)] = static_cast<std::uint8_t>(luma);
+            }
+        }
+        return true;
+    }
 
     void invalidate() noexcept {
         scene = {};
@@ -76,10 +107,30 @@ struct FixedWaitSegCache {
         cached_at_s = -1e9;
         cached_w = 0;
         cached_h = 0;
+        has_thumb = false;
+    }
+
+    [[nodiscard]] bool thumb_matches(const ImageView& frame_bgr,
+                                     double max_mad = kDefaultMaxThumbMad) const noexcept {
+        if (!has_thumb || frame_bgr.empty() || frame_bgr.channels() < 3) {
+            return true;
+        }
+        std::array<std::uint8_t, static_cast<std::size_t>(kThumbW * kThumbH)> cur{};
+        if (!sample_thumb_luma(frame_bgr, cur)) {
+            return false;
+        }
+        std::uint64_t sum_abs = 0u;
+        for (std::size_t i = 0; i < cur.size(); ++i) {
+            const int d = static_cast<int>(cur[i]) - static_cast<int>(thumb_luma[i]);
+            sum_abs += static_cast<std::uint64_t>(d < 0 ? -d : d);
+        }
+        const double mad = static_cast<double>(sum_abs) / static_cast<double>(cur.size());
+        return mad <= max_mad;
     }
 
     [[nodiscard]] bool usable(double now_s, int w, int h,
                               FixedWaterKind expected_kind = FixedWaterKind::Unknown,
+                              const ImageView& frame_bgr = {},
                               double ttl_s = kFixedWaitSegCacheTtlS) const noexcept {
         if (!valid || scene.kind == FixedWaterKind::Unknown || scene.water_mask_small.empty()) {
             return false;
@@ -87,11 +138,13 @@ struct FixedWaitSegCache {
         if (cached_w != w || cached_h != h) return false;
         if (expected_kind != FixedWaterKind::Unknown && scene.kind != expected_kind) return false;
         const double age_s = now_s - cached_at_s;
-        return age_s >= 0.0 && age_s < ttl_s;
+        if (!(age_s >= 0.0 && age_s < ttl_s)) return false;
+        return thumb_matches(frame_bgr);
     }
 
     void store(double now_s, int w, int h, const FixedWaterScene& s,
-               const CoastalSegResult* raw_coastal = nullptr) {
+               const CoastalSegResult* raw_coastal = nullptr,
+               const ImageView& frame_bgr = {}) {
         scene = s;
         if (raw_coastal != nullptr && !raw_coastal->ocean_mask.empty()) {
             coastal_raw = *raw_coastal;
@@ -104,6 +157,7 @@ struct FixedWaitSegCache {
         cached_at_s = now_s;
         cached_w = w;
         cached_h = h;
+        has_thumb = sample_thumb_luma(frame_bgr, thumb_luma);
     }
 };
 
