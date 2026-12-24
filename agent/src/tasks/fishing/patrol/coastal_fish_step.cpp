@@ -72,10 +72,18 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
         auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
         auto infer_timing = route_metrics.measure(RoutePhase::Inference);
         const double fish_det_t0 = ctx.clock->now_s();
-        auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
-                                          ctx.fish_detector, cfg.use_onnx,
-                                          exclude_xy, cfg.target_quality,
-                                          fish_ai, pier_mask.view(), fish_excl.view());
+        auto fishes = (ts.parallel_fish_boxes.has_value() && cfg.use_onnx && fish_ai != nullptr && fish_ai->ready())
+                          ? filter_onnx_fish_boxes(
+                                fv, *ctx.mapper, *ts.parallel_fish_boxes, fish_ocean.mask_small.view(),
+                                pier_mask.view(), exclude_xy, cfg.target_quality,
+                                /*min_y_720=*/55.0, /*max_y_720=*/585.0, /*water_tol_px_720=*/6.0,
+                                /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                                fish_excl.view())
+                          : detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
+                                                ctx.fish_detector, cfg.use_onnx,
+                                                exclude_xy, cfg.target_quality,
+                                                fish_ai, pier_mask.view(), fish_excl.view());
+        ts.parallel_fish_boxes.reset();
         const double fish_det_s = std::max(0.0, ctx.clock->now_s() - fish_det_t0);
         funnel.record_stage_s(FunnelStage::Recognition, fish_det_s);
         infer_timing.finish();

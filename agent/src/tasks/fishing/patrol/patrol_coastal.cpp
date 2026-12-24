@@ -636,7 +636,28 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
     }
 
     const double seg_t0 = ctx.clock->now_s();
-    ts.scene = seg_frame(fv);
+    ts.parallel_fish_boxes.reset();
+    // 稳态有海巡逻帧兑现 PetitCoastalFishing 双模并行线程预算（coastal_seg + fish_det 并发），
+    // 非稳态/只巡海/丢海/单核预算帧保持串行避免无谓跑鱼影模型。
+    if (!cfg.patrol_only && cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel() &&
+        seg_ai != nullptr && seg_ai->ready() && fish_ai != nullptr && fish_ai->ready() &&
+        side != OceanSide::None && lost_coast_streak == 0) {
+        CoastalParallelOptions par_opts{};
+        par_opts.use_prev_mask_roi = false;
+        par_opts.skip_seg_when_cached = false;
+        const CoastalParallelResult par =
+            ctx.coastal_ai->segment_and_detect_fish_parallel(fv, nullptr, par_opts);
+        if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
+            ts.scene = build_coastal_scene_from_onnx_seg(fv, *par.seg, ctx.mapper, nullptr);
+            apply_beach_seg_synergy_if_needed(
+                fv, ts.scene, resolve_patrol_beach_seg(ctx, seg_ai, /*allow_onnx=*/true), ctx.mapper, false);
+            ts.parallel_fish_boxes = par.fish_boxes;
+        } else {
+            ts.scene = seg_frame(fv);
+        }
+    } else {
+        ts.scene = seg_frame(fv);
+    }
     CoastalSceneSegment& scene = ts.scene;
     filter_pier_mask_by_texture(fv, scene, pier_tuning);
     funnel.record_stage_s(FunnelStage::Recognition, std::max(0.0, ctx.clock->now_s() - seg_t0));

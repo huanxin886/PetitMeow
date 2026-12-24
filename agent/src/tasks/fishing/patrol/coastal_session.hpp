@@ -58,6 +58,8 @@ struct CoastalTickState {
     bool track_pose = false;
 
     CoastalSceneSegment scene{};
+    // 稳态巡海双模并行（coastal_seg + fish_det）预检候选；若存在则 run_fish_step 直接过滤复用免去二次推理。
+    std::optional<std::vector<FishDetBox>> parallel_fish_boxes;
     Image steer_ocean_mask, steer_mask_hud;
     ImageView steer_mask_view;
     petit::coastal::CoastalPatrolDecision s3_dec{};

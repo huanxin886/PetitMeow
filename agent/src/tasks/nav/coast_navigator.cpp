@@ -17,6 +17,8 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/nav/camera_control.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -483,6 +485,13 @@ SurfAwareOceanCheck evaluate_ocean_with_surf(const ImageView& frame_bgr,
                                              const CoordMapper* mapper = nullptr,
                                              const TaskContext* beach_ctx = nullptr) {
     SurfAwareOceanCheck out{};
+    // 复用单帧降采样缓存，使同帧 coastal_seg 与按需 beach_seg 共享缩放输入。
+    perception::FramePerception nav_fp;
+    std::optional<perception::onnx::ScopedFramePerception> nav_fp_scope;
+    if (!frame_bgr.empty() && !perception::onnx::ScopedFramePerception::matches_frame(frame_bgr)) {
+        nav_fp.reset_for_frame(frame_bgr, 0u);
+        nav_fp_scope.emplace(nav_fp, /*detach_on_exit=*/true);
+    }
     CoastalSceneSegment scene =
         segment_coastal_scene(frame_bgr, seg_ai, mapper, /*allow_onnx=*/true, /*beach_seg=*/nullptr, false);
     if (beach_ctx != nullptr && scene.used_coastal_seg_onnx &&
