@@ -1,0 +1,75 @@
+{
+  "DailyNeighbor_Plan": {
+    "$kind": "input",
+    "label": "友邻互动计划",
+    "description": "未点选任何友邻时，默认在地图「友邻」栏中自动遍历全部拥有亲密度（显示「每日闲聊 / 每日送礼」）的星湾友邻并执行闲聊与送礼。\n\n点选上方友邻后，下方将生成对应的友邻小卡片：\n- 左侧显示友邻头像与名称；\n- 右侧提供「送礼」与「聊天」两个独立开关，可按友邻精细控制只聊天、只送礼或两者都做；\n- 两个开关均关闭时自动跳过该友邻。\n\n任务运行前会先识别地图面板中各项文字是否变灰及左侧是否出现黄色 ✓ 钩，今日已完成项自动跳过；若目标友邻位于屋内，任务会自动点击「进入×××的家」进屋追踪互动并在完成后点击「出门」返回大世界。对话时严格以「找你有点事」作为一级菜单入口（自动跳过随机寒暄），二级菜单无送礼选项则判定今日已送过并自动退出对话。",
+    "node": "PetitDailyNeighbor",
+    "param": "neighbor_plan",
+    "input_label": "友邻互动清单",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "DailyNeighbor_PreferFavorite": {
+    "$kind": "switch",
+    "label": "优先赠送友邻喜爱物品",
+    "description": "开启后（推荐），自动翻页检索背包并按 12 位星湾友邻内置喜好/忌口表打分：优先赠送「用户自选物品 > 友邻最爱物品 > 友邻喜爱标签」，自动硬跳过该友邻讨厌/拒收的标签或分类；无匹配时安全回退中立物品。",
+    "node": "PetitDailyNeighbor",
+    "param": "prefer_favorite_gift",
+    "labels": [
+      "优先喜爱并自动避坑（默认）",
+      "仅按分类顺序赠送"
+    ]
+  },
+  "DailyNeighbor_GiftCategory": {
+    "$kind": "select",
+    "label": "送礼物品分类",
+    "description": "自动送礼时检索背包的分类范围；「自动安全回退」会按每位友邻偏好动态排列种植及材料/消耗品/生物三大安全页签，默认绝不触碰服装与家具（仅当下方填写了对应自选物品名时才额外检索服装/家具页签）。",
+    "node": "PetitDailyNeighbor",
+    "param": "gift_category",
+    "default_case": "auto",
+    "cases": [
+      {
+        "name": "auto",
+        "label": "自动安全回退（推荐：按友邻偏好检索材料/消耗品/生物）",
+        "value": "auto"
+      },
+      {
+        "name": "materials",
+        "label": "仅种植及材料（作物/种子/花木）",
+        "value": "materials"
+      },
+      {
+        "name": "consumables",
+        "label": "仅消耗品（水果/饮品/料理）",
+        "value": "consumables"
+      },
+      {
+        "name": "creatures",
+        "label": "仅生物（鱼/虫/赶海）",
+        "value": "creatures"
+      }
+    ]
+  },
+  "DailyNeighbor_GiftItems": {
+    "$kind": "input",
+    "label": "自选优先赠送物品（可选）",
+    "description": "选填，用英文逗号 , 或中文逗号 ， 分隔多个物品名（例如：苹果,外婆菜饭,独角仙）。自动翻页在背包中查找指定物品并最优先赠送；若背包中暂未找到，将按上方「优先赠送友邻喜爱物品」与分类规则自动查背包回退。",
+    "node": "PetitDailyNeighbor",
+    "param": "gift_items",
+    "input_label": "自选礼物列表（留空自动查背包）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "DailyNeighbor_NavTimeout": {
+    "$kind": "input",
+    "label": "单次寻找友邻超时（秒）",
+    "description": "在地图点「寻找」点亮蓝色追踪信标后，单次寻路接近该友邻（优先蓝色信标直追，仅受阻时辅以低频缓存地图绕行，含进屋寻人）的最长等待时间（15–300 秒，默认 60 秒）；超时未达将跳过该友邻并继续下一位。",
+    "node": "PetitDailyNeighbor",
+    "param": "nav_timeout_s",
+    "input_label": "寻找超时（秒）",
+    "pipeline_type": "int",
+    "default": "60",
+    "verify": "^(1[5-9]|[2-9][0-9]|[12][0-9]{2}|300)$",
+    "pattern_msg": "请输入 15 到 300 之间的整数秒数"
+  }
+}

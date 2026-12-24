@@ -200,7 +200,7 @@ class ScriptHygieneStaticTests(unittest.TestCase):
         # 实仓端到端校验（三轨齐全时必须 0 错误通过）
         ok_repo, repo_errs, repo_summary = mod.run_pipeline_graph_check(REPO_ROOT)
         self.assertTrue(ok_repo, msg=f"Live repo pipeline graph check failed: {repo_errs}")
-        self.assertIn("actions=46/46", repo_summary)
+        self.assertIn("actions=48/48", repo_summary)
         self.assertIn("recos=3/3", repo_summary)
 
         def _write_json(path: Path, obj: object) -> None:

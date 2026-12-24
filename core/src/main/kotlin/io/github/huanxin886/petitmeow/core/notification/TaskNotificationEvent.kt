@@ -63,7 +63,7 @@ object TaskDomains {
 }
 
 /**
- * 权威 48 任务 -> 业务域映射与兼容解析器。
+ * 权威 49 任务 -> 业务域映射与兼容解析器。
  *
  * 优先按规范 `taskId` 精确查表，其次按 PI group 归一化，最后回退旧名称启发式匹配，
  * 避免业务代码散落脆弱的中文或子串判断。
@@ -87,7 +87,7 @@ object TaskDomainResolver {
         "PetitShopBulkBuy" to TaskDomains.CRAFT_SHOP,
         "PetitGlenSellDailyFish" to TaskDomains.CRAFT_SHOP,
         "PetitStaminaResupply" to TaskDomains.CRAFT_SHOP,
-        // 日常领取与扩展日常实验子项 (17)
+        // 日常领取与扩展日常实验子项 (19)
         "PetitClaimMail" to TaskDomains.ROUTINE,
         "PetitClaimEvents" to TaskDomains.ROUTINE,
         "PetitClaimFootprints" to TaskDomains.ROUTINE,
@@ -97,6 +97,8 @@ object TaskDomainResolver {
         "PetitVisitStarCode" to TaskDomains.ROUTINE,
         "PetitRedeemCodes" to TaskDomains.ROUTINE,
         "PetitOpenMeteors" to TaskDomains.ROUTINE,
+        "PetitDailyFriendChat" to TaskDomains.ROUTINE,
+        "PetitDailyNeighbor" to TaskDomains.ROUTINE,
         "PetitNpcChat" to TaskDomains.ROUTINE,
         "PetitExtStarAnchor" to TaskDomains.ROUTINE,
         "PetitExtYunguoCommission" to TaskDomains.ROUTINE,

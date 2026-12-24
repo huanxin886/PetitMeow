@@ -16,14 +16,14 @@ constexpr std::string_view to_string(TaskMaturity maturity) noexcept {
     return task_maturity_to_string(maturity);
 }
 
-// 48 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
+// 49 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
 struct TaskDescriptor {
     std::string_view name;
     std::string_view domain;
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 48;
+inline constexpr std::size_t kTaskDescriptorCount = 50;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -40,7 +40,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitAutoReel", "fishing", TaskMaturity::Stable},
     {"PetitInlandLakeFishing", "fishing", TaskMaturity::New},
 
-    // routine (17): 8 stable, 2 new, 7 experimental
+    // routine (19): 8 stable, 4 new, 7 experimental
     {"PetitClaimMail", "routine", TaskMaturity::Stable},
     {"PetitClaimEvents", "routine", TaskMaturity::Stable},
     {"PetitClaimFootprints", "routine", TaskMaturity::Stable},
@@ -51,6 +51,8 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitNpcChat", "routine", TaskMaturity::Stable},
     {"PetitAlbumSync", "routine", TaskMaturity::New},
     {"PetitOpenMeteors", "routine", TaskMaturity::New},
+    {"PetitDailyFriendChat", "routine", TaskMaturity::New},
+    {"PetitDailyNeighbor", "routine", TaskMaturity::New},
     {"PetitExtStarAnchor", "routine", TaskMaturity::Experimental},
     {"PetitExtYunguoCommission", "routine", TaskMaturity::Experimental},
     {"PetitExtCropMarket", "routine", TaskMaturity::Experimental},

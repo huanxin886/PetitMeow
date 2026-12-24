@@ -809,6 +809,35 @@
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
 
+  "PetitDailyFriendChat": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitDailyFriendChat",
+    "custom_action_param": {
+      "filter_enabled": false,
+      "filter_mode": "whitelist",
+      "filter_names": "",
+      "emoji_mode": "random",
+      "emoji_row": 1,
+      "emoji_col": 1
+    },
+    "timeout": 1800000
+  },
+
+  "PetitDailyNeighbor": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitDailyNeighbor",
+    "custom_action_param": {
+      "neighbor_plan": "",
+      "prefer_favorite_gift": true,
+      "gift_category": "auto",
+      "gift_items": "",
+      "nav_timeout_s": 60
+    },
+    "timeout": 3600000
+  },
+
   "PetitNpcChat": {
     "recognition": "DirectHit",
     "action": "Custom",

@@ -1,0 +1,2330 @@
+#include "petit/task_daily_neighbor.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "petit/common/runtime/task_profile.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/dialogue_detector.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/nav/nav_session.hpp"
+#include "petit/nav/resident_catalog.hpp"
+#include "petit/services/overlay_guard.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/virtual_joystick.hpp"
+#include "../task_internal.hpp"
+#include "npc_chat_dialogue.hpp"
+#include "routine_common.hpp"
+
+namespace petit {
+
+namespace {
+
+// 实机 1280x720 地图底部「友邻」头像栏标定（8 槽等距 step=119px + 翻页后第 9 槽）。
+constexpr double kMapPortraitY720 = 612.0;
+constexpr std::array<double, 9> kMapPortraitXs720 = {
+    122.0, 241.0, 360.0, 479.0, 598.0, 717.0, 836.0, 955.0, 1074.0,
+};
+constexpr double kMapNeighborTabX720 = 152.0;
+constexpr double kMapNeighborTabY720 = 497.0;
+constexpr double kMapTrackBtnX720 = 1122.0;
+constexpr double kMapTrackBtnY720 = 496.0;
+constexpr double kGiftCloseX720 = 1212.0;
+constexpr double kGiftCloseY720 = 45.0;
+constexpr int kMaxGiftGridPages = 3;
+constexpr int kMaxGiftSlotsPerVisit = 36;
+
+// 实机 1280x720 标定的赠礼界面 4×4 弧形背包网格中心坐标（由 MuMu 原生帧精确量测）。
+constexpr std::array<std::array<Point, 4>, 4> kGiftGridCenters720 = {{
+    {{{886, 115}, {966, 116}, {1046, 119}, {1127, 121}}},
+    {{{876, 193}, {955, 195}, {1036, 197}, {1116, 199}}},
+    {{{870, 273}, {950, 274}, {1030, 276}, {1112, 278}}},
+    {{{868, 352}, {948, 353}, {1028, 354}, {1109, 356}}},
+}};
+
+int to_720_x(int px, const CoordMapper& mapper) noexcept {
+    const double s = std::max(0.25, mapper.scale());
+    return static_cast<int>(std::lround(static_cast<double>(px - mapper.safe_rect().x) / s));
+}
+
+int to_720_y(int py, const CoordMapper& mapper) noexcept {
+    const double s = std::max(0.25, mapper.scale());
+    return static_cast<int>(std::lround(static_cast<double>(py - mapper.safe_rect().y) / s));
+}
+
+bool is_utf8_fullwidth_space_at(std::string_view s, std::size_t pos) noexcept {
+    return pos + 2 < s.size() && static_cast<unsigned char>(s[pos]) == 0xE3 &&
+           static_cast<unsigned char>(s[pos + 1]) == 0x80 &&
+           static_cast<unsigned char>(s[pos + 2]) == 0x80;
+}
+
+bool is_utf8_chinese_comma_at(std::string_view s, std::size_t pos) noexcept {
+    return pos + 2 < s.size() && static_cast<unsigned char>(s[pos]) == 0xEF &&
+           static_cast<unsigned char>(s[pos + 1]) == 0xBC &&
+           static_cast<unsigned char>(s[pos + 2]) == 0x8C;
+}
+
+std::string trim_name_ws(std::string_view sv) {
+    std::size_t b = 0;
+    std::size_t e = sv.size();
+    while (b < e) {
+        const unsigned char c = static_cast<unsigned char>(sv[b]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            ++b;
+        } else if (is_utf8_fullwidth_space_at(sv, b)) {
+            b += 3;
+        } else {
+            break;
+        }
+    }
+    while (e > b) {
+        const unsigned char c = static_cast<unsigned char>(sv[e - 1]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            --e;
+        } else if (e >= b + 3 && is_utf8_fullwidth_space_at(sv, e - 3)) {
+            e -= 3;
+        } else {
+            break;
+        }
+    }
+    return std::string(sv.substr(b, e - b));
+}
+
+void sleep_interruptible(TaskContext& ctx, double seconds) {
+    if (!ctx.clock || seconds <= 0.0) return;
+    double left = seconds;
+    while (left > 0.0 && !ctx.should_stop()) {
+        const double step = std::min(0.15, left);
+        ctx.clock->sleep_s(step);
+        left -= step;
+    }
+}
+
+// 解析紧凑计划串："云果:1:1,伊佐奇:1:0,蛮蛮:0:1"（名称:闲聊0|1:送礼0|1），支持省略开关默认全开。
+void parse_compact_neighbor_plan(std::string_view raw, std::vector<DailyNeighborTargetRule>& out) {
+    std::set<std::string> seen;
+    auto push_token = [&](std::string_view token) {
+        const std::string clean = trim_name_ws(token);
+        if (clean.empty()) return;
+        std::vector<std::string_view> parts;
+        std::size_t p0 = 0;
+        while (p0 <= clean.size()) {
+            const std::size_t colon = clean.find(':', p0);
+            if (colon == std::string::npos) {
+                parts.push_back(std::string_view(clean).substr(p0));
+                break;
+            }
+            parts.push_back(std::string_view(clean).substr(p0, colon - p0));
+            p0 = colon + 1;
+        }
+        std::string name = canonicalize_neighbor_name(parts.empty() ? std::string_view{} : parts[0]);
+        if (name.empty() || !seen.insert(name).second) return;
+        auto parse_flag = [](std::string_view sv) -> bool {
+            const std::string low = common::to_lower_ascii(common::trim_ascii(sv));
+            return !(low == "0" || low == "false" || low == "off" || low == "no");
+        };
+        const bool chat = parts.size() >= 2 ? parse_flag(parts[1]) : true;
+        const bool gift = parts.size() >= 3 ? parse_flag(parts[2]) : true;
+        out.push_back(DailyNeighborTargetRule{std::move(name), chat, gift});
+    };
+
+    std::size_t start = 0;
+    std::size_t i = 0;
+    while (i < raw.size()) {
+        if (raw[i] == ',' || raw[i] == ';' || raw[i] == '\n' || raw[i] == '\r') {
+            push_token(raw.substr(start, i - start));
+            ++i;
+            start = i;
+            continue;
+        }
+        if (is_utf8_chinese_comma_at(raw, i)) {
+            push_token(raw.substr(start, i - start));
+            i += 3;
+            start = i;
+            continue;
+        }
+        ++i;
+    }
+    push_token(raw.substr(start));
+}
+
+bool is_panel_meta_text(std::string_view text) noexcept {
+    static constexpr std::array<std::string_view, 12> kMeta = {
+        "亲密度", "等级", "每日闲聊", "闲聊", "每日送礼", "送礼", "日送礼",
+        "寻找", "取消寻找", "区域负荷", "友邻", "设施",
+    };
+    return common::contains_any(text, kMeta);
+}
+
+// 统计某一行（每日闲聊 / 每日送礼）左侧图标区的黄色 ✓ 像素数与图标/文字区的亮白像素数。
+// 实机 720p 标定：已完成 yel_chk≈99..102 且 ico/txt_bright≈0；未完成 yel_chk=0 且亮白像素≈189..323。
+struct RowVisualStats {
+    int yellow_check = 0;
+    int icon_bright = 0;
+    int text_bright = 0;
+};
+
+RowVisualStats sample_map_row_visual(const ImageView& frame_bgr,
+                                     const CoordMapper& mapper,
+                                     double y0_720,
+                                     double y1_720) noexcept {
+    RowVisualStats st{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return st;
+    const Rect icon_roi = detail::map_720(mapper, 1035.0, y0_720, 52.0, std::max(8.0, y1_720 - y0_720))
+                              .clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect text_roi = detail::map_720(mapper, 1082.0, y0_720, 92.0, std::max(8.0, y1_720 - y0_720))
+                              .clamped(frame_bgr.width(), frame_bgr.height());
+    const int sc = frame_bgr.channels();
+    const double inv_s2 = 1.0 / std::max(0.0625, mapper.scale() * mapper.scale());
+
+    if (!icon_roi.empty()) {
+        int yc = 0;
+        int ib = 0;
+        for (int y = icon_roi.y; y < icon_roi.bottom(); ++y) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = icon_roi.x; x < icon_roi.right(); ++x) {
+                const std::uint8_t* p = row + x * sc;
+                const int b = p[0], g = p[1], r = p[2];
+                if (r >= 200 && g >= 170 && b <= 125 && (r - b) >= 85) {
+                    ++yc;
+                } else if (r >= 195 && g >= 195 && b >= 175) {
+                    ++ib;
+                }
+            }
+        }
+        st.yellow_check = static_cast<int>(std::lround(static_cast<double>(yc) * inv_s2));
+        st.icon_bright = static_cast<int>(std::lround(static_cast<double>(ib) * inv_s2));
+    }
+
+    if (!text_roi.empty()) {
+        int tb = 0;
+        for (int y = text_roi.y; y < text_roi.bottom(); ++y) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = text_roi.x; x < text_roi.right(); ++x) {
+                const std::uint8_t* p = row + x * sc;
+                const int b = p[0], g = p[1], r = p[2];
+                if (r >= 200 && g >= 200 && b >= 180) {
+                    ++tb;
+                }
+            }
+        }
+        st.text_bright = static_cast<int>(std::lround(static_cast<double>(tb) * inv_s2));
+    }
+    return st;
+}
+
+bool row_stats_indicate_done(const RowVisualStats& st) noexcept {
+    if (st.yellow_check >= 25) return true;
+    return st.icon_bright < 30 && st.text_bright < 35;
+}
+
+// 粗判底部头像槽是否非空（跳过尾部空白底条），避免对空白处浪费点击与 OCR。
+bool map_portrait_slot_occupied(const ImageView& frame_bgr,
+                                const CoordMapper& mapper,
+                                double cx_720,
+                                double cy_720) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return true;
+    const Rect roi = detail::map_720(mapper, cx_720 - 26.0, cy_720 - 26.0, 52.0, 52.0)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) return false;
+    const int sc = frame_bgr.channels();
+    int bright_or_color = 0;
+    int total = 0;
+    for (int y = roi.y; y < roi.bottom(); y += 3) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = roi.x; x < roi.right(); x += 3) {
+            const std::uint8_t* p = row + x * sc;
+            const int b = p[0], g = p[1], r = p[2];
+            const int mx = std::max({r, g, b});
+            const int mn = std::min({r, g, b});
+            if (mx >= 120 || (mx - mn) >= 35) ++bright_or_color;
+            ++total;
+        }
+    }
+    return total > 0 && bright_or_color * 100 >= total * 22;
+}
+
+double roi_mean_abs_diff(const ImageView& a, const ImageView& b, const Rect& roi) noexcept {
+    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+        a.channels() < 3 || b.channels() < 3) {
+        return 0.0;
+    }
+    const Rect r = roi.clamped(a.width(), a.height());
+    if (r.empty()) return 0.0;
+    const int ca = a.channels();
+    const int cb = b.channels();
+    double sum = 0.0;
+    std::int64_t cnt = 0;
+    for (int y = r.y; y < r.bottom(); y += 2) {
+        const std::uint8_t* ra = a.row(y);
+        const std::uint8_t* rb = b.row(y);
+        for (int x = r.x; x < r.right(); x += 2) {
+            const std::uint8_t* pa = ra + x * ca;
+            const std::uint8_t* pb = rb + x * cb;
+            sum += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0])) +
+                   std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1])) +
+                   std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+            cnt += 3;
+        }
+    }
+    return cnt > 0 ? (sum / static_cast<double>(cnt)) : 0.0;
+}
+
+// 粗判赠礼格子是否为有内容的物品（过滤淡黄星形空槽），最终仍以点击后是否出现「赠送」为准。
+bool gift_slot_looks_non_empty(const ImageView& frame_bgr,
+                               const CoordMapper& mapper,
+                               const Point& center_720) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return true;
+    const Rect roi = detail::map_720(mapper, static_cast<double>(center_720.x) - 22.0,
+                                     static_cast<double>(center_720.y) - 22.0, 44.0, 44.0)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) return false;
+    const int sc = frame_bgr.channels();
+    int min_lum = 255;
+    int max_lum = 0;
+    int sat_cnt = 0;
+    int total = 0;
+    for (int y = roi.y; y < roi.bottom(); y += 3) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = roi.x; x < roi.right(); x += 3) {
+            const std::uint8_t* p = row + x * sc;
+            const int b = p[0], g = p[1], r = p[2];
+            const int lum = (r * 3 + g * 6 + b) / 10;
+            min_lum = std::min(min_lum, lum);
+            max_lum = std::max(max_lum, lum);
+            if (std::max({r, g, b}) - std::min({r, g, b}) >= 38) ++sat_cnt;
+            ++total;
+        }
+    }
+    return (max_lum - min_lum) >= 55 || (total > 0 && sat_cnt * 100 >= total * 12);
+}
+
+// 实时检测当前帧是否处于室内场景（基于实机标定的右上角顶栏右移 + 络米足迹消失特征）。
+bool is_indoor_scene(TaskContext& ctx, const ImageView& frame_bgr) {
+    if (!ctx.mapper || !ctx.ocr || frame_bgr.empty()) return false;
+    const Rect top_hud_roi = detail::map_720(*ctx.mapper, 740.0, 40.0, 535.0, 70.0);
+    const auto top_hits = detail::ocr_roi(ctx, frame_bgr, top_hud_roi);
+    return is_indoor_hud_hits(top_hits, *ctx.mapper);
+}
+
+bool is_outdoor_main_world(TaskContext& ctx, const ImageView& frame_bgr) {
+    if (!ctx.mapper || frame_bgr.empty()) return false;
+    if (!detail::is_main_world_hud(ctx, frame_bgr)) return false;
+    return !is_indoor_scene(ctx, frame_bgr);
+}
+
+// 通用深色交互胶囊扫描（优先 pickup_prompt ROI，再兜底暗色胶囊局部 OCR）。
+template <typename Pred>
+std::optional<OcrHit> find_interact_pill_matching(TaskContext& ctx, const ImageView& fv, Pred&& pred) {
+    const Rect pickup_roi = ctx.mapper->has_roi("pickup_prompt")
+                                ? ctx.mapper->roi("pickup_prompt")
+                                : detail::map_720(*ctx.mapper, 660.0, 240.0, 480.0, 300.0);
+    const auto near_hits = detail::ocr_roi(ctx, fv, pickup_roi);
+    if (ctx.should_stop()) return std::nullopt;
+    for (const auto& h : near_hits) {
+        if (pred(h.text)) {
+            return h;
+        }
+    }
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const int pad_x = std::max(2, static_cast<int>(std::lround(6.0 * s)));
+    const int pad_y = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    for (const Rect& pill : PickupDetector::detect_dark_interact_pills(fv, *ctx.mapper)) {
+        if (ctx.should_stop()) return std::nullopt;
+        const Rect padded = Rect{pill.x - pad_x, pill.y - pad_y, pill.w + 2 * pad_x, pill.h + 2 * pad_y}
+                                .clamped(fv.width(), fv.height());
+        auto pill_hits = detail::ocr_roi(ctx, fv, padded);
+        if (ctx.should_stop() || pill_hits.empty()) continue;
+        routine::sort_hits_reading_order(pill_hits);
+        std::string combined;
+        for (const auto& h : pill_hits) combined += common::trim_ascii(h.text);
+        if (pred(combined)) {
+            return OcrHit{combined, pill, 1.0};
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<OcrHit> detect_house_entry_prompt(TaskContext& ctx,
+                                                const ImageView& fv,
+                                                std::string_view target_name) {
+    return find_interact_pill_matching(ctx, fv, [&](std::string_view text) {
+        return is_house_entry_prompt(text, target_name);
+    });
+}
+
+std::optional<OcrHit> detect_house_exit_prompt(TaskContext& ctx, const ImageView& fv) {
+    return find_interact_pill_matching(ctx, fv, [&](std::string_view text) {
+        return is_house_exit_prompt(text);
+    });
+}
+
+std::optional<OcrHit> detect_neighbor_talk_prompt(TaskContext& ctx,
+                                                  const ImageView& fv,
+                                                  std::string_view target_name) {
+    return find_interact_pill_matching(ctx, fv, [&](std::string_view text) {
+        if (is_house_entry_prompt(text, {}) || is_house_exit_prompt(text)) return false;
+        const auto ck = routine::classify_npc_choice(text, "");
+        if (ck == routine::ChatPillKind::ChatEntry || ck == routine::ChatPillKind::Submenu ||
+            ck == routine::ChatPillKind::Exit || is_gift_entry_choice(text)) {
+            return false;
+        }
+        return detail::matches_resident_name_fuzzy(text, target_name);
+    });
+}
+
+// 从室内走出房屋回到室外主世界：
+// 阶段 1：优先沿出生视角后方（南向走道）退步触发「出门」胶囊；
+// 阶段 2：若对话曾旋转镜头，视觉定位「黑色门洞」并自动对准走近触发「出门」，点击后校验回归室外主世界 HUD。
+bool exit_neighbor_house_to_world(TaskContext& ctx) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
+    const Rect safe = ctx.mapper->safe_rect();
+    const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
+    const double s = std::max(0.25, ctx.mapper->scale());
+
+    auto wait_return_outdoors = [&]() -> bool {
+        for (int wait = 0; wait < 18 && !ctx.should_stop(); ++wait) {
+            sleep_interruptible(ctx, 0.45);
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) continue;
+            if (is_outdoor_main_world(ctx, cap.value.view())) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto check_or_click_exit = [&]() -> int {
+        // 返回：1 = 已回到室外，0 = 仍在室内，-1 = 停止/失败
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) return -1;
+        const ImageView fv = cap.value.view();
+        if (is_outdoor_main_world(ctx, fv)) return 1;
+        if (auto exit_pill = detect_house_exit_prompt(ctx, fv); exit_pill.has_value()) {
+            detail::emit_info(ctx, "每日友邻：检测到室内出口胶囊「" + exit_pill->text + "」，点击出门返回大世界");
+            (void)ctx.touch->click(exit_pill->box.center().x, exit_pill->box.center().y);
+            return wait_return_outdoors() ? 1 : 0;
+        }
+        return 0;
+    };
+
+    if (const int rc = check_or_click_exit(); rc != 0) {
+        return rc > 0;
+    }
+
+    // 阶段 1：向南退入入口走廊（初始进屋镜头朝北，走廊正对正南方向）
+    for (int step = 0; step < 6 && !ctx.should_stop(); ++step) {
+        (void)stick.step_move(VirtualJoystick::kPi * 0.5, 0.95, 0.72, /*release_after=*/true);
+        sleep_interruptible(ctx, 0.35);
+        const int rc = check_or_click_exit();
+        if (rc != 0) {
+            stick.release_all();
+            return rc > 0;
+        }
+    }
+
+    // 阶段 2：视觉定位黑色出口门洞（适配对话导致视角水平旋转 90°/180°/270° 的场景）
+    Image prev_frame;
+    int stall_count = 0;
+    int strafe_sign = 1;
+    const Rect motion_roi = detail::map_720(*ctx.mapper, 260.0, 180.0, 760.0, 360.0);
+
+    for (int step = 0; step < 14 && !ctx.should_stop(); ++step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+        if (is_outdoor_main_world(ctx, fv)) {
+            stick.release_all();
+            return true;
+        }
+        if (auto exit_pill = detect_house_exit_prompt(ctx, fv); exit_pill.has_value()) {
+            detail::emit_info(ctx, "每日友邻：视觉寻门命中「" + exit_pill->text + "」，点击出门返回大世界");
+            (void)ctx.touch->click(exit_pill->box.center().x, exit_pill->box.center().y);
+            if (wait_return_outdoors()) {
+                stick.release_all();
+                return true;
+            }
+            continue;
+        }
+
+        if (auto door_x = detect_black_exit_door_center_x(fv, *ctx.mapper); door_x.has_value()) {
+            const double err_x = (static_cast<double>(*door_x) - center_x) / s;
+            if (std::abs(err_x) > 85.0) {
+                const double dx = std::clamp(err_x * 0.55, -260.0, 260.0);
+                (void)stick.drag_camera(dx, 0.0, 4, 0.015, false);
+                sleep_interruptible(ctx, 0.25);
+            }
+            if (!prev_frame.empty() && roi_mean_abs_diff(prev_frame.view(), fv, motion_roi) < 2.2) {
+                ++stall_count;
+            } else {
+                stall_count = 0;
+            }
+            prev_frame = cap.value.clone();
+
+            if (stall_count >= 2) {
+                // 被室内桌椅/壁炉挡住时横移绕障一步
+                const double strafe_ang = (strafe_sign > 0) ? 0.0 : VirtualJoystick::kPi;
+                (void)stick.step_move(strafe_ang, 0.90, 0.55, /*release_after=*/true);
+                strafe_sign = -strafe_sign;
+                stall_count = 0;
+            } else {
+                (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 0.90, 0.72, /*release_after=*/true);
+            }
+            sleep_interruptible(ctx, 0.35);
+        } else {
+            // 未看到黑门洞，水平旋转 ~90° 扫描四壁
+            (void)stick.drag_camera(260.0, 0.0, 5, 0.015, false);
+            sleep_interruptible(ctx, 0.35);
+            prev_frame = {};
+        }
+    }
+
+    stick.release_all();
+    if (auto end_cap = ctx.frames->capture(); end_cap.ok() && !end_cap.value.empty()) {
+        return is_outdoor_main_world(ctx, end_cap.value.view());
+    }
+    return false;
+}
+
+// 点击「进入<友邻名>的家」并等待过场进入室内场景。
+bool enter_neighbor_house(TaskContext& ctx, std::string_view target_name, const OcrHit& door_hit) {
+    detail::emit_info(ctx, "每日友邻：检测到房门入口「" + door_hit.text + "」，进入「" +
+                               std::string(target_name) + "」屋内寻人");
+    if (!ctx.touch->click(door_hit.box.center().x, door_hit.box.center().y)) return false;
+
+    for (int wait = 0; wait < 18 && !ctx.should_stop(); ++wait) {
+        sleep_interruptible(ctx, 0.45);
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) continue;
+        const ImageView fv = cap.value.view();
+        if (is_indoor_scene(ctx, fv) || detect_neighbor_talk_prompt(ctx, fv, target_name).has_value()) {
+            sleep_interruptible(ctx, 0.35);
+            return true;
+        }
+    }
+    return false;
+}
+
+// 在友邻屋内结合蓝色追踪信标轻步接近目标友邻（不疾跑、不开地图、不跳跃）。
+bool approach_neighbor_indoors(TaskContext& ctx, std::string_view target_name, double timeout_s) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
+    const double deadline = ctx.clock->now_s() + std::clamp(timeout_s, 8.0, 25.0);
+    const Rect safe = ctx.mapper->safe_rect();
+    const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
+    const double s = std::max(0.25, ctx.mapper->scale());
+
+    int no_beacon_turns = 0;
+    int zero_meter_ticks = 0;
+    bool stepped_into_room = false;
+
+    while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+
+        if (detect_neighbor_talk_prompt(ctx, fv, target_name).has_value()) {
+            stick.release_all();
+            return true;
+        }
+        // 若意外已回到室外则提前退出屋内接近
+        if (is_outdoor_main_world(ctx, fv)) {
+            stick.release_all();
+            return false;
+        }
+
+        const auto beacon = (ctx.vision && ctx.vision->beacon.has_template())
+                                ? ctx.vision->beacon.detect(fv, *ctx.mapper)
+                                : std::nullopt;
+        if (beacon.has_value()) {
+            no_beacon_turns = 0;
+            const double err_x = (static_cast<double>(beacon->center.x) - center_x) / s;
+            const double by = (static_cast<double>(beacon->center.y) - safe.y) / s;
+            // 若信标持续贴在脚下/门口（by>480）且无对话提示，多为友邻其实不在屋内，避免原地死等。
+            if (by > 480.0 && std::abs(err_x) < 120.0) {
+                if (++zero_meter_ticks >= 4) {
+                    detail::emit_warn(ctx, "每日友邻：屋内信标停留在门洞处且未发现「" +
+                                               std::string(target_name) + "」，准备退出房屋");
+                    break;
+                }
+            } else {
+                zero_meter_ticks = 0;
+            }
+            if (std::abs(err_x) > 85.0) {
+                const double dx = std::clamp(err_x * 0.52, -240.0, 240.0);
+                (void)stick.drag_camera(dx, 0.0, 4, 0.015, false);
+                sleep_interruptible(ctx, 0.25);
+            } else {
+                (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 0.80, 0.50, /*release_after=*/true);
+                sleep_interruptible(ctx, 0.35);
+            }
+            continue;
+        }
+
+        if (!stepped_into_room) {
+            stepped_into_room = true;
+            (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 0.85, 0.85, /*release_after=*/true);
+            sleep_interruptible(ctx, 0.35);
+            continue;
+        }
+
+        if (++no_beacon_turns > 6) {
+            break;
+        }
+        (void)stick.drag_camera(240.0, 0.0, 4, 0.015, false);
+        sleep_interruptible(ctx, 0.35);
+    }
+
+    stick.release_all();
+    return false;
+}
+
+bool clear_blocking_popups_to_world(TaskContext& ctx, DailyNeighborResult& res) {
+    double last_call_check = -1e9;
+    int fallback_clean_hits = 0;
+
+    for (int round = 0; round < 10 && !ctx.should_stop(); ++round) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            res.ok = false;
+            res.message = "每日友邻启动截屏失败";
+            return false;
+        }
+        const ImageView fv = cap.value.view();
+
+        if (routine::dismiss_unity_keyboard_bar_on_frame(ctx, fv, /*allow_wide_right_scan=*/false)) {
+            sleep_interruptible(ctx, 0.35);
+            continue;
+        }
+        std::string kind;
+        bool guard_tripped = false;
+        if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &kind, &guard_tripped)) {
+            if (guard_tripped) {
+                res.ok = false;
+                res.message = "检测到网络异常或付费风险弹窗，已安全中止每日友邻";
+                return false;
+            }
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+        if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check, /*interval_s=*/0.0)) {
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+        if (routine::has_reward_popup_overlay(ctx, fv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            continue;
+        }
+        if (is_gift_screen_open(ctx, fv)) {
+            const Point close_pt = detail::map_pt_720(*ctx.mapper, kGiftCloseX720, kGiftCloseY720);
+            (void)ctx.touch->click(close_pt.x, close_pt.y);
+            sleep_interruptible(ctx, 0.55);
+            continue;
+        }
+        if (detail::is_main_world_hud(ctx, fv)) {
+            // 若启动时角色正身处屋内，先自动走出屋子再打开手机地图（室内地图服务受限）。
+            if (is_indoor_scene(ctx, fv)) {
+                detail::emit_info(ctx, "每日友邻：检测到启动时身处室内，先自动出门返回大世界");
+                if (!exit_neighbor_house_to_world(ctx)) {
+                    res.ok = false;
+                    res.message = "启动时身处室内且未能自动出门返回大世界";
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (detail::is_phone_menu_open(ctx, fv)) {
+            const Point blank = detail::map_pt_720(*ctx.mapper, 960.0, 360.0);
+            (void)ctx.touch->click(blank.x, blank.y);
+            sleep_interruptible(ctx, 0.55);
+            continue;
+        }
+        ++fallback_clean_hits;
+        if (fallback_clean_hits >= 3) {
+            return true;
+        }
+        sleep_interruptible(ctx, 0.45);
+    }
+
+    if (ctx.should_stop()) {
+        res.ok = false;
+        res.message = "每日友邻已手动停止";
+        return false;
+    }
+    res.ok = false;
+    res.message = "未能确认处于无弹窗主世界界面，已取消每日友邻";
+    return false;
+}
+
+void ensure_closed_to_world_after_map(TaskContext& ctx) {
+    (void)nav::close_mobile_map(ctx);
+    sleep_interruptible(ctx, 0.35);
+    for (int i = 0; i < 3 && !ctx.should_stop(); ++i) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+        if (detail::is_main_world_hud(ctx, fv)) break;
+        if (detail::is_phone_menu_open(ctx, fv)) {
+            const Point blank = detail::map_pt_720(*ctx.mapper, 960.0, 360.0);
+            (void)ctx.touch->click(blank.x, blank.y);
+            sleep_interruptible(ctx, 0.55);
+            continue;
+        }
+        break;
+    }
+}
+
+struct PlannedNeighborVisit {
+    std::string name;
+    bool need_chat = false;
+    bool need_gift = false;
+};
+
+// 打开大地图 -> 切换「友邻」页签 -> 扫描所有头像槽（含横向翻页），跳过已完成或未勾选友邻，
+// 找到下一位待互动友邻后点击「寻找」并干净退出地图回到主世界。
+std::optional<PlannedNeighborVisit> find_and_track_next_neighbor_on_map(
+    TaskContext& ctx,
+    const DailyNeighborConfig& cfg,
+    const std::set<std::string>& processed_names,
+    std::set<std::string>& skipped_names,
+    DailyNeighborResult& res) {
+    if (!nav::open_mobile_map(ctx)) {
+        detail::emit_warn(ctx, "每日友邻：未能打开移动端大地图");
+        return std::nullopt;
+    }
+
+    auto map_guard = common::make_scope_guard([&ctx]() { ensure_closed_to_world_after_map(ctx); });
+
+    const Rect tabs_roi = detail::map_720(*ctx.mapper, 50.0, 465.0, 440.0, 95.0);
+    const Point tab_fb = detail::map_pt_720(*ctx.mapper, kMapNeighborTabX720, kMapNeighborTabY720);
+    if (auto tc = ctx.frames->capture(); tc.ok() && !tc.value.empty()) {
+        const auto tab_hit = detail::find_ocr_roi(ctx, tc.value.view(), tabs_roi, {"友邻", "Neighbors"});
+        detail::click_hit_or(ctx, tab_hit, tab_fb);
+        sleep_interruptible(ctx, 0.50);
+    }
+
+    const Rect panel_roi = detail::map_720(*ctx.mapper, 940.0, 250.0, 335.0, 290.0);
+    const Rect strip_roi = detail::map_720(*ctx.mapper, 40.0, 570.0, 1180.0, 90.0);
+
+    std::set<std::string> seen_in_this_scan;
+    Image page_frame;
+    if (auto ic = ctx.frames->capture(); ic.ok() && !ic.value.empty()) {
+        page_frame = std::move(ic.value);
+    } else {
+        return std::nullopt;
+    }
+
+    constexpr int kMaxMapPages = 4;
+    for (int page = 0; page < kMaxMapPages && !ctx.should_stop(); ++page) {
+        int new_names_on_page = 0;
+        for (double sx : kMapPortraitXs720) {
+            if (ctx.should_stop()) return std::nullopt;
+            if (!map_portrait_slot_occupied(page_frame.view(), *ctx.mapper, sx, kMapPortraitY720)) {
+                continue;
+            }
+            const Point slot_pt = detail::map_pt_720(*ctx.mapper, sx, kMapPortraitY720);
+            if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
+            sleep_interruptible(ctx, 0.48);
+
+            auto sc = ctx.frames->capture();
+            if (!sc.ok() || sc.value.empty()) continue;
+            const ImageView fv = sc.value.view();
+            const auto panel_hits = detail::ocr_roi(ctx, fv, panel_roi);
+            const NeighborMapStatus st = inspect_neighbor_map_panel(fv, *ctx.mapper, panel_hits);
+            if (st.name.empty()) continue;
+            if (!seen_in_this_scan.insert(st.name).second) continue;
+            ++new_names_on_page;
+
+            if (!st.has_affinity_panel) {
+                continue;
+            }
+            if (processed_names.count(st.name) > 0) {
+                continue;
+            }
+
+            const auto rule = resolve_neighbor_rule(st.name, cfg);
+            if (!rule.has_value() || (!rule->chat && !rule->gift)) {
+                if (skipped_names.insert(st.name).second) {
+                    ++res.neighbors_skipped;
+                }
+                continue;
+            }
+
+            const bool need_chat = rule->chat && !st.chat_done;
+            const bool need_gift = rule->gift && !st.gift_done;
+            if (!need_chat && !need_gift) {
+                if (skipped_names.insert(st.name).second) {
+                    ++res.neighbors_skipped;
+                    detail::emit_info(ctx, "每日友邻：友邻「" + st.name + "」今日已互动（黄钩已完成），跳过");
+                }
+                continue;
+            }
+
+            if (!st.already_tracking) {
+                (void)ctx.touch->click(st.track_btn_pt.x, st.track_btn_pt.y);
+                sleep_interruptible(ctx, 0.45);
+            }
+            detail::emit_info(ctx, "每日友邻：已锁定「" + st.name + "」（需闲聊=" +
+                                       (need_chat ? "是" : "否") + "，需送礼=" +
+                                       (need_gift ? "是" : "否") + "），开始追踪寻路");
+            return PlannedNeighborVisit{st.name, need_chat, need_gift};
+        }
+
+        const Point s_from = detail::map_pt_720(*ctx.mapper, 920.0, kMapPortraitY720);
+        const Point s_to = detail::map_pt_720(*ctx.mapper, 200.0, kMapPortraitY720);
+        if (!ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 420)) break;
+        sleep_interruptible(ctx, 0.55);
+        auto nc = ctx.frames->capture();
+        if (!nc.ok() || nc.value.empty()) break;
+        const double diff = roi_mean_abs_diff(page_frame.view(), nc.value.view(), strip_roi);
+        page_frame = std::move(nc.value);
+        if (diff < 2.5 || (page > 0 && new_names_on_page == 0)) {
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+enum class SubmenuMode {
+    NeedChat,
+    NeedGift,
+};
+
+enum class SubmenuEnterStatus {
+    Entered,
+    AlreadyGiftedExited,
+    Failed,
+};
+
+// 点击友邻对话并严格按「一级菜单=找你有点事 / 其余选项=随机对话」推进至二级菜单；
+// 若目标为送礼（SubmenuMode::NeedGift）且进入二级菜单后未出现任何送礼入口，说明今日已送过礼，
+// 立即点击退出选项干净结束对话并返回 AlreadyGiftedExited（不判失败）。
+SubmenuEnterStatus enter_neighbor_submenu(TaskContext& ctx,
+                                          std::string_view target_name,
+                                          SubmenuMode mode,
+                                          std::vector<OcrHit>& out_submenu_hits) {
+    out_submenu_hits.clear();
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+
+    std::set<std::string> avoided_keys;
+    int talk_reentries = 0;
+    int world_wait_polls = 0;
+    int dialogue_steps = 0;
+    int beacon_nudges = 0;
+    bool clicked_level1_submenu = false;
+
+    auto cleanup_dialogue_exit = [&](std::optional<Rect> exit_box = std::nullopt) {
+        if (exit_box.has_value()) {
+            (void)ctx.touch->click(exit_box->center().x, exit_box->center().y);
+            sleep_interruptible(ctx, 0.55);
+        }
+        (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name, exit_box);
+    };
+
+    while (dialogue_steps < 48 && world_wait_polls < 16 && !ctx.should_stop()) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) return SubmenuEnterStatus::Failed;
+        const ImageView fv = cap.value.view();
+
+        if (routine::has_reward_popup_overlay(ctx, fv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            continue;
+        }
+        if (auto cancel = routine::find_modal_cancel_hit(ctx, fv, modal_btns_roi, modal_title_roi);
+            cancel.has_value()) {
+            (void)ctx.touch->click(cancel->box.center().x, cancel->box.center().y);
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+
+        const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        const bool in_world = !has_bubble && detail::is_main_world_hud(ctx, fv);
+        const bool in_dialogue = has_bubble || (!in_world && !pills.empty());
+
+        if (!in_dialogue) {
+            clicked_level1_submenu = false;
+            if (auto talk = detect_neighbor_talk_prompt(ctx, fv, target_name); talk.has_value()) {
+                if (talk_reentries >= 4) {
+                    detail::emit_warn(ctx, "每日友邻：多次点击对话提示后未能进入二级菜单");
+                    return SubmenuEnterStatus::Failed;
+                }
+                ++talk_reentries;
+                world_wait_polls = 0;
+                (void)ctx.touch->click(talk->box.center().x, talk->box.center().y);
+                sleep_interruptible(ctx, 1.25);
+                continue;
+            }
+            if (in_world && beacon_nudges < 3 && ctx.vision && ctx.vision->beacon.has_template()) {
+                if (auto bh = ctx.vision->beacon.detect(fv, *ctx.mapper); bh.has_value()) {
+                    ++beacon_nudges;
+                    const double dx = static_cast<double>(bh->center.x - fv.width() / 2);
+                    const double norm_dx = std::clamp(dx / std::max(1.0, static_cast<double>(fv.width()) * 0.35),
+                                                      -0.75, 0.75);
+                    VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+                    const double angle = std::atan2(-1.0, norm_dx);
+                    (void)joy.step_move(angle, 0.85, 0.38, /*release_after=*/true);
+                    sleep_interruptible(ctx, 0.35);
+                    continue;
+                }
+            }
+            ++world_wait_polls;
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+
+        world_wait_polls = 0;
+        ++dialogue_steps;
+
+        if (!pills.empty()) {
+            auto hits = routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
+
+            auto analyze_hits = [&](const std::vector<OcrHit>& cur_hits,
+                                    bool& out_has_chat,
+                                    bool& out_has_gift,
+                                    std::optional<OcrHit>& out_sub,
+                                    std::optional<OcrHit>& out_exit,
+                                    std::vector<OcrHit>& out_normals) {
+                out_has_chat = false;
+                out_has_gift = false;
+                out_sub.reset();
+                out_exit.reset();
+                out_normals.clear();
+                for (const auto& h : cur_hits) {
+                    if (is_gift_entry_choice(h.text)) {
+                        out_has_gift = true;
+                        continue;
+                    }
+                    const auto kind = routine::classify_npc_choice(h.text, target_name);
+                    if (kind == routine::ChatPillKind::ChatEntry) {
+                        out_has_chat = true;
+                    } else if (kind == routine::ChatPillKind::Submenu && !out_sub.has_value()) {
+                        out_sub = h;
+                    } else if (kind == routine::ChatPillKind::Exit && !out_exit.has_value()) {
+                        out_exit = h;
+                    } else if (kind == routine::ChatPillKind::NormalReply) {
+                        out_normals.push_back(h);
+                    }
+                }
+            };
+
+            bool has_chat = false;
+            bool has_gift = false;
+            std::optional<OcrHit> submenu_hit;
+            std::optional<OcrHit> exit_hit;
+            std::vector<OcrHit> normal_hits;
+            analyze_hits(hits, has_chat, has_gift, submenu_hit, exit_hit, normal_hits);
+
+            // 规则 1：一级菜单必然含「找你有点事 / 我有事找你」，优先点入二级菜单。
+            if (submenu_hit.has_value()) {
+                clicked_level1_submenu = true;
+                (void)ctx.touch->click(submenu_hit->box.center().x, submenu_hit->box.center().y);
+                sleep_interruptible(ctx, 1.05);
+                continue;
+            }
+
+            // 规则 2：已进入二级菜单（含「找你聊天 / 闲聊一下」或送礼入口，或点过一级菜单后出现二级退出项）。
+            const bool in_level2_menu = has_chat || has_gift || (clicked_level1_submenu && exit_hit.has_value());
+            if (in_level2_menu) {
+                if (mode == SubmenuMode::NeedGift && !has_gift) {
+                    // 二次防抖复核（避免动画未完全展开漏扫送礼胶囊）。
+                    sleep_interruptible(ctx, 0.40);
+                    if (auto re = ctx.frames->capture(); re.ok() && !re.value.empty()) {
+                        const auto re_pills = DialogueDetector::find_choice_pills(re.value.view(), *ctx.mapper);
+                        if (!re_pills.empty()) {
+                            hits = routine::collect_dialogue_choices(
+                                ctx, re.value.view(), choice_roi, re_pills, target_name);
+                            analyze_hits(hits, has_chat, has_gift, submenu_hit, exit_hit, normal_hits);
+                        }
+                    }
+                    if (!has_gift && !submenu_hit.has_value()) {
+                        detail::emit_info(ctx, "每日友邻：「" + std::string(target_name) +
+                                                   "」二级菜单未见送礼入口（今日已送礼），自动退出对话");
+                        cleanup_dialogue_exit(exit_hit.has_value() ? std::optional<Rect>(exit_hit->box) : std::nullopt);
+                        return SubmenuEnterStatus::AlreadyGiftedExited;
+                    }
+                }
+                if (has_chat || has_gift) {
+                    out_submenu_hits = std::move(hits);
+                    return SubmenuEnterStatus::Entered;
+                }
+            }
+
+            // 规则 3：未见一级菜单「找你有点事」且未进二级菜单 -> 判定为友邻随机对话分支，安全推进完毕后再对话进菜单。
+            if (auto reply = routine::choose_best_normal_reply(normal_hits, avoided_keys); reply.has_value()) {
+                avoided_keys.insert(routine::normalize_reply_key(reply->text));
+                (void)ctx.touch->click(reply->box.center().x, reply->box.center().y);
+                sleep_interruptible(ctx, 0.90);
+                continue;
+            }
+            if (exit_hit.has_value() && !clicked_level1_submenu) {
+                (void)ctx.touch->click(exit_hit->box.center().x, exit_hit->box.center().y);
+                sleep_interruptible(ctx, 0.85);
+                continue;
+            }
+        }
+
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.75);
+    }
+
+    detail::emit_warn(ctx, "每日友邻：进入二级菜单超时（world_wait=" + std::to_string(world_wait_polls) +
+                               ", dlg_steps=" + std::to_string(dialogue_steps) +
+                               ", talk_reentries=" + std::to_string(talk_reentries) + "）");
+    cleanup_dialogue_exit();
+    return SubmenuEnterStatus::Failed;
+}
+
+// 执行「每日闲聊」：在二级菜单中点击「闲聊一下 / 找你聊天」，推进至闲聊结束退回主世界或菜单。
+bool execute_neighbor_daily_chat(TaskContext& ctx,
+                                 std::string_view target_name,
+                                 const std::vector<OcrHit>& submenu_hits) {
+    std::optional<OcrHit> chat_entry;
+    for (const auto& h : submenu_hits) {
+        if (!is_gift_entry_choice(h.text) &&
+            routine::classify_npc_choice(h.text, target_name) == routine::ChatPillKind::ChatEntry) {
+            chat_entry = h;
+            break;
+        }
+    }
+    if (!chat_entry.has_value()) {
+        detail::emit_warn(ctx, "每日友邻：二级菜单未找到「闲聊一下 / 找你聊天」入口");
+        return false;
+    }
+
+    if (!ctx.touch->click(chat_entry->box.center().x, chat_entry->box.center().y)) return false;
+    sleep_interruptible(ctx, 1.00);
+
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+
+    std::set<std::string> avoided_keys;
+    bool progressed = false;
+
+    for (int step = 0; step < 30 && !ctx.should_stop(); ++step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+
+        if (routine::has_reward_popup_overlay(ctx, fv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            progressed = true;
+            continue;
+        }
+        if (auto cancel = routine::find_modal_cancel_hit(ctx, fv, modal_btns_roi, modal_title_roi);
+            cancel.has_value()) {
+            (void)ctx.touch->click(cancel->box.center().x, cancel->box.center().y);
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+
+        const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        const bool in_world = !has_bubble && detail::is_main_world_hud(ctx, fv);
+        const bool in_dialogue = has_bubble || (!in_world && !pills.empty());
+
+        if (!in_dialogue) {
+            if (in_world || detect_neighbor_talk_prompt(ctx, fv, target_name).has_value()) {
+                return true;
+            }
+            sleep_interruptible(ctx, 0.45);
+            continue;
+        }
+
+        progressed = true;
+        if (!pills.empty()) {
+            const auto hits = routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
+            std::vector<OcrHit> normal_hits;
+            std::optional<OcrHit> exit_hit;
+            bool back_to_menu = false;
+            for (const auto& h : hits) {
+                if (is_gift_entry_choice(h.text)) {
+                    back_to_menu = true;
+                    continue;
+                }
+                const auto kind = routine::classify_npc_choice(h.text, target_name);
+                if (kind == routine::ChatPillKind::Submenu || kind == routine::ChatPillKind::ChatEntry) {
+                    back_to_menu = true;
+                } else if (kind == routine::ChatPillKind::Exit && !exit_hit.has_value()) {
+                    exit_hit = h;
+                } else if (kind == routine::ChatPillKind::NormalReply) {
+                    normal_hits.push_back(h);
+                }
+            }
+            if (back_to_menu && step >= 2) {
+                if (exit_hit.has_value()) {
+                    (void)routine::wait_dialogue_exit(
+                        ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name, exit_hit->box);
+                }
+                return true;
+            }
+            if (auto reply = routine::choose_best_normal_reply(normal_hits, avoided_keys); reply.has_value()) {
+                avoided_keys.insert(routine::normalize_reply_key(reply->text));
+                (void)ctx.touch->click(reply->box.center().x, reply->box.center().y);
+                sleep_interruptible(ctx, 0.85);
+                continue;
+            }
+            if (exit_hit.has_value()) {
+                (void)ctx.touch->click(exit_hit->box.center().x, exit_hit->box.center().y);
+                sleep_interruptible(ctx, 0.85);
+                return true;
+            }
+        }
+
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.75);
+    }
+    return progressed;
+}
+
+std::vector<DailyNeighborGiftCategory> build_gift_tab_order(std::string_view neighbor_name,
+                                                            DailyNeighborGiftCategory cat,
+                                                            bool include_extended_for_user_custom) {
+    std::vector<DailyNeighborGiftCategory> tabs;
+    auto push_unique = [&](DailyNeighborGiftCategory c) {
+        if (std::find(tabs.begin(), tabs.end(), c) == tabs.end()) {
+            tabs.push_back(c);
+        }
+    };
+
+    if (cat == DailyNeighborGiftCategory::Materials) {
+        push_unique(DailyNeighborGiftCategory::Materials);
+    } else if (cat == DailyNeighborGiftCategory::Consumables) {
+        push_unique(DailyNeighborGiftCategory::Consumables);
+    } else if (cat == DailyNeighborGiftCategory::Creatures) {
+        push_unique(DailyNeighborGiftCategory::Creatures);
+    } else {
+        if (auto pref = lookup_neighbor_gift_preference(neighbor_name); pref.has_value()) {
+            for (DailyNeighborGiftCategory c : pref->preferred_safe_tabs) {
+                push_unique(c);
+            }
+        }
+        push_unique(DailyNeighborGiftCategory::Materials);
+        push_unique(DailyNeighborGiftCategory::Consumables);
+        push_unique(DailyNeighborGiftCategory::Creatures);
+        // 仅在用户显式指定了自定义礼物名时，额外检索服装/家具/其他页签；自动回退绝不碰服装与家具！
+        if (include_extended_for_user_custom) {
+            push_unique(DailyNeighborGiftCategory::Furniture);
+            push_unique(DailyNeighborGiftCategory::Clothing);
+            push_unique(DailyNeighborGiftCategory::Other);
+        }
+    }
+    return tabs;
+}
+
+std::string extract_gift_card_title(const std::vector<OcrHit>& card_hits) {
+    static constexpr std::array<std::string_view, 6> kIgnore = {
+        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
+    };
+    int best_y = 99999;
+    std::string title;
+    for (const auto& h : card_hits) {
+        const std::string t = trim_name_ws(h.text);
+        if (t.empty() || common::contains_any(t, kIgnore)) continue;
+        if (h.box.y < best_y) {
+            best_y = h.box.y;
+            title = t;
+        }
+    }
+    return title;
+}
+
+bool try_send_selected_gift(TaskContext& ctx,
+                            std::string_view target_name,
+                            Point send_pt,
+                            bool& out_rejected_back_to_gift,
+                            Image& out_after_frame) {
+    out_rejected_back_to_gift = false;
+    if (!ctx.touch->click(send_pt.x, send_pt.y)) return false;
+    sleep_interruptible(ctx, 1.35);
+
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+    // 送出喜爱物品可能触发回礼与亲密度升级多段对白，留足 28 步推进预算。
+    for (int react = 0; react < 28 && !ctx.should_stop(); ++react) {
+        auto rc = ctx.frames->capture();
+        if (!rc.ok() || rc.value.empty()) break;
+        const ImageView rfv = rc.value.view();
+
+        if (routine::has_reward_popup_overlay(ctx, rfv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            continue;
+        }
+        if (react >= 1 && is_gift_screen_open(ctx, rfv)) {
+            out_rejected_back_to_gift = true;
+            out_after_frame = std::move(rc.value);
+            return false;
+        }
+        if (detail::is_main_world_hud(ctx, rfv) ||
+            detect_neighbor_talk_prompt(ctx, rfv, target_name).has_value()) {
+            return true;
+        }
+        const auto pills = DialogueDetector::find_choice_pills(rfv, *ctx.mapper);
+        if (!pills.empty()) {
+            const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                        ? ctx.mapper->roi("dialogue_choice")
+                                        : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+            const auto dhits = routine::collect_dialogue_choices(ctx, rfv, choice_roi, pills, target_name);
+            for (const auto& dh : dhits) {
+                if (routine::classify_npc_choice(dh.text, target_name) == routine::ChatPillKind::Exit) {
+                    (void)ctx.touch->click(dh.box.center().x, dh.box.center().y);
+                    sleep_interruptible(ctx, 0.85);
+                    return true;
+                }
+            }
+        }
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.80);
+    }
+    return false;
+}
+
+// 执行「每日送礼」：进入赠礼界面，支持多页背包下滑翻页检索；
+// 优先级：用户自选物品 > 友邻最爱物品 > 友邻喜爱标签 > 中立安全回退，硬跳过友邻忌口/讨厌物品，
+// 若仍遇隐藏拒收（自动退回赠礼页），自动记录并换下一安全候选继续尝试。
+bool execute_neighbor_daily_gift(TaskContext& ctx,
+                                 std::string_view target_name,
+                                 const DailyNeighborConfig& cfg,
+                                 const std::vector<OcrHit>& submenu_hits) {
+    std::optional<OcrHit> gift_entry;
+    for (const auto& h : submenu_hits) {
+        if (is_gift_entry_choice(h.text)) {
+            gift_entry = h;
+            break;
+        }
+    }
+    if (!gift_entry.has_value()) {
+        detail::emit_warn(ctx, "每日友邻：二级菜单未找到送礼入口");
+        return false;
+    }
+
+    if (!ctx.touch->click(gift_entry->box.center().x, gift_entry->box.center().y)) return false;
+    sleep_interruptible(ctx, 1.15);
+
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+    bool gift_ui_ready = false;
+    for (int wait_step = 0; wait_step < 6 && !ctx.should_stop(); ++wait_step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        if (is_gift_screen_open(ctx, cap.value.view())) {
+            gift_ui_ready = true;
+            break;
+        }
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.85);
+    }
+    if (!gift_ui_ready) {
+        detail::emit_warn(ctx, "每日友邻：未能进入「赠礼」背包界面");
+        return false;
+    }
+
+    const Rect card_roi = detail::map_720(*ctx.mapper, 500.0, 165.0, 300.0, 370.0);
+    const Rect grid_roi = detail::map_720(*ctx.mapper, 830.0, 80.0, 340.0, 315.0);
+    const Point scroll_from = detail::map_pt_720(*ctx.mapper, 1000.0, 345.0);
+    const Point scroll_to = detail::map_pt_720(*ctx.mapper, 1000.0, 125.0);
+
+    std::set<std::string> rejected_titles;
+    int total_slots_checked = 0;
+
+    struct BestCandidate {
+        bool valid = false;
+        int row = 0;
+        int col = 0;
+        GiftCardScore score{};
+        std::string title;
+    };
+
+    auto open_tab = [&](DailyNeighborGiftCategory tab, Image& out_frame) -> bool {
+        const Point tab_720 = gift_category_tab_center_720(tab);
+        const Point tab_pt = detail::map_pt_720(
+            *ctx.mapper, static_cast<double>(tab_720.x), static_cast<double>(tab_720.y));
+        (void)ctx.touch->click(tab_pt.x, tab_pt.y);
+        sleep_interruptible(ctx, 0.55);
+        auto tc = ctx.frames->capture();
+        if (!tc.ok() || tc.value.empty()) return false;
+        out_frame = std::move(tc.value);
+        return true;
+    };
+
+    auto scroll_grid_next_page = [&](Image& page_frame) -> bool {
+        if (!ctx.touch->swipe(scroll_from.x, scroll_from.y, scroll_to.x, scroll_to.y, 420)) return false;
+        sleep_interruptible(ctx, 0.55);
+        auto nc = ctx.frames->capture();
+        if (!nc.ok() || nc.value.empty()) return false;
+        const double diff = roi_mean_abs_diff(page_frame.view(), nc.value.view(), grid_roi);
+        page_frame = std::move(nc.value);
+        return diff >= 3.0;
+    };
+
+    auto send_recorded_slot_on_current_page = [&](const BestCandidate& cand, Image& page_frame) -> bool {
+        const Point slot_720 = gift_grid_slot_center_720(cand.row, cand.col);
+        const Point slot_pt = detail::map_pt_720(
+            *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+        if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
+        sleep_interruptible(ctx, 0.55);
+        auto cc = ctx.frames->capture();
+        if (!cc.ok() || cc.value.empty()) return false;
+        const auto chits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+        const auto send_hit = detail::find_ocr_any(chits, {"赠送", "送出"});
+        if (!send_hit.has_value()) return false;
+        bool rejected = false;
+        if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+            detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
+                                       (cand.score.matched_reason.empty() ? "物品" : ("（" + cand.score.matched_reason + "）")));
+            return true;
+        }
+        if (rejected && !cand.title.empty()) {
+            rejected_titles.insert(cand.title);
+            detail::emit_info(ctx, "每日友邻：友邻「" + std::string(target_name) + "」拒收当前物品，自动更换候选");
+        }
+        return false;
+    };
+
+    // Pass 0：用户显式自选物品列表（支持跨全 6 页签 + 多页下滑查找，命中立即赠送）
+    if (!cfg.preferred_gift_names.empty()) {
+        const auto custom_tabs = build_gift_tab_order(target_name, cfg.gift_category, /*include_extended=*/true);
+        for (DailyNeighborGiftCategory tab : custom_tabs) {
+            if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+            Image page_frame;
+            if (!open_tab(tab, page_frame)) continue;
+            for (int page = 0; page < kMaxGiftGridPages && !ctx.should_stop(); ++page) {
+                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                        if (total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+                        const Point slot_720 = gift_grid_slot_center_720(r, c);
+                        if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
+                        ++total_slots_checked;
+                        const Point slot_pt = detail::map_pt_720(
+                            *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+                        if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
+                        sleep_interruptible(ctx, 0.55);
+                        auto cc = ctx.frames->capture();
+                        if (!cc.ok() || cc.value.empty()) continue;
+                        const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+                        const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+                        if (!send_hit.has_value()) continue;
+                        const std::string title = extract_gift_card_title(card_hits);
+                        if (!title.empty() && rejected_titles.count(title) > 0) continue;
+                        const GiftCardScore sc = score_gift_card_for_neighbor(
+                            target_name, card_hits, cfg.preferred_gift_names, cfg.prefer_favorite_gift);
+                        if (sc.tier >= 3) {
+                            bool rejected = false;
+                            if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                                detail::emit_info(ctx, "每日友邻：已按自选列表向「" + std::string(target_name) +
+                                                           "」赠送（" + sc.matched_reason + "）");
+                                return true;
+                            }
+                            if (rejected && !title.empty()) rejected_titles.insert(title);
+                        }
+                    }
+                }
+                if (page + 1 < kMaxGiftGridPages && !scroll_grid_next_page(page_frame)) break;
+            }
+        }
+    }
+
+    // Pass 1：按友邻偏好顺序扫描安全页签（仅材料/消耗品/生物，绝不碰服装家具）：
+    // - 命中友邻最爱（tier=2）立即赠送；
+    // - 命中喜爱标签（tier=1）记入本页最佳，扫完本页未见最爱时立即赠送该喜爱物品；
+    // - 全程硬跳过命中友邻忌口标签（tier=-1）的物品。
+    const auto safe_tabs = build_gift_tab_order(target_name, cfg.gift_category, /*include_extended=*/false);
+    int safe_checked = 0;
+    bool had_any_neutral = false;
+    for (DailyNeighborGiftCategory tab : safe_tabs) {
+        if (ctx.should_stop() || safe_checked >= kMaxGiftSlotsPerVisit) break;
+        Image page_frame;
+        if (!open_tab(tab, page_frame)) continue;
+
+        int rejections_in_tab = 0;
+        for (int page = 0; page < kMaxGiftGridPages && !ctx.should_stop(); ++page) {
+            BestCandidate page_best_liked{};
+            BestCandidate page_first_neutral{};
+
+            for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                    if (safe_checked >= kMaxGiftSlotsPerVisit) break;
+                    const Point slot_720 = gift_grid_slot_center_720(r, c);
+                    if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
+                    ++safe_checked;
+
+                    const Point slot_pt = detail::map_pt_720(
+                        *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+                    if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
+                    sleep_interruptible(ctx, 0.55);
+
+                    auto cc = ctx.frames->capture();
+                    if (!cc.ok() || cc.value.empty()) continue;
+                    const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+                    const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+                    if (!send_hit.has_value()) continue;
+
+                    const std::string title = extract_gift_card_title(card_hits);
+                    if (!title.empty() && rejected_titles.count(title) > 0) continue;
+
+                    const GiftCardScore sc = score_gift_card_for_neighbor(
+                        target_name, card_hits, /*user_preferred_items=*/{}, cfg.prefer_favorite_gift);
+                    if (sc.tier < 0) {
+                        continue; // 硬跳过友邻讨厌/忌口标签
+                    }
+
+                    // 命中友邻最爱（tier>=2），或关闭喜爱优先时的首个安全项 -> 立即赠送！
+                    if (sc.tier >= 2 || !cfg.prefer_favorite_gift) {
+                        bool rejected = false;
+                        if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                            detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
+                                                       (sc.matched_reason.empty() ? "安全物品" : ("喜爱物品（" + sc.matched_reason + "）")));
+                            return true;
+                        }
+                        if (rejected) {
+                            ++rejections_in_tab;
+                            if (!title.empty()) rejected_titles.insert(title);
+                            detail::emit_info(ctx, "每日友邻：友邻「" + std::string(target_name) +
+                                                       "」拒收当前物品，自动更换物品/分类重试");
+                            if (rejections_in_tab >= 2) break;
+                        }
+                        continue;
+                    }
+
+                    if (sc.tier == 1 && (!page_best_liked.valid || sc.score > page_best_liked.score.score)) {
+                        page_best_liked = BestCandidate{true, r, c, sc, title};
+                    } else if (sc.tier == 0 && !page_first_neutral.valid) {
+                        page_first_neutral = BestCandidate{true, r, c, sc, title};
+                        had_any_neutral = true;
+                    }
+                }
+                if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+            }
+
+            if (rejections_in_tab >= 2) break;
+            if (page_best_liked.valid) {
+                if (send_recorded_slot_on_current_page(page_best_liked, page_frame)) {
+                    return true;
+                }
+                ++rejections_in_tab;
+                if (rejections_in_tab >= 2) break;
+            }
+            // 未找到最爱/喜爱项时，若本分类已无下一页或达到扫描上限，先不急着送中立项，待扫完其余安全页签再兜底。
+            if (page + 1 < kMaxGiftGridPages && safe_checked < kMaxGiftSlotsPerVisit) {
+                if (!scroll_grid_next_page(page_frame)) break;
+            }
+        }
+    }
+
+    // Pass 2（安全中立兜底）：开启「优先喜爱」但背包中无任何最爱/喜爱项时，回到安全页签首屏赠送首个中立非忌口物品。
+    if (cfg.prefer_favorite_gift && had_any_neutral && !ctx.should_stop()) {
+        for (DailyNeighborGiftCategory tab : safe_tabs) {
+            if (ctx.should_stop()) break;
+            Image page_frame;
+            if (!open_tab(tab, page_frame)) continue;
+            int rejections_in_tab = 0;
+            for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                    const Point slot_720 = gift_grid_slot_center_720(r, c);
+                    if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
+                    const Point slot_pt = detail::map_pt_720(
+                        *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+                    if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
+                    sleep_interruptible(ctx, 0.55);
+                    auto cc = ctx.frames->capture();
+                    if (!cc.ok() || cc.value.empty()) continue;
+                    const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+                    const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+                    if (!send_hit.has_value()) continue;
+                    const std::string title = extract_gift_card_title(card_hits);
+                    if (!title.empty() && rejected_titles.count(title) > 0) continue;
+                    const GiftCardScore sc = score_gift_card_for_neighbor(
+                        target_name, card_hits, {}, /*prefer_favorite=*/true);
+                    if (sc.tier < 0) continue;
+                    bool rejected = false;
+                    if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                        detail::emit_info(ctx, "每日友邻：背包未见「" + std::string(target_name) +
+                                                   "」专属喜爱物品，已安全回退赠送中立物品");
+                        return true;
+                    }
+                    if (rejected) {
+                        ++rejections_in_tab;
+                        if (!title.empty()) rejected_titles.insert(title);
+                        if (rejections_in_tab >= 2) break;
+                    }
+                }
+                if (rejections_in_tab >= 2) break;
+            }
+        }
+    }
+
+    // 未能成功送出时关闭赠礼界面并退出对话，保证不遗留界面状态。
+    if (auto ec = ctx.frames->capture(); ec.ok() && !ec.value.empty() && is_gift_screen_open(ctx, ec.value.view())) {
+        const Point close_pt = detail::map_pt_720(*ctx.mapper, kGiftCloseX720, kGiftCloseY720);
+        (void)ctx.touch->click(close_pt.x, close_pt.y);
+        sleep_interruptible(ctx, 0.65);
+    }
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+    (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+    return false;
+}
+
+} // namespace
+
+std::string canonicalize_neighbor_name(std::string_view raw) {
+    const std::string s = trim_name_ws(raw);
+    if (s.empty()) return {};
+    if (s == "棉朵莉" || s == "棉朵" || s == "绵朵") return "绵朵莉";
+    if (s == "萨菲里") return "萨飞里";
+    if (s == "媞卡") return "缇卡";
+    if (s == "热贝儿") return "热贝尔";
+    if (s == "莎莎") return "艾莎莎尼";
+    return s;
+}
+
+std::vector<std::string> parse_neighbor_gift_item_list(std::string_view raw) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    auto push = [&](std::string_view part) {
+        std::string clean = trim_name_ws(part);
+        if (!clean.empty() && seen.insert(clean).second) {
+            out.push_back(std::move(clean));
+        }
+    };
+    std::size_t start = 0;
+    std::size_t i = 0;
+    while (i < raw.size()) {
+        if (raw[i] == ',' || raw[i] == ';' || raw[i] == '\n' || raw[i] == '\r') {
+            push(raw.substr(start, i - start));
+            ++i;
+            start = i;
+            continue;
+        }
+        if (is_utf8_chinese_comma_at(raw, i)) {
+            push(raw.substr(start, i - start));
+            i += 3;
+            start = i;
+            continue;
+        }
+        ++i;
+    }
+    push(raw.substr(start));
+    return out;
+}
+
+DailyNeighborConfig DailyNeighborConfig::from_json(std::string_view json) {
+    DailyNeighborConfig cfg;
+    const auto parsed = parse_json(json);
+    if (!parsed.ok() || !parsed.value.is_object()) return cfg;
+    const auto& obj = parsed.value;
+
+    if (const auto* v = obj.find("neighbor_plan"); v != nullptr) {
+        if (v->is_string()) {
+            const std::string raw = common::trim_ascii(v->as_string());
+            if (!raw.empty()) {
+                if (raw.front() == '[' || raw.front() == '{') {
+                    if (const auto nested = parse_json(raw); nested.ok()) {
+                        const JsonValue* arr = nested.value.is_array()
+                                                   ? &nested.value
+                                                   : (nested.value.is_object() ? nested.value.find("entries") : nullptr);
+                        if (arr != nullptr && arr->is_array()) {
+                            for (const auto& item : arr->as_array()) {
+                                if (!item.is_object()) continue;
+                                const auto* nv = item.find("name");
+                                if (nv == nullptr || !nv->is_string()) continue;
+                                std::string name = canonicalize_neighbor_name(nv->as_string());
+                                if (name.empty()) continue;
+                                const bool c = item.find("chat") ? item.find("chat")->as_bool(true) : true;
+                                const bool g = item.find("gift") ? item.find("gift")->as_bool(true) : true;
+                                cfg.entries.push_back(DailyNeighborTargetRule{std::move(name), c, g});
+                            }
+                        }
+                    }
+                } else {
+                    parse_compact_neighbor_plan(raw, cfg.entries);
+                }
+            }
+        } else if (v->is_array()) {
+            for (const auto& item : v->as_array()) {
+                if (!item.is_object()) continue;
+                const auto* nv = item.find("name");
+                if (nv == nullptr || !nv->is_string()) continue;
+                std::string name = canonicalize_neighbor_name(nv->as_string());
+                if (name.empty()) continue;
+                const bool c = item.find("chat") ? item.find("chat")->as_bool(true) : true;
+                const bool g = item.find("gift") ? item.find("gift")->as_bool(true) : true;
+                cfg.entries.push_back(DailyNeighborTargetRule{std::move(name), c, g});
+            }
+        }
+        cfg.custom_selection = !cfg.entries.empty();
+    }
+
+    if (const auto* v = obj.find("prefer_favorite_gift"); v != nullptr) {
+        if (v->is_bool()) {
+            cfg.prefer_favorite_gift = v->as_bool(true);
+        } else if (v->is_string()) {
+            const std::string low = common::to_lower_ascii(common::trim_ascii(v->as_string()));
+            cfg.prefer_favorite_gift = !(low == "false" || low == "off" || low == "0" || low == "no");
+        }
+    }
+
+    if (const auto* v = obj.find("gift_category"); v != nullptr && v->is_string()) {
+        const std::string cat = common::to_lower_ascii(common::trim_ascii(v->as_string()));
+        if (cat == "materials") cfg.gift_category = DailyNeighborGiftCategory::Materials;
+        else if (cat == "consumables") cfg.gift_category = DailyNeighborGiftCategory::Consumables;
+        else if (cat == "creatures") cfg.gift_category = DailyNeighborGiftCategory::Creatures;
+        else if (cat == "clothing") cfg.gift_category = DailyNeighborGiftCategory::Clothing;
+        else if (cat == "furniture") cfg.gift_category = DailyNeighborGiftCategory::Furniture;
+        else if (cat == "other") cfg.gift_category = DailyNeighborGiftCategory::Other;
+        else cfg.gift_category = DailyNeighborGiftCategory::Auto;
+    }
+
+    if (const auto* v = obj.find("gift_items"); v != nullptr && v->is_string()) {
+        cfg.preferred_gift_names = parse_neighbor_gift_item_list(v->as_string());
+    }
+
+    if (const auto* v = obj.find("nav_timeout_s"); v != nullptr) {
+        if (v->is_number()) {
+            cfg.nav_timeout_s = std::clamp(v->as_double(60.0), 15.0, 300.0);
+        } else if (v->is_string()) {
+            try {
+                cfg.nav_timeout_s = std::clamp(std::stod(common::trim_ascii(v->as_string())), 15.0, 300.0);
+            } catch (...) {
+            }
+        }
+    }
+
+    if (const auto* v = obj.find("use_cached_map"); v != nullptr && v->is_bool()) {
+        cfg.use_cached_map = v->as_bool(true);
+    }
+    if (const auto* v = obj.find("island_id"); v != nullptr && v->is_string()) {
+        cfg.island_id = common::trim_ascii(v->as_string());
+    }
+    if (const auto* v = obj.find("max_neighbors"); v != nullptr && v->is_number()) {
+        cfg.max_neighbors = std::clamp(v->as_int(24), 1, 48);
+    }
+    return cfg;
+}
+
+std::optional<DailyNeighborTargetRule> resolve_neighbor_rule(std::string_view neighbor_name,
+                                                             const DailyNeighborConfig& cfg) {
+    const std::string canonical = canonicalize_neighbor_name(neighbor_name);
+    if (canonical.empty()) return std::nullopt;
+    if (!cfg.custom_selection) {
+        return DailyNeighborTargetRule{canonical, true, true};
+    }
+    for (const auto& entry : cfg.entries) {
+        if (entry.name == canonical || nav::text_matches_resident_name(canonical, entry.name)) {
+            return entry;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<NeighborGiftPreference> lookup_neighbor_gift_preference(std::string_view neighbor_name) {
+    const std::string canonical = canonicalize_neighbor_name(neighbor_name);
+    if (canonical.empty()) return std::nullopt;
+
+    using C = DailyNeighborGiftCategory;
+    static const std::vector<NeighborGiftPreference> kCatalog = {
+        {
+            "云果",
+            {"外婆菜饭", "竹香苹果冰", "苹果", "竹子"},
+            {"农牧装饰", "绿色", "红色", "肥料", "肥料袋", "竹制", "神秘的菜", "神秘菜肴"},
+            {"黑色", "塑料"},
+            {C::Materials, C::Consumables, C::Creatures},
+        },
+        {
+            "伊佐奇",
+            {"独角仙", "野趣犬屋", "黄金大兜丸雕像", "独角仙米面包"},
+            {"甲虫", "黄色", "街道装饰", "运动", "木制"},
+            {"水生生物", "海鱼", "河鱼", "鱼", "古典"},
+            {C::Materials, C::Consumables, C::Creatures},
+        },
+        {
+            "蛮蛮",
+            {"桃林侠风木人桩", "桃林侠风梅花桩", "专业放映机"},
+            {"含水果", "水果", "树生水果", "黑色", "白色", "拖鞋"},
+            {"辣椒", "含辣椒"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "绵朵莉",
+            {"杂草", "眠月睡袍", "云朵小饼干", "毛绒天空玩偶"},
+            {"玩偶", "蓝色", "白色", "连衣裙", "鲜花", "含鲜花", "含番茄", "番茄"},
+            {"金属", "海岸生物", "赶海生物", "含海鲜", "海鲜"},
+            {C::Materials, C::Consumables, C::Creatures},
+        },
+        {
+            "幻雪",
+            {"星野之境礼服裙", "碧璃水景潭", "羽笔星空书", "小雪棉花娃娃"},
+            {"蝴蝶", "书架", "书桌", "连衣裙", "紫色"},
+            {"赶海生物", "海岸生物", "菠萝", "含菠萝"},
+            {C::Creatures, C::Materials, C::Consumables},
+        },
+        {
+            "热贝尔",
+            {"流金石", "轰炸大菇肉", "煎炸大块肉"},
+            {"绿色", "石制", "青色", "荤菜", "冰箱"},
+            {"素菜", "古典", "塑料"},
+            {C::Materials, C::Consumables, C::Creatures},
+        },
+        {
+            "多杰朗",
+            {"冬虫夏草煲", "牧流云制帽箱", "牧流云刺绣箱"},
+            {"红色", "橙色", "浪漫", "藤草", "藤蔓", "烧烤", "头部饰品", "头戴物", "含海鲜", "海鲜"},
+            {"甲虫", "独角仙", "金属"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "萨飞里",
+            {"拾穗麦草垛", "黄花仙人球盆栽", "手作虎斑猫玩偶", "骄阳橙运动鞋", "落日原风滚草"},
+            {"烧烤", "棕色", "藤草", "藤蔓"},
+            {"浴缸", "饮品"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "纳蕾娜",
+            {"乐谣拾音演出服", "星空街风铃", "潮间曲乐谱架", "澜沙枕椅"},
+            {"浴缸", "蓝色", "艺术", "花洒", "饮品", "碎贝壳", "沙滩生物"},
+            {"时钟", "辣椒", "含辣椒"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "哈佩诺",
+            {"泊光启航氛围灯", "卡拉红汁炖肉", "卡拉红汁烩肉", "泊光充能书柜", "有电充电桩"},
+            {"彩色", "炖菜", "木制", "眼镜"},
+            {"玻璃", "笔记本电脑"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "缇卡",
+            {"牛油果", "时尚黑猫眼墨镜", "时尚黑框护目镜", "百果甜甜圈", "果果乐实验箱"},
+            {"毛线", "木制", "绿色", "树生水果", "水果", "含水果", "农牧装饰"},
+            {"学术用品", "杂草"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+        {
+            "鹤玉",
+            {"鹤长生书法组", "地三鲜", "得闲茶炉", "迎客松种子"},
+            {"白色", "黑色", "甜点", "浴缸", "水景"},
+            {"荤菜", "含鱼", "含海鲜", "海鲜", "水生生物", "鱼"},
+            {C::Consumables, C::Materials, C::Creatures},
+        },
+    };
+
+    for (const auto& entry : kCatalog) {
+        if (entry.canonical_name == canonical || nav::text_matches_resident_name(canonical, entry.canonical_name)) {
+            return entry;
+        }
+    }
+    return std::nullopt;
+}
+
+GiftCardScore score_gift_card_for_neighbor(std::string_view neighbor_name,
+                                           const std::vector<OcrHit>& card_hits,
+                                           const std::vector<std::string>& user_preferred_items,
+                                           bool prefer_favorite) {
+    GiftCardScore res{};
+    static constexpr std::array<std::string_view, 6> kMeta = {
+        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
+    };
+
+    std::vector<std::string> texts;
+    texts.reserve(card_hits.size());
+    for (const auto& h : card_hits) {
+        const std::string clean = trim_name_ws(h.text);
+        if (clean.empty() || common::contains_any(clean, kMeta)) continue;
+        texts.push_back(clean);
+    }
+    if (texts.empty()) return res;
+
+    // 1. 用户显式自选物品列表始终最高优先级（tier=3）。
+    for (const std::string& pref : user_preferred_items) {
+        if (pref.empty()) continue;
+        for (const std::string& t : texts) {
+            if (t == pref || t.find(pref) != std::string::npos) {
+                res.tier = 3;
+                res.score = 1000;
+                res.matched_reason = "自选:" + pref;
+                return res;
+            }
+        }
+    }
+
+    const auto pref_opt = lookup_neighbor_gift_preference(neighbor_name);
+    if (!pref_opt.has_value()) {
+        return res;
+    }
+
+    // 2. 命中友邻讨厌/忌口标签或类别 -> 硬跳过（tier=-1）。
+    for (std::string_view bad : pref_opt->disliked_tags) {
+        if (bad.empty()) continue;
+        for (const std::string& t : texts) {
+            if (t.find(bad) != std::string::npos) {
+                res.tier = -1;
+                res.score = -1000;
+                res.matched_reason = "忌口:" + std::string(bad);
+                return res;
+            }
+        }
+    }
+
+    if (!prefer_favorite) {
+        return res;
+    }
+
+    // 3. 命中友邻最爱物品（tier=2）。
+    for (std::string_view fav : pref_opt->favorite_items) {
+        if (fav.empty()) continue;
+        for (const std::string& t : texts) {
+            if (t == fav || t.find(fav) != std::string::npos) {
+                res.tier = 2;
+                res.score = 200;
+                res.matched_reason = "最爱:" + std::string(fav);
+                return res;
+            }
+        }
+    }
+
+    // 4. 命中友邻喜爱标签（tier=1，多标签叠加加分）。
+    int liked_hits = 0;
+    std::string first_tag;
+    for (std::string_view tag : pref_opt->liked_tags) {
+        if (tag.empty()) continue;
+        for (const std::string& t : texts) {
+            if (t.find(tag) != std::string::npos) {
+                ++liked_hits;
+                if (first_tag.empty()) first_tag = std::string(tag);
+                break;
+            }
+        }
+    }
+    if (liked_hits > 0) {
+        res.tier = 1;
+        res.score = liked_hits * 50;
+        res.matched_reason = "喜爱标签:" + first_tag;
+    }
+    return res;
+}
+
+NeighborMapStatus inspect_neighbor_map_panel(const ImageView& frame_bgr,
+                                             const CoordMapper& mapper,
+                                             const std::vector<OcrHit>& panel_hits) noexcept {
+    NeighborMapStatus st{};
+    st.track_btn_pt = detail::map_pt_720(mapper, kMapTrackBtnX720, kMapTrackBtnY720);
+
+    std::optional<int> affinity_y720;
+    std::optional<int> chat_y720;
+    std::optional<int> gift_y720;
+    int best_name_y720 = 9999;
+
+    for (const auto& h : panel_hits) {
+        const std::string clean = trim_name_ws(h.text);
+        if (clean.empty()) continue;
+        const int cy720 = to_720_y(h.box.center().y, mapper);
+
+        if (clean.find("取消寻找") != std::string::npos || clean.find("取消追踪") != std::string::npos) {
+            st.already_tracking = true;
+            st.track_btn_pt = h.box.center();
+            continue;
+        }
+        if (clean.find("寻找") != std::string::npos) {
+            st.already_tracking = false;
+            st.track_btn_pt = h.box.center();
+            continue;
+        }
+        if (clean.find("亲密度") != std::string::npos) {
+            st.has_affinity_panel = true;
+            affinity_y720 = cy720;
+            continue;
+        }
+        if (clean.find("闲聊") != std::string::npos) {
+            st.has_affinity_panel = true;
+            chat_y720 = cy720;
+            continue;
+        }
+        if (clean.find("送礼") != std::string::npos) {
+            st.has_affinity_panel = true;
+            gift_y720 = cy720;
+            continue;
+        }
+        if (is_panel_meta_text(clean)) continue;
+        bool has_non_ascii = false;
+        for (unsigned char ch : clean) {
+            if (ch >= 0x80) {
+                has_non_ascii = true;
+                break;
+            }
+        }
+        if (!has_non_ascii || clean.size() < 3) continue;
+        if (cy720 >= 265 && cy720 <= 455 && cy720 < best_name_y720) {
+            best_name_y720 = cy720;
+            st.name = canonicalize_neighbor_name(clean);
+        }
+    }
+
+    if (st.has_affinity_panel) {
+        const double chat_cy = chat_y720.has_value()
+                                   ? static_cast<double>(*chat_y720)
+                                   : (affinity_y720.has_value() ? static_cast<double>(*affinity_y720 + 35) : 398.0);
+        const double gift_cy = gift_y720.has_value()
+                                   ? static_cast<double>(*gift_y720)
+                                   : (affinity_y720.has_value() ? static_cast<double>(*affinity_y720 + 71) : 434.0);
+        const RowVisualStats chat_vis = sample_map_row_visual(frame_bgr, mapper, chat_cy - 16.0, chat_cy + 16.0);
+        const RowVisualStats gift_vis = sample_map_row_visual(frame_bgr, mapper, gift_cy - 16.0, gift_cy + 16.0);
+        st.chat_done = row_stats_indicate_done(chat_vis);
+        st.gift_done = row_stats_indicate_done(gift_vis);
+    }
+    return st;
+}
+
+bool is_gift_entry_choice(std::string_view text) {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    static constexpr std::array<std::string_view, 5> kExclude = {
+        "喜好清单", "礼物清单", "领奖", "领取", "礼物星",
+    };
+    if (common::contains_any(compact, kExclude)) return false;
+    static constexpr std::array<std::string_view, 8> kGiftNeedles = {
+        "想送你礼物", "送你礼物", "这礼物", "送份礼物", "送礼物", "送礼", "赠礼", "礼物",
+    };
+    return common::contains_any(compact, kGiftNeedles);
+}
+
+bool is_house_entry_prompt(std::string_view text, std::string_view target_name) {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    static constexpr std::array<std::string_view, 4> kNotHouse = {
+        "进入游戏", "进入星海", "进入星空", "进入商店",
+    };
+    if (common::contains_any(compact, kNotHouse)) return false;
+    const bool has_enter = (compact.find("进入") != std::string::npos ||
+                            compact.find("拜访") != std::string::npos ||
+                            compact.find("进屋") != std::string::npos);
+    const bool has_house = (compact.find("的家") != std::string::npos ||
+                            compact.find("房屋") != std::string::npos ||
+                            compact.find("小屋") != std::string::npos ||
+                            compact.find("屋") != std::string::npos);
+    if (!has_enter || !has_house) return false;
+    if (!target_name.empty()) {
+        return detail::matches_resident_name_fuzzy(compact, target_name);
+    }
+    return true;
+}
+
+bool is_house_exit_prompt(std::string_view text) {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    if (compact == "出门" || compact == "离开" || compact == "出去") return true;
+    static constexpr std::array<std::string_view, 5> kExitHouse = {
+        "出门", "离开房间", "离开房屋", "离开小屋", "回到星球",
+    };
+    return common::contains_any(compact, kExitHouse);
+}
+
+bool is_indoor_hud_hits(const std::vector<OcrHit>& top_hud_hits, const CoordMapper& mapper) noexcept {
+    if (top_hud_hits.empty()) return false;
+    int indoor_votes = 0;
+    int outdoor_votes = 0;
+    for (const auto& h : top_hud_hits) {
+        const std::string clean = detail::compact_ascii_ws(h.text);
+        if (clean.empty()) continue;
+        // 室外独有「络米足迹」，只要出现即铁定在室外。
+        if (clean.find("足迹") != std::string::npos || clean.find("络米") != std::string::npos) {
+            return false;
+        }
+        const int cx = to_720_x(h.box.center().x, mapper);
+        if (clean.find("活动中心") != std::string::npos) {
+            if (cx >= 933) ++indoor_votes;
+            else if (cx <= 915) ++outdoor_votes;
+        } else if (clean.find("星海唤") != std::string::npos || clean.find("海唤舟") != std::string::npos) {
+            if (cx >= 1013) ++indoor_votes;
+            else if (cx <= 995) ++outdoor_votes;
+        } else if (clean.find("星湾") != std::string::npos) {
+            if (cx >= 1098) ++indoor_votes;
+            else if (cx <= 1080) ++outdoor_votes;
+        } else if (clean.find("沐雪") != std::string::npos) {
+            if (cx >= 849) ++indoor_votes;
+            else if (cx <= 832) ++outdoor_votes;
+        }
+    }
+    return indoor_votes > 0 && outdoor_votes == 0;
+}
+
+std::optional<int> detect_black_exit_door_center_x(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return std::nullopt;
+    const Rect band = detail::map_720(mapper, 160.0, 150.0, 960.0, 350.0)
+                          .clamped(frame_bgr.width(), frame_bgr.height());
+    if (band.empty() || band.w < 60 || band.h < 60) return std::nullopt;
+
+    const double s = std::max(0.25, mapper.scale());
+    const int sc = frame_bgr.channels();
+    const int step_x = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    const int step_y = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    const int num_cols = (band.w + step_x - 1) / step_x;
+    const int num_rows = (band.h + step_y - 1) / step_y;
+    if (num_cols <= 0 || num_rows <= 0) return std::nullopt;
+
+    std::vector<bool> col_is_door_black(static_cast<std::size_t>(num_cols), false);
+    std::vector<bool> col_is_wall(static_cast<std::size_t>(num_cols), false);
+
+    for (int ci = 0; ci < num_cols; ++ci) {
+        const int x = band.x + ci * step_x;
+        int black_cnt = 0;
+        int wall_cnt = 0;
+        for (int ri = 0; ri < num_rows; ++ri) {
+            const int y = band.y + ri * step_y;
+            const std::uint8_t* p = frame_bgr.row(y) + x * sc;
+            const int mx = std::max({static_cast<int>(p[0]), static_cast<int>(p[1]), static_cast<int>(p[2])});
+            if (mx <= 18) ++black_cnt;
+            else if (mx >= 55) ++wall_cnt;
+        }
+        col_is_door_black[static_cast<std::size_t>(ci)] = (black_cnt * 100 >= num_rows * 42);
+        col_is_wall[static_cast<std::size_t>(ci)] = (wall_cnt * 100 >= num_rows * 45);
+    }
+
+    const int min_door_cols = std::max(3, static_cast<int>(std::lround(75.0 * s / step_x)));
+    const int max_door_cols = std::max(min_door_cols + 4, static_cast<int>(std::lround(430.0 * s / step_x)));
+    int best_center_x = -1;
+    int best_width = 0;
+
+    int ci = 0;
+    while (ci < num_cols) {
+        if (!col_is_door_black[static_cast<std::size_t>(ci)]) {
+            ++ci;
+            continue;
+        }
+        const int run_start = ci;
+        while (ci < num_cols && col_is_door_black[static_cast<std::size_t>(ci)]) ++ci;
+        const int run_len = ci - run_start;
+        if (run_len < min_door_cols || run_len > max_door_cols) continue;
+
+        // 真正门洞两侧（而非屏幕外侧纯黑虚空）必有墙面/门框暖色像素邻接。
+        bool left_wall = false;
+        for (int k = std::max(0, run_start - 5); k < run_start; ++k) {
+            if (col_is_wall[static_cast<std::size_t>(k)]) {
+                left_wall = true;
+                break;
+            }
+        }
+        bool right_wall = false;
+        for (int k = ci; k < std::min(num_cols, ci + 5); ++k) {
+            if (col_is_wall[static_cast<std::size_t>(k)]) {
+                right_wall = true;
+                break;
+            }
+        }
+        if (left_wall && right_wall && run_len > best_width) {
+            best_width = run_len;
+            best_center_x = band.x + ((run_start + ci - 1) * step_x) / 2;
+        }
+    }
+
+    if (best_center_x >= 0) return best_center_x;
+    return std::nullopt;
+}
+
+Point gift_grid_slot_center_720(int row_0based, int col_0based) noexcept {
+    const int r = std::clamp(row_0based, 0, 3);
+    const int c = std::clamp(col_0based, 0, 3);
+    return kGiftGridCenters720[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)];
+}
+
+Point gift_category_tab_center_720(DailyNeighborGiftCategory cat) noexcept {
+    switch (cat) {
+        case DailyNeighborGiftCategory::Consumables:
+            return Point(1216, 193);
+        case DailyNeighborGiftCategory::Materials:
+            return Point(1220, 254);
+        case DailyNeighborGiftCategory::Creatures:
+            return Point(1220, 321);
+        case DailyNeighborGiftCategory::Clothing:
+            return Point(1220, 387);
+        case DailyNeighborGiftCategory::Furniture:
+            return Point(1220, 454);
+        case DailyNeighborGiftCategory::Other:
+            return Point(1220, 521);
+        case DailyNeighborGiftCategory::Auto:
+        default:
+            return Point(1220, 254);
+    }
+}
+
+bool is_gift_screen_open(TaskContext& ctx, const ImageView& frame_bgr) {
+    if (!ctx.mapper || !ctx.ocr || frame_bgr.empty()) return false;
+    const Rect title_roi = detail::map_720(*ctx.mapper, 40.0, 10.0, 280.0, 135.0);
+    return detail::find_ocr_roi(ctx, frame_bgr, title_roi, {"赠礼", "喜好清单"}).has_value();
+}
+
+DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConfig& cfg) {
+    DailyNeighborResult res;
+    if (ctx.should_stop()) {
+        res.ok = false;
+        res.message = "每日友邻已手动停止";
+        return res;
+    }
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
+        res.ok = false;
+        res.message = "每日友邻缺少运行时截图、触控或坐标句柄";
+        detail::emit_warn(ctx, res.message);
+        return res;
+    }
+
+    if (cfg.custom_selection) {
+        bool any_action_enabled = false;
+        for (const auto& e : cfg.entries) {
+            if (e.chat || e.gift) {
+                any_action_enabled = true;
+                break;
+            }
+        }
+        if (!any_action_enabled) {
+            res.ok = true;
+            res.neighbors_skipped = static_cast<int>(cfg.entries.size());
+            res.message = "已选友邻的闲聊与送礼开关均已关闭，无需执行";
+            detail::emit_info(ctx, res.message);
+            return res;
+        }
+    }
+
+    PETIT_OP_ROUND(ctx);
+    PETIT_OP_SPAN(common::OpCategory::Action, "daily_neighbor");
+
+    if (!clear_blocking_popups_to_world(ctx, res)) {
+        detail::emit_warn(ctx, res.message);
+        return res;
+    }
+
+    nav::NavSession nav;
+    bool nav_attach_attempted = false;
+
+    std::set<std::string> processed_names;
+    std::set<std::string> skipped_names;
+
+    auto all_custom_targets_handled = [&]() -> bool {
+        if (!cfg.custom_selection) return false;
+        for (const auto& e : cfg.entries) {
+            if (!e.chat && !e.gift) continue;
+            if (processed_names.count(e.name) == 0 && skipped_names.count(e.name) == 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (int iter = 0; iter < cfg.max_neighbors && !ctx.should_stop(); ++iter) {
+        if (all_custom_targets_handled()) {
+            break;
+        }
+        auto next_visit = find_and_track_next_neighbor_on_map(ctx, cfg, processed_names, skipped_names, res);
+        if (ctx.should_stop()) break;
+        if (!next_visit.has_value()) {
+            break;
+        }
+
+        const std::string target_name = next_visit->name;
+        processed_names.insert(target_name);
+
+        bool near_target = false;
+        bool entered_house = false;
+        std::optional<OcrHit> door_entry_hit;
+
+        if (auto pre = ctx.frames->capture(); pre.ok() && !pre.value.empty()) {
+            const ImageView pfv = pre.value.view();
+            door_entry_hit = detect_house_entry_prompt(ctx, pfv, target_name);
+            if (!door_entry_hit.has_value()) {
+                near_target = detect_neighbor_talk_prompt(ctx, pfv, target_name).has_value();
+            }
+        }
+
+        if (!near_target && !door_entry_hit.has_value()) {
+            // 优先采用纯 3D 蓝色信标直追（零开图打断，避免反复开地图或走过）；
+            // 仅在纯信标阶段未能抵达目标时，才按需懒加载缓存地图（低频检查点）做辅助绕行。
+            const double primary_beacon_s =
+                cfg.use_cached_map ? std::max(25.0, cfg.nav_timeout_s * 0.72) : cfg.nav_timeout_s;
+
+            AutoNavigateConfig beacon_cfg{};
+            beacon_cfg.target_type = "npc";
+            beacon_cfg.target_name = target_name;
+            beacon_cfg.timeout_s = primary_beacon_s;
+            beacon_cfg.allow_sprint = true;
+            beacon_cfg.allow_jump = true;
+            beacon_cfg.use_cached_map = false;
+            beacon_cfg.auto_open_map_track = false; // 刚才已在地图点击「寻找」
+
+            auto check_post_nav_arrival = [&](bool reported_arrived) {
+                if (auto ac = ctx.frames->capture(); ac.ok() && !ac.value.empty()) {
+                    const ImageView afv = ac.value.view();
+                    door_entry_hit = detect_house_entry_prompt(ctx, afv, target_name);
+                    if (!door_entry_hit.has_value()) {
+                        near_target = reported_arrived || detect_neighbor_talk_prompt(ctx, afv, target_name).has_value();
+                    }
+                } else if (reported_arrived) {
+                    near_target = true;
+                }
+            };
+
+            const auto bres = run_auto_navigate_with_nav(ctx, beacon_cfg, /*nav_session=*/nullptr);
+            if (ctx.should_stop()) break;
+            if (bres.interrupt_reason == "network_fatal") {
+                res.ok = false;
+                res.message = bres.message;
+                return res;
+            }
+            check_post_nav_arrival(bres.arrived);
+
+            // 纯信标阶段未抵达（如遇高台/河道绕路需求）且允许缓存地图辅助时，启用低频地图辅助补救一次。
+            if (!near_target && !door_entry_hit.has_value() && cfg.use_cached_map && !ctx.should_stop()) {
+                const double aux_budget_s = std::clamp(cfg.nav_timeout_s - bres.elapsed_s, 18.0, 45.0);
+                detail::emit_info(ctx, "每日友邻：信标直追暂未抵达「" + target_name +
+                                           "」，启用缓存地图低频辅助寻路（" +
+                                           std::to_string(static_cast<int>(std::lround(aux_budget_s))) + "s）");
+                if (!nav_attach_attempted) {
+                    nav_attach_attempted = true;
+                    nav::NavSessionOptions nopt{};
+                    nav::apply_checkpoint_density(nav::MapCheckpointDensity::Low, nopt);
+                    nopt.use_cached_map = true;
+                    nopt.island_id = cfg.island_id;
+                    nopt.auto_jump_on_prompt = true;
+                    (void)nav.try_attach(ctx, "daily_neighbor", nopt);
+                    if (ctx.should_stop()) break;
+                }
+                AutoNavigateConfig aux_cfg{};
+                aux_cfg.target_type = "npc";
+                aux_cfg.target_name = target_name;
+                aux_cfg.timeout_s = aux_budget_s;
+                aux_cfg.allow_sprint = true;
+                aux_cfg.allow_jump = true;
+                aux_cfg.use_cached_map = true;
+                aux_cfg.island_id = cfg.island_id;
+                aux_cfg.map_checkpoint_density = "low";
+                aux_cfg.auto_open_map_track = false;
+
+                const auto ares = nav.active() ? run_auto_navigate_with_nav(ctx, aux_cfg, &nav)
+                                               : run_auto_navigate(ctx, aux_cfg);
+                if (ctx.should_stop()) break;
+                if (ares.interrupt_reason == "network_fatal") {
+                    res.ok = false;
+                    res.message = ares.message;
+                    return res;
+                }
+                check_post_nav_arrival(ares.arrived);
+            }
+        }
+
+        // 若目标友邻在屋内（寻路抵达房门弹出「进入<友邻名>的家」），自动进屋并沿屋内蓝色信标接近友邻。
+        if (!near_target && door_entry_hit.has_value() && !ctx.should_stop()) {
+            if (enter_neighbor_house(ctx, target_name, *door_entry_hit)) {
+                entered_house = true;
+                near_target = approach_neighbor_indoors(ctx, target_name, std::min(22.0, cfg.nav_timeout_s));
+            }
+        }
+
+        bool any_failed_for_target = false;
+        if (!near_target) {
+            any_failed_for_target = true;
+            detail::emit_warn(ctx, "每日友邻：未能接近「" + target_name + "」对话位置，继续下一位");
+        } else {
+            // 1) 执行每日闲聊
+            if (next_visit->need_chat && !ctx.should_stop()) {
+                std::vector<OcrHit> submenu_hits;
+                const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedChat, submenu_hits);
+                if (st == SubmenuEnterStatus::Entered &&
+                    execute_neighbor_daily_chat(ctx, target_name, submenu_hits)) {
+                    ++res.neighbors_chatted;
+                    detail::emit_info(ctx, "每日友邻：已完成与「" + target_name + "」的每日闲聊");
+                } else {
+                    any_failed_for_target = true;
+                    detail::emit_warn(ctx, "每日友邻：与「" + target_name + "」每日闲聊未完成");
+                }
+                sleep_interruptible(ctx, 0.55);
+            }
+
+            // 2) 执行每日送礼（严格按二级菜单无送礼选项=今日已送礼自动退出）
+            if (next_visit->need_gift && !ctx.should_stop()) {
+                std::vector<OcrHit> submenu_hits;
+                const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedGift, submenu_hits);
+                if (st == SubmenuEnterStatus::AlreadyGiftedExited) {
+                    ++res.neighbors_skipped;
+                } else if (st == SubmenuEnterStatus::Entered &&
+                           execute_neighbor_daily_gift(ctx, target_name, cfg, submenu_hits)) {
+                    ++res.neighbors_gifted;
+                    detail::emit_info(ctx, "每日友邻：已完成向「" + target_name + "」每日送礼");
+                } else {
+                    any_failed_for_target = true;
+                    detail::emit_warn(ctx, "每日友邻：向「" + target_name + "」每日送礼未完成");
+                }
+                sleep_interruptible(ctx, 0.55);
+            }
+        }
+
+        // 若本次互动进入过友邻房屋（或当前仍在室内），完成后务必走出房屋回到室外大世界再继续下一位。
+        if (!ctx.should_stop()) {
+            bool still_indoor = entered_house;
+            if (!still_indoor) {
+                if (auto ic = ctx.frames->capture(); ic.ok() && !ic.value.empty()) {
+                    still_indoor = is_indoor_scene(ctx, ic.value.view());
+                }
+            }
+            if (still_indoor) {
+                if (exit_neighbor_house_to_world(ctx)) {
+                    detail::emit_info(ctx, "每日友邻：已离开「" + target_name + "」房屋回到室外大世界");
+                } else {
+                    any_failed_for_target = true;
+                    detail::emit_warn(ctx, "每日友邻：离开「" + target_name + "」房屋未确认回到室外");
+                }
+            }
+        }
+
+        if (any_failed_for_target) {
+            ++res.neighbors_failed;
+        }
+    }
+
+    if (ctx.should_stop()) {
+        res.ok = false;
+        res.message = "每日友邻已手动停止（闲聊 " + std::to_string(res.neighbors_chatted) + " 位，送礼 " +
+                      std::to_string(res.neighbors_gifted) + " 位）";
+        return res;
+    }
+
+    res.ok = (res.neighbors_failed == 0 || (res.neighbors_chatted + res.neighbors_gifted) > 0);
+    res.message = "每日友邻完成：闲聊 " + std::to_string(res.neighbors_chatted) + " 位，送礼 " +
+                  std::to_string(res.neighbors_gifted) + " 位，跳过 " +
+                  std::to_string(res.neighbors_skipped) + " 位" +
+                  (res.neighbors_failed > 0 ? ("，失败 " + std::to_string(res.neighbors_failed) + " 位")
+                                            : std::string());
+    detail::emit_info(ctx, res.message);
+    return res;
+}
+
+} // namespace petit
