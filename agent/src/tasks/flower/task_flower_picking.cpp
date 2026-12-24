@@ -13,6 +13,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/start_point_navigator.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/runtime_file_utils.hpp"
@@ -60,6 +61,32 @@ AutoFlowerPickingConfig AutoFlowerPickingConfig::from_json(std::string_view json
     cfg.has_inline_override = true;
     cfg.inline_override_json = std::string(json_text);
     const JsonValue& o = parsed.value;
+    cfg.nav_mode = common::json_string(o, "nav_mode", cfg.nav_mode);
+    if (cfg.nav_mode != "white_line" && cfg.nav_mode != "map_patrol") {
+        cfg.valid = false;
+    }
+    cfg.map_nav_to_start = common::json_bool(o, "map_nav_to_start", cfg.map_nav_to_start);
+    cfg.init_start_point = common::json_bool(o, "init_start_point", cfg.init_start_point);
+    if (const auto* cd = o.find("map_checkpoint_density")) {
+        if (!cd->is_string() || !is_valid_map_checkpoint_density(cd->as_string())) {
+            cfg.valid = false;
+        } else {
+            cfg.map_checkpoint_density = common::to_lower_ascii(cd->as_string());
+        }
+    }
+    if (const auto* mt = o.find("map_nav_timeout_s")) {
+        if (!mt->is_number()) {
+            cfg.valid = false;
+        } else {
+            const double t = mt->as_double(90.0);
+            if (!std::isfinite(t) || t < 15.0 || t > 600.0) {
+                cfg.valid = false;
+            } else {
+                cfg.map_nav_timeout_s = t;
+            }
+        }
+    }
+    cfg.island_id = common::json_string(o, "island_id", cfg.island_id);
     cfg.line_detector = common::json_string(o, "line_detector", cfg.line_detector);
     cfg.harvest_sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
     cfg.patrol_only = common::json_bool(o, "patrol_only", cfg.patrol_only);
@@ -250,6 +277,10 @@ public:
         return {};
     }
 
+    bool harvest_stop(Image& frame, double line_heading, VirtualJoystick& joy) {
+        return harvest_current_stop(frame, line_heading, joy);
+    }
+
 private:
     bool stopped() const { return ctx.should_stop() || ctx.clock->now_s() >= deadline; }
     void wait(double s) { ctx.clock->sleep_s(s); }
@@ -421,6 +452,31 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
         return false;
     }
 
+    // 统一起步：启用「地图寻路到开始点」或「初始化导航点」时，先标定或导航至花田起点并自动走上白线，
+    // 返回后 NavSession 自动销毁，彻底停用地图寻路，交由下方所选模式执行！
+    if (cfg.map_nav_to_start || cfg.init_start_point) {
+        VirtualJoystick nav_joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = cfg.map_nav_to_start;
+        sp_cfg.init_start_point = cfg.init_start_point;
+        sp_cfg.auto_nav_to_coast = false;
+        sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+        sp_cfg.task_tag = "flower_picking";
+        sp_cfg.island_id = cfg.island_id;
+        sp_cfg.auto_jump = cfg.auto_jump;
+        sp_cfg.seek_white_line_on_arrival = (cfg.nav_mode == "white_line");
+        sp_cfg.route_material = "white_line";
+        sp_cfg.line_detector = cfg.line_detector;
+        sp_cfg.sunrise = cfg.sunrise;
+        sp_cfg.sunset = cfg.sunset;
+        sp_cfg.now_epoch_sec_override = cfg.now_epoch_sec_override;
+        (void)nav::navigate_to_task_start_point(ctx, nav_joy, sp_cfg);
+        if (ctx.should_stop()) {
+            return false;
+        }
+    }
+
     FlowerPickHooks hooks(ctx, cfg);
 
     // 优先级：C++ 默认值 < task_profiles/flower.json < Android 调试文件 < 单次任务 inline 参数。
@@ -484,6 +540,36 @@ bool run_auto_flower_picking(TaskContext& ctx, const Config& input_cfg) {
         hooks.is_patrol_only()
             ? "白线自动采花（全时段通用寻路 · 仅寻路模式）：沿白线持续巡航与拐角自动转镜对齐，不执行采摘。"
             : "白线自动采花（全时段通用寻路）：直段持续巡航，到步距原地转角色长按「拾取」双侧花田，拐角自动转镜对齐。");
+
+    if (cfg.nav_mode == "map_patrol") {
+        VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+        nav::NavSession nav;
+        nav::NavSessionOptions nopt{};
+        nopt.use_cached_map = true;
+        nopt.island_id = cfg.island_id;
+        nopt.auto_jump_on_prompt = cfg.auto_jump;
+        if (!nav.try_attach(ctx, "flower_picking", nopt)) {
+            detail::emit_warn(ctx, "未找到离线岛屿地图缓存，采花自动回退至白线寻路模式");
+        } else {
+            nav::NavIdleGuard idle_guard{&nav, &ctx};
+            const double deadline = ctx.clock->now_s() + cfg.max_total_minutes * 60.0;
+            const auto waypoints = nav.build_patrol_waypoints("flower_picking", /*stride_tiles=*/4, /*max_points=*/48);
+            detail::emit_info(ctx, "开始地图寻路巡采花田：路点数=" + std::to_string(waypoints.size()));
+            for (const auto& wp : waypoints) {
+                if (ctx.should_stop() || ctx.clock->now_s() >= deadline) break;
+                const double rem = std::max(3.0, deadline - ctx.clock->now_s());
+                (void)nav::navigate_session_to_tile(nav, ctx, joy, wp, std::min(30.0, rem), 1.5);
+                if (ctx.should_stop() || ctx.clock->now_s() >= deadline) break;
+                if (!hooks.is_patrol_only()) {
+                    if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+                        (void)hooks.harvest_stop(cap.value, -1.5707963267948966, joy);
+                    }
+                }
+            }
+            detail::emit_ok(ctx, "地图寻路采花完成：累计长按拾取 " + std::to_string(hooks.harvests()) + " 次");
+            return !ctx.should_stop();
+        }
+    }
 
     nav::WhiteLineNavigator navigator(ctx, nav_cfg, &hooks);
     const nav::WhiteLineRunStats stats = navigator.run();

@@ -90,7 +90,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -133,7 +133,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_common PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -220,7 +220,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -248,7 +248,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -269,7 +269,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -508,6 +508,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/mobile_map_io.cpp
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
+    src/tasks/nav/start_point_navigator.cpp
     src/tasks/nav/map_sweep_calib.cpp
     src/tasks/nav/nav_bpp_align.cpp
     src/tasks/nav/nav_map_init_action.cpp
@@ -533,7 +534,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122208)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 
 if (MSVC)
     target_compile_options(petit_tasks PRIVATE /W4 /utf-8)
@@ -692,6 +693,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_coastal_nocatch_and_attribution.cpp
         tests/test_dock_unstuck_recovery.cpp
         tests/test_notification_metrics.cpp
+        tests/test_map_nav_calibration.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

@@ -215,7 +215,7 @@ double resolve_patrol_effective_minutes(const PatrolFishingConfig& cfg) noexcept
         return (cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes
                                                        : kUnboundedStopMinutes;
     }
-    return cfg.patrol_minutes;
+    return (cfg.patrol_minutes > 0.0) ? cfg.patrol_minutes : kUnboundedStopMinutes;
 }
 
 PatrolNetAction apply_patrol_network_result(const NetworkRecoveryResult& nr,

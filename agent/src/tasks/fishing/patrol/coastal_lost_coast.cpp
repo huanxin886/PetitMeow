@@ -495,8 +495,8 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             }
             if (ctx.should_stop()) return TickFlow::BreakLoop;
             if (found) coastal_tracker.reset(side);
-            // 回头 + 平视扫海都没找到海岸，才交地图（use_map=false 时严禁开图）。
-            if (!found && use_map_enabled && eff_auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
+            // 回头 + 平视扫海都没找到海岸，才交地图（use_map=false 或抵达后已停用地图寻路时严禁开图）。
+            if (!found && use_map_enabled && eff_auto_nav_to_coast && eff_patrol_minutes >= 0.50 &&
                 run_map_nav_to_coast("掉头折返与平视扫海仍未见海，切换地图寻路返回海边……") !=
                     MapCoastNavOutcome::NotRun) {
                 return TickFlow::ContinueTick;
@@ -513,7 +513,7 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             prev_ahead_x.reset();
             return TickFlow::ContinueTick;
         }
-        if (completely_inland && use_map_enabled && eff_auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
+        if (completely_inland && use_map_enabled && eff_auto_nav_to_coast && eff_patrol_minutes >= 0.50 &&
             run_map_nav_to_coast("周围视野找不到海面，切换地图寻路直接返回海边……") != MapCoastNavOutcome::NotRun) {
             return TickFlow::ContinueTick;
         }

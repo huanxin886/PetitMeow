@@ -146,6 +146,10 @@ struct AutoWoodcuttingConfig {
     std::filesystem::path pi_root;
     std::string island_id;
     std::string package;
+    bool map_nav_to_start = false;          // 启用地图寻路到开始点（到点见白线自动走上并停用地图寻路）
+    bool init_start_point = false;          // 初始化导航点（站在起点识别保存后自动关闭）
+    std::string map_checkpoint_density = "medium"; // 寻路检查点密度（"low" | "medium" | "high"）
+    double map_nav_timeout_s = 90.0;               // 地图寻路前往开始点超时（秒，[15, 600]）
     std::string species_mode = "all";  // "all" | "shake_then_chop"（其余旧模式明确报错拦截）
     std::string route_style = "white_line"; // #787/#584 砍树方案："white_line" | "low_angle_backward" | "orchard_select"
     std::string line_walk = "forward";      // #763 白线路线行走方式："forward"（默认正向沿线走）| "side"（侧向平移，树全部在单侧）
@@ -193,6 +197,12 @@ struct AutoWoodcuttingConfig {
 };
 
 struct AutoFlowerPickingConfig {
+    std::string nav_mode = "white_line";   // "white_line"（默认白线/地砖）| "map_patrol"（地图寻路巡采）
+    bool map_nav_to_start = false;         // 启用地图寻路到开始点（到点见白线自动走上并停用地图寻路）
+    bool init_start_point = false;         // 初始化导航点（站在起点识别保存后自动关闭）
+    std::string map_checkpoint_density = "medium"; // 寻路检查点密度（"low" | "medium" | "high"）
+    double map_nav_timeout_s = 90.0;               // 地图寻路前往开始点超时（秒，[15, 600]）
+    std::string island_id;
     std::string line_detector = "ai";      // "ai"（优先 inland_seg 白线掩码）| "cv"（传统视觉）
     std::string harvest_sides = "both";    // "both"（左右两排）| "left"（仅左侧）| "right"（仅右侧）| "none"（不采摘）
     bool patrol_only = false;              // true = 仅沿白线寻路与拐弯（不原地转向、不检测或长按拾取）

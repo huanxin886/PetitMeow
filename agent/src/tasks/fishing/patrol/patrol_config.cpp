@@ -43,7 +43,8 @@ JsonValue build_patrol_semantic_values_obj(const PatrolFishingConfig& cfg, std::
     const std::string norm_shore_mode = (cfg.shore_mode == "legacy_1d") ? "legacy_1d" : "contour_2d";
     const int eff_max_catches = cfg.effective_max_catches();
 
-    // 16 键严格对齐 S1/SP-01 跨端语义子集契约：仅 string/bool/int、零浮点，JsonValue::Object 自动按 ASCII 升序序列化。
+    // 16 键严格对齐 S1/SP-01 跨端语义子集契约：map_nav_to_start/nav_mode 经强校验后投影到 use_map/effective_*，
+    // 保持与既有 16 键黄金哈希零漂移（JsonValue::Object 自动按 ASCII 升序序列化）。
     JsonValue obj = JsonValue::object();
     obj.set("action", eff_action);
     obj.set("auto_claim_footprints", cfg.effective_auto_claim_footprints());
@@ -59,7 +60,7 @@ JsonValue build_patrol_semantic_values_obj(const PatrolFishingConfig& cfg, std::
     obj.set("patrol_only", cfg.patrol_only);
     obj.set("schema_version", 2);
     obj.set("shore_mode", norm_shore_mode);
-    obj.set("use_map", cfg.use_map);
+    obj.set("use_map", cfg.effective_use_map());
     obj.set("use_onnx", cfg.use_onnx);
     return obj;
 }
@@ -350,9 +351,32 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         return true;
     };
 
-    if (!rd_int("max_catches", 0, 200, cfg.max_catches) ||
-        !rd_dbl("patrol_minutes", 0.1, 180.0, cfg.patrol_minutes) ||
-        !rd_int("custom_target_catches", 0, 999, cfg.custom_target_catches, true) ||
+    if (!rd_int("max_catches", 0, 200, cfg.max_catches)) {
+        return false;
+    }
+    if (const JsonValue* pm = obj.find("patrol_minutes"); pm != nullptr) {
+        if (!strict) {
+            if (pm->is_number()) {
+                const double d = pm->as_double(0.0);
+                if (std::isfinite(d)) {
+                    cfg.patrol_minutes = (d <= 0.0) ? 0.0 : std::clamp(d, 0.05, 180.0);
+                }
+            }
+        } else {
+            if (!pm->is_number()) {
+                return fail("CONFIG_TYPE_MISMATCH", "字段 patrol_minutes 必须为数值");
+            }
+            const double d = pm->as_double(0.0);
+            if (!std::isfinite(d)) {
+                return fail("CONFIG_TYPE_MISMATCH", "字段 patrol_minutes 必须为有限数值");
+            }
+            if (!(d == 0.0 || (d >= 0.05 && d <= 180.0))) {
+                return fail("CONFIG_OUT_OF_RANGE", "字段 patrol_minutes 超出允许范围（0 或 [0.05, 180]）");
+            }
+            cfg.patrol_minutes = d;
+        }
+    }
+    if (!rd_int("custom_target_catches", 0, 999, cfg.custom_target_catches, true) ||
         !rd_dbl("custom_max_duration_minutes", 0.0, 1440.0, cfg.custom_max_duration_minutes, true) ||
         !rd_int("no_catch_stop_minutes", 0, 999, cfg.no_catch_stop_minutes, true) ||
         !rd_dbl("bite_timeout_s", 8.0, 40.0, cfg.bite_timeout_s) ||
@@ -375,6 +399,8 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         !rd_bool("reticle_motion_lead", cfg.reticle_motion_lead) ||
         !rd_bool("use_onnx", cfg.use_onnx) ||
         !rd_bool("patrol_only", cfg.patrol_only) ||
+        !rd_bool("map_nav_to_start", cfg.map_nav_to_start) ||
+        !rd_bool("init_start_point", cfg.init_start_point) ||
         !rd_bool("use_map", cfg.use_map) ||
         !rd_bool("continuous_sprint", cfg.continuous_sprint) ||
         !rd_bool("use_cached_map", cfg.use_cached_map) ||
@@ -383,9 +409,57 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         !rd_bool("auto_jump", cfg.auto_jump) ||
         !rd_str("island_id", cfg.island_id) ||
         !rd_str("visit_star_code", cfg.visit_star_code) ||
+        !rd_str("route_material", cfg.route_material) ||
+        !rd_str("custom_hsv", cfg.custom_hsv) ||
         !rd_str("radiant_screenshot_dir", cfg.radiant_screenshot.dir) ||
         !rd_str("pier_tuning_file", cfg.pier_tuning.tuning_file)) {
         return false;
+    }
+    if (const JsonValue* v = obj.find("nav_mode"); v != nullptr) {
+        if (!v->is_string()) {
+            if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 nav_mode 必须为字符串");
+        } else if (!v->as_string().empty() || strict) {
+            const std::string& nm = v->as_string();
+            if (nm != "coastal_visual" && nm != "river_visual" && nm != "map_patrol" && nm != "white_line") {
+                if (strict) return fail("CONFIG_INVALID_ENUM", "未知 nav_mode=" + nm);
+            } else {
+                cfg.nav_mode = nm;
+            }
+        }
+    }
+    if (const JsonValue* v = obj.find("map_checkpoint_density"); v != nullptr) {
+        if (!v->is_string()) {
+            if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 map_checkpoint_density 必须为字符串");
+        } else if (!v->as_string().empty() || strict) {
+            const std::string& d = v->as_string();
+            if (d != "low" && d != "medium" && d != "high") {
+                if (strict) return fail("CONFIG_INVALID_ENUM", "未知 map_checkpoint_density=" + d);
+            } else {
+                cfg.map_checkpoint_density = d;
+            }
+        }
+    }
+    if (const JsonValue* v = obj.find("map_nav_timeout_s"); v != nullptr) {
+        if (!v->is_number()) {
+            if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 map_nav_timeout_s 必须为数字");
+        } else {
+            const double t = v->as_double(90.0);
+            if (!std::isfinite(t) || t < 15.0 || t > 600.0) {
+                if (strict) return fail("CONFIG_OUT_OF_RANGE", "字段 map_nav_timeout_s 超出范围 [15, 600]");
+            } else {
+                cfg.map_nav_timeout_s = t;
+            }
+        }
+    }
+    if (const JsonValue* v = obj.find("sun_hours"); v != nullptr && v->is_string()) {
+        (void)common::parse_sun_hours_hhmm(v->as_string(), cfg.sunrise, cfg.sunset);
+    }
+    const bool has_map_nav_to_start = (obj.find("map_nav_to_start") != nullptr);
+    const bool has_legacy_use_map = (obj.find("use_map") != nullptr);
+    if (has_map_nav_to_start && !has_legacy_use_map) {
+        cfg.use_map = cfg.map_nav_to_start || (cfg.nav_mode == "map_patrol");
+    } else if (has_legacy_use_map && !has_map_nav_to_start) {
+        cfg.map_nav_to_start = cfg.use_map;
     }
     parse_footprints_schedule_json(obj, cfg.footprints_schedule);
     if (const JsonValue* v = obj.find("resupply_recipe"); v != nullptr) {

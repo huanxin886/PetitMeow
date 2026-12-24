@@ -109,6 +109,10 @@ AutoNavigateConfig AutoNavigateConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("allow_jump"); v && v->is_bool()) cfg.allow_jump = v->as_bool();
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
+    if (const auto* v = obj.find("map_checkpoint_density"); v && v->is_string() &&
+        nav::is_valid_map_checkpoint_density(v->as_string())) {
+        cfg.map_checkpoint_density = common::to_lower_ascii(v->as_string());
+    }
     if (const auto* v = obj.find("auto_open_map_track"); v && v->is_bool()) {
         cfg.auto_open_map_track = v->as_bool();
     }
@@ -129,6 +133,7 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
         (cfg.target_type == "coast" || trimmed_target == "海边" || lower_target == "coast");
 
     nav::NavSessionOptions nav_opt{};
+    nav::apply_checkpoint_density(nav::parse_map_checkpoint_density(cfg.map_checkpoint_density), nav_opt);
     nav_opt.use_cached_map = cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
     nav_opt.auto_jump_on_prompt = cfg.allow_jump;

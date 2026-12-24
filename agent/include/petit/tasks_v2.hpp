@@ -559,10 +559,15 @@ PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfi
                                                      const ResourceResolver* resolver = nullptr);
 
 struct PatrolFishingConfig {
-    int max_catches = 20;              // [1, 200] (0=不限)
-    double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
+    int max_catches = 0;              // 0=不限（已由自定义停止条件接管；单测可显式指定正整数）
+    double patrol_minutes = 0.0;      // 0=不限/24h兜底（已由自定义停止条件接管；单测可显式指定正数）
     std::string patrol_mode = "loop";  // "loop" | "one_way"
+    std::string nav_mode = "coastal_visual"; // "coastal_visual" | "river_visual" | "map_patrol" | "white_line"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
+    std::string route_material = "white_line"; // nav_mode=="white_line" 时沿线材质
+    std::string custom_hsv;
+    int sunrise = 420;
+    int sunset = 960;
     CastStrategy cast_strategy = CastStrategy::V034Classic;
     bool motion_lead = false;            // #884 甩狙 2.0 鱼影运动预判开关（默认关闭）
     bool auto_calibrate_reticle = true;  // #887 独立标定瞄准首次自动标定开关（默认开启）
@@ -592,7 +597,15 @@ struct PatrolFishingConfig {
     double reel_timeout_s = 60.0;      // [15.0, 120.0] 咬钩后拉鱼收线超时
     double offset_px_720 = 165.0;
     double contour_offset_px_720 = 55.0; // 2D 等高线模式基准离岸距离（默认 55px，障碍撞击后 +65px）
-    // false 时强制纯海岸视觉模式（全过程零开图，覆盖 use_cached_map 与 auto_nav_to_coast）；true 保留 S2 地图定位。
+    // 统一地图寻路起步开关：开启时先用地图导航到开始点（或海边子配置），抵达后立即停止地图寻路交由 nav_mode 接管。
+    bool map_nav_to_start = true;
+    // 子开关：站在开始点上运行一次自动开图识位保存为本任务开始点，完成后由 App 自动关闭。
+    bool init_start_point = false;
+    // 子配置：寻路检查点密度（"low" | "medium" | "high"），控制中途打开 M 图校准频率。
+    std::string map_checkpoint_density = "medium";
+    // 子配置：地图寻路前往开始点/海边的单次超时时间（秒，范围 15..600，默认 90）。
+    double map_nav_timeout_s = 90.0;
+    // 兼容内部/单测布尔锁：false 时强制零开图。
     bool use_map = true;
     // true 时巡逻满推摇杆自动通过右下角跑步图标黄光闭环维持疾跑；false 时全程不点击疾跑按钮。
     bool continuous_sprint = true;
@@ -604,7 +617,7 @@ struct PatrolFishingConfig {
     bool sprint_mode_explicit = false;
     bool use_cached_map = true;
     std::string island_id;
-    bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
+    bool auto_nav_to_coast = true; // 「启用地图寻路到开始点」的子配置：不在海边时优先自动寻路到海边
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
     // 海岸巡逻长时间无鱼获自动停止阈值（分钟，默认 5；0 关闭；纯巡逻模式不生效）。
@@ -614,7 +627,8 @@ struct PatrolFishingConfig {
     // 木码头纹理过滤与一次性绕桥热更新参数配置（支持 inline JSON 与 /data/local/tmp/petit_pier_tuning.json 热覆盖）。
     PierBypassTuningConfig pier_tuning{};
 
-    bool effective_use_map() const { return use_map; }
+    bool effective_map_nav_to_start() const { return use_map && map_nav_to_start; }
+    bool effective_use_map() const { return use_map && (map_nav_to_start || nav_mode == "map_patrol"); }
     PatrolSprintMode effective_sprint_mode() const {
         if (sprint_mode_explicit) return sprint_mode;
         if (!continuous_sprint) return PatrolSprintMode::Off;
@@ -623,8 +637,8 @@ struct PatrolFishingConfig {
     bool effective_continuous_sprint() const { return effective_sprint_mode() != PatrolSprintMode::Off; }
     bool effective_smart_sprint() const { return effective_sprint_mode() == PatrolSprintMode::Smart; }
     bool effective_always_sprint() const { return effective_sprint_mode() == PatrolSprintMode::Always; }
-    bool effective_use_cached_map() const { return use_map && use_cached_map; }
-    bool effective_auto_nav_to_coast() const { return use_map && auto_nav_to_coast; }
+    bool effective_use_cached_map() const { return effective_use_map() && use_cached_map; }
+    bool effective_auto_nav_to_coast() const { return effective_map_nav_to_start() && auto_nav_to_coast; }
     bool effective_auto_claim_footprints() const { return patrol_only ? false : auto_claim_footprints; }
     int effective_max_catches() const {
         if (patrol_only) return 0;
@@ -634,7 +648,7 @@ struct PatrolFishingConfig {
         const double eff_min =
             custom_stop
                 ? ((custom_max_duration_minutes > 0.0) ? custom_max_duration_minutes : kUnboundedStopMinutes)
-                : patrol_minutes;
+                : ((patrol_minutes > 0.0) ? patrol_minutes : kUnboundedStopMinutes);
         const long long sec = std::llround(eff_min * 60.0);
         if (sec < 6) return 6;
         if (sec > 86400) return 86400;
@@ -909,15 +923,24 @@ struct CoastalPickupConfig {
     std::string filter_mode = "shell_coral"; // "all"|"shell_coral"|"shell"|"coral"
     bool block_snowball = true;
     std::string patrol_mode = "loop";        // "loop"|"one_way"
+    std::string nav_mode = "coastal_visual"; // "coastal_visual" | "map_patrol" | "white_line"
+    std::string route_material = "white_line";
+    std::string custom_hsv;
+    int sunrise = 420;
+    int sunset = 960;
     double patrol_minutes = 5.0;
     double interval_minutes = 30.0;
     int max_cycles = 1;                      // [0, 50], 0=循环直至停止
     bool enable_tongs = true;
     bool auto_eat = true;
     double beach_offset_px_720 = 225.0;
+    bool map_nav_to_start = true;
+    bool init_start_point = false;
+    std::string map_checkpoint_density = "medium"; // "low" | "medium" | "high"
+    double map_nav_timeout_s = 90.0;               // [15, 600] 地图寻路超时（秒）
     bool use_cached_map = true;
     std::string island_id;
-    bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始赶海
+    bool auto_nav_to_coast = true; // 「启用地图寻路到开始点」的子配置：不在海边时优先自动寻路到海边
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
 
@@ -948,6 +971,7 @@ struct AutoNavigateConfig {
     std::string target_type = "npc"; // "npc" | "coast"
     bool use_cached_map = true;
     std::string island_id;
+    std::string map_checkpoint_density = "medium"; // "low" | "medium" | "high"
     bool auto_open_map_track = true; // NPC 寻路且屏幕上无交互/信标时自动开 M 图追踪
 
     static AutoNavigateConfig from_json(std::string_view json_text);
