@@ -6,13 +6,78 @@
 
 > **Versioning Note**: Built on `MaaFwApp` with full `AGPL-3.0-only` license and upstream attributions preserved, this repository now uses a clean squashed initial commit baseline with `VERSION_CODE_OFFSET = 560` so `versionCode` and `v0.2.3-preview.<YYYYMMDD>.<build>` stay strictly monotonic above earlier published previews (`553`/`554`). The first formal Git tag must be `>= v0.2.3`. The `0.1.0` and `0.2.0` sections below record PetitMeow's historical milestones and resource-pack versions (`resource/manifest.json`).
 
+## [0.4.2] - 2026-12-24
+
+> `v0.4.2` focuses on **out-of-the-box stability and default fishing speed**: switches default ONNX inference to CPU with an **NNAPI crash-loop sentinel** and death-forensics export; defaults all fishing tasks to **`v040_adaptive`** with coastal map navigation disabled by default; and fixes a reeling deadlock caused by false catch-toast pop-ins.
+
+### ✨ Features & Default Optimizations
+
+- **CPU Inference Default, NNAPI Crash-Loop Sentinel & Death Forensics**: Defaults vision inference to CPU to eliminate driver-level NNAPI crashes on affected devices, adds an automatic **NNAPI crash-loop sentinel**, and exports process death forensics in diagnostic bundles.
+- **Faster Out-of-the-Box Fishing Defaults**: Switches all 5 fishing scenarios to **`v040_adaptive` (4.0 All-Day Adaptive)** by default and disables coastal map navigation by default for higher catches/hour.
+
+### 🐛 Fixes
+
+- **Prevent Pull-Fish Reeling Deadlock**: Guards against false catch-toast pop-ins during reeling so active fish pulls never deadlock.
+
+## [0.4.1] - 2026-12-24
+
+> `v0.4.1` resolves **ORT spinning false-rejects, ONNX probe/cache edge cases, and pre-bite yellow-ring leftovers**, adds **rich-text formatting & rainbow effects to online announcements**, and aligns telemetry metadata.
+
+### ✨ Features & Improvements
+
+- **Rich-Text Online Announcements**: Supports safe color codes, underline, highlight, and speed-tuned rainbow text in the Announcement Center.
+
+### 🐛 Fixes
+
+- **ORT & Bite Detection Cleanup**: Resolves ORT spinning false-reject, ONNX probe/cache inconsistencies, and pre-bite yellow-ring leftovers.
+- **Telemetry Metadata Alignment**: Aligns client preset, `inference_ep`, version metadata, and fishing task guard fields in opt-in telemetry.
+
+## [0.4.0] - 2026-12-23
+
+> `v0.4.0` introduces the **Two-Stage Online Announcement Center**, fixes **Android 14 NNAPI compatibility crashes** and edge-case fishing guards, and delivers a complete bilingual user documentation overhaul.
+
+### ✨ Features & Core Upgrades
+
+- **Two-Stage Online Announcement Center**: Adds an online announcement center with single-popup anti-spam guards and an "About" entry for revisiting notices anytime.
+- **Crash Backtrace Capture**: Captures native crash backtraces inside `SystemLogDump` to aid device troubleshooting.
+- **Complete Bilingual Documentation Overhaul**: Rewrote the ZH/EN User Manual, Backend Setup Guide, Remote Control Guide, and README to align with `v0.3.11+`.
+
+### 🐛 Fixes
+
+- **Android 14 NNAPI Compatibility Fix**: Defers NNAPI probing and removes unsafe `dlclose` calls that triggered startup crashes on Android 14 devices.
+- **Fishing Solid-Line & Dry-Shore Hardening**: Adds dynamic solid-line downward-bias gating, local fish-tracker sync guards, anti-bridge-crossing dry-shore cancel, and 7-frame rebound confirmation.
+
 ## [0.3.11] - 2026-12-23
 
-> **`v0.3.11` Stable Release** consolidates all `v0.3.11-beta.1` through `beta.6` upgrades on **MaaFramework `v6.0.0`** and the zero-TCP in-process Agent, expanding the PI V2 resource pack to **48 tasks · 8 groups · 8 presets · 314 options**.
->
-> - **Core Runtime & Models**: 9 dual-precision ONNX vision model pairs (18 files) + PP-OCRv6 small, 90s idle ORT session reaper, and NNAPI hardware acceleration; Ed25519 dual-layer hotfixes (config/pipeline + model manifest); retired `arm64-nomodel` and MirrorChyan hotfix channels (MirrorChyan APK updates remain supported); full user-data `.zip` backup/restore.
-> - **Fishing & Daily Automation**: 5 cast strategies (including `4.0 All-Day Adaptive`), default-on knock-audio bite detection with dynamic game-UID audio isolation (music-safe), r115–r142 continuous P/PD coastal patrol & harbor dock exits, `inland_seg_v7` hot-spring water & fast pond chaining, Star Order patrol linkage & scheduled Loomi Footprints; added Open Meteors, Glenn Shop bulk buy / daily fish select (sell hard-locked), Stamina Resupply, Star Code Visit, 6-category Album Sync, and 7 experimental extended dailies.
-> - **Gathering, Crafting, Workbenches & Remote Control**: Low-angle 5-class white-line woodcutting (`chop_viewgen_seg`) + orchard selection, white-line flower picking, multi-dish Auto-Cooking (free-cooking mixed dishes, batch exploration, never consumes radiant ingredients), audio Auto Rhythm (24 calibrated charts); offline Flower/Recipe/Album workbenches & Unified Harvest Ledger (`06:00` game day, `loomix.fun` profit calculator, multi-account isolation); WeChat ClawBot (5 interactive bots / 14 notification channels + R1–R5 anti-crosstalk); self-hosted `telemetry.petitmeow.cn` (both toggles strictly off by default).
+> **`v0.3.11` Stable Release** delivers the **V2 Clean Architecture overhaul (M0–M5 / Waves D1–D3 / Phases U1–U8 / Phases H1–H4)** on **MaaFramework `v6.0.0`** and the zero-TCP in-process Agent. Reorganizes the PI V2 resource pack into **48 tasks · 8 groups · 8 presets · 314+ options**, shipping **Ed25519 dual-layer hotfixes**, **30Hz fast yellow-hook icon bite detection**, **mobile UI redesign + pure-black OLED screensaver**, **Recipe/Flower Workbench real Wiki icons & custom account avatars**, **full user-data `.zip` backup**, and **unified 14-channel notifications & 5-platform BotBridge**.
+
+### ✨ Features & Core Upgrades
+
+- **48 Tasks Reorganized Across 8 Groups**: Splits `PetitExtendedDaily` into 7 standalone developer/extended daily tasks, reorganizing all 48 tasks across 8 domains with tri-lingual labels and maturity badges (Stable / New / Experimental).
+- **Ed25519 Dual-Layer Hotfix Overlays (Phases H1–H2)**: Physically isolates config hotfixes (`pi/hotfix/`) and ONNX model hotfixes (`pi/model-hotfix/`) with Ed25519 manifest signature verification, 5-layer security gates, one-tap rollback, and automatic retirement on APK upgrades; externalizes `task_profiles/{l2_guards,routine,craft_shop,fishing,flower}.json`; removes MirrorChyan config/ONNX hotfix channels while keeping MirrorChyan APK acceleration.
+- **Auto-Fishing Overhaul (30Hz Yellow Hook Icon + Full-Screen Cast + Dry-Shore Cancel)**:
+  - Replaces legacy cast-button yellow-wave logic with a 3-stage zero-resize **30Hz fast yellow-hook icon detector** that rejects neutral-gray quest beacons and HUD corners;
+  - Unlocks full-screen cast drag (`max_stick_radius_720=420`) and wider pond reach, adds physics-grounded dry-shore cancel (eliminating 3s north-water splash retracts), water-curb stepping, 8-ray dry cancel, multi-fish occluded solid-hit capture, `PondFish_NnWhiteLineFastPath`, and removes the 114px anti-windup hard clamp to eliminate out-of-bounds empty casts and orbiting.
+- **Vision Models, Memory & Performance**: Upgrades `inland_seg` (#1377) and re-quantized `fish_det` (#1339 INT8), wires all **9 dual-precision ONNX model pairs** with true on-demand lazy loading, adds **90s idle ORT session reaping** + cross-process `onTrimMemory` trimming, and adds **NEON binary-mask template matching & white-ribbon prefiltering** for gift badges.
+- **White-Line Woodcutting PR #777 Parity**: Ports chop memory, behind-reveal guards, yaw recovery, line-only fast path, and hot-tunable woodcutting/navigation configs.
+- **Mobile UI Redesign, OLED Screensaver & Custom Avatars**:
+  - Redesigned Home, Settings (**11 collapsible sections** + two-step Reset All Defaults + live volume-key emergency stop toggle), and Tasks (**3-tab layout** + collapsible 16:9 live preview + dedicated Redeem Codes screen);
+  - Added built-in **pure-black OLED anti-touch screensaver**;
+  - Added **Recipe Workbench**, fish detail dialog, **unified Wiki icon loader** (real icons across Album & Flower Workbench), and **custom account avatars** (gallery picker + preset icons).
+- **Full User-Data `.zip` Backup & Restore**: One-tap export/restore covering blueprints, ROI images, Flower Workbench, Daily Todos, Neighbor Handbook, Pickup Stats, and custom sequences (strictly excluding secrets, with `.bak` atomic rollback).
+- **Unified Notifications & 5-Platform BotBridge (Phases U3–U4)**: Unifies 14 notification channels under one policy engine (task/domain filters, cross-midnight quiet hours, rate limiting, 18-placeholder template engine) and converges all 5 interactive bots (QQ / WeChat ClawBot / Telegram / Discord / KOOK) onto `BotBridge` + Keystore `BotTokenVault` + multi-bot foreground host.
+
+### 🏗️ Architecture & Engineering Quality
+
+- **4-Layer Orthogonal C++20 Architecture & Monolith Splits (M0–M5 / Waves D1–D3 / Phases U5–U8)**: Enforces strict zero-upward-ref layering (`petit_common` / `petit_perception` / `petit_services` / 8 L3 domains), splits all mega-files (`water_vision`, `line_route`, `task_cook`, `task_recovery`, `coastal_ai`, `task_nav_actions`, `RemoteServiceImpl`, `FishingStatsScreen`, `SessionViewModel`, `TelemetryController`, etc.) to `<=800` lines, deploys `ScopedFramePerception` shared frame caching, adds slim per-ABI packaging (-23.4% APK size for `arm64-v8a`), and adds Host C++20 ASan/UBSan CI gates.
+- **MaaFramework v6 Declarative Pipelines (Phases H3–H4)**: Migrates 7 daily-claim tasks and 4 non-ONNX routine/appliance tasks to declarative v6 pipelines with 3 thin `CustomRecognition`s and static graph checks.
+- **Cross-End Redaction, Timing Tracer & Observability (Phases U1–U2 / U6–U7)**: Unifies `UnifiedRedactor` and `ScreenshotPipeline` (UID masking + compression budget), adds zero-alloc `OperationTracer` (18 categories + model lifecycle timing), offline profiling cards, and cross-end `trace_id`/`span_id` log propagation.
+
+### 🐛 Fixes & Improvements
+
+- **Routine & Album Hardening**: Properly exits album subpages, desk hub, and phone menu back to overworld HUD; blocks seasonal encyclopedia false positives and footprints sidebar interference; aborts honestly on `ReturnWorldHudFallback` failure; ignores overworld left quest-tracker payment false positives.
+- **Fishing Edge-Case Fixes**: Blocks first-nudge downward empty casts, single-fish false school occlusion releases, false edge-clamp saturation, and yellow-hook race on zero-knock retract; widens red-knob scan to 170px; fixes friend-summary title ROI and near-center orbiting.
+- **Runtime & CI Stability**: Verifies Android `libneuralnetworks` runtime and disables x86 NNAPI probes; localizes live progress phase badges; isolates CI release unit tests.
 
 ## [0.3.11-beta.6] - 2026-12-21
 
