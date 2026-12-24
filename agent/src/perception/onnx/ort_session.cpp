@@ -568,7 +568,10 @@ bool OrtSession::using_xnnpack() const noexcept {
 }
 
 namespace {
-std::atomic<bool> g_ort_allow_spinning_disabled{false};
+// 初始为 true 表示「尚无 ORT 会话违反关闭自旋不变量」；任一会话创建时若未能同时关闭
+// intra_op / inter_op 自旋，load_result() 会将其置为 false 触发门禁阻断。
+// 避免纯经典视觉或懒加载任务（如 PetitIslandMapInit）在零模型实例化时被误判为 CONFIG_ORT_SPINNING_VIOLATION。
+std::atomic<bool> g_ort_allow_spinning_disabled{true};
 } // namespace
 
 bool ort_allow_spinning_disabled() noexcept {
@@ -836,7 +839,9 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
     const bool spin_ok = created_impl->allow_spinning_disabled;
     impl_ = std::move(created_impl);
     loaded_flag_.store(impl_ && impl_->session != nullptr, std::memory_order_release);
-    g_ort_allow_spinning_disabled.store(spin_ok, std::memory_order_release);
+    if (!spin_ok) {
+        g_ort_allow_spinning_disabled.store(false, std::memory_order_release);
+    }
     return Result<void>::success();
 }
 
