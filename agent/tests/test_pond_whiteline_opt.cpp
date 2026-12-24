@@ -642,13 +642,14 @@ PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
     }
     EXPECT_TRUE(perception::onnx::ScopedFramePerception::current() == nullptr);
 
-    // 2. 预置合法水域候选并标记早刹停：run_fish_search_and_confirm_step 必须消费复用候选而非误判空鱼进入冷却。
+    // 2. 预置同帧原始全图鱼影框（含 1 条落在新水域内的鱼与 1 条落在干岸上的鱼）：
+    //    run_fish_search_and_confirm_step 必须按新鲜 ts.scene 水域过滤复用且不落入误刹冷却。
     pond_internal::PondTickState ts{};
     ts.frame_img = frame.clone();
     ts.frame = ts.frame_img.view();
     ts.scene.size = {1280, 720};
     ts.scene.hud_valid = Image(320, 180, PixelFormat::Gray8, 255);
-    // 上半屏为水域、下半屏（含脚位 y=420）为干岸，确保 feet_wet_for_fish==false 且候选鱼影 (640,260) 落在水内。
+    // 上半屏为水域、下半屏（含脚位 y=420）为干岸，确保 feet_wet_for_fish==false 且原始框 (640,260) 落在水内。
     ts.scene.water.mask_small = Image(320, 180, PixelFormat::Gray8, 0);
     for (int y = 0; y < 95; ++y) {
         std::uint8_t* row = ts.scene.water.mask_small.row(y);
@@ -659,13 +660,29 @@ PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
     ts.scene.water_px = 30400;
     ts.route.feet = {640, 420};
     ts.route.status = RouteStatus::Follow;
-    FishShadow cand{};
-    cand.cx = 640;
-    cand.cy = 260;
-    cand.box = {620, 245, 40, 30};
-    cand.score = 0.85;
-    cand.is_gold = false;
-    ts.pre_seg_watch_candidates = std::vector<FishShadow>{cand};
+    FishDetBox water_box{};
+    water_box.x1 = 620.0;
+    water_box.y1 = 245.0;
+    water_box.x2 = 660.0;
+    water_box.y2 = 275.0;
+    water_box.score = 0.85;
+    water_box.class_id = 0;
+    water_box.is_gold = false;
+    FishDetBox land_box{};
+    land_box.x1 = 620.0;
+    land_box.y1 = 560.0;
+    land_box.x2 = 660.0;
+    land_box.y2 = 590.0;
+    land_box.score = 0.92;
+    land_box.class_id = 0;
+    land_box.is_gold = false;
+    const auto filtered = pond_internal::filter_pond_raw_fish_boxes(
+        ctx, pcfg, ts.frame, ts.scene, ts.route.feet, ts.route.mask.view(), {water_box, land_box});
+    EXPECT_EQ(filtered.size(), std::size_t{1});
+    EXPECT_EQ(filtered[0].cx, 640);
+    EXPECT_EQ(filtered[0].cy, 260);
+
+    ts.pre_seg_raw_fish_boxes = std::vector<FishDetBox>{water_box, land_box};
     session.fishing_last_tick = false;
     session.tuning.allow_fish_during_turn = true;
     session.early_water_fish_braked = true;
@@ -673,7 +690,7 @@ PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
     // 用 is_stopping 让确认抛竿立即返回 BreakLoop，仅检验本帧复用消费且未落入误刹冷却。
     ctx.is_stopping = []() { return true; };
     (void)session.run_fish_search_and_confirm_step(ts);
-    EXPECT_FALSE(ts.pre_seg_watch_candidates.has_value());
+    EXPECT_FALSE(ts.pre_seg_raw_fish_boxes.has_value());
     EXPECT_TRUE(session.water_watch_false_brake_until_s < 0.0);
 }
 

@@ -210,6 +210,8 @@ struct CoastalPatrolSession {
     RouteMetrics::Span cruise_time;
     perception::FramePerception tick_fp{};
     std::uint64_t tick_fp_seq = 0u;
+    // 上一稳态海钓帧原始分割结果，供双模并行 fish_det 复刻海面 ROI + 非水域抑制契约（转镜/折返/重置立即清空）。
+    std::optional<CoastalSegResult> last_coastal_seg_raw;
 
     CoastalPatrolSession(TaskContext& ctx_in, const PatrolFishingConfig& cfg_in,
                          PatrolFishingResult& res_in, NetworkReconnectGuard& net_guard_in);

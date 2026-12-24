@@ -72,8 +72,12 @@ RouteLineProbe probe_route_line_in_frame(TaskContext& ctx,
     Image nn_soil;
     Image fused_mask;
     const bool want_ai = cfg.use_onnx && (cfg.line_detector != "cv");
-    if (is_white_line && want_ai && ctx.coastal_ai != nullptr && ctx.coastal_ai->inland_seg.ready()) {
-        if (auto seg = ctx.coastal_ai->inland_seg.segment(frame); seg.has_value()) {
+    const InlandSegmenterAI* inland_ai =
+        (is_white_line && want_ai && ctx.coastal_ai != nullptr)
+            ? ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver)
+            : nullptr;
+    if (inland_ai != nullptr && inland_ai->ready()) {
+        if (auto seg = inland_ai->segment(frame); seg.has_value()) {
             if (!seg->white_line_mask.empty()) nn_wl = seg->white_line_mask.clone();
             if (!seg->water_mask.empty()) nn_water = seg->water_mask.clone();
             if (!seg->soil_mask.empty()) nn_soil = seg->soil_mask.clone();

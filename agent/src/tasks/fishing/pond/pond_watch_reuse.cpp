@@ -161,8 +161,10 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
                                                        const ImageView& watch_route_m,
                                                        Point watch_feet,
                                                        bool chain_relaxed,
-                                                       std::vector<FishShadow>* out_candidates) {
+                                                       std::vector<FishShadow>* out_candidates,
+                                                       std::vector<FishDetBox>* out_raw_boxes) {
     if (out_candidates != nullptr) out_candidates->clear();
+    if (out_raw_boxes != nullptr) out_raw_boxes->clear();
     if (tuning.running_mode || !pond_scene_water_valid(watch_scene) || fv.empty()) return false;
     const double now_s = ctx.clock->now_s();
     if (!chain_relaxed && now_s < water_watch_false_brake_until_s) return false;
@@ -174,7 +176,25 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
     if (!chain_relaxed && feet_truly_wet_wl(watch_scene, watch_route_m, watch_feet, w_scale, cfg)) {
         return false;
     }
-    auto det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
+    std::vector<FishDetBox> raw_full_boxes;
+    bool have_raw_full = false;
+    std::vector<FishShadow> det_cands;
+    const FishDetectorOnnx* fish_ai =
+        (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
+            ? &ctx.coastal_ai->fish
+            : nullptr;
+    if (out_raw_boxes != nullptr && fish_ai != nullptr) {
+        const double conf_fish = (cfg.route_material == "white_line") ? 0.24 : 0.18;
+        const double conf_gold = (cfg.route_material == "white_line") ? 0.25 : 0.24;
+        bool infer_ok = false;
+        raw_full_boxes = fish_ai->detect(fv, conf_fish, conf_gold, 0.45, &infer_ok);
+        have_raw_full = infer_ok;
+        if (infer_ok) {
+            det_cands = filter_pond_raw_fish_boxes(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, raw_full_boxes);
+        }
+    } else {
+        det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
+    }
     if (det_cands.empty()) return false;
     fail_skip_zone.prune(now_s);
     const double watch_heading_err_deg =
@@ -220,6 +240,9 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
     if (found_reachable && out_candidates != nullptr) {
         *out_candidates = std::move(det_cands);
     }
+    if (found_reachable && have_raw_full && out_raw_boxes != nullptr) {
+        *out_raw_boxes = std::move(raw_full_boxes);
+    }
     return found_reachable;
 }
 
@@ -232,19 +255,21 @@ void PondPatrolSession::prepare_frame_scene_and_watch(PondTickState& ts) {
         cfg.fishing.use_onnx,
         ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready(),
         ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel());
-    ts.pre_seg_watch_candidates.reset();
+    ts.pre_seg_raw_fish_boxes.reset();
     if (stick.is_move_held() && !skip_search_once &&
         (tuning.water_watch_during_guide_back || guide_back_steps == 0) &&
         last_valid_water_scene.has_value()) {
         bool pre_seg_hit = false;
         if (use_onnx_pre_seg_check) {
-            std::vector<FishShadow> pre_cands;
+            std::vector<FishDetBox> raw_boxes;
             if (onnx_watch_sees_reachable_fish(
                     frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, &pre_cands)) {
+                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, nullptr, &raw_boxes)) {
                 pre_seg_hit = true;
-                // 保留同帧第 1 次全图 fish_det 候选透传至 run_fish_search_and_confirm_step，消除同帧双跑。
-                ts.pre_seg_watch_candidates = std::move(pre_cands);
+                // 保留未经旧掩膜预过滤的同帧全图原始 fish_det 框，确认步按新鲜 scene/route 过滤复用，既不漏新露鱼影又免双跑。
+                if (!raw_boxes.empty()) {
+                    ts.pre_seg_raw_fish_boxes = std::move(raw_boxes);
+                }
             }
         } else {
             pre_seg_hit = water_watch_sees_fish(

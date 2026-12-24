@@ -147,6 +147,7 @@ void CoastalPatrolSession::reset_after_turnaround_common(double now_s) {
     last_step_had_fwd_scroll = false;
     progress_since_last_bg = false;
     prev_raw_ocean_dist_px.reset();
+    last_coastal_seg_raw.reset();
 }
 
 void CoastalPatrolSession::reset_stall_motion_counters(double now_s) {
@@ -198,6 +199,7 @@ TickFlow CoastalPatrolSession::apply_network_check_flow(const NetworkRecoveryRes
         (void)lock_top_down_pitch(ctx, stick, 4);
         last_pitch_t = ctx.clock->now_s();
         prev_frame = {};
+        last_coastal_seg_raw.reset();
         place_history.clear();
         stall_grace_until = last_pitch_t + 2.0;
         if (nav.active()) nav_trk.reset(last_pitch_t);
@@ -217,6 +219,7 @@ bool CoastalPatrolSession::apply_visit_reset_flow(const char* trigger_label,
             pier_cooldown_from_failure = false;
         }
         prev_frame = {};
+        last_coastal_seg_raw.reset();
         out_flow = TickFlow::ContinueTick;
         return true;
     }

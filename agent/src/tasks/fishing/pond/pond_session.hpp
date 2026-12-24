@@ -145,6 +145,10 @@ bool pond_has_single_shore_from_dry_bank(const ImageView& water,
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
                     const ImageView& route = {}, double cast_dist_hyst_720 = 0.0,
                     const PondNavProfile* nav_profile = nullptr);
+std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx, const PondFishingConfig& cfg,
+                                                   const ImageView& frame, const detail::PondSceneSegment& scene,
+                                                   Point feet, const ImageView& route,
+                                                   const std::vector<FishDetBox>& raw_boxes);
 std::vector<FishShadow> pond_fish(TaskContext& ctx, const PondFishingConfig& cfg, const ImageView& frame,
                                   const detail::PondSceneSegment& scene, Point feet, const ImageView& route = {},
                                   bool confirming = false, bool live_aiming = false);
@@ -208,7 +212,8 @@ struct PondTickState {
     bool bypass_step_active = false;
     bool vertex_deferred_this_tick = false;
     std::optional<std::vector<FishShadow>> post_catch_pre_candidates;
-    std::optional<std::vector<FishShadow>> pre_seg_watch_candidates;
+    // 持杆刹停阶段在同帧全图跑出的原始 fish_det 框（未经旧掩膜裁切过滤），确认步按新鲜 scene/route 过滤复用。
+    std::optional<std::vector<FishDetBox>> pre_seg_raw_fish_boxes;
     std::optional<std::vector<FishShadow>> pre_turn_scanned_fish;
     std::optional<detail::PondSceneSegment> cached_after_scene;
     std::optional<LineObservation> cached_after_route;
@@ -397,7 +402,8 @@ struct PondPatrolSession {
                                         const ImageView& watch_route_m,
                                         Point watch_feet,
                                         bool chain_relaxed,
-                                        std::vector<FishShadow>* out_candidates = nullptr);
+                                        std::vector<FishShadow>* out_candidates = nullptr,
+                                        std::vector<FishDetBox>* out_raw_boxes = nullptr);
     void prepare_frame_scene_and_watch(PondTickState& ts);
     PondFlow try_resolve_wl_corner_vertex(PondTickState& ts, const ImageView& reacquire_mask);
     std::vector<FishShadow> detect_live_aim_fish(PondAimAttemptCtx& ac, const ImageView& fv);

@@ -378,6 +378,36 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     return pond_has_single_shore_from_dry_bank(water, route, scene.size, feet, target, scale);
 }
 
+std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx,
+                                                   const PondFishingConfig& cfg,
+                                                   const ImageView& frame,
+                                                   const detail::PondSceneSegment& scene,
+                                                   Point feet,
+                                                   const ImageView& route,
+                                                   const std::vector<FishDetBox>& raw_boxes) {
+    if (!pond_scene_water_valid(scene) || raw_boxes.empty() || frame.empty() || ctx.mapper == nullptr) {
+        return {};
+    }
+    auto candidates = filter_onnx_fish_boxes(
+        frame, *ctx.mapper, raw_boxes, scene.water.mask_small.view(), {}, std::nullopt,
+        cfg.fishing.target_quality, /*min_y_720=*/55.0, /*max_y_720=*/720.0,
+        /*water_tol_px_720=*/28.0, /*strict_water_inside=*/false, /*bazaar_layout=*/false,
+        /*player_y_720=*/410.0, {}, /*pond_circular_joystick=*/true);
+    if (!route.empty() && route.channels() == 1) {
+        std::erase_if(candidates, [&](const FishShadow& fish) {
+            return mask_at(route, scene.size, center(fish)) &&
+                   !mask_at(scene.water.mask_small.view(), scene.size, center(fish));
+        });
+    }
+    sort_inland_fish_shadows(candidates, feet, cfg.fishing.target_quality, std::max(0.25, ctx.mapper->scale()));
+    const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
+    const PondNavProfile* nav_p = &pond_prof->pond_nav;
+    std::erase_if(candidates, [&](const FishShadow& fish) {
+        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p);
+    });
+    return candidates;
+}
+
 std::vector<FishShadow> pond_fish(TaskContext& ctx,
                                   const PondFishingConfig& cfg,
                                   const ImageView& frame,

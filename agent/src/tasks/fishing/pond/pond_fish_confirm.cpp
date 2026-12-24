@@ -54,17 +54,12 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         if (!allow_fish_search) return {};
         if (ts.pre_turn_scanned_fish.has_value()) return std::move(*ts.pre_turn_scanned_fish);
         if (ts.post_catch_pre_candidates.has_value()) return std::move(*ts.post_catch_pre_candidates);
-        if (ts.pre_seg_watch_candidates.has_value()) {
-            // 持杆刹停检查已用相同 confirming=false 阈值跑过同帧 fish_det；
-            // 此处按新鲜 ts.scene / ts.route 复核安全边界，仍有候选则直接复用免除二次推理，否则回退重检。
-            std::vector<FishShadow> reused = std::move(*ts.pre_seg_watch_candidates);
-            ts.pre_seg_watch_candidates.reset();
-            const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
-            const PondNavProfile* nav_p = &pond_prof->pond_nav;
-            std::erase_if(reused, [&](const FishShadow& fish) {
-                return !is_safe_target(scene, *ctx.mapper, route.feet, center(fish),
-                                       route.mask.view(), /*cast_dist_hyst_720=*/0.0, nav_p);
-            });
+        if (ts.pre_seg_raw_fish_boxes.has_value()) {
+            // 持杆刹停阶段已用相同 confirming=false 阈值在同帧全图跑出原始 fish_det 框（无旧掩膜偏置）；
+            // 此处按新鲜 ts.scene / ts.route 完整过滤，非空直接复用免除二次推理，否则回退 pond_fish（支持夕阳/暗夜二次通道）。
+            std::vector<FishDetBox> raw_boxes = std::move(*ts.pre_seg_raw_fish_boxes);
+            ts.pre_seg_raw_fish_boxes.reset();
+            auto reused = filter_pond_raw_fish_boxes(ctx, cfg, frame, scene, route.feet, route.mask.view(), raw_boxes);
             if (!reused.empty()) return reused;
         }
         return pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false);

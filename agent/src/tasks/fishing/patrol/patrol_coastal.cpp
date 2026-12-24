@@ -216,6 +216,7 @@ void CoastalPatrolSession::reset_after_pitch_relock(int pitch_passes,
         joy_reseated_since_move = false;
     }
     prev_frame = {};
+    last_coastal_seg_raw.reset();
     if (clear_place) place_history.clear();
     if (grace_s > 0.0) stall_grace_until = last_pitch_t + grace_s;
     if (nav.active()) nav_trk.reset(last_pitch_t);
@@ -638,24 +639,34 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
     const double seg_t0 = ctx.clock->now_s();
     ts.parallel_fish_boxes.reset();
     // 稳态有海巡逻帧兑现 PetitCoastalFishing 双模并行线程预算（coastal_seg + fish_det 并发），
-    // 非稳态/只巡海/丢海/单核预算帧保持串行避免无谓跑鱼影模型。
+    // 透传上一帧有效海面掩膜与 max_scale_720=0.72 保持与串行 detect_fish_shadows 一致的 ROI 与非水域抑制契约。
     if (!cfg.patrol_only && cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel() &&
         seg_ai != nullptr && seg_ai->ready() && fish_ai != nullptr && fish_ai->ready() &&
         side != OceanSide::None && lost_coast_streak == 0) {
         CoastalParallelOptions par_opts{};
-        par_opts.use_prev_mask_roi = false;
+        const CoastalSegResult* prev_seg_ptr =
+            (last_coastal_seg_raw.has_value() && !last_coastal_seg_raw->ocean_mask.empty())
+                ? &*last_coastal_seg_raw
+                : nullptr;
+        par_opts.use_prev_mask_roi = (prev_seg_ptr != nullptr);
         par_opts.skip_seg_when_cached = false;
+        par_opts.roi_opts.max_scale_720 = 0.72;
         const CoastalParallelResult par =
-            ctx.coastal_ai->segment_and_detect_fish_parallel(fv, nullptr, par_opts);
+            ctx.coastal_ai->segment_and_detect_fish_parallel(fv, prev_seg_ptr, par_opts);
         if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
+            last_coastal_seg_raw = *par.seg;
             ts.scene = build_coastal_scene_from_onnx_seg(fv, *par.seg, ctx.mapper, nullptr);
             apply_beach_seg_synergy_if_needed(
                 fv, ts.scene, resolve_patrol_beach_seg(ctx, seg_ai, /*allow_onnx=*/true), ctx.mapper, false);
             ts.parallel_fish_boxes = par.fish_boxes;
         } else {
+            last_coastal_seg_raw.reset();
             ts.scene = seg_frame(fv);
         }
     } else {
+        if (lost_coast_streak > 0 || side == OceanSide::None) {
+            last_coastal_seg_raw.reset();
+        }
         ts.scene = seg_frame(fv);
     }
     CoastalSceneSegment& scene = ts.scene;
