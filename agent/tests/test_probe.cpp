@@ -611,8 +611,11 @@ PETIT_TEST(ProbeRunnerSixOpsAndCliExitCodes) {
     // 炭棕胶囊 BGR (43, 47, 54) + 奶白文字
     frame.fill_rect_bgr({680, 390, 220, 52}, 43, 47, 54);
     frame.fill_rect_bgr({740, 408, 80, 16}, 235, 238, 240);
-    // 跳跃提示金色 ROI (924,343,136,136)
-    frame.fill_rect_bgr({950, 365, 80, 80}, 40, 215, 245);
+    // 跳跃提示真实图标 ROI (924,343,136,136)
+    {
+        petit::CoordMapper jump_m(1280, 720);
+        petit::JumpPromptDetector::draw_test_icon(frame, jump_m);
+    }
     // 冲刺光晕 ROI around (962,587)
     frame.fill_rect_bgr({936, 560, 52, 52}, 50, 200, 235);
     // 嵌入 16x16 高纹理模板于 (120, 200)

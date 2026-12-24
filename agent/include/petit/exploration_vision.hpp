@@ -253,14 +253,25 @@ private:
     double bug_tpl_scale_ = 1.0;
 };
 
-// ---- 4. 自动跳跃提示检测器（HSV 黄色占比 [0.15, 0.72]） ----
+// ---- 4. 自动跳跃提示检测器（真实跳跃图标模板 + 同心金黄环盘 + 中心小人剪影校验） ----
 class JumpPromptDetector {
 public:
     static constexpr double kMinRatio = 0.15;
     static constexpr double kMaxRatio = 0.72;
+    static constexpr double kTemplateThreshold = 0.62;
+    static constexpr double kExternalTemplateThreshold = 0.65;
+
+    static Result<bool> load_from_resolver(const ResourceResolver& resolver);
+    static void set_icon_template(const Image& bgra, double tpl_scale = 1.0);
+    static void clear_icon_template();
+    static bool has_icon_template();
 
     static double yellow_ratio(const ImageView& frame_bgr, const CoordMapper& mapper);
+    static double icon_match_score(const ImageView& frame_bgr, const CoordMapper& mapper);
     static bool is_visible(const ImageView& frame_bgr, const CoordMapper& mapper);
+
+    // 单元测试辅助：在 jump_prompt ROI 居中渲染真实比例的同心金黄环 + 跳跃小人图标。
+    static void draw_test_icon(Image& frame_bgr, const CoordMapper& mapper);
 };
 
 // ---- 5. 日常领奖 & 兑换码视觉辅助（红点 / 礼物角标 / 箭头 / 关闭 X / 签名 / 安全词） ----

@@ -1141,6 +1141,7 @@ void VisionBundle::load_from_resolver(const ResourceResolver& resolver,
     rec(cooking.load_from_resolver(resolver));
     rec(pickup.load_from_resolver(resolver));
     rec(yellow_catch.load_from_resolver(resolver));
+    (void)JumpPromptDetector::load_from_resolver(resolver);
     rec(claim.load_from_resolver(resolver));
     rec(beacon.load_from_resolver(resolver));
     rec(rhythm.load_from_resolver(resolver));

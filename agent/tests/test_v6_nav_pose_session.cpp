@@ -14,6 +14,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/island_cache.hpp"
@@ -1069,7 +1070,8 @@ PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
         petit::CoordMapper mapper(1280, 720);
 
         double cur_x_tiles = 6.5;
-        double cur_y_tiles = 12.5;
+        // 避开实测左下「友邻/设施/房屋」胶囊 UI 排除区 (x=68..545, y=469..537)，保持在真实可见空地。
+        double cur_y_tiles = 10.5;
         double cur_yaw_deg = 90.0; // 正东 (+x)
 
         auto make_map_frame = [&]() -> petit::Image {
@@ -2156,15 +2158,14 @@ PETIT_TEST(CoastSkyBandRejectAndIdleHudWorldInteractPillsSafe) {
         const std::string iid = "synth_auto_jump_01";
         (void)write_synthetic_island(tmp.path, iid, grid, calib);
 
-        // 在 jump_prompt ROI (924,343,136x136) 内绘制紧凑亮黄色跳跃按钮（64x64 <= max_span=86，含中心白色上行箭头图标）
+        // 在 jump_prompt ROI (924,343,136x136) 内渲染真实跳跃小人图标
         petit::Image ledge_frame = make_solid(1280, 720, 90, 120, 95);
-        fill_rect_bgr(ledge_frame, 960, 379, 64, 64, 24, 215, 245);
-        fill_rect_bgr(ledge_frame, 984, 403, 16, 16, 245, 245, 245);
+        petit::CoordMapper mapper(1280, 720);
+        petit::JumpPromptDetector::draw_test_icon(ledge_frame, mapper);
 
         V6FakeClock clk;
         JumpTraceTouch tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::CoordMapper mapper(1280, 720);
         V6ScriptFrames frames([&](int) { return ledge_frame; });
 
         petit::TaskContext ctx{};

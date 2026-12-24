@@ -553,34 +553,73 @@ PETIT_TEST(ExplorationVisionCookingPickupYellowJumpClaimBeaconAndRhythm30Fps) {
         EXPECT_FALSE(yd.detect_tongs(frame.view(), mapper).has_value());
     }
 
-    // 4. JumpPromptDetector：[0.15, 0.72] 区间（对齐实测 jump_prompt 924,343,136,136）+ #871/#1079 触边黄景拒绝与草地/中心图标校验。
+    // 4. JumpPromptDetector：真实跳跃图标模板 + 同心金黄环盘 + 中心小人剪影校验（彻底拒绝纯黄色块/黄圆/无小人假图标）。
     {
+        petit::JumpPromptDetector::clear_icon_template();
         petit::Image low(1280, 720, 3, 20);
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(low.view(), mapper));
-        petit::Image mid(1280, 720, 3, 20);
-        mid.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // ~34.6% 黄色紧凑内嵌块
-        EXPECT_TRUE(petit::JumpPromptDetector::is_visible(mid.view(), mapper));
+
+        // 纯黄色紧凑块（无跳跃小人图标）必须严格拒绝，防止金色沙滩/花海/黄砖误触跳跃。
+        petit::Image solid_yellow(1280, 720, 3, 20);
+        solid_yellow.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240);
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(solid_yellow.view(), mapper));
+
+        // 黄色圆盘 + 随便画一个白方块（非跳跃小人）必须拒绝。
+        petit::Image fake_square_btn(1280, 720, 3, 20);
+        fake_square_btn.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);
+        fake_square_btn.fill_rect_bgr({982, 401, 20, 20}, 245, 245, 245);
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(fake_square_btn.view(), mapper));
+
+        // 真实比例的同心金黄环 + 中心米白跳跃小人图标 -> 必须稳定命中。
+        petit::Image real_btn(1280, 720, 3, 20);
+        petit::JumpPromptDetector::draw_test_icon(real_btn, mapper);
+        EXPECT_TRUE(petit::JumpPromptDetector::is_visible(real_btn.view(), mapper));
+
         petit::Image full(1280, 720, 3, 20);
-        full.fill_rect_bgr({924, 343, 136, 136}, 20, 215, 240); // 100% 过饱和
+        full.fill_rect_bgr({924, 343, 136, 136}, 20, 215, 240); // 100% 纯黄过饱和
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(full.view(), mapper));
 
-        // #871：触及 ROI 边界的黄色背景/花海（即便面积比落入 [0.15, 0.72]）必须拒绝。
+        // #871：触及 ROI 边界的黄色背景/花海必须拒绝。
         petit::Image edge_yellow(1280, 720, 3, 20);
-        edge_yellow.fill_rect_bgr({924, 343, 72, 90}, 20, 215, 240); // 约 35% 但触碰左上边界
+        edge_yellow.fill_rect_bgr({924, 343, 72, 90}, 20, 215, 240);
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(edge_yellow.view(), mapper));
 
-        // #1079：向阳草地（H≈31）铺满 ROI + 暖黄跳跃按钮（H≈24）含中心白色上行图标 -> 应分离草地并命中。
+        // #1079：向阳草地（H≈31）铺满 ROI + 真实跳跃图标 -> 仍应稳定命中。
         petit::Image grass_with_btn(1280, 720, 3, 20);
         grass_with_btn.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208); // H≈31 向阳草地
-        grass_with_btn.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);   // H≈24 暖黄按钮
-        grass_with_btn.fill_rect_bgr({982, 401, 20, 20}, 245, 245, 245);  // 中心白色图标
+        petit::JumpPromptDetector::draw_test_icon(grass_with_btn, mapper);
         EXPECT_TRUE(petit::JumpPromptDetector::is_visible(grass_with_btn.view(), mapper));
 
-        // #1079：向阳草地 + 无中心白色图标的纯暖黄景物块 -> 必须拒绝。
+        // #1079：向阳草地 + 无中心跳跃小人图标的纯暖黄景物块 -> 必须拒绝。
         petit::Image grass_no_glyph(1280, 720, 3, 20);
         grass_no_glyph.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208);
         grass_no_glyph.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(grass_no_glyph.view(), mapper));
+
+        // 外部真实 PNG 模板（resource/resource/image/exploration/jump_prompt_icon.png）加载与实拍贴合校验。
+        if (auto jp = resolver.resolve_image("exploration/jump_prompt_icon.png"); jp) {
+            auto jimg = petit::load_png_file(*jp);
+            EXPECT_TRUE(jimg.ok());
+            if (jimg.ok()) {
+                EXPECT_TRUE(petit::JumpPromptDetector::load_from_resolver(resolver).ok());
+                petit::Image real_png_frame(1280, 720, 3, 35);
+                const auto& src = jimg.value;
+                const int ox = 924 + (136 - src.width()) / 2;
+                const int oy = 343 + (136 - src.height()) / 2;
+                for (int y = 0; y < src.height(); ++y) {
+                    for (int x = 0; x < src.width(); ++x) {
+                        const auto* p = src.ptr(x, y);
+                        if (src.channels() < 4 || p[3] >= 128) {
+                            real_png_frame.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+                        }
+                    }
+                }
+                EXPECT_TRUE(petit::JumpPromptDetector::is_visible(real_png_frame.view(), mapper));
+                EXPECT_TRUE(petit::JumpPromptDetector::icon_match_score(real_png_frame.view(), mapper) >= 0.90);
+                EXPECT_FALSE(petit::JumpPromptDetector::is_visible(solid_yellow.view(), mapper));
+                petit::JumpPromptDetector::clear_icon_template();
+            }
+        }
     }
 
     // 5. ClaimVision：红点 + 安全词排斥 + header_signature + 兑换码分类。

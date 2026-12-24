@@ -1093,7 +1093,7 @@ PETIT_TEST(ExplorationAssistPriorityAndInspectUiExport) {
     int idx = 0;
     ScriptFrameSource frames{[&](int) {
         petit::Image img = blank_frame(30, 30, 30);
-        img.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // 黄色跳跃提示 (jump_prompt 924,343,136,136)
+        petit::JumpPromptDetector::draw_test_icon(img, mapper); // 真实跳跃图标 (jump_prompt 924,343,136,136)
         if (idx == 0) {
             // 填充奶油对话气泡体及深色墨水文字像素（满足 kMinInkRatio >= 0.003）。
             img.fill_rect_bgr({360, 535, 560, 145}, 215, 242, 248);
