@@ -636,6 +636,38 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     };
     if (!rd_strict_bool("enable_sprint", "invalid_enable_sprint", cfg.enable_sprint)) return cfg;
     cfg.fishing.enable_sprint = cfg.enable_sprint;
+    if (!rd_strict_bool("map_nav_to_start", "invalid_map_nav_to_start", cfg.map_nav_to_start)) return cfg;
+    if (!rd_strict_bool("init_start_point", "invalid_init_start_point", cfg.init_start_point)) return cfg;
+    if (const auto* cd = root.value.find("map_checkpoint_density")) {
+        if (!cd->is_string() ||
+            (cd->as_string() != "low" && cd->as_string() != "medium" && cd->as_string() != "high")) {
+            cfg.error = "invalid_map_checkpoint_density";
+            return cfg;
+        }
+        cfg.map_checkpoint_density = cd->as_string();
+    }
+    if (const auto* mt = root.value.find("map_nav_timeout_s")) {
+        if (!mt->is_number()) {
+            cfg.error = "invalid_map_nav_timeout_s";
+            return cfg;
+        }
+        const double t = mt->as_double(90.0);
+        if (!std::isfinite(t) || t < 15.0 || t > 600.0) {
+            cfg.error = "invalid_map_nav_timeout_s";
+            return cfg;
+        }
+        cfg.map_nav_timeout_s = t;
+    }
+    if (const auto* nm = root.value.find("nav_mode")) {
+        if (!nm->is_string() || (nm->as_string() != "white_line" && nm->as_string() != "map_patrol")) {
+            cfg.error = "invalid_nav_mode";
+            return cfg;
+        }
+        cfg.nav_mode = nm->as_string();
+    }
+    if (const auto* iid = root.value.find("island_id"); iid != nullptr && iid->is_string()) {
+        cfg.island_id = iid->as_string();
+    }
     if (!rd_strict_bool("auto_lock_pitch", "invalid_auto_lock_pitch", cfg.auto_lock_pitch)) return cfg;
     if (!rd_strict_bool("nn_white_line_fast_path", "invalid_nn_white_line_fast_path", cfg.nn_white_line_fast_path)) {
         return cfg;

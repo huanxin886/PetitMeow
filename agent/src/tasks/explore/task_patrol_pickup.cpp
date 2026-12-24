@@ -15,6 +15,8 @@
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/nav/start_point_navigator.hpp"
+#include "petit/nav/white_line_navigator.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
@@ -90,6 +92,21 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("patrol_mode"); v && v->is_string() && !v->as_string().empty()) {
         cfg.patrol_mode = v->as_string();
     }
+    if (const auto* v = obj.find("nav_mode"); v && v->is_string() && !v->as_string().empty()) {
+        const std::string& nm = v->as_string();
+        if (nm == "coastal_visual" || nm == "map_patrol" || nm == "white_line") {
+            cfg.nav_mode = nm;
+        }
+    }
+    if (const auto* v = obj.find("route_material"); v && v->is_string() && !v->as_string().empty()) {
+        cfg.route_material = v->as_string();
+    }
+    if (const auto* v = obj.find("custom_hsv"); v && v->is_string()) {
+        cfg.custom_hsv = v->as_string();
+    }
+    if (const auto* v = obj.find("sun_hours"); v && v->is_string()) {
+        (void)common::parse_sun_hours_hhmm(v->as_string(), cfg.sunrise, cfg.sunset);
+    }
     if (const auto* v = obj.find("patrol_minutes"); v && v->is_number()) {
         cfg.patrol_minutes = std::clamp(v->as_double(5.0), 0.05, 180.0);
     }
@@ -103,6 +120,15 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
     if (const auto* v = obj.find("beach_offset_px"); v && v->is_number()) {
         cfg.beach_offset_px_720 = std::clamp(v->as_double(225.0), 120.0, 340.0);
+    }
+    if (const auto* v = obj.find("map_nav_to_start"); v && v->is_bool()) cfg.map_nav_to_start = v->as_bool();
+    if (const auto* v = obj.find("init_start_point"); v && v->is_bool()) cfg.init_start_point = v->as_bool();
+    if (const auto* v = obj.find("map_checkpoint_density"); v && v->is_string() &&
+        nav::is_valid_map_checkpoint_density(v->as_string())) {
+        cfg.map_checkpoint_density = common::to_lower_ascii(v->as_string());
+    }
+    if (const auto* v = obj.find("map_nav_timeout_s"); v && v->is_number()) {
+        cfg.map_nav_timeout_s = std::clamp(v->as_double(90.0), 15.0, 600.0);
     }
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
@@ -126,28 +152,145 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     perception::FramePerception tick_fp{};
     std::uint64_t frame_seq = 0;
 
+    // 统一起步：若开启「启用地图寻路到开始点」或「初始化导航点」，先执行标定/导航至起点（或子配置自动寻路到海边），
+    // 到点后 NavSession 随作用域销毁，彻底停用地图寻路，交由所选模式（海岸视觉 / 地图巡逻 / 白线地砖）接管。
+    bool handled_start_nav = false;
+    if (cfg.init_start_point || (cfg.map_nav_to_start && cfg.nav_mode != "coastal_visual")) {
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = cfg.map_nav_to_start;
+        sp_cfg.init_start_point = cfg.init_start_point;
+        sp_cfg.auto_nav_to_coast = cfg.map_nav_to_start && cfg.auto_nav_to_coast;
+        sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+        sp_cfg.task_tag = "coastal_pickup";
+        sp_cfg.island_id = cfg.island_id;
+        sp_cfg.seek_white_line_on_arrival = (cfg.nav_mode == "white_line");
+        sp_cfg.route_material = cfg.route_material;
+        sp_cfg.custom_hsv = cfg.custom_hsv;
+        sp_cfg.sunrise = cfg.sunrise;
+        sp_cfg.sunset = cfg.sunset;
+        sp_cfg.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
+        sp_cfg.unstuck.visit_star_code = cfg.visit_star_code;
+        (void)nav::navigate_to_task_start_point(ctx, stick, sp_cfg);
+        handled_start_nav = true;
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.message = "已停止定时自动赶海";
+            return res;
+        }
+    }
+
+    if (cfg.nav_mode == "white_line") {
+        class PickupWhiteLineHooks final : public nav::IWhiteLineTaskHooks {
+        public:
+            PickupWhiteLineHooks(TaskContext& c,
+                                 const CoastalPickupConfig& cf,
+                                 CoastalPickupResult& r,
+                                 const services::ServiceContext& sc,
+                                 services::ToolService& ts,
+                                 perception::FramePerception& fp,
+                                 std::uint64_t& seq)
+                : ctx(c), cfg(cf), res(r), sctx(sc), tool_svc(ts), tick_fp(fp), frame_seq(seq) {}
+            nav::WhiteLineHookResult on_step_progress(int forward_steps,
+                                                      const nav::WhiteLineSnapshot&) override {
+                if ((forward_steps % 2) == 0) {
+                    return {nav::HookDecision::PauseAndAct, {}};
+                }
+                return {};
+            }
+            nav::WhiteLineHookResult on_pause_act(Image& frame,
+                                                  double,
+                                                  VirtualJoystick& joy) override {
+                if (frame.empty() || ctx.should_stop()) return {};
+                const ImageView fv = frame.view();
+                tick_fp.reset_for_frame(fv, ++frame_seq);
+                if (cfg.enable_tongs && ctx.vision && ctx.vision->yellow_catch.has_tongs_template()) {
+                    if (auto th = tool_svc.detect_yellow_catch(sctx, tick_fp, services::ToolKind::Tongs);
+                        th.has_value()) {
+                        joy.release_move();
+                        const Point act_pt = ctx.mapper->point("cast_button");
+                        (void)detail::hold_click_action(ctx, act_pt, 0.42);
+                        ++res.tongs_caught;
+                        ctx.clock->sleep_s(0.35);
+                    }
+                }
+                if (!ctx.should_stop() && ctx.vision && ctx.vision->pickup.has_template()) {
+                    if (auto pick = ctx.vision->pickup.detect(fv, *ctx.mapper); pick.has_value()) {
+                        auto tags = detail::ocr_roi(ctx, fv, ctx.mapper->roi("item_tag"));
+                        bool is_snow = false;
+                        std::optional<OcrHit> target_tag;
+                        for (const auto& h : tags) {
+                            if (cfg.block_snowball && h.text.find("雪球") != std::string::npos) {
+                                is_snow = true;
+                                continue;
+                            }
+                            const auto kind = classify_coastal_item(h.text, cfg.block_snowball);
+                            if (coastal_item_matches_filter(kind, cfg.filter_mode)) {
+                                target_tag = h;
+                                break;
+                            }
+                        }
+                        if (is_snow && !target_tag.has_value()) {
+                            ++res.snowballs_blocked;
+                        } else if (target_tag.has_value() || tags.empty()) {
+                            (void)detail::click_hit_or(ctx, target_tag, ctx.mapper->point("pickup_button"));
+                            ++res.items_picked;
+                            ctx.clock->sleep_s(0.30);
+                        }
+                    }
+                }
+                return {};
+            }
+            TaskContext& ctx;
+            const CoastalPickupConfig& cfg;
+            CoastalPickupResult& res;
+            const services::ServiceContext& sctx;
+            services::ToolService& tool_svc;
+            perception::FramePerception& tick_fp;
+            std::uint64_t& frame_seq;
+        };
+        PickupWhiteLineHooks hooks(ctx, cfg, res, sctx, tool_svc, tick_fp, frame_seq);
+        nav::WhiteLineNavConfig nav_cfg{};
+        nav_cfg.task_label = "赶海白线/地砖巡逻";
+        nav_cfg.line_detector = "ai";
+        nav_cfg.dead_end_mode = (cfg.patrol_mode == "one_way") ? "stop" : "loop";
+        nav_cfg.auto_lock_pitch = true;
+        nav_cfg.wood_stations = false;
+        nav_cfg.continuous_cruise = true;
+        nav_cfg.sunrise = cfg.sunrise;
+        nav_cfg.sunset = cfg.sunset;
+        nav_cfg.max_total_minutes = std::max(0.5, cfg.patrol_minutes);
+        nav::WhiteLineNavigator navigator(ctx, nav_cfg, &hooks);
+        const auto stats = navigator.run();
+        res.cycles_completed = stats.completed ? 1 : 0;
+        res.ok = stats.completed && !ctx.should_stop();
+        res.message = "赶海白线/地砖巡逻完成（拾取 " + std::to_string(res.items_picked) +
+                      "，钳子 " + std::to_string(res.tongs_caught) + "）";
+        return res;
+    }
+
+    const bool keep_map_patrol = (cfg.nav_mode == "map_patrol");
     nav::NavSession nav;
     nav::NavSessionOptions nav_opt{};
-    nav_opt.use_cached_map = cfg.use_cached_map;
+    nav_opt.use_cached_map = keep_map_patrol && cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
-    (void)nav.try_attach(ctx, "coastal_pickup", nav_opt);
+    if (keep_map_patrol) {
+        (void)nav.try_attach(ctx, "coastal_pickup", nav_opt);
+    }
     nav::NavIdleGuard nav_idle_guard{&nav, &ctx};
     nav::UnstuckState unstuck_state{};
     if (nav.active()) {
-        detail::emit_info(ctx, "赶海已启用缓存地图数据寻路与海岸校准（网格 " +
+        detail::emit_info(ctx, "赶海已启用地图寻路巡逻（网格 " +
                                    std::to_string(nav.grid().width()) + "x" +
                                    std::to_string(nav.grid().height()) + "）");
-    } else if (cfg.use_cached_map) {
-        detail::emit_info(ctx, "当前未命中缓存地图，将在需要时按视觉与大地图兜底巡海");
     }
     (void)lock_top_down_pitch(ctx, stick);
 
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
     const int target_cycles = one_way ? 1 : cfg.max_cycles;
-    bool startup_coast_checked = false;
-    bool auto_map_init_tried = false;
+    bool startup_coast_checked = handled_start_nav;
     double last_call_check_t = -1e9;
     double last_dlg_check_t = -1e9;
     double last_pitch_t = ctx.clock->now_s();
@@ -297,9 +440,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
 
             const CoastalSegmenterAI* seg_ai =
-                (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+                ctx.coastal_ai ? ctx.coastal_ai->resolve_coastal_segmenter(ctx.resolver) : nullptr;
             const BeachSegmenterAI* beach_seg_ai =
-                (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
+                ctx.coastal_ai ? ctx.coastal_ai->resolve_beach_segmenter(ctx.resolver) : nullptr;
             // 首次进入赶海循环时按需懒加载 15 类全图/裁窗双检测器（失败后本轮不再重复扫盘）。
             if (ctx.coastal_ai != nullptr && ctx.resolver != nullptr &&
                 (!ctx.coastal_ai->beach_det.ready() || !ctx.coastal_ai->beach_crop_det.ready())) {
@@ -322,33 +465,36 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
             const OceanSegmentResult& ocean = scene.ocean;
 
-            // 首帧若位于内陆（无明显海面）且开启 auto_nav_to_coast，则先自动寻路到海边（不丢弃已在海边的首帧）。
+            // 首帧若位于内陆（无明显海面）且开启「启用地图寻路到开始点」，先用一次性作用域 NavSession 导至开始点/海边，
+            // 抵达后立即销毁 NavSession 停止使用地图寻路！
             if (!startup_coast_checked) {
                 startup_coast_checked = true;
-                if (cfg.auto_nav_to_coast && ocean.ocean_ratio < 0.10) {
+                if (cfg.map_nav_to_start && (cfg.auto_nav_to_coast || keep_map_patrol) &&
+                    cfg.patrol_minutes >= 0.10) {
                     const double rem_s = std::max(0.0, cycle_end - ctx.clock->now_s());
-                    const double coast_timeout_s = std::min(60.0, std::max(1.5, rem_s * 0.55));
-                    if (cfg.use_cached_map && cfg.patrol_minutes >= 0.10) {
-                        (void)ensure_island_map_ready(
-                            ctx, nav, "coastal_pickup", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
-                    }
-                    const bool can_nav = (nav.active() && cfg.patrol_minutes >= 0.10) ||
-                                         (!nav.active() && cfg.patrol_minutes >= 0.50);
-                    if (can_nav) {
-                        detail::emit_info(ctx, nav.active()
-                                                   ? "开局未检测到海面，先使用离线地图自动寻路前往海边……"
-                                                   : "开局未检测到海面且无地图缓存，先按大地图朝向自动前往海边……");
-                        const auto cn = nav.navigate_to_coast(
-                            ctx, stick, coast_timeout_s,
-                            /*allow_uncached_map_fallback=*/(cfg.patrol_minutes >= 0.50));
-                        detail::emit_info(ctx, cn.arrived ? "已抵达海岸，开始海岸赶海"
-                                                          : ("自动前往海边未完全抵达，继续赶海：" + cn.message));
-                        (void)lock_top_down_pitch(ctx, stick);
-                        last_pitch_t = ctx.clock->now_s();
-                        prev_frame = {};
-                        side = OceanSide::None;
-                        nav_track.reset(last_pitch_t);
-                        continue;
+                    const double cfg_timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+                    const double coast_timeout_s = std::min(cfg_timeout_s, std::max(1.5, rem_s * 0.85));
+                    nav::StartPointNavConfig sp_cfg{};
+                    sp_cfg.map_nav_to_start = true;
+                    sp_cfg.init_start_point = false;
+                    sp_cfg.auto_nav_to_coast = cfg.auto_nav_to_coast && (ocean.ocean_ratio < 0.10);
+                    sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+                    sp_cfg.allow_uncached_map_fallback = (cfg.patrol_minutes >= 0.50);
+                    sp_cfg.task_tag = "coastal_pickup";
+                    sp_cfg.island_id = cfg.island_id;
+                    sp_cfg.timeout_s = coast_timeout_s;
+                    sp_cfg.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
+                    sp_cfg.unstuck.visit_star_code = cfg.visit_star_code;
+                    if (sp_cfg.auto_nav_to_coast || ocean.ocean_ratio < 0.10) {
+                        const auto sp_res = nav::navigate_to_task_start_point(ctx, stick, sp_cfg);
+                        if (sp_res.used_map_nav) {
+                            (void)lock_top_down_pitch(ctx, stick);
+                            last_pitch_t = ctx.clock->now_s();
+                            prev_frame = {};
+                            side = OceanSide::None;
+                            nav_track.reset(last_pitch_t);
+                            continue;
+                        }
                     }
                 }
             }

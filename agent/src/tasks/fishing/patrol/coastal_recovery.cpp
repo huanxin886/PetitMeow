@@ -264,7 +264,7 @@ void CoastalPatrolSession::record_map_nav_outcome(MapCoastNavOutcome outcome) {
 MapCoastNavOutcome CoastalPatrolSession::run_map_nav_to_coast(const char* reason_msg, bool ignore_cooldown) {
     const double now_nav = ctx.clock->now_s();
     if (!use_map_enabled || map_nav_disabled) return MapCoastNavOutcome::NotRun;
-    if (!eff_auto_nav_to_coast || cfg.patrol_minutes < 0.10 || ctx.should_stop()) {
+    if (!eff_auto_nav_to_coast || eff_patrol_minutes < 0.10 || ctx.should_stop()) {
         return MapCoastNavOutcome::NotRun;
     }
     if (!ignore_cooldown && (now_nav - last_map_nav_coast_t) < 45.0) {
@@ -285,7 +285,7 @@ MapCoastNavOutcome CoastalPatrolSession::run_map_nav_to_coast(const char* reason
             ctx, nav, "coastal_fishing", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
     }
     const double coast_timeout_s = std::min(80.0, std::max(8.0, rem_s * 0.55));
-    const bool allow_m_fallback = (cfg.patrol_minutes >= 0.50);
+    const bool allow_m_fallback = (eff_patrol_minutes >= 0.50);
     if (!nav.active() && !allow_m_fallback) {
         const MapCoastNavOutcome early =
             touched_world ? MapCoastNavOutcome::RanNotArrived : MapCoastNavOutcome::NotRun;

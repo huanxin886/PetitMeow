@@ -13,7 +13,8 @@
     ],
     "default_check": false,
     "option": [
-      "Wood_RouteStyle"
+      "Wood_RouteStyle",
+      "Wood_MapNavToStart"
     ]
   }
 ]

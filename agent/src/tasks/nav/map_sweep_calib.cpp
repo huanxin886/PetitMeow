@@ -44,12 +44,21 @@ int adaptive_band_px_for_frame(int fh) {
 
 std::optional<Rect> player_mask_from_hit(const std::optional<PlayerArrowHit>& hit, int w, int h) {
     if (!hit.has_value()) return std::nullopt;
+    // 扫图屏蔽仅接收高置信实体箭头且位于地图安全视口内（拒绝 MicroOrange 树果误检与底部 UI 框）。
+    if (hit->tier != PlayerLocateTier::Arrow || hit->area_px < 60 || hit->confidence < 0.65) {
+        return std::nullopt;
+    }
     const Rect& b = hit->bbox_px;
+    const double cx = b.x + b.w * 0.5;
+    const double cy = b.y + b.h * 0.5;
+    if (cy < h * 0.08 || cy > h * 0.785 || cx < w * 0.06 || cx > w * 0.96) {
+        return std::nullopt;
+    }
     const double s = std::max(0.5, static_cast<double>(h) / 720.0);
-    // 扩大玩家周边屏蔽框以完整覆盖上方浮动名牌胶囊与任务/定位蓝环。
-    const int pad_x = static_cast<int>(std::lround(82.0 * s));
-    const int pad_top = static_cast<int>(std::lround(96.0 * s));
-    const int pad_bot = static_cast<int>(std::lround(48.0 * s));
+    // 紧凑覆盖角色箭头、小方块与上方浮动名牌胶囊，避免无谓遮挡大片邻近地表。
+    const int pad_x = static_cast<int>(std::lround(56.0 * s));
+    const int pad_top = static_cast<int>(std::lround(78.0 * s));
+    const int pad_bot = static_cast<int>(std::lround(34.0 * s));
     return Rect{b.x - pad_x, b.y - pad_top, b.w + 2 * pad_x, b.h + pad_top + pad_bot}.clamped(w, h);
 }
 
@@ -183,10 +192,12 @@ bool walk_leg_guarded_calib(TaskContext& ctx,
     }
     joy.release_all();
     const double hold_end_s = ctx.clock ? ctx.clock->now_s() : move_start_s;
-    // 多点触控下摇杆在 capture+VO 期间保持按下，精确到松杆时刻取挂钟与名义时长较大值避免高估或低估；
-    // 无障碍模式每步独立 swipe+gap，与日常寻路 step_along_path 保持同一名义时长口径。
+    // 多点触控下摇杆在 capture+VO 期间保持按下，精确到松杆时刻取挂钟与名义时长较大值，
+    // 并扣除起步死区（步行 0.195s / 疾跑 0.095s）以得到真实稳态移速，避免短段标定系统性偏低。
     if (multitouch && ctx.clock && hold_end_s > move_start_s) {
-        out_elapsed_s = std::clamp(std::max(nominal_s, hold_end_s - move_start_s), nominal_s, duration_s + 1.5);
+        const double raw_el = std::clamp(std::max(nominal_s, hold_end_s - move_start_s), nominal_s, duration_s + 1.5);
+        const double deadtime = sprint_tap ? 0.095 : 0.195;
+        out_elapsed_s = std::max(0.25, raw_el - deadtime);
     } else {
         out_elapsed_s = nominal_s;
     }
@@ -643,6 +654,326 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     return Result<SweepCaptureResult>::success(std::move(out));
 }
 
+struct FlatGridHpFeature {
+    int w = 0;
+    int h = 0;
+    std::vector<float> f1;
+    int w2 = 0;
+    int h2 = 0;
+    std::vector<float> f2;
+    bool valid() const {
+        return w >= 64 && h >= 48 && w2 >= 32 && h2 >= 24 &&
+               f1.size() == static_cast<std::size_t>(w * h) &&
+               f2.size() == static_cast<std::size_t>(w2 * h2);
+    }
+};
+
+// 高通无 HUD 特征图（避开左缩放条、右标题栏及底左「友邻/设施/房屋」页签 y>=0.634）：
+// 先将原始亮度+绿色色度图下采样到 2x，再分别在 2x（9x9 盒滤）与 1x（15x15 盒滤）上做高通，
+// 既彻底抹除屏幕空间暗角/光照渐变，又避免对零均值高通图做低通下采样导致 1px 绿网信号抵消。
+Rect compute_flat_grid_inner_roi(int fw, int fh, const Rect& safe_crop) {
+    const int inner_x0 = std::max(safe_crop.x + 12, static_cast<int>(std::lround(fw * 0.090)));
+    const int inner_x1 = std::min(safe_crop.right() - 12, static_cast<int>(std::lround(fw * 0.875)));
+    const int inner_y0 = std::max(safe_crop.y + 10, static_cast<int>(std::lround(fh * 0.115)));
+    const int inner_y1 = std::min(safe_crop.bottom() - 10, static_cast<int>(std::lround(fh * 0.610)));
+    return Rect{inner_x0, inner_y0, std::max(0, inner_x1 - inner_x0),
+                std::max(0, inner_y1 - inner_y0)}
+        .clamped(fw, fh);
+}
+
+void compute_box_highpass(const std::vector<float>& raw, int w, int h, int rad, std::vector<float>& out_hp) {
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> tmp(n, 0.0f);
+    std::vector<float> pref(static_cast<std::size_t>(std::max(w, h) + 1), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const float* rr = raw.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        float* tr = tmp.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        pref[0] = 0.0f;
+        for (int x = 0; x < w; ++x) pref[static_cast<std::size_t>(x + 1)] = pref[static_cast<std::size_t>(x)] + rr[x];
+        for (int x = 0; x < w; ++x) {
+            const int x0 = std::max(0, x - rad);
+            const int x1 = std::min(w - 1, x + rad);
+            tr[x] = (pref[static_cast<std::size_t>(x1 + 1)] - pref[static_cast<std::size_t>(x0)]) /
+                    static_cast<float>(x1 - x0 + 1);
+        }
+    }
+    out_hp.assign(n, 0.0f);
+    for (int x = 0; x < w; ++x) {
+        pref[0] = 0.0f;
+        for (int y = 0; y < h; ++y) {
+            pref[static_cast<std::size_t>(y + 1)] =
+                pref[static_cast<std::size_t>(y)] + tmp[static_cast<std::size_t>(y * w + x)];
+        }
+        for (int y = 0; y < h; ++y) {
+            const int y0 = std::max(0, y - rad);
+            const int y1 = std::min(h - 1, y + rad);
+            const float blur_v =
+                (pref[static_cast<std::size_t>(y1 + 1)] - pref[static_cast<std::size_t>(y0)]) /
+                static_cast<float>(y1 - y0 + 1);
+            const std::size_t idx = static_cast<std::size_t>(y * w + x);
+            out_hp[idx] = raw[idx] - blur_v;
+        }
+    }
+}
+
+FlatGridHpFeature make_flat_grid_hp_feature(const ImageView& frame_full, const Rect& inner_roi) {
+    FlatGridHpFeature out_f{};
+    if (frame_full.empty() || inner_roi.w < 64 || inner_roi.h < 48 ||
+        inner_roi.right() > frame_full.width() || inner_roi.bottom() > frame_full.height()) {
+        return out_f;
+    }
+    const int iw = inner_roi.w;
+    const int ih = inner_roi.h;
+    const std::size_t n1 = static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih);
+    std::vector<float> raw1(n1, 0.0f);
+    const int ch = frame_full.channels();
+    for (int y = 0; y < ih; ++y) {
+        const std::uint8_t* src = frame_full.row(inner_roi.y + y) + inner_roi.x * ch;
+        float* dst = raw1.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(iw);
+        if (ch >= 3) {
+            for (int x = 0; x < iw; ++x) {
+                const float b = static_cast<float>(src[x * ch + 0]);
+                const float g = static_cast<float>(src[x * ch + 1]);
+                const float r = static_cast<float>(src[x * ch + 2]);
+                const float gray = 0.114f * b + 0.587f * g + 0.299f * r;
+                const float chroma = g - 0.5f * (r + b);
+                dst[x] = gray + 1.2f * chroma;
+            }
+        } else {
+            for (int x = 0; x < iw; ++x) dst[x] = static_cast<float>(src[x]);
+        }
+    }
+    const int w2 = iw / 2;
+    const int h2 = ih / 2;
+    std::vector<float> raw2(static_cast<std::size_t>(w2) * static_cast<std::size_t>(h2), 0.0f);
+    for (int y = 0; y < h2; ++y) {
+        const float* r0 = raw1.data() + static_cast<std::size_t>((y * 2) * iw);
+        const float* r1 = raw1.data() + static_cast<std::size_t>((y * 2 + 1) * iw);
+        float* dr = raw2.data() + static_cast<std::size_t>(y * w2);
+        for (int x = 0; x < w2; ++x) {
+            dr[x] = 0.25f * (r0[x * 2] + r0[x * 2 + 1] + r1[x * 2] + r1[x * 2 + 1]);
+        }
+    }
+    out_f.w = iw;
+    out_f.h = ih;
+    out_f.w2 = w2;
+    out_f.h2 = h2;
+    compute_box_highpass(raw1, iw, ih, 7, out_f.f1);
+    compute_box_highpass(raw2, w2, h2, 4, out_f.f2);
+    return out_f;
+}
+
+bool measure_flat_grid_step_translation(const FlatGridHpFeature& prev_hp,
+                                        const FlatGridHpFeature& cur_hp,
+                                        int dr,
+                                        int dc,
+                                        double nom_step_x,
+                                        double nom_step_y,
+                                        double exp_dx,
+                                        double exp_dy,
+                                        bool allow_partial,
+                                        std::optional<double> wall_target_dx,
+                                        double& out_dx,
+                                        double& out_dy,
+                                        double& out_ncc) {
+    out_dx = 0.0;
+    out_dy = 0.0;
+    out_ncc = 0.0;
+    if (!prev_hp.valid() || !cur_hp.valid() || prev_hp.w != cur_hp.w || prev_hp.h != cur_hp.h) {
+        return false;
+    }
+    auto zncc_search_f = [&](const std::vector<float>& ref_f,
+                             const std::vector<float>& cur_f,
+                             int rw,
+                             int rh,
+                             int tx,
+                             int ty,
+                             int tw_p,
+                             int th_p,
+                             int dx_lo,
+                             int dx_hi,
+                             int dy_lo,
+                             int dy_hi,
+                             int dx_step,
+                             int dy_step,
+                             int pix_step,
+                             double prior_x,
+                             double prior_y,
+                             double prior_scale,
+                             double prior_weight,
+                             int& best_dx,
+                             int& best_dy,
+                             double& best_sc) -> bool {
+        if (tw_p < 16 || th_p < 14) return false;
+        double sum_t = 0.0, sum_t2 = 0.0;
+        int cnt = 0;
+        for (int y = 0; y < th_p; y += pix_step) {
+            const float* cr = cur_f.data() + static_cast<std::size_t>((ty + y) * rw);
+            for (int x = 0; x < tw_p; x += pix_step) {
+                const double v = static_cast<double>(cr[tx + x]);
+                sum_t += v;
+                sum_t2 += v * v;
+                ++cnt;
+            }
+        }
+        if (cnt < 25) return false;
+        const double inv_n = 1.0 / static_cast<double>(cnt);
+        const double mean_t = sum_t * inv_n;
+        const double var_t = sum_t2 - sum_t * mean_t;
+        if (var_t <= 0.5 * static_cast<double>(cnt)) return false;
+        const double std_t = std::sqrt(var_t);
+
+        best_sc = -1.0;
+        double best_rank = -1e9;
+        bool found = false;
+        for (int dy = dy_lo; dy <= dy_hi; dy += dy_step) {
+            const int ry0 = ty + dy;
+            if (ry0 < 0 || ry0 + th_p > rh) continue;
+            for (int dx = dx_lo; dx <= dx_hi; dx += dx_step) {
+                const int rx0 = tx + dx;
+                if (rx0 < 0 || rx0 + tw_p > rw) continue;
+                double sum_r = 0.0, sum_r2 = 0.0, sum_rt = 0.0;
+                for (int y = 0; y < th_p; y += pix_step) {
+                    const float* rr = ref_f.data() + static_cast<std::size_t>((ry0 + y) * rw);
+                    const float* cr = cur_f.data() + static_cast<std::size_t>((ty + y) * rw);
+                    for (int x = 0; x < tw_p; x += pix_step) {
+                        const double rv = static_cast<double>(rr[rx0 + x]);
+                        const double tv = static_cast<double>(cr[tx + x]);
+                        sum_r += rv;
+                        sum_r2 += rv * rv;
+                        sum_rt += rv * tv;
+                    }
+                }
+                const double var_r = sum_r2 - (sum_r * sum_r) * inv_n;
+                if (var_r <= 0.5 * static_cast<double>(cnt)) continue;
+                const double cov = sum_rt - (sum_r * sum_t) * inv_n;
+                const double sc = cov / (std::sqrt(var_r) * std_t);
+                double rank = sc;
+                if (prior_weight > 0.0 && prior_scale > 1.0) {
+                    const double dist = std::hypot(static_cast<double>(dx) - prior_x,
+                                                   static_cast<double>(dy) - prior_y);
+                    rank -= prior_weight * std::min(1.5, dist / prior_scale);
+                }
+                if (rank > best_rank) {
+                    best_rank = rank;
+                    best_sc = sc;
+                    best_dx = dx;
+                    best_dy = dy;
+                    found = true;
+                }
+            }
+        }
+        return found;
+    };
+
+    const double max_x_d = std::max(nom_step_x, std::abs(exp_dx)) * 1.22 + 16.0;
+    const double max_y_d = std::max(nom_step_y, std::abs(exp_dy)) * 1.25 + 16.0;
+    const int max_x = std::min(prev_hp.w - 32, static_cast<int>(std::lround(max_x_d)));
+    const int max_y = std::min(prev_hp.h - 24, static_cast<int>(std::lround(max_y_d)));
+    const int min_x = allow_partial ? 10 : std::max(10, static_cast<int>(std::lround(std::abs(exp_dx) * 0.62)));
+    const int min_y = allow_partial ? 10 : std::max(10, static_cast<int>(std::lround(std::abs(exp_dy) * 0.62)));
+
+    int dx_lo1 = -20, dx_hi1 = 20, dy_lo1 = -20, dy_hi1 = 20;
+    double prior_x1 = exp_dx;
+    double prior_y1 = exp_dy;
+    if (wall_target_dx.has_value() && dc != 0) {
+        const int wt = static_cast<int>(std::lround(*wall_target_dx));
+        if (dc > 0) {
+            dx_lo1 = std::max(10, wt - 96);
+            dx_hi1 = std::min(max_x, std::max(dx_lo1 + 24, wt + 96));
+        } else {
+            dx_hi1 = std::min(-10, wt + 96);
+            dx_lo1 = std::max(-max_x, std::min(dx_hi1 - 24, wt - 96));
+        }
+        prior_x1 = *wall_target_dx;
+        prior_y1 = 0.0;
+    } else {
+        if (dc > 0) {
+            dx_lo1 = std::min(min_x, max_x - 16);
+            dx_hi1 = max_x;
+        } else if (dc < 0) {
+            dx_lo1 = -max_x;
+            dx_hi1 = -std::min(min_x, max_x - 16);
+        }
+        if (dr < 0) {
+            dy_lo1 = -max_y;
+            dy_hi1 = -std::min(min_y, max_y - 12);
+        } else if (dr > 0) {
+            dy_lo1 = std::min(min_y, max_y - 12);
+            dy_hi1 = max_y;
+        }
+    }
+
+    const int dx_lo2 = static_cast<int>(std::floor(dx_lo1 * 0.5));
+    const int dx_hi2 = static_cast<int>(std::ceil(dx_hi1 * 0.5));
+    const int dy_lo2 = static_cast<int>(std::floor(dy_lo1 * 0.5));
+    const int dy_hi2 = static_cast<int>(std::ceil(dy_hi1 * 0.5));
+
+    const int pad_l2 = std::max(0, -dx_lo2) + 2;
+    const int pad_r2 = std::max(0, dx_hi2) + 2;
+    const int pad_t2 = std::max(0, -dy_lo2) + 2;
+    const int pad_b2 = std::max(0, dy_hi2) + 2;
+    const int tx2 = std::clamp(pad_l2, 0, std::max(0, prev_hp.w2 - 20));
+    const int ty2 = std::clamp(pad_t2, 0, std::max(0, prev_hp.h2 - 16));
+    const int tw2 = std::max(18, prev_hp.w2 - tx2 - pad_r2);
+    const int th2 = std::max(16, prev_hp.h2 - ty2 - pad_b2);
+    if (tx2 + tw2 > prev_hp.w2 || ty2 + th2 > prev_hp.h2) return false;
+
+    // 2x 高通主搜：沿主轴步进 1px（绝不跨过 1px 绿网细峰）、垂直副轴步进 2px、像素步进 2px，
+    // 兼顾毫秒级耗时与完整保留高通绿网边缘，随后在 2x/1x 全像素精化到单像素。
+    int bdx2 = 0, bdy2 = 0;
+    double sc2_coarse = 0.0;
+    const int main_dx_step = (dc != 0) ? 1 : 2;
+    const int main_dy_step = (dr != 0) ? 1 : 2;
+    const double pscale2 = std::max(16.0, (dc != 0 ? nom_step_x : nom_step_y) * 0.5);
+    if (!zncc_search_f(prev_hp.f2, cur_hp.f2, prev_hp.w2, prev_hp.h2,
+                       tx2, ty2, tw2, th2,
+                       dx_lo2, dx_hi2, dy_lo2, dy_hi2,
+                       main_dx_step, main_dy_step, /*pix_step=*/2,
+                       prior_x1 * 0.5, prior_y1 * 0.5, pscale2, 0.05,
+                       bdx2, bdy2, sc2_coarse) ||
+        sc2_coarse < 0.22) {
+        return false;
+    }
+
+    int rdx2 = bdx2;
+    int rdy2 = bdy2;
+    double sc2 = sc2_coarse;
+    if (!zncc_search_f(prev_hp.f2, cur_hp.f2, prev_hp.w2, prev_hp.h2,
+                       tx2, ty2, tw2, th2,
+                       std::max(dx_lo2, bdx2 - 3), std::min(dx_hi2, bdx2 + 3),
+                       std::max(dy_lo2, bdy2 - 3), std::min(dy_hi2, bdy2 + 3),
+                       1, 1, /*pix_step=*/1,
+                       0.0, 0.0, 1.0, 0.0, rdx2, rdy2, sc2) ||
+        sc2 < 0.25) {
+        return false;
+    }
+
+    const int tx1 = tx2 * 2;
+    const int ty1 = ty2 * 2;
+    const int tw1 = std::min(tw2 * 2, prev_hp.w - tx1);
+    const int th1 = std::min(th2 * 2, prev_hp.h - ty1);
+    int fdx1 = rdx2 * 2;
+    int fdy1 = rdy2 * 2;
+    double fsc1 = sc2;
+    if (zncc_search_f(prev_hp.f1, cur_hp.f1, prev_hp.w, prev_hp.h,
+                      tx1, ty1, tw1, th1,
+                      std::max(dx_lo1, fdx1 - 3), std::min(dx_hi1, fdx1 + 3),
+                      std::max(dy_lo1, fdy1 - 3), std::min(dy_hi1, fdy1 + 3),
+                      1, 1, /*pix_step=*/1,
+                      0.0, 0.0, 1.0, 0.0, fdx1, fdy1, fsc1) &&
+        fsc1 >= 0.28) {
+        out_dx = static_cast<double>(fdx1);
+        out_dy = static_cast<double>(fdy1);
+        out_ncc = fsc1;
+        return true;
+    }
+    out_dx = static_cast<double>(rdx2 * 2);
+    out_dy = static_cast<double>(rdy2 * 2);
+    out_ncc = sc2;
+    return sc2 >= 0.28;
+}
+
 // PR #54 / BPP Tier-A 最大放大 '+' 网格全边界无残缺逐格扫图：
 // 严格对齐 BetterPetitPlanet MapScannerService::RunLiveScanAsync：
 // 1) 严禁凭单帧海湾水占比提前停扫（否则遇海湾/半岛凹陷会漏扫整片外侧区块，导致上下左右残缺）；
@@ -673,11 +1004,17 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
 
-    // 保留 >=50% 安全裁剪区高重叠度，确保相邻两格共享 1~2 条完整 16x16 绿色区域负荷网格线且不漏边。
+    // 每次仅移动约 1 个区块（水平 ~1.0 区块 / 约 76% 高重叠、垂直 ~0.68 区块 / 约 70% 高重叠），
+    // 确保即便跨越大片白雪中心广场每对相邻帧也共享 3+ 个区块的岸线/建筑特征，并逐帧实测记录每块精确画布坐标。
     const int cx = safe_crop.x + safe_crop.w / 2;
     const int cy = safe_crop.y + safe_crop.h / 2;
-    const int half_h = std::max(28, static_cast<int>(std::lround(safe_crop.w * 0.24)));
-    const int half_v = std::max(24, static_cast<int>(std::lround(safe_crop.h * 0.26)));
+    const int half_h = std::max(24, static_cast<int>(std::lround(safe_crop.w * 0.135)));
+    const int half_v = std::max(20, static_cast<int>(std::lround(safe_crop.h * 0.165)));
+    out.nominal_step_x_px = static_cast<double>(2 * half_h);
+    out.nominal_step_y_px = static_cast<double>(2 * half_v);
+    out.serpentine_sweep = true;
+
+    const Rect inner_roi = compute_flat_grid_inner_roi(fw, fh, safe_crop);
 
     // 对齐 BPP MapUiInspector::IsStalled：1/8 面积下采样压制海浪/雪花粒子，mean <= 3.0 且 P75 <= 2.0 判为相机触界停滞。
     auto is_flat_stalled = [&](const ImageView& a, const ImageView& b) -> bool {
@@ -701,10 +1038,11 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         }
         if (diffs.empty()) return false;
         const double mean_d = static_cast<double>(sum) / static_cast<double>(diffs.size());
-        if (mean_d > 3.0) return false;
+        if (mean_d > 4.5) return false;
         const std::size_t p75_idx = (diffs.size() * 3u) / 4u;
         std::nth_element(diffs.begin(), diffs.begin() + static_cast<std::ptrdiff_t>(p75_idx), diffs.end());
-        return diffs[p75_idx] <= 2;
+        // 海浪闪光/落雪粒子可能把均差抬到 3.0~4.5，但触界时 >=75% 降采样像素仍保持 <=1 灰阶。
+        return diffs[p75_idx] <= (mean_d <= 3.0 ? 2 : 1);
     };
 
     // 视角向 dr(+1=南/-1=北), dc(+1=东/-1=西) 移动一步：手指反向无惯性拖动（终点已含 80ms 驻留消惯性）。
@@ -715,17 +1053,17 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         const int x1 = std::clamp(cx - dc * hh, safe_crop.x + 8, safe_crop.right() - 8);
         const int y0 = std::clamp(cy + dr * hv, safe_crop.y + 8, safe_crop.bottom() - 8);
         const int y1 = std::clamp(cy - dr * hv, safe_crop.y + 8, safe_crop.bottom() - 8);
-        swipe_map_no_inertia(ctx, x0, y0, x1, y1, 210);
-        sleep_interruptible(ctx, 0.14);
+        swipe_map_no_inertia(ctx, x0, y0, x1, y1, (scale_mult > 1.2) ? 210 : 170);
+        sleep_interruptible(ctx, (scale_mult > 1.2) ? 0.14 : 0.11);
     };
 
-    // 1. 归位西南角 (SW)：大步幅 (1.45x) 连续推至南物理边界与西物理边界（连续 2 次停滞确认触底，绝不半途停在海湾）。
+    // 1. 归位西南角 (SW)：大步幅 (2.1x) 连续推至南物理边界与西物理边界（连续 2 次停滞确认触底，绝不半途停在海湾）。
     Image cur = out.center_frame;
     {
         int south_stalls = 0;
         for (int i = 0; i < std::max(14, max_rows) && !ctx.should_stop(); ++i) {
             const Image prev = cur;
-            pan_cell(+1, 0, 1.45);
+            pan_cell(+1, 0, 2.1);
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) break;
             cur = std::move(cap.value);
@@ -738,7 +1076,7 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         int west_stalls = 0;
         for (int i = 0; i < std::max(14, max_cols) && !ctx.should_stop(); ++i) {
             const Image prev = cur;
-            pan_cell(0, -1, 1.45);
+            pan_cell(0, -1, 2.1);
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) break;
             cur = std::move(cap.value);
@@ -750,10 +1088,19 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         }
     }
 
-    // 2. 从真实西南角锚点起步蛇形逐行向北逐格拍摄，每行均扫至东/西物理止点，直至北物理止点（连续 2 次停滞确认）。
+    // 2. 从真实西南角锚点起步蛇形逐行向北逐格拍摄，每步实测并记录精确画布像素坐标，直至北物理止点。
     int cur_c = 0;
     int min_c = 0, max_c = 0;
     int max_south_r = 0;
+    double cur_x_px = 0.0;
+    double cur_y_px = 0.0;
+    std::vector<double> step_x_hist;
+    std::vector<double> step_y_hist;
+    auto median_step = [](std::vector<double> v, double fb) -> double {
+        if (v.empty()) return fb;
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2u];
+    };
     const FullOcrCallback empty_full_cb{};
 
     auto record_cell = [&](int r_from_south, int c, const Image& img) {
@@ -768,48 +1115,206 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         min_c = std::min(min_c, c);
         max_c = std::max(max_c, c);
         max_south_r = std::max(max_south_r, r_from_south);
-        out.tiles.push_back({img, c, r_from_south, player_mask_from_hit(ahit, fw, fh)});
+        StitchTileInput tile{};
+        tile.bgr = img;
+        tile.grid_col = c;
+        tile.grid_row = r_from_south;
+        tile.player_mask_rect = player_mask_from_hit(ahit, fw, fh);
+        tile.has_measured_pos = true;
+        tile.measured_x_px = cur_x_px;
+        tile.measured_y_px = cur_y_px;
+        out.tiles.push_back(std::move(tile));
     };
 
-    auto advance_checked = [&](int dr, int dc, Image& io_cur) -> bool {
+    std::vector<double> west_walls = {0.0}; // SW 归位起点必位于西物理边界
+    std::vector<double> east_walls;
+    FlatGridHpFeature cur_hp = make_flat_grid_hp_feature(cur.view(), inner_roi);
+
+    auto advance_checked = [&](int dr, int dc, Image& io_cur, FlatGridHpFeature& io_hp,
+                               FlatGridHpFeature& out_prev_hp, double& out_pre_x, double& out_pre_y,
+                               double& out_sdx, double& out_sdy, double& out_sncc, bool& out_measured_ok) -> bool {
         const Image ref = io_cur;
+        out_prev_hp = io_hp;
+        out_pre_x = cur_x_px;
+        out_pre_y = cur_y_px;
+        out_sdx = 0.0;
+        out_sdy = 0.0;
+        out_sncc = 0.0;
+        out_measured_ok = false;
         for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
             pan_cell(dr, dc, 1.0);
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) return false;
             io_cur = std::move(cap.value);
             if (!is_flat_stalled(ref.view(), io_cur.view())) {
+                io_hp = make_flat_grid_hp_feature(io_cur.view(), inner_roi);
+                const double exp_dx = static_cast<double>(dc) * median_step(step_x_hist, out.nominal_step_x_px * 0.92);
+                const double exp_dy = static_cast<double>(dr) * median_step(step_y_hist, out.nominal_step_y_px * 0.92);
+                // 先按内部满步（>=0.62*exp）测距杜绝纯海 1 区块周期混叠；若下一步撞墙停滞则自动回溯重测撞墙短步。
+                if (measure_flat_grid_step_translation(out_prev_hp, io_hp, dr, dc,
+                                                       out.nominal_step_x_px, out.nominal_step_y_px,
+                                                       exp_dx, exp_dy,
+                                                       /*allow_partial=*/false, std::nullopt,
+                                                       out_sdx, out_sdy, out_sncc)) {
+                    out_measured_ok = true;
+                } else {
+                    out_sdx = exp_dx;
+                    out_sdy = exp_dy;
+                }
+                cur_x_px += out_sdx;
+                cur_y_px += out_sdy;
                 return true;
             }
         }
         return false;
     };
 
+    bool has_last_v = false;
+    FlatGridHpFeature last_v_prev_hp{};
+    FlatGridHpFeature last_v_cur_hp{};
+    double last_v_dy_used = 0.0;
+    double last_v_dx_used = 0.0;
+    double last_v_ncc = 0.0;
+    bool last_v_measured_ok = false;
+    std::size_t row_start_tile_idx = 0;
+
     for (int r_s = 0; r_s < max_rows && !ctx.should_stop(); ++r_s) {
         const int dc = ((r_s % 2) == 0) ? +1 : -1;
+        row_start_tile_idx = out.tiles.size();
         record_cell(r_s, cur_c, cur);
 
+        bool has_last_h = false;
+        FlatGridHpFeature last_h_prev_hp{};
+        double last_h_pre_x = cur_x_px;
+        double last_h_pre_y = cur_y_px;
+        double last_h_sdx = 0.0;
+        double last_h_ncc = 0.0;
+        bool last_h_measured_ok = false;
+        std::size_t last_h_tile_idx = 0;
+
         for (int step = 1; step < max_cols && !ctx.should_stop(); ++step) {
-            if (!advance_checked(0, dc, cur)) {
+            FlatGridHpFeature step_prev_hp{};
+            double pre_x = 0.0, pre_y = 0.0, sdx = 0.0, sdy = 0.0, sncc = 0.0;
+            bool m_ok = false;
+            if (!advance_checked(0, dc, cur, cur_hp, step_prev_hp, pre_x, pre_y, sdx, sdy, sncc, m_ok)) {
+                // 下一步撞墙停滞：回溯把刚刚最后一步按「允许撞墙半步 + 已知对侧物理墙坐标先验」精确重测！
+                if (has_last_h) {
+                    const double exp_dx = static_cast<double>(dc) * median_step(step_x_hist, out.nominal_step_x_px * 0.92);
+                    std::optional<double> wall_dx;
+                    const double max_w = std::max(out.nominal_step_x_px, std::abs(exp_dx)) * 1.25 + 16.0;
+                    if (dc < 0 && !west_walls.empty()) {
+                        const double cand = median_step(west_walls, 0.0) - last_h_pre_x;
+                        if (cand >= -max_w && cand <= -8.0) wall_dx = cand;
+                    } else if (dc > 0 && !east_walls.empty()) {
+                        const double cand = median_step(east_walls, last_h_pre_x + exp_dx) - last_h_pre_x;
+                        if (cand >= 8.0 && cand <= max_w) wall_dx = cand;
+                    }
+                    double w_sdx = 0.0, w_sdy = 0.0, w_ncc = 0.0;
+                    if (measure_flat_grid_step_translation(last_h_prev_hp, cur_hp, 0, dc,
+                                                           out.nominal_step_x_px, out.nominal_step_y_px,
+                                                           exp_dx, 0.0,
+                                                           /*allow_partial=*/true, wall_dx,
+                                                           w_sdx, w_sdy, w_ncc)) {
+                        const bool is_short = std::abs(w_sdx) < std::abs(exp_dx) * 0.62;
+                        const bool accept = wall_dx.has_value() || !is_short || !last_h_measured_ok ||
+                                            (w_ncc >= last_h_ncc + 0.06);
+                        if (accept) {
+                            cur_x_px = last_h_pre_x + w_sdx;
+                            cur_y_px = last_h_pre_y + w_sdy;
+                            if (last_h_tile_idx < out.tiles.size()) {
+                                out.tiles[last_h_tile_idx].measured_x_px = cur_x_px;
+                                out.tiles[last_h_tile_idx].measured_y_px = cur_y_px;
+                            }
+                        }
+                    } else if (wall_dx.has_value()) {
+                        cur_x_px = last_h_pre_x + *wall_dx;
+                        cur_y_px = last_h_pre_y;
+                        if (last_h_tile_idx < out.tiles.size()) {
+                            out.tiles[last_h_tile_idx].measured_x_px = cur_x_px;
+                            out.tiles[last_h_tile_idx].measured_y_px = cur_y_px;
+                        }
+                    }
+                    if (dc > 0) east_walls.push_back(cur_x_px);
+                    else west_walls.push_back(cur_x_px);
+                }
                 break; // 连续 2 次确认抵达东/西物理边界
+            }
+            // 前一步已被确认是未撞墙内部步，安全纳入中位步距样本。
+            if (has_last_h && last_h_measured_ok) {
+                step_x_hist.push_back(std::abs(last_h_sdx));
             }
             cur_c += dc;
             record_cell(r_s, cur_c, cur);
+            has_last_h = true;
+            last_h_prev_hp = std::move(step_prev_hp);
+            last_h_pre_x = pre_x;
+            last_h_pre_y = pre_y;
+            last_h_sdx = sdx;
+            last_h_ncc = sncc;
+            last_h_measured_ok = m_ok;
+            last_h_tile_idx = out.tiles.size() - 1u;
         }
 
         if (r_s + 1 >= max_rows || ctx.should_stop()) break;
-        if (!advance_checked(-1, 0, cur)) {
+        FlatGridHpFeature v_prev_hp{};
+        double v_pre_x = 0.0, v_pre_y = 0.0, v_sdx = 0.0, v_sdy = 0.0, v_sncc = 0.0;
+        bool v_ok = false;
+        if (!advance_checked(-1, 0, cur, cur_hp, v_prev_hp, v_pre_x, v_pre_y, v_sdx, v_sdy, v_sncc, v_ok)) {
+            // 抵达北物理边界：仅当短步匹配显著高于原满步置信度（>= +0.08）时才采信北墙半步，
+            // 杜绝最北纯海行把真实满步误缩为假短步压塌北岸！
+            if (has_last_v) {
+                const double exp_dy = -median_step(step_y_hist, out.nominal_step_y_px * 0.92);
+                double w_dx = 0.0, w_dy = 0.0, w_ncc = 0.0;
+                if (measure_flat_grid_step_translation(last_v_prev_hp, last_v_cur_hp, -1, 0,
+                                                       out.nominal_step_x_px, out.nominal_step_y_px,
+                                                       0.0, exp_dy,
+                                                       /*allow_partial=*/true, std::nullopt,
+                                                       w_dx, w_dy, w_ncc)) {
+                    const bool is_short_v = std::abs(w_dy) < std::abs(exp_dy) * 0.62;
+                    if (!is_short_v || !last_v_measured_ok || (w_ncc >= last_v_ncc + 0.08)) {
+                        const double corr_x = w_dx - last_v_dx_used;
+                        const double corr_y = w_dy - last_v_dy_used;
+                        cur_x_px += corr_x;
+                        cur_y_px += corr_y;
+                        for (std::size_t ti = row_start_tile_idx; ti < out.tiles.size(); ++ti) {
+                            out.tiles[ti].measured_x_px += corr_x;
+                            out.tiles[ti].measured_y_px += corr_y;
+                        }
+                    }
+                }
+            }
             out.south_stop_reason = "north_physical_edge";
             break; // 连续 2 次确认抵达北物理边界，全岛 13x9 区块完整采集完毕
         }
+        if (has_last_v && last_v_measured_ok) {
+            step_y_hist.push_back(std::abs(last_v_dy_used));
+        }
+        has_last_v = true;
+        last_v_prev_hp = std::move(v_prev_hp);
+        last_v_cur_hp = cur_hp;
+        last_v_dx_used = v_sdx;
+        last_v_dy_used = v_sdy;
+        last_v_ncc = v_sncc;
+        last_v_measured_ok = v_ok;
     }
 
     if (ctx.should_stop()) {
         return Result<SweepCaptureResult>::failure("任务已停止");
     }
+    double min_mx = 0.0, min_my = 0.0;
+    if (!out.tiles.empty()) {
+        min_mx = out.tiles.front().measured_x_px;
+        min_my = out.tiles.front().measured_y_px;
+        for (const auto& t : out.tiles) {
+            min_mx = std::min(min_mx, t.measured_x_px);
+            min_my = std::min(min_my, t.measured_y_px);
+        }
+    }
     for (auto& t : out.tiles) {
         t.grid_row = max_south_r - t.grid_row; // 翻转为 0=最北行 .. R-1=最南行
         t.grid_col -= min_c;
+        t.measured_x_px -= min_mx;
+        t.measured_y_px -= min_my;
     }
     out.eff_rows = max_south_r + 1;
     out.eff_cols = max_c - min_c + 1;
@@ -1295,7 +1800,7 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
 
     calib.v_walk = v_walk;
     calib.v_sprint = sprint_measured ? v_sprint : std::clamp(v_walk * 1.45, v_walk, 12.0);
-    calib.v_slow_walk = slow_measured ? v_slow : std::clamp(v_walk * 0.55, 0.25, v_walk);
+    calib.v_slow_walk = slow_measured ? v_slow : std::clamp(v_walk * (0.80 / 2.895), 0.25, v_walk);
     calib.deg_per_camera_px = dpp_est;
     // 仅当步行/冲刺/慢走三段均取得真实有效实测且未中途停止时才置 speed_calibrated=true，绝不把合成倍率标成已标定。
     calib.speed_calibrated = (!ctx.should_stop() && walk_measured && sprint_measured && slow_measured);
@@ -1386,3 +1891,117 @@ Image align_panorama_to_prev_frame(const ImageView& prev_bgr,
 }
 
 } // namespace petit::nav::detail
+
+namespace petit::nav {
+
+void retrack_flat_grid_tiles_measured_pos(std::vector<StitchTileInput>& tiles,
+                                          double nominal_step_x_px,
+                                          double nominal_step_y_px) {
+    if (tiles.size() < 2u || tiles.front().bgr.empty()) return;
+    const int fw = tiles.front().bgr.width();
+    const int fh = tiles.front().bgr.height();
+    const FlatGridCropSpec crop_spec{};
+    const Rect safe_crop = crop_spec.resolve_crop(tiles.front().bgr.view());
+    const Rect inner_roi = detail::compute_flat_grid_inner_roi(fw, fh, safe_crop);
+    const double nom_x = (nominal_step_x_px > 16.0)
+                             ? nominal_step_x_px
+                             : static_cast<double>(2 * std::max(24, static_cast<int>(std::lround(safe_crop.w * 0.135))));
+    const double nom_y = (nominal_step_y_px > 16.0)
+                             ? nominal_step_y_px
+                             : static_cast<double>(2 * std::max(20, static_cast<int>(std::lround(safe_crop.h * 0.165))));
+
+    auto median_d = [](std::vector<double> v, double fb) -> double {
+        if (v.empty()) return fb;
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2u];
+    };
+
+    std::vector<detail::FlatGridHpFeature> hps;
+    hps.reserve(tiles.size());
+    for (const auto& t : tiles) {
+        hps.push_back(detail::make_flat_grid_hp_feature(t.bgr.view(), inner_roi));
+    }
+
+    double cx = 0.0, cy = 0.0;
+    std::vector<double> hx, hy;
+    std::vector<double> west_walls = {0.0};
+    std::vector<double> east_walls;
+    tiles[0].has_measured_pos = true;
+    tiles[0].measured_x_px = 0.0;
+    tiles[0].measured_y_px = 0.0;
+
+    for (std::size_t i = 1; i < tiles.size(); ++i) {
+        const int dr = tiles[i].grid_row - tiles[i - 1].grid_row;
+        const int dc = tiles[i].grid_col - tiles[i - 1].grid_col;
+        bool is_wall = (i + 1u == tiles.size());
+        if (!is_wall) {
+            if (dc != 0 && tiles[i + 1].grid_row != tiles[i].grid_row) is_wall = true;
+            if (dr != 0 && tiles[i].grid_row == 0) is_wall = true;
+        }
+        const double ex = static_cast<double>(dc) * median_d(hx, nom_x * 0.92);
+        const double ey = static_cast<double>(dr) * median_d(hy, nom_y * 0.92);
+        std::optional<double> wall_dx;
+        if (is_wall && dc != 0) {
+            const double max_w = std::max(nom_x, std::abs(ex)) * 1.25 + 16.0;
+            if (dc < 0 && !west_walls.empty()) {
+                const double cand = median_d(west_walls, 0.0) - cx;
+                if (cand >= -max_w && cand <= -8.0) wall_dx = cand;
+            } else if (dc > 0 && !east_walls.empty()) {
+                const double cand = median_d(east_walls, cx + ex) - cx;
+                if (cand >= 8.0 && cand <= max_w) wall_dx = cand;
+            }
+        }
+        double sdx = ex, sdy = ey, sncc = 0.0;
+        bool ok = detail::measure_flat_grid_step_translation(
+            hps[i - 1], hps[i], dr, dc, nom_x, nom_y, ex, ey,
+            /*allow_partial=*/false, std::nullopt, sdx, sdy, sncc);
+        if (is_wall) {
+            double w_dx = 0.0, w_dy = 0.0, w_ncc = 0.0;
+            if (detail::measure_flat_grid_step_translation(
+                    hps[i - 1], hps[i], dr, dc, nom_x, nom_y, ex, ey,
+                    /*allow_partial=*/true, wall_dx, w_dx, w_dy, w_ncc)) {
+                const bool is_short = (dc != 0) ? (std::abs(w_dx) < std::abs(ex) * 0.62)
+                                                : (std::abs(w_dy) < std::abs(ey) * 0.62);
+                const double gain_req = (dc != 0) ? 0.06 : 0.08;
+                if (wall_dx.has_value() || !is_short || !ok || (w_ncc >= sncc + gain_req)) {
+                    sdx = w_dx;
+                    sdy = w_dy;
+                    sncc = w_ncc;
+                    ok = true;
+                }
+            } else if (wall_dx.has_value()) {
+                sdx = *wall_dx;
+                sdy = 0.0;
+                ok = false;
+            }
+        }
+        if (!ok) {
+            sdx = wall_dx.value_or(ex);
+            sdy = ey;
+        }
+        cx += sdx;
+        cy += sdy;
+        if (!is_wall && ok) {
+            if (dc != 0) hx.push_back(std::abs(sdx));
+            if (dr != 0) hy.push_back(std::abs(sdy));
+        } else if (is_wall && dc != 0) {
+            if (dc > 0) east_walls.push_back(cx);
+            else west_walls.push_back(cx);
+        }
+        tiles[i].has_measured_pos = true;
+        tiles[i].measured_x_px = cx;
+        tiles[i].measured_y_px = cy;
+    }
+
+    double min_x = tiles[0].measured_x_px, min_y = tiles[0].measured_y_px;
+    for (const auto& t : tiles) {
+        min_x = std::min(min_x, t.measured_x_px);
+        min_y = std::min(min_y, t.measured_y_px);
+    }
+    for (auto& t : tiles) {
+        t.measured_x_px -= min_x;
+        t.measured_y_px -= min_y;
+    }
+}
+
+} // namespace petit::nav

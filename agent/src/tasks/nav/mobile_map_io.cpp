@@ -329,7 +329,34 @@ void close_wrong_fullscreen_page(TaskContext& ctx) {
 // 1) 点击 phone_button (62,34) 后必须校验手机菜单真正展开（复用 wait_phone_render / is_phone_menu_open）；
 // 2) 仅精确匹配独立「地图」应用标签并点击文字上方图标中心，严禁盲点旧兜底坐标 (410,405)；
 // 3) 点击后强制正向校验大地图已打开；若误入「指引」或其他非地图全屏页主动点右上 × 关闭并返回 false。严禁 keyevent 4！
-bool open_mobile_map(TaskContext& ctx, double settle_s) {
+// 从清晰的手机菜单顶栏（实测 720p box=[152,88,85,24]，置信度 ~0.999）读取本机昵称；
+// 严格避开上方时间与下方 UID，严禁将昵称写入日志。
+std::string try_extract_phone_profile_name(TaskContext& ctx, const ImageView& phone_frame) {
+    if (!ctx.ocr || !ctx.mapper || phone_frame.empty()) return {};
+    const Rect roi = petit::detail::map_720(*ctx.mapper, 130.0, 76.0, 260.0, 38.0)
+                         .clamped(phone_frame.width(), phone_frame.height());
+    if (roi.w < 12 || roi.h < 12) return {};
+    const auto hits = ctx.ocr->recognize(phone_frame, roi);
+    double best_score = -1.0;
+    std::string best_name;
+    for (const auto& h : hits) {
+        if (h.score < 0.90) continue;
+        if (h.text.find(':') != std::string::npos || h.text.find("UID") != std::string::npos ||
+            h.text.find("uid") != std::string::npos) {
+            continue;
+        }
+        const std::string cleaned = pl_detail::clean_name_token(h.text, {}, /*allow_single_char=*/true);
+        if (cleaned.empty() || cleaned.size() > 48u) continue;
+        if (h.score > best_score) {
+            best_score = h.score;
+            best_name = cleaned;
+        }
+    }
+    return best_name;
+}
+
+bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile_name) {
+    if (out_profile_name != nullptr) out_profile_name->clear();
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
 
     auto dismiss_phone_on_stop = [&]() {
@@ -406,14 +433,18 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         }
     }
 
+    Image phone_name_frame;
     auto capture_and_find_map_app = [&]() -> std::optional<OcrHit> {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return std::nullopt;
+        phone_name_frame = cap.value;
         return find_exact_map_app_hit(ctx, cap.value.view());
     };
 
     std::optional<OcrHit> map_hit =
-        !pre_frame.empty() ? find_exact_map_app_hit(ctx, pre_frame.view()) : capture_and_find_map_app();
+        !pre_frame.empty()
+            ? (phone_name_frame = pre_frame, find_exact_map_app_hit(ctx, pre_frame.view()))
+            : capture_and_find_map_app();
     if (ctx.should_stop()) {
         dismiss_phone_on_stop();
         return false;
@@ -454,6 +485,9 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         return false;
     }
 
+    if (out_profile_name != nullptr && !phone_name_frame.empty()) {
+        *out_profile_name = try_extract_phone_profile_name(ctx, phone_name_frame.view());
+    }
     const Point map_icon_pt = compute_map_app_icon_click_point(map_hit->box, *ctx.mapper);
     if (!ctx.touch->click(map_icon_pt.x, map_icon_pt.y)) {
         dismiss_phone_menu_if_open(ctx);
@@ -473,7 +507,7 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
     // 1) 室内暂不可用 / 呼叫救援弹窗 / 仍停留在手机菜单 / 误入「指引」等非地图全屏页 -> 主动安全退出并返回 false；
     // 2) 必须命中至少一项正向大地图特征才返回 true，绝不因 !is_idle_hud 假报成功。
     Image last_frame;
-    for (int poll = 0; poll < 3 && !ctx.should_stop(); ++poll) {
+    for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
         if (poll > 0) {
             sleep_interruptible(ctx, 0.45);
             if (ctx.should_stop()) {
@@ -667,6 +701,11 @@ bool close_mobile_map(TaskContext& ctx, double settle_s) {
         (void)ctx.touch->click(close_pt.x, close_pt.y);
         bool unused = false;
         poll_after_close(/*allow_retry=*/false, unused);
+    }
+    // 实机抓包证实：关图/退手机菜单后的 3D 视口渐隐阶段约 0.50s 会静默吞掉第一段转镜拖拽，
+    // 真实等待模式下额外等待 0.55s 确保主世界 3D 相机触控层完全接管后再返回。
+    if (base_wait_s >= 0.40 && !ctx.should_stop()) {
+        sleep_interruptible(ctx, 0.55);
     }
     return clicked;
 }
@@ -1049,10 +1088,11 @@ struct GridCamera {
     }
 };
 
-// Chroma is stable under the map's dark edge overlay. Pool over a small
-// footprint to suppress dashed grid lines and differences in resampling.
+// Chroma + luminance + spatial gradient magnitude features.
+// Every channel is matched strictly with zero-mean, unit-variance Pearson NCC so
+// day/night/sunset/overcast/snow shifts in brightness or color tint remain invariant.
 struct MapColor {
-    float u, v;
+    float u, v, l, g;
 };
 
 MapColor map_color(const ImageView& view, int x, int y, int r) {
@@ -1066,8 +1106,12 @@ MapColor map_color(const ImageView& view, int x, int y, int r) {
             red += p[2];
         }
     }
-    const float norm = 1.f / static_cast<float>(std::max(1, b + g + red));
-    return {static_cast<float>(b - g) * norm, static_cast<float>(red - g) * norm};
+    const float sum = static_cast<float>(std::max(1, b + g + red));
+    const float norm = 1.f / sum;
+    const float lum =
+        (0.114f * static_cast<float>(b) + 0.587f * static_cast<float>(g) + 0.299f * static_cast<float>(red)) /
+        (9.0f * 255.0f);
+    return {static_cast<float>(b - g) * norm, static_cast<float>(red - g) * norm, lum, 0.0f};
 }
 
 // A 16-cell lattice identifies only a phase. Fold ridges into one
@@ -1145,7 +1189,11 @@ std::pair<std::optional<double>, std::optional<double>> grid_phases(const ImageV
 }
 
 struct MapCorrelation {
+    // 严格零均值归一化（仿射光照不变）：彻底不依赖绝对亮度或绝对色度，
+    // 确保白天建图后在夜晚/黄昏/阴天/雪雾下全天候保持高相关性，同时以亮度+梯度结构分离平坦海滩与建筑广场。
     double u = 0, v = 0, p = 0, q = 0, aa = 0, bb = 0, ab = 0;
+    double la = 0, lb = 0, laa = 0, lbb = 0, lab = 0;
+    double ga = 0, gb = 0, gaa = 0, gbb = 0, gab = 0;
     int n = 0;
     void add(MapColor a, MapColor b) {
         ++n;
@@ -1156,15 +1204,51 @@ struct MapCorrelation {
         aa += a.u * a.u + a.v * a.v;
         bb += b.u * b.u + b.v * b.v;
         ab += a.u * b.u + a.v * b.v;
+        la += a.l;
+        lb += b.l;
+        laa += a.l * a.l;
+        lbb += b.l * b.l;
+        lab += a.l * b.l;
+        ga += a.g;
+        gb += b.g;
+        gaa += a.g * a.g;
+        gbb += b.g * b.g;
+        gab += a.g * b.g;
     }
     double score(int minimum) const {
         if (n < minimum)
             return -1;
-        const double va = aa - (u * u + v * v) / n;
-        const double vb = bb - (p * p + q * q) / n;
-        if (std::min(va, vb) < 0.001 * n)
+        const double inv_n = 1.0 / static_cast<double>(n);
+        const double va = aa - (u * u + v * v) * inv_n;
+        const double vb = bb - (p * p + q * q) * inv_n;
+        const double vla = laa - (la * la) * inv_n;
+        const double vlb = lbb - (lb * lb) * inv_n;
+        const double vga = gaa - (ga * ga) * inv_n;
+        const double vgb = gbb - (gb * gb) * inv_n;
+
+        const bool has_uv = (std::min(va, vb) >= 0.0006 * n);
+        const bool has_l = (std::min(vla, vlb) >= 0.0005 * n);
+        const bool has_g = (std::min(vga, vgb) >= 0.00005 * n);
+        // 平坦无纹理海面：色度与亮度方差均极低，严格拒绝作为锚点。
+        if (!has_uv && !has_l)
             return -1;
-        return (ab - (u * p + v * q) / n) / std::sqrt(va * vb);
+
+        const double ncc_uv = has_uv ? ((ab - (u * p + v * q) * inv_n) / std::sqrt(va * vb)) : 0.0;
+        const double ncc_l = has_l ? ((lab - (la * lb) * inv_n) / std::sqrt(vla * vlb)) : ncc_uv;
+        const double ncc_g = has_g ? ((gab - (ga * gb) * inv_n) / std::sqrt(vga * vgb)) : ncc_l;
+
+        if (has_uv && has_l) {
+            // 真机全天候实测（早->晚 5h 太阳投影大幅偏移）：严格零均值 0.78*ncc_uv + 0.22*ncc_l
+            // 既对昼夜/黄昏/阴天仿射光照严格不变、保留亮度对沙滩与广场的结构分离，又不因长阴影压低相关性。
+            return 0.78 * ncc_uv + 0.22 * ncc_l;
+        }
+        if (has_uv) {
+            return ncc_uv;
+        }
+        // 极低饱和度雪雾/暗夜海岸：色度方差不足但海陆明暗轮廓清晰时，退由零均值亮度+梯度接管。
+        if (std::min(vla, vlb) < 0.0012 * n)
+            return -1;
+        return has_g ? (0.85 * ncc_l + 0.15 * ncc_g) : ncc_l;
     }
 };
 
@@ -1172,6 +1256,7 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
                                                    const PlayerArrowHit& player,
                                                    const ImageView& pano,
                                                    const IslandMeta& meta,
+                                                   std::optional<Vec2d> predicted_pano_px,
                                                    double* score_out) {
     const auto& fit = meta.grid_projection;
     const int w = meta.grid_w, h = meta.grid_h;
@@ -1201,6 +1286,10 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
     std::vector<Sample> coarse, fine;
     const int nx = std::min(48, static_cast<int>(fit.crop_w * 8.0 / fit.pitch_x));
     const int ny = std::min(32, static_cast<int>(fit.crop_h * 8.0 / fit.pitch_y));
+    const int gw = 2 * nx + 1;
+    const int gh = 2 * ny + 1;
+    std::vector<MapColor> sample_grid(static_cast<std::size_t>(gw * gh));
+    std::vector<std::uint8_t> sample_valid(static_cast<std::size_t>(gw * gh), 0u);
     for (int y = -ny; y <= ny; ++y) {
         for (int x = -nx; x <= nx; ++x) {
             const auto src = camera.to_screen(x + 0.5, y + 0.5);
@@ -1216,7 +1305,25 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
             if (std::abs(src.x - player.foot_px.x) < 65 * scale &&
                 std::abs(src.y - player.foot_px.y) < 70 * scale)
                 continue;
-            const Sample s{x, y, map_color(frame, sx, sy, sr)};
+            const std::size_t gi = static_cast<std::size_t>((y + ny) * gw + (x + nx));
+            sample_grid[gi] = map_color(frame, sx, sy, sr);
+            sample_valid[gi] = 1u;
+        }
+    }
+    for (int y = -ny; y <= ny; ++y) {
+        for (int x = -nx; x <= nx; ++x) {
+            const std::size_t gi = static_cast<std::size_t>((y + ny) * gw + (x + nx));
+            if (!sample_valid[gi]) continue;
+            MapColor mc = sample_grid[gi];
+            const auto lum_at = [&](int qx, int qy) -> float {
+                if (qx < -nx || qx > nx || qy < -ny || qy > ny) return mc.l;
+                const std::size_t qi = static_cast<std::size_t>((qy + ny) * gw + (qx + nx));
+                return sample_valid[qi] ? sample_grid[qi].l : mc.l;
+            };
+            const float gx = lum_at(x + 1, y) - lum_at(x - 1, y);
+            const float gy = lum_at(x, y + 1) - lum_at(x, y - 1);
+            mc.g = std::hypot(gx, gy);
+            const Sample s{x, y, mc};
             fine.push_back(s);
             if (x % 2 == 0 && y % 2 == 0)
                 coarse.push_back(s);
@@ -1230,10 +1337,23 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
     std::vector<MapColor> atlas(static_cast<std::size_t>(w) * h);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
-            atlas[y * w + x] = map_color(pano,
-                                         static_cast<int>((x + 0.5) * cell),
-                                         static_cast<int>((y + 0.5) * cell),
-                                         radius);
+            atlas[static_cast<std::size_t>(y) * w + x] = map_color(pano,
+                                                                   static_cast<int>((x + 0.5) * cell),
+                                                                   static_cast<int>((y + 0.5) * cell),
+                                                                   radius);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float lx0 = (x > 0) ? atlas[static_cast<std::size_t>(y) * w + (x - 1)].l
+                                      : atlas[static_cast<std::size_t>(y) * w + x].l;
+            const float lx1 = (x + 1 < w) ? atlas[static_cast<std::size_t>(y) * w + (x + 1)].l
+                                          : atlas[static_cast<std::size_t>(y) * w + x].l;
+            const float ly0 = (y > 0) ? atlas[static_cast<std::size_t>(y - 1) * w + x].l
+                                      : atlas[static_cast<std::size_t>(y) * w + x].l;
+            const float ly1 = (y + 1 < h) ? atlas[static_cast<std::size_t>(y + 1) * w + x].l
+                                          : atlas[static_cast<std::size_t>(y) * w + x].l;
+            atlas[static_cast<std::size_t>(y) * w + x].g = std::hypot(lx1 - lx0, ly1 - ly0);
+        }
+    }
     struct Peak {
         int x, y;
         double score;
@@ -1253,7 +1373,7 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
                 for (const auto& s : coarse) {
                     const int xx = x + s.x, yy = y + s.y;
                     if (xx >= 0 && xx < w && yy >= 0 && yy < h)
-                        c.add(s.color, atlas[yy * w + xx]);
+                        c.add(s.color, atlas[static_cast<std::size_t>(yy) * w + xx]);
                 }
                 const double score = c.score(min_coarse);
                 if (score >= 0.55)
@@ -1269,12 +1389,61 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
         search(false);
     if (peaks.empty())
         return std::nullopt;
-    const Peak best = *std::max_element(
+    Peak best = *std::max_element(
         peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.score < b.score; });
+    std::vector<Peak> rivals;
     for (const auto& p : peaks) {
-        if (std::hypot(p.x - best.x, p.y - best.y) > 3.0 && p.score > best.score - 0.045)
-            return std::nullopt;
+        if (std::hypot(p.x - best.x, p.y - best.y) > 3.0 && p.score > best.score - 0.045) {
+            rivals.push_back(p);
+        }
     }
+    if (!rivals.empty()) {
+        // 多峰竞争（典型如对称海岸段）：仅当提供有效航位先验 predicted_pano_px 且唯一候选落入物理连续半径（<=20 格）、
+        // 其余竞争峰均远离（>=32 格）时才用连续性消歧；否则严格拒绝防误锚定。
+        bool disambiguated = false;
+        if (predicted_pano_px.has_value() &&
+            std::isfinite(predicted_pano_px->x) && std::isfinite(predicted_pano_px->y)) {
+            const Vec2d pred_t = meta.px_to_tile(predicted_pano_px->x, predicted_pano_px->y);
+            std::vector<Peak> cands = rivals;
+            cands.push_back(best);
+            std::optional<Peak> near_peak;
+            int near_cnt = 0;
+            bool other_too_close = false;
+            for (const auto& c : cands) {
+                const double d = std::hypot((c.x + foot.x) - pred_t.x, (c.y + foot.y) - pred_t.y);
+                if (d <= 20.0) {
+                    if (!near_peak.has_value() || std::hypot(c.x - near_peak->x, c.y - near_peak->y) > 3.0) {
+                        ++near_cnt;
+                    }
+                    if (!near_peak.has_value() || c.score > near_peak->score) {
+                        near_peak = c;
+                    }
+                } else if (d < 32.0) {
+                    other_too_close = true;
+                }
+            }
+            if (near_cnt == 1 && !other_too_close && near_peak.has_value()) {
+                best = *near_peak;
+                disambiguated = true;
+            }
+        }
+        if (!disambiguated) {
+            if (score_out) *score_out = -best.score; // 负值显式标记多峰竞争拒识，便于闭环日志区分低分与双峰冲突
+            return std::nullopt;
+        }
+    }
+
+    auto sample_pano_feat = [&](double tx, double ty) -> std::optional<MapColor> {
+        const int xx = static_cast<int>((tx + 0.5) * cell);
+        const int yy = static_cast<int>((ty + 0.5) * cell);
+        if (xx < radius || xx >= pano.width() - radius || yy < radius || yy >= pano.height() - radius)
+            return std::nullopt;
+        MapColor mc = map_color(pano, xx, yy, radius);
+        const int ix = std::clamp(static_cast<int>(std::floor(tx)), 0, w - 1);
+        const int iy = std::clamp(static_cast<int>(std::floor(ty)), 0, h - 1);
+        mc.g = atlas[static_cast<std::size_t>(iy) * w + ix].g;
+        return mc;
+    };
 
     Vec2d origin{static_cast<double>(best.x), static_cast<double>(best.y)};
     double best_score = -1;
@@ -1285,11 +1454,8 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
                 const Vec2d pos{base.x + i * step, base.y + j * step};
                 MapCorrelation c;
                 for (const auto& s : fine) {
-                    const int xx = static_cast<int>((pos.x + s.x + 0.5) * cell);
-                    const int yy = static_cast<int>((pos.y + s.y + 0.5) * cell);
-                    if (xx >= radius && xx < pano.width() - radius && yy >= radius &&
-                        yy < pano.height() - radius)
-                        c.add(s.color, map_color(pano, xx, yy, radius));
+                    if (const auto pf = sample_pano_feat(pos.x + s.x, pos.y + s.y); pf.has_value())
+                        c.add(s.color, *pf);
                 }
                 const double score = c.score(static_cast<int>(fine.size() * 0.60));
                 if (score > best_score) {
@@ -1298,7 +1464,11 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
                 }
             }
     }
-    if (best_score < 0.72)
+    if (score_out)
+        *score_out = best_score;
+    // 已通过前方严格唯一峰竞争门控（rivals 间距 >3 格且差值 <=0.045 必拒/消歧），
+    // 0.65 门槛足以拦掉所有平坦海面与误配准，同时兼容跨 5h 黄昏/暗夜长阴影下的真实配准（实测 0.67..0.93）。
+    if (best_score < 0.65)
         return std::nullopt;
     auto project = [&](Vec2d src) {
         const auto q = camera.from_screen(src);
@@ -1323,8 +1493,6 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
         const int y1 = static_cast<int>(std::ceil(br.y));
         out.bbox_px = Rect{x0, y0, x1 - x0, y1 - y0}.clamped(pano.width(), pano.height());
     }
-    if (score_out)
-        *score_out = best_score;
     return out;
 }
 
@@ -1352,7 +1520,7 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
         return std::nullopt;
     }
     if (meta.flat_max_zoom && meta.grid_projection.valid() && !meta.use_spherical_unwarp) {
-        return register_grid_player(frame_view, screen_hit, pano_bgr, meta, out_reg_ncc);
+        return register_grid_player(frame_view, screen_hit, pano_bgr, meta, predicted_pano_px, out_reg_ncc);
     }
     const int fw = frame_view.width();
     const int fh = frame_view.height();
@@ -1618,11 +1786,21 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                                                     bool assume_min_zoom,
                                                     double grace_s,
                                                     bool* out_map_opened,
-                                                    const ImageView& pano_bgr) {
+                                                    const ImageView& pano_bgr,
+                                                    std::string* out_confirmed_name) {
     if (out_map_opened != nullptr) *out_map_opened = false;
-    if (!open_mobile_map(ctx, 1.85)) return std::nullopt;
+    if (out_confirmed_name != nullptr) out_confirmed_name->clear();
+    std::string phone_profile_name;
+    if (!open_mobile_map(ctx, 1.85, &phone_profile_name)) return std::nullopt;
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
+
+    // 手机菜单顶栏高置信真名优先于可能被 M 图小字 OCR 污染的历史 self_player_name。
+    const std::string effective_name =
+        !phone_profile_name.empty() ? phone_profile_name : calib.self_player_name;
+    if (out_confirmed_name != nullptr && !phone_profile_name.empty()) {
+        *out_confirmed_name = phone_profile_name;
+    }
 
     // NAV-15 统一单调硬超时护栏（14s）：包住前置宽视野闭环搜索、最大放大与兜底螺旋搜索全程，
     // 同时严守 PR #54 先宽视野定位再最大放大次序！
@@ -1632,35 +1810,97 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     };
 
     const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
+    auto project_closed_result = [&](const MapPlayerLocateSummary& closed,
+                                     bool force_unverified_identity,
+                                     double* out_ncc = nullptr) -> std::optional<PlayerArrowHit> {
+        if (out_ncc != nullptr) *out_ncc = 0.0;
+        if (!closed.succeeded || !closed.detection.has_value() || closed.frame.empty()) {
+            return std::nullopt;
+        }
+        const auto& det = *closed.detection;
+        PlayerArrowHit ph{};
+        ph.foot_px = det.player_pos;
+        ph.centroid_px = det.orange_arrow.has_value() ? det.orange_arrow->centroid : det.player_pos;
+        ph.apex_px = det.orange_arrow.has_value() ? det.orange_arrow->tip : ph.centroid_px;
+        ph.yaw_deg = det.orange_arrow.has_value()
+                         ? normalize_angle_deg(det.orange_arrow->compass_heading_deg)
+                         : predicted_pose.yaw_deg;
+        ph.yaw_known = det.orange_arrow.has_value();
+        ph.confidence = det.confidence;
+        ph.area_px = det.orange_arrow.has_value() ? det.orange_arrow->area : 0;
+        ph.bbox_px = det.orange_arrow.has_value() ? det.orange_arrow->bbox : det.nameplate_bbox.value_or(Rect{});
+        ph.matched_name = det.name_text;
+        ph.tier = PlayerLocateTier::Arrow;
+        ph.identity_confirmed = force_unverified_identity ? false : det.identity_confirmed;
+        return project_map_hit_to_pano_px(closed.frame.view(), ph, pano_bgr, meta, pred_pano_px, out_ncc);
+    };
+
     if (meta.flat_max_zoom) {
         // PR #54 (commit 43f43a5)：先在默认宽视野下找到并居中角色，再连点 8 次 '+' 放大至最大平面倍率做二次微调与配准，
         // 彻底避免一开图先放大 8 档把视口缩成 1/12 全岛导致角色飞出屏幕盲搜超时！
-        const auto closed = locate_player_on_map_closed_loop(
-            ctx, calib.self_player_name, 14, /*ensure_map_open=*/false, /*close_on_finish=*/false,
-            /*enable_ocr=*/!calib.self_player_name.empty(), 0.24, /*zoom_max_after_found=*/true,
-            meta.display_name, reprobe_deadline);
-        if (closed.succeeded && closed.detection.has_value() && !closed.frame.empty()) {
-            const auto& det = *closed.detection;
-            PlayerArrowHit ph{};
-            ph.foot_px = det.player_pos;
-            ph.centroid_px = det.orange_arrow.has_value() ? det.orange_arrow->centroid : det.player_pos;
-            ph.apex_px = det.orange_arrow.has_value() ? det.orange_arrow->tip : ph.centroid_px;
-            ph.yaw_deg = det.orange_arrow.has_value()
-                             ? normalize_angle_deg(det.orange_arrow->compass_heading_deg)
-                             : predicted_pose.yaw_deg;
-            ph.yaw_known = det.orange_arrow.has_value();
-            ph.confidence = det.confidence;
-            ph.area_px = det.orange_arrow.has_value() ? det.orange_arrow->area : 0;
-            ph.bbox_px = det.orange_arrow.has_value() ? det.orange_arrow->bbox : det.nameplate_bbox.value_or(Rect{});
-            ph.matched_name = det.name_text;
-            ph.tier = PlayerLocateTier::Arrow;
-            ph.identity_confirmed = det.identity_confirmed;
-            if (auto proj = project_map_hit_to_pano_px(closed.frame.view(), ph, pano_bgr, meta, pred_pano_px);
-                proj.has_value()) {
-                return proj;
+        const double closed_dl =
+            (!effective_name.empty() && ctx.clock != nullptr)
+                ? std::min(reprobe_deadline, ctx.clock->now_s() + 11.5)
+                : reprobe_deadline;
+        auto closed = locate_player_on_map_closed_loop(
+            ctx, effective_name, 14, /*ensure_map_open=*/false, /*close_on_finish=*/false,
+            /*enable_ocr=*/!effective_name.empty(), 0.24, /*zoom_max_after_found=*/true,
+            meta.display_name, closed_dl);
+        double reg_ncc = 0.0;
+        if (auto proj = project_closed_result(closed, /*force_unverified_identity=*/false, &reg_ncc); proj.has_value()) {
+            const Vec2d pt = meta.px_to_tile(proj->foot_px.x, proj->foot_px.y);
+            PETIT_DBG_LOG(ctx, "[REPROBE] closed_ok pans=" + std::to_string(closed.pan_steps) +
+                                   " s=" + std::to_string(closed.elapsed_seconds) +
+                                   " ncc=" + std::to_string(reg_ncc) +
+                                   " tile=(" + std::to_string(pt.x) + "," + std::to_string(pt.y) + ")" +
+                                   " yaw=" + std::to_string(proj->yaw_deg) +
+                                   " msg=" + closed.message);
+            return proj;
+        }
+        PETIT_DBG_LOG(ctx, "[REPROBE] closed_miss succ=" + std::to_string(closed.succeeded ? 1 : 0) +
+                               " state=" + std::to_string(static_cast<int>(closed.final_state)) +
+                               " pans=" + std::to_string(closed.pan_steps) +
+                               " s=" + std::to_string(closed.elapsed_seconds) +
+                               " ncc=" + std::to_string(reg_ncc) +
+                               " msg=" + closed.message +
+                               " phone_name=" + std::to_string(phone_profile_name.empty() ? 0 : 1));
+        // 单人岛容错：无论名字来自历史缓存还是手机顶栏，若单帧 M 图小字 OCR 认歪导致严格匹配失败，
+        // 仅在末帧确认为唯一单候选（严防多人误锁他人）时退避到匿名几何闭环，且强制标记 identity_confirmed=false。
+        if (!effective_name.empty() && !timed_out() && !closed.frame.empty()) {
+            const auto anon_check = locate_map_player(
+                closed.frame.view(), {}, {}, /*enable_global_fallback=*/true, std::nullopt, meta.display_name);
+            PETIT_DBG_LOG(ctx, "[REPROBE] anon_check dets=" + std::to_string(anon_check.all_detections.size()));
+            if (anon_check.all_detections.size() == 1u) {
+                const double fb_deadline =
+                    ctx.clock ? std::min(reprobe_deadline, ctx.clock->now_s() + 6.0) : reprobe_deadline;
+                const auto closed_fb = locate_player_on_map_closed_loop(
+                    ctx, {}, 10, /*ensure_map_open=*/false, /*close_on_finish=*/false,
+                    /*enable_ocr=*/false, 0.24, /*zoom_max_after_found=*/true,
+                    meta.display_name, fb_deadline);
+                if (closed_fb.succeeded && !closed_fb.frame.empty()) {
+                    const auto anon_after = locate_map_player(
+                        closed_fb.frame.view(), {}, {}, /*enable_global_fallback=*/true, std::nullopt, meta.display_name);
+                    double fb_ncc = 0.0;
+                    if (anon_after.all_detections.size() <= 1u) {
+                        if (auto proj_fb = project_closed_result(closed_fb, /*force_unverified_identity=*/true, &fb_ncc);
+                            proj_fb.has_value()) {
+                            PETIT_DBG_LOG(ctx, "[REPROBE] anon_ok pans=" + std::to_string(closed_fb.pan_steps) +
+                                                   " s=" + std::to_string(closed_fb.elapsed_seconds) +
+                                                   " ncc=" + std::to_string(fb_ncc));
+                            return proj_fb;
+                        }
+                    }
+                    PETIT_DBG_LOG(ctx, "[REPROBE] anon_miss dets_after=" + std::to_string(anon_after.all_detections.size()) +
+                                           " ncc=" + std::to_string(fb_ncc));
+                }
             }
         }
-        if (timed_out()) return std::nullopt;
+        if (timed_out() ||
+            (closed.final_state == MapPlayerLocateState::NotFound &&
+             (closed.pan_steps >= 10 || closed.message == "sweep_all_stalled"))) {
+            PETIT_DBG_LOG(ctx, timed_out() ? "[REPROBE] timeout_exit" : "[REPROBE] sweep_not_found_exit");
+            return std::nullopt;
+        }
         if (!ensure_max_map_zoom(ctx, reprobe_deadline) || timed_out()) return std::nullopt;
     } else {
         if (timed_out()) return std::nullopt;
@@ -1684,7 +1924,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         const std::optional<Vec2d> screen_pred =
             same_frame_space ? std::optional<Vec2d>(pred_pano_px) : std::nullopt;
         auto res = locate_player_adaptive(cap.value.view(), name_cb, full_cb,
-                                          calib.self_player_name, meta.display_name,
+                                          effective_name, meta.display_name,
                                           calib.arrow_foot_offset_px, screen_pred);
         return {std::move(res), std::move(cap.value)};
     };
@@ -1736,7 +1976,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         if (r.identity_match_index.has_value() && *r.identity_match_index < r.offscreen_hits.size()) {
             return r.offscreen_hits[*r.identity_match_index].dir_xy;
         }
-        if (!calib.self_player_name.empty()) {
+        if (!effective_name.empty()) {
             if (r.offscreen_hits.size() != 1u || !r.offscreen_hits.front().matched_name.empty()) {
                 return std::nullopt;
             }
@@ -1816,8 +2056,8 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
 
     // 名字导向搜索（兼容 1 字超短昵称 Issue #5 与 1600x720 去黑边活跃视口）：
     // 把边框附近的名字拖到 16:9 视口内侧中央，露出下方的棕色角色小方块与箭头方向。
-    if (!calib.self_player_name.empty() && full_cb && fw > 0 && fh > 0) {
-        const std::string want = pl_detail::clean_name_token(calib.self_player_name, {}, /*allow_single_char=*/true);
+    if (!effective_name.empty() && full_cb && fw > 0 && fh > 0) {
+        const std::string want = pl_detail::clean_name_token(effective_name, {}, /*allow_single_char=*/true);
         for (int step = 0; step < 8 && !want.empty() && !timed_out(); ++step) {
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) break;

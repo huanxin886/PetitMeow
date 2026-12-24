@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,6 +44,7 @@ import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaPiIcon
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.options.isInitStartPointOption
 import com.aliothmoon.maafw.ui.options.keyboardType
 import com.aliothmoon.maafw.ui.options.visualTransformation
 
@@ -80,7 +84,9 @@ private fun OverlayOptionItem(
             OptionKind.Checkbox -> OverlayCheckboxCasesEditor(option, locked, onSetOption)
             OptionKind.Input -> OverlayInputEditor(option, locked, onSetOption)
         }
-        option.description?.let { OverlayDescription(it) }
+        if (!isInitStartPointOption(option.name)) {
+            option.description?.let { OverlayDescription(it) }
+        }
         val children = option.activeCases.flatMap { it.children }
         if (children.isNotEmpty()) {
             OverlayOptionEditorList(
@@ -128,27 +134,49 @@ private fun OverlaySwitchEditor(
         return
     }
     val (onCase, offCase) = cases
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-    ) {
-        MaaPiIcon(option.icon, MaaDesignTokens.IconSize.xs, null)
-        Text(
-            text = option.label,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.weight(1f),
-        )
-        OverlaySwitch(
-            checked = option.activeCases.firstOrNull()?.name == onCase.name,
-            onCheckedChange = { checked ->
-                onSetOption(
-                    option.name,
-                    OptionValue.SingleCase(if (checked) onCase.name else offCase.name),
+    val hasCircleHelp = isInitStartPointOption(option.name) && !option.description.isNullOrBlank()
+    var showHelp by remember(option.name) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            MaaPiIcon(option.icon, MaaDesignTokens.IconSize.xs, null)
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+            ) {
+                Text(
+                    text = option.label,
+                    style = MaterialTheme.typography.labelSmall,
                 )
-            },
-            enabled = !locked,
-        )
+                if (hasCircleHelp) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = stringResource(R.string.option_init_start_point_help_cd),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(MaaDesignTokens.IconSize.xs)
+                            .maaClickable { showHelp = !showHelp },
+                    )
+                }
+            }
+            OverlaySwitch(
+                checked = option.activeCases.firstOrNull()?.name == onCase.name,
+                onCheckedChange = { checked ->
+                    onSetOption(
+                        option.name,
+                        OptionValue.SingleCase(if (checked) onCase.name else offCase.name),
+                    )
+                },
+                enabled = !locked,
+            )
+        }
+        if (hasCircleHelp && showHelp) {
+            OverlayDescription(option.description)
+        }
     }
 }
 

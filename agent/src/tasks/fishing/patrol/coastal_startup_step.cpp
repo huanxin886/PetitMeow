@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "petit/nav/start_point_navigator.hpp"
+
 namespace petit::patrol_internal {
 
 TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
@@ -95,7 +97,7 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
             !startup_on_inland_grass_or_snow &&
             !confirmed_friend_home_cue &&
             (startup_dock_facing_bridge || startup_dock_facing_sea);
-        if (startup_on_home_dock && cfg.patrol_minutes >= 0.10 &&
+        if (startup_on_home_dock && eff_patrol_minutes >= 0.10 &&
             !ctx.should_stop() && (deadline - ctx.clock->now_s()) >= 12.0) {
             detail::emit_info(ctx, startup_dock_facing_sea && !startup_dock_facing_bridge
                                        ? "开局检测到位于本岛标准大码头出生点（面向大海），先转镜对准角色背后并执行固定出港动作……"
@@ -152,28 +154,52 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                 return TickFlow::ContinueTick;
             }
         }
-        if (!arrived_via_nav && use_map_enabled && eff_auto_nav_to_coast && startup_ocean_ratio < 0.06) {
+        if (!arrived_via_nav && use_map_enabled && cfg.effective_map_nav_to_start()) {
             const double rem_s = std::max(0.0, deadline - ctx.clock->now_s());
-            const double coast_timeout_s = std::min(80.0, std::max(1.5, rem_s * 0.55));
-            if (eff_use_cached_map && cfg.patrol_minutes >= 0.10) {
+            const double cfg_timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+            const double coast_timeout_s = std::min(cfg_timeout_s, std::max(1.5, rem_s * 0.85));
+            if (eff_use_cached_map && eff_patrol_minutes >= 0.10) {
                 (void)ensure_island_map_ready(
                     ctx, nav, "coastal_fishing", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
             }
-            const bool use_offline_nav = (nav.active() && cfg.patrol_minutes >= 0.10);
-            if (use_offline_nav || (!nav.active() && cfg.patrol_minutes >= 0.50)) {
-                ran_auto_nav = true;
-                detail::emit_info(ctx, use_offline_nav
-                                           ? "开局未检测到海面，先使用离线地图自动寻路前往海边……"
-                                           : "开局未检测到海面且无地图缓存，先按大地图朝向自动前往海边……");
-                const auto cn = nav.navigate_to_coast(
-                    ctx, stick, coast_timeout_s,
-                    /*allow_uncached_map_fallback=*/(!use_offline_nav || cfg.patrol_minutes >= 0.50));
-                arrived_via_nav = cn.arrived;
-                detail::emit_info(ctx, cn.arrived ? "已抵达海岸，切回纯视觉+ONNX 巡海算法（停用地图寻路干预）"
-                                                  : ("自动前往海边未完全抵达，继续巡海：" + cn.message));
-                reset_after_pitch_relock(4);
-                last_map_nav_coast_t = last_pitch_t;
-                side = OceanSide::None;
+            if (nav.active()) {
+                if (const auto sp = nav::find_task_start_point(nav.overrides(), "coastal_fishing");
+                    sp.has_value() && eff_patrol_minutes >= 0.10) {
+                    ran_auto_nav = true;
+                    const nav::TileCoord goal_tile{
+                        static_cast<int>(std::floor(sp->x)),
+                        static_cast<int>(std::floor(sp->y)),
+                    };
+                    detail::emit_info(ctx, "开局启用地图寻路前往已标定海钓开始点(" +
+                                               std::to_string(goal_tile.gx) + "," +
+                                               std::to_string(goal_tile.gy) + ")……");
+                    arrived_via_nav = nav::navigate_session_to_tile(
+                        nav, ctx, stick, goal_tile, coast_timeout_s, /*arrival_radius_tiles=*/2.0);
+                    detail::emit_info(ctx, arrived_via_nav
+                                               ? "已抵达海钓开始点，立即停止地图寻路并交由当前寻路模式运行"
+                                               : "地图寻路前往海钓开始点未完全到位，继续按当前模式尝试巡海");
+                    reset_after_pitch_relock(4);
+                    last_map_nav_coast_t = last_pitch_t;
+                    side = OceanSide::None;
+                }
+            }
+            if (!ran_auto_nav && eff_auto_nav_to_coast && startup_ocean_ratio < 0.06) {
+                const bool use_offline_nav = (nav.active() && eff_patrol_minutes >= 0.10);
+                if (use_offline_nav || (!nav.active() && eff_patrol_minutes >= 0.50)) {
+                    ran_auto_nav = true;
+                    detail::emit_info(ctx, use_offline_nav
+                                               ? "开局未检测到海面，先使用离线地图自动寻路前往海边……"
+                                               : "开局未检测到海面且无地图缓存，先按大地图朝向自动前往海边……");
+                    const auto cn = nav.navigate_to_coast(
+                        ctx, stick, coast_timeout_s,
+                        /*allow_uncached_map_fallback=*/(!use_offline_nav || eff_patrol_minutes >= 0.50));
+                    arrived_via_nav = cn.arrived;
+                    detail::emit_info(ctx, cn.arrived ? "已抵达海岸，立即停止地图寻路并切回纯视觉+ONNX 巡海算法"
+                                                      : ("自动前往海边未完全抵达，继续巡海：" + cn.message));
+                    reset_after_pitch_relock(4);
+                    last_map_nav_coast_t = last_pitch_t;
+                    side = OceanSide::None;
+                }
             }
             if (ran_auto_nav && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
                 if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
@@ -184,13 +210,19 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
             }
         }
         if (arrived_via_nav || startup_ocean_ratio >= 0.06) {
-            if (coast_patrol_use_map_nav && !arrived_via_nav) {
-                detail::emit_info(ctx, "开局已处于海岸视野，使用纯视觉算法巡海（不启用地图寻路干预）");
+            const bool keep_map_patrol = (cfg.nav_mode == "map_patrol") && nav.active();
+            if (coast_patrol_use_map_nav && !arrived_via_nav && !keep_map_patrol) {
+                detail::emit_info(ctx, "开局已处于海岸视野，停止地图寻路并直接使用纯视觉算法巡海");
             }
-            coast_patrol_use_map_nav = false;
+            coast_patrol_use_map_nav = keep_map_patrol;
+            // 未勾选「不在海边时优先自动寻路到海边」子配置且非地图巡逻时，彻底锁定本局不再开图；
+            // 勾选了该子配置时，常规海岸巡海同样零开图，仅在中途真迷失内陆时按需触发紧急返海并在连败后熔断。
+            if (!keep_map_patrol && !eff_auto_nav_to_coast) {
+                map_nav_disabled = true;
+            }
         }
         const bool skip_short_nav_startup =
-            use_map_enabled && nav.active() && eff_auto_nav_to_coast && (cfg.patrol_minutes < 0.10);
+            use_map_enabled && nav.active() && eff_auto_nav_to_coast && (eff_patrol_minutes < 0.10);
         if (!ctx.should_stop() && !skip_short_nav_startup &&
             startup_ocean_ratio < 0.06 && (deadline - ctx.clock->now_s() >= 3.5)) {
             bool locked = false;
@@ -360,7 +392,7 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                     }
                 }
                 // 未开启拜访脱卡且仍有充足剩余时长时，记录明确寻岸失败中断归因（#571）。
-                if (cfg.patrol_minutes >= 0.10 && ctx.clock->now_s() < deadline) {
+                if (eff_patrol_minutes >= 0.10 && ctx.clock->now_s() < deadline) {
                     abort_with_error(&fv, "COAST_SEARCH_FAILED", "coast_search_failed",
                                      "开局附近未检测到海岸，海岸巡逻安全停止");
                     return TickFlow::BreakLoop;

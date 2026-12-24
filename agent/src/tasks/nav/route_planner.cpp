@@ -64,7 +64,9 @@ bool is_flat_terrain_cell(const WeightedTraversableGrid& grid, int gx, int gy) {
 }
 
 bool is_hazard_kind(GridCellKind kind) {
-    return kind == GridCellKind::CliffHigh || kind == GridCellKind::WaterDeep;
+    // 建筑墙体与树干同样具备碰撞滑墙/卡死风险，统一纳入 1 格软安全缓冲。
+    return kind == GridCellKind::CliffHigh || kind == GridCellKind::WaterDeep ||
+           kind == GridCellKind::Building || kind == GridCellKind::Trunk;
 }
 
 std::optional<Point> resolve_start_cell(const WeightedTraversableGrid& grid,
@@ -92,6 +94,100 @@ std::optional<Point> resolve_start_cell(const WeightedTraversableGrid& grid,
         return start;
     }
     return std::nullopt;
+}
+
+bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point b) {
+    if (!grid.in_bounds(a.x, a.y) || !grid.in_bounds(b.x, b.y)) return false;
+    if (!grid.is_walkable(a.x, a.y) || !grid.is_walkable(b.x, b.y)) return false;
+    if (grid.requires_jump(a.x, a.y) || grid.requires_jump(b.x, b.y)) return false;
+    const bool has_e = grid.has_elevation();
+    const std::uint8_t base_e = has_e ? grid.elevation_at(a.x, a.y) : 0u;
+    if (has_e && grid.elevation_at(b.x, b.y) != base_e) return false;
+    const double max_soft = std::max(grid.data().soft_cost_at(a.x, a.y),
+                                     grid.data().soft_cost_at(b.x, b.y)) + 0.05;
+
+    int x0 = a.x;
+    int y0 = a.y;
+    const int x1 = b.x;
+    const int y1 = b.y;
+    const int dx = std::abs(x1 - x0);
+    const int dy = std::abs(y1 - y0);
+    const int sx = (x0 < x1) ? 1 : -1;
+    const int sy = (y0 < y1) ? 1 : -1;
+    int err = dx - dy;
+
+    auto cell_ok = [&](int gx, int gy) -> bool {
+        if (!grid.in_bounds(gx, gy) || !grid.is_walkable(gx, gy) || grid.requires_jump(gx, gy)) {
+            return false;
+        }
+        // 保留木桥路点不被拉直跳过，防止窄桥漂移擦边落水。
+        if (grid.cell_kind(gx, gy) == GridCellKind::Bridge) return false;
+        if (has_e && grid.elevation_at(gx, gy) != base_e) return false;
+        if (grid.data().soft_cost_at(gx, gy) > max_soft) return false;
+        return true;
+    };
+
+    while (x0 != x1 || y0 != y1) {
+        const int e2 = 2 * err;
+        const int px = x0;
+        const int py = y0;
+        bool step_x = false;
+        bool step_y = false;
+        if (e2 > -dy) {
+            err -= dy;
+            x0 += sx;
+            step_x = true;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y0 += sy;
+            step_y = true;
+        }
+        if (!cell_ok(x0, y0) || grid.is_edge_blacklisted({px, py, x0, y0})) return false;
+        if (step_x && step_y) {
+            if (!cell_ok(px + sx, py) || !cell_ok(px, py + sy)) return false;
+            if (grid.is_edge_blacklisted({px, py, px + sx, py}) ||
+                grid.is_edge_blacklisted({px, py, px, py + sy})) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// 视线拉直（String-pulling）：消除 8 邻域 A* 锯齿折线，减少频繁转向与启停损耗，
+// 同时严格守住等高、非跳跃、软缓冲与黑名单边界，绝不切角擦崖。
+std::vector<Waypoint> smooth_path_string_pull(const WeightedTraversableGrid& grid,
+                                              const std::vector<Waypoint>& raw) {
+    if (raw.size() < 3u) return raw;
+    std::vector<Waypoint> out;
+    out.reserve(raw.size());
+    std::size_t i = 0;
+    out.push_back(raw[0]);
+    while (i + 1u < raw.size()) {
+        std::size_t far = i + 1u;
+        if (!raw[i + 1u].jump &&
+            grid.cell_kind(raw[i].gx, raw[i].gy) != GridCellKind::Bridge &&
+            grid.cell_kind(raw[i + 1u].gx, raw[i + 1u].gy) != GridCellKind::Bridge) {
+            for (std::size_t j = raw.size() - 1u; j > i + 1u; --j) {
+                bool any_special = false;
+                for (std::size_t k = i + 1u; k <= j; ++k) {
+                    if (raw[k].jump || grid.cell_kind(raw[k].gx, raw[k].gy) == GridCellKind::Bridge) {
+                        any_special = true;
+                        break;
+                    }
+                }
+                if (any_special) continue;
+                if (has_flat_line_of_sight(grid, {raw[i].gx, raw[i].gy}, {raw[j].gx, raw[j].gy})) {
+                    far = j;
+                    break;
+                }
+            }
+        }
+        out.push_back(raw[far]);
+        i = far;
+    }
+    return out;
 }
 
 } // namespace
@@ -297,6 +393,12 @@ bool WeightedTraversableGrid::record_jump_failure(const GridEdge& edge) {
     return false;
 }
 
+bool WeightedTraversableGrid::blacklist_edge(const GridEdge& edge) {
+    const GridEdge key = edge.canonical();
+    jump_fail_counts_[key] = std::max(jump_fail_counts_[key], kJumpFailBlacklistThreshold);
+    return blacklisted_edges_.insert(key).second;
+}
+
 int WeightedTraversableGrid::block_jump_cell_edges(int gx, int gy) {
     if (!in_bounds(gx, gy)) {
         return 0;
@@ -422,7 +524,7 @@ AStarResult plan_path_astar(const WeightedTraversableGrid& grid,
                 trace = parent[static_cast<std::size_t>(trace)];
             }
             std::reverse(rev.begin(), rev.end());
-            res.waypoints = std::move(rev);
+            res.waypoints = allow_diagonal ? smooth_path_string_pull(grid, rev) : std::move(rev);
             return res;
         }
 

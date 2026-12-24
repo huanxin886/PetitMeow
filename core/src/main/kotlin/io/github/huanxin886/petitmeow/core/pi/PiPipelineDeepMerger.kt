@@ -260,7 +260,7 @@ object PiPipelineDeepMerger {
     private const val CUSTOM_CATCHES_MAX = 999
     private const val NO_CATCH_STOP_MIN = 0
     private const val NO_CATCH_STOP_MAX = 999
-    private const val PATROL_MINUTES_MIN = 0.1
+    private const val PATROL_MINUTES_MIN = 0.0
     private const val PATROL_MINUTES_MAX = 180.0
     private const val CUSTOM_DURATION_MINUTES_MIN = 0.0
     private const val CUSTOM_DURATION_MINUTES_MAX = 1440.0
@@ -302,6 +302,8 @@ object PiPipelineDeepMerger {
 
     private val COASTAL_BOOL_FIELDS = setOf(
         "patrol_only",
+        "map_nav_to_start",
+        "init_start_point",
         "use_map",
         "continuous_sprint",
         "auto_nav_to_coast",
@@ -324,6 +326,8 @@ object PiPipelineDeepMerger {
     )
 
     private val VALID_PATROL_MODES = setOf("loop", "one_way")
+    private val VALID_NAV_MODES = setOf("coastal_visual", "river_visual", "map_patrol", "white_line")
+    private val VALID_CHECKPOINT_DENSITIES = setOf("low", "medium", "high")
     private val VALID_SHORE_MODES = setOf("legacy_1d", "contour_2d")
     private val VALID_TARGET_QUALITIES = setOf("all", "gold_priority", "small", "medium", "large", "golden")
     private val VALID_CAST_STRATEGIES = setOf(
@@ -469,7 +473,7 @@ object PiPipelineDeepMerger {
                 requestedClean = requestedClean,
             ) ?: return rejectedIntResult(requestedClean["max_catches"], "max_catches", MAX_CATCHES_MIN, MAX_CATCHES_MAX, action, requestedClean)
         } else {
-            20
+            0
         }
 
         val customTargetCatches = if ("custom_target_catches" in requestedClean) {
@@ -504,13 +508,22 @@ object PiPipelineDeepMerger {
         }
 
         val patrolMinutes = if ("patrol_minutes" in requestedClean) {
-            parseStrictDoubleInRange(
+            val parsed = parseStrictDoubleInRange(
                 element = requestedClean["patrol_minutes"],
-                min = PATROL_MINUTES_MIN,
+                min = 0.0,
                 max = PATROL_MINUTES_MAX,
             ) ?: return rejectedDoubleResult(requestedClean["patrol_minutes"], "patrol_minutes", PATROL_MINUTES_MIN, PATROL_MINUTES_MAX, action, requestedClean)
+            if (parsed != 0.0 && parsed < 0.05) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_OUT_OF_RANGE,
+                    "field 'patrol_minutes'=$parsed out of allowed range (0 or [0.05, $PATROL_MINUTES_MAX])",
+                    requestedClean,
+                )
+            }
+            parsed
         } else {
-            15.0
+            0.0
         }
 
         val customMaxDurationMinutes = if ("custom_max_duration_minutes" in requestedClean) {
@@ -545,6 +558,22 @@ object PiPipelineDeepMerger {
             )
         }
 
+        // 地图寻路超时为增量可选键：存在时严格校验数值与范围 [15, 600] 秒，不改动 16 键黄金语义子集
+        if ("map_nav_timeout_s" in requestedClean) {
+            parseStrictDoubleInRange(
+                element = requestedClean["map_nav_timeout_s"],
+                min = 15.0,
+                max = 600.0,
+            ) ?: return rejectedDoubleResult(
+                requestedClean["map_nav_timeout_s"],
+                "map_nav_timeout_s",
+                15.0,
+                600.0,
+                action,
+                requestedClean,
+            )
+        }
+
         // 3. 严格枚举与字符串校验
         val patrolMode = if ("patrol_mode" in requestedClean) {
             val raw = parseStrictString(requestedClean["patrol_mode"])
@@ -565,6 +594,27 @@ object PiPipelineDeepMerger {
             raw
         } else {
             "loop"
+        }
+
+        val navMode = if ("nav_mode" in requestedClean) {
+            val raw = parseStrictString(requestedClean["nav_mode"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'nav_mode' must be string, got ${requestedClean["nav_mode"]}",
+                    requestedClean,
+                )
+            if (raw !in VALID_NAV_MODES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported nav_mode '$raw'",
+                    requestedClean,
+                )
+            }
+            raw
+        } else {
+            "coastal_visual"
         }
 
         val shoreMode = if ("shore_mode" in requestedClean) {
@@ -601,6 +651,25 @@ object PiPipelineDeepMerger {
                     action,
                     PiConfigErrorCode.CONFIG_INVALID_ENUM,
                     "unsupported target_quality '$rawQuality'",
+                    requestedClean,
+                )
+            }
+        }
+
+        // 寻路检查点密度为增量可选键：存在时严格校验类型与白名单（low/medium/high），不改动 16 键黄金语义子集
+        if ("map_checkpoint_density" in requestedClean) {
+            val rawDensity = parseStrictString(requestedClean["map_checkpoint_density"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'map_checkpoint_density' must be string, got ${requestedClean["map_checkpoint_density"]}",
+                    requestedClean,
+                )
+            if (rawDensity !in VALID_CHECKPOINT_DENSITIES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported map_checkpoint_density '$rawDensity'",
                     requestedClean,
                 )
             }
@@ -671,7 +740,16 @@ object PiPipelineDeepMerger {
             )
         }
 
-        val useMap = parseStrictBoolean(requestedClean["use_map"]) ?: true
+        val hasMapNavToStart = "map_nav_to_start" in requestedClean
+        val hasLegacyUseMap = "use_map" in requestedClean
+        var mapNavToStart = parseStrictBoolean(requestedClean["map_nav_to_start"]) ?: true
+        var useMap = parseStrictBoolean(requestedClean["use_map"]) ?: true
+        if (hasMapNavToStart && !hasLegacyUseMap) {
+            useMap = mapNavToStart || (navMode == "map_patrol")
+        } else if (hasLegacyUseMap && !hasMapNavToStart) {
+            mapNavToStart = useMap
+        }
+        val initStartPoint = parseStrictBoolean(requestedClean["init_start_point"]) ?: false
         // 显式提供 sprint_mode 时以之投影 continuous_sprint（off -> false，smart/always -> true）；
         // 缺省 sprint_mode 时兼容旧配置按 continuous_sprint 布尔值（缺省 true），非布尔值已在步骤 1 硬拒绝
         val continuousSprint = if (normalizedSprintMode != null) {
@@ -697,14 +775,17 @@ object PiPipelineDeepMerger {
         val effectivePatrolMinutes = if (customStop) {
             if (customMaxDurationMinutes > 0.0) customMaxDurationMinutes else CUSTOM_DURATION_MINUTES_MAX
         } else {
-            patrolMinutes
+            if (patrolMinutes > 0.0) patrolMinutes else CUSTOM_DURATION_MINUTES_MAX
         }
         val effectivePatrolSeconds = roundHalfAwayFromZero(effectivePatrolMinutes * 60.0)
             .coerceIn(MIN_PATROL_SECONDS, UNBOUNDED_PATROL_SECONDS)
-        val effectiveAutoNavToCoast = if (useMap) rawAutoNavToCoast else false
-        val effectiveUseCachedMap = if (useMap) rawUseCachedMap else false
+        val effectiveMapNavToStart = useMap && mapNavToStart
+        val effectiveUseMap = useMap && (mapNavToStart || navMode == "map_patrol")
+        val effectiveAutoNavToCoast = effectiveMapNavToStart && rawAutoNavToCoast
+        val effectiveUseCachedMap = effectiveUseMap && rawUseCachedMap
 
-        // 16 键严格 ASCII 升序、零浮点，跨 Kotlin/C++（[影响 SP-01]）逐字节一致
+        // 16 键严格 ASCII 升序、零浮点，跨 Kotlin/C++（[影响 SP-01]）逐字节一致；
+        // map_nav_to_start / init_start_point / nav_mode 已做强类型/枚举校验并投影至 use_map / effective_* 字段。
         val semanticSubset = JsonObject(
             linkedMapOf(
                 "action" to JsonPrimitive(ACTION_COASTAL_FISHING),
@@ -716,12 +797,12 @@ object PiPipelineDeepMerger {
                 "effective_max_catches" to JsonPrimitive(effectiveMaxCatches),
                 "effective_patrol_seconds" to JsonPrimitive(effectivePatrolSeconds),
                 "effective_use_cached_map" to JsonPrimitive(effectiveUseCachedMap),
-                "effective_use_map" to JsonPrimitive(useMap),
+                "effective_use_map" to JsonPrimitive(effectiveUseMap),
                 "patrol_mode" to JsonPrimitive(patrolMode),
                 "patrol_only" to JsonPrimitive(patrolOnly),
                 "schema_version" to JsonPrimitive(CONFIG_ACK_SCHEMA_VERSION),
                 "shore_mode" to JsonPrimitive(shoreMode),
-                "use_map" to JsonPrimitive(useMap),
+                "use_map" to JsonPrimitive(effectiveUseMap),
                 "use_onnx" to JsonPrimitive(useOnnx),
             ),
         )

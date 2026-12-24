@@ -13,11 +13,11 @@
     ],
     "default_check": false,
     "option": [
+      "CoastalPickup_NavMode",
+      "CoastalPickup_MapNavToStart",
       "CoastalPickup_FilterMode",
       "CoastalPickup_BlockSnowball",
       "CoastalPickup_PatrolMode",
-      "CoastalPickup_AutoNavToCoast",
-      "CoastalPickup_UseCachedMap",
       "CoastalPickup_PatrolMinutes",
       "CoastalPickup_IntervalMinutes",
       "CoastalPickup_MaxCycles",
@@ -106,7 +106,6 @@
     "option": [
       "BugCatch_MaxCatches",
       "BugCatch_AutoEat",
-      "BugCatch_UseCachedMap",
       "BugCatch_MaxMinutes"
     ]
   },
@@ -126,7 +125,6 @@
     "option": [
       "Tongs_MaxCatches",
       "Tongs_AutoEat",
-      "Tongs_UseCachedMap",
       "Tongs_MaxMinutes"
     ]
   },
@@ -218,10 +216,10 @@
     "option": [
       "Nav_TargetType",
       "Nav_TargetName",
-      "Nav_UseCachedMap",
       "Nav_TimeoutS",
       "Nav_AllowSprint",
-      "Nav_AllowJump"
+      "Nav_AllowJump",
+      "Nav_CheckpointDensity"
     ]
   },
   {

@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "petit/fishing_funnel.hpp"
+#include "petit/nav/start_point_navigator.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/pond.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
 
@@ -28,12 +30,58 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     fishing_core::ScopedStickStopProbe stick_stop_probe(stick, ctx);
     VisionHysteresisGuard vision_hysteresis;
     vision_hysteresis.reset(ctx.clock->now_s());
+
+    // 统一起步：若启用「地图寻路到开始点」或「初始化导航点」，先标定或导航至河钓开始点后立即停止地图寻路。
+    if (cfg.effective_map_nav_to_start() || cfg.init_start_point) {
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = cfg.effective_map_nav_to_start();
+        sp_cfg.init_start_point = cfg.init_start_point;
+        sp_cfg.auto_nav_to_coast = false;
+        sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+        sp_cfg.task_tag = "river_fishing";
+        sp_cfg.island_id = cfg.island_id;
+        sp_cfg.auto_jump = cfg.auto_jump;
+        sp_cfg.seek_white_line_on_arrival = (cfg.nav_mode == "white_line");
+        sp_cfg.route_material = cfg.route_material.empty() ? "white_line" : cfg.route_material;
+        sp_cfg.custom_hsv = cfg.custom_hsv;
+        sp_cfg.use_onnx = cfg.use_onnx;
+        sp_cfg.sunrise = cfg.sunrise;
+        sp_cfg.sunset = cfg.sunset;
+        (void)nav::navigate_to_task_start_point(ctx, stick, sp_cfg);
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.message = "已停止河道巡逻钓鱼";
+            return res;
+        }
+    }
+    if (cfg.nav_mode == "white_line") {
+        PondFishingConfig pond_cfg{};
+        pond_cfg.fishing = cfg;
+        pond_cfg.fishing.use_map = false;
+        pond_cfg.fishing.map_nav_to_start = false;
+        pond_cfg.fishing.init_start_point = false;
+        pond_cfg.fishing.auto_nav_to_coast = false;
+        pond_cfg.nav_mode = "white_line";
+        pond_cfg.map_nav_to_start = false;
+        pond_cfg.init_start_point = false;
+        pond_cfg.route_material = cfg.route_material.empty() ? "white_line" : cfg.route_material;
+        pond_cfg.custom_hsv = cfg.custom_hsv;
+        pond_cfg.sunrise = cfg.sunrise;
+        pond_cfg.sunset = cfg.sunset;
+        pond_cfg.enable_sprint = false;
+        return run_pond_fishing(ctx, pond_cfg);
+    }
+
     nav::NavSession nav;
     nav::NavSessionOptions nav_opt{};
-    nav_opt.use_cached_map = cfg.use_cached_map;
+    nav::apply_checkpoint_density(nav::parse_map_checkpoint_density(cfg.map_checkpoint_density), nav_opt);
+    nav_opt.use_cached_map = (cfg.nav_mode == "map_patrol");
     nav_opt.island_id = cfg.island_id;
     nav_opt.auto_jump_on_prompt = cfg.auto_jump;
-    (void)nav.try_attach(ctx, "river_fishing", nav_opt);
+    if (cfg.nav_mode == "map_patrol") {
+        (void)nav.try_attach(ctx, "river_fishing", nav_opt);
+    }
     nav.set_auto_jump_on_prompt(cfg.auto_jump);
     nav::NavIdleGuard nav_idle_guard{&nav};
     (void)lock_top_down_pitch(ctx, stick);
@@ -58,7 +106,8 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     NetworkReconnectGuard net_guard{};
     detail::emit_info(ctx, "开始河流巡逻钓鱼（步行禁疾跑）：模式=" + std::string(one_way ? "单程" : "往返") +
                                "，时长=" +
-                               ((use_custom_stop && cfg.custom_max_duration_minutes <= 0.0)
+                               (((use_custom_stop && cfg.custom_max_duration_minutes <= 0.0) ||
+                                 (!use_custom_stop && cfg.patrol_minutes <= 0.0))
                                     ? std::string("不限(24h兜底)")
                                     : (std::to_string(static_cast<int>(std::lround(eff_patrol_minutes))) + "分钟")) +
                                "，目标=" + (eff_max_catches > 0 ? (std::to_string(eff_max_catches) + "条") : std::string("不限")));
@@ -351,7 +400,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     last_pitch_t = ctx.clock->now_s();
                     if (f_res == FishAttemptResult::Caught && cfg.auto_claim_footprints &&
                         !ctx.should_stop() && ctx.clock->now_s() < deadline &&
-                        (cfg.max_catches <= 0 || res.total_catches < cfg.max_catches)) {
+                        (eff_max_catches <= 0 || res.total_catches < eff_max_catches)) {
                         bool fp_triggered = false;
                         if (!fishing_core::claim_footprints_after_catch(
                                 ctx, fp_state, res.footprints_claimed, &fp_triggered)) {

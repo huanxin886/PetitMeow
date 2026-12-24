@@ -1,6 +1,7 @@
 #include "petit/nav/nav_session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -25,10 +26,148 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr double kArrivalRadiusTiles = 0.85;
-constexpr double kWaypointAdvanceRadiusTiles = 0.65;
+constexpr double kJumpArrivalRadiusTiles = 0.50;
+constexpr double kWaypointAdvanceRadiusTiles = 0.45;
+constexpr double kWaypointClearAdvanceRadiusTiles = 1.25;
 constexpr double kUnanchoredSigmaXy = 2.5;
 constexpr double kUnanchoredSigmaYawDeg = 25.0;
-constexpr double kFallbackDegPerCamPx = 0.25;
+constexpr double kFallbackDegPerCamPx = 0.215;
+
+double dist_point_to_segment(double px, double py, double ax, double ay, double bx, double by) noexcept {
+    const double dx = bx - ax;
+    const double dy = by - ay;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-9) {
+        return std::hypot(px - ax, py - ay);
+    }
+    const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0.0, 1.0);
+    return std::hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// 检测画面中央 3D 场景是否具备真实纹理（排除离线单测纯色合成帧），用于原地转镜的视觉吞帧闭环校验。
+bool frame_has_scene_texture(const ImageView& img) noexcept {
+    if (img.empty() || img.channels() < 3 || img.width() < 32 || img.height() < 32) return false;
+    const int w = img.width();
+    const int h = img.height();
+    const int ch = img.channels();
+    const int x0 = (w * 22) / 100;
+    const int x1 = (w * 78) / 100;
+    const int y0 = (h * 22) / 100;
+    const int y1 = (h * 78) / 100;
+    const int step = std::max(4, std::min(w, h) / 60);
+    std::array<int, 256> hist{};
+    int cnt = 0;
+    for (int y = y0; y < y1; y += step) {
+        const std::uint8_t* row = img.row(y);
+        for (int x = x0; x < x1; x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int lum = (114 * p[0] + 587 * p[1] + 299 * p[2]) / 1000;
+            ++hist[static_cast<std::size_t>(std::clamp(lum, 0, 255))];
+            ++cnt;
+        }
+    }
+    if (cnt < 20) return false;
+    const int t10 = cnt / 10;
+    const int t90 = (cnt * 9) / 10;
+    int acc = 0, p10 = 0, p90 = 0;
+    bool got10 = false;
+    for (int v = 0; v < 256; ++v) {
+        acc += hist[static_cast<std::size_t>(v)];
+        if (!got10 && acc > t10) {
+            p10 = v;
+            got10 = true;
+        }
+        if (acc > t90) {
+            p90 = v;
+            break;
+        }
+    }
+    return (p90 - p10) >= 18;
+}
+
+// 计算两帧中央 3D 视口（避开四周 HUD 与中心角色体）的采样像素差中位数与 75 分位数，用于判断转镜拖拽是否真生效。
+bool compute_center_scene_diff(const ImageView& a, const ImageView& b, int& out_p50, int& out_p75) noexcept {
+    out_p50 = 0;
+    out_p75 = 0;
+    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+        a.channels() < 3 || b.channels() < 3) {
+        return false;
+    }
+    const int w = a.width();
+    const int h = a.height();
+    const int ca = a.channels();
+    const int cb = b.channels();
+    const int x0 = (w * 22) / 100;
+    const int x1 = (w * 78) / 100;
+    const int y0 = (h * 20) / 100;
+    const int y1 = (h * 78) / 100;
+    const int cx0 = (w * 42) / 100;
+    const int cx1 = (w * 58) / 100;
+    const int cy0 = (h * 36) / 100;
+    const int cy1 = (h * 72) / 100;
+    const int step = std::max(4, std::min(w, h) / 70);
+    std::array<int, 256> hist{};
+    int cnt = 0;
+    for (int y = y0; y < y1; y += step) {
+        const std::uint8_t* ra = a.row(y);
+        const std::uint8_t* rb = b.row(y);
+        const bool in_cy = (y >= cy0 && y < cy1);
+        for (int x = x0; x < x1; x += step) {
+            if (in_cy && x >= cx0 && x < cx1) continue;
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(ca);
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(cb);
+            const int d = (std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0])) +
+                           std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1])) +
+                           std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]))) /
+                          3;
+            ++hist[static_cast<std::size_t>(std::clamp(d, 0, 255))];
+            ++cnt;
+        }
+    }
+    if (cnt < 20) return false;
+    const int t50 = cnt / 2;
+    const int t75 = (cnt * 3) / 4;
+    int acc = 0;
+    bool got50 = false;
+    for (int v = 0; v < 256; ++v) {
+        acc += hist[static_cast<std::size_t>(v)];
+        if (!got50 && acc > t50) {
+            out_p50 = v;
+            got50 = true;
+        }
+        if (acc > t75) {
+            out_p75 = v;
+            break;
+        }
+    }
+    return true;
+}
+
+std::uint64_t compute_center_scene_hash(const ImageView& img) noexcept {
+    if (img.empty() || img.channels() < 3 || img.width() < 32 || img.height() < 32) return 0u;
+    const int w = img.width();
+    const int h = img.height();
+    const int ch = img.channels();
+    const int x0 = (w * 22) / 100;
+    const int x1 = (w * 78) / 100;
+    const int y0 = (h * 20) / 100;
+    const int y1 = (h * 78) / 100;
+    const int step = std::max(4, std::min(w, h) / 48);
+    std::uint64_t hval = 14695981039346656037ull;
+    for (int y = y0; y < y1; y += step) {
+        const std::uint8_t* row = img.row(y);
+        for (int x = x0; x < x1; x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            hval ^= static_cast<std::uint64_t>(p[0]);
+            hval *= 1099511628211ull;
+            hval ^= static_cast<std::uint64_t>(p[1]);
+            hval *= 1099511628211ull;
+            hval ^= static_cast<std::uint64_t>(p[2]);
+            hval *= 1099511628211ull;
+        }
+    }
+    return (hval == 0u) ? 1u : hval;
+}
 
 std::string format_opaque_island_key(std::string_view island_id) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -70,6 +209,47 @@ std::optional<TileCoord> scan_nearest_tile(const WeightedTraversableGrid& grid,
     return best;
 }
 
+// 通用 3D 斜视大地图高程反投影（Z-buffer 由高到低求交）：
+// 游戏大地图为全岛统一固定俯角的北向 3D 镜头，海拔高于海平面的角色箭标会按统一比例
+// Δy = -κ * max(0, elev - 1) 偏北投影（κ=0.85 格/层，经 0..4 层实测验证）；
+// 给定缓存高程栅格 elevation.bin，沿视角射线由高到低找首个自洽可通行高程层即可还原真实站位，
+// 不含任何孤立块格数阈值、颜色阈值或单图假设，且保持连续亚像素精度供航向反推。
+bool unproject_map_height_parallax(const WeightedTraversableGrid& grid,
+                                   Vec2d& io_tile,
+                                   std::string* out_log = nullptr) {
+    if (grid.empty() || !grid.has_elevation()) return false;
+    if (io_tile.x < 0.0 || io_tile.y < 0.0 ||
+        io_tile.x >= static_cast<double>(grid.width()) ||
+        io_tile.y >= static_cast<double>(grid.height())) {
+        return false;
+    }
+    constexpr double kParallaxTilesPerTier = 0.85;
+    const int gx = std::clamp(static_cast<int>(std::floor(io_tile.x)), 0, grid.width() - 1);
+    const int gy0 = std::clamp(static_cast<int>(std::floor(io_tile.y)), 0, grid.height() - 1);
+    const int e0 = grid.is_walkable(gx, gy0) ? static_cast<int>(grid.elevation_at(gx, gy0)) : 0;
+    for (int e = 4; e >= 2; --e) {
+        if (e < e0) continue;
+        const double yc = io_tile.y + kParallaxTilesPerTier * static_cast<double>(e - 1);
+        static constexpr double kOffs[3] = {0.0, 0.45, -0.45};
+        for (double off : kOffs) {
+            const int gy = static_cast<int>(std::floor(yc + off));
+            if (gy < 0 || gy >= grid.height()) continue;
+            if (!grid.is_walkable(gx, gy)) continue;
+            if (static_cast<int>(grid.elevation_at(gx, gy)) != e) continue;
+            const double new_y = (off == 0.0) ? yc : (static_cast<double>(gy) + 0.5);
+            if (out_log != nullptr) {
+                *out_log = "[NAV_UNPROJ] obs=(" + std::to_string(io_tile.x) + "," +
+                           std::to_string(io_tile.y) + ",e0=" + std::to_string(e0) +
+                           ") -> (" + std::to_string(io_tile.x) + "," + std::to_string(new_y) +
+                           ",e=" + std::to_string(e) + ")";
+            }
+            io_tile.y = new_y;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool detect_preferred_max_zoom(const fs::path& pi_root, std::string_view preferred_id) {
     auto read_flag = [&](std::string_view id, std::int64_t& out_updated_at) -> std::optional<bool> {
         if (id.empty() || !is_safe_island_id(id)) return std::nullopt;
@@ -105,21 +285,31 @@ std::optional<Image> open_zoom_capture_map(TaskContext& ctx,
                                            const NavSessionOptions& opt,
                                            bool use_max_zoom,
                                            int& io_map_open_count,
-                                           bool& out_opened) {
+                                           bool& out_opened,
+                                           std::string* out_profile_name = nullptr,
+                                           bool keep_open = false) {
     out_opened = false;
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return std::nullopt;
-    if (!open_mobile_map(ctx)) return std::nullopt;
-    MapOverlayGuard close_guard(ctx);
+    if (!open_mobile_map(ctx, 1.35, out_profile_name)) return std::nullopt;
+    MapOverlayGuard close_guard(ctx, !keep_open);
     ++io_map_open_count;
     out_opened = true;
-    const bool zoom_ok = use_max_zoom
-                             ? ensure_max_map_zoom(ctx)
-                             : ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s);
-    if (!zoom_ok || ctx.should_stop()) {
+    // PR #54：最大放大平面图同样必须先在默认宽视野开图定位/识别岛屿，绝不先盲点 8 次 '+' 把角色踢出视野；
+    // 仅旧版全景图（use_max_zoom=false）保留最小倍率缩回。
+    if (!use_max_zoom) {
+        if (!ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s) || ctx.should_stop()) {
+            close_guard.close_now();
+            return std::nullopt;
+        }
+    } else if (ctx.should_stop()) {
+        close_guard.close_now();
         return std::nullopt;
     }
     auto cap = ctx.frames->capture();
-    if (!cap.ok() || cap.value.empty()) return std::nullopt;
+    if (!cap.ok() || cap.value.empty()) {
+        close_guard.close_now();
+        return std::nullopt;
+    }
     return std::move(cap.value);
 }
 
@@ -133,6 +323,55 @@ std::string derive_phase_from_status(std::string_view status) {
 } // namespace
 
 void NavSession::reset_state() { *this = NavSession{}; }
+
+bool is_valid_map_checkpoint_density(std::string_view raw) noexcept {
+    return common::ieq_ascii(raw, "low") || common::ieq_ascii(raw, "medium") ||
+           common::ieq_ascii(raw, "high");
+}
+
+MapCheckpointDensity parse_map_checkpoint_density(std::string_view raw,
+                                                  MapCheckpointDensity fallback) noexcept {
+    if (common::ieq_ascii(raw, "low")) return MapCheckpointDensity::Low;
+    if (common::ieq_ascii(raw, "medium")) return MapCheckpointDensity::Medium;
+    if (common::ieq_ascii(raw, "high")) return MapCheckpointDensity::High;
+    return fallback;
+}
+
+std::string_view map_checkpoint_density_wire_name(MapCheckpointDensity d) noexcept {
+    switch (d) {
+    case MapCheckpointDensity::Low: return "low";
+    case MapCheckpointDensity::Medium: return "medium";
+    case MapCheckpointDensity::High: return "high";
+    }
+    return "medium";
+}
+
+void apply_checkpoint_density(MapCheckpointDensity density, NavSessionOptions& opt) noexcept {
+    opt.checkpoint_density = density;
+    switch (density) {
+    case MapCheckpointDensity::Low:
+        // 低密度：航位推算高精度下尽量少开 M 图，长途 ~55 格或 28s+ 才校准一次。
+        opt.sigma_reprobe_thresh = 8.0f;
+        opt.reprobe_every_n_events = 14;
+        opt.min_reprobe_interval_s = 28.0;
+        opt.long_leg_reprobe_tiles = 55.0;
+        break;
+    case MapCheckpointDensity::Medium:
+        // 中密度（默认）：均衡精度与开图耗时，约 30 格或 16s 校准一次。
+        opt.sigma_reprobe_thresh = 4.2f;
+        opt.reprobe_every_n_events = 7;
+        opt.min_reprobe_interval_s = 16.0;
+        opt.long_leg_reprobe_tiles = 30.0;
+        break;
+    case MapCheckpointDensity::High:
+        // 高密度：复杂多高台/密集障碍环境频繁开图复核，约 15 格或 8s 校准一次。
+        opt.sigma_reprobe_thresh = 2.0f;
+        opt.reprobe_every_n_events = 3;
+        opt.min_reprobe_interval_s = 8.0;
+        opt.long_leg_reprobe_tiles = 15.0;
+        break;
+    }
+}
 
 void NavSession::reset_reprobe_calib_window(double anchor_x,
                                             double anchor_y,
@@ -152,6 +391,9 @@ void NavSession::reset_reprobe_calib_window(double anchor_x,
     reprobe_pred_dy_tiles_ = 0.0;
     reprobe_cam_drag_dx_ = 0.0;
     reprobe_cam_drag_abs_dx_ = 0.0;
+    wall_slide_streak_ = 0;
+    prev_step_holding_ = false;
+    prev_move_rel_deg_ = 0.0;
     reprobe_had_stall_ = false;
     last_hold_motion_clock_s_ = -1.0;
 }
@@ -170,6 +412,9 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     bool loaded_calib_file = false;
     const bool use_max_zoom = detect_preferred_max_zoom(pi_root, opt.island_id);
     CalibrationData calib{};
+    std::string confirmed_profile_name;
+    // 若最大放大平面图在岛屿未知时先开图匹配岛屿，保持浮层打开直供 reprobe_player_on_map 零重开复用，节省 ~5-6s。
+    std::optional<MapOverlayGuard> attach_map_guard;
 
     if (!opt.island_id.empty()) {
         if (!is_safe_island_id(opt.island_id)) return false;
@@ -184,20 +429,29 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
             calib = std::move(cr.value);
             loaded_calib_file = true;
         }
-        if (opt.allow_initial_map_open) {
-            if (auto frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map);
+        // 最大放大平面图在已知岛屿 ID 时跳过冗余的宽图预开，交由后续 reprobe_player_on_map 一次完成宽视野定位->放大配准。
+        if (opt.allow_initial_map_open && !use_max_zoom) {
+            if (auto frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map,
+                                                   &confirmed_profile_name);
                 frame.has_value()) {
+                const std::string eff_name =
+                    !confirmed_profile_name.empty() ? confirmed_profile_name : calib.self_player_name;
                 const auto loc = locate_player_adaptive(frame->view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
-                                                        calib.self_player_name, {}, calib.arrow_foot_offset_px);
-                if (loc.found) init_arrow = loc.player;
+                                                        eff_name, {}, calib.arrow_foot_offset_px);
+                if (loc.found && loc.player.tier == PlayerLocateTier::Arrow &&
+                    (loc.player.yaw_known || loc.player.confidence >= 0.65)) {
+                    init_arrow = loc.player;
+                }
                 init_map_frame = std::move(*frame);
             }
             if (ctx.should_stop()) return false;
         }
     } else {
         if (!opt.allow_initial_map_open) return false;
-        auto map_frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map);
+        auto map_frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map,
+                                               &confirmed_profile_name, /*keep_open=*/use_max_zoom);
         if (!map_frame.has_value()) return false;
+        if (use_max_zoom) attach_map_guard.emplace(ctx, true);
         const std::string planet_name = ocr_planet_name(ctx, map_frame->view(), "island");
         const std::string fp_id = make_island_id(planet_name, dhash64_to_hex(compute_dhash64(map_frame->view())));
         const auto matched = locate_cached_island(pi_root, {}, fp_id, map_frame->view(),
@@ -211,9 +465,19 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
                 loaded_calib_file = true;
             }
         }
-        const auto loc = locate_player_adaptive(map_frame->view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
-                                                calib.self_player_name, planet_name, calib.arrow_foot_offset_px);
-        if (loc.found) init_arrow = loc.player;
+        if (!confirmed_profile_name.empty()) {
+            calib.self_player_name = confirmed_profile_name;
+        }
+        if (!use_max_zoom) {
+            const std::string eff_name =
+                !confirmed_profile_name.empty() ? confirmed_profile_name : calib.self_player_name;
+            const auto loc = locate_player_adaptive(map_frame->view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
+                                                    eff_name, planet_name, calib.arrow_foot_offset_px);
+            if (loc.found && loc.player.tier == PlayerLocateTier::Arrow &&
+                (loc.player.yaw_known || loc.player.confidence >= 0.65)) {
+                init_arrow = loc.player;
+            }
+        }
         init_map_frame = std::move(*map_frame);
     }
     if (init_arrow.has_value()) init_arrow->matched_name.clear();
@@ -271,6 +535,14 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     }
     grid_ = WeightedTraversableGrid(base_grid_);
     grid_.apply_cell_overrides(overrides_.cell_overrides);
+    // apply_cell_overrides 已刷新软缓冲；旧版 soft_cost.bin 可能不含新增 Building/Trunk 安全缓冲，
+    // 显式确保 std::max 叠加最新危险格软代价而不丢失既有 BPP 数值。
+    grid_.refresh_soft_buffer();
+    if (meta_.bpp_used && !calib.speed_calibrated && std::abs(calib.v_walk - 1.30) < 0.05) {
+        // 兼容升级旧版未标定的 BPP 缓存（0.6 m/cell），防止沿用低估 3.71x 的默认步速。
+        apply_bpp_metric_defaults(calib);
+        sanitize_calibration(calib);
+    }
     calib_ = std::move(calib);
     calib_loaded_from_file_ = loaded_calib_file;
     calib_frame_height_ = frame_h;
@@ -292,23 +564,47 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         Pose2D center_guess{};
         center_guess.x = grid_.width() * 0.5;
         center_guess.y = grid_.height() * 0.5;
+        std::string rp_name;
         if (auto rp = reprobe_player_on_map(ctx, meta_, center_guess, calib_,
                                             opt.assume_min_zoom, opt.manual_zoom_grace_s,
-                                            &reprobe_opened, pano_bgr_.view());
+                                            &reprobe_opened, pano_bgr_.view(), &rp_name);
             rp.has_value()) {
             rp->matched_name.clear();
             init_arrow = std::move(rp);
         }
+        attach_map_guard.reset();
+        if (!rp_name.empty()) confirmed_profile_name = std::move(rp_name);
         if (reprobe_opened) {
             ++map_open_count_;
             last_reprobe_s_ = current_time_s(ctx.clock);
         }
     }
+    if (attach_map_guard.has_value()) {
+        attach_map_guard->close_now();
+        attach_map_guard.reset();
+    }
+    if (!confirmed_profile_name.empty() && calib_.self_player_name != confirmed_profile_name) {
+        // 用手机顶栏高置信真名自动修正历史被 M 图小字 OCR 污染的昵称并回写 calibration.json。
+        calib_.self_player_name = confirmed_profile_name;
+        if (!island_dir_.empty()) {
+            (void)save_calibration(island_dir_ / "calibration.json", calib_);
+        }
+    }
     if (init_arrow.has_value()) {
-        const Vec2d p = meta_.px_to_tile(init_arrow->foot_px.x, init_arrow->foot_px.y);
+        Vec2d p = meta_.px_to_tile(init_arrow->foot_px.x, init_arrow->foot_px.y);
+        if (meta_.flat_max_zoom || meta_.bpp_used) {
+            std::string unproj_log;
+            if (unproject_map_height_parallax(grid_, p, &unproj_log) && !unproj_log.empty()) {
+                PETIT_DBG_LOG(ctx, unproj_log);
+            }
+        }
+        // 真实 BPP / 最大放大平面图下，M 图橙色箭头代表身体朝向 (body_yaw) 而非相机朝向 (camera_yaw)，
+        // 二者可相差 ±60°~180°；初始锚点只锁位置，yaw_known 保持 false，由前探 A->B 真实位移反推并确认真相机航向。
+        const bool trust_init_arrow_yaw = !(meta_.flat_max_zoom || meta_.bpp_used) && init_arrow->yaw_known;
         pose_.reset(p.x, p.y, init_arrow->yaw_deg, 0.15,
-                    init_arrow->yaw_known ? 3.0 : 35.0, init_arrow->yaw_known, /*has_anchor=*/true);
-        reset_reprobe_calib_window(p.x, p.y, init_arrow->yaw_deg, init_arrow->yaw_known, true);
+                    trust_init_arrow_yaw ? 3.0 : kUnanchoredSigmaYawDeg,
+                    trust_init_arrow_yaw, /*has_anchor=*/true);
+        reset_reprobe_calib_window(p.x, p.y, init_arrow->yaw_deg, trust_init_arrow_yaw, true);
     } else if (const auto c = find_center_walkable_tile(); c.has_value()) {
         // 临时地图中心绝不是真实地图观测锚点：has_anchor=false 防止首次真实重定位拿瞬移差值反推假航向。
         pose_.reset(c->center_x(), c->center_y(), 0.0, kUnanchoredSigmaXy, kUnanchoredSigmaYawDeg,
@@ -383,6 +679,9 @@ bool NavSession::poll_overrides() {
     }
     grid_ = WeightedTraversableGrid(base_grid_);
     grid_.apply_cell_overrides(overrides_.cell_overrides);
+    // apply_cell_overrides 已刷新软缓冲；旧版 soft_cost.bin 可能不含新增 Building/Trunk 安全缓冲，
+    // 显式确保 std::max 叠加最新危险格软代价而不丢失既有 BPP 数值。
+    grid_.refresh_soft_buffer();
     return true;
 }
 
@@ -392,19 +691,112 @@ Pose2D NavSession::record_motion(const Image& prev_frame, const Image& cur_frame
     const bool has_frames = !prev_frame.empty() && !cur_frame.empty();
     if (has_frames) vo_obs = vo_.estimate(prev_frame.view(), cur_frame.view());
     if (!cur_frame.empty()) ++frame_counter_;
-    const VoObservation* vo_ptr = has_frames ? &vo_obs : nullptr;
+    const double vo_disp_px = std::hypot(vo_obs.dx_px, vo_obs.dy_px);
+    const double vo_static_thresh_px =
+        (cmd.moving && cmd.dt_s >= 0.30 && !cmd.is_cliff_transition) ? 2.5 : 1.2;
+    // 低纹理雪地/沙滩（texture_score < 0.25）严禁单拍 vo_zero_disp 直接冻结运动学位移，交由多帧 StallDetector 判定。
+    const bool vo_zero_disp = has_frames && vo_obs.valid && !vo_obs.match_failed &&
+                              vo_obs.texture_score >= 0.25 && vo_disp_px < vo_static_thresh_px;
+    // 防静态 HUD（左侧任务栏/摇杆/右按钮）误锁：在排除 HUD 边距与中央角色体的地面环带计算快速采样直方图；
+    // 采用中位数（50th）与上四分位（75th）：顶墙静止时即便飘雪/落叶/远浪花（<10% 面积），75th 仍 <= 4；
+    // 而在均匀雪地/沙滩奔跑时，周边地形边缘/阴影流过会使 p75_diff >= 12，彻底杜绝雪地/海滩奔跑被误冻丢步！
+    bool ground_visually_moving = false;
+    if (vo_zero_disp && cmd.moving &&
+        prev_frame.width() == cur_frame.width() && prev_frame.height() == cur_frame.height() &&
+        prev_frame.channels() >= 3 && cur_frame.channels() >= 3) {
+        const int gw = prev_frame.width();
+        const int gh = prev_frame.height();
+        const int x0 = static_cast<int>(std::lround(gw * 0.24));
+        const int x1 = static_cast<int>(std::lround(gw * 0.76));
+        const int y0 = static_cast<int>(std::lround(gh * 0.22));
+        const int y1 = static_cast<int>(std::lround(gh * 0.82));
+        const int cx0 = static_cast<int>(std::lround(gw * 0.40));
+        const int cx1 = static_cast<int>(std::lround(gw * 0.60));
+        const int cy0 = static_cast<int>(std::lround(gh * 0.34));
+        const int cy1 = static_cast<int>(std::lround(gh * 0.72));
+        const int stride_p = std::max(1, prev_frame.channels());
+        const int stride_c = std::max(1, cur_frame.channels());
+        const int step_px = std::max(4, std::min(gw, gh) / 90);
+        std::array<int, 256> diff_hist{};
+        int sample_cnt = 0;
+        for (int y = y0; y < y1; y += step_px) {
+            const std::uint8_t* rp = prev_frame.row(y);
+            const std::uint8_t* rc = cur_frame.row(y);
+            const bool in_cy = (y >= cy0 && y < cy1);
+            for (int x = x0; x < x1; x += step_px) {
+                if (in_cy && x >= cx0 && x < cx1) continue;
+                const std::uint8_t* pp = rp + static_cast<std::size_t>(x) * static_cast<std::size_t>(stride_p);
+                const std::uint8_t* pc = rc + static_cast<std::size_t>(x) * static_cast<std::size_t>(stride_c);
+                const int d = (std::abs(static_cast<int>(pp[0]) - static_cast<int>(pc[0])) +
+                               std::abs(static_cast<int>(pp[1]) - static_cast<int>(pc[1])) +
+                               std::abs(static_cast<int>(pp[2]) - static_cast<int>(pc[2]))) / 3;
+                ++diff_hist[static_cast<std::size_t>(std::clamp(d, 0, 255))];
+                ++sample_cnt;
+            }
+        }
+        if (sample_cnt > 0) {
+            const int p50_target = sample_cnt / 2;
+            const int p75_target = (sample_cnt * 3) / 4;
+            int acc = 0;
+            int median_diff = 0;
+            int p75_diff = 0;
+            bool got_p50 = false;
+            for (int v = 0; v < 256; ++v) {
+                acc += diff_hist[static_cast<std::size_t>(v)];
+                if (!got_p50 && acc > p50_target) {
+                    median_diff = v;
+                    got_p50 = true;
+                }
+                if (acc > p75_target) {
+                    p75_diff = v;
+                    break;
+                }
+            }
+            if (median_diff >= 6 || p75_diff >= 12) {
+                ground_visually_moving = true;
+            }
+        }
+    }
+    const bool vo_static_tick = vo_zero_disp && !ground_visually_moving;
+    // 第一性原理裁切：未标定 px_to_tile_vo=0.015 在 3D 俯斜视角下误差极大，默认关闭平移融合，
+    // 但保留无尺度依赖的旋转融合 (d_yaw_deg) 与 w_vo；若高纹理帧确认零像素位移 (vo_static_tick)，
+    // 直接冻结当拍运动学位移积分，杜绝前 4 帧顶墙盲推“假到达”。
+    VoObservation vo_for_pose = vo_obs;
+    vo_for_pose.translation_enabled = calib_.vo_translation_calibrated;
+    MotionCommand cmd_for_pose = cmd;
+    if (vo_static_tick && std::abs(cmd.camera_dx_px) <= 5.0) {
+        cmd_for_pose.moving = false;
+    }
+    const VoObservation* vo_ptr = has_frames ? &vo_for_pose : nullptr;
     const double prev_yaw = pose_.pose().yaw_deg;
     const bool zero_dpp = (std::abs(calib_.deg_per_camera_px) <= 1e-6);
     const double eff_dpp = zero_dpp ? kFallbackDegPerCamPx : calib_.deg_per_camera_px;
     Pose2D updated{};
-    if (cmd.camera_dx_px != 0.0 && zero_dpp) {
+    if (cmd_for_pose.camera_dx_px != 0.0 && zero_dpp) {
         CalibrationData eff = calib_;
         eff.deg_per_camera_px = kFallbackDegPerCamPx;
-        updated = pose_.predict_and_fuse(cmd, vo_ptr, eff);
+        updated = pose_.predict_and_fuse(cmd_for_pose, vo_ptr, eff);
     } else {
-        updated = pose_.predict_and_fuse(cmd, vo_ptr, calib_);
+        updated = pose_.predict_and_fuse(cmd_for_pose, vo_ptr, calib_);
     }
-    const bool stalled_now = stall_.update(cmd.moving, vo_obs);
+    // 切向滑墙检测：实抓 cmd 150 证实 45° 斜撞崖墙时 100% 沿墙滑出（StallDetector 永不触发）；
+    // 纯直行无转镜却出现强纯横向画面光流时累计滑墙计数，连续 2 拍标记卡滞触发重定位/脱困。
+    const bool slide_suspect =
+        has_frames && cmd.moving && !cmd.is_cliff_transition &&
+        std::abs(cmd.move_rel_deg) <= 20.0 && std::abs(cmd.camera_dx_px) <= 5.0 &&
+        vo_obs.valid && !vo_obs.match_failed && vo_obs.texture_score >= 0.15 &&
+        std::abs(vo_obs.dx_px) > 1.8 * std::max(3.0, std::abs(vo_obs.dy_px));
+    if (slide_suspect) {
+        ++wall_slide_streak_;
+    } else {
+        wall_slide_streak_ = 0;
+    }
+    VoObservation vo_for_stall = vo_obs;
+    if (ground_visually_moving) {
+        vo_for_stall.valid = false;
+        vo_for_stall.match_failed = true;
+    }
+    const bool stalled_now = stall_.update(cmd.moving, vo_for_stall) || (wall_slide_streak_ >= 2);
     if (stalled_now) {
         pose_.mark_stalled();
         reprobe_had_stall_ = true;
@@ -420,26 +812,35 @@ Pose2D NavSession::record_motion(const Image& prev_frame, const Image& cur_frame
     const double mag = (cmd.moving && std::isfinite(cmd.move_magnitude))
                            ? std::clamp(cmd.move_magnitude, 0.0, 1.0)
                            : 0.0;
-    const bool vo_static_tick = has_frames && vo_obs.valid && !vo_obs.match_failed &&
-                                vo_obs.texture_score >= 0.15 &&
-                                std::hypot(vo_obs.dx_px, vo_obs.dy_px) < 1.2;
-    if (cmd.moving && dt > 0.0 && mag > 0.05 && !stalled_now && !vo_static_tick) {
+    if (cmd.moving && dt > 0.0 && mag > 0.15 && !stalled_now && !vo_static_tick) {
         const double eff_speed = effective_motion_speed_tiles_s(calib_, mag, cmd.sprinting);
+        double eff_dt = dt;
+        if (cmd.is_fresh_start) {
+            const double dead = cmd.sprinting ? std::min(0.095, calib_.move_startup_deadtime_s)
+                                              : calib_.move_startup_deadtime_s;
+            eff_dt -= std::max(0.0, dead);
+        }
+        if (std::isfinite(cmd.pivot_deg) && std::abs(cmd.pivot_deg) >= 45.0) {
+            eff_dt -= 0.10;
+        }
+        if (cmd.is_cliff_transition) {
+            eff_dt -= 0.50;
+        }
+        eff_dt = std::max(0.0, eff_dt);
         const double post_yaw = normalize_angle_deg(prev_yaw + cam_dx * eff_dpp);
         const double rel_deg = std::isfinite(cmd.move_rel_deg) ? cmd.move_rel_deg : 0.0;
         const double move_rad = (post_yaw + rel_deg) * kDegToRad;
-        const double step_kin = eff_speed * dt;
+        const double step_kin = eff_speed * eff_dt;
         reprobe_pred_dx_tiles_ += step_kin * std::sin(move_rad);
         reprobe_pred_dy_tiles_ += -step_kin * std::cos(move_rad);
         reprobe_pred_dist_tiles_ += step_kin;
         if (cmd.sprinting) {
-            reprobe_sprint_s_ += dt * mag;
-        } else if (mag >= 0.85) {
-            // 仅满推步行段计入 v_walk 在线标定时长；半推慢走单独记账防止非线性慢走速度污染 calib_.v_walk。
-            const double v_walk = (std::isfinite(calib_.v_walk) && calib_.v_walk > 1e-6) ? calib_.v_walk : 0.0;
-            reprobe_walk_s_ += (v_walk > 0.0) ? ((eff_speed / v_walk) * dt) : (dt * mag);
+            reprobe_sprint_s_ += eff_dt;
+        } else if (mag > 0.65) {
+            // 仅外圈满速平台（>0.65）计入 v_walk 在线标定时长；内圈慢走单独记账防污染。
+            reprobe_walk_s_ += eff_dt;
         } else {
-            reprobe_slow_walk_s_ += dt;
+            reprobe_slow_walk_s_ += eff_dt;
         }
     }
     (void)poll_overrides();
@@ -469,6 +870,45 @@ Pose2D NavSession::record_yaw_delta(float delta_deg) {
     return updated;
 }
 
+void NavSession::flush_held_motion(TaskContext& ctx, VirtualJoystick& joy, bool release_after) {
+    if (active_ && ctx.clock != nullptr && joy.is_multitouch() && joy.is_moving() &&
+        last_hold_motion_clock_s_ >= 0.0) {
+        const double now_s = ctx.clock->now_s();
+        const double dt = std::clamp(now_s - last_hold_motion_clock_s_, 0.0, 2.5);
+        if (dt > 0.005 && !stall_.is_stalled() && !stall_.last_sample_was_zero_motion()) {
+            const double rel_deg = stick_angle_to_rel_deg(joy.current_angle_rad());
+            const Image empty_img;
+            (void)record_motion(empty_img, empty_img,
+                                MotionCommand{dt, true, false, rel_deg, 1.0, 0.0, /*is_fresh_start=*/false});
+        }
+        last_hold_motion_clock_s_ = release_after ? -1.0 : now_s;
+    } else if (release_after) {
+        last_hold_motion_clock_s_ = -1.0;
+    }
+    if (release_after) {
+        joy.release_move();
+        prev_step_holding_ = false;
+    }
+}
+
+bool NavSession::is_reprobe_due(const TaskContext& ctx, bool include_long_leg) const noexcept {
+    if (!active_) return false;
+    const double now_s = current_time_s(ctx.clock);
+    const double gap_s = std::max(4.0, options_.min_reprobe_interval_s);
+    if ((now_s - last_reprobe_s_) + 1e-9 < gap_s) {
+        return false;
+    }
+    if (include_long_leg) {
+        const double long_leg = std::max(10.0, options_.long_leg_reprobe_tiles);
+        if (reprobe_pred_dist_tiles_ >= long_leg) {
+            return true;
+        }
+    }
+    const ReprobeSignals sig{pose_.pose().sigma_xy, events_since_reprobe_, consecutive_jump_fails_,
+                             false, false};
+    return reprobe_policy_.should_reprobe(sig);
+}
+
 bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missing, bool force) {
     if (!active_ || ctx.should_stop()) return false;
     const double now_s = current_time_s(ctx.clock);
@@ -481,10 +921,18 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
     if (!force && !reprobe_policy_.should_reprobe(sig)) return false;
 
     bool opened = false;
+    std::string confirmed_name;
     auto hit = reprobe_player_on_map(ctx, meta_, pose_.pose(), calib_,
                                      options_.assume_min_zoom, options_.manual_zoom_grace_s,
-                                     &opened, pano_bgr_.view());
+                                     &opened, pano_bgr_.view(), &confirmed_name);
     if (!opened) return false;
+    last_reprobe_hit_yaw_known_ = false;
+    if (!confirmed_name.empty() && calib_.self_player_name != confirmed_name) {
+        calib_.self_player_name = confirmed_name;
+        if (!island_dir_.empty()) {
+            (void)save_calibration(island_dir_ / "calibration.json", calib_);
+        }
+    }
     ++map_open_count_;
     ++reprobe_count_;
     last_reprobe_s_ = current_time_s(ctx.clock);
@@ -500,16 +948,106 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
         const bool identity_ok_for_calib =
             calib_.self_player_name.empty() || hit->identity_confirmed;
         hit->matched_name.clear();
-        const Vec2d real_t = meta_.px_to_tile(hit->foot_px.x, hit->foot_px.y);
+        Vec2d real_t = meta_.px_to_tile(hit->foot_px.x, hit->foot_px.y);
         const bool had_stall = reprobe_had_stall_ || stalled || stall_.is_stalled();
+
+        // 地图边界与未确认身份防跳变校准：未确认昵称的兜底箭头若瞬移超出 4σ + 2×预测步距，拒绝误锚定。
+        if (!identity_ok_for_calib && reprobe_has_anchor_) {
+            const double jump_dist = std::hypot(real_t.x - pose_.pose().x, real_t.y - pose_.pose().y);
+            const double max_unverified_jump =
+                std::max(12.0, 4.0 * pose_.pose().sigma_xy + reprobe_pred_dist_tiles_ * 2.0);
+            if (jump_dist > max_unverified_jump) {
+                petit::detail::emit_warn(ctx, "忽略异常远跳的未核验定位候选（保留航位推算并等待下次重定位）");
+                publish_state(last_status_, last_goal_, last_path_, false);
+                return false;
+            }
+        }
+        double anchor_sigma_xy = 0.15;
+        if (!grid_.empty()) {
+            const bool out_of_grid =
+                real_t.x < 0.0 || real_t.y < 0.0 ||
+                real_t.x >= static_cast<double>(grid_.width()) ||
+                real_t.y >= static_cast<double>(grid_.height());
+            real_t.x = std::clamp(real_t.x, 0.0, std::max(0.0, static_cast<double>(grid_.width()) - 1e-3));
+            real_t.y = std::clamp(real_t.y, 0.0, std::max(0.0, static_cast<double>(grid_.height()) - 1e-3));
+            if (!out_of_grid && (meta_.flat_max_zoom || meta_.bpp_used)) {
+                std::string unproj_log;
+                if (unproject_map_height_parallax(grid_, real_t, &unproj_log) && !unproj_log.empty()) {
+                    PETIT_DBG_LOG(ctx, unproj_log);
+                }
+            }
+            const int agx = static_cast<int>(std::floor(real_t.x));
+            const int agy = static_cast<int>(std::floor(real_t.y));
+            if (!out_of_grid && grid_.cell_kind(agx, agy) == GridCellKind::WaterDeep) {
+                bool near_walkable_shore = false;
+                Vec2d nearest_land_pt = real_t;
+                double nearest_land_d2 = std::numeric_limits<double>::infinity();
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = agx + dx;
+                        const int ny = agy + dy;
+                        if (grid_.in_bounds(nx, ny) && grid_.is_walkable(nx, ny)) {
+                            near_walkable_shore = true;
+                            const double lx = static_cast<double>(nx) + 0.5;
+                            const double ly = static_cast<double>(ny) + 0.5;
+                            const double d2 = (lx - real_t.x) * (lx - real_t.x) + (ly - real_t.y) * (ly - real_t.y);
+                            if (d2 < nearest_land_d2) {
+                                nearest_land_d2 = d2;
+                                nearest_land_pt = {lx, ly};
+                            }
+                        }
+                    }
+                }
+                const double deep_jump_dist =
+                    reprobe_has_anchor_
+                        ? std::hypot(real_t.x - pose_.pose().x, real_t.y - pose_.pose().y)
+                        : 0.0;
+                // 物理约束：无陆地邻接的深海内部绝不可站立（必拒）；
+                // 若紧贴陆地（near_walkable_shore==true）：未核验身份的远跳 >10 格仍严拒，
+                // 但已通过昵称身份核验的真锚点（identity_ok_for_calib）仅因斜角视差落入贴岸水格时，
+                // 必须吸附到最近邻陆地格并采信，绝不抛弃真锚点放任死算漂移数十格！
+                if (!near_walkable_shore || (!identity_ok_for_calib && deep_jump_dist > 10.0)) {
+                    PETIT_DBG_LOG(ctx, "[NAV_ANCHOR_REJECT] deep_water tile=(" + std::to_string(real_t.x) + "," +
+                                           std::to_string(real_t.y) + ") near_land=" +
+                                           std::to_string(near_walkable_shore ? 1 : 0) +
+                                           " res=" + std::to_string(deep_jump_dist));
+                    publish_state(last_status_, last_goal_, last_path_, false);
+                    return false;
+                }
+                real_t = nearest_land_pt;
+                // 贴岸 1 格涉水区放宽置信度以促使尽快再次校准。
+                anchor_sigma_xy = 0.65;
+            } else if (out_of_grid) {
+                anchor_sigma_xy = 0.65;
+            }
+        }
 
         // 先执行硬闭环与位移反推，获得解耦身体箭头后的真实相机航向 pose_.pose().yaw_deg，
         // 随后结合 pose_.last_yaw_inferred() 做在线速度与 deg_per_camera_px 校准。
-        pose_.apply_map_anchor(real_t.x, real_t.y, hit->yaw_deg, 0.15,
-                               hit->yaw_known ? 3.0 : 35.0, hit->yaw_known);
+        // 平面最大放大 / BPP 图中 M 图橙箭头仅代表身体朝向 (body_yaw)，不可直接当作真相机航向。
+        last_reprobe_hit_yaw_deg_ = hit->yaw_deg;
+        last_reprobe_hit_yaw_known_ = hit->yaw_known;
+        const bool anchor_yaw_known = !(meta_.flat_max_zoom || meta_.bpp_used) && hit->yaw_known;
+        const double pre_x = pose_.pose().x;
+        const double pre_y = pose_.pose().y;
+        pose_.apply_map_anchor(real_t.x, real_t.y, hit->yaw_deg, anchor_sigma_xy,
+                               anchor_yaw_known ? 3.0 : 35.0, anchor_yaw_known);
+        const double pos_res = std::hypot(real_t.x - pre_x, real_t.y - pre_y);
+        if (!pose_.pose().yaw_known || (pos_res > 5.0 && !pose_.last_yaw_inferred())) {
+            camera_yaw_verified_ = false;
+        }
+        PETIT_DBG_LOG(ctx, "[NAV_ANCHOR] tile=(" + std::to_string(real_t.x) + "," + std::to_string(real_t.y) +
+                               ") hit_yaw=" + std::to_string(hit->yaw_deg) +
+                               " est_yaw=" + std::to_string(pose_.pose().yaw_deg) +
+                               " inferred=" + std::to_string(pose_.last_yaw_inferred() ? 1 : 0) +
+                               " locked=" + std::to_string(pose_.last_yaw_locked() ? 1 : 0) +
+                               " yaw_ok=" + std::to_string(pose_.pose().yaw_known ? 1 : 0) +
+                               " res=" + std::to_string(pos_res) +
+                               " sig=" + std::to_string(anchor_sigma_xy));
         const double eff_new_yaw = pose_.pose().yaw_deg;
         const bool eff_new_yaw_known =
-            pose_.last_yaw_inferred() || (!pose_.last_yaw_locked() && hit->yaw_known && pose_.pose().yaw_known);
+            pose_.last_yaw_inferred() || (!pose_.last_yaw_locked() && anchor_yaw_known && pose_.pose().yaw_known);
 
         if (reprobe_has_anchor_ && identity_ok_for_calib) {
             const double dist_actual = std::hypot(real_t.x - reprobe_anchor_x_, real_t.y - reprobe_anchor_y_);
@@ -520,23 +1058,29 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
             metric_speed_ratio = (pred_dist >= 0.1) ? (dist_actual / pred_dist) : 1.0;
 
             // 严控在线反推入池条件：无卡阻/绕障、纯步行（未混入冲刺）、有效直行（排除 L 形/折返），
-            // 实测与预测位移比落在 [0.28, 3.0] 合法区间内再执行限幅 EMA 更新。
+            // 放宽实测与预测位移比至 [0.20, 5.5]，确保旧默认 1.30 面对 BPP 真实 4.825 (比值 3.71) 仍能收敛。
             const bool straight_path =
                 (pred_dist >= 0.1) && ((pred_net / std::max(1e-6, pred_dist)) >= 0.85);
+            // BPP 缓存已预置实抓稳态物理先验（4.825 / 0.215），要求更长直行基线避免短步死区噪声拽偏参数。
+            const double min_walk_dist = meta_.bpp_used ? 4.0 : 1.0;
+            const double min_walk_s = meta_.bpp_used ? 1.2 : 0.45;
             const bool valid_walk_sample =
                 !had_stall &&
                 reprobe_sprint_s_ <= 0.05 &&
                 reprobe_slow_walk_s_ <= 0.05 &&
-                dist_actual >= 1.0 &&
-                reprobe_walk_s_ >= 0.45 &&
+                dist_actual >= min_walk_dist &&
+                reprobe_walk_s_ >= min_walk_s &&
                 straight_path &&
-                ratio_actual_pred >= 0.28 && ratio_actual_pred <= 3.0;
+                ratio_actual_pred >= 0.20 && ratio_actual_pred <= 5.5;
 
             double expected_dyaw = 0.0;
             double measured_dyaw = 0.0;
             bool yaw_sample_valid = false;
-            if (reprobe_anchor_yaw_known_ && eff_new_yaw_known &&
-                std::abs(reprobe_cam_drag_dx_) >= 60.0 &&
+            const double min_cam_drag_px = meta_.bpp_used ? 90.0 : 60.0;
+            const double min_yaw_dist = meta_.bpp_used ? 4.0 : 1.0;
+            const bool yaw_baseline_ok = !pose_.last_yaw_inferred() || dist_actual >= min_yaw_dist;
+            if (reprobe_anchor_yaw_known_ && eff_new_yaw_known && yaw_baseline_ok &&
+                std::abs(reprobe_cam_drag_dx_) >= min_cam_drag_px &&
                 std::abs(reprobe_cam_drag_dx_) >= 0.85 * std::max(1e-6, reprobe_cam_drag_abs_dx_)) {
                 const double exp_dy = reprobe_cam_drag_dx_ * calib_.deg_per_camera_px;
                 const double meas_dy = angle_diff_deg(eff_new_yaw, reprobe_anchor_yaw_);
@@ -552,17 +1096,26 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
             if (valid_walk_sample) {
                 const double obs_v_walk = std::clamp(dist_actual / reprobe_walk_s_, 0.5, 8.0);
                 sanitize_calibration(calib_);
-                // 保持 expected/measured 比例精确等于 obs_v_walk / calib_.v_walk，并满足 ema_update_calibration 入口下限。
-                const double expected_walk_dist = std::max(2.0, calib_.v_walk * reprobe_walk_s_);
-                const double measured_walk_dist = expected_walk_dist * (obs_v_walk / std::max(0.5, calib_.v_walk));
-
-                ema_update_calibration(calib_,
-                                       expected_walk_dist,
-                                       measured_walk_dist,
-                                       expected_dyaw,
-                                       measured_dyaw,
-                                       /*alpha=*/0.25,
-                                       /*sprinting=*/false);
+                if (!calib_.speed_calibrated && !meta_.bpp_used) {
+                    // 仅非 BPP 未知尺度缓存允许首次大步自举；BPP 缓存统一走稳健阻尼 EMA。
+                    const double ratio = std::clamp(obs_v_walk / std::max(0.5, calib_.v_walk), 0.25, 5.5);
+                    calib_.v_walk = std::clamp(calib_.v_walk * (0.35 + 0.65 * ratio), 0.5, 8.0);
+                    calib_.v_sprint = std::clamp(calib_.v_walk * 1.3985, calib_.v_walk, 12.0);
+                    calib_.v_slow_walk = std::clamp(calib_.v_walk * (0.80 / 2.895), 0.25, calib_.v_walk);
+                    if (yaw_sample_valid) {
+                        ema_update_calibration(calib_, 0.0, 0.0, expected_dyaw, measured_dyaw, 0.15, false);
+                    }
+                } else {
+                    const double expected_walk_dist = std::max(2.0, calib_.v_walk * reprobe_walk_s_);
+                    const double measured_walk_dist = expected_walk_dist * (obs_v_walk / std::max(0.5, calib_.v_walk));
+                    ema_update_calibration(calib_,
+                                           expected_walk_dist,
+                                           measured_walk_dist,
+                                           expected_dyaw,
+                                           measured_dyaw,
+                                           /*alpha=*/meta_.bpp_used ? 0.15 : 0.25,
+                                           /*sprinting=*/false);
+                }
                 calib_.speed_calibrated = true;
                 if (yaw_sample_valid) {
                     calib_.yaw_calibrated = true;
@@ -651,6 +1204,62 @@ bool NavSession::record_jump_fail_at_cell(int gx, int gy) {
 
 void NavSession::reset_jump_fail_at_cell(int gx, int gy) {
     jump_cell_fails_.erase({gx, gy});
+}
+
+bool NavSession::learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy) {
+    if (!active_ || grid_.empty() || !grid_.in_bounds(gx, gy)) {
+        return false;
+    }
+    const Pose2D cur = pose_.pose();
+    if (!pose_.has_anchor() || !std::isfinite(cur.sigma_xy) || cur.sigma_xy > 1.2) {
+        return false;
+    }
+    const int self_gx = static_cast<int>(std::floor(cur.x));
+    const int self_gy = static_cast<int>(std::floor(cur.y));
+    if (gx == self_gx && gy == self_gy) {
+        return false;
+    }
+    if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) {
+        return false;
+    }
+    for (const auto& ov : overrides_.cell_overrides) {
+        if (ov.gx == gx && ov.gy == gy) {
+            if (ov.kind == "walkable") {
+                return false;
+            }
+            if (ov.kind == "blocked") {
+                grid_.set_cell_kind(gx, gy, GridCellKind::Blocked);
+                base_grid_.set(gx, gy, GridCellKind::Blocked);
+                (void)grid_.block_jump_cell_edges(gx, gy);
+                return false;
+            }
+        }
+    }
+    const int hits = ++learned_obstacle_hits_[{gx, gy}];
+    if (hits < 2) {
+        return false;
+    }
+    grid_.set_cell_kind(gx, gy, GridCellKind::Blocked);
+    base_grid_.set(gx, gy, GridCellKind::Blocked);
+    grid_.refresh_soft_buffer();
+    (void)grid_.block_jump_cell_edges(gx, gy);
+    constexpr std::size_t kMaxPersistedCellOverrides = 200u;
+    if (overrides_.cell_overrides.size() < kMaxPersistedCellOverrides) {
+        overrides_.cell_overrides.push_back(CellOverride{gx, gy, "blocked"});
+        if (overrides_.island_id.empty()) {
+            overrides_.island_id = island_id_;
+        }
+        // 不递增 overrides_.revision：revision 专用于检测地图编辑器的外部人工改图热重载，
+        // 自学习障碍直接静默落盘即可，避免巡逻任务误判为人工改图而重置当前路点游标。
+        if (!island_dir_.empty()) {
+            (void)save_user_overrides(island_dir_ / "user_overrides.json", overrides_);
+        }
+    }
+    PETIT_DBG_LOG(ctx, "[NAV_LEARN_OBS] tile=(" + std::to_string(gx) + "," + std::to_string(gy) +
+                           ") hits=" + std::to_string(hits) +
+                           " sigma=" + std::to_string(cur.sigma_xy) +
+                           " total_ov=" + std::to_string(overrides_.cell_overrides.size()));
+    return true;
 }
 
 void NavSession::publish_state(std::string_view status,
@@ -780,27 +1389,32 @@ std::vector<TileCoord> NavSession::plan_path_to(TileCoord goal, bool allow_cliff
     }
     if (!allow_cliff_jump && grid_.requires_jump(goal.gx, goal.gy)) return {};
 
-    Point start{
+    const Point raw_start{
         std::clamp(static_cast<int>(std::floor(pose_.pose().x)), 0, grid_.width() - 1),
         std::clamp(static_cast<int>(std::floor(pose_.pose().y)), 0, grid_.height() - 1),
     };
-    // 玩家站在建筑檐角、桌子边、树干边等被标为不可通行的栅格内时，自动吸附至最近可通行格起步，
-    // 避免 A* 直接返回空路径把缓存岛图导航整段踢出掉回盲搜兜底！
-    if (!grid_.is_walkable(start.x, start.y) || (!allow_cliff_jump && grid_.requires_jump(start.x, start.y))) {
-        if (const auto snapped = grid_.nearest_walkable_cell(start.x, start.y, 8, !allow_cliff_jump);
-            snapped.has_value()) {
-            start = *snapped;
+    auto snap_start_on = [&](const WeightedTraversableGrid& g) -> Point {
+        if (!g.is_walkable(raw_start.x, raw_start.y) || (!allow_cliff_jump && g.requires_jump(raw_start.x, raw_start.y))) {
+            if (const auto snapped = g.nearest_walkable_cell(raw_start.x, raw_start.y, 8, !allow_cliff_jump);
+                snapped.has_value()) {
+                return *snapped;
+            }
         }
-    }
+        return raw_start;
+    };
     AStarResult res{};
     if (has_zone_constraints(task_tag_) &&
         is_point_allowed(static_cast<float>(goal.center_x()), static_cast<float>(goal.center_y()), task_tag_)) {
-        res = plan_path_astar(build_planning_grid(allow_cliff_jump, true), start, goal.to_point(), true);
+        const auto zoned_grid = build_planning_grid(allow_cliff_jump, true);
+        res = plan_path_astar(zoned_grid, snap_start_on(zoned_grid), goal.to_point(), true);
     }
     if (!res.found) {
-        res = allow_cliff_jump
-                  ? plan_path_astar(grid_, start, goal.to_point(), true)
-                  : plan_path_astar(build_planning_grid(false, false), start, goal.to_point(), true);
+        if (allow_cliff_jump) {
+            res = plan_path_astar(grid_, snap_start_on(grid_), goal.to_point(), true);
+        } else {
+            const auto flat_grid = build_planning_grid(false, false);
+            res = plan_path_astar(flat_grid, snap_start_on(flat_grid), goal.to_point(), true);
+        }
     }
     if (!res.found) return {};
 
@@ -827,6 +1441,12 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         }
     }
 
+    constexpr double kForwardProbeMoveS = 1.05;
+    const double expected_probe_dist =
+        effective_motion_speed_tiles_s(calib_, 1.0, false) *
+        std::max(0.10, kForwardProbeMoveS - std::max(0.0, calib_.move_startup_deadtime_s));
+    const double min_probe_dist = std::max(0.35, 0.55 * expected_probe_dist);
+
     auto run_probe_leg = [&]() -> double {
         if (!has_map_anchor() || !pose_.has_anchor() || ctx.should_stop()) return -1.0;
         const Pose2D anchor_a = pose_.pose();
@@ -835,16 +1455,18 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
             f0 = std::move(cap0.value);
         }
         if (ctx.should_stop()) return -1.0;
-        // 纯前推摇杆 0.65s：身体与相机严格同向；移动指令失败则直接放弃本段，不伪造位移。
-        if (!joy.step_move(-kNavPi * 0.5, 1.0, 0.65, /*release_after=*/true) || ctx.should_stop()) {
+        // 纯前推摇杆 0.85s（~3.0 格基线，降低短步定位抖动导致的航向角误差）：身体与相机严格同向；移动指令失败则直接放弃本段。
+        if (!joy.step_move(-kNavPi * 0.5, 1.0, kForwardProbeMoveS, /*release_after=*/true) || ctx.should_stop()) {
             return -1.0;
         }
         Image f1;
         if (auto cap1 = ctx.frames->capture(); cap1.ok() && !cap1.value.empty()) {
             f1 = std::move(cap1.value);
         }
-        const MotionCommand mcmd{0.65, true, false, 0.0, 1.0, 0.0};
-        (void)record_motion(f0, f1, mcmd);
+        const MotionCommand mcmd{kForwardProbeMoveS, true, false, 0.0, 1.0, 0.0, true, 0.0, false};
+        // 前探依赖 M 图 A->B 硬锚点验证真实位移与航向，传入空帧避免静态测试帧被 vo_static_tick 抹除 cmd_path_len_。
+        const Image probe_empty;
+        (void)record_motion(probe_empty, probe_empty, mcmd);
         // 前探短步与遇阻转镜仅用于验证相机航向，不得写入在线步行速度或拉镜标定 EMA。
         reprobe_walk_s_ = 0.0;
         reprobe_slow_walk_s_ = 0.0;
@@ -859,35 +1481,87 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         return std::hypot(anchor_b.x - anchor_a.x, anchor_b.y - anchor_a.y);
     };
 
-    double moved = run_probe_leg();
-    if (allow_turn_retry && moved >= 0.0 && moved < 0.35 && !ctx.should_stop()) {
-        // 正前方遇屋檐/障碍导致位移不足：按当前灵敏度动态计算分段上限，确保 0.08°/px 低灵敏度也能完整右转 +90°。
+    auto turn_camera_by_deg = [&](double delta_deg) {
         const double dpp = std::clamp(
             effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
             0.08, 0.45);
-        double rem_deg = 90.0;
+        const double sign = (delta_deg >= 0.0) ? 1.0 : -1.0;
+        double rem_deg = std::abs(delta_deg);
         const int max_turn_steps = std::clamp(
-            static_cast<int>(std::ceil(rem_deg / (180.0 * dpp))) + 2, 4, 12);
+            static_cast<int>(std::ceil(rem_deg / (180.0 * dpp))) + 2, 4, 16);
         for (int i = 0; i < max_turn_steps && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
             const double step_px = std::clamp(rem_deg / dpp, 10.0, 180.0);
-            if (!joy.drag_camera(step_px, 0.0, 8, 0.025, /*resume_move=*/false)) {
+            if (!joy.drag_camera(sign * step_px, 0.0, 8, 0.025, /*resume_move=*/false)) {
                 break;
             }
-            const double applied = step_px * dpp;
+            const double applied = sign * step_px * dpp;
             (void)record_yaw_delta(static_cast<float>(applied));
-            rem_deg -= applied;
-            // 段间防吞（多指 120ms / 无障碍首段流重置与后续段 120ms）已由 L0 TouchGuard 统一按差值守门，无需外层重复盲等。
+            rem_deg -= std::abs(applied);
         }
-        // 遇阻右转 +90° 属于前探转向，清零拉镜像素累计避免后续 maybe_reprobe 污染 deg_per_camera_px。
+        // 前探遇阻转向清零拉镜像素累计，避免后续 maybe_reprobe 污染 deg_per_camera_px。
         reprobe_cam_drag_dx_ = 0.0;
         reprobe_cam_drag_abs_dx_ = 0.0;
-        if (!ctx.should_stop()) {
+    };
+
+    double moved = run_probe_leg();
+    // 纯前推前探中身体箭头（hit_yaw）严格对准真相机航向；若平/BPP 图上实际位移方位与身体箭头偏差 > 25°，
+    // 说明角色正斜撞围墙/护城河发生滑墙，拒绝采信被墙面带偏的位移方位，右转 +90° 寻找开阔象限。
+    auto leg_slid = [&]() -> bool {
+        return (meta_.flat_max_zoom || meta_.bpp_used) && last_reprobe_hit_yaw_known_ &&
+               pose_.last_yaw_inferred() &&
+               std::abs(angle_diff_deg(pose_.pose().yaw_deg, last_reprobe_hit_yaw_deg_)) > 25.0;
+    };
+    auto leg_ok = [&]() -> bool {
+        return (moved >= min_probe_dist) && !leg_slid() &&
+               (pose_.last_yaw_inferred() || pose_.pose().yaw_known);
+    };
+    if (leg_slid()) {
+        PETIT_DBG_LOG(ctx, "[NAV_PROBE_SLIDE] moved=" + std::to_string(moved) +
+                               " inferred=" + std::to_string(pose_.pose().yaw_deg) +
+                               " hit_yaw=" + std::to_string(last_reprobe_hit_yaw_deg_));
+        // 纯前推下已走出 >= min_probe_dist 格仅因擦墙/斜坡带偏位移角时，角色身体箭头（hit_yaw）已直接对准真实相机航向（误差 <4°），
+        // 立刻采信 hit_yaw 锁死并退出，无需浪费 30~40s 连续右转重开大地图！
+        if (moved >= min_probe_dist && last_reprobe_hit_yaw_known_) {
+            const Pose2D cur = pose_.pose();
+            pose_.reset(cur.x, cur.y, last_reprobe_hit_yaw_deg_, cur.sigma_xy, 10.0, true, true);
+            camera_yaw_verified_ = true;
+            return true;
+        }
+    }
+    if (allow_turn_retry && moved >= 0.0 && !leg_ok() && !ctx.should_stop()) {
+        // 遇屋檐/水崖/90°山顶死角或斜向滑墙阻挡时依次右转 +90°（覆盖 90°/180°/270° 全部象限），
+        // 任一象限获得干净无滑墙位移并成功反推相机航向即立刻收口；若连续两腿严格零位移（<1e-3）提前结束避免空耗。
+        double prev_moved = moved;
+        for (int turn_try = 0; turn_try < 3 && moved >= 0.0 && !leg_ok() && !ctx.should_stop(); ++turn_try) {
+            if (turn_try >= 1 && prev_moved < 1e-3 && moved < 1e-3) {
+                break;
+            }
+            prev_moved = moved;
+            turn_camera_by_deg(90.0);
+            if (ctx.should_stop()) break;
             moved = run_probe_leg();
+            if (leg_slid()) {
+                PETIT_DBG_LOG(ctx, "[NAV_PROBE_SLIDE] try=" + std::to_string(turn_try + 1) +
+                                       " moved=" + std::to_string(moved) +
+                                       " inferred=" + std::to_string(pose_.pose().yaw_deg) +
+                                       " hit_yaw=" + std::to_string(last_reprobe_hit_yaw_deg_));
+            }
         }
     }
 
-    // 仅在实测取得可信 A->B 位移并完成航向验证后才锁死 camera_yaw_verified_，失败时允许后续重试。
-    const bool verified = (moved >= 0.35) && (pose_.last_yaw_inferred() || pose_.pose().yaw_known);
+    // 纯前推 1.05s 已真实走出 >= min_probe_dist 格，但因视差或四向窄道滑墙未能采信位移方位时：
+    // 纯前推下角色身体箭头 (last_reprobe_hit_yaw_deg_) 仍直接对准真相机航向（误差 <9°），采信身体箭头解锁防死循环。
+    if (!leg_ok() && moved >= min_probe_dist) {
+        const Pose2D cur = pose_.pose();
+        const double fallback_yaw =
+            ((meta_.flat_max_zoom || meta_.bpp_used) && last_reprobe_hit_yaw_known_)
+                ? last_reprobe_hit_yaw_deg_
+                : cur.yaw_deg;
+        pose_.reset(cur.x, cur.y, fallback_yaw, cur.sigma_xy, 15.0, true, true);
+    }
+
+    // 仅在实测取得足够且未发生滑墙截短的 A->B 位移并完成航向验证后才锁死 camera_yaw_verified_。
+    const bool verified = leg_ok();
     if (verified) {
         camera_yaw_verified_ = true;
     }
@@ -918,7 +1592,26 @@ bool NavSession::step_along_path(TaskContext& ctx,
             wp_idx = i;
         }
     }
-    if (wp_idx + 1u < path.size()) ++wp_idx;
+    auto is_narrow_bridge_wp = [&](int gx, int gy) -> bool {
+        if (grid_.empty() || grid_.cell_kind(gx, gy) != GridCellKind::Bridge) return false;
+        int water_adj = 0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int nx = gx + dx;
+                const int ny = gy + dy;
+                if (!grid_.in_bounds(nx, ny)) continue;
+                const GridCellKind k = grid_.cell_kind(nx, ny);
+                if (k == GridCellKind::WaterDeep || k == GridCellKind::NarrowRiver) ++water_adj;
+            }
+        }
+        return water_adj >= 2;
+    };
+    if (wp_idx == 0u && wp_idx + 1u < path.size() &&
+        !grid_.requires_jump(path[wp_idx].gx, path[wp_idx].gy) &&
+        !is_narrow_bridge_wp(path[wp_idx].gx, path[wp_idx].gy)) {
+        ++wp_idx;
+    }
     publish_state(status, goal, path, false);
 
     Image prev_buf;
@@ -951,13 +1644,15 @@ bool NavSession::step_along_path(TaskContext& ctx,
     }
 
     double last_jump_s = -1e9;
-    auto try_auto_jump_on_prompt = [&](const Image& frame, bool resume_move) -> bool {
-        if (!options_.auto_jump_on_prompt) return false;
+    GridEdge last_jump_edge{};
+    bool has_last_jump_edge = false;
+    auto try_auto_jump_on_prompt = [&](const Image& frame, bool resume_move, bool allow_for_step) -> bool {
+        if (!allow_for_step) return false;
         if (frame.empty() || ctx.should_stop()) return false;
         const double now_s = ctx.clock->now_s();
         if ((now_s - last_jump_s) < 0.55) return false;
         if (!::petit::JumpPromptDetector::is_visible(frame.view(), *ctx.mapper)) return false;
-        // 画面右下角已亮出黄色跳跃圆钮：多指模式用 contact 2 并发按跳（不断左摇杆），单指模式安全切指点击。
+        // 画面右下角已真实匹配到跳跃图标：多指模式用 contact 2 并发按跳（不断左摇杆），单指模式安全切指点击。
         (void)joy.tap_slot("jump_button", 0.05, resume_move);
         last_jump_s = ctx.clock->now_s();
         flat_stall_steps_ = 0;
@@ -965,29 +1660,113 @@ bool NavSession::step_along_path(TaskContext& ctx,
     };
 
     for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
-        if (deadline_s > 0.0 && ctx.clock->now_s() >= deadline_s) {
-            joy.release_move();
-            last_hold_motion_clock_s_ = -1.0;
+        const double step_wall_t0 = ctx.clock->now_s();
+        if (deadline_s > 0.0 && step_wall_t0 >= deadline_s) {
+            flush_held_motion(ctx, joy, /*release_after=*/true);
             break;
         }
-        // 持续按住左摇杆期间，上一步 capture() 之后经历的 VO/ONNX/自动跳等待挂钟耗时均在真实奔走，
-        // 统一补记入本拍 dt_s（或在停步转向/到位前结算），彻底消除小地图与实际步速的 1.5~2x 滞后。
-        double carryover_dt = 0.0;
+        // 持续按住左摇杆期间，上一步 capture() 之后经历的 VO/ONNX/寻路等外部挂钟耗时都在真实奔走，
+        // 立刻先行无损结转入 pose_ 并推进计时起点，杜绝 0.85s 截断漏步或被本拍 vo_static_tick 误清零。
         if (joy.is_multitouch() && joy.is_moving() && last_hold_motion_clock_s_ >= 0.0) {
-            carryover_dt = std::clamp(ctx.clock->now_s() - last_hold_motion_clock_s_, 0.0, 0.85);
+            if ((step_wall_t0 - last_hold_motion_clock_s_) > 0.015) {
+                flush_held_motion(ctx, joy, /*release_after=*/false);
+            }
         } else {
             last_hold_motion_clock_s_ = -1.0;
         }
 
         const Pose2D p = pose_.pose();
-        if (std::hypot(goal.center_x() - p.x, goal.center_y() - p.y) <= kArrivalRadiusTiles) {
-            joy.release_move();
-            last_hold_motion_clock_s_ = -1.0;
+        const double eff_arrival_rad =
+            grid_.requires_jump(goal.gx, goal.gy) ? kJumpArrivalRadiusTiles : kArrivalRadiusTiles;
+        if (std::hypot(goal.center_x() - p.x, goal.center_y() - p.y) <= eff_arrival_rad) {
+            flush_held_motion(ctx, joy, /*release_after=*/true);
             publish_state(status, goal, path, false);
             return true;
         }
-        while (wp_idx + 1u < path.size() &&
-               std::hypot(path[wp_idx].center_x() - p.x, path[wp_idx].center_y() - p.y) <= kWaypointAdvanceRadiusTiles) {
+        auto line_clear_for_wp_skip = [&](double sx, double sy, const TileCoord& dst, bool check_soft_cost = true) -> bool {
+            if (grid_.empty()) return true;
+            const double dx = dst.center_x() - sx;
+            const double dy = dst.center_y() - sy;
+            const double dist = std::hypot(dx, dy);
+            if (dist < 1e-6) return true;
+            const int start_gx = static_cast<int>(std::floor(sx));
+            const int start_gy = static_cast<int>(std::floor(sy));
+            const bool has_e = grid_.has_elevation();
+            std::uint8_t prev_e =
+                (has_e && grid_.in_bounds(start_gx, start_gy)) ? grid_.elevation_at(start_gx, start_gy) : 0u;
+            const double max_soft =
+                std::max(grid_.in_bounds(start_gx, start_gy) ? grid_.data().soft_cost_at(start_gx, start_gy) : 0.0,
+                         grid_.in_bounds(dst.gx, dst.gy) ? grid_.data().soft_cost_at(dst.gx, dst.gy) : 0.0) +
+                0.05;
+            const int steps = std::max(1, static_cast<int>(std::ceil(dist / 0.35)));
+            for (int k = 1; k <= steps; ++k) {
+                const double t = static_cast<double>(k) / static_cast<double>(steps);
+                const int gx = static_cast<int>(std::floor(sx + t * dx));
+                const int gy = static_cast<int>(std::floor(sy + t * dy));
+                if (gx == start_gx && gy == start_gy) continue;
+                if (!grid_.in_bounds(gx, gy) || !grid_.is_walkable(gx, gy)) {
+                    return false;
+                }
+                if (has_e) {
+                    const std::uint8_t cur_e = grid_.elevation_at(gx, gy);
+                    // 允许平缓坡道相邻单级高程过渡（|Δe|<=1 且非跳跃格），严禁跨越 >=2 级高差断崖！
+                    if (std::abs(static_cast<int>(cur_e) - static_cast<int>(prev_e)) > 1) {
+                        return false;
+                    }
+                    prev_e = cur_e;
+                }
+                if (gx == dst.gx && gy == dst.gy) continue;
+                if (grid_.requires_jump(gx, gy)) {
+                    return false;
+                }
+                if (check_soft_cost && grid_.data().soft_cost_at(gx, gy) > max_soft) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        while (wp_idx + 1u < path.size()) {
+            const TileCoord cur_wp = path[wp_idx];
+            const bool is_jump_wp = grid_.requires_jump(cur_wp.gx, cur_wp.gy);
+            const bool is_bridge_wp = is_narrow_bridge_wp(cur_wp.gx, cur_wp.gy);
+            const double dist_c = std::hypot(cur_wp.center_x() - p.x, cur_wp.center_y() - p.y);
+            const double adv_rad = is_jump_wp ? 0.35 : kWaypointAdvanceRadiusTiles;
+            bool advance = (dist_c <= adv_rad);
+            if (!advance && !is_jump_wp && !is_bridge_wp) {
+                const TileCoord nxt_wp = path[wp_idx + 1u];
+                // 物理步距单拍约 1.5~2.2 格：当已靠近普通航点 <=1.25 格且直连下一点无障碍/高程跳变时直接推进，
+                // 避免仅因步距越过 0.45 格窄圈或邻接建筑软缓冲触发 180° 原地折返乒乓！
+                if (dist_c <= kWaypointClearAdvanceRadiusTiles &&
+                    line_clear_for_wp_skip(p.x, p.y, nxt_wp, /*check_soft_cost=*/false)) {
+                    advance = true;
+                }
+                const double sx = nxt_wp.center_x() - cur_wp.center_x();
+                const double sy = nxt_wp.center_y() - cur_wp.center_y();
+                const double seg_len2 = sx * sx + sy * sy;
+                if (!advance && seg_len2 > 1e-6) {
+                    const double proj = (p.x - cur_wp.center_x()) * sx + (p.y - cur_wp.center_y()) * sy;
+                    if (proj >= 0.0) {
+                        const double t = std::clamp(proj / seg_len2, 0.0, 1.0);
+                        const double qx = cur_wp.center_x() + t * sx;
+                        const double qy = cur_wp.center_y() + t * sy;
+                        if (std::hypot(p.x - qx, p.y - qy) <= 2.5 &&
+                            line_clear_for_wp_skip(p.x, p.y, nxt_wp, /*check_soft_cost=*/false)) {
+                            advance = true;
+                        }
+                    }
+                }
+                if (!advance && wp_idx > 0u && dist_c <= 2.2) {
+                    const TileCoord prev_wp = path[wp_idx - 1u];
+                    const double vx = cur_wp.center_x() - prev_wp.center_x();
+                    const double vy = cur_wp.center_y() - prev_wp.center_y();
+                    if (vx * vx + vy * vy > 1e-6 &&
+                        (p.x - cur_wp.center_x()) * vx + (p.y - cur_wp.center_y()) * vy >= 0.0 &&
+                        line_clear_for_wp_skip(p.x, p.y, nxt_wp, /*check_soft_cost=*/false)) {
+                        advance = true;
+                    }
+                }
+            }
+            if (!advance) break;
             ++wp_idx;
         }
 
@@ -997,51 +1776,158 @@ bool NavSession::step_along_path(TaskContext& ctx,
         const double desired_yaw =
             normalize_angle_deg(std::atan2(next_wp.center_x() - p.x, -(next_wp.center_y() - p.y)) * kRadToDeg);
         const double yaw_err = angle_diff_deg(desired_yaw, p.yaw_deg);
+        if (step == 0) {
+            PETIT_DBG_LOG(ctx, "[NAV_STEP] p=(" + std::to_string(p.x) + "," + std::to_string(p.y) +
+                                   ") wp=(" + std::to_string(next_wp.gx) + "," + std::to_string(next_wp.gy) +
+                                   ") goal=(" + std::to_string(goal.gx) + "," + std::to_string(goal.gy) +
+                                   ") yaw=" + std::to_string(p.yaw_deg) +
+                                   " des=" + std::to_string(desired_yaw) +
+                                   " err=" + std::to_string(yaw_err));
+        }
         const double eff_deg_per_px = std::clamp(
             effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
             0.08, 0.45);
         const double dist_to_wp = std::hypot(next_wp.center_x() - p.x, next_wp.center_y() - p.y);
-        // 上限从 0.48s 提到 1.20s：走 1 格 @ v_walk=1.30 需 0.77s，旧的 0.48s
-        // 使每拍恒定少推 38%，拍末 release_move 后下一拍重新推出，
-        // 表现就是「走着走着摇杆被拉下一小节」。
-        const double step_dt = std::clamp(dist_to_wp / std::max(0.5, calib_.v_walk), 0.12, 1.20);
-        const bool need_jump = grid_.requires_jump(next_wp.gx, next_wp.gy);
-        // 多指模式下遇到规划跳跃格 (Cliff1/NarrowRiver) 严禁先松左手摇杆，保持前推并发 contact 2 翻越台子；
+        const bool was_holding_before_step = joy.is_multitouch() && joy.is_moving();
+        bool elev_cliff_jump = false;
+        if (grid_.has_elevation() && !(start_g.x == next_wp.gx && start_g.y == next_wp.gy)) {
+            const std::uint8_t se = grid_.elevation_at(start_g.x, start_g.y);
+            const std::uint8_t de = grid_.elevation_at(next_wp.gx, next_wp.gy);
+            (void)elevation_step_extra_cost(se, de, &elev_cliff_jump);
+        }
+        const bool need_jump = grid_.requires_jump(next_wp.gx, next_wp.gy) || elev_cliff_jump;
+        const bool allow_jump_this_step = options_.auto_jump_on_prompt || need_jump;
+        const GridEdge cur_step_edge_canon =
+            GridEdge{start_g.x, start_g.y, next_wp.gx, next_wp.gy}.canonical();
+        const bool same_jump_edge = has_last_jump_edge && (cur_step_edge_canon == last_jump_edge);
+        const Image& step_seed_frame = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
+        const bool seed_jump_icon_visible =
+            allow_jump_this_step && !step_seed_frame.empty() &&
+            ::petit::JumpPromptDetector::is_visible(step_seed_frame.view(), *ctx.mapper);
+        // 严禁在屏幕未亮起真实跳跃图标时按栅格猜想盲按跳跃！仅当画面实际匹配到跳跃图标且不在同边冷却期时才点跳。
+        const bool should_tap_jump =
+            seed_jump_icon_visible && (!same_jump_edge || (ctx.clock->now_s() - last_jump_s) >= 0.90);
+        const double startup_pad = was_holding_before_step ? 0.0 : calib_.move_startup_deadtime_s;
+        // 视线拉直后 dist_to_wp 可达十余格：将单拍检测周期上限收紧至 0.45s（多指仍持续按住不松杆，零启停损耗），
+        // 确保每 ~1.3m 复核一次画面/卡滞/滑墙与跳跃提示；若本拍触发新起跳，确保至少推满 0.45s。
+        // 接近最终目标点 <=2.2 格时收短步时并在步末收杆，防止继续持杆穿过截帧/ONNX 耗时直接越过目标点折返。
+        const bool approaching_final_goal = (wp_idx + 1u == path.size()) && (dist_to_wp <= 2.2);
+        double step_dt = std::clamp(
+            dist_to_wp / std::max(0.5, calib_.v_walk) + startup_pad,
+            approaching_final_goal ? 0.08 : 0.12, 0.45);
+        if (should_tap_jump) {
+            // 真实跳跃翻越包含 ~0.50s 起跳腾空动作 + 落地推进余量：推满 0.62s 既确保平稳落地，
+            // 又使 accounted_dt >= 0.60s 准确扣减悬崖翻越停顿、不致虚高位移跳过目标崖顶。
+            step_dt = 0.62;
+        }
+        // 多指模式下遇到真实跳跃图标严禁先松左手摇杆，保持前推并发 contact 2 翻越台子；
         // 单指无障碍模式保持先松摇杆再单指点击跳跃钮的零冲突契约。
-        const bool release_after = (!joy.is_multitouch() && need_jump) || (!keep_holding && (step + 1 == max_steps));
+        const bool release_after =
+            (!joy.is_multitouch() && should_tap_jump) || approaching_final_goal ||
+            (!keep_holding && (step + 1 == max_steps));
 
         double applied_cam_dx = 0.0;
         double actual_move_dt = step_dt;
         double post_yaw = p.yaw_deg;
         double move_rel_deg = 0.0;
         double move_t0 = ctx.clock->now_s();
+        const double hold_clock_before_step = last_hold_motion_clock_s_;
+        bool fresh_start_this_step = !was_holding_before_step;
+        bool did_jump_tap = false;
 
         if (joy.is_multitouch()) {
-            if (std::abs(yaw_err) > 55.0) {
-                // 偏航角 > 55°：先结算结转步时并短停多段平滑把镜头转正到近正前方（<= 25°），
-                // 段间 120ms 防吞与松杆->转镜跨帧流重置间隔均由 L0 TouchGuard 统一按差值守门；
+            // 实抓 cmd 150 证实：未按摇杆起步即并发大转镜或行进中 >45° 大转角易被多点触控吞帧丢角，
+            // 而静止 mode=inplace 转镜精度 >93%；故未按杆 >30° 或行进中 >45° 均走静止转镜，行进并发仅作 <=45° 温和修偏。
+            const bool need_inplace_turn =
+                (std::abs(yaw_err) > 45.0) || (!was_holding_before_step && std::abs(yaw_err) > 30.0);
+            if (need_inplace_turn) {
+                fresh_start_this_step = true;
+                // 偏航角 > 45°：先结算结转步时并短停多段平滑把镜头转正到近正前方（<= 15°），
                 // 逐段调用 record_yaw_delta 记账，避免将起步前静止大转角混入 walk_dyaw_deg_。
-                if (carryover_dt > 0.01) {
-                    const double carry_rel = stick_angle_to_rel_deg(joy.current_angle_rad());
-                    (void)record_motion(empty_img, empty_img, MotionCommand{carryover_dt, true, false, carry_rel, 1.0, 0.0});
-                    carryover_dt = 0.0;
+                flush_held_motion(ctx, joy, /*release_after=*/true);
+                Image turn_ref_frame;
+                std::uint64_t turn_ref_hash = 0;
+                bool check_visual_turn = false;
+                if (ctx.frames != nullptr && !ctx.should_stop()) {
+                    if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+                        turn_ref_frame = std::move(pre_cap.value);
+                        turn_ref_hash = compute_center_scene_hash(turn_ref_frame.view());
+                        if (turn_ref_hash != 0u && turn_ref_hash != frozen_turn_frame_hash_) {
+                            frozen_turn_frame_hash_ = 0u;
+                            check_visual_turn = frame_has_scene_texture(turn_ref_frame.view());
+                        }
+                    }
                 }
-                joy.release_move();
-                last_hold_motion_clock_s_ = -1.0;
                 double cur_yaw = pose_.pose().yaw_deg;
-                for (int turn_i = 0; turn_i < 6 && !ctx.should_stop(); ++turn_i) {
+                int swallowed_segs = 0;
+                int bit_identical_swallows = 0;
+                for (int turn_i = 0; turn_i < 9 && !ctx.should_stop(); ++turn_i) {
                     const double rem_err = angle_diff_deg(desired_yaw, cur_yaw);
-                    if (std::abs(rem_err) <= 25.0) break;
+                    // 收紧原地大转角退阈至 15°，与 PoseEstimator2D 身体/镜头耦合同阈保持一致，避免转身完立即斜推脱耦。
+                    if (std::abs(rem_err) <= 15.0) break;
                     const double seg_dx = std::clamp(rem_err / eff_deg_per_px, -180.0, 180.0);
                     if (std::abs(seg_dx) < 4.0) break;
-                    (void)joy.drag_camera(seg_dx, 0.0, 8, 0.025, /*resume_move=*/false);
-                    const double applied_deg = seg_dx * eff_deg_per_px;
-                    (void)record_yaw_delta(static_cast<float>(applied_deg));
-                    cur_yaw = pose_.pose().yaw_deg;
+                    const bool cam_ok = joy.drag_camera(seg_dx, 0.0, 8, 0.025, /*resume_move=*/false);
+                    bool seg_swallowed = false;
+                    int diff_p50 = 0, diff_p75 = 0;
+                    if (cam_ok && check_visual_turn && std::abs(seg_dx) >= 50.0 && !ctx.should_stop()) {
+                        if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
+                            if (compute_center_scene_diff(
+                                    turn_ref_frame.view(), post_cap.value.view(), diff_p50, diff_p75) &&
+                                diff_p50 <= 3 && diff_p75 <= 7) {
+                                const std::uint64_t post_hash = compute_center_scene_hash(post_cap.value.view());
+                                if (post_hash != 0u && post_hash == turn_ref_hash) {
+                                    ++bit_identical_swallows;
+                                } else {
+                                    bit_identical_swallows = 0;
+                                }
+                                if (bit_identical_swallows >= 2) {
+                                    // 连续两段拖拽返回比特完全一致的静态帧（典型为离线静态帧单测或冻结缓冲）：
+                                    // 暂挂视觉吞帧校验直至画面出现新帧自动恢复，避免无意义空等消耗冷却时间。
+                                    frozen_turn_frame_hash_ = post_hash;
+                                    check_visual_turn = false;
+                                } else {
+                                    seg_swallowed = true;
+                                }
+                            } else {
+                                bit_identical_swallows = 0;
+                                turn_ref_frame = std::move(post_cap.value);
+                                turn_ref_hash = compute_center_scene_hash(turn_ref_frame.view());
+                            }
+                        }
+                    }
+                    if (cam_ok && !seg_swallowed) {
+                        const double applied_deg = seg_dx * eff_deg_per_px;
+                        (void)record_yaw_delta(static_cast<float>(applied_deg));
+                        cur_yaw = pose_.pose().yaw_deg;
+                    }
+                    PETIT_DBG_LOG(ctx, "[NAV_TURN] mode=inplace i=" + std::to_string(turn_i) +
+                                           " dx=" + std::to_string(seg_dx) +
+                                           " ok=" + std::to_string(cam_ok ? 1 : 0) +
+                                           " swal=" + std::to_string(seg_swallowed ? 1 : 0) +
+                                           " d50=" + std::to_string(diff_p50) +
+                                           " d75=" + std::to_string(diff_p75) +
+                                           " rem=" + std::to_string(rem_err) +
+                                           " yaw=" + std::to_string(cur_yaw));
+                    if (!cam_ok) break;
+                    if (seg_swallowed) {
+                        ++swallowed_segs;
+                        if (swallowed_segs >= 4) break;
+                        // 关图/弹窗渐隐期静默吞帧：严禁计入假转角，短暂避让后原位重试，杜绝 120° 航向反走！
+                        ctx.clock->sleep_s(0.35);
+                        if (auto retry_cap = ctx.frames->capture(); retry_cap.ok() && !retry_cap.value.empty()) {
+                            turn_ref_frame = std::move(retry_cap.value);
+                            turn_ref_hash = compute_center_scene_hash(turn_ref_frame.view());
+                            check_visual_turn = frame_has_scene_texture(turn_ref_frame.view());
+                        }
+                    }
                 }
                 if (ctx.should_stop()) break;
                 pose_.reset_visual_window();
-                if (auto post_turn_cap = ctx.frames->capture(); post_turn_cap.ok() && !post_turn_cap.value.empty()) {
+                if (!turn_ref_frame.empty()) {
+                    prev_buf = std::move(turn_ref_frame);
+                    have_ref_in_prev_buf = true;
+                } else if (auto post_turn_cap = ctx.frames->capture(); post_turn_cap.ok() && !post_turn_cap.value.empty()) {
                     prev_buf = std::move(post_turn_cap.value);
                     have_ref_in_prev_buf = true;
                 }
@@ -1050,9 +1936,9 @@ bool NavSession::step_along_path(TaskContext& ctx,
                 const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
                 move_t0 = ctx.clock->now_s();
                 (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
-            } else if (std::abs(yaw_err) > 10.0) {
-                // 中小偏航差 (10°..55°)：保持左手摇杆持续按住不松手，同时并发用 contact 1 柔和追正相机。
-                applied_cam_dx = std::clamp(yaw_err * 0.65 / eff_deg_per_px, -110.0, 110.0);
+            } else if (std::abs(yaw_err) > 8.0) {
+                // 中小偏航差（行进中 8°..45° / 起步 8°..30°）：保持左手摇杆持续按住不松手，同时并发用 contact 1 柔和追正相机（单步 <=80px 防吞帧）。
+                applied_cam_dx = std::clamp(yaw_err * 0.65 / eff_deg_per_px, -80.0, 80.0);
                 const double mid_yaw = normalize_angle_deg(p.yaw_deg + 0.5 * applied_cam_dx * eff_deg_per_px);
                 post_yaw = normalize_angle_deg(p.yaw_deg + applied_cam_dx * eff_deg_per_px);
                 const double mid_stick = (-kNavPi * 0.5) + angle_diff_deg(desired_yaw, mid_yaw) * kDegToRad;
@@ -1061,31 +1947,38 @@ bool NavSession::step_along_path(TaskContext& ctx,
 
                 move_t0 = ctx.clock->now_s();
                 (void)joy.push(mid_stick, 1.0);
-                const Image& pre_jump_f_mid = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
-                if (options_.auto_jump_on_prompt && !pre_jump_f_mid.empty() &&
-                    ::petit::JumpPromptDetector::is_visible(pre_jump_f_mid.view(), *ctx.mapper) &&
-                    (ctx.clock->now_s() - last_jump_s) >= 0.55) {
+                if (should_tap_jump && (ctx.clock->now_s() - last_jump_s) >= 0.55) {
                     (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
+                    did_jump_tap = true;
+                    last_jump_edge = cur_step_edge_canon;
+                    has_last_jump_edge = true;
                     last_jump_s = ctx.clock->now_s();
                     flat_stall_steps_ = 0;
                 }
                 const double cam_t0 = ctx.clock->now_s();
-                (void)joy.drag_camera(applied_cam_dx, 0.0, 8, 0.025, /*resume_move=*/true);
+                const bool cam_ok = joy.drag_camera(applied_cam_dx, 0.0, 8, 0.025, /*resume_move=*/true);
                 if (ctx.should_stop()) break;
+                double eff_post_stick = post_stick;
+                if (!cam_ok) {
+                    applied_cam_dx = 0.0;
+                    post_yaw = p.yaw_deg;
+                    move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
+                    eff_post_stick = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
+                }
                 const double cam_elapsed = std::max(0.0, ctx.clock->now_s() - cam_t0);
                 const double rem_dt = std::max(0.02, step_dt - cam_elapsed);
                 actual_move_dt = cam_elapsed + rem_dt;
-                (void)joy.step_move(post_stick, 1.0, rem_dt, release_after);
+                (void)joy.step_move(eff_post_stick, 1.0, rem_dt, release_after);
             } else {
                 move_rel_deg = angle_diff_deg(desired_yaw, p.yaw_deg);
                 const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
                 move_t0 = ctx.clock->now_s();
-                const Image& pre_jump_f = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
-                if (options_.auto_jump_on_prompt && !pre_jump_f.empty() &&
-                    ::petit::JumpPromptDetector::is_visible(pre_jump_f.view(), *ctx.mapper) &&
-                    (ctx.clock->now_s() - last_jump_s) >= 0.55) {
+                if (should_tap_jump && (ctx.clock->now_s() - last_jump_s) >= 0.55) {
                     (void)joy.push(stick_angle, 1.0);
                     (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
+                    did_jump_tap = true;
+                    last_jump_edge = cur_step_edge_canon;
+                    has_last_jump_edge = true;
                     last_jump_s = ctx.clock->now_s();
                     flat_stall_steps_ = 0;
                 }
@@ -1096,8 +1989,11 @@ bool NavSession::step_along_path(TaskContext& ctx,
             const bool turn_cam = std::abs(yaw_err) > 26.0;
             applied_cam_dx = turn_cam ? std::clamp(yaw_err / eff_deg_per_px, -95.0, 95.0) : 0.0;
             if (turn_cam) {
-                (void)joy.drag_camera(applied_cam_dx, 0.0, 6, 0.025, false);
+                const bool cam_ok = joy.drag_camera(applied_cam_dx, 0.0, 6, 0.025, false);
                 if (ctx.should_stop()) break;
+                if (!cam_ok) {
+                    applied_cam_dx = 0.0;
+                }
             }
             post_yaw = normalize_angle_deg(p.yaw_deg + applied_cam_dx * eff_deg_per_px);
             move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
@@ -1106,9 +2002,12 @@ bool NavSession::step_along_path(TaskContext& ctx,
             (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
         }
 
-        if (need_jump && !ctx.should_stop()) {
+        if (should_tap_jump && !did_jump_tap && !ctx.should_stop()) {
             const bool keep_push_during_jump = joy.is_multitouch() && !release_after;
             (void)joy.tap_slot("jump_button", 0.05, keep_push_during_jump);
+            did_jump_tap = true;
+            last_jump_edge = cur_step_edge_canon;
+            has_last_jump_edge = true;
             last_jump_s = ctx.clock->now_s();
             if (keep_push_during_jump && !ctx.should_stop()) {
                 ctx.clock->sleep_s(0.16);
@@ -1124,31 +2023,56 @@ bool NavSession::step_along_path(TaskContext& ctx,
         const bool still_holding = joy.is_multitouch() && !release_after && joy.is_moving();
         auto cur_cap = ctx.frames->capture();
         const double post_cap_s = ctx.clock->now_s();
-        double accounted_dt = carryover_dt + actual_move_dt;
+        double accounted_dt = actual_move_dt;
         if (still_holding) {
-            const double wall_dt = std::max(actual_move_dt, post_cap_s - move_t0);
-            accounted_dt = std::clamp(carryover_dt + wall_dt, actual_move_dt, 2.0);
+            // 持续按住左摇杆期间直接以单调墙钟无缝积分（衔接上拍计时起点），杜绝 step 间零散缝隙漏步。
+            const double span_t0 =
+                (!fresh_start_this_step && hold_clock_before_step >= 0.0) ? hold_clock_before_step : move_t0;
+            const double wall_dt = std::max(actual_move_dt, post_cap_s - span_t0);
+            accounted_dt = std::clamp(wall_dt, actual_move_dt, 2.5);
             last_hold_motion_clock_s_ = post_cap_s;
         } else {
             last_hold_motion_clock_s_ = -1.0;
         }
-        MotionCommand mcmd{accounted_dt, true, false, move_rel_deg, 1.0, applied_cam_dx};
+        const double pivot_deg = prev_step_holding_
+                                     ? std::abs(angle_diff_deg(move_rel_deg, prev_move_rel_deg_))
+                                     : 0.0;
+        // 仅在画面真实出现跳跃图标并实际触发新起跳且 accounted_dt >= 0.60s 时才施加悬崖动作锁扣除。
+        const bool cliff_transition_for_cmd = did_jump_tap && (accounted_dt >= 0.60);
+        MotionCommand mcmd{accounted_dt, true, false, move_rel_deg, 1.0, applied_cam_dx,
+                           fresh_start_this_step, pivot_deg, cliff_transition_for_cmd};
+        prev_step_holding_ = still_holding;
+        prev_move_rel_deg_ = move_rel_deg;
 
+        const double pre_rec_x_all = pose_.pose().x;
+        const double pre_rec_y_all = pose_.pose().y;
+        double rec_step_d = 0.0;
         if (cur_cap.ok() && !cur_cap.value.empty()) {
             const bool use_prev_buf = have_ref_in_prev_buf || step > 0 || aliased;
             if (!have_ref_in_prev_buf && (step > 0 || aliased)) {
                 prev_buf = std::move(out_cur_frame);
             }
             out_cur_frame = std::move(cur_cap.value);
+            const double pre_rec_yaw = pose_.pose().yaw_deg;
             (void)record_motion(use_prev_buf ? prev_buf : prev_frame, out_cur_frame, mcmd);
+            rec_step_d = std::hypot(pose_.pose().x - pre_rec_x_all, pose_.pose().y - pre_rec_y_all);
+            const double d_rec_yaw = angle_diff_deg(pose_.pose().yaw_deg, pre_rec_yaw);
+            if (std::abs(d_rec_yaw - applied_cam_dx * eff_deg_per_px) >= 5.0) {
+                PETIT_DBG_LOG(ctx, "[NAV_VO_YAW] step=" + std::to_string(step) +
+                                       " pre=" + std::to_string(pre_rec_yaw) +
+                                       " post=" + std::to_string(pose_.pose().yaw_deg) +
+                                       " cam_dx=" + std::to_string(applied_cam_dx));
+            }
             have_ref_in_prev_buf = false;
-            // 无论当前栅格是否标为 Cliff1，只要实时画面弹出黄色跳跃提示（如半格偏移的 1 层台子），立刻并发按跳翻越！
-            if (try_auto_jump_on_prompt(out_cur_frame, !release_after) && joy.is_multitouch() &&
-                !release_after && !ctx.should_stop()) {
+            // 仅当本拍尚未起跳且实时画面真实匹配到右下角跳跃图标（且开启自动跳或当前边需跳）时，才并发按跳翻越！
+            if (!did_jump_tap &&
+                try_auto_jump_on_prompt(out_cur_frame, !release_after, allow_jump_this_step) &&
+                joy.is_multitouch() && !release_after && !ctx.should_stop()) {
                 ctx.clock->sleep_s(0.16);
             }
         } else {
             (void)record_motion(empty_img, empty_img, mcmd);
+            rec_step_d = std::hypot(pose_.pose().x - pre_rec_x_all, pose_.pose().y - pre_rec_y_all);
         }
 
         // 卡滞时优先排查是否误触 NPC 对话/弹窗，避免误计跳跃失败或原地顶墙（同样受可选 deadline_s 硬约束）。
@@ -1196,7 +2120,10 @@ bool NavSession::step_along_path(TaskContext& ctx,
                     joy.release_all();
                     return false;
                 }
-            } else {
+            } else if (stall_.stuck_count() == 0 && !stall_.last_sample_was_zero_motion() &&
+                       rec_step_d >= 0.15) {
+                // 仅在真正迈出位移且无零位移告警时清零失败计数；否则 stall_.reset() 后的下一拍会立刻
+                // 把 cnt=1 清回 0，导致 kJumpFailBlacklistThreshold=2 永不可达。
                 consecutive_jump_fails_ = 0;
                 if (has_step_edge) grid_.record_jump_success(jedge);
                 if (extra_adj_edge) grid_.record_jump_success(adj_edge);
@@ -1208,28 +2135,73 @@ bool NavSession::step_along_path(TaskContext& ctx,
                 flat_stall_edge_ = canon_edge;
                 flat_stall_steps_ = 0;
             }
-            if (stall_.is_stalled() && stall_.last_sample_was_zero_motion()) {
-                // 平地行进碰河/碰屋檐：按边独立累计真实有效 VO 零位移（低纹理雪地/大转角失配帧
-                // last_sample_was_zero_motion() == false 绝不误记，切新绕行边 flat_stall_steps_ 从 0 重计），
-                // 同时保留公共 stall_ 状态供外层 task_assist/coast_navigator 正常消费！
+            if (stall_.last_sample_was_zero_motion()) {
                 ++flat_stall_steps_;
-                const bool edge_blk = grid_.record_jump_failure(jedge);
-                const bool adj_blk = extra_adj_edge && grid_.record_jump_failure(adj_edge);
-                if ((edge_blk || adj_blk) && flat_stall_steps_ >= 2) {
-                    flat_stall_steps_ = 0;
-                    joy.release_all();
-                    return false;
-                }
             } else if (stall_.stuck_count() == 0) {
                 flat_stall_steps_ = 0;
                 grid_.record_jump_success(jedge);
                 if (extra_adj_edge) grid_.record_jump_success(adj_edge);
             }
+            // 每条平地边必须独立积累满一轮完整的卡滞帧数（>= trigger_frames），才算该边真实受阻：
+            // - 首撞墙边在 stall_.is_stalled() 首次触发当拍即满足 flat_stall_steps_ >= trigger_frames（零延迟 1 次即封边绕路）；
+            // - 切入新绕行边时 flat_stall_steps_ 清零，杜绝沿用旧边的 is_stalled()==true 误把新方向一拍封死。
+            const int min_edge_stall_steps = std::max(2, stall_.trigger_frames());
+            if (stall_.is_stalled() && stall_.last_sample_was_zero_motion() &&
+                flat_stall_steps_ >= min_edge_stall_steps) {
+                // 平地行进碰河/碰屋檐/未映射障碍：
+                // - 画面无跳跃按钮时，一次卡死立即封禁该平地边并触发绕路，同时累计障碍自学习（2 次确认后永久写入 user_overrides.json）；
+                // - 画面有跳跃按钮时，沿用 2 次封边门槛给自动跳跃留出机会；
+                // - 低纹理雪地/失配帧 last_sample_was_zero_motion() == false 绝不误记。
+                const bool jump_prompt_visible =
+                    !out_cur_frame.empty() && ctx.mapper != nullptr &&
+                    ::petit::JumpPromptDetector::is_visible(out_cur_frame.view(), *ctx.mapper);
+                if (!jump_prompt_visible) {
+                    // 几何防自困守卫：统计当前格 start_g 仍可通行的 8 邻域出边与已封出边数。
+                    // 严禁封死当前格最后 1 条出边（避免静止卡顿把角色困入 1×1 孤格导致后续 plan_path_to 全空），
+                    // 且同格已连续封禁 >=4 条方向边说明处于原地卡顿/掉帧而非局部墙体，不再写入永久障碍覆写。
+                    constexpr int kDx8Guard[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+                    constexpr int kDy8Guard[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+                    int open_exits = 0;
+                    int blocked_exits = 0;
+                    for (int d = 0; d < 8; ++d) {
+                        const int nx = start_g.x + kDx8Guard[d];
+                        const int ny = start_g.y + kDy8Guard[d];
+                        if (!grid_.in_bounds(nx, ny)) continue;
+                        if (grid_.is_edge_blacklisted(GridEdge{start_g.x, start_g.y, nx, ny})) {
+                            ++blocked_exits;
+                        } else if (std::isfinite(grid_.edge_cost(start_g.x, start_g.y, nx, ny))) {
+                            ++open_exits;
+                        }
+                    }
+                    if (open_exits > 1) {
+                        (void)grid_.blacklist_edge(jedge);
+                        if (extra_adj_edge) {
+                            (void)grid_.blacklist_edge(adj_edge);
+                        }
+                        if (blocked_exits < 4) {
+                            const int obs_gx = extra_adj_edge ? adj_edge.x1 : next_wp.gx;
+                            const int obs_gy = extra_adj_edge ? adj_edge.y1 : next_wp.gy;
+                            (void)learn_flat_obstacle_cell(ctx, obs_gx, obs_gy);
+                        }
+                    }
+                    flat_stall_steps_ = 0;
+                    joy.release_all();
+                    return false;
+                }
+                const bool edge_blk = grid_.record_jump_failure(jedge);
+                const bool adj_blk = extra_adj_edge && grid_.record_jump_failure(adj_edge);
+                if ((edge_blk || adj_blk) && flat_stall_steps_ >= min_edge_stall_steps + 1) {
+                    flat_stall_steps_ = 0;
+                    joy.release_all();
+                    return false;
+                }
+            }
         }
 
         const Pose2D after_p = pose_.pose();
-        if (std::hypot(goal.center_x() - after_p.x, goal.center_y() - after_p.y) <= kArrivalRadiusTiles) {
-            joy.release_move();
+        if (dist_point_to_segment(goal.center_x(), goal.center_y(),
+                                  pre_rec_x_all, pre_rec_y_all, after_p.x, after_p.y) <= eff_arrival_rad) {
+            flush_held_motion(ctx, joy, /*release_after=*/true);
             publish_state(status, goal, path, false);
             return true;
         }

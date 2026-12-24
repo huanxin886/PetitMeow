@@ -128,6 +128,10 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             item.set("width", t.bgr.width());
             item.set("height", t.bgr.height());
             item.set("file", std::string(fn));
+            if (t.has_measured_pos) {
+                item.set("measured_x_px", t.measured_x_px);
+                item.set("measured_y_px", t.measured_y_px);
+            }
             arr.push_back(std::move(item));
         }
         manifest.set("tiles", std::move(arr));
@@ -411,6 +415,32 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     const auto& o = parsed.value;
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
+    if (const auto* f = o.find("map_nav_to_start"); f && f->is_bool()) c.map_nav_to_start = f->as_bool();
+    if (const auto* f = o.find("init_start_point"); f && f->is_bool()) c.init_start_point = f->as_bool();
+    if (const auto* f = o.find("map_checkpoint_density")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            const std::string& d = f->as_string();
+            if (d == "low" || d == "medium" || d == "high") {
+                c.map_checkpoint_density = d;
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("map_nav_timeout_s")) {
+        if (!f->is_number()) {
+            c.valid = false;
+        } else {
+            const double t = f->as_double(90.0);
+            if (!std::isfinite(t) || t < 15.0 || t > 600.0) {
+                c.valid = false;
+            } else {
+                c.map_nav_timeout_s = t;
+            }
+        }
+    }
     if (const auto* f = o.find("species_mode")) c.species_mode = f->as_string_or("");
     if (const auto* f = o.find("route_style")) {
         if (!f->is_string()) {

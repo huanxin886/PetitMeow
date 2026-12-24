@@ -312,6 +312,18 @@ class CapabilityRegistryAndToolsTest {
             swipeCalls += listOf(arg<Int>(0), arg<Int>(1), arg<Int>(2), arg<Int>(3))
             Result.success(true)
         }
+        var dragDownX = 0
+        var dragDownY = 0
+        coEvery { platform.touchDown(any(), any(), any()) } answers {
+            dragDownX = arg<Int>(0)
+            dragDownY = arg<Int>(1)
+            Result.success(true)
+        }
+        coEvery { platform.touchMove(any(), any(), any()) } returns Result.success(true)
+        coEvery { platform.touchUp(any(), any(), any()) } answers {
+            swipeCalls += listOf(dragDownX, dragDownY, arg<Int>(0), arg<Int>(1))
+            Result.success(true)
+        }
         coEvery { platform.tap(any(), any(), any(), any()) } answers {
             tapCalls += listOf(arg<Int>(0), arg<Int>(1), arg<Int>(2), arg<Int>(3))
             Result.success(true)
@@ -614,7 +626,7 @@ class CapabilityRegistryAndToolsTest {
             assertTrue(abs(call[3] - call[1]) <= CAMERA_MAX_STEP_DY)
         }
 
-        // degrees 换算：90 deg * 5.0 = 450 px -> 3 段
+        // degrees 换算：90 deg * CAMERA_PX_PER_DEG (4.65) = 419 px -> 2 段
         swipeCalls.clear()
         val degRes = registry.invokeTool(
             name = "move_camera",
@@ -623,8 +635,8 @@ class CapabilityRegistryAndToolsTest {
             ctx = ctx,
         )
         val degData = (degRes as CapabilityResult.Success).data
-        assertEquals(450, degData["dx"]!!.jsonPrimitive.int)
-        assertEquals(3, degData["steps"]!!.jsonPrimitive.int)
+        assertEquals(kotlin.math.round(90.0 * CAMERA_PX_PER_DEG).toInt(), degData["dx"]!!.jsonPrimitive.int)
+        assertEquals(2, degData["steps"]!!.jsonPrimitive.int)
 
         // dx 与 degrees 互斥
         val both = registry.invokeTool(

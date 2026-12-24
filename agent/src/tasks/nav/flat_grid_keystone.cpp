@@ -390,7 +390,12 @@ PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
             const bool non_black = std::max({p[0], p[1], p[2]}) > 4u;
             const bool is_dyn = (drow != nullptr && drow[x] != 0);
             if (is_dyn) out.dyn_mask[idx] = 1;
-            if (non_black && out.hud_mask[idx] == 0 && out.player_mask[idx] == 0 && !is_dyn) {
+            if (!non_black || out.hud_mask[idx] != 0) {
+                out.compose_valid[idx] = 0;
+            } else if (out.player_mask[idx] != 0 || is_dyn) {
+                // 软屏蔽：配准与明暗场拟合严格排除，合成阶段若有干净瓦片则自动覆盖，否则兜底保留原地像素防止挖出暗洞。
+                out.compose_valid[idx] = 128;
+            } else {
                 out.compose_valid[idx] = 255;
                 ++valid_cnt;
                 sum_b += p[0];
@@ -419,7 +424,7 @@ PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
         std::uint8_t* frow = feat_src.row(y);
         const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
         for (int x = 0; x < cw; ++x) {
-            if (out.compose_valid[roff + static_cast<std::size_t>(x)] == 0) {
+            if (out.compose_valid[roff + static_cast<std::size_t>(x)] != 255) {
                 frow[static_cast<std::size_t>(x) * 3u + 0u] = fb;
                 frow[static_cast<std::size_t>(x) * 3u + 1u] = fg;
                 frow[static_cast<std::size_t>(x) * 3u + 2u] = fr;
@@ -428,7 +433,11 @@ PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
     }
 
     const int er_rad = (std::min(cw, ch) >= 240) ? 10 : 3;
-    const std::vector<std::uint8_t> feat_valid_u8 = erode_binary_box_u8(out.compose_valid, cw, ch, er_rad);
+    std::vector<std::uint8_t> clean_valid_u8(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        clean_valid_u8[i] = (out.compose_valid[i] == 255) ? 255 : 0;
+    }
+    const std::vector<std::uint8_t> feat_valid_u8 = erode_binary_box_u8(clean_valid_u8, cw, ch, er_rad);
 
     // 对齐 BPP / MaaPetit bundle_stitcher.py::extract_features：
     // 线性绿红高通 0.60*G + 0.60*R - 0.20*B - GaussianBlur(sigma=11.0)，保持亮白中央广场与亮黄东岸沙滩完整边缘对比度！

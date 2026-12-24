@@ -550,7 +550,7 @@ class IslandMapViewModel(
     }
 
     fun setAddNodeSpecies(species: String) {
-        if (species in MapSpecies.TREE_SPECIES) {
+        if (species in MapSpecies.TREE_SPECIES || species == MapSpecies.START_POINT) {
             _uiState.update { it.copy(addNodeSpecies = species) }
         }
     }
@@ -772,6 +772,10 @@ class IslandMapViewModel(
     }
 
     fun addCustomNode(x: Float, y: Float, species: String = _uiState.value.addNodeSpecies) {
+        if (species == MapSpecies.START_POINT) {
+            setTaskStartPoint(x, y)
+            return
+        }
         val safeSpecies = species.takeIf { it in MapSpecies.ALL } ?: MapSpecies.FRUIT
         mutateOverrides { cur ->
             val id = nextCustomNodeId(cur.customNodes)
@@ -783,6 +787,34 @@ class IslandMapViewModel(
                 note = "",
             )
             cur.copy(customNodes = cur.customNodes + node)
+        }
+    }
+
+    /** 标定或更新指定任务的地图寻路开始点（每个任务至多保留 1 个开始点）。 */
+    fun setTaskStartPoint(
+        x: Float,
+        y: Float,
+        taskTag: String = _uiState.value.activeTaskTag,
+    ) {
+        val safeTag = taskTag.trim().ifEmpty { MapFilterConstants.TASK_WOODCUTTING }
+        mutateOverrides(successResId = R.string.map_msg_start_point_saved) { cur ->
+            val filtered = cur.startPoints.filterNot { it.taskTag.equals(safeTag, ignoreCase = true) }
+            val nextPt = TaskStartPoint(
+                taskTag = safeTag,
+                x = round2(x),
+                y = round2(y),
+                yawDeg = 0f,
+                hasYaw = false,
+                label = safeTag,
+            )
+            cur.copy(startPoints = filtered + nextPt)
+        }
+    }
+
+    fun removeTaskStartPoint(taskTag: String) {
+        if (taskTag.isBlank()) return
+        mutateOverrides { cur ->
+            cur.copy(startPoints = cur.startPoints.filterNot { it.taskTag.equals(taskTag, ignoreCase = true) })
         }
     }
 

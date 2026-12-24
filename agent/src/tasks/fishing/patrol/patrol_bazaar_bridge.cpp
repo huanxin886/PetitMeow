@@ -30,21 +30,31 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     // 星空街市采用被动接入（allow_initial_map_open=false），绝不误开/污染家园岛缓存地图。
     nav::NavSession nav;
     nav::NavSessionOptions nav_opt{};
-    nav_opt.use_cached_map = cfg.use_cached_map;
+    nav_opt.use_cached_map = (cfg.nav_mode == "map_patrol");
     nav_opt.island_id = cfg.island_id;
     nav_opt.allow_initial_map_open = false;
-    (void)nav.try_attach(ctx, "bazaar_fishing", nav_opt);
+    if (cfg.nav_mode == "map_patrol") {
+        (void)nav.try_attach(ctx, "bazaar_fishing", nav_opt);
+    }
     nav::NavIdleGuard nav_idle_guard{&nav};
 
     IlluminantCache illum(IlluminantCache::kDefaultRefreshIntervalS);
     const double start_t = ctx.clock->now_s();
-    const double deadline = start_t + std::max(1.0, cfg.patrol_minutes * 60.0);
+    const bool use_custom_stop = cfg.custom_stop;
+    const int eff_max_catches = cfg.effective_max_catches();
+    const double eff_patrol_minutes = fishing_core::resolve_patrol_effective_minutes(cfg);
+    const double deadline = start_t + std::max(1.0, eff_patrol_minutes * 60.0);
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x720 = (static_cast<double>(safe.w) * 0.5) / s;
-    detail::emit_info(ctx, "开始星空街市绕桥钓鱼：时长=" +
-                               std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
-                               "分钟，竞争避让=" + std::string(cfg.avoid_competition ? "开" : "关"));
+    const std::string dur_str =
+        ((use_custom_stop && cfg.custom_max_duration_minutes <= 0.0) ||
+         (!use_custom_stop && cfg.patrol_minutes <= 0.0))
+            ? std::string("不限(24h兜底)")
+            : (std::to_string(static_cast<int>(std::lround(eff_patrol_minutes))) + "分钟");
+    detail::emit_info(ctx, "开始星空街市绕桥钓鱼：时长=" + dur_str +
+                               "，目标=" + (eff_max_catches > 0 ? (std::to_string(eff_max_catches) + "条") : std::string("不限")) +
+                               "，竞争避让=" + std::string(cfg.avoid_competition ? "开" : "关"));
 
     fishing_core::PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0, 0};
     detail::NoCatchAlertTracker bazaar_no_catch_alert("bazaar_bridge_fishing", "bazaar_bridge");
@@ -105,8 +115,9 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         PETIT_OP_ROUND(ctx);
         bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
         bazaar_no_catch_alert.tick(ctx, ctx.clock->now_s());
-        if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
-            res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
+        if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
+            res.message = (use_custom_stop ? "已达自定义目标上鱼数（" : "已达目标上鱼数（") +
+                          std::to_string(res.total_catches) + " 条）";
             break;
         }
         if (nav.active()) {
@@ -252,7 +263,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             ++misses_at_spot;
         }
 
-        if ((cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) || ctx.clock->now_s() >= deadline) {
+        if ((eff_max_catches > 0 && res.total_catches >= eff_max_catches) || ctx.clock->now_s() >= deadline) {
             break;
         }
         if (catches_at_spot >= 8 || misses_at_spot >= 3) {

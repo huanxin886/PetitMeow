@@ -90,7 +90,11 @@ std::vector<float> fit_viewport_shading_mesh(const std::vector<PreparedFlatTile>
     for (std::size_t i = 0; i < prep.size(); ++i) {
         if (i >= active_mask.size() || !active_mask[i]) continue;
         smoothed[i] = box_blur_bgr_f32(prep[i].bgr.view(), 4);
-        eroded_valid[i] = erode_binary_box_u8(prep[i].compose_valid, tw, th, 6);
+        std::vector<std::uint8_t> clean_valid(prep[i].compose_valid.size(), 0);
+        for (std::size_t k = 0; k < prep[i].compose_valid.size(); ++k) {
+            clean_valid[k] = (prep[i].compose_valid[k] == 255) ? 255 : 0;
+        }
+        eroded_valid[i] = erode_binary_box_u8(clean_valid, tw, th, 6);
     }
 
     struct ShadingSample {

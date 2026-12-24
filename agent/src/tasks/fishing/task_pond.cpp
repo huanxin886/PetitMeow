@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "petit/dialogue_detector.hpp"
+#include "petit/nav/start_point_navigator.hpp"
 #include "petit/runtime_file_utils.hpp"
 #include "petit/task_recovery.hpp"
 
@@ -679,6 +680,44 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         !ctx.bite || !ctx.bite->ready() || !ctx.vision || !ctx.vision->bobber.has_templates()) {
         fail("pond_missing_vision", "缺少鱼塘所需的画面、钓竿、咬钩或瞄准识别，未执行触控");
         return out;
+    }
+    // 统一起步：启用「地图寻路到开始点」或「初始化导航点」时，先标定或导航到鱼塘起点并自动走上白线/地砖，
+    // 返回后 NavSession 自动销毁，彻底停用地图寻路，交由下方所选模式执行！
+    if (cfg.map_nav_to_start || cfg.init_start_point) {
+        VirtualJoystick nav_joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = cfg.map_nav_to_start;
+        sp_cfg.init_start_point = cfg.init_start_point;
+        sp_cfg.auto_nav_to_coast = false;
+        sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+        sp_cfg.task_tag = "pond_fishing";
+        sp_cfg.island_id = cfg.island_id;
+        sp_cfg.auto_jump = cfg.fishing.auto_jump;
+        sp_cfg.seek_white_line_on_arrival = (cfg.nav_mode != "map_patrol");
+        sp_cfg.route_material = cfg.route_material;
+        sp_cfg.custom_hsv = cfg.custom_hsv;
+        sp_cfg.use_onnx = cfg.fishing.use_onnx;
+        sp_cfg.sunrise = cfg.sunrise;
+        sp_cfg.sunset = cfg.sunset;
+        sp_cfg.now_epoch_sec_override = cfg.now_epoch_sec_override;
+        (void)nav::navigate_to_task_start_point(ctx, nav_joy, sp_cfg);
+        if (ctx.should_stop()) {
+            fail("stopped", "已停止鱼塘钓鱼");
+            return out;
+        }
+    }
+    if (cfg.nav_mode == "map_patrol") {
+        PatrolFishingConfig map_cfg = cfg.fishing;
+        map_cfg.nav_mode = "map_patrol";
+        map_cfg.use_map = true;
+        map_cfg.map_nav_to_start = false;
+        map_cfg.init_start_point = false;
+        map_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        map_cfg.map_nav_timeout_s = cfg.map_nav_timeout_s;
+        map_cfg.use_cached_map = true;
+        map_cfg.island_id = cfg.island_id;
+        return run_river_fishing(ctx, map_cfg);
     }
     pond_internal::PondPatrolSession session(ctx, cfg, out);
     session.run();

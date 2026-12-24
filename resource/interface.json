@@ -331,8 +331,7 @@
         "NpcChat_Target",
         "NpcChat_TargetName",
         "NpcChat_NavMode",
-        "NpcChat_Rounds",
-        "NpcChat_UseCachedMap"
+        "NpcChat_Rounds"
       ]
     },
     {
@@ -435,18 +434,14 @@
       ],
       "default_check": false,
       "option": [
-        "CoastalFish_MaxCatches",
-        "CoastalFish_PatrolMinutes",
+        "CoastalFish_NavMode",
+        "CoastalFish_MapNavToStart",
         "CoastalFish_CustomStop",
         "CoastalFish_NoCatchStopMin",
         "CoastalFish_PatrolMode",
         "CoastalFish_PatrolOnly",
-        "CoastalFish_UseMap",
         "CoastalFish_ContinuousSprint",
         "CoastalFish_AutoJump",
-        "CoastalFish_ShoreMode",
-        "CoastalFish_AutoNavToCoast",
-        "CoastalFish_UseCachedMap",
         "CoastalFish_TargetQuality",
         "CoastalFish_CastStrategy",
         "CoastalFish_BiteTimeoutS",
@@ -476,15 +471,14 @@
       ],
       "default_check": false,
       "option": [
-        "RiverFish_MaxCatches",
-        "RiverFish_PatrolMinutes",
+        "RiverFish_NavMode",
+        "RiverFish_MapNavToStart",
         "RiverFish_CustomStop",
         "RiverFish_PatrolMode",
         "RiverFish_AutoJump",
         "RiverFish_CastStrategy",
         "RiverFish_BiteTimeoutS",
         "RiverFish_ReelTimeoutS",
-        "RiverFish_UseCachedMap",
         "RiverFish_AutoEat",
         "RiverFish_AutoClaimFootprints",
         "RiverFish_OcrCatchName",
@@ -508,13 +502,8 @@
       ],
       "default_check": false,
       "option": [
-        "PondFish_PatrolSource",
-        "PondFish_RouteMaterial",
-        "PondFish_LineModel",
-        "PondFish_NnWhiteLineFastPath",
-        "PondFish_SunHours",
-        "PondFish_MaxCatches",
-        "PondFish_PatrolMinutes",
+        "PondFish_NavMode",
+        "PondFish_MapNavToStart",
         "PondFish_CustomStop",
         "PondFish_EnableSprint",
         "PondFish_AutoJump",
@@ -546,13 +535,11 @@
       ],
       "default_check": false,
       "option": [
-        "BazaarFish_MaxCatches",
-        "BazaarFish_PatrolMinutes",
+        "BazaarFish_CustomStop",
         "BazaarFish_AvoidCompetition",
         "BazaarFish_CastStrategy",
         "BazaarFish_BiteTimeoutS",
         "BazaarFish_ReelTimeoutS",
-        "BazaarFish_UseCachedMap",
         "BazaarFish_AutoEat",
         "BazaarFish_OcrCatchName",
         "BazaarFish_GentleRedline",
@@ -574,11 +561,11 @@
       ],
       "default_check": false,
       "option": [
+        "CoastalPickup_NavMode",
+        "CoastalPickup_MapNavToStart",
         "CoastalPickup_FilterMode",
         "CoastalPickup_BlockSnowball",
         "CoastalPickup_PatrolMode",
-        "CoastalPickup_AutoNavToCoast",
-        "CoastalPickup_UseCachedMap",
         "CoastalPickup_PatrolMinutes",
         "CoastalPickup_IntervalMinutes",
         "CoastalPickup_MaxCycles",
@@ -604,7 +591,6 @@
       "option": [
         "Tongs_MaxCatches",
         "Tongs_AutoEat",
-        "Tongs_UseCachedMap",
         "Tongs_MaxMinutes"
       ]
     },
@@ -624,7 +610,6 @@
       "option": [
         "BugCatch_MaxCatches",
         "BugCatch_AutoEat",
-        "BugCatch_UseCachedMap",
         "BugCatch_MaxMinutes"
       ]
     },
@@ -666,7 +651,8 @@
       ],
       "default_check": false,
       "option": [
-        "Wood_RouteStyle"
+        "Wood_RouteStyle",
+        "Wood_MapNavToStart"
       ]
     },
     {
@@ -680,12 +666,12 @@
       "maturity": "new",
       "default_check": false,
       "option": [
+        "Flower_NavMode",
+        "Flower_MapNavToStart",
         "Flower_PatrolOnly",
-        "Flower_LineDetector",
         "Flower_HarvestSides",
         "Flower_StepsPerStop",
         "Flower_HoldPickupSeconds",
-        "Flower_DeadEndMode",
         "Flower_MaxTotalMinutes",
         "Flower_AutoJump"
       ]
@@ -856,10 +842,10 @@
       "option": [
         "Nav_TargetType",
         "Nav_TargetName",
-        "Nav_UseCachedMap",
         "Nav_TimeoutS",
         "Nav_AllowSprint",
-        "Nav_AllowJump"
+        "Nav_AllowJump",
+        "Nav_CheckpointDensity"
       ]
     },
     {
@@ -3085,7 +3071,7 @@
     "CoastalFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
-      "description": "开启后改按自定义的钓获条数或最长运行时长停止（接管上方目标条数与巡逻时长，任一先达标即安全收尾）。",
+      "description": "开启后按自定义的钓获条数或最长运行时长停止（任一先达标即安全收尾）；关闭时不限制（最长 24 小时兜底，可随时手动停止）。",
       "default_case": "off",
       "cases": [
         {
@@ -3104,7 +3090,7 @@
         },
         {
           "name": "off",
-          "label": "关闭（沿用默认条数/时长）",
+          "label": "关闭（不限制，24h 兜底）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -3831,7 +3817,7 @@
     "RiverFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
-      "description": "开启后改按自定义的钓获条数或最长运行时长停止（接管上方目标条数与巡逻时长，任一先达标即安全收尾）。",
+      "description": "开启后按自定义的钓获条数或最长运行时长停止（任一先达标即安全收尾）；关闭时不限制（最长 24 小时兜底，可随时手动停止）。",
       "default_case": "off",
       "cases": [
         {
@@ -3850,7 +3836,7 @@
         },
         {
           "name": "off",
-          "label": "关闭（沿用默认条数/时长）",
+          "label": "关闭（不限制，24h 兜底）",
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -4599,7 +4585,7 @@
     "PondFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
-      "description": "开启后改按自定义的钓获条数或最长运行时长停止（接管上方目标条数与巡逻时长，任一先达标即安全收尾）。",
+      "description": "开启后按自定义的钓获条数或最长运行时长停止（任一先达标即安全收尾）；关闭时不限制（最长 24 小时兜底，可随时手动停止）。",
       "default_case": "off",
       "cases": [
         {
@@ -4618,7 +4604,7 @@
         },
         {
           "name": "off",
-          "label": "关闭（沿用默认条数/时长）",
+          "label": "关闭（不限制，24h 兜底）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -5342,6 +5328,70 @@
         }
       ]
     },
+    "BazaarFish_CustomStop": {
+      "type": "switch",
+      "label": "自定义停止条件",
+      "description": "开启后按自定义的钓获条数或最长运行时长停止（任一先达标即安全收尾）；关闭时不限制（最长 24 小时兜底，可随时手动停止）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "BazaarFish_CustomStopLimits"
+          ],
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "custom_stop": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（不限制，24h 兜底）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "custom_stop": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BazaarFish_CustomStopLimits": {
+      "type": "input",
+      "label": "自定义停止阈值",
+      "description": "填写目标钓获条数或最长执行分钟数；0 表示不限，两项都填 0 时一直运行（最长 24 小时，由手动或双音量键急停结束）。",
+      "inputs": [
+        {
+          "name": "custom_target_catches",
+          "label": "目标钓获条数（0=不限，1–999）",
+          "pipeline_type": "int",
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "请输入 0 到 999 之间的整数"
+        },
+        {
+          "name": "custom_max_duration_minutes",
+          "label": "最长执行分钟数（0=不限，1–999）",
+          "pipeline_type": "int",
+          "default": "30",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "请输入 0 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitBazaarBridgeFishing": {
+          "custom_action_param": {
+            "custom_target_catches": "{custom_target_catches}",
+            "custom_max_duration_minutes": "{custom_max_duration_minutes}"
+          }
+        }
+      }
+    },
     "Fishing_MaxCasts": {
       "type": "input",
       "label": "计划抛竿次数",
@@ -5554,46 +5604,311 @@
         }
       ]
     },
-    "CoastalFish_MaxCatches": {
+    "CoastalFish_NavMode": {
+      "type": "select",
+      "label": "寻路与巡逻方式",
+      "description": "自由切换海岸巡逻方式：海岸视觉巡逻（推荐，到达海边后纯视觉紧贴海岸）、地图寻路巡逻（沿缓存地图外海路点巡航）或白线/地砖寻路（沿自铺白线或地砖巡钓）。",
+      "default_case": "coastal_visual",
+      "cases": [
+        {
+          "name": "coastal_visual",
+          "label": "海岸视觉巡逻（推荐）",
+          "option": [
+            "CoastalFish_ShoreMode"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "nav_mode": "coastal_visual"
+              }
+            }
+          }
+        },
+        {
+          "name": "map_patrol",
+          "label": "地图寻路巡逻",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "nav_mode": "map_patrol"
+              }
+            }
+          }
+        },
+        {
+          "name": "white_line",
+          "label": "白线 / 地砖寻路",
+          "option": [
+            "CoastalFish_RouteMaterial",
+            "CoastalFish_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "nav_mode": "white_line"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "CoastalFish_AutoNavToCoast",
+            "CoastalFish_CheckpointDensity",
+            "CoastalFish_MapNavTimeoutS",
+            "CoastalFish_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_MapNavTimeoutS": {
       "type": "input",
-      "label": "目标钓获数量",
-      "description": "达到该钓获数或超出巡逻时长上限时自动停止，范围 1–200，默认 20。",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
       "inputs": [
         {
-          "name": "max_catches",
-          "label": "钓获数量（1–200）",
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
           "pipeline_type": "int",
-          "default": "20",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
-          "pattern_msg": "请输入 1 到 200 之间的整数"
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
         }
       ],
       "pipeline_override": {
         "PetitCoastalFishing": {
           "custom_action_param": {
-            "max_catches": "{max_catches}"
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
           }
         }
       }
     },
-    "CoastalFish_PatrolMinutes": {
+    "CoastalFish_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "init_start_point": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_RouteMaterial": {
+      "type": "select",
+      "label": "白线 / 地砖路线材质",
+      "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选铺路地砖的中线。请保持铺路连续且宽度稳定，不要分叉。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "白线（默认）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "urban_asphalt",
+          "label": "城市柏油路",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "urban_asphalt"
+              }
+            }
+          }
+        },
+        {
+          "name": "retro_street",
+          "label": "复古街区路",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "retro_street"
+              }
+            }
+          }
+        },
+        {
+          "name": "square_stone",
+          "label": "四方砖路",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "square_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "fan_stone",
+          "label": "扇形拼砖路",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "fan_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "multi_road",
+          "label": "混合路面（四种内置材质）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "multi_road"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义 HSV 色域",
+          "option": [
+            "CoastalFish_CustomHSV"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "route_material": "custom"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_SunHours": {
       "type": "input",
-      "label": "最长巡逻时长（分钟）",
-      "description": "海岸巡逻海钓的最长运行时长，范围 1–180，默认 15。开启「自定义停止条件」后由它接管。",
+      "label": "游戏服务器日照时段（UTC+8）",
+      "description": "日出–日落，用于补偿白线在夜间和清晨或黄昏的颜色变化；与手机时区无关。",
       "inputs": [
         {
-          "name": "patrol_minutes",
-          "label": "巡逻分钟数（1–180）",
-          "pipeline_type": "int",
-          "default": "15",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 1 到 180 之间的整数"
+          "name": "sun_hours",
+          "label": "日出–日落（HH:mm-HH:mm）",
+          "pipeline_type": "string",
+          "default": "07:00-16:00",
+          "verify": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入 UTC+8 24 小时时段，例如 07:00-16:00"
         }
       ],
       "pipeline_override": {
         "PetitCoastalFishing": {
           "custom_action_param": {
-            "patrol_minutes": "{patrol_minutes}"
+            "sun_hours": "{sun_hours}"
+          }
+        }
+      }
+    },
+    "CoastalFish_CustomHSV": {
+      "type": "input",
+      "label": "自定义路面颜色",
+      "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
+      "inputs": [
+        {
+          "name": "custom_hsv",
+          "label": "HSV 范围",
+          "pipeline_type": "string",
+          "default": "0-179,0-35,43-155",
+          "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
+          "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "custom_hsv": "{custom_hsv}"
           }
         }
       }
@@ -5652,36 +5967,6 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "patrol_only": true
-              }
-            }
-          }
-        }
-      ]
-    },
-    "CoastalFish_UseMap": {
-      "type": "switch",
-      "label": "使用地图定位导航",
-      "description": "默认关闭（全程采用纯海岸视觉识别巡逻，绝不打开大地图）；开启后使用离线地图缓存与大地图辅助返海和校位。",
-      "default_case": "off",
-      "cases": [
-        {
-          "name": "off",
-          "label": "关闭（默认，纯海岸视觉识别，零开图）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "use_map": false
-              }
-            }
-          }
-        },
-        {
-          "name": "on",
-          "label": "开启（地图辅助定位）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "use_map": true
               }
             }
           }
@@ -5765,23 +6050,12 @@
     "CoastalFish_AutoNavToCoast": {
       "type": "switch",
       "label": "不在海边时先自动寻路到海边",
-      "description": "默认关闭（假定已在海边直接巡逻）；开启后支持从岛上任意位置启动，先自动导航至海岸线再开始巡逻海钓（需同时开启地图定位导航）。",
-      "default_case": "off",
+      "description": "「启用地图寻路到开始点」的子配置：未标定固定开始点且当前视野不在海边时，先自动导航至海岸线，抵达后立即停止地图寻路并开始巡逻。",
+      "default_case": "on",
       "cases": [
         {
-          "name": "off",
-          "label": "关闭（默认，假定已在海边）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "auto_nav_to_coast": false
-              }
-            }
-          }
-        },
-        {
           "name": "on",
-          "label": "开启（不在海边先自动寻路）",
+          "label": "开启（推荐）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -5789,33 +6063,14 @@
               }
             }
           }
-        }
-      ]
-    },
-    "CoastalFish_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "默认关闭（仅纯视觉巡逻）；开启后优先复用当前岛屿离线导航图辅助返海与脱困，无缓存时自动降级为纯视觉。",
-      "default_case": "off",
-      "cases": [
-        {
-          "name": "off",
-          "label": "关闭（默认，仅纯视觉）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "use_cached_map": false
-              }
-            }
-          }
         },
         {
-          "name": "on",
-          "label": "开启（离线地图缓存导航）",
+          "name": "off",
+          "label": "关闭（假定已在海边）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
-                "use_cached_map": true
+                "auto_nav_to_coast": false
               }
             }
           }
@@ -6060,46 +6315,307 @@
         }
       ]
     },
-    "RiverFish_MaxCatches": {
+    "RiverFish_NavMode": {
+      "type": "select",
+      "label": "寻路与巡逻方式",
+      "description": "自由切换河道钓鱼寻路方式：河道视觉巡逻（推荐）、地图寻路巡逻或白线/地砖寻路。",
+      "default_case": "river_visual",
+      "cases": [
+        {
+          "name": "river_visual",
+          "label": "河道视觉巡逻（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "nav_mode": "river_visual"
+              }
+            }
+          }
+        },
+        {
+          "name": "map_patrol",
+          "label": "地图寻路巡逻",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "nav_mode": "map_patrol"
+              }
+            }
+          }
+        },
+        {
+          "name": "white_line",
+          "label": "白线 / 地砖寻路",
+          "option": [
+            "RiverFish_RouteMaterial",
+            "RiverFish_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "nav_mode": "white_line"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "RiverFish_CheckpointDensity",
+            "RiverFish_MapNavTimeoutS",
+            "RiverFish_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_MapNavTimeoutS": {
       "type": "input",
-      "label": "目标钓获数量",
-      "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
       "inputs": [
         {
-          "name": "max_catches",
-          "label": "钓获数量（1–200）",
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
           "pipeline_type": "int",
-          "default": "20",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
-          "pattern_msg": "请输入 1 到 200 之间的整数"
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
         }
       ],
       "pipeline_override": {
         "PetitRiverFishing": {
           "custom_action_param": {
-            "max_catches": "{max_catches}"
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
           }
         }
       }
     },
-    "RiverFish_PatrolMinutes": {
+    "RiverFish_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "init_start_point": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_RouteMaterial": {
+      "type": "select",
+      "label": "白线 / 地砖路线材质",
+      "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选铺路地砖的中线。请保持铺路连续且宽度稳定，不要分叉。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "白线（默认）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "urban_asphalt",
+          "label": "城市柏油路",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "urban_asphalt"
+              }
+            }
+          }
+        },
+        {
+          "name": "retro_street",
+          "label": "复古街区路",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "retro_street"
+              }
+            }
+          }
+        },
+        {
+          "name": "square_stone",
+          "label": "四方砖路",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "square_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "fan_stone",
+          "label": "扇形拼砖路",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "fan_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "multi_road",
+          "label": "混合路面（四种内置材质）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "multi_road"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义 HSV 色域",
+          "option": [
+            "RiverFish_CustomHSV"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "route_material": "custom"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_SunHours": {
       "type": "input",
-      "label": "最长巡逻时长（分钟）",
-      "description": "河道巡逻钓鱼的最长运行时长，范围 1–180，默认 15。",
+      "label": "游戏服务器日照时段（UTC+8）",
+      "description": "日出–日落，用于补偿白线在夜间和清晨或黄昏的颜色变化；与手机时区无关。",
       "inputs": [
         {
-          "name": "patrol_minutes",
-          "label": "巡逻分钟数（1–180）",
-          "pipeline_type": "int",
-          "default": "15",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 1 到 180 之间的整数"
+          "name": "sun_hours",
+          "label": "日出–日落（HH:mm-HH:mm）",
+          "pipeline_type": "string",
+          "default": "07:00-16:00",
+          "verify": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入 UTC+8 24 小时时段，例如 07:00-16:00"
         }
       ],
       "pipeline_override": {
         "PetitRiverFishing": {
           "custom_action_param": {
-            "patrol_minutes": "{patrol_minutes}"
+            "sun_hours": "{sun_hours}"
+          }
+        }
+      }
+    },
+    "RiverFish_CustomHSV": {
+      "type": "input",
+      "label": "自定义路面颜色",
+      "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
+      "inputs": [
+        {
+          "name": "custom_hsv",
+          "label": "HSV 范围",
+          "pipeline_type": "string",
+          "default": "0-179,0-35,43-155",
+          "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
+          "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRiverFishing": {
+          "custom_action_param": {
+            "custom_hsv": "{custom_hsv}"
           }
         }
       }
@@ -6134,80 +6650,6 @@
         }
       ]
     },
-    "RiverFish_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "优先复用当前岛屿离线导航图辅助沿岸寻路、区域过滤与脱困；无缓存时自动静默降级为纯视觉河岸巡逻。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitRiverFishing": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅纯视觉）",
-          "pipeline_override": {
-            "PetitRiverFishing": {
-              "custom_action_param": {
-                "use_cached_map": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "BazaarFish_MaxCatches": {
-      "type": "input",
-      "label": "目标钓获数量",
-      "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。",
-      "inputs": [
-        {
-          "name": "max_catches",
-          "label": "钓获数量（1–200）",
-          "pipeline_type": "int",
-          "default": "20",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
-          "pattern_msg": "请输入 1 到 200 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitBazaarBridgeFishing": {
-          "custom_action_param": {
-            "max_catches": "{max_catches}"
-          }
-        }
-      }
-    },
-    "BazaarFish_PatrolMinutes": {
-      "type": "input",
-      "label": "最长巡逻时长（分钟）",
-      "description": "星空街市绕桥钓鱼的最长运行时长，范围 1–180，默认 15。",
-      "inputs": [
-        {
-          "name": "patrol_minutes",
-          "label": "巡逻分钟数（1–180）",
-          "pipeline_type": "int",
-          "default": "15",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 1 到 180 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitBazaarBridgeFishing": {
-          "custom_action_param": {
-            "patrol_minutes": "{patrol_minutes}"
-          }
-        }
-      }
-    },
     "BazaarFish_AvoidCompetition": {
       "type": "switch",
       "label": "礼貌避让其他玩家",
@@ -6232,36 +6674,6 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "avoid_competition": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "BazaarFish_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线地图缓存辅助（被动挂载）",
-      "description": "仅在匹配到已有地图缓存时被动挂载辅助导航与状态上报，绝不主动开图或覆盖家园岛屿缓存；无缓存时静默回退。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitBazaarBridgeFishing": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitBazaarBridgeFishing": {
-              "custom_action_param": {
-                "use_cached_map": false
               }
             }
           }
@@ -6452,49 +6864,170 @@
         }
       }
     },
-    "PondFish_MaxCatches": {
+    "PondFish_NavMode": {
+      "type": "select",
+      "label": "寻路方式",
+      "description": "自由切换鱼塘巡逻架构：白线/地砖沿线寻路（推荐，到开始点看到白线自动走上并停用地图寻路）或地图寻路巡逻。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "白线 / 地砖寻路（推荐）",
+          "option": [
+            "PondFish_PatrolSource",
+            "PondFish_RouteMaterial",
+            "PondFish_LineModel",
+            "PondFish_NnWhiteLineFastPath",
+            "PondFish_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "nav_mode": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "map_patrol",
+          "label": "地图寻路巡逻",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "nav_mode": "map_patrol"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "PondFish_CheckpointDensity",
+            "PondFish_MapNavTimeoutS",
+            "PondFish_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_MapNavTimeoutS": {
       "type": "input",
-      "label": "目标钓获数量",
-      "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
       "inputs": [
         {
-          "name": "max_catches",
-          "label": "钓获数量（1–200）",
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
           "pipeline_type": "int",
-          "default": "20",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
-          "pattern_msg": "请输入 1 到 200 之间的整数"
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
         }
       ],
       "pipeline_override": {
         "PetitInlandLakeFishing": {
           "custom_action_param": {
-            "max_catches": "{max_catches}"
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
           }
         }
       }
     },
-    "PondFish_PatrolMinutes": {
-      "type": "input",
-      "label": "最长巡逻时长（分钟）",
-      "description": "沿线鱼塘钓鱼的最长运行时长，范围 1–180，默认 15。",
-      "inputs": [
+    "PondFish_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
         {
-          "name": "patrol_minutes",
-          "label": "巡逻分钟数（1–180）",
-          "pipeline_type": "int",
-          "default": "15",
-          "verify": "^([1-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 1 到 180 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitInlandLakeFishing": {
-          "custom_action_param": {
-            "patrol_minutes": "{patrol_minutes}"
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "init_start_point": true
+              }
+            }
           }
         }
-      }
+      ]
     },
     "PondFish_TargetQuality": {
       "type": "select",
@@ -7815,36 +8348,6 @@
         }
       ]
     },
-    "NpcChat_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "寻找友邻时优先复用当前岛屿离线导航图与通行栅格规划路径；无缓存时自动静默降级为纯视觉寻路。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitNpcChat": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅纯视觉）",
-          "pipeline_override": {
-            "PetitNpcChat": {
-              "custom_action_param": {
-                "use_cached_map": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "Meteor_Types": {
       "type": "select",
       "label": "流星类型",
@@ -9070,10 +9573,316 @@
         }
       ]
     },
+    "CoastalPickup_NavMode": {
+      "type": "select",
+      "label": "寻路与巡逻方式",
+      "description": "自由切换赶海巡逻方式：海岸视觉巡逻（推荐）、地图寻路巡逻或白线/地砖寻路。",
+      "default_case": "coastal_visual",
+      "cases": [
+        {
+          "name": "coastal_visual",
+          "label": "海岸视觉巡逻（推荐）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "nav_mode": "coastal_visual"
+              }
+            }
+          }
+        },
+        {
+          "name": "map_patrol",
+          "label": "地图寻路巡逻",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "nav_mode": "map_patrol"
+              }
+            }
+          }
+        },
+        {
+          "name": "white_line",
+          "label": "白线 / 地砖寻路",
+          "option": [
+            "CoastalPickup_RouteMaterial",
+            "CoastalPickup_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "nav_mode": "white_line"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "CoastalPickup_AutoNavToCoast",
+            "CoastalPickup_CheckpointDensity",
+            "CoastalPickup_MapNavTimeoutS",
+            "CoastalPickup_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_MapNavTimeoutS": {
+      "type": "input",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
+      "inputs": [
+        {
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
+          "pipeline_type": "int",
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalPickup": {
+          "custom_action_param": {
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
+          }
+        }
+      }
+    },
+    "CoastalPickup_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "init_start_point": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_RouteMaterial": {
+      "type": "select",
+      "label": "白线 / 地砖路线材质",
+      "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选铺路地砖的中线。请保持铺路连续且宽度稳定，不要分叉。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "白线（默认）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "urban_asphalt",
+          "label": "城市柏油路",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "urban_asphalt"
+              }
+            }
+          }
+        },
+        {
+          "name": "retro_street",
+          "label": "复古街区路",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "retro_street"
+              }
+            }
+          }
+        },
+        {
+          "name": "square_stone",
+          "label": "四方砖路",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "square_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "fan_stone",
+          "label": "扇形拼砖路",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "fan_stone"
+              }
+            }
+          }
+        },
+        {
+          "name": "multi_road",
+          "label": "混合路面（四种内置材质）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "multi_road"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义 HSV 色域",
+          "option": [
+            "CoastalPickup_CustomHSV"
+          ],
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "route_material": "custom"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_SunHours": {
+      "type": "input",
+      "label": "游戏服务器日照时段（UTC+8）",
+      "description": "日出–日落，用于补偿白线在夜间和清晨或黄昏的颜色变化；与手机时区无关。",
+      "inputs": [
+        {
+          "name": "sun_hours",
+          "label": "日出–日落（HH:mm-HH:mm）",
+          "pipeline_type": "string",
+          "default": "07:00-16:00",
+          "verify": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入 UTC+8 24 小时时段，例如 07:00-16:00"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalPickup": {
+          "custom_action_param": {
+            "sun_hours": "{sun_hours}"
+          }
+        }
+      }
+    },
+    "CoastalPickup_CustomHSV": {
+      "type": "input",
+      "label": "自定义路面颜色",
+      "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
+      "inputs": [
+        {
+          "name": "custom_hsv",
+          "label": "HSV 范围",
+          "pipeline_type": "string",
+          "default": "0-179,0-35,43-155",
+          "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
+          "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalPickup": {
+          "custom_action_param": {
+            "custom_hsv": "{custom_hsv}"
+          }
+        }
+      }
+    },
     "CoastalPickup_AutoNavToCoast": {
       "type": "switch",
       "label": "不在海边时先自动寻路到海边",
-      "description": "开启后若当前不在海岸沙滩，先自动寻路前往海边再开始定时赶海巡逻。",
+      "description": "「启用地图寻路到开始点」的子配置：未标定固定开始点且当前不在海岸沙滩时，先自动寻路前往海边，抵达后立即停止地图寻路。",
       "default_case": "on",
       "cases": [
         {
@@ -9094,36 +9903,6 @@
             "PetitCoastalPickup": {
               "custom_action_param": {
                 "auto_nav_to_coast": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "CoastalPickup_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "优先复用当前岛屿离线导航图辅助返海、区域过滤与脱困；无缓存时自动静默降级为纯视觉巡逻。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitCoastalPickup": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅纯视觉）",
-          "pipeline_override": {
-            "PetitCoastalPickup": {
-              "custom_action_param": {
-                "use_cached_map": false
               }
             }
           }
@@ -10262,36 +11041,6 @@
         }
       ]
     },
-    "BugCatch_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存巡航",
-      "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航找虫；无缓存或关闭时自动回退为原地监听捕捉。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitAutoBugCatch": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅原地监听）",
-          "pipeline_override": {
-            "PetitAutoBugCatch": {
-              "custom_action_param": {
-                "use_cached_map": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "BugCatch_MaxMinutes": {
       "type": "input",
       "label": "最长运行时长（分钟）",
@@ -10360,36 +11109,6 @@
             "PetitAutoTongs": {
               "custom_action_param": {
                 "auto_eat": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Tongs_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存巡航",
-      "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航赶海；无缓存或关闭时自动回退为原地监听抓取。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitAutoTongs": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅原地监听）",
-          "pipeline_override": {
-            "PetitAutoTongs": {
-              "custom_action_param": {
-                "use_cached_map": false
               }
             }
           }
@@ -10720,36 +11439,6 @@
         }
       }
     },
-    "Nav_UseCachedMap": {
-      "type": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "优先复用当前岛屿离线导航图与 A* 通行栅格规划路径；无缓存时自动静默降级为纯信标视觉追踪。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitAutoNavigate": {
-              "custom_action_param": {
-                "use_cached_map": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭（仅视觉追踪）",
-          "pipeline_override": {
-            "PetitAutoNavigate": {
-              "custom_action_param": {
-                "use_cached_map": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "Nav_TimeoutS": {
       "type": "input",
       "label": "寻路超时（秒）",
@@ -10805,7 +11494,7 @@
     "Nav_AllowJump": {
       "type": "switch",
       "label": "允许自动跳跃脱困",
-      "description": "遇到黄色跳跃提示或陆地帧差停滞时自动尝试跳跃与侧翼绕行。",
+      "description": "遇到真实跳跃图标或陆地帧差停滞时自动尝试跳跃与侧翼绕行。",
       "default_case": "on",
       "cases": [
         {
@@ -10826,6 +11515,47 @@
             "PetitAutoNavigate": {
               "custom_action_param": {
                 "allow_jump": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Nav_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitAutoNavigate": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitAutoNavigate": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitAutoNavigate": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
               }
             }
           }
@@ -11222,6 +11952,134 @@
             "PetitAutoWoodcutting": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "Wood_CheckpointDensity",
+            "Wood_MapNavTimeoutS",
+            "Wood_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_MapNavTimeoutS": {
+      "type": "input",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
+      "inputs": [
+        {
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
+          "pipeline_type": "int",
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
+          }
+        }
+      }
+    },
+    "Wood_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "init_start_point": true
               }
             }
           }
@@ -11813,6 +12671,168 @@
         }
       ]
     },
+    "Flower_NavMode": {
+      "type": "select",
+      "label": "寻路方式",
+      "description": "自由切换自动采花寻路架构：白线/地砖沿线寻路（推荐，到开始点看到白线自动走上并停用地图寻路）或地图寻路巡采。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "白线 / 地砖寻路（推荐）",
+          "option": [
+            "Flower_LineDetector",
+            "Flower_DeadEndMode"
+          ],
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "nav_mode": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "map_patrol",
+          "label": "地图寻路巡采",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "nav_mode": "map_patrol"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_MapNavToStart": {
+      "type": "switch",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（从当前位置直接起步）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "map_nav_to_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（地图导至开始点后停用地图）",
+          "option": [
+            "Flower_CheckpointDensity",
+            "Flower_MapNavTimeoutS",
+            "Flower_InitStartPoint"
+          ],
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "map_nav_to_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_CheckpointDensity": {
+      "type": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "default_case": "medium",
+      "cases": [
+        {
+          "name": "low",
+          "label": "低（高精度少开图，推荐）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "map_checkpoint_density": "low"
+              }
+            }
+          }
+        },
+        {
+          "name": "medium",
+          "label": "中（默认，均衡校准）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "map_checkpoint_density": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "high",
+          "label": "高（频繁开图校准）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "map_checkpoint_density": "high"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_MapNavTimeoutS": {
+      "type": "input",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
+      "inputs": [
+        {
+          "name": "map_nav_timeout_s",
+          "label": "超时秒数（15–600）",
+          "pipeline_type": "int",
+          "default": "90",
+          "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+          "pattern_msg": "请输入 15 到 600 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoFlowerPicking": {
+          "custom_action_param": {
+            "map_nav_timeout_s": "{map_nav_timeout_s}"
+          }
+        }
+      }
+    },
+    "Flower_InitStartPoint": {
+      "type": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "init_start_point": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（标定完成后自动关闭）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "init_start_point": true
+              }
+            }
+          }
+        }
+      ]
+    },
     "Flower_PatrolOnly": {
       "type": "switch",
       "label": "仅白线寻路（不采摘）",
@@ -12267,7 +13287,7 @@
     {
       "name": "CoastalFishing",
       "label": "海岸巡逻海钓",
-      "description": "默认 20 条、15 分钟纯海岸视觉往返巡逻（默认关闭地图寻路/离线地图/自动寻路到海边，使用 4.0 全时段自适应算法）：以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+      "description": "支持从岛上任意位置一键开钓（默认使用 4.0 全时段自适应算法）：启用地图寻路到开始点（含子配置自动寻路到海边），抵达海岸后立即停止地图寻路并切回 2D 等高线纯追踪与多光照水域分割巡钓，也可自由切换地图寻路或白线/地砖模式；默认不限条数与时长（可在「自定义停止条件」中设置）。",
       "controller": [
         "petit_android"
       ],
@@ -12289,13 +13309,14 @@
           "name": "PetitCoastalFishing",
           "enabled": true,
           "option": {
+            "CoastalFish_NavMode": "coastal_visual",
+            "CoastalFish_MapNavToStart": "on",
+            "CoastalFish_AutoNavToCoast": "on",
+            "CoastalFish_InitStartPoint": "off",
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "off",
-            "CoastalFish_UseMap": "off",
             "CoastalFish_ContinuousSprint": "smart",
             "CoastalFish_ShoreMode": "contour_2d",
-            "CoastalFish_AutoNavToCoast": "off",
-            "CoastalFish_UseCachedMap": "off",
             "CoastalFish_TargetQuality": "all",
             "CoastalFish_CastStrategy": "v040_adaptive",
             "CoastalFish_AutoEat": "on",
@@ -12319,7 +13340,7 @@
     {
       "name": "CoastalPatrolAcceptance",
       "label": "纯海岸巡逻验收（零开图不钓鱼）",
-      "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭大地图定位与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
+      "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭地图寻路到开始点与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
       "controller": [
         "petit_android"
       ],
@@ -12341,16 +13362,12 @@
           "name": "PetitCoastalFishing",
           "enabled": true,
           "option": {
-            "CoastalFish_PatrolMinutes": {
-              "patrol_minutes": "15"
-            },
+            "CoastalFish_NavMode": "coastal_visual",
+            "CoastalFish_MapNavToStart": "off",
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "on",
-            "CoastalFish_UseMap": "off",
             "CoastalFish_ContinuousSprint": "smart",
             "CoastalFish_ShoreMode": "contour_2d",
-            "CoastalFish_AutoNavToCoast": "off",
-            "CoastalFish_UseCachedMap": "off",
             "CoastalFish_AutoEat": "off",
             "CoastalFish_AutoClaimFootprints": "off",
             "CoastalFish_UseOnnx": "on"
@@ -12370,7 +13387,7 @@
     {
       "name": "CoastalPickup",
       "label": "定时自动赶海",
-      "description": "默认沿沙滩往返巡逻 5 分钟（不在海边时先自动寻路前往海岸），仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海（默认 1 轮，可按需调大循环轮数与 30 分钟间隔）。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+      "description": "默认沿沙滩往返巡逻 5 分钟（启用地图寻路到开始点并在不在海边时优先自动寻路到海边，到点后停用地图寻路），仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海。",
       "controller": [
         "petit_android"
       ],
@@ -12379,11 +13396,13 @@
           "name": "PetitCoastalPickup",
           "enabled": true,
           "option": {
+            "CoastalPickup_NavMode": "coastal_visual",
+            "CoastalPickup_MapNavToStart": "on",
+            "CoastalPickup_AutoNavToCoast": "on",
+            "CoastalPickup_InitStartPoint": "off",
             "CoastalPickup_FilterMode": "shell_coral",
             "CoastalPickup_BlockSnowball": "on",
             "CoastalPickup_PatrolMode": "loop",
-            "CoastalPickup_AutoNavToCoast": "on",
-            "CoastalPickup_UseCachedMap": "on",
             "CoastalPickup_PatrolMinutes": {
               "patrol_minutes": "5"
             },
@@ -12490,7 +13509,7 @@
     {
       "name": "InlandLakeFishing",
       "label": "鱼塘沿线钓鱼",
-      "description": "可选白线或铺路，沿鱼塘岸线找鱼、抛竿与收线。默认白线，15 分钟或 20 条停止。",
+      "description": "可选白线/地砖或地图寻路，支持开启「启用地图寻路到开始点」自动走到鱼塘白线起点后切入沿线钓鱼；默认不限条数与时长（可在「自定义停止条件」中设置）。",
       "controller": [
         "petit_android"
       ],
@@ -12499,13 +13518,9 @@
           "name": "PetitInlandLakeFishing",
           "enabled": true,
           "option": {
+            "PondFish_NavMode": "white_line",
+            "PondFish_MapNavToStart": "off",
             "PondFish_CastStrategy": "v040_adaptive",
-            "PondFish_MaxCatches": {
-              "max_catches": "20"
-            },
-            "PondFish_PatrolMinutes": {
-              "patrol_minutes": "15"
-            },
             "PondFish_RouteMaterial": "white_line",
             "PondFish_SunHours": {
               "sun_hours": "07:00-16:00"

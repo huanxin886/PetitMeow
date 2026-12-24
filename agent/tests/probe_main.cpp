@@ -23,7 +23,8 @@ namespace {
 
 int run_verify_debug_tiles(const std::filesystem::path& tiles_dir,
                            const std::filesystem::path& bpp_dir,
-                           const std::filesystem::path& out_dir) {
+                           const std::filesystem::path& out_dir,
+                           bool retrack_cpp = false) {
     using namespace petit;
     using namespace petit::nav;
 
@@ -65,11 +66,26 @@ int run_verify_debug_tiles(const std::filesystem::path& tiles_dir,
             const int py = static_cast<int>(std::lround(ploc.primary->player_pos.y));
             pmask = Rect{std::max(0, px - 52), std::max(0, py - 58), 104, 112};
         }
-        tiles.push_back({std::move(img.value), f_col->as_int(), f_row->as_int(), pmask});
+        StitchTileInput ti{};
+        ti.bgr = std::move(img.value);
+        ti.grid_col = f_col->as_int();
+        ti.grid_row = f_row->as_int();
+        ti.player_mask_rect = pmask;
+        const auto* f_mx = item.find("measured_x_px");
+        const auto* f_my = item.find("measured_y_px");
+        if (f_mx && f_my && f_mx->is_number() && f_my->is_number()) {
+            ti.has_measured_pos = true;
+            ti.measured_x_px = f_mx->as_double();
+            ti.measured_y_px = f_my->as_double();
+        }
+        tiles.push_back(std::move(ti));
     }
     if (tiles.empty()) {
         std::cerr << "No tiles loaded from " << tiles_dir.string() << "\n";
         return 2;
+    }
+    if (retrack_cpp) {
+        retrack_flat_grid_tiles_measured_pos(tiles);
     }
 
     FlatGridStitchConfig fcfg{};
@@ -416,8 +432,16 @@ int main(int argc, char** argv) {
     if (argc >= 4 && std::string(argv[1]) == "--verify-debug-tiles") {
         const std::filesystem::path tiles_dir = argv[2];
         const std::filesystem::path bpp_dir = argv[3];
-        const std::filesystem::path out_dir = (argc >= 5) ? std::filesystem::path(argv[4]) : std::filesystem::path{};
-        return run_verify_debug_tiles(tiles_dir, bpp_dir, out_dir);
+        std::filesystem::path out_dir;
+        bool retrack_cpp = false;
+        for (int i = 4; i < argc; ++i) {
+            if (std::string(argv[i]) == "--retrack") {
+                retrack_cpp = true;
+            } else if (out_dir.empty()) {
+                out_dir = argv[i];
+            }
+        }
+        return run_verify_debug_tiles(tiles_dir, bpp_dir, out_dir, retrack_cpp);
     }
     return petit::run_probe_cli(argc, argv);
 }

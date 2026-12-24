@@ -71,6 +71,12 @@ struct PondTuningConfig {
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     PondTuningConfig tuning{};
+    std::string nav_mode = "white_line";      // "white_line"（默认白线/地砖）| "map_patrol"（地图寻路巡逻）
+    bool map_nav_to_start = false;            // 启用地图寻路到开始点（到点看到白线自动走上并停用地图寻路）
+    bool init_start_point = false;            // 初始化导航点（标定当前位置为鱼塘开始点后自动关闭）
+    std::string map_checkpoint_density = "medium"; // 寻路检查点密度（"low" | "medium" | "high"）
+    double map_nav_timeout_s = 90.0;               // 地图寻路前往开始点超时（秒，[15, 600]）
+    std::string island_id;
     std::string route_material = "white_line";
     std::string patrol_source = "white_line"; // #707/#727/#885/#890/#905 巡逻路线来源："white_line"(默认) / "white_line_legacy"(旧版白线) / "water_edge"(贴岸水缘) / "inner_bank"(分段环塘内岸)
     bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）

@@ -769,18 +769,18 @@ class S1PatrolConfigIsolationAndBackupTest {
         val param = coastalTask.pipelineOverrides.single()["PetitCoastalFishing"]!!
             .jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(param["patrol_only"]!!.jsonPrimitive.boolean)
-        assertFalse(param["use_map"]!!.jsonPrimitive.boolean)
+        assertFalse(param["map_nav_to_start"]!!.jsonPrimitive.boolean)
         assertEquals("smart", param["sprint_mode"]!!.jsonPrimitive.content)
         assertTrue(param["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_claim_footprints"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_eat"]!!.jsonPrimitive.boolean)
 
         val golden =
-            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":86400,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
         val stamps = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi", plan, baseNodes)
         val coastalStamp = stamps.last()
         assertEquals(golden, coastalStamp.expectedSemanticJson)
-        assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", coastalStamp.semanticHash)
+        assertEquals("2cfcac940dbef077b22badd3f3807e9195998eb2fffebf0cea1570bd3db5b567", coastalStamp.semanticHash)
         assertEquals(
             PiPipelineDeepMerger.computeSemanticHash(Json.parseToJsonElement(golden) as JsonObject),
             coastalStamp.semanticHash,
@@ -820,7 +820,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue(sprintAlwaysParam["continuous_sprint"]!!.jsonPrimitive.boolean)
         val sprintAlwaysStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-always", sprintAlwaysPlan, baseNodes).last()
         assertEquals(golden, sprintAlwaysStamp.expectedSemanticJson)
-        assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", sprintAlwaysStamp.semanticHash)
+        assertEquals("2cfcac940dbef077b22badd3f3807e9195998eb2fffebf0cea1570bd3db5b567", sprintAlwaysStamp.semanticHash)
         assertTrue(
             "configHash must distinguish smart vs always",
             coastalStamp.configHash != sprintAlwaysStamp.configHash,
@@ -858,17 +858,17 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertEquals("off", sprintOffParam["sprint_mode"]!!.jsonPrimitive.content)
         assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
         val goldenOff =
-            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":86400,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
         val sprintOffStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-off", sprintOffPlan, baseNodes).last()
         assertEquals(goldenOff, sprintOffStamp.expectedSemanticJson)
-        assertEquals("bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af", sprintOffStamp.semanticHash)
+        assertEquals("36034f48a530f19c8fbad9f1ac39c770b2b3de2c628fa1650065afbc61738aa5", sprintOffStamp.semanticHash)
         val sprintOffSummary = RunPlanBuilder.summarizePatrolRun(sprintOffPlan).single()
         assertFalse(sprintOffSummary.continuousSprint)
         assertEquals("off", sprintOffSummary.sprintMode)
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint=off"))
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint_mode=off"))
 
-        // 常规 CoastalFishing 预设在历史 remembered=on/off 下仍保持 patrol_only=false, use_map=false（默认纯海岸视觉）, sprint_mode=smart, continuous_sprint=true
+        // 常规 CoastalFishing 预设在历史 remembered=on/off 下仍保持 patrol_only=false, map_nav_to_start=true, cast_strategy=v040_adaptive, sprint_mode=smart, continuous_sprint=true
         val poisonedRememberedForRegular = mapOf(
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
@@ -892,9 +892,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         val presetParam = coastalBuilt.plan.tasks.first { it.taskName == "PetitCoastalFishing" }
             .pipelineOverrides.single()["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
         assertFalse(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
-        assertFalse(presetParam["use_map"]!!.jsonPrimitive.boolean)
-        assertFalse(presetParam["use_cached_map"]!!.jsonPrimitive.boolean)
-        assertFalse(presetParam["auto_nav_to_coast"]!!.jsonPrimitive.boolean)
+        assertTrue(presetParam["map_nav_to_start"]!!.jsonPrimitive.boolean)
         assertEquals("v040_adaptive", presetParam["cast_strategy"]!!.jsonPrimitive.content)
         assertEquals("smart", presetParam["sprint_mode"]!!.jsonPrimitive.content)
         assertTrue(presetParam["continuous_sprint"]!!.jsonPrimitive.boolean)

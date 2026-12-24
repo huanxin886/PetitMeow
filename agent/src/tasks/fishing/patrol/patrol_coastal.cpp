@@ -4,6 +4,9 @@
 #include <cmath>
 #include <string>
 
+#include "petit/nav/start_point_navigator.hpp"
+#include "petit/pond.hpp"
+
 namespace petit::patrol_internal {
 namespace {
 
@@ -110,6 +113,7 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
       stall_grace_until(start_t),
       map_nav_disabled(!use_map_enabled) {
     vision_hysteresis.reset(start_t);
+    nav::apply_checkpoint_density(nav::parse_map_checkpoint_density(cfg.map_checkpoint_density), nav_opt);
     nav_opt.use_cached_map = eff_use_cached_map;
     nav_opt.island_id = cfg.island_id;
     nav_opt.auto_jump_on_prompt = cfg.auto_jump;
@@ -167,7 +171,8 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
                  "s/" + std::to_string(static_cast<int>(std::lround(pier_tuning.phase2_wide_deadline_s))) + "s)");
 
     const std::string dur_note =
-        (use_custom_stop && cfg.custom_max_duration_minutes <= 0.0)
+        ((use_custom_stop && cfg.custom_max_duration_minutes <= 0.0) ||
+         (!use_custom_stop && cfg.patrol_minutes <= 0.0))
             ? std::string("不限")
             : (std::to_string(static_cast<int>(std::lround(eff_patrol_minutes))) + "分钟");
     detail::emit_info(ctx, (cfg.patrol_only ? std::string("开始海岸纯巡逻测试（不钓鱼）：模式=")
@@ -764,7 +769,71 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     if (!patrol_internal::verify_coastal_entry_main_world_hud(ctx, net_guard, res)) {
         return res;
     }
-    patrol_internal::CoastalPatrolSession session(ctx, cfg, res, net_guard);
+    if (cfg.nav_mode == "white_line") {
+        if (cfg.effective_map_nav_to_start() || cfg.init_start_point) {
+            VirtualJoystick nav_joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+            nav::StartPointNavConfig sp_cfg{};
+            sp_cfg.map_nav_to_start = cfg.effective_map_nav_to_start();
+            sp_cfg.init_start_point = cfg.init_start_point;
+            sp_cfg.auto_nav_to_coast = cfg.effective_auto_nav_to_coast();
+            sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+            sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+            sp_cfg.task_tag = "coastal_fishing";
+            sp_cfg.island_id = cfg.island_id;
+            sp_cfg.auto_jump = cfg.auto_jump;
+            sp_cfg.seek_white_line_on_arrival = true;
+            sp_cfg.route_material = cfg.route_material.empty() ? "white_line" : cfg.route_material;
+            sp_cfg.custom_hsv = cfg.custom_hsv;
+            sp_cfg.use_onnx = cfg.use_onnx;
+            sp_cfg.sunrise = cfg.sunrise;
+            sp_cfg.sunset = cfg.sunset;
+            sp_cfg.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
+            sp_cfg.unstuck.visit_star_code = cfg.visit_star_code;
+            (void)nav::navigate_to_task_start_point(ctx, nav_joy, sp_cfg);
+            if (ctx.should_stop()) {
+                res.ok = false;
+                res.message = "已停止海岸白线钓鱼";
+                return res;
+            }
+        }
+        PondFishingConfig pond_cfg{};
+        pond_cfg.fishing = cfg;
+        pond_cfg.fishing.use_map = false;
+        pond_cfg.fishing.map_nav_to_start = false;
+        pond_cfg.fishing.init_start_point = false;
+        pond_cfg.fishing.auto_nav_to_coast = false;
+        pond_cfg.nav_mode = "white_line";
+        pond_cfg.map_nav_to_start = false;
+        pond_cfg.init_start_point = false;
+        pond_cfg.route_material = cfg.route_material.empty() ? "white_line" : cfg.route_material;
+        pond_cfg.custom_hsv = cfg.custom_hsv;
+        pond_cfg.sunrise = cfg.sunrise;
+        pond_cfg.sunset = cfg.sunset;
+        pond_cfg.enable_sprint = cfg.effective_continuous_sprint();
+        return run_pond_fishing(ctx, pond_cfg);
+    }
+
+    PatrolFishingConfig eff_cfg = cfg;
+    if (eff_cfg.init_start_point) {
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = true;
+        sp_cfg.init_start_point = true;
+        sp_cfg.task_tag = "coastal_fishing";
+        sp_cfg.island_id = eff_cfg.island_id;
+        sp_cfg.auto_jump = eff_cfg.auto_jump;
+        (void)nav::calibrate_task_start_point(ctx, sp_cfg);
+        eff_cfg.init_start_point = false;
+        eff_cfg.map_nav_to_start = false;
+        if (eff_cfg.nav_mode != "map_patrol") {
+            eff_cfg.use_map = false;
+        }
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.message = "已停止海岸巡逻海钓";
+            return res;
+        }
+    }
+    patrol_internal::CoastalPatrolSession session(ctx, eff_cfg, res, net_guard);
     session.run();
     return res;
 }

@@ -727,9 +727,10 @@ PETIT_TEST(NavOrangeArrowSnowVoAndSoftAnchor) {
     EXPECT_EQ(sw2.size(), std::size_t{2});
 
     const double old_v = calib.v_walk;
+    const double old_dpp = calib.deg_per_camera_px;
     nav::ema_update_calibration(calib, 4.0, 5.0, 20.0, 24.0, 0.5);
     EXPECT_TRUE(calib.v_walk > old_v && calib.v_walk < 5.0);
-    EXPECT_TRUE(calib.deg_per_camera_px > 0.25);
+    EXPECT_TRUE(calib.deg_per_camera_px > old_dpp);
 }
 
 PETIT_TEST(NavRoutePlannerAStarBlacklistFilterAndTsp) {

@@ -291,6 +291,9 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         fcfg.rectify_chunk_grid = true;
         fcfg.repair_black_holes = true;
         fcfg.default_tile_size_px = tile_px;
+        fcfg.nominal_step_x_px = sweep_res.value.nominal_step_x_px;
+        fcfg.nominal_step_y_px = sweep_res.value.nominal_step_y_px;
+        fcfg.serpentine_sweep = sweep_res.value.serpentine_sweep;
         auto flat_res = stitch_flat_grid_rows(sweep_res.value.tiles, fcfg);
         if (flat_res.ok()) {
             upd_chunk_rect = std::move(flat_res.value.chunk_grid);

@@ -43,7 +43,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     for (std::size_t ti = 0; ti < tiles.size(); ++ti) {
         const auto& t = tiles[ti];
         Image bgr_full = (t.bgr.channels() == 3) ? t.bgr : to_bgr24(t.bgr.view());
-        if (ti == 0 && cfg.apply_safe_crop) {
+        if (!has_real_map_ui && ti < 3u && cfg.apply_safe_crop) {
             has_real_map_ui = (detect_region_load_switch(bgr_full.view(), nullptr) != RegionLoadSwitchState::NotFound);
         }
         const Rect crop = cfg.apply_safe_crop
@@ -138,6 +138,26 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     double tile_tx = 0.0, tile_ty = 0.0;
     estimate_tiles_green_grid_phases(prep, tile_tx, tile_ty);
 
+    // 普适扫图物理位移先验：按扫图器实际执行的拖拽步距换算到当前瓦片像素尺度，
+    // 再由高置信内部边中位比值自标定跨设备/跨缩放/跨 DPI 的真实滑屏增益 (gain_x, gain_y)。
+    const bool has_nom_x = (cfg.nominal_step_x_px > 16.0);
+    const bool has_nom_y = (cfg.nominal_step_y_px > 16.0);
+    const double sx_warp = (raw_tw > 0) ? (static_cast<double>(tw) / static_cast<double>(raw_tw)) : 1.0;
+    const double sy_warp = (raw_th > 0) ? (static_cast<double>(th) / static_cast<double>(raw_th)) : 1.0;
+    const double nom_x = has_nom_x ? (cfg.nominal_step_x_px * sx_warp) : 0.0;
+    const double nom_y = has_nom_y ? (cfg.nominal_step_y_px * sy_warp) : 0.0;
+
+    bool all_have_measured_pos = (tiles.size() >= 2u);
+    std::vector<Vec2d> meas_pos(tiles.size(), {0.0, 0.0});
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        if (!tiles[i].has_measured_pos ||
+            !std::isfinite(tiles[i].measured_x_px) || !std::isfinite(tiles[i].measured_y_px)) {
+            all_have_measured_pos = false;
+        } else {
+            meas_pos[i] = {tiles[i].measured_x_px * sx_warp, tiles[i].measured_y_px * sy_warp};
+        }
+    }
+
     // 按 grid_row 分组，每行内部按 grid_col 升序排列（同格重复抓拍保留最新一帧）。
     std::map<int, std::map<int, int>> row_col_map;
     for (std::size_t i = 0; i < prep.size(); ++i) {
@@ -145,7 +165,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     }
 
     // =========================================================================
-    // Phase 1：9 补丁纹理加权投票 + 16x16 绿网格 1D 相位一致性评估（覆盖 0.68*tw 搜索域）。
+    // Phase 1：9 补丁纹理加权投票 + 16x16 绿网格 1D 相位一致性评估（启用扫图步距先验时收紧搜索窗）。
     // =========================================================================
     struct HEdgeInfo {
         int ia = 0;
@@ -159,7 +179,9 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     };
     std::map<std::pair<int, int>, HEdgeInfo> h_edges;
     std::vector<double> h_dxs_hi, h_dxs_all;
-    const int max_h_search = std::max(48, static_cast<int>(std::lround(tw * 0.68)));
+    const int max_h_search =
+        has_nom_x ? std::clamp(static_cast<int>(std::lround(nom_x * 1.28)), 48, std::max(48, tw - 16))
+                  : std::max(48, static_cast<int>(std::lround(tw * 0.68)));
 
     for (const auto& [r, cols] : row_col_map) {
         std::vector<int> idxs;
@@ -170,6 +192,35 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             const int ib = idxs[k + 1];
             const auto& ta = prep[static_cast<std::size_t>(ia)];
             const auto& tb = prep[static_cast<std::size_t>(ib)];
+            const bool is_boundary_col = (k == 0) || (k + 2 == idxs.size());
+            // 优先用扫图阶段实测记录的每对相对位移收紧搜索窗（兼顾中间满步与东西撞墙半步），
+            // 彻底杜绝大步跨白雪广场时的整格/半格错锁。
+            const double pair_meas_dx =
+                all_have_measured_pos
+                    ? (meas_pos[static_cast<std::size_t>(ib)].x - meas_pos[static_cast<std::size_t>(ia)].x)
+                    : 0.0;
+            const double pair_meas_dy =
+                all_have_measured_pos
+                    ? (meas_pos[static_cast<std::size_t>(ib)].y - meas_pos[static_cast<std::size_t>(ia)].y)
+                    : 0.0;
+            const bool use_pair_meas =
+                all_have_measured_pos && pair_meas_dx >= 8.0 && pair_meas_dx <= static_cast<double>(tw - 16);
+            const int min_h_search =
+                use_pair_meas
+                    ? std::max(-3, static_cast<int>(std::lround(pair_meas_dx)) - 44)
+                    : ((has_nom_x && !is_boundary_col && idxs.size() >= 4u)
+                           ? std::max(16, static_cast<int>(std::lround(nom_x * 0.55)))
+                           : -3);
+            const int pair_max_h =
+                use_pair_meas
+                    ? std::min(tw - 16, static_cast<int>(std::lround(pair_meas_dx)) + 44)
+                    : max_h_search;
+            const int dy_lo_h = use_pair_meas
+                                    ? std::max(-cfg.max_perp_drift_px, static_cast<int>(std::lround(pair_meas_dy)) - 22)
+                                    : -cfg.max_perp_drift_px;
+            const int dy_hi_h = use_pair_meas
+                                    ? std::min(cfg.max_perp_drift_px, static_cast<int>(std::lround(pair_meas_dy)) + 22)
+                                    : cfg.max_perp_drift_px;
 
             double dx = 0.0, dy = 0.0, ncc = 0.0;
             bool bidir_ok = false;
@@ -177,12 +228,20 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
 
             double dx9 = 0.0, dy9 = 0.0, sc9 = 0.0;
             const bool ok9 = measure_9patch_coarse_to_fine(
-                ta, tb, -3, max_h_search, -cfg.max_perp_drift_px, cfg.max_perp_drift_px,
+                ta, tb, min_h_search, pair_max_h, dy_lo_h, dy_hi_h,
                 cfg.min_pair_ncc, dx9, dy9, sc9);
             double dxb = 0.0, dyb = 0.0, scb = 0.0;
             bool bidir_b = false;
-            const bool okb = match_horizontal_pair(
-                ta, tb, cfg.max_perp_drift_px, cfg.min_pair_ncc, dxb, dyb, scb, bidir_b);
+            // 已有实测位姿先验且 9 补丁精匹配已达高置信时，跳过冗余全宽匹配提速一倍。
+            bool okb = !(use_pair_meas && ok9 && sc9 >= 0.58) &&
+                       match_horizontal_pair(
+                           ta, tb, cfg.max_perp_drift_px, cfg.min_pair_ncc, dxb, dyb, scb, bidir_b);
+            if (okb && ((use_pair_meas && (dxb < static_cast<double>(min_h_search) || dxb > static_cast<double>(pair_max_h))) ||
+                        (!use_pair_meas && has_nom_x &&
+                         (dxb > static_cast<double>(max_h_search) ||
+                          (!is_boundary_col && idxs.size() >= 4u && dxb < static_cast<double>(min_h_search)))))) {
+                okb = false;
+            }
 
             if (ok9 && okb) {
                 if (std::hypot(dx9 - dxb, dy9 - dyb) <= 6.5) {
@@ -291,7 +350,19 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         row_col_map.erase(last_it);
     }
 
-    const double med_dx = median_double(h_dxs_hi.size() >= 2u ? h_dxs_hi : h_dxs_all, tw * 0.48);
+    const bool has_h_inliers = (h_dxs_hi.size() >= 2u || !h_dxs_all.empty());
+    double est_med_dx = median_double(h_dxs_hi.size() >= 2u ? h_dxs_hi : h_dxs_all,
+                                      has_nom_x ? (nom_x * 0.92) : (tw * 0.48));
+    bool has_gain_x = false;
+    double gain_x = 0.92;
+    if (has_nom_x) {
+        if (has_h_inliers) {
+            gain_x = std::clamp(est_med_dx / nom_x, 0.35, 1.35);
+            has_gain_x = true;
+        }
+        est_med_dx = nom_x * gain_x;
+    }
+    const double med_dx = est_med_dx;
 
     // Phase 1b：仅对违反 16x16 绿网格相位的非纯海边（如中央白色广场）做 1D 绿网格相位重锁，
     // 严格保留真机东西物理边界被截断的合法短步幅（如 174px / 276px）且不在纯外海强行幻觉硬锁！
@@ -324,28 +395,45 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             const bool has_pair_phi_y = (tile_ty > 16.0 && ta.has_phi_y && tb.has_phi_y);
             const double lock_dy = has_pair_phi_y ? wrap_signed_period(ta.phi_y - tb.phi_y, tile_ty) : 0.0;
 
+            const double pair_meas_dx =
+                all_have_measured_pos
+                    ? (meas_pos[static_cast<std::size_t>(ib)].x - meas_pos[static_cast<std::size_t>(ia)].x)
+                    : 0.0;
+            const bool has_pair_meas =
+                all_have_measured_pos && pair_meas_dx >= 8.0 && pair_meas_dx <= static_cast<double>(tw - 16);
+            const double ref_dx = has_pair_meas ? pair_meas_dx : med_dx;
+            const double slip_tol_x = has_pair_meas
+                                          ? std::max(24.0, 0.12 * std::max(100.0, ref_dx))
+                                          : (has_nom_x
+                                                 ? std::max(28.0, 0.12 * med_dx)
+                                                 : std::max(60.0, (tile_tx > 16.0) ? (0.35 * tile_tx) : (med_dx * 0.30)));
+
             bool need_relock = (it == h_edges.end());
+            bool prev_strong_consistent = false;
             if (!need_relock) {
                 const auto& e = it->second;
                 const bool bad_phase = has_pair_phi_x &&
                                        std::abs(wrap_signed_period(e.dx - target_mod_x, tile_tx)) > phase_tol_x;
-                const bool too_big = e.dx > std::min(static_cast<double>(tw - 16), med_dx * 1.45 + 36.0);
+                const bool too_big = e.dx > std::min(static_cast<double>(tw - 16), ref_dx * 1.45 + 36.0);
                 const bool interior_chunk_slip =
-                    (!is_boundary_col && idxs.size() >= 4u &&
-                     std::abs(e.dx - med_dx) >
-                         std::max(75.0, (tile_tx > 16.0) ? (0.48 * tile_tx) : (med_dx * 0.38)));
-                const bool bogus_tiny = (is_boundary_col ? (e.dx < 14.0 && e.ncc < 0.45)
-                                                         : (interior_chunk_slip ||
-                                                            (e.dx < med_dx * 0.52 - 30.0 && e.ncc < 0.46)));
+                    ((has_pair_meas || (!is_boundary_col && idxs.size() >= 4u)) &&
+                     std::abs(e.dx - ref_dx) > slip_tol_x);
+                const bool bogus_tiny = (is_boundary_col && !has_pair_meas)
+                                            ? (e.dx < 14.0 && e.ncc < 0.45)
+                                            : (interior_chunk_slip ||
+                                               (e.dx < ref_dx * 0.52 - 30.0 && e.ncc < 0.46));
+                prev_strong_consistent =
+                    !too_big && !interior_chunk_slip && !bogus_tiny && e.ncc >= 0.52 &&
+                    std::abs(e.dx - ref_dx) <= slip_tol_x;
                 need_relock = bad_phase || too_big || bogus_tiny;
             }
             if (!need_relock) continue;
 
-            const double nom_dx = is_boundary_col ? (med_dx * 0.55) : med_dx;
+            const double nom_dx = has_pair_meas ? pair_meas_dx : (is_boundary_col ? (med_dx * 0.55) : med_dx);
             if (has_pair_phi_x) {
                 std::vector<double> cand_dxs;
-                const double base_locked = med_dx - wrap_signed_period(med_dx - target_mod_x, tile_tx);
-                const int m_lim = (!is_boundary_col && idxs.size() >= 4u) ? 0 : 2;
+                const double base_locked = ref_dx - wrap_signed_period(ref_dx - target_mod_x, tile_tx);
+                const int m_lim = (has_pair_meas || (!is_boundary_col && idxs.size() >= 4u)) ? 0 : 2;
                 for (int m = -m_lim; m <= m_lim; ++m) {
                     const double cdx = base_locked + static_cast<double>(m) * tile_tx;
                     if (cdx >= 8.0 && cdx <= static_cast<double>(max_h_search)) cand_dxs.push_back(cdx);
@@ -368,14 +456,21 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                         }
                     }
                 }
-                if (best_csc >= cfg.min_pair_ncc - 0.06) {
+                if (best_csc >= cfg.min_pair_ncc - 0.06 &&
+                    (!prev_strong_consistent || best_csc >= it->second.ncc - 0.04)) {
                     h_edges[{ia, ib}] = {ia, ib, best_cdx, best_cdy, std::max(0.38, best_csc), true, true, true};
-                } else if (!is_boundary_col && base_locked >= 8.0 && base_locked <= static_cast<double>(max_h_search)) {
-                    // 纯白中央广场内部零纹理时直接由 16x16 绿网格亚像素相位精确锚定！
-                    h_edges[{ia, ib}] = {ia, ib, base_locked, best_cdy, 0.42, true, true, true};
+                } else if (prev_strong_consistent) {
+                    // 原纹理匹配高置信且紧贴步距先验（如中央广场 r=2 c2-3），1D 绿线相位受白雪污染时不覆盖真匹配！
+                    it->second.phase_locked = false;
+                } else if (!is_boundary_col && base_locked >= 8.0 && base_locked <= static_cast<double>(max_h_search) &&
+                           std::abs(base_locked - ref_dx) <= slip_tol_x) {
+                    // 无纹理验证的纯 1D 相位兜底不得标 phase_locked=true，允许跨行真实 2D 纹理边在束平差中主导纠偏！
+                    h_edges[{ia, ib}] = {ia, ib, base_locked, best_cdy, 0.34, false, false, true};
                 } else if (it != h_edges.end()) {
                     h_edges.erase(it);
                 }
+            } else if (prev_strong_consistent) {
+                it->second.phase_locked = false;
             } else if (it != h_edges.end()) {
                 h_edges.erase(it);
             }
@@ -402,8 +497,10 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 lpos[k + 1].x = lpos[k].x + it->second.dx;
                 lpos[k + 1].y = lpos[k].y + it->second.dy;
             } else {
+                // 蛇形扫图或具备步距先验时，无纹理纯海边默认按满步 med_dx 对齐物理外墙，避免角块误缩半步飘移。
                 const bool is_end = (k == 0) || (k + 2 == idxs.size());
-                lpos[k + 1].x = lpos[k].x + (is_end ? med_dx * 0.50 : med_dx);
+                const bool use_full_prior = has_nom_x || cfg.serpentine_sweep;
+                lpos[k + 1].x = lpos[k].x + ((is_end && !use_full_prior) ? med_dx * 0.50 : med_dx);
                 lpos[k + 1].y = lpos[k].y;
             }
         }
@@ -412,46 +509,193 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     }
 
     // =========================================================================
-    // Phase 2：整行条带对整行条带垂直配准（全水平搜索自由度，解决蛇形行间大偏移）。
+    // Phase 2：整行条带对整行条带垂直配准 + 16x16 绿色区块垂直相位一致性校验（防 ±k*tile_ty 整格跳变）。
     // =========================================================================
+    auto compute_strip_phase_y = [&](const RowStrip& s, double& out_phi_y) -> bool {
+        if (tile_ty <= 16.0) return false;
+        constexpr double kTwoPi = 6.28318530717958647692;
+        double sum_s = 0.0;
+        double sum_c = 0.0;
+        int cnt = 0;
+        for (std::size_t k = 0; k < s.tile_indices.size(); ++k) {
+            const auto& t = prep[static_cast<std::size_t>(s.tile_indices[k])];
+            if (t.is_pure_ocean || !t.has_phi_y) continue;
+            const double sy_phi = std::fmod(s.local_pos[k].y + t.phi_y, tile_ty);
+            const double ang = kTwoPi * (sy_phi < 0.0 ? sy_phi + tile_ty : sy_phi) / tile_ty;
+            sum_s += std::sin(ang);
+            sum_c += std::cos(ang);
+            ++cnt;
+        }
+        if (cnt == 0 || (std::hypot(sum_s, sum_c) / static_cast<double>(cnt)) < 0.65) {
+            return false;
+        }
+        double phi = std::atan2(sum_s, sum_c) * (tile_ty / kTwoPi);
+        if (phi < 0.0) phi += tile_ty;
+        out_phi_y = phi;
+        return true;
+    };
+
+    std::vector<bool> strip_has_phi_y(strips.size(), false);
+    std::vector<double> strip_phi_y(strips.size(), 0.0);
+    for (std::size_t r = 0; r < strips.size(); ++r) {
+        strip_has_phi_y[r] = compute_strip_phase_y(strips[r], strip_phi_y[r]);
+    }
+
     struct StripPair {
         double dx = 0.0;
         double dy = 0.0;
         double ncc = 0.0;
         bool ok = false;
+        bool phase_locked = false;
+        bool suspect = false;
     };
     std::vector<StripPair> strip_pairs(strips.size() > 1u ? strips.size() - 1u : 0u);
     std::vector<double> v_dys_hi, v_dys_all;
+    const int min_strip_dy = std::max(16, th / 8);
+    const int max_strip_dy =
+        has_nom_y ? std::clamp(static_cast<int>(std::lround(nom_y * 1.28)), min_strip_dy + 8, th - 16) : 0;
     for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
         double dx = 0.0, dy = 0.0, ncc = 0.0;
-        if (match_row_strips(strips[r], strips[r + 1], th, cfg.min_pair_ncc, dx, dy, ncc)) {
-            strip_pairs[r] = {dx, dy, ncc, true};
-            if (dy > 16.0) {
+        if (match_row_strips(strips[r], strips[r + 1], th, cfg.min_pair_ncc, dx, dy, ncc,
+                             has_nom_y ? min_strip_dy : 0, max_strip_dy)) {
+            const bool has_pair_y = strip_has_phi_y[r] && strip_has_phi_y[r + 1];
+            const bool phase_ok_y =
+                !has_pair_y ||
+                std::abs(wrap_signed_period(dy - (strip_phi_y[r] - strip_phi_y[r + 1]), tile_ty)) <= phase_tol_y;
+            strip_pairs[r] = {dx, dy, ncc, true, has_pair_y && phase_ok_y, !phase_ok_y};
+            if (dy > 16.0 && phase_ok_y) {
                 v_dys_all.push_back(dy);
-                if (ncc >= 0.45) v_dys_hi.push_back(dy);
+                const bool is_interior = (r > 0u) && (r + 2u < strips.size());
+                if (ncc >= 0.45 && (is_interior || strips.size() <= 3u)) {
+                    v_dys_hi.push_back(dy);
+                }
             }
         }
     }
-    const double med_dy = median_double(v_dys_hi.size() >= 2u ? v_dys_hi : v_dys_all, th * 0.55);
+    const bool has_v_inliers = (v_dys_hi.size() >= 2u || !v_dys_all.empty());
+    double est_med_dy = median_double(v_dys_hi.size() >= 2u ? v_dys_hi : v_dys_all,
+                                      has_nom_y ? (nom_y * (has_gain_x ? gain_x : 0.92)) : (th * 0.55));
+    if (has_nom_y) {
+        const double gain_y =
+            has_v_inliers ? std::clamp(est_med_dy / nom_y, 0.35, 1.35) : (has_gain_x ? gain_x : 0.92);
+        est_med_dy = nom_y * gain_y;
+    }
+    const double med_dy = est_med_dy;
+
+    // Phase 2b：对失败、违反垂直区块相位或偏离步距先验的相邻行对做受约束重锁，
+    // 严格保留最北/最南物理边界处的合法短步幅，同时杜绝中间行 ±1 区块错位或折叠。
+    for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
+        const bool is_boundary_row = (r == 0u) || (r + 2u == strips.size());
+        const bool has_pair_y = strip_has_phi_y[r] && strip_has_phi_y[r + 1];
+        const double target_mod_y = has_pair_y ? (strip_phi_y[r] - strip_phi_y[r + 1]) : 0.0;
+        auto& sp = strip_pairs[r];
+        const bool interior_chunk_slip =
+            sp.ok && !is_boundary_row && strips.size() >= 4u &&
+            std::abs(sp.dy - med_dy) >
+                (has_nom_y
+                     ? std::max(28.0, 0.16 * med_dy)
+                     : std::max(75.0, (tile_ty > 16.0) ? (0.48 * tile_ty) : (med_dy * 0.38)));
+        if (sp.ok && !sp.suspect && !interior_chunk_slip) {
+            continue;
+        }
+        if (!has_pair_y) {
+            if (!is_boundary_row && has_nom_y) {
+                const int lo_p = std::max(min_strip_dy, static_cast<int>(std::lround(med_dy * 0.78)));
+                const int hi_p = std::min(th - 16, static_cast<int>(std::lround(med_dy * 1.22)));
+                double rdx = 0.0, rdy = 0.0, rncc = 0.0;
+                if (hi_p > lo_p &&
+                    match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
+                                     rdx, rdy, rncc, lo_p, hi_p)) {
+                    sp = {rdx, rdy, rncc, true, false, false};
+                } else {
+                    sp = {sp.ok ? sp.dx : 0.0, med_dy, 0.35, true, false, true};
+                }
+            } else {
+                sp.suspect = sp.ok && (sp.suspect || interior_chunk_slip);
+            }
+            continue;
+        }
+
+        const double nom_dy = is_boundary_row ? std::min(med_dy, th * 0.55) : med_dy;
+        const double base_locked_dy = med_dy - wrap_signed_period(med_dy - target_mod_y, tile_ty);
+        const int min_allowed_dy = std::max(16, th / 8);
+        const int max_allowed_dy = std::max(min_allowed_dy + 2, th - 16);
+        const int m_lim = (!is_boundary_row && strips.size() >= 4u) ? 0 : 2;
+        const double dist_pen = is_boundary_row ? 0.04 : 0.20;
+
+        bool relocked = false;
+        double best_score = -1.0;
+        StripPair best_sp{};
+        for (int m = -m_lim; m <= m_lim; ++m) {
+            const double cdy = base_locked_dy + static_cast<double>(m) * tile_ty;
+            if (cdy < static_cast<double>(min_allowed_dy) || cdy > static_cast<double>(max_allowed_dy)) {
+                continue;
+            }
+            const int lo = std::max(min_allowed_dy, static_cast<int>(std::lround(cdy)) - 8);
+            const int hi = std::min(max_allowed_dy, static_cast<int>(std::lround(cdy)) + 8);
+            double rdx = 0.0, rdy = 0.0, rncc = 0.0;
+            if (match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
+                                 rdx, rdy, rncc, lo, hi)) {
+                const double adj = rncc - dist_pen * std::abs(rdy - nom_dy) / std::max(40.0, tile_ty);
+                if (adj > best_score) {
+                    best_score = adj;
+                    best_sp = {rdx, rdy, rncc, true, true, false};
+                    relocked = true;
+                }
+            }
+        }
+        if (relocked) {
+            // 仅在原匹配缺失、低置信或确实偏离中位步幅时才采信相位重锁结果；
+            // 若原匹配高置信且紧贴 med_dy，说明可能是单行 1D 绿线相位被横向地形边缘污染，保留原匹配。
+            const bool sp_strong_consistent =
+                sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
+                std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10));
+            if (!sp_strong_consistent || best_sp.ncc >= sp.ncc - 0.04) {
+                sp = best_sp;
+            } else {
+                sp.phase_locked = false;
+                sp.suspect = false;
+            }
+        } else if (sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
+                   std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10))) {
+            // 相位窗口内未搜到纹理共识，但原行带匹配高置信且与全局行步幅一致（如 r04->r05 ncc=0.771），
+            // 绝不能用未经纹理验证的 base_locked_dy 强行覆盖真实匹配。
+            sp.phase_locked = false;
+            sp.suspect = false;
+        } else if (!is_boundary_row && base_locked_dy >= static_cast<double>(min_allowed_dy) &&
+                   base_locked_dy <= static_cast<double>(max_allowed_dy)) {
+            // 仅在原匹配缺失、低置信或发生整格跳变且纵向无纹理时按相位锁定 dy 并标记 suspect。
+            sp = {sp.ok ? sp.dx : 0.0, base_locked_dy, 0.38, true, true, true};
+        } else {
+            sp.suspect = true;
+        }
+    }
 
     std::vector<Vec2d> row_origin(strips.size(), {0.0, 0.0});
     for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
-        if (strip_pairs[r].ok) {
+        if (strip_pairs[r].ok && !strip_pairs[r].suspect) {
             row_origin[r + 1].x = row_origin[r].x + strip_pairs[r].dx;
             row_origin[r + 1].y = row_origin[r].y + strip_pairs[r].dy;
         } else {
             row_origin[r + 1].x = row_origin[r].x;
-            row_origin[r + 1].y = row_origin[r].y + med_dy;
+            row_origin[r + 1].y = row_origin[r].y + (strip_pairs[r].ok ? strip_pairs[r].dy : med_dy);
         }
     }
 
     const int nt = static_cast<int>(prep.size());
     std::vector<Vec2d> pos_init(static_cast<std::size_t>(nt), {0.0, 0.0});
-    for (std::size_t r = 0; r < strips.size(); ++r) {
-        for (std::size_t k = 0; k < strips[r].tile_indices.size(); ++k) {
-            const int ti = strips[r].tile_indices[k];
-            pos_init[static_cast<std::size_t>(ti)].x = row_origin[r].x + strips[r].local_pos[k].x;
-            pos_init[static_cast<std::size_t>(ti)].y = row_origin[r].y + strips[r].local_pos[k].y;
+    if (all_have_measured_pos) {
+        // 具备扫图逐帧实测坐标时直接以实测位置初始化全局 2D 布局，天然消除蛇形偶/奇行横向错位与跨行漏匹配！
+        for (int i = 0; i < nt; ++i) {
+            pos_init[static_cast<std::size_t>(i)] = meas_pos[static_cast<std::size_t>(i)];
+        }
+    } else {
+        for (std::size_t r = 0; r < strips.size(); ++r) {
+            for (std::size_t k = 0; k < strips[r].tile_indices.size(); ++k) {
+                const int ti = strips[r].tile_indices[k];
+                pos_init[static_cast<std::size_t>(ti)].x = row_origin[r].x + strips[r].local_pos[k].x;
+                pos_init[static_cast<std::size_t>(ti)].y = row_origin[r].y + strips[r].local_pos[k].y;
+            }
         }
     }
 
@@ -473,13 +717,24 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 const auto& e = it->second;
                 const double w = e.phase_locked ? std::max(0.35, 1.15 * e.ncc * e.ncc)
                                                 : std::max(0.18, e.ncc * e.ncc);
-                edges.push_back({ia, ib, e.dx, e.dy, w, e.ncc, false, true, false});
+                edges.push_back({ia, ib, e.dx, e.dy, w, e.ncc, false, true, false, e.phase_locked});
                 ncc_sum += e.ncc;
                 min_ncc = std::min(min_ncc, e.ncc);
                 ++ncc_cnt;
             } else {
+                // 具备扫图实测坐标或步距先验时，给纯海/无纹理缺边施加真实位移先验防止角块飘移。
                 const bool is_end = (k == 0) || (k + 2 == s.tile_indices.size());
-                edges.push_back({ia, ib, is_end ? (med_dx * 0.50) : med_dx, 0.0, 0.025, 0.0, true, true, false});
+                const bool use_full_prior = has_nom_x || cfg.serpentine_sweep;
+                const double prior_dx =
+                    all_have_measured_pos
+                        ? (meas_pos[static_cast<std::size_t>(ib)].x - meas_pos[static_cast<std::size_t>(ia)].x)
+                        : ((is_end && !use_full_prior) ? (med_dx * 0.50) : med_dx);
+                const double prior_dy =
+                    all_have_measured_pos
+                        ? (meas_pos[static_cast<std::size_t>(ib)].y - meas_pos[static_cast<std::size_t>(ia)].y)
+                        : 0.0;
+                const double prior_w = all_have_measured_pos ? 0.35 : (use_full_prior ? 0.35 : 0.025);
+                edges.push_back({ia, ib, prior_dx, prior_dy, prior_w, 0.0, true, true, false, false});
             }
         }
     }
@@ -498,6 +753,10 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             for (int ib : sb.tile_indices) {
                 const auto& ta = prep[static_cast<std::size_t>(ia)];
                 const auto& tb = prep[static_cast<std::size_t>(ib)];
+                // 纯外海瓦片仅含动态海浪与半透明绿线，具备位置先验时跳过跨行纯海互配，避免把纯海角块扯离外墙。
+                if ((has_nom_x || cfg.serpentine_sweep) && ta.is_pure_ocean && tb.is_pure_ocean) {
+                    continue;
+                }
                 const double pdx = pos_init[static_cast<std::size_t>(ib)].x - pos_init[static_cast<std::size_t>(ia)].x;
                 const double pdy = pos_init[static_cast<std::size_t>(ib)].y - pos_init[static_cast<std::size_t>(ia)].y;
                 const double ov_w = std::min(static_cast<double>(tw), pdx + tw) - std::max(0.0, pdx);
@@ -510,23 +769,36 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                         best_anchor_j = ib;
                     }
                 }
+                if (all_have_measured_pos &&
+                    (ov_w < 0.42 * static_cast<double>(tw) || ov_h < 0.30 * static_cast<double>(th))) {
+                    continue;
+                }
                 double rdx = 0.0, rdy = 0.0, rncc = 0.0;
                 if (refine_overlapping_tile_pair(ta, tb, pdx, pdy,
                                                  std::max(cfg.min_pair_ncc, 0.36),
                                                  rdx, rdy, rncc)) {
-                    if (strip_pairs[r].ok && std::abs(rdy - expected_row_dy) > 9.5) {
+                    if (all_have_measured_pos && std::hypot(rdx - pdx, rdy - pdy) > 42.0) {
+                        continue;
+                    }
+                    if (!all_have_measured_pos && strip_pairs[r].ok && !strip_pairs[r].suspect &&
+                        std::abs(rdy - expected_row_dy) > 9.5) {
                         continue;
                     }
                     const bool both_ocean = ta.is_pure_ocean && tb.is_pure_ocean;
-                    if (!both_ocean && tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x &&
-                        std::abs(wrap_signed_period(rdx - (ta.phi_x - tb.phi_x), tile_tx)) > phase_tol_x) {
+                    const bool has_pair_x = !both_ocean && tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x;
+                    const bool has_pair_y = !both_ocean && tile_ty > 16.0 && ta.has_phi_y && tb.has_phi_y;
+                    const bool x_ok = !has_pair_x ||
+                                      std::abs(wrap_signed_period(rdx - (ta.phi_x - tb.phi_x), tile_tx)) <= phase_tol_x;
+                    const bool y_ok = !has_pair_y ||
+                                      std::abs(wrap_signed_period(rdy - (ta.phi_y - tb.phi_y), tile_ty)) <= phase_tol_y;
+                    const bool strong_consistent_cross =
+                        rncc >= 0.60 && std::abs(rdy - expected_row_dy) <= 8.0 &&
+                        (tile_ty <= 16.0 || std::abs(rdy - med_dy) <= 0.35 * tile_ty);
+                    if ((!x_ok || !y_ok) && !strong_consistent_cross) {
                         continue;
                     }
-                    if (!both_ocean && tile_ty > 16.0 && ta.has_phi_y && tb.has_phi_y &&
-                        std::abs(wrap_signed_period(rdy - (ta.phi_y - tb.phi_y), tile_ty)) > phase_tol_y) {
-                        continue;
-                    }
-                    edges.push_back({ia, ib, rdx, rdy, std::max(0.45, 2.20 * rncc * rncc), rncc, false, false, false});
+                    const bool pair_locked = (has_pair_x && x_ok) || (has_pair_y && y_ok);
+                    edges.push_back({ia, ib, rdx, rdy, std::max(0.45, 2.20 * rncc * rncc), rncc, false, false, false, pair_locked});
                     ncc_sum += rncc;
                     min_ncc = std::min(min_ncc, rncc);
                     ++ncc_cnt;
@@ -540,17 +812,20 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         const double ady = pos_init[static_cast<std::size_t>(best_anchor_j)].y -
                            pos_init[static_cast<std::size_t>(best_anchor_i)].y;
         if (strip_pairs[r].ok) {
-            const double aw = (cross_ok_cnt == 0)
-                                  ? std::max(0.60, 2.0 * strip_pairs[r].ncc * strip_pairs[r].ncc)
-                                  : 0.35;
-            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, aw, strip_pairs[r].ncc, false, false, true});
-            if (cross_ok_cnt == 0) {
+            const double aw = strip_pairs[r].suspect
+                                  ? 0.08
+                                  : ((cross_ok_cnt == 0)
+                                         ? std::max(0.60, 2.0 * strip_pairs[r].ncc * strip_pairs[r].ncc)
+                                         : 0.35);
+            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, aw, strip_pairs[r].ncc,
+                             strip_pairs[r].suspect, false, true, strip_pairs[r].phase_locked});
+            if (cross_ok_cnt == 0 && !strip_pairs[r].suspect) {
                 ncc_sum += strip_pairs[r].ncc;
                 min_ncc = std::min(min_ncc, strip_pairs[r].ncc);
                 ++ncc_cnt;
             }
         } else if (cross_ok_cnt == 0) {
-            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, 0.04, 0.0, true, false, true});
+            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, 0.04, 0.0, true, false, true, false});
         }
     }
 
@@ -606,8 +881,19 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             const double rx = (pos[static_cast<std::size_t>(e.j)].x - pos[static_cast<std::size_t>(e.i)].x) - e.dx;
             const double ry = (pos[static_cast<std::size_t>(e.j)].y - pos[static_cast<std::size_t>(e.i)].y) - e.dy;
             const double err = std::hypot(rx, ry);
+            const double min_period =
+                std::min((tile_tx > 16.0) ? tile_tx : 1e9, (tile_ty > 16.0) ? tile_ty : 1e9);
+            const double severe_slip_thr =
+                (min_period < 1e8) ? std::max(24.0, 0.40 * min_period) : 24.0;
             if (iter >= 4 && !e.horizontal && !e.is_row_anchor && err > 7.5) {
                 huber_w[ei] = 0.0;
+            } else if (iter >= 3 && e.horizontal && e.ncc < 0.62 && err > 10.0) {
+                // 弱纹理/雪地广场水平边与多条高置信跨行 2D 纹理边冲突（如 r=2 c=2 错移 6 格）时自动降权防撕裂！
+                huber_w[ei] = 0.02;
+            } else if (iter >= 4 && !e.phase_locked && (e.horizontal || e.is_row_anchor) &&
+                       err > severe_slip_thr) {
+                // 保留极小连通权重 0.02，避免拉普拉斯矩阵断开奇异，同时防止未锁相的整格错位边拉歪整行。
+                huber_w[ei] = 0.02;
             } else {
                 huber_w[ei] = (err <= kHuberDelta) ? 1.0 : (kHuberDelta / err);
             }

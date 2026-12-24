@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -1075,6 +1076,332 @@ std::optional<YellowCatchHit> YellowIconCatchDetector::detect_bug(
 
 // ---- 4. JumpPromptDetector ----
 
+namespace {
+
+// 从移动端真实发光跳跃圆钮（外层明黄环 + 深金内盘 + 中心米白跳跃小人剪影）提取的 32x32 归一化灰度模板。
+constexpr int kJumpTplSide = 32;
+constexpr std::array<std::uint8_t, kJumpTplSide * kJumpTplSide> kJumpIconTemplate32 = {
+    213, 213, 213, 213, 214, 214, 214, 214, 214, 214, 212, 205, 199, 194, 190, 190, 190, 190, 190, 194, 199, 207, 211, 211, 211, 212, 212, 212, 212, 212, 212, 212,
+    212, 213, 213, 213, 214, 214, 214, 214, 209, 199, 192, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 195, 206, 211, 211, 211, 211, 212, 212, 211, 212,
+    212, 213, 213, 213, 213, 213, 210, 198, 191, 190, 190, 190, 190, 190, 190, 189, 189, 189, 189, 189, 189, 189, 189, 190, 199, 210, 211, 211, 211, 212, 212, 212,
+    212, 212, 212, 212, 212, 204, 191, 190, 190, 190, 190, 186, 170, 158, 149, 142, 140, 143, 151, 162, 179, 189, 189, 189, 189, 195, 209, 211, 211, 211, 212, 212,
+    212, 212, 212, 212, 199, 190, 190, 190, 190, 181, 157, 142, 138, 138, 138, 138, 138, 138, 138, 138, 140, 154, 181, 189, 189, 189, 195, 209, 211, 211, 211, 211,
+    211, 211, 211, 199, 190, 190, 190, 186, 160, 140, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 142, 171, 189, 189, 189, 195, 210, 211, 211, 211,
+    211, 211, 202, 190, 190, 190, 181, 147, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 139, 167, 189, 189, 189, 198, 210, 211, 211,
+    211, 208, 191, 190, 190, 181, 144, 138, 138, 138, 138, 138, 138, 138, 137, 137, 137, 138, 138, 138, 138, 138, 138, 138, 139, 169, 189, 189, 189, 203, 210, 210,
+    211, 197, 190, 190, 187, 148, 138, 138, 138, 138, 138, 138, 139, 163, 198, 210, 210, 185, 149, 138, 138, 138, 138, 138, 138, 141, 178, 189, 189, 192, 208, 211,
+    208, 191, 190, 190, 164, 138, 138, 138, 138, 138, 138, 139, 187, 229, 230, 230, 230, 230, 222, 158, 138, 138, 138, 138, 138, 138, 148, 187, 190, 190, 201, 211,
+    202, 190, 190, 186, 143, 138, 138, 138, 138, 138, 137, 162, 229, 230, 230, 230, 230, 230, 230, 211, 140, 138, 138, 138, 138, 138, 138, 166, 190, 190, 192, 210,
+    196, 190, 190, 171, 138, 138, 138, 138, 138, 138, 137, 185, 230, 230, 230, 230, 230, 230, 230, 227, 150, 138, 138, 138, 138, 138, 138, 144, 186, 190, 190, 204,
+    192, 190, 190, 158, 138, 138, 138, 138, 138, 138, 138, 188, 230, 230, 230, 230, 230, 230, 230, 214, 145, 138, 138, 138, 138, 138, 138, 138, 173, 190, 190, 197,
+    190, 190, 190, 149, 138, 138, 138, 138, 138, 138, 138, 171, 218, 200, 229, 202, 179, 228, 230, 217, 161, 138, 138, 138, 138, 138, 138, 138, 158, 190, 189, 192,
+    190, 190, 189, 142, 138, 138, 138, 138, 138, 138, 138, 142, 192, 151, 226, 190, 143, 221, 228, 219, 173, 177, 146, 138, 138, 138, 138, 138, 148, 189, 189, 190,
+    189, 189, 189, 139, 138, 138, 138, 138, 138, 138, 163, 194, 191, 206, 230, 226, 214, 211, 181, 182, 218, 230, 201, 138, 138, 138, 138, 138, 145, 189, 189, 189,
+    189, 189, 188, 140, 138, 138, 138, 138, 138, 138, 186, 228, 189, 174, 179, 229, 229, 217, 223, 207, 225, 230, 208, 138, 138, 138, 138, 138, 145, 189, 189, 188,
+    189, 189, 189, 145, 138, 138, 138, 138, 138, 138, 147, 175, 158, 151, 182, 230, 230, 229, 161, 138, 154, 198, 162, 138, 138, 138, 138, 138, 150, 189, 189, 190,
+    190, 189, 189, 152, 138, 138, 138, 138, 138, 146, 179, 184, 157, 150, 216, 230, 230, 230, 188, 138, 138, 137, 138, 138, 138, 138, 138, 138, 162, 189, 189, 192,
+    192, 189, 189, 161, 138, 138, 138, 138, 138, 168, 226, 154, 149, 217, 230, 230, 230, 230, 226, 182, 169, 154, 138, 138, 138, 138, 138, 138, 176, 189, 189, 197,
+    196, 189, 189, 174, 138, 138, 138, 138, 138, 140, 153, 143, 205, 230, 230, 230, 230, 230, 230, 230, 230, 215, 136, 138, 138, 138, 138, 147, 187, 189, 189, 201,
+    200, 189, 189, 187, 145, 138, 138, 138, 138, 138, 138, 175, 229, 230, 225, 190, 169, 206, 228, 225, 220, 212, 136, 138, 138, 138, 138, 169, 189, 189, 191, 205,
+    205, 191, 189, 189, 165, 138, 138, 138, 138, 137, 183, 228, 230, 215, 153, 138, 138, 138, 148, 144, 137, 147, 138, 138, 138, 138, 150, 187, 189, 189, 197, 204,
+    206, 196, 189, 189, 186, 148, 138, 138, 138, 138, 141, 178, 208, 149, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 141, 179, 189, 189, 192, 203, 205,
+    205, 203, 190, 189, 189, 180, 143, 138, 138, 138, 138, 137, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 139, 168, 189, 189, 189, 198, 202, 205,
+    205, 205, 198, 189, 189, 189, 179, 145, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 139, 164, 189, 189, 189, 194, 201, 202, 205,
+    205, 205, 205, 195, 189, 189, 189, 184, 156, 139, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 138, 141, 168, 188, 189, 189, 192, 201, 202, 204, 205,
+    205, 204, 204, 203, 194, 189, 189, 189, 188, 177, 156, 141, 138, 138, 138, 138, 138, 138, 138, 138, 139, 153, 179, 189, 189, 189, 192, 203, 205, 205, 206, 205,
+    204, 204, 204, 203, 203, 196, 190, 189, 189, 189, 189, 184, 174, 161, 150, 146, 144, 146, 151, 165, 179, 189, 189, 189, 189, 192, 204, 206, 206, 205, 205, 203,
+    201, 203, 204, 203, 203, 202, 199, 192, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 195, 204, 205, 205, 205, 205, 203, 203,
+    199, 200, 202, 202, 202, 202, 201, 201, 198, 193, 190, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 193, 200, 205, 205, 204, 204, 204, 203, 201, 202,
+    198, 198, 198, 200, 201, 201, 201, 201, 201, 200, 198, 196, 193, 190, 190, 189, 189, 189, 190, 191, 195, 200, 204, 205, 205, 204, 204, 204, 202, 201, 201, 201,
+};
+
+struct JumpTplCache {
+    std::mutex mu;
+    Image bgr;
+    Image alpha;
+    double scale = 1.0;
+};
+
+JumpTplCache& jump_tpl_cache() {
+    static JumpTplCache cache;
+    return cache;
+}
+
+// 校验候选方形图标区域是否同时具备「外明黄环 + 深金内盘 + 中心米白跳跃小人剪影」色彩结构，
+// 防止纯黄沙地/草地/花海或无色灰度圆环误触发。
+bool verify_jump_ring_and_glyph_colors(const ImageView& frame_bgr, const Rect& box) {
+    if (box.w < 24 || box.h < 24) return false;
+    const double cx = static_cast<double>(box.x) + static_cast<double>(box.w) * 0.5;
+    const double cy = static_cast<double>(box.y) + static_cast<double>(box.h) * 0.5;
+    const double rad = static_cast<double>(std::min(box.w, box.h)) * 0.5;
+    if (rad < 12.0) return false;
+
+    int ring_total = 0;
+    int ring_yellow = 0;
+    int ring_white = 0;
+    int core_total = 0;
+    int core_white = 0;
+    int core_gold = 0;
+
+    const int step = std::max(1, box.w / 32);
+    for (int y = box.y; y < box.bottom(); y += step) {
+        for (int x = box.x; x < box.right(); x += step) {
+            const double rn = std::hypot(static_cast<double>(x) + 0.5 - cx,
+                                         static_cast<double>(y) + 0.5 - cy) / rad;
+            if (rn > 0.98) continue;
+            const std::uint8_t* p = frame_bgr.ptr(x, y);
+            std::uint8_t h = 0, s = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+            const bool is_white = (v >= 180 && s <= 80);
+            const bool is_yellow_ring = (h >= 16 && h <= 34 && s >= 115 && v >= 145);
+            const bool is_gold_disc = (h >= 15 && h <= 34 && s >= 100 && v >= 85 && v <= 225);
+            if (rn >= 0.62 && rn <= 0.96) {
+                ++ring_total;
+                if (is_yellow_ring) ++ring_yellow;
+                if (is_white) ++ring_white;
+            } else if (rn <= 0.52) {
+                ++core_total;
+                if (is_white) ++core_white;
+                if (is_gold_disc) ++core_gold;
+            }
+        }
+    }
+    if (ring_total < 16 || core_total < 16) return false;
+    const double ring_y_ratio = static_cast<double>(ring_yellow) / static_cast<double>(ring_total);
+    const double ring_w_ratio = static_cast<double>(ring_white) / static_cast<double>(ring_total);
+    const double core_w_ratio = static_cast<double>(core_white) / static_cast<double>(core_total);
+    const double core_g_ratio = static_cast<double>(core_gold) / static_cast<double>(core_total);
+    return ring_y_ratio >= 0.50 && ring_w_ratio <= 0.18 &&
+           core_w_ratio >= 0.08 && core_w_ratio <= 0.58 &&
+           core_g_ratio >= 0.25;
+}
+
+double score_jump_patch_32(const ImageView& frame_bgr, const Rect& box) {
+    if (box.w < 16 || box.h < 16) return -1.0;
+    double sum_a = 0.0;
+    double sum_b = 0.0;
+    int cnt = 0;
+    std::array<double, kJumpTplSide * kJumpTplSide> vals{};
+    std::array<bool, kJumpTplSide * kJumpTplSide> mask{};
+    for (int ty = 0; ty < kJumpTplSide; ++ty) {
+        const double dy = static_cast<double>(ty) - 15.5;
+        const int sy = std::clamp(
+            box.y + static_cast<int>(std::floor((static_cast<double>(ty) + 0.5) * box.h / kJumpTplSide)),
+            box.y, box.bottom() - 1);
+        for (int tx = 0; tx < kJumpTplSide; ++tx) {
+            const double dx = static_cast<double>(tx) - 15.5;
+            if (dx * dx + dy * dy > 15.2 * 15.2) continue;
+            const int sx = std::clamp(
+                box.x + static_cast<int>(std::floor((static_cast<double>(tx) + 0.5) * box.w / kJumpTplSide)),
+                box.x, box.right() - 1);
+            const std::uint8_t* p = frame_bgr.ptr(sx, sy);
+            const double lum = 0.114 * static_cast<double>(p[0]) +
+                               0.587 * static_cast<double>(p[1]) +
+                               0.299 * static_cast<double>(p[2]);
+            const std::size_t idx = static_cast<std::size_t>(ty * kJumpTplSide + tx);
+            vals[idx] = lum;
+            mask[idx] = true;
+            sum_a += static_cast<double>(kJumpIconTemplate32[idx]);
+            sum_b += lum;
+            ++cnt;
+        }
+    }
+    if (cnt < 64) return -1.0;
+    const double mean_a = sum_a / static_cast<double>(cnt);
+    const double mean_b = sum_b / static_cast<double>(cnt);
+    double num = 0.0;
+    double den_a = 0.0;
+    double den_b = 0.0;
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+        if (!mask[i]) continue;
+        const double da = static_cast<double>(kJumpIconTemplate32[i]) - mean_a;
+        const double db = vals[i] - mean_b;
+        num += da * db;
+        den_a += da * da;
+        den_b += db * db;
+    }
+    if (den_a < 1e-3 || den_b < 1e-3) return -1.0;
+    return num / std::sqrt(den_a * den_b);
+}
+
+double eval_jump_icon_match(const ImageView& frame_bgr, const CoordMapper& mapper, bool* out_matched) {
+    if (out_matched) *out_matched = false;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return -1.0;
+    const Rect roi = mapper.roi("jump_prompt").clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.w < 24 || roi.h < 24) return -1.0;
+
+    // 1. 若已通过 ResourceResolver 加载外部真实 jump_prompt_icon.png，优先走全分辨率带掩码 BGR 模板匹配。
+    Image ext_bgr;
+    Image ext_alpha;
+    double ext_tpl_scale = 1.0;
+    {
+        auto& c = jump_tpl_cache();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.bgr.empty() && !c.alpha.empty()) {
+            ext_bgr = c.bgr.clone();
+            ext_alpha = c.alpha.clone();
+            ext_tpl_scale = c.scale;
+        }
+    }
+    const double base_s = std::max(0.25, mapper.scale());
+    double best_score = -1.0;
+    if (!ext_bgr.empty()) {
+        const Image crop = to_bgr24(frame_bgr.subview(roi));
+        constexpr double kScales[3] = {1.00, 0.93, 1.07};
+        for (double sc : kScales) {
+            const double eff = sc * base_s * ext_tpl_scale;
+            const int tw = std::max(16, static_cast<int>(std::lround(ext_bgr.width() * eff)));
+            const int th = std::max(16, static_cast<int>(std::lround(ext_bgr.height() * eff)));
+            if (tw > crop.width() || th > crop.height()) continue;
+            const Image stpl = (tw == ext_bgr.width() && th == ext_bgr.height())
+                                   ? ext_bgr.clone()
+                                   : resize(ext_bgr.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+            const Image smask = (tw == ext_alpha.width() && th == ext_alpha.height())
+                                    ? ext_alpha.clone()
+                                    : resize(ext_alpha.view(), tw, th, InterpMode::Nearest);
+            const MatchResult mr = match_template_best(crop.view(), stpl.view(), MatchMethod::CCoeffNormed, smask.view());
+            if (mr.valid) {
+                const Rect cand_box{roi.x + mr.location.x, roi.y + mr.location.y, tw, th};
+                if (verify_jump_ring_and_glyph_colors(frame_bgr, cand_box)) {
+                    best_score = std::max(best_score, mr.score);
+                    if (mr.score >= JumpPromptDetector::kExternalTemplateThreshold) {
+                        if (out_matched) *out_matched = true;
+                        return mr.score;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 零外部依赖内置真实跳跃小人图标模板匹配：快速过滤明显无黄色的帧（零耗时），
+    //    随后在紧凑黄环连通域与标准居中多尺度网格上双重核验「同心金黄环 + 白色跳跃小人剪影 NCC」。
+    const double y_ratio = JumpPromptDetector::yellow_ratio(frame_bgr, mapper);
+    if (y_ratio < 0.08) {
+        return best_score;
+    }
+
+    auto test_box = [&](const Rect& raw_box) -> double {
+        const Rect b = raw_box.clamped(frame_bgr.width(), frame_bgr.height());
+        if (b.w < 24 || b.h < 24) return -1.0;
+        const double aspect = static_cast<double>(b.w) / static_cast<double>(std::max(1, b.h));
+        if (aspect < 0.72 || aspect > 1.38) return -1.0;
+        if (!verify_jump_ring_and_glyph_colors(frame_bgr, b)) return -1.0;
+        return score_jump_patch_32(frame_bgr, b);
+    };
+
+    // 2a. 先检查标准 720p 按钮直径（106 / 118 / 124 * scale）在 ROI 内的规整滑动网格，
+    //     即便按钮外发光环紧贴金色沙滩/向阳草地触及 ROI 边缘也能稳定锁定中心跳跃图标。
+    const int step_px = std::max(2, static_cast<int>(std::lround(5.0 * base_s)));
+    for (double d720 : {118.0, 108.0, 124.0}) {
+        const int side = std::max(24, static_cast<int>(std::lround(d720 * base_s)));
+        if (side > roi.w || side > roi.h) continue;
+        const int max_x = roi.right() - side;
+        const int max_y = roi.bottom() - side;
+        for (int y = roi.y; y <= max_y; y += step_px) {
+            for (int x = roi.x; x <= max_x; x += step_px) {
+                const double sc = test_box(Rect{x, y, side, side});
+                if (sc > best_score) {
+                    best_score = sc;
+                    if (sc >= JumpPromptDetector::kTemplateThreshold) {
+                        if (out_matched) *out_matched = true;
+                        return sc;
+                    }
+                }
+            }
+        }
+        // 补测贴底/贴右与正中心锚点，避免步长跨过最佳位置。
+        const int cx = roi.x + (roi.w - side) / 2;
+        const int cy = roi.y + (roi.h - side) / 2;
+        for (const Point& pt : std::array<Point, 2>{Point{cx, cy}, Point{max_x, max_y}}) {
+            const double sc = test_box(Rect{pt.x, pt.y, side, side});
+            if (sc > best_score) {
+                best_score = sc;
+                if (sc >= JumpPromptDetector::kTemplateThreshold) {
+                    if (out_matched) *out_matched = true;
+                    return sc;
+                }
+            }
+        }
+    }
+
+    // 2b. 兼容缩放偏差较大的紧凑暖黄连通域（如 64..104px 按钮），同样强制通过环盘色度 + 小人图标 NCC 校验。
+    Image warm_mask(roi.w, roi.h, 1, 0);
+    for (int y = 0; y < roi.h; ++y) {
+        std::uint8_t* wrow = warm_mask.row(y);
+        for (int x = 0; x < roi.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
+            std::uint8_t h = 0, s = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+            if (h >= 18 && h <= 30 && s >= 120 && v >= 155) {
+                wrow[x] = 255;
+            }
+        }
+    }
+    const int min_span = std::max(24, static_cast<int>(std::lround(52.0 * base_s)));
+    const int max_span = std::max(32, static_cast<int>(std::lround(128.0 * base_s)));
+    for (const auto& st : connected_components(warm_mask.view())) {
+        if (st.w < min_span || st.h < min_span || st.w > max_span || st.h > max_span) continue;
+        const int side = std::max(st.w, st.h);
+        const int bx = roi.x + st.x + (st.w - side) / 2;
+        const int by = roi.y + st.y + (st.h - side) / 2;
+        const double sc = test_box(Rect{bx, by, side, side});
+        if (sc > best_score) {
+            best_score = sc;
+            if (sc >= JumpPromptDetector::kTemplateThreshold) {
+                if (out_matched) *out_matched = true;
+                return sc;
+            }
+        }
+    }
+
+    return best_score;
+}
+
+} // namespace
+
+Result<bool> JumpPromptDetector::load_from_resolver(const ResourceResolver& resolver) {
+    auto p = resolver.resolve_image("exploration/jump_prompt_icon.png");
+    if (!p) {
+        return Result<bool>::failure("未加载到 exploration/jump_prompt_icon.png");
+    }
+    auto img = load_png_file(*p);
+    if (!img.ok() || img.value.empty()) {
+        return Result<bool>::failure("读取 exploration/jump_prompt_icon.png 失败");
+    }
+    set_icon_template(img.value, resolver.resolve_image_scale_factor("exploration/jump_prompt_icon.png"));
+    return Result<bool>::success(true);
+}
+
+void JumpPromptDetector::set_icon_template(const Image& bgra, double tpl_scale) {
+    auto& c = jump_tpl_cache();
+    std::lock_guard<std::mutex> lk(c.mu);
+    if (bgra.empty()) {
+        c.bgr = {};
+        c.alpha = {};
+        c.scale = 1.0;
+        return;
+    }
+    c.bgr = to_bgr24(bgra.view());
+    c.alpha = (bgra.channels() == 4)
+                  ? extract_alpha_channel(bgra.view())
+                  : Image(bgra.width(), bgra.height(), 1, 255);
+    c.scale = (std::isfinite(tpl_scale) && tpl_scale > 0.05) ? tpl_scale : 1.0;
+}
+
+void JumpPromptDetector::clear_icon_template() {
+    auto& c = jump_tpl_cache();
+    std::lock_guard<std::mutex> lk(c.mu);
+    c.bgr = {};
+    c.alpha = {};
+    c.scale = 1.0;
+}
+
+bool JumpPromptDetector::has_icon_template() {
+    auto& c = jump_tpl_cache();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return !c.bgr.empty();
+}
+
 double JumpPromptDetector::yellow_ratio(const ImageView& frame_bgr, const CoordMapper& mapper) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return 0.0;
     const Rect roi = mapper.roi("jump_prompt").clamped(frame_bgr.width(), frame_bgr.height());
@@ -1092,86 +1419,48 @@ double JumpPromptDetector::yellow_ratio(const ImageView& frame_bgr, const CoordM
     return static_cast<double>(hit) / std::max(1, total);
 }
 
+double JumpPromptDetector::icon_match_score(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    bool matched = false;
+    return eval_jump_icon_match(frame_bgr, mapper, &matched);
+}
+
 bool JumpPromptDetector::is_visible(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    bool matched = false;
+    (void)eval_jump_icon_match(frame_bgr, mapper, &matched);
+    return matched;
+}
+
+void JumpPromptDetector::draw_test_icon(Image& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return;
     const Rect roi = mapper.roi("jump_prompt").clamped(frame_bgr.width(), frame_bgr.height());
-    if (roi.empty()) return false;
-
+    if (roi.w < 24 || roi.h < 24) return;
     const double scale = std::max(0.25, mapper.scale());
-    const int total = std::max(1, roi.w * roi.h);
-    const int max_span = std::max(12, static_cast<int>(std::lround(86.0 * scale)));
-
-    Image full_mask(roi.w, roi.h, 1, 0);
-    Image warm_mask(roi.w, roi.h, 1, 0);
-    for (int y = 0; y < roi.h; ++y) {
-        std::uint8_t* frow = full_mask.row(y);
-        std::uint8_t* wrow = warm_mask.row(y);
-        for (int x = 0; x < roi.w; ++x) {
-            const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
-            std::uint8_t h = 0, s = 0, v = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
-            if (h >= 18 && h <= 32 && s >= 130 && v >= 170) {
-                frow[x] = 255;
-                if (h <= 29) {
-                    wrow[x] = 255;
-                }
+    const int side = std::clamp(static_cast<int>(std::lround(118.0 * scale)), 24, std::min(roi.w, roi.h));
+    const int x0 = roi.x + (roi.w - side) / 2;
+    const int y0 = roi.y + (roi.h - side) / 2;
+    const double half = static_cast<double>(side) * 0.5;
+    for (int dy = 0; dy < side; ++dy) {
+        const int ty = std::clamp((dy * kJumpTplSide) / side, 0, kJumpTplSide - 1);
+        for (int dx = 0; dx < side; ++dx) {
+            const double rx = (static_cast<double>(dx) + 0.5 - half) / half;
+            const double ry = (static_cast<double>(dy) + 0.5 - half) / half;
+            const double rn = std::hypot(rx, ry);
+            if (rn > 0.98) continue;
+            const int tx = std::clamp((dx * kJumpTplSide) / side, 0, kJumpTplSide - 1);
+            const std::uint8_t lv = kJumpIconTemplate32[static_cast<std::size_t>(ty * kJumpTplSide + tx)];
+            if (rn < 0.62 && lv >= 198u) {
+                // 中心米白色跳跃小人剪影
+                frame_bgr.set_bgr(x0 + dx, y0 + dy, 224, 234, 238);
+            } else if (rn >= 0.72) {
+                // 外层明黄色圆环
+                frame_bgr.set_bgr(x0 + dx, y0 + dy, 22, 198, 224);
+            } else {
+                // 内层深金褐色圆盘（含小人双目深色点）
+                const std::uint8_t v_g = static_cast<std::uint8_t>(std::clamp<int>(lv, 110, 175));
+                frame_bgr.set_bgr(x0 + dx, y0 + dy, 18, v_g, static_cast<std::uint8_t>(std::min(255, v_g + 42)));
             }
         }
     }
-
-    auto has_compact_button = [&](const Image& mask, bool require_center_glyph) -> bool {
-        const auto comps = connected_components(mask.view());
-        for (const auto& st : comps) {
-            // #871：触及 ROI 边界的色块多为大面积黄色地面/花海/向阳草地，直接拒绝。
-            if (st.x <= 0 || st.y <= 0 || (st.x + st.w) >= roi.w || (st.y + st.h) >= roi.h) {
-                continue;
-            }
-            if (st.w > max_span || st.h > max_span) {
-                continue;
-            }
-            const double ratio = static_cast<double>(st.area) / static_cast<double>(total);
-            if (ratio < kMinRatio || ratio > kMaxRatio) {
-                continue;
-            }
-            const double fill = static_cast<double>(st.area) / static_cast<double>(std::max(1, st.w * st.h));
-            if (fill < 0.50) {
-                continue;
-            }
-            if (require_center_glyph) {
-                // #1079：草地/暖黄分离回退路径要求按钮核心区域存在高亮低饱和中心图标（白色上行箭头/脚印），
-                // 防止纯黄景物误触跳跃。
-                const int cx0 = st.x + st.w / 4;
-                const int cy0 = st.y + st.h / 4;
-                const int cx1 = std::max(cx0 + 1, st.x + st.w - st.w / 4);
-                const int cy1 = std::max(cy0 + 1, st.y + st.h - st.h / 4);
-                int core_total = 0;
-                int core_glyph = 0;
-                for (int y = cy0; y < cy1; ++y) {
-                    for (int x = cx0; x < cx1; ++x) {
-                        ++core_total;
-                        const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
-                        std::uint8_t h = 0, s = 0, v = 0;
-                        bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
-                        (void)h;
-                        if (v >= 195 && s <= 75) {
-                            ++core_glyph;
-                        }
-                    }
-                }
-                if (core_total <= 0 || static_cast<double>(core_glyph) / static_cast<double>(core_total) < 0.03) {
-                    continue;
-                }
-            }
-            return true;
-        }
-        return false;
-    };
-
-    if (has_compact_button(full_mask, /*require_center_glyph=*/false)) {
-        return true;
-    }
-    // #1079：向阳草地（H=30..32）与按钮外缘相连触边时，用暖黄子区间（H=18..29）分离草地并校验中心白色图标。
-    return has_compact_button(warm_mask, /*require_center_glyph=*/true);
 }
 
 } // namespace petit

@@ -286,7 +286,7 @@ class S1ConfigAckAndPreTouchGateTest {
         assertEquals(1, stampObj["sequence"]!!.jsonPrimitive.int)
         assertTrue(stampObj["requirePatrolOnly"]!!.jsonPrimitive.boolean)
         assertEquals(
-            "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679",
+            "2cfcac940dbef077b22badd3f3807e9195998eb2fffebf0cea1570bd3db5b567",
             stampObj["semanticHash"]!!.jsonPrimitive.content,
         )
         runner.finishNormally()
@@ -339,7 +339,7 @@ class S1ConfigAckAndPreTouchGateTest {
             .jsonObject["custom_action_param"]!!.jsonObject
         assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertEquals(
-            "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af",
+            "36034f48a530f19c8fbad9f1ac39c770b2b3de2c628fa1650065afbc61738aa5",
             sprintOffParam["_petit_stamp"]!!.jsonObject["semanticHash"]!!.jsonPrimitive.content,
         )
         sprintOffRunner.finishNormally()
@@ -1150,8 +1150,8 @@ class S1ConfigAckAndPreTouchGateTest {
             ),
         )
 
-        val expectedGoldenOn = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
-        val expectedGoldenOff = "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af"
+        val expectedGoldenOn = "2cfcac940dbef077b22badd3f3807e9195998eb2fffebf0cea1570bd3db5b567"
+        val expectedGoldenOff = "36034f48a530f19c8fbad9f1ac39c770b2b3de2c628fa1650065afbc61738aa5"
         val scenarios = listOf(
             Triple("smart", "smart", Pair(true, expectedGoldenOn)),
             Triple("always", "always", Pair(true, expectedGoldenOn)),

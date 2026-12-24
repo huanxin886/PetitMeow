@@ -479,6 +479,11 @@ class IslandMapRepository(
                     .values
                     .toList(),
                 runtimeFalsePositives = overrides.runtimeFalsePositives.distinct(),
+                startPoints = overrides.startPoints
+                    .filter { it.taskTag.isNotBlank() }
+                    .associateBy { it.taskTag.lowercase() }
+                    .values
+                    .toList(),
             )
             val encoded = json.encodeToString(UserMapOverrides.serializer(), sanitized) + "\n"
             AtomicFileStore.writeTextAtomicOrThrow(

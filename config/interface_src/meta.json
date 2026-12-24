@@ -185,6 +185,7 @@
     "option_files": [
       "options/global_lifecycle.json",
       "options/fishing.json",
+      "options/pond_fishing.json",
       "options/routine.json",
       "options/craft_shop.json",
       "options/explore.json",

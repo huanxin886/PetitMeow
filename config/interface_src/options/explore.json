@@ -38,30 +38,97 @@
     },
     "description": "往返循环在海岸双道间交替巡逻；单程模式扫完一趟即结束本轮。"
   },
+  "CoastalPickup_NavMode": {
+    "$kind": "select",
+    "label": "寻路与巡逻方式",
+    "description": "自由切换赶海巡逻方式：海岸视觉巡逻（推荐）、地图寻路巡逻或白线/地砖寻路。",
+    "node": "PetitCoastalPickup",
+    "param": "nav_mode",
+    "default_case": "coastal_visual",
+    "cases": [
+      {
+        "name": "coastal_visual",
+        "label": "海岸视觉巡逻（推荐）"
+      },
+      {
+        "name": "map_patrol",
+        "label": "地图寻路巡逻"
+      },
+      {
+        "name": "white_line",
+        "label": "白线 / 地砖寻路",
+        "option": [
+          "CoastalPickup_RouteMaterial",
+          "CoastalPickup_SunHours"
+        ]
+      }
+    ]
+  },
+  "CoastalPickup_MapNavToStart": {
+    "$use": "map_nav_to_start",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "default": "on",
+    "case_options": {
+      "on": [
+        "CoastalPickup_AutoNavToCoast",
+        "CoastalPickup_CheckpointDensity",
+        "CoastalPickup_MapNavTimeoutS",
+        "CoastalPickup_InitStartPoint"
+      ]
+    }
+  },
+  "CoastalPickup_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitCoastalPickup"}
+  },
+  "CoastalPickup_MapNavTimeoutS": {
+    "$use": "map_nav_timeout_s",
+    "$vars": {"node": "PetitCoastalPickup"}
+  },
+  "CoastalPickup_InitStartPoint": {
+    "$use": "init_start_point",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
+  "CoastalPickup_RouteMaterial": {
+    "$use": "route_material_select",
+    "$vars": {
+      "node": "PetitCoastalPickup",
+      "prefix": "CoastalPickup"
+    }
+  },
+  "CoastalPickup_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
+  "CoastalPickup_CustomHSV": {
+    "$use": "custom_hsv_input",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
   "CoastalPickup_AutoNavToCoast": {
     "$use": "auto_nav_to_coast",
     "$vars": {
       "node": "PetitCoastalPickup"
     },
-    "description": "开启后若当前不在海岸沙滩，先自动寻路前往海边再开始定时赶海巡逻。",
+    "description": "「启用地图寻路到开始点」的子配置：未标定固定开始点且当前不在海岸沙滩时，先自动寻路前往海边，抵达后立即停止地图寻路。",
     "labels": [
       "开启（推荐）",
       "关闭（假定已在海边）"
     ]
   },
-  "CoastalPickup_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    }
-  },
   "CoastalPickup_PatrolMinutes": {
-    "$use": "patrol_minutes",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    },
+    "$kind": "input",
     "label": "单轮巡逻时长（分钟）",
     "description": "每轮海岸赶海巡逻的运行时长，范围 1–120，默认 5。",
+    "node": "PetitCoastalPickup",
+    "param": "patrol_minutes",
     "input_label": "单轮分钟数（1–120）",
     "default": "5",
     "verify": "^([1-9]|[1-9][0-9]|1[01][0-9]|120)$",
@@ -443,12 +510,11 @@
     }
   },
   "BugCatch_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitAutoBugCatch"
-    },
+    "$kind": "input",
     "label": "目标捕捉数量",
     "description": "允许范围 0–200，默认 0（不限次数直至手动停止）。",
+    "node": "PetitAutoBugCatch",
+    "param": "max_catches",
     "input_label": "捕捉次数（0–200）",
     "default": "0",
     "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
@@ -461,18 +527,6 @@
     },
     "description": "挥网捕捉前检测零饥饿并自动吃快捷食物。"
   },
-  "BugCatch_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitAutoBugCatch"
-    },
-    "label": "使用离线岛屿地图缓存巡航",
-    "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航找虫；无缓存或关闭时自动回退为原地监听捕捉。",
-    "labels": [
-      "开启（推荐）",
-      "关闭（仅原地监听）"
-    ]
-  },
   "BugCatch_MaxMinutes": {
     "$use": "max_minutes",
     "$vars": {
@@ -480,12 +534,11 @@
     }
   },
   "Tongs_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitAutoTongs"
-    },
+    "$kind": "input",
     "label": "目标抓取数量",
     "description": "允许范围 0–200，默认 0（不限次数直至手动停止）。",
+    "node": "PetitAutoTongs",
+    "param": "max_catches",
     "input_label": "抓取次数（0–200）",
     "default": "0",
     "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
@@ -497,18 +550,6 @@
       "node": "PetitAutoTongs"
     },
     "description": "使用钳子赶海前检测零饥饿并自动吃快捷食物。"
-  },
-  "Tongs_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitAutoTongs"
-    },
-    "label": "使用离线岛屿地图缓存巡航",
-    "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航赶海；无缓存或关闭时自动回退为原地监听抓取。",
-    "labels": [
-      "开启（推荐）",
-      "关闭（仅原地监听）"
-    ]
   },
   "Tongs_MaxMinutes": {
     "$use": "max_minutes",
@@ -663,17 +704,6 @@
     "pipeline_type": "string",
     "default": ""
   },
-  "Nav_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitAutoNavigate"
-    },
-    "description": "优先复用当前岛屿离线导航图与 A* 通行栅格规划路径；无缓存时自动静默降级为纯信标视觉追踪。",
-    "labels": [
-      "开启（推荐）",
-      "关闭（仅视觉追踪）"
-    ]
-  },
   "Nav_TimeoutS": {
     "$kind": "input",
     "label": "寻路超时（秒）",
@@ -695,9 +725,13 @@
   "Nav_AllowJump": {
     "$kind": "switch",
     "label": "允许自动跳跃脱困",
-    "description": "遇到黄色跳跃提示或陆地帧差停滞时自动尝试跳跃与侧翼绕行。",
+    "description": "遇到真实跳跃图标或陆地帧差停滞时自动尝试跳跃与侧翼绕行。",
     "node": "PetitAutoNavigate",
     "param": "allow_jump"
+  },
+  "Nav_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitAutoNavigate"}
   },
   "CoastalPickup_VisitUnstuck": {
     "$use": "visit_unstuck",

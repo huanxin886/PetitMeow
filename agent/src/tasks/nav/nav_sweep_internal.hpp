@@ -25,6 +25,9 @@ struct SweepCaptureResult {
     OuterBorderLandRatios border_ratios{};
     std::optional<std::size_t> player_tile_idx;
     std::optional<PlayerArrowHit> player_tile_hit;
+    double nominal_step_x_px = 0.0;
+    double nominal_step_y_px = 0.0;
+    bool serpentine_sweep = false;
 };
 
 Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,

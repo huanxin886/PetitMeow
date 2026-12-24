@@ -882,6 +882,11 @@ private fun SubModeOptionRow(
                     onClick = { onSelectAddSpecies(MapSpecies.PLAIN) },
                     label = { Text(stringResource(R.string.map_species_plain)) },
                 )
+                FilterChip(
+                    selected = addNodeSpecies == MapSpecies.START_POINT,
+                    onClick = { onSelectAddSpecies(MapSpecies.START_POINT) },
+                    label = { Text(stringResource(R.string.map_species_start_point)) },
+                )
             }
         }
 
@@ -1148,8 +1153,10 @@ private fun zoneTaskTagLabel(tag: String): String = when (tag.lowercase()) {
     MapFilterConstants.TASK_WOODCUTTING -> stringResource(R.string.map_zone_scope_woodcutting)
     MapFilterConstants.TASK_COASTAL_FISHING -> stringResource(R.string.map_zone_scope_coastal_fishing)
     MapFilterConstants.TASK_RIVER_FISHING -> stringResource(R.string.map_zone_scope_river_fishing)
+    MapFilterConstants.TASK_POND_FISHING -> stringResource(R.string.map_zone_scope_pond_fishing)
     MapFilterConstants.TASK_BAZAAR_FISHING -> stringResource(R.string.map_zone_scope_bazaar_fishing)
     MapFilterConstants.TASK_COASTAL_PICKUP -> stringResource(R.string.map_zone_scope_coastal_pickup)
+    MapFilterConstants.TASK_FLOWER_PICKING -> stringResource(R.string.map_zone_scope_flower_picking)
     MapFilterConstants.TASK_BUG_CATCH -> stringResource(R.string.map_zone_scope_bug_catch)
     MapFilterConstants.TASK_TONGS -> stringResource(R.string.map_zone_scope_tongs)
     MapFilterConstants.TASK_NPC_CHAT -> stringResource(R.string.map_zone_scope_npc_chat)

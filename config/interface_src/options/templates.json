@@ -162,38 +162,80 @@
       "node": "${node}",
       "param": "auto_eat"
     },
-    "use_cached_map": {
+    "map_nav_to_start": {
       "$kind": "switch",
-      "label": "使用离线岛屿地图缓存导航",
-      "description": "优先复用当前岛屿离线导航图辅助返海、区域过滤与脱困；无缓存时自动静默降级为纯视觉巡逻。",
+      "label": "启用地图寻路到开始点",
+      "description": "开启后任务起步先使用岛屿地图寻路前往开始点；抵达开始点（或附近识别到白线/地砖并自动走上路线）后立即停止地图寻路，按任务设定的寻路方式执行。",
       "node": "${node}",
-      "param": "use_cached_map",
-      "labels": [
-        "开启（推荐）",
-        "关闭（仅纯视觉）"
+      "param": "map_nav_to_start",
+      "values": [false, true],
+      "names": ["off", "on"],
+      "labels": ["关闭（从当前位置直接起步）", "开启（地图导至开始点后停用地图）"],
+      "default": "off"
+    },
+    "init_start_point": {
+      "$kind": "switch",
+      "label": "初始化导航点",
+      "description": "使用步骤：\n1. 先手动控制角色站到本任务的路线开始点（如白线/地砖起点或海边起钓点）；\n2. 开启本开关并启动任务；\n3. 程序将自动打开大地图识别并保存当前坐标为该任务的开始点，标定完成后自动关闭本开关并继续执行任务。",
+      "node": "${node}",
+      "param": "init_start_point",
+      "values": [false, true],
+      "names": ["off", "on"],
+      "labels": ["关闭（默认）", "开启（标定完成后自动关闭）"],
+      "default": "off"
+    },
+    "map_checkpoint_density": {
+      "$kind": "select",
+      "label": "寻路检查点密度",
+      "description": "控制地图寻路中途打开 M 地图校准位置的频率：若寻路精度已足够高，推荐选「低」以减少开图耗时；复杂多高台地形可选「高」频繁校准。",
+      "node": "${node}",
+      "param": "map_checkpoint_density",
+      "default_case": "medium",
+      "cases": [
+        {"name": "low", "label": "低（高精度少开图，推荐）"},
+        {"name": "medium", "label": "中（默认，均衡校准）"},
+        {"name": "high", "label": "高（频繁开图校准）"}
       ]
     },
-    "max_catches": {
+    "map_nav_timeout_s": {
       "$kind": "input",
-      "label": "目标钓获数量",
-      "description": "达到该钓获数或超出巡逻时长上限时自动停止，范围 1–200，默认 20。",
+      "label": "地图寻路超时（秒）",
+      "description": "地图寻路前往任务开始点（或自动寻路到海边）的单次最长耗时，范围 15–600 秒，默认 90 秒；远距离跨岛起点可适当调大。",
       "node": "${node}",
-      "param": "max_catches",
-      "input_label": "钓获数量（1–200）",
-      "default": "20",
-      "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
-      "pattern_msg": "请输入 1 到 200 之间的整数"
+      "param": "map_nav_timeout_s",
+      "input_label": "超时秒数（15–600）",
+      "default": "90",
+      "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+      "pattern_msg": "请输入 15 到 600 之间的整数"
     },
-    "patrol_minutes": {
-      "$kind": "input",
-      "label": "最长巡逻时长（分钟）",
-      "description": "海岸巡逻海钓的最长运行时长，范围 1–180，默认 15。开启「自定义停止条件」后由它接管。",
+    "route_material_select": {
+      "$kind": "select",
+      "label": "白线 / 地砖路线材质",
+      "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选铺路地砖的中线。请保持铺路连续且宽度稳定，不要分叉。",
       "node": "${node}",
-      "param": "patrol_minutes",
-      "input_label": "巡逻分钟数（1–180）",
-      "default": "15",
-      "verify": "^([1-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-      "pattern_msg": "请输入 1 到 180 之间的整数"
+      "param": "route_material",
+      "default_case": "white_line",
+      "cases": [
+        {"name": "white_line", "label": "白线（默认）"},
+        {"name": "urban_asphalt", "label": "城市柏油路"},
+        {"name": "retro_street", "label": "复古街区路"},
+        {"name": "square_stone", "label": "四方砖路"},
+        {"name": "fan_stone", "label": "扇形拼砖路"},
+        {"name": "multi_road", "label": "混合路面（四种内置材质）"},
+        {"name": "custom", "label": "自定义 HSV 色域", "option": ["${prefix}_CustomHSV"]}
+      ]
+    },
+    "custom_hsv_input": {
+      "$kind": "input",
+      "label": "自定义路面颜色",
+      "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
+      "node": "${node}",
+      "param": "custom_hsv",
+      "input_label": "HSV 范围",
+      "pipeline_type": "string",
+      "default": "0-179,0-35,43-155",
+      "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
+      "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
     },
     "patrol_mode": {
       "$kind": "select",
@@ -275,11 +317,11 @@
     "auto_nav_to_coast": {
       "$kind": "switch",
       "label": "不在海边时先自动寻路到海边",
-      "description": "开启后支持从岛上任意位置启动：若当前视野不在海边，先自动导航至海岸线再开始巡逻海钓。",
+      "description": "「启用地图寻路到开始点」的子配置：未标定固定开始点且当前视野不在海边时，先自动导航至海岸线，抵达后立即停止地图寻路并开始巡逻。",
       "node": "${node}",
       "param": "auto_nav_to_coast",
       "labels": [
-        "开启（一键海钓推荐）",
+        "开启（推荐）",
         "关闭（假定已在海边）"
       ]
     },
@@ -670,12 +712,12 @@
       "CustomStop": {
         "$kind": "switch",
         "label": "自定义停止条件",
-        "description": "开启后改按自定义的钓获条数或最长运行时长停止（接管上方目标条数与巡逻时长，任一先达标即安全收尾）。",
+        "description": "开启后按自定义的钓获条数或最长运行时长停止（任一先达标即安全收尾）；关闭时不限制（最长 24 小时兜底，可随时手动停止）。",
         "node": "${node}",
         "param": "custom_stop",
         "labels": [
           "开启",
-          "关闭（沿用默认条数/时长）"
+          "关闭（不限制，24h 兜底）"
         ],
         "default": "off",
         "case_options": {
@@ -710,58 +752,20 @@
       }
     },
     "fishing_core_suite": {
-      "CastStrategy": {
-        "$use": "fishing_cast_strategy",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "UseOnnx": {
-        "$use": "fishing_use_onnx",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "BiteTimeoutS": {
-        "$use": "fishing_bite_timeout_s",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "ReelTimeoutS": {
-        "$use": "fishing_reel_timeout_s",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "OcrCatchName": {
-        "$use": "fishing_ocr_catch_name",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "GentleRedline": {
-        "$use": "fishing_gentle_redline",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
-      "AutoEat": {
-        "$use": "auto_eat",
-        "$vars": {
-          "node": "${node}"
-        }
-      },
+      "CastStrategy": {"$use": "fishing_cast_strategy", "$vars": {"node": "${node}"}},
+      "UseOnnx": {"$use": "fishing_use_onnx", "$vars": {"node": "${node}"}},
+      "BiteTimeoutS": {"$use": "fishing_bite_timeout_s", "$vars": {"node": "${node}"}},
+      "ReelTimeoutS": {"$use": "fishing_reel_timeout_s", "$vars": {"node": "${node}"}},
+      "OcrCatchName": {"$use": "fishing_ocr_catch_name", "$vars": {"node": "${node}"}},
+      "GentleRedline": {"$use": "fishing_gentle_redline", "$vars": {"node": "${node}"}},
+      "AutoEat": {"$use": "auto_eat", "$vars": {"node": "${node}"}},
       "UseKnockAudio": {
         "$kind": "switch",
         "label": "碰钩声辅助判咬（防误收）",
         "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
         "node": "${node}",
         "param": "use_knock_audio",
-        "labels": [
-          "开启（推荐）",
-          "关闭（纯视觉等咬）"
-        ]
+        "labels": ["开启（推荐）", "关闭（纯视觉等咬）"]
       }
     }
   }

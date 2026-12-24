@@ -420,6 +420,18 @@ class RunLauncher(
                 }
             }
             engaged.addLast(Release { PiConfigAckBus.unregisterSession(ctx.executionId) })
+            StartPointOptionResetBus.register(ctx.executionId) { taskName, optionName, resetValue ->
+                scope.launch(releaseDispatcher) {
+                    runCatching {
+                        configurationStore.update { cur ->
+                            resetTaskSwitchOption(cur, targetId, taskName, optionName, resetValue)
+                        }
+                    }.onFailure {
+                        Timber.w(it, "auto-reset %s=%s failed", optionName, resetValue)
+                    }
+                }
+            }
+            engaged.addLast(Release { StartPointOptionResetBus.unregister(ctx.executionId) })
             val dispatchPlan = plan.copy(
                 tasks = plan.tasks.mapIndexed { index, task ->
                     val stamp = stamps[index]
@@ -548,14 +560,25 @@ class RunLauncher(
                 )
 
                 is PiNormalizedConfigResult.Valid -> {
-                    // 反向核对显式用户/验收选项未被错误回落覆盖（如 CoastalFish_UseMap=off 必须落成 use_map=false）
+                    // 反向核对显式用户/验收选项未被错误回落覆盖：
+                    // 1) 新选项 CoastalFish_MapNavToStart=off 且未选 map_patrol -> effective_use_map / effective_auto_nav_to_coast 均须为 false；
+                    // 2) 兼容旧选项 CoastalFish_UseMap=off -> effective_use_map 须为 false。
                     val configuredTask = runConfig?.tasks?.firstOrNull { it.instanceId == task.taskInstanceId }
-                    val explicitUseMap = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_USE_MAP) as? OptionValue.SingleCase)?.case
-                    val actualUseMap = (normalized.normalizedExpected["use_map"] as? JsonPrimitive)?.booleanOrNull
-                    if (explicitUseMap == "off" && actualUseMap != false) {
+                    val explicitMapNav = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_MAP_NAV_TO_START) as? OptionValue.SingleCase)?.case
+                    val explicitLegacyUseMap = (configuredTask?.optionValues?.get("CoastalFish_UseMap") as? OptionValue.SingleCase)?.case
+                    val explicitNavMode = (configuredTask?.optionValues?.get("CoastalFish_NavMode") as? OptionValue.SingleCase)?.case
+                    val actualUseMap = (normalized.normalizedExpected["effective_use_map"] as? JsonPrimitive)?.booleanOrNull
+                    val actualAutoNavCoast = (normalized.normalizedExpected["effective_auto_nav_to_coast"] as? JsonPrimitive)?.booleanOrNull
+                    if (explicitMapNav == "off" && (actualAutoNavCoast != false || (explicitNavMode != "map_patrol" && actualUseMap != false))) {
                         return PreflightFailure(
                             errorCode = PiConfigErrorCode.CONFIG_FALLBACK_REJECTED,
-                            detail = "${task.taskName} (${task.taskInstanceId}): CoastalFish_UseMap=off fell back to use_map=$actualUseMap",
+                            detail = "${task.taskName} (${task.taskInstanceId}): CoastalFish_MapNavToStart=off fell back to effective_use_map=$actualUseMap, effective_auto_nav_to_coast=$actualAutoNavCoast",
+                        )
+                    }
+                    if (explicitLegacyUseMap == "off" && actualUseMap != false) {
+                        return PreflightFailure(
+                            errorCode = PiConfigErrorCode.CONFIG_FALLBACK_REJECTED,
+                            detail = "${task.taskName} (${task.taskInstanceId}): CoastalFish_UseMap=off fell back to effective_use_map=$actualUseMap",
                         )
                     }
                     val explicitPatrol = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY) as? OptionValue.SingleCase)?.case
@@ -896,6 +919,45 @@ class RunLauncher(
         private const val REDEEM_CUSTOM_OPTION = "Redeem_CustomCodes"
         private const val REDEEM_CUSTOM_FIELD = "custom_codes"
         private val REDEEM_SPLIT_REGEX = Regex("[,\uFF0C\uFF1B;\\s]+")
+
+        fun resetTaskSwitchOption(
+            config: UserConfiguration,
+            targetId: RunConfigurationId?,
+            taskName: String,
+            optionName: String,
+            resetValue: String = "off",
+        ): UserConfiguration {
+            if (optionName.isBlank()) return config
+            var changed = false
+            val targetCase = OptionValue.SingleCase(resetValue)
+            val updatedConfigs = config.configurations.map { rc ->
+                if (targetId != null && rc.id != targetId) return@map rc
+                val updatedTasks = rc.tasks.map { task ->
+                    if (taskName.isNotBlank() && task.taskName != taskName) return@map task
+                    if (task.optionValues[optionName] == targetCase) return@map task
+                    if (optionName !in task.optionValues && taskName.isBlank()) return@map task
+                    changed = true
+                    task.copy(optionValues = task.optionValues + (optionName to targetCase))
+                }
+                rc.copy(tasks = updatedTasks)
+            }
+            val updatedRemembered = config.rememberedTaskOptions.mapValues { (tName, optMap) ->
+                if ((taskName.isBlank() || tName == taskName) && optionName in optMap) {
+                    changed = true
+                    optMap - optionName
+                } else {
+                    optMap
+                }
+            }
+            return if (changed) {
+                config.copy(
+                    configurations = updatedConfigs,
+                    rememberedTaskOptions = updatedRemembered,
+                )
+            } else {
+                config
+            }
+        }
 
         fun mergeExtraRedeemCodes(
             config: UserConfiguration,

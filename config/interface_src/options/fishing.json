@@ -254,6 +254,13 @@
           "description": "抛竿前检测零饥饿并自动吃快捷食物，过饱或食物耗尽时安全熔断。"
         }
       }
+    },
+    {
+      "bundle": "custom_stop_suite",
+      "prefix": "BazaarFish",
+      "vars": {
+        "node": "PetitBazaarBridgeFishing"
+      }
     }
   ],
   "Fishing_MaxCasts": {
@@ -311,14 +318,79 @@
       "node": "PetitFixedFishing"
     }
   },
-  "CoastalFish_MaxCatches": {
-    "$use": "max_catches",
+  "CoastalFish_NavMode": {
+    "$kind": "select",
+    "label": "寻路与巡逻方式",
+    "description": "自由切换海岸巡逻方式：海岸视觉巡逻（推荐，到达海边后纯视觉紧贴海岸）、地图寻路巡逻（沿缓存地图外海路点巡航）或白线/地砖寻路（沿自铺白线或地砖巡钓）。",
+    "node": "PetitCoastalFishing",
+    "param": "nav_mode",
+    "default_case": "coastal_visual",
+    "cases": [
+      {
+        "name": "coastal_visual",
+        "label": "海岸视觉巡逻（推荐）",
+        "option": [
+          "CoastalFish_ShoreMode"
+        ]
+      },
+      {
+        "name": "map_patrol",
+        "label": "地图寻路巡逻"
+      },
+      {
+        "name": "white_line",
+        "label": "白线 / 地砖寻路",
+        "option": [
+          "CoastalFish_RouteMaterial",
+          "CoastalFish_SunHours"
+        ]
+      }
+    ]
+  },
+  "CoastalFish_MapNavToStart": {
+    "$use": "map_nav_to_start",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    },
+    "default": "on",
+    "case_options": {
+      "on": [
+        "CoastalFish_AutoNavToCoast",
+        "CoastalFish_CheckpointDensity",
+        "CoastalFish_MapNavTimeoutS",
+        "CoastalFish_InitStartPoint"
+      ]
+    }
+  },
+  "CoastalFish_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitCoastalFishing"}
+  },
+  "CoastalFish_MapNavTimeoutS": {
+    "$use": "map_nav_timeout_s",
+    "$vars": {"node": "PetitCoastalFishing"}
+  },
+  "CoastalFish_InitStartPoint": {
+    "$use": "init_start_point",
     "$vars": {
       "node": "PetitCoastalFishing"
     }
   },
-  "CoastalFish_PatrolMinutes": {
-    "$use": "patrol_minutes",
+  "CoastalFish_RouteMaterial": {
+    "$use": "route_material_select",
+    "$vars": {
+      "node": "PetitCoastalFishing",
+      "prefix": "CoastalFish"
+    }
+  },
+  "CoastalFish_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_CustomHSV": {
+    "$use": "custom_hsv_input",
     "$vars": {
       "node": "PetitCoastalFishing"
     }
@@ -347,16 +419,6 @@
       "关闭（正常巡海钓鱼）",
       "开启（只巡逻不钓鱼）"
     ]
-  },
-  "CoastalFish_UseMap": {
-    "$kind": "switch",
-    "label": "使用地图定位导航",
-    "description": "默认关闭（全程采用纯海岸视觉识别巡逻，绝不打开大地图）；开启后使用离线地图缓存与大地图辅助返海和校位。",
-    "node": "PetitCoastalFishing",
-    "param": "use_map",
-    "values": [false, true],
-    "names": ["off", "on"],
-    "labels": ["关闭（默认，纯海岸视觉识别，零开图）", "开启（地图辅助定位）"]
   },
   "CoastalFish_ContinuousSprint": {
     "$kind": "select",
@@ -411,19 +473,9 @@
   },
   "CoastalFish_AutoNavToCoast": {
     "$use": "auto_nav_to_coast",
-    "$vars": { "node": "PetitCoastalFishing" },
-    "description": "默认关闭（假定已在海边直接巡逻）；开启后支持从岛上任意位置启动，先自动导航至海岸线再开始巡逻海钓（需同时开启地图定位导航）。",
-    "values": [false, true],
-    "names": ["off", "on"],
-    "labels": ["关闭（默认，假定已在海边）", "开启（不在海边先自动寻路）"]
-  },
-  "CoastalFish_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": { "node": "PetitCoastalFishing" },
-    "description": "默认关闭（仅纯视觉巡逻）；开启后优先复用当前岛屿离线导航图辅助返海与脱困，无缓存时自动降级为纯视觉。",
-    "values": [false, true],
-    "names": ["off", "on"],
-    "labels": ["关闭（默认，仅纯视觉）", "开启（离线地图缓存导航）"]
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
   },
   "CoastalFish_TargetQuality": {
     "$use": "fishing_target_quality",
@@ -492,19 +544,77 @@
       }
     ]
   },
-  "RiverFish_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitRiverFishing"
-    },
-    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
+  "RiverFish_NavMode": {
+    "$kind": "select",
+    "label": "寻路与巡逻方式",
+    "description": "自由切换河道钓鱼寻路方式：河道视觉巡逻（推荐）、地图寻路巡逻或白线/地砖寻路。",
+    "node": "PetitRiverFishing",
+    "param": "nav_mode",
+    "default_case": "river_visual",
+    "cases": [
+      {
+        "name": "river_visual",
+        "label": "河道视觉巡逻（推荐）"
+      },
+      {
+        "name": "map_patrol",
+        "label": "地图寻路巡逻"
+      },
+      {
+        "name": "white_line",
+        "label": "白线 / 地砖寻路",
+        "option": [
+          "RiverFish_RouteMaterial",
+          "RiverFish_SunHours"
+        ]
+      }
+    ]
   },
-  "RiverFish_PatrolMinutes": {
-    "$use": "patrol_minutes",
+  "RiverFish_MapNavToStart": {
+    "$use": "map_nav_to_start",
     "$vars": {
       "node": "PetitRiverFishing"
     },
-    "description": "河道巡逻钓鱼的最长运行时长，范围 1–180，默认 15。"
+    "case_options": {
+      "on": [
+        "RiverFish_CheckpointDensity",
+        "RiverFish_MapNavTimeoutS",
+        "RiverFish_InitStartPoint"
+      ]
+    }
+  },
+  "RiverFish_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitRiverFishing"}
+  },
+  "RiverFish_MapNavTimeoutS": {
+    "$use": "map_nav_timeout_s",
+    "$vars": {"node": "PetitRiverFishing"}
+  },
+  "RiverFish_InitStartPoint": {
+    "$use": "init_start_point",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    }
+  },
+  "RiverFish_RouteMaterial": {
+    "$use": "route_material_select",
+    "$vars": {
+      "node": "PetitRiverFishing",
+      "prefix": "RiverFish"
+    }
+  },
+  "RiverFish_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    }
+  },
+  "RiverFish_CustomHSV": {
+    "$use": "custom_hsv_input",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    }
   },
   "RiverFish_PatrolMode": {
     "$use": "patrol_mode",
@@ -513,27 +623,6 @@
     },
     "description": "往返循环沿河岸自动掉头续跑；单程模式巡完一趟后结束。"
   },
-  "RiverFish_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitRiverFishing"
-    },
-    "description": "优先复用当前岛屿离线导航图辅助沿岸寻路、区域过滤与脱困；无缓存时自动静默降级为纯视觉河岸巡逻。"
-  },
-  "BazaarFish_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitBazaarBridgeFishing"
-    },
-    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
-  },
-  "BazaarFish_PatrolMinutes": {
-    "$use": "patrol_minutes",
-    "$vars": {
-      "node": "PetitBazaarBridgeFishing"
-    },
-    "description": "星空街市绕桥钓鱼的最长运行时长，范围 1–180，默认 15。"
-  },
   "BazaarFish_AvoidCompetition": {
     "$kind": "switch",
     "label": "礼貌避让其他玩家",
@@ -541,20 +630,12 @@
     "node": "PetitBazaarBridgeFishing",
     "param": "avoid_competition"
   },
-  "BazaarFish_UseCachedMap": {
-    "$kind": "switch",
-    "label": "使用离线地图缓存辅助（被动挂载）",
-    "description": "仅在匹配到已有地图缓存时被动挂载辅助导航与状态上报，绝不主动开图或覆盖家园岛屿缓存；无缓存时静默回退。",
-    "node": "PetitBazaarBridgeFishing",
-    "param": "use_cached_map"
-  },
   "AutoReel_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitAutoReel"
-    },
+    "$kind": "input",
     "label": "目标收竿数量",
     "description": "允许范围 0–200，默认 0（常驻等待手动抛竿直至手动停止）。",
+    "node": "PetitAutoReel",
+    "param": "max_catches",
     "input_label": "收竿数量（0–200）",
     "default": "0",
     "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
@@ -599,192 +680,5 @@
     "$vars": {
       "node": "PetitCoastalFishing"
     }
-  },
-  "PondFish_MaxCatches": {
-    "$use": "max_catches",
-    "$vars": {
-      "node": "PetitInlandLakeFishing"
-    },
-    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
-  },
-  "PondFish_PatrolMinutes": {
-    "$use": "patrol_minutes",
-    "$vars": {
-      "node": "PetitInlandLakeFishing"
-    },
-    "description": "沿线鱼塘钓鱼的最长运行时长，范围 1–180，默认 15。"
-  },
-  "PondFish_TargetQuality": {
-    "$use": "fishing_target_quality",
-    "$vars": {
-      "node": "PetitInlandLakeFishing"
-    }
-  },
-  "PondFish_EnableSprint": {
-    "$kind": "switch",
-    "label": "鱼塘巡逻直道疾跑",
-    "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认开启，配合弯前降速与直道航向门控防冲出岸线）。",
-    "node": "PetitInlandLakeFishing",
-    "param": "enable_sprint",
-    "default_case": "on",
-    "values": [
-      false,
-      true
-    ],
-    "names": [
-      "off",
-      "on"
-    ],
-    "labels": [
-      "关闭",
-      "开启（默认，直道自动疾跑）"
-    ]
-  },
-  "PondFish_PatrolSource": {
-    "$kind": "select",
-    "label": "巡逻路线来源",
-    "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」（连续 3 次丢岸自动回退白线，岸线恢复自动切回）；多段鱼塘围中央草地且有塘间岔路可选「分段环塘内岸」（无需白线，自动凸包修整凹岸与岔路恢复）。",
-    "node": "PetitInlandLakeFishing",
-    "param": "patrol_source",
-    "default_case": "white_line",
-    "cases": [
-      {
-        "name": "white_line",
-        "label": "白线寻路（默认）"
-      },
-      {
-        "name": "white_line_legacy",
-        "label": "白线寻路（旧版）"
-      },
-      {
-        "name": "water_edge",
-        "label": "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）"
-      },
-      {
-        "name": "inner_bank",
-        "label": "分段环塘内岸（无需白线，自动处理塘间岔路）"
-      }
-    ]
-  },
-  "PondFish_FastBite": {
-    "$kind": "switch",
-    "label": "鱼塘快速咬钩识别",
-    "description": "开启后优先在浮漂周边 240×240 局部区域检索咬钩感叹号（每 0.20 秒回退一次全区扫描保底），并在调试日志中记录逐竿耗时，降低等咬延迟（默认关闭）。",
-    "node": "PetitInlandLakeFishing",
-    "param": "fast_bite",
-    "values": [
-      false,
-      true
-    ],
-    "names": [
-      "off",
-      "on"
-    ],
-    "labels": [
-      "关闭（默认）",
-      "开启（局部快检 + 逐竿耗时日志）"
-    ]
-  },
-  "PondFish_LineModel": {
-    "$kind": "select",
-    "label": "白线寻路模型",
-    "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
-    "node": "PetitInlandLakeFishing",
-    "param": "line_model",
-    "default_case": "v7",
-    "cases": [
-      {
-        "name": "v7",
-        "label": "多光照四类 v7（默认，480×288）"
-      },
-      {
-        "name": "v6",
-        "label": "四类经典 v6（480×288）"
-      },
-      {
-        "name": "v4",
-        "label": "三类轻量经典 v4（320×192，量化版）"
-      }
-    ]
-  },
-  "PondFish_NnWhiteLineFastPath": {
-    "$kind": "switch",
-    "label": "白线纯神经直通加速（低配防卡顿）",
-    "description": "默认关闭：全时段使用完整 CV+神经融合白线掩膜与同帧缓存，拐角稳定性最高；低配设备若巡逻掉帧卡顿可开启，直道优先走纯神经白线直通省去每帧 CV 掩膜合并（拐角或失锁时仍自动补跑融合）。",
-    "node": "PetitInlandLakeFishing",
-    "param": "nn_white_line_fast_path",
-    "default_case": "off",
-    "values": [
-      false,
-      true
-    ],
-    "names": [
-      "off",
-      "on"
-    ],
-    "labels": [
-      "关闭（默认，完整融合最稳）",
-      "开启（低配直道纯神经加速）"
-    ]
-  },
-  "PondFish_RouteMaterial": {
-    "$kind": "select",
-    "label": "鱼塘路线",
-    "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选路面的中线。请保持铺路连续且宽度稳定，不要分叉。混合路面允许沿途切换材质。",
-    "node": "PetitInlandLakeFishing",
-    "param": "route_material",
-    "default_case": "white_line",
-    "cases": [
-      {
-        "name": "white_line",
-        "label": "白线（默认）"
-      },
-      {
-        "name": "urban_asphalt",
-        "label": "城市柏油路"
-      },
-      {
-        "name": "retro_street",
-        "label": "复古街区路"
-      },
-      {
-        "name": "square_stone",
-        "label": "四方砖路"
-      },
-      {
-        "name": "fan_stone",
-        "label": "扇形拼砖路"
-      },
-      {
-        "name": "multi_road",
-        "label": "混合路面（四种内置材质）"
-      },
-      {
-        "name": "custom",
-        "label": "自定义 HSV 色域",
-        "option": [
-          "PondFish_CustomHSV"
-        ]
-      }
-    ]
-  },
-  "PondFish_SunHours": {
-    "$use": "sun_hours",
-    "$vars": {
-      "node": "PetitInlandLakeFishing"
-    },
-    "description": "日出–日落，用于补偿鱼塘白线在夜间、清晨和黄昏的颜色变化；与手机时区无关。"
-  },
-  "PondFish_CustomHSV": {
-    "$kind": "input",
-    "label": "自定义路面颜色",
-    "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
-    "node": "PetitInlandLakeFishing",
-    "param": "custom_hsv",
-    "input_label": "HSV 范围",
-    "pipeline_type": "string",
-    "default": "0-179,0-35,43-155",
-    "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
-    "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
   }
 }

@@ -7,6 +7,7 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/common/math/angle.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/nav/start_point_navigator.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/nav/woodcut_orchard.hpp"
@@ -261,6 +262,32 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
 
     // 在伐木任务入口一次加载 woodcutting.json 并绑定线程局部热更快照，全子路线与帧热路径零重复 JSON 解析。
     ScopedWoodcuttingProfile woodcut_profile_scope(ctx.resolver);
+
+    // 统一起步：启用「地图寻路到开始点」或「初始化导航点」时，先标定或导航至伐木开始点并自动走上白线，
+    // 返回后 NavSession 自动销毁，彻底停用地图寻路，按下方设定启动白线/低俯角/选树砍树。
+    if (cfg.map_nav_to_start || cfg.init_start_point) {
+        VirtualJoystick nav_joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+        nav::StartPointNavConfig sp_cfg{};
+        sp_cfg.map_nav_to_start = cfg.map_nav_to_start;
+        sp_cfg.init_start_point = cfg.init_start_point;
+        sp_cfg.auto_nav_to_coast = false;
+        sp_cfg.map_checkpoint_density = cfg.map_checkpoint_density;
+        sp_cfg.timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
+        sp_cfg.task_tag = "woodcutting";
+        sp_cfg.island_id = cfg.island_id;
+        sp_cfg.pi_root = cfg.pi_root;
+        sp_cfg.auto_jump = cfg.auto_jump;
+        sp_cfg.seek_white_line_on_arrival = (cfg.route_style != "orchard_select");
+        sp_cfg.route_material = "white_line";
+        sp_cfg.line_detector = cfg.line_detector;
+        sp_cfg.sunrise = cfg.sunrise;
+        sp_cfg.sunset = cfg.sunset;
+        sp_cfg.now_epoch_sec_override = cfg.now_epoch_sec_override;
+        (void)nav::navigate_to_task_start_point(ctx, nav_joy, sp_cfg);
+        if (ctx.should_stop()) {
+            return false;
+        }
+    }
 
     PETIT_DBG_LOG(ctx, "[WOODCUT] dispatch route=" + cfg.route_style + " walk=" + cfg.line_walk +
                            " detector=" + cfg.line_detector + " chop=" + cfg.chop_mode);

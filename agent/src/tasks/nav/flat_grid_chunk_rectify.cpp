@@ -439,13 +439,36 @@ Image build_chunk_grid_line_mask(const ImageView& rectified_bgr,
     const std::vector<float> rect_sig = extract_green_grid_signal(rectified_bgr, &rect_raw_u8);
     Image mask(dst_w, dst_h, PixelFormat::Gray8, 0);
     const double T = chunk_px;
-    const double band_tol = std::max(2.2, T * 0.035);
+    // 拉正后的 16x16 绿色网格线宽仅约 1.5~2px；将屏蔽带收紧至 <=3.5px，避免削掉贴线生长的真实树冠边缘。
+    const double band_tol = std::max(2.0, std::min(3.5, T * 0.014));
 
     auto near_periodic_line = [&](double coord, double phase) -> bool {
         if (T <= 1.0) return false;
         double d = std::fmod(coord - phase, T);
         if (d < 0.0) d += T;
         return (d <= band_tol) || ((T - d) <= band_tol);
+    };
+
+    auto is_dense_canopy_interior = [&](int cx, int cy) -> bool {
+        // 细绿网格线宽仅约 1.5~2px；若沿 ±5px 的对角四点均为高绿度且亮度非荧光白线，
+        // 说明该像素位于真实 2D 实体树冠内部（即便贴线生长或跨十字交点），不应被网格线掩膜挖除。
+        const int rc = rectified_bgr.channels();
+        static constexpr int kDiag[4][2] = {{-5, -5}, {5, -5}, {-5, 5}, {5, 5}};
+        int hits = 0;
+        for (const auto& d : kDiag) {
+            const int px = cx + d[0];
+            const int py = cy + d[1];
+            if (px < 0 || py < 0 || px >= dst_w || py >= dst_h) continue;
+            const std::uint8_t* p =
+                rectified_bgr.row(py) + static_cast<std::size_t>(px) * static_cast<std::size_t>(rc);
+            const int b = static_cast<int>(p[0]);
+            const int g = static_cast<int>(p[1]);
+            const int r = static_cast<int>(p[2]);
+            if (g > b + 20 && g > r + 14 && g >= 55 && g <= 215) {
+                ++hits;
+            }
+        }
+        return hits >= 3;
     };
 
     for (int y = 0; y < dst_h; ++y) {
@@ -455,7 +478,9 @@ Image build_chunk_grid_line_mask(const ImageView& rectified_bgr,
         for (int x = 0; x < dst_w; ++x) {
             const std::size_t idx = roff + static_cast<std::size_t>(x);
             const bool on_col_grid = near_periodic_line(static_cast<double>(x), phase_x_px);
-            if (((on_row_grid || on_col_grid) && rect_sig[idx] > 6.5f) || rect_raw_u8[idx] != 0) {
+            // 严格仅屏蔽位于 16x16 周期网格带内的细绿线响应，并跳过实体 2D 树冠内部像素。
+            if ((on_row_grid || on_col_grid) && rect_sig[idx] > 8.5f &&
+                !is_dense_canopy_interior(x, y)) {
                 mrow[x] = 255;
             }
         }

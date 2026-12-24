@@ -176,6 +176,7 @@ struct VoObservation {
     double valid_mask_ratio = 1.0;
     bool valid = false;
     bool match_failed = false;  // 失配/超限跳变/空间聚团被拒，StallDetector 严禁计卡死
+    bool translation_enabled = true; // 为 false 时仅参与航向/卡滞评估，不以未标定 px_to_tile_vo 修正 (x,y)
 };
 
 // 俯视 3D 视觉里程计：屏蔽 HUD / 中心角色 / 动态水面，32x32 空间分桶 + 48x48 内点跨度门控 + RANSAC + 相位相关。
@@ -212,6 +213,7 @@ public:
     bool update(bool commanding_move, const VoObservation& vo);
     bool is_stalled() const { return stuck_count_ >= trigger_frames_; }
     int stuck_count() const { return stuck_count_; }
+    int trigger_frames() const noexcept { return trigger_frames_; }
     bool last_sample_was_zero_motion() const noexcept { return last_sample_zero_motion_; }
 
 private:
@@ -227,9 +229,12 @@ struct MotionCommand {
     double dt_s = 0.0;
     bool moving = false;
     bool sprinting = false;
-    double move_rel_deg = 0.0;  // 相对当前镜头朝向的移动角（0=前进, +90=右平移, 180=后退）
-    double move_magnitude = 1.0; // [0, 1]
-    double camera_dx_px = 0.0;  // 720p 基准水平转镜像素增量（向右滑为正）
+    double move_rel_deg = 0.0;       // 相对当前镜头朝向的移动角（0=前进, +90=右平移, 180=后退）
+    double move_magnitude = 1.0;     // [0, 1]
+    double camera_dx_px = 0.0;       // 720p 基准水平转镜像素增量（向右滑为正）
+    bool is_fresh_start = false;     // true 表示本拍自静止新落指或 >150° 急反，需扣除起步死区
+    double pivot_deg = 0.0;          // 与上一拍移动方向的夹角（>=45° 时扣除 ~0.10s 身体转身滞后）
+    bool is_cliff_transition = false; // true 表示跨越 1 层悬崖上下跳（扣除 ~0.50s 动作锁）
 };
 
 // 多源融合 2D 位姿估计器：R(cam_yaw) 运动学 + 跨 min_dt 窗口累计 + 转镜防污染 + 雪地自适应 VO + 位移反推 W 航向。

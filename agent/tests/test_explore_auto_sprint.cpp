@@ -672,19 +672,7 @@ void test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled(
 Image make_jump_prompt_frame(const CoordMapper& mapper, bool with_prompt) {
     Image img = make_dark_720p();
     if (!with_prompt) return img;
-    const Rect roi = mapper.roi("jump_prompt");
-    const int x0 = roi.x + roi.w / 5;
-    const int y0 = roi.y + roi.h / 5;
-    const int x1 = roi.x + (roi.w * 4) / 5;
-    const int y1 = roi.y + (roi.h * 4) / 5;
-    for (int y = y0; y < y1; ++y) {
-        auto* row = img.row(y);
-        for (int x = x0; x < x1; ++x) {
-            row[x * 3 + 0] = 20;
-            row[x * 3 + 1] = 225;
-            row[x * 3 + 2] = 250;
-        }
-    }
+    JumpPromptDetector::draw_test_icon(img, mapper);
     return img;
 }
 

@@ -1803,6 +1803,11 @@
     <string name="map_species_plain">普通树</string>
     <string name="map_species_building">建筑</string>
     <string name="map_species_landmark">地标</string>
+    <string name="map_species_start_point">任务开始点</string>
+    <string name="map_msg_start_point_saved">已保存任务开始点</string>
+    <string name="option_init_start_point_help_title">初始化导航点说明</string>
+    <string name="option_init_start_point_help_cd">查看初始化导航点说明</string>
+    <string name="option_init_start_point_help_confirm">知道了</string>
     <string name="map_brush_blocked">不可通行</string>
     <string name="map_brush_walkable">强制可通行</string>
     <string name="map_layer_section">图层显示</string>
@@ -1828,8 +1833,10 @@
     <string name="map_zone_scope_woodcutting">仅砍树</string>
     <string name="map_zone_scope_coastal_fishing">海岸海钓</string>
     <string name="map_zone_scope_river_fishing">河道钓鱼</string>
+    <string name="map_zone_scope_pond_fishing">鱼塘钓鱼</string>
     <string name="map_zone_scope_bazaar_fishing">街市绕桥钓</string>
     <string name="map_zone_scope_coastal_pickup">定时赶海</string>
+    <string name="map_zone_scope_flower_picking">自动采花</string>
     <string name="map_zone_scope_bug_catch">自动捕虫</string>
     <string name="map_zone_scope_tongs">钳子赶海</string>
     <string name="map_zone_scope_npc_chat">友邻对话</string>
