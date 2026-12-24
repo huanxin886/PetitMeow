@@ -44,6 +44,12 @@ bool HarvestToastOcr::is_radiant_text(std::string_view text) {
     if (text.empty()) return false;
     return text.find("焕彩") != std::string_view::npos ||
            text.find("煥彩") != std::string_view::npos ||
+           text.find("焕采") != std::string_view::npos ||
+           text.find("换彩个体") != std::string_view::npos ||
+           text.find("炫彩个体") != std::string_view::npos ||
+           text.find("【换彩") != std::string_view::npos ||
+           text.find("（换彩") != std::string_view::npos ||
+           text.find("焕发了新光彩") != std::string_view::npos ||
            contains_ci(text, "radiant");
 }
 

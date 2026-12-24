@@ -25,18 +25,39 @@ std::string strip_radiant_markers(std::string_view raw) {
             s.erase(pos, mk.size());
         }
     };
-    // 精准擦除前缀/中缀/后缀焕彩标签，禁止 resize(cut) 误砍前缀【焕彩】之后的鱼名，且绝不触碰「炫彩」。
-    static constexpr std::array<std::string_view, 16> kTagMarkers = {
+    // 精准擦除前缀/中缀/后缀焕彩标签及青字低对比度形近 OCR 错字，禁止误砍前缀【焕彩】之后的鱼名，且绝不触碰鱼名中的裸「炫彩」。
+    static constexpr std::array<std::string_view, 52> kTagMarkers = {
         "（焕彩个体）", "(焕彩个体)", "【焕彩个体】", "[焕彩个体]",
+        "（换彩个体）", "(换彩个体)", "【换彩个体】", "[换彩个体]",
         "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
-        "·焕彩", "•焕彩",
+        "（煥彩）", "(煥彩)", "【煥彩】", "[煥彩]",
+        "（换彩）", "(换彩)", "【换彩】", "[换彩]",
+        "（焕采）", "(焕采)", "【焕采】", "[焕采]",
+        "（烷彩）", "【烷彩】", "（烧彩）", "【烧彩】", "（烁彩）", "【烁彩】",
+        "·焕彩", "•焕彩", "·换彩", "•换彩",
         "（焕彩", "(焕彩", "【焕彩", "[焕彩",
-        "的焕彩个体", "焕彩个体",
+        "（换彩", "(换彩", "【换彩", "[换彩",
+        "的焕彩个体", "的煥彩个体", "的焕采个体", "的换彩个体", "的炫彩个体",
+        "的烷彩个体", "的烧彩个体", "的烁彩个体", "的烛彩个体", "的烦彩个体",
+    };
+    static constexpr std::array<std::string_view, 28> kSuffixMarkers = {
+        "的焕彩个休", "的焕彩个件", "的换彩个休", "的换彩个件",
+        "的焕彩个", "的换彩个", "的炫彩个",
+        "的焕彩", "的煥彩", "的焕采", "的换彩", "的烷彩", "的烧彩", "的烁彩", "的烛彩",
+        "焕彩个体", "煥彩个体", "焕采个体", "换彩个体", "炫彩个体",
+        "烷彩个体", "烧彩个体", "烁彩个体", "烛彩个体", "烦彩个体",
+        "焕彩个休", "焕彩个件", "换彩个休",
     };
     for (std::string_view mk : kTagMarkers) {
         erase_all(mk);
     }
+    for (std::string_view mk : kSuffixMarkers) {
+        erase_all(mk);
+    }
     erase_all("焕彩");
+    erase_all("煥彩");
+    erase_all("焕采");
+    erase_all("煥采");
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
         s.erase(s.begin());
     }
@@ -72,8 +93,30 @@ std::optional<std::string> extract_descriptive_dialogue_name(std::string_view co
         }
     }
     tail = tail.substr(0, stop_pos);
+    // 清理焕彩后缀被 OCR 截断后残留在尾部的孤立助词/残字（如 "红月雷龙的" / "红月雷龙的个体"）。
+    auto trim_tail_suffix = [&](std::string_view suf) {
+        if (tail.size() >= suf.size() && tail.substr(tail.size() - suf.size()) == suf) {
+            tail.remove_suffix(suf.size());
+            return true;
+        }
+        return false;
+    };
+    bool trimmed = true;
+    while (trimmed && !tail.empty()) {
+        trimmed = false;
+        while (!tail.empty() && (tail.back() == ' ' || tail.back() == '\t')) {
+            tail.remove_suffix(1);
+            trimmed = true;
+        }
+        for (std::string_view suf : {"的个体", "的个休", "的个件", "的个", "个体", "的"}) {
+            if (trim_tail_suffix(suf)) {
+                trimmed = true;
+                break;
+            }
+        }
+    }
 
-    // 形容词修饰句（如 "喜欢啃食螺蛳的青鱼" / "神秘的星海荧光鱼"）取最后一个「的」或「是」后的鱼种名。
+    // 形容词修饰句（如 "喜欢啃食螺蛳的青鱼" / "难得一见的红月雷龙"）取最后一个「的」或「是」后的鱼种名。
     std::size_t split_after = 0;
     if (const std::size_t p_de = tail.rfind("的"); p_de != std::string_view::npos) {
         split_after = std::max(split_after, p_de + std::string_view("的").size());
@@ -195,11 +238,37 @@ bool is_radiant_catch_text(const std::vector<std::string>& texts) {
         joined += t;
     }
     if (joined.empty()) return false;
-    // 严格匹配「焕彩」，绝不将鱼种名「薄荷炫彩灯鱼」中的「炫彩」误判为焕彩个体。
-    return joined.find("焕彩个体") != std::string::npos ||
-           joined.find("焕发了新光彩") != std::string::npos ||
-           joined.find("焕彩") != std::string::npos ||
-           joined.find("煥彩") != std::string::npos;
+    // 严格守护防误判边界：绝不匹配鱼种名「薄荷炫彩灯鱼」中的裸「炫彩」，
+    // 同时覆盖焕彩专属生态台词与青色低对比度「焕彩」在带「个体」/括号/「的」语境下的高频 OCR 形近错字。
+    static constexpr std::array<std::string_view, 34> kRadiantMarkers = {
+        "焕彩个体", "煥彩个体", "焕采个体", "煥采个体",
+        "换彩个体", "炫彩个体", "烷彩个体", "烧彩个体", "烁彩个体", "烛彩个体", "烦彩个体",
+        "换采个体", "炫采个体", "焕彩个休", "焕彩个件", "换彩个休", "换彩个件",
+        "的换彩", "的烷彩", "的烧彩", "的烁彩", "的烛彩",
+        "【换彩", "（换彩", "(换彩", "[换彩", "【烷彩", "【烧彩", "【烁彩",
+        "焕发了新光彩", "焕发新光彩", "焕发了新光", "换发了新光", "更好的生态让生物",
+    };
+    if (joined.find("焕彩") != std::string::npos ||
+        joined.find("煥彩") != std::string::npos ||
+        joined.find("焕采") != std::string::npos ||
+        joined.find("煥采") != std::string::npos ||
+        joined.find("生态让生物焕") != std::string::npos ||
+        joined.find("生态让生物换") != std::string::npos ||
+        joined.find("让生物焕发") != std::string::npos ||
+        joined.find("让生物换发") != std::string::npos) {
+        return true;
+    }
+    for (std::string_view mk : kRadiantMarkers) {
+        if (joined.find(mk) != std::string::npos) {
+            return true;
+        }
+    }
+    std::string lower;
+    lower.reserve(joined.size());
+    for (unsigned char ch : joined) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return lower.find("radiant") != std::string::npos;
 }
 
 bool has_new_catch_cue_text(const std::vector<std::string>& texts) {
@@ -267,15 +336,17 @@ CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dial
 
     std::vector<std::string> cleaned_lines;
     cleaned_lines.reserve(texts.size());
-    std::string joined;
+    std::string raw_joined;
     for (const auto& t : texts) {
+        raw_joined += t;
         const std::string stripped = strip_radiant_markers(t);
         if (!stripped.empty()) {
             cleaned_lines.push_back(stripped);
-            joined += stripped;
         }
     }
-    if (cleaned_lines.empty()) {
+    // 对按阅读顺序拼接后的整句再执行一次焕彩标签擦除，防止青字拆框（如 "红月雷龙的" + "焕彩个体！"）残留尾「的」。
+    const std::string joined = strip_radiant_markers(raw_joined);
+    if (cleaned_lines.empty() && joined.empty()) {
         return info;
     }
 

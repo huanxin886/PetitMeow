@@ -286,12 +286,14 @@ bool is_non_choice_dialogue(const DialogueDetector* dlg,
 
 bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts) {
     if (texts.empty() || is_line_snap_texts(texts)) return false;
+    if (is_radiant_catch_text(texts)) return true;
     for (const auto& t : texts) {
         if (t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
             t.find("捕获") != std::string::npos || t.find("新图鉴") != std::string::npos ||
             t.find("图鉴") != std::string::npos || t.find("新纪录") != std::string::npos ||
             t.find("新记录") != std::string::npos || t.find("焕彩") != std::string::npos ||
-            t.find("少见的") != std::string::npos || t.find("第一次") != std::string::npos) {
+            t.find("少见的") != std::string::npos || t.find("难得一见") != std::string::npos ||
+            t.find("第一次") != std::string::npos) {
             return true;
         }
     }

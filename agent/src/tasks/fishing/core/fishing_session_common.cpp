@@ -127,15 +127,18 @@ void save_settled_radiant_screenshot(TaskContext& ctx,
                                      const std::optional<std::string>& fish_name,
                                      std::string_view mode_tag) {
     if (!rcfg.enabled || !settled.is_radiant) return;
+    // 优先采用打字稳定后的实拍焕彩帧（radiant_live_frame），避免保存半打字的首帧气泡。
     const ImageView primary_shot =
-        ((settled.is_new_catch || settled.is_radiant) && !rr.dialogue_frame.empty())
-            ? rr.dialogue_frame.view()
-            : (!settled.radiant_live_frame.empty()
-                   ? settled.radiant_live_frame.view()
+        !settled.radiant_live_frame.empty()
+            ? settled.radiant_live_frame.view()
+            : (((settled.is_new_catch || settled.is_radiant) && !rr.dialogue_frame.empty())
+                   ? rr.dialogue_frame.view()
                    : (!rr.best_toast_full_frame.empty() ? rr.best_toast_full_frame.view()
                                                         : rr.end_frame.view()));
     const ImageView fallback_shot =
-        !rr.end_frame.empty() ? rr.end_frame.view() : rr.dialogue_frame.view();
+        !rr.dialogue_frame.empty()
+            ? rr.dialogue_frame.view()
+            : (!rr.end_frame.empty() ? rr.end_frame.view() : rr.best_toast_full_frame.view());
     (void)save_radiant_catch_screenshot(
         ctx, rcfg, primary_shot, fallback_shot, fish_name.value_or(""), mode_tag);
 }

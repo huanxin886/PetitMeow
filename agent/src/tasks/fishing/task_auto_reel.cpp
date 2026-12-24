@@ -106,7 +106,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             FixedFishingConfig fcfg{};
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
-            fcfg.ocr_catch_name = cfg.ocr_catch_name;
+            fcfg.ocr_catch_name = cfg.ocr_catch_name || cfg.radiant_screenshot.enabled;
+            fcfg.radiant_screenshot = cfg.radiant_screenshot;
             ReelResult rr = run_reel_loop(ctx, fcfg, illum, calm_button_baseline.view());
             calm_button_baseline = {};
             calm_baseline_t = -1e9;
@@ -115,7 +116,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
                 detail::SettleReelOptions sopts{};
                 sopts.ocr_catch_name = cfg.ocr_catch_name;
-                sopts.radiant_screenshot = false;
+                sopts.radiant_screenshot = cfg.radiant_screenshot.enabled;
                 sopts.strict_pond_result = false;
                 sopts.max_dialogue_dismiss_clicks = 6;
                 sopts.dialogue_dismiss_sleep_s = 0.40;
@@ -133,18 +134,11 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                     ctx.clock->sleep_s(0.35);
                     continue;
                 }
-                ++res.total_catches;
-                if (settled.is_new_catch) ++res.new_catches;
-                const std::optional<std::string> fish_name = cfg.ocr_catch_name ? settled.fish_name : std::nullopt;
-                if (fish_name.has_value()) res.harvest_counts[*fish_name] += 1;
-                if (settled.is_radiant) ++radiant_catches;
-                const std::string display_name =
-                    fish_name.has_value()
-                        ? *fish_name
-                        : std::string(cfg.ocr_catch_name ? "已上鱼（待图鉴识别）" : "已上鱼（未开启鱼名识别）");
+                std::optional<std::string> fish_name;
+                const std::string display_name = fishing_core::apply_settled_catch_record(
+                    ctx, cfg.ocr_catch_name, cfg.radiant_screenshot, rr, settled, "auto_reel",
+                    res.total_catches, res.new_catches, radiant_catches, res.harvest_counts, &fish_name);
                 detail::emit_ok(ctx, "上鱼：" + display_name +
-                                         (settled.is_radiant ? "【焕彩】" : "") +
-                                         (settled.is_new_catch ? "（新图鉴！）" : "") +
                                          "｜累计 " + std::to_string(res.total_catches) + " 条（红线 " +
                                          std::to_string(res.red_events) + "）");
                 fishing_core::emit_settled_fish_catch_metric(

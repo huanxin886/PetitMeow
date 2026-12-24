@@ -15,22 +15,45 @@ double score_catch_toast_visual(const ImageView& fv, const CoordMapper& mapper) 
 
 namespace {
 
-// 严格鱼塘模式（strict_pond_result=true）对话/吐司 OCR 提取：
+// 将 OCR 框按阅读顺序（同行按 x 从左到右，跨行按 y 从上到下）排序，
+// 防止 MaaOcrProvider 按 score 降序排列导致彩色高亮拆框（如青色鱼名与棕色前文）语序颠倒。
+void sort_ocr_hits_reading_order(std::vector<OcrHit>& hits) {
+    if (hits.size() <= 1u) return;
+    int sum_h = 0;
+    int cnt_h = 0;
+    for (const auto& h : hits) {
+        if (h.box.h > 0) {
+            sum_h += h.box.h;
+            ++cnt_h;
+        }
+    }
+    const int line_tol = (cnt_h > 0) ? std::max(8, (sum_h / cnt_h) * 6 / 10) : 12;
+    std::stable_sort(hits.begin(), hits.end(), [line_tol](const OcrHit& a, const OcrHit& b) {
+        const int ya = a.box.y + a.box.h / 2;
+        const int yb = b.box.y + b.box.h / 2;
+        if (std::abs(ya - yb) <= line_tol) {
+            return a.box.x < b.box.x;
+        }
+        return ya < yb;
+    });
+}
+
+// 严格鱼塘模式（strict_pond_result=true）对话/吐司 OCR 提取（基于已识别 hits，避免同帧重复调 OCR）：
 // - 拒绝任何断线词与低置信/越界碎片；
-// - 兼容动词前缀（钓到/钓上/捕获/获得）、数量前缀（+1 鱼名）及已通过备忘录过滤的纯 catch_toast 鱼名，避免误杀真鱼获。
-CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
-                                     const ImageView& frame,
-                                     Rect roi,
-                                     bool dialogue,
-                                     bool& out_line_snap,
-                                     bool* out_friend_toast = nullptr) {
+// - 兼容动词前缀（钓到/钓上/捕获/获得）、焕彩生态双行台词与彩色高亮拆框、数量前缀及纯 catch_toast 鱼名，避免误杀真鱼获与焕彩。
+CatchOcrInfo strict_pond_extract_ocr_hits(std::vector<OcrHit> hits,
+                                          Rect roi,
+                                          bool dialogue,
+                                          bool& out_line_snap,
+                                          bool* out_friend_toast = nullptr) {
     CatchOcrInfo info{};
-    if (frame.empty() || !ctx.ocr || ctx.should_stop()) return info;
-    roi = roi.clamped(frame.width(), frame.height());
-    if (roi.empty()) return info;
-    const auto hits = ocr_roi(ctx, frame, roi);
+    if (roi.empty() || hits.empty()) return info;
+    if (dialogue) {
+        sort_ocr_hits_reading_order(hits);
+    }
     std::vector<OcrHit> verified;
     std::vector<std::string> texts;
+    bool any_verb_or_bracket_or_radiant = false;
     for (const auto& hit : hits) {
         if (is_line_snap_texts({hit.text})) {
             out_line_snap = true;
@@ -48,18 +71,21 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
             continue;
         }
         const auto& t = hit.text;
-        const bool has_verb_or_bracket =
-            t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
-            t.find("捕获") != std::string::npos || t.find("获得") != std::string::npos ||
-            t.find("+") != std::string::npos || t.find("＋") != std::string::npos ||
-            (dialogue && (t.find("「") != std::string::npos || t.find("《") != std::string::npos));
-        if (dialogue && !has_verb_or_bracket) {
-            continue;
+        if (dialogue && !any_verb_or_bracket_or_radiant) {
+            any_verb_or_bracket_or_radiant =
+                t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
+                t.find("捕获") != std::string::npos || t.find("获得") != std::string::npos ||
+                t.find("+") != std::string::npos || t.find("＋") != std::string::npos ||
+                t.find("「") != std::string::npos || t.find("《") != std::string::npos ||
+                is_radiant_catch_text({t});
         }
         verified.push_back(hit);
         texts.push_back(t);
     }
     if (verified.empty()) {
+        return info;
+    }
+    if (dialogue && !any_verb_or_bracket_or_radiant && !is_radiant_catch_text(texts)) {
         return info;
     }
     // 复用与 catch_ocr_hit_usable 一致的边界过滤后，统一交由 extract_catch_info 剥离【焕彩】与形容词修饰句。
@@ -77,9 +103,23 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     }
     const CatchOcrInfo parsed = extract_catch_info(usable_texts, dialogue);
     info.name = parsed.name;
-    info.is_radiant = info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts));
+    // 对话气泡中即使青色鱼名暂未解析出，只要经置信度/边界校验的台词明确命中焕彩线索即点亮 is_radiant，避免吞掉自动截图。
+    info.is_radiant = dialogue ? (parsed.is_radiant || is_radiant_catch_text(usable_texts))
+                               : (info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts)));
     info.has_new_cue = dialogue && (parsed.has_new_cue || has_new_catch_cue_text(texts));
     return info;
+}
+
+CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
+                                     const ImageView& frame,
+                                     Rect roi,
+                                     bool dialogue,
+                                     bool& out_line_snap,
+                                     bool* out_friend_toast = nullptr) {
+    if (frame.empty() || !ctx.ocr || ctx.should_stop()) return {};
+    roi = roi.clamped(frame.width(), frame.height());
+    if (roi.empty()) return {};
+    return strict_pond_extract_ocr_hits(ocr_roi(ctx, frame, roi), roi, dialogue, out_line_snap, out_friend_toast);
 }
 
 void scan_catch_toast_in_view(TaskContext& ctx,
@@ -209,52 +249,155 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
             }
         }
 
-        // 复核新图鉴对话帧不含断线词，且具备正向渔获/新图鉴证据，禁止非严格空证直接判 Caught。
+        // 复核新图鉴/焕彩对话帧不含断线词，且在逐字打字尚未出完时执行有界补等（最多 3 拍 × 0.25s），
+        // 避免首帧仅打出「呼、哈……」便直接 OCR 漏判焕彩或截下半成品文字气泡。
         const Rect droi = ctx.mapper->bottom_anchored_roi("dialogue_text", 4);
-        std::vector<std::string> dtexts;
-        for (const auto& h : ocr_roi(ctx, dlg_view, droi)) {
-            if (!h.text.empty()) dtexts.push_back(h.text);
-        }
-        if (is_line_snap_texts(dtexts) || is_line_snap_in_frame(ctx, dlg_view)) {
+        struct DialogueEval {
+            bool saw_snap = false;
+            std::vector<std::string> dtexts;
+            std::string joined_text;
+            CatchOcrInfo info{};
+            bool has_evidence = false;
+        };
+        auto eval_dialogue = [&](const ImageView& view) -> DialogueEval {
+            DialogueEval ev{};
+            auto raw_hits = ocr_roi(ctx, view, droi);
+            sort_ocr_hits_reading_order(raw_hits);
+            for (const auto& h : raw_hits) {
+                if (!h.text.empty()) {
+                    ev.dtexts.push_back(h.text);
+                    ev.joined_text += h.text;
+                }
+            }
+            if (is_line_snap_texts(ev.dtexts) || is_line_snap_in_frame(ctx, view)) {
+                ev.saw_snap = true;
+                return ev;
+            }
+            if (opts.strict_pond_result) {
+                bool snap = false;
+                const Rect clamped_droi = droi.clamped(view.width(), view.height());
+                ev.info = strict_pond_extract_ocr_hits(std::move(raw_hits), clamped_droi, /*dialogue=*/true, snap);
+                if (snap) {
+                    ev.saw_snap = true;
+                    return ev;
+                }
+                ev.has_evidence = ev.info.name.has_value() || ev.info.is_radiant ||
+                                  fishing_core::has_new_catch_dialogue_evidence(ev.dtexts);
+                return ev;
+            }
+            ev.info = extract_catch_info(ev.dtexts, /*dialogue_only=*/true);
+            ev.has_evidence = ev.info.name.has_value() || ev.info.is_radiant ||
+                              fishing_core::has_new_catch_dialogue_evidence(ev.dtexts);
+            return ev;
+        };
+
+        DialogueEval best = eval_dialogue(dlg_view);
+        if (best.saw_snap) {
             nc.outcome = SettledReelOutcome::Escaped;
             nc.confirmed_by_line_snap_ocr = true;
             return nc;
         }
-        if (opts.strict_pond_result) {
-            bool saw_snap = false;
-            const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
-            if (saw_snap) {
-                nc.outcome = SettledReelOutcome::Escaped;
-                nc.confirmed_by_line_snap_ocr = true;
-                return nc;
+
+        auto dialogue_complete = [&](const DialogueEval& ev) -> bool {
+            return ev.info.name.has_value() && (!opts.radiant_screenshot || ev.info.is_radiant);
+        };
+        if (ctx.frames != nullptr && can_run() && !dialogue_complete(best)) {
+            std::string prev_joined = best.joined_text;
+            int stable_same_polls = 0;
+            for (int wait_i = 0; wait_i < 3 && can_run() && !dialogue_complete(best); ++wait_i) {
+                ctx.clock->sleep_s(0.25);
+                if (!can_run()) break;
+                auto live = ctx.frames->capture();
+                if (!live.ok() || live.value.empty()) break;
+                std::optional<DialogueHit> live_dhit;
+                if (ctx.dialogue != nullptr) {
+                    live_dhit = ctx.dialogue->detect(live.value.view(), *ctx.mapper);
+                    if (!live_dhit.has_value() || live_dhit->kind == DialogueKind::Choice) {
+                        break;
+                    }
+                }
+                DialogueEval cur = eval_dialogue(live.value.view());
+                if (cur.saw_snap) {
+                    nc.outcome = SettledReelOutcome::Escaped;
+                    nc.confirmed_by_line_snap_ocr = true;
+                    return nc;
+                }
+                const bool gained_rad = cur.info.is_radiant && !best.info.is_radiant;
+                const bool gained_name = cur.info.name.has_value() && !best.info.name.has_value();
+                const bool gained_ev = cur.has_evidence && !best.has_evidence;
+                const bool text_grew = cur.joined_text.size() > best.joined_text.size();
+                if (gained_rad || gained_name || gained_ev || text_grew) {
+                    if (cur.info.name.has_value()) best.info.name = cur.info.name;
+                    best.info.is_radiant = best.info.is_radiant || cur.info.is_radiant;
+                    best.info.has_new_cue = best.info.has_new_cue || cur.info.has_new_cue;
+                    best.has_evidence = best.has_evidence || cur.has_evidence;
+                    if (text_grew || best.dtexts.empty()) {
+                        best.dtexts = std::move(cur.dtexts);
+                        best.joined_text = cur.joined_text;
+                    }
+                    if (best.info.is_radiant) {
+                        nc.radiant_live_frame = live.value.clone();
+                    }
+                } else if (best.info.is_radiant && nc.radiant_live_frame.empty() &&
+                           live_dhit.has_value() && live_dhit->kind == DialogueKind::Teardrop) {
+                    nc.radiant_live_frame = live.value.clone();
+                }
+
+                if (cur.joined_text == prev_joined) {
+                    ++stable_same_polls;
+                    const bool teardrop_ready =
+                        live_dhit.has_value() && live_dhit->kind == DialogueKind::Teardrop;
+                    if ((!cur.joined_text.empty() && (teardrop_ready || stable_same_polls >= 2)) ||
+                        (cur.joined_text.empty() && stable_same_polls >= 2 && !best.has_evidence)) {
+                        break;
+                    }
+                } else {
+                    prev_joined = cur.joined_text;
+                    stable_same_polls = 0;
+                }
             }
+        }
+
+        if (opts.strict_pond_result) {
             const bool flavor_new_catch =
-                (rr.outcome == ReelOutcome::NewCatch) && !dtexts.empty() &&
+                (rr.outcome == ReelOutcome::NewCatch) && !best.dtexts.empty() &&
                 (ctx.dialogue != nullptr && ctx.dialogue->detect(dlg_view, *ctx.mapper).has_value());
-            if (!sinfo.name.has_value() && !flavor_new_catch) {
+            if (!best.info.name.has_value() && !best.info.is_radiant && !flavor_new_catch) {
                 nc.outcome = SettledReelOutcome::Escaped;
                 return nc;
             }
             nc.outcome = SettledReelOutcome::Caught;
-            nc.fish_name = sinfo.name;
-            nc.is_radiant = sinfo.is_radiant;
-            const bool has_new_cue = sinfo.has_new_cue || has_new_catch_cue_text(dtexts);
+            nc.fish_name = best.info.name;
+            nc.is_radiant = best.info.is_radiant;
+            const bool has_new_cue = best.info.has_new_cue || has_new_catch_cue_text(best.dtexts);
             nc.is_new_catch = (!nc.is_radiant) || has_new_cue;
             dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
+            if (opts.radiant_screenshot && !nc.is_radiant && can_run()) {
+                bool dummy_verb = false;
+                bool dummy_snap = false;
+                for (const auto& tf : rr.catch_toast_frames) {
+                    if (tf.empty()) continue;
+                    scan_catch_toast_in_view(ctx, tf.img.view(),
+                                             roi_in_crop(primary_roi, tf.origin),
+                                             roi_in_crop(wide_roi, tf.origin),
+                                             /*strict_pond=*/false, opts.radiant_screenshot,
+                                             nc.fish_name, nc.is_radiant, dummy_verb, dummy_snap);
+                    if (nc.is_radiant) break;
+                }
+            }
             return nc;
         }
-        const CatchOcrInfo info = extract_catch_info(dtexts, /*dialogue_only=*/true);
-        if (!info.name.has_value() && !fishing_core::has_new_catch_dialogue_evidence(dtexts)) {
+        if (!best.has_evidence) {
             nc.outcome = SettledReelOutcome::Escaped;
             return nc;
         }
         if (need_ocr) {
-            nc.fish_name = info.name;
-            nc.is_radiant = info.is_radiant;
+            nc.fish_name = best.info.name;
+            nc.is_radiant = best.info.is_radiant;
         }
 
         nc.outcome = SettledReelOutcome::Caught;
-        nc.is_new_catch = (!info.is_radiant) || info.has_new_cue;
+        nc.is_new_catch = (!best.info.is_radiant) || best.info.has_new_cue;
         dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
 
         if (need_ocr && can_run() && (!nc.fish_name.has_value() || (opts.radiant_screenshot && !nc.is_radiant))) {
@@ -310,7 +453,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         if (live_for_radiant != nullptr && out.is_radiant && !prev_rad) {
             out.radiant_live_frame = live_for_radiant->clone();
         }
-        if ((out.fish_name.has_value() || saw_explicit_verb) &&
+        if ((out.fish_name.has_value() || saw_explicit_verb || out.is_radiant) &&
             (!opts.radiant_screenshot || out.is_radiant)) {
             out.outcome = SettledReelOutcome::Caught;
             return true;
@@ -413,7 +556,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         out.outcome = SettledReelOutcome::Stopped;
         return out;
     }
-    if (out.fish_name.has_value() || saw_explicit_verb) {
+    if (out.fish_name.has_value() || saw_explicit_verb || out.is_radiant) {
         out.outcome = SettledReelOutcome::Caught;
         return out;
     }
