@@ -10,12 +10,12 @@
     "maturity": "new",
     "default_check": false,
     "option": [
+      "Flower_NavMode",
+      "Flower_MapNavToStart",
       "Flower_PatrolOnly",
-      "Flower_LineDetector",
       "Flower_HarvestSides",
       "Flower_StepsPerStop",
       "Flower_HoldPickupSeconds",
-      "Flower_DeadEndMode",
       "Flower_MaxTotalMinutes",
       "Flower_AutoJump"
     ]

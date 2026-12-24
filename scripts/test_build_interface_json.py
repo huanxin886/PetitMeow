@@ -157,6 +157,11 @@ EXPECTED_MIGRATED_BASELINE_TASKS = {
     "PetitRiverFishing",
     "PetitInlandLakeFishing",
     "PetitBazaarBridgeFishing",
+    "PetitCoastalPickup",
+    "PetitAutoBugCatch",
+    "PetitAutoTongs",
+    "PetitAutoNavigate",
+    "PetitNpcChat",
     "PetitExplorationAssist",
     "PetitShopBulkBuy",
     "PetitAutoRhythm",
@@ -184,6 +189,24 @@ EXPECTED_REMOVED_OPTIONS = {
     "DailyExt_RebelStone",
     "DailyExt_NpcGift",
     "DailyExt_LucaTree",
+    # 统一导航架构与停止条件瘦身：移除旧地图开关与钓鱼目标数量/最长巡逻时长（由自定义停止条件与地图寻路到开始点替代）
+    "CoastalFish_UseMap",
+    "CoastalFish_UseCachedMap",
+    "CoastalFish_MaxCatches",
+    "CoastalFish_PatrolMinutes",
+    "RiverFish_UseCachedMap",
+    "RiverFish_MaxCatches",
+    "RiverFish_PatrolMinutes",
+    "PondFish_MaxCatches",
+    "PondFish_PatrolMinutes",
+    "BazaarFish_UseCachedMap",
+    "BazaarFish_MaxCatches",
+    "BazaarFish_PatrolMinutes",
+    "CoastalPickup_UseCachedMap",
+    "BugCatch_UseCachedMap",
+    "Tongs_UseCachedMap",
+    "Nav_UseCachedMap",
+    "NpcChat_UseCachedMap",
 }
 EXPECTED_MODIFIED_OPTIONS = {
     "Global_FootprintsUnifiedPolicy",
@@ -192,8 +215,11 @@ EXPECTED_MODIFIED_OPTIONS = {
     "Fishing_FootprintsTriggerMode",
     "CoastalFish_CastStrategy",
     "CoastalFish_FootprintsTriggerMode",
+    "CoastalFish_AutoNavToCoast",
+    "CoastalFish_CustomStop",
     "RiverFish_CastStrategy",
     "RiverFish_FootprintsTriggerMode",
+    "RiverFish_CustomStop",
     "BazaarFish_CastStrategy",
     "Wood_SunHours",
     "Wood_HoldChopSeconds",
@@ -202,6 +228,9 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_EnableSprint",
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
+    "PondFish_CustomStop",
+    "CoastalPickup_AutoNavToCoast",
+    "Nav_AllowJump",
     # Phase H3：7 大日常任务切为 MaaFramework 声明式 Pipeline 后，对应选项的 pipeline_override 绑定目标同步升级
     "Mail_DeleteRead",
     "Events_MaxRounds",
@@ -225,9 +254,42 @@ EXPECTED_ADDED_OPTIONS = {
     "Fishing_UseKnockAudio",
     "CoastalFish_FootprintsPeriodicInterval",
     "CoastalFish_UseKnockAudio",
+    "CoastalFish_NavMode",
+    "CoastalFish_MapNavToStart",
+    "CoastalFish_CheckpointDensity",
+    "CoastalFish_MapNavTimeoutS",
+    "CoastalFish_InitStartPoint",
+    "RiverFish_CheckpointDensity",
+    "RiverFish_MapNavTimeoutS",
+    "PondFish_CheckpointDensity",
+    "PondFish_MapNavTimeoutS",
+    "CoastalPickup_CheckpointDensity",
+    "CoastalPickup_MapNavTimeoutS",
+    "Wood_CheckpointDensity",
+    "Wood_MapNavTimeoutS",
+    "Flower_CheckpointDensity",
+    "Flower_MapNavTimeoutS",
+    "Nav_CheckpointDensity",
+    "CoastalFish_RouteMaterial",
+    "CoastalFish_SunHours",
+    "CoastalFish_CustomHSV",
     "RiverFish_FootprintsPeriodicInterval",
     "RiverFish_UseKnockAudio",
+    "RiverFish_NavMode",
+    "RiverFish_MapNavToStart",
+    "RiverFish_InitStartPoint",
+    "RiverFish_RouteMaterial",
+    "RiverFish_SunHours",
+    "RiverFish_CustomHSV",
     "BazaarFish_UseKnockAudio",
+    "BazaarFish_CustomStop",
+    "BazaarFish_CustomStopLimits",
+    "CoastalPickup_NavMode",
+    "CoastalPickup_MapNavToStart",
+    "CoastalPickup_InitStartPoint",
+    "CoastalPickup_RouteMaterial",
+    "CoastalPickup_SunHours",
+    "CoastalPickup_CustomHSV",
     "Explore_EnableRhythmAudio",
     "RhythmChallenge_Rounds",
     "RhythmChallenge_Interval",
@@ -239,15 +301,23 @@ EXPECTED_ADDED_OPTIONS = {
     "Wood_OrchardFast",
     "Wood_LineWalk",
     "Wood_LowAnglePitchU",
+    "Wood_MapNavToStart",
+    "Wood_InitStartPoint",
     "PondFish_FootprintsPeriodicInterval",
     "PondFish_UseKnockAudio",
     "PondFish_FastBite",
     "PondFish_NnWhiteLineFastPath",
+    "PondFish_NavMode",
+    "PondFish_MapNavToStart",
+    "PondFish_InitStartPoint",
     "ShopBuy_AutoNavigate",
     "GlenSell_QuotaMode",
     "GlenSell_ExcludeUndonated",
     "GlenSell_ExcludeRadiant",
     "GlenSell_ReserveCount",
+    "Flower_NavMode",
+    "Flower_MapNavToStart",
+    "Flower_InitStartPoint",
     "Flower_PatrolOnly",
     "Flower_LineDetector",
     "Flower_HarvestSides",
@@ -353,16 +423,33 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 48, "groups": 8, "presets": 8, "options": 314})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 48, "groups": 8, "presets": 8, "options": 338})
 
-        # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
+        # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
         disk_presets = {p["name"]: p for p in self.disk_data["preset"]}
         self.assertEqual(list(disk_presets.keys()), list(base_presets.keys()))
-        for pname in ("DailyClaims", "CoastalPatrolAcceptance", "CoastalPickup", "ExplorationFull", "InlandLakeFishing"):
+        for pname in ("DailyClaims", "ExplorationFull"):
             self.assertEqual(disk_presets[pname], base_presets[pname], f"预设 {pname} 发生意外变更")
         self.assertEqual(disk_presets["FixedFishing"]["task"][0]["option"]["Fishing_UseKnockAudio"], "on")
-        self.assertEqual(disk_presets["CoastalFishing"]["task"][1]["option"]["CoastalFish_UseKnockAudio"], "on")
+        coastal_preset_opt = disk_presets["CoastalFishing"]["task"][1]["option"]
+        self.assertEqual(coastal_preset_opt["CoastalFish_UseKnockAudio"], "on")
+        self.assertEqual(coastal_preset_opt["CoastalFish_NavMode"], "coastal_visual")
+        self.assertEqual(coastal_preset_opt["CoastalFish_MapNavToStart"], "on")
+        self.assertEqual(coastal_preset_opt["CoastalFish_AutoNavToCoast"], "on")
+        self.assertNotIn("CoastalFish_UseMap", coastal_preset_opt)
+        self.assertNotIn("CoastalFish_UseCachedMap", coastal_preset_opt)
+        self.assertNotIn("CoastalFish_MaxCatches", coastal_preset_opt)
+        self.assertNotIn("CoastalFish_PatrolMinutes", coastal_preset_opt)
+        acc_preset_opt = disk_presets["CoastalPatrolAcceptance"]["task"][1]["option"]
+        self.assertEqual(acc_preset_opt["CoastalFish_MapNavToStart"], "off")
+        self.assertEqual(acc_preset_opt["CoastalFish_PatrolOnly"], "on")
+        self.assertNotIn("CoastalFish_PatrolMinutes", acc_preset_opt)
+        pond_preset_opt = disk_presets["InlandLakeFishing"]["task"][0]["option"]
+        self.assertEqual(pond_preset_opt["PondFish_NavMode"], "white_line")
+        self.assertEqual(pond_preset_opt["PondFish_MapNavToStart"], "off")
+        self.assertNotIn("PondFish_MaxCatches", pond_preset_opt)
+        self.assertNotIn("PondFish_PatrolMinutes", pond_preset_opt)
         wood_preset_opt = disk_presets["AutoWoodcutting"]["task"][0]["option"]
         self.assertEqual(wood_preset_opt["Wood_RouteStyle"], "white_line")
         self.assertEqual(wood_preset_opt["Wood_SunHours"], {"sunrise": "07:00", "sunset": "16:00"})
@@ -381,13 +468,13 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 314)
+        self.assertEqual(len(disk_opts), 338)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 244 个基线选项必须 100% 深度相等（其余已按 Phase H3/H4、鱼塘迁移与扩展日常拆分升级）
+        # 未变更基线选项必须 100% 深度相等
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 244)
+        self.assertEqual(len(unchanged_keys), len(base_opts) - len(EXPECTED_REMOVED_OPTIONS) - len(EXPECTED_MODIFIED_OPTIONS))
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 
@@ -776,12 +863,12 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "new",
                 None,
                 [
+                    "Flower_NavMode",
+                    "Flower_MapNavToStart",
                     "Flower_PatrolOnly",
-                    "Flower_LineDetector",
                     "Flower_HarvestSides",
                     "Flower_StepsPerStop",
                     "Flower_HoldPickupSeconds",
-                    "Flower_DeadEndMode",
                     "Flower_MaxTotalMinutes",
                     "Flower_AutoJump",
                 ],
@@ -806,18 +893,118 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 self.assertEqual(t["label"], expected_label)
             self.assertEqual(t.get("option", []), opts, f"新增任务 {tname} 选项列表不匹配")
 
-        # 校验全部 10 项迁移基线任务的选项升级（除白名单变更外其余字段与基线一致）
+        # 校验全部迁移基线任务的选项升级
         expected_migrated_deltas = {
             "PetitAlbumSync": ([], None),
             "PetitFixedFishing": (["Fishing_UseKnockAudio"], None),
-            "PetitCoastalFishing": (["CoastalFish_UseKnockAudio"], None),
-            "PetitRiverFishing": (["RiverFish_UseKnockAudio"], None),
-            "PetitInlandLakeFishing": (["PondFish_NnWhiteLineFastPath", "PondFish_UseKnockAudio", "PondFish_FastBite"], None),
-            "PetitBazaarBridgeFishing": (["BazaarFish_UseKnockAudio"], None),
+            "PetitCoastalFishing": (
+                None,
+                [
+                    "CoastalFish_NavMode",
+                    "CoastalFish_MapNavToStart",
+                    "CoastalFish_CustomStop",
+                    "CoastalFish_NoCatchStopMin",
+                    "CoastalFish_PatrolMode",
+                    "CoastalFish_PatrolOnly",
+                    "CoastalFish_ContinuousSprint",
+                    "CoastalFish_AutoJump",
+                    "CoastalFish_TargetQuality",
+                    "CoastalFish_CastStrategy",
+                    "CoastalFish_BiteTimeoutS",
+                    "CoastalFish_ReelTimeoutS",
+                    "CoastalFish_AutoEat",
+                    "CoastalFish_AutoClaimFootprints",
+                    "CoastalFish_OcrCatchName",
+                    "CoastalFish_RadiantScreenshot",
+                    "CoastalFish_GentleRedline",
+                    "CoastalFish_UseKnockAudio",
+                    "CoastalFish_UseOnnx",
+                    "CoastalFish_VisitUnstuck",
+                    "CoastalFish_VisitStarCode",
+                ],
+            ),
+            "PetitRiverFishing": (
+                None,
+                [
+                    "RiverFish_NavMode",
+                    "RiverFish_MapNavToStart",
+                    "RiverFish_CustomStop",
+                    "RiverFish_PatrolMode",
+                    "RiverFish_AutoJump",
+                    "RiverFish_CastStrategy",
+                    "RiverFish_BiteTimeoutS",
+                    "RiverFish_ReelTimeoutS",
+                    "RiverFish_AutoEat",
+                    "RiverFish_AutoClaimFootprints",
+                    "RiverFish_OcrCatchName",
+                    "RiverFish_RadiantScreenshot",
+                    "RiverFish_GentleRedline",
+                    "RiverFish_UseKnockAudio",
+                    "RiverFish_UseOnnx",
+                ],
+            ),
+            "PetitInlandLakeFishing": (
+                None,
+                [
+                    "PondFish_NavMode",
+                    "PondFish_MapNavToStart",
+                    "PondFish_CustomStop",
+                    "PondFish_EnableSprint",
+                    "PondFish_AutoJump",
+                    "PondFish_CastStrategy",
+                    "PondFish_TargetQuality",
+                    "PondFish_BiteTimeoutS",
+                    "PondFish_ReelTimeoutS",
+                    "PondFish_AutoEat",
+                    "PondFish_AutoClaimFootprints",
+                    "PondFish_OcrCatchName",
+                    "PondFish_RadiantScreenshot",
+                    "PondFish_GentleRedline",
+                    "PondFish_UseKnockAudio",
+                    "PondFish_FastBite",
+                    "PondFish_UseOnnx",
+                ],
+            ),
+            "PetitBazaarBridgeFishing": (
+                None,
+                [
+                    "BazaarFish_CustomStop",
+                    "BazaarFish_AvoidCompetition",
+                    "BazaarFish_CastStrategy",
+                    "BazaarFish_BiteTimeoutS",
+                    "BazaarFish_ReelTimeoutS",
+                    "BazaarFish_AutoEat",
+                    "BazaarFish_OcrCatchName",
+                    "BazaarFish_GentleRedline",
+                    "BazaarFish_UseKnockAudio",
+                    "BazaarFish_UseOnnx",
+                ],
+            ),
+            "PetitCoastalPickup": (
+                None,
+                [
+                    "CoastalPickup_NavMode",
+                    "CoastalPickup_MapNavToStart",
+                    "CoastalPickup_FilterMode",
+                    "CoastalPickup_BlockSnowball",
+                    "CoastalPickup_PatrolMode",
+                    "CoastalPickup_PatrolMinutes",
+                    "CoastalPickup_IntervalMinutes",
+                    "CoastalPickup_MaxCycles",
+                    "CoastalPickup_EnableTongs",
+                    "CoastalPickup_AutoEat",
+                    "CoastalPickup_VisitUnstuck",
+                    "CoastalPickup_VisitStarCode",
+                ],
+            ),
+            "PetitAutoBugCatch": (None, ["BugCatch_MaxCatches", "BugCatch_AutoEat", "BugCatch_MaxMinutes"]),
+            "PetitAutoTongs": (None, ["Tongs_MaxCatches", "Tongs_AutoEat", "Tongs_MaxMinutes"]),
+            "PetitAutoNavigate": (None, ["Nav_TargetType", "Nav_TargetName", "Nav_TimeoutS", "Nav_AllowSprint", "Nav_AllowJump", "Nav_CheckpointDensity"]),
+            "PetitNpcChat": (None, ["NpcChat_Target", "NpcChat_TargetName", "NpcChat_NavMode", "NpcChat_Rounds"]),
             "PetitExplorationAssist": (["Explore_EnableRhythmAudio"], None),
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
             "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
-            "PetitAutoWoodcutting": (None, ["Wood_RouteStyle"]),
+            "PetitAutoWoodcutting": (None, ["Wood_RouteStyle", "Wood_MapNavToStart"]),
         }
         for tname, (added_opts, exact_opts) in expected_migrated_deltas.items():
             cur = tasks_by_name[tname]
@@ -826,7 +1013,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
             self.assertEqual(cur["group"], [EXPECTED_GROUP_BY_TASK[tname]])
             if exact_opts is not None:
                 self.assertEqual(cur["option"], exact_opts)
-                self.assertEqual(cur["label"], "自动砍树")
+                if tname == "PetitAutoWoodcutting":
+                    self.assertEqual(cur["label"], "自动砍树")
             else:
                 for opt_name in added_opts:
                     self.assertIn(opt_name, cur["option"], f"迁移任务 {tname} 缺少 {opt_name}")

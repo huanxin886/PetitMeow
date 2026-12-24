@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.config
 
 import com.aliothmoon.maafw.domain.ConfiguredTask
+import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
@@ -79,10 +80,13 @@ class PondRoutePlanTest {
         assertTrue(definition.task("PetitRiverFishing") != null)
         for (hd in listOf(false, true)) {
             val p = parameters(plan(preset, hd))
+            assertEquals("white_line", p.getValue("nav_mode").jsonPrimitive.content)
             assertEquals("white_line", p.getValue("route_material").jsonPrimitive.content)
             assertEquals("07:00-16:00", p.getValue("sun_hours").jsonPrimitive.content)
             assertEquals("v034_classic", p.getValue("cast_strategy").jsonPrimitive.content)
-            assertEquals("20", p.getValue("max_catches").jsonPrimitive.content)
+            assertFalse("max_catches" in p)
+            assertFalse("patrol_minutes" in p)
+            assertEquals("false", p.getValue("custom_stop").jsonPrimitive.content)
             assertEquals("true", p.getValue("enable_sprint").jsonPrimitive.content)
             assertEquals("false", p.getValue("nn_white_line_fast_path").jsonPrimitive.content)
         }
@@ -106,9 +110,11 @@ class PondRoutePlanTest {
     @Test
     fun pondNnWhiteLineFastPathDefaultsOffAndWiresSwitchOnOff() {
         val defTask = checkNotNull(definition.task(pond))
+        assertTrue("Task $pond must bind PondFish_NavMode", "PondFish_NavMode" in defTask.optionNames)
+        val navModeOpt = definition.options["PondFish_NavMode"] as? OptionDefinition.Select
         assertTrue(
-            "Task $pond must bind PondFish_NnWhiteLineFastPath",
-            "PondFish_NnWhiteLineFastPath" in defTask.optionNames,
+            "PondFish_NavMode(white_line) must bind PondFish_NnWhiteLineFastPath",
+            navModeOpt?.cases?.firstOrNull { it.name == "white_line" }?.childOptionNames?.contains("PondFish_NnWhiteLineFastPath") == true,
         )
 
         val defaultParam = parameters(pondPlan(emptyMap(), hd = false))
@@ -127,18 +133,22 @@ class PondRoutePlanTest {
 
     @Test
     fun pondControlsReachOnlyTheNewActionIncludingSunHours() {
+        assertFalse("PondFish_MaxCatches" in definition.options)
+        assertFalse("PondFish_PatrolMinutes" in definition.options)
         for (strategy in listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")) {
             val p = parameters(pondPlan(mapOf(
                 "PondFish_CastStrategy" to OptionValue.SingleCase(strategy),
                 "PondFish_SunHours" to OptionValue.Inputs(mapOf("sun_hours" to "06:30-18:15")),
-                "PondFish_MaxCatches" to OptionValue.Inputs(mapOf("max_catches" to "6")),
+                "PondFish_CustomStop" to OptionValue.SingleCase("on"),
+                "PondFish_CustomStopLimits" to OptionValue.Inputs(mapOf("custom_target_catches" to "6")),
                 "PondFish_AutoEat" to OptionValue.SingleCase("off"),
                 "PondFish_UseOnnx" to OptionValue.SingleCase("off"),
                 "PondFish_TargetQuality" to OptionValue.SingleCase("golden"),
             ), hd = true))
             assertEquals(strategy, p.getValue("cast_strategy").jsonPrimitive.content)
             assertEquals("06:30-18:15", p.getValue("sun_hours").jsonPrimitive.content)
-            assertEquals("6", p.getValue("max_catches").jsonPrimitive.content)
+            assertEquals("true", p.getValue("custom_stop").jsonPrimitive.content)
+            assertEquals("6", p.getValue("custom_target_catches").jsonPrimitive.content)
             assertEquals("false", p.getValue("auto_eat").jsonPrimitive.content)
             assertEquals("false", p.getValue("use_onnx").jsonPrimitive.content)
             assertEquals("golden", p.getValue("target_quality").jsonPrimitive.content)

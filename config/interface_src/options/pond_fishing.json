@@ -1,0 +1,171 @@
+{
+  "PondFish_NavMode": {
+    "$kind": "select",
+    "label": "寻路方式",
+    "description": "自由切换鱼塘巡逻架构：白线/地砖沿线寻路（推荐，到开始点看到白线自动走上并停用地图寻路）或地图寻路巡逻。",
+    "node": "PetitInlandLakeFishing",
+    "param": "nav_mode",
+    "default_case": "white_line",
+    "cases": [
+      {
+        "name": "white_line",
+        "label": "白线 / 地砖寻路（推荐）",
+        "option": [
+          "PondFish_PatrolSource",
+          "PondFish_RouteMaterial",
+          "PondFish_LineModel",
+          "PondFish_NnWhiteLineFastPath",
+          "PondFish_SunHours"
+        ]
+      },
+      {
+        "name": "map_patrol",
+        "label": "地图寻路巡逻"
+      }
+    ]
+  },
+  "PondFish_MapNavToStart": {
+    "$use": "map_nav_to_start",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "case_options": {
+      "on": [
+        "PondFish_CheckpointDensity",
+        "PondFish_MapNavTimeoutS",
+        "PondFish_InitStartPoint"
+      ]
+    }
+  },
+  "PondFish_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitInlandLakeFishing"}
+  },
+  "PondFish_MapNavTimeoutS": {
+    "$use": "map_nav_timeout_s",
+    "$vars": {"node": "PetitInlandLakeFishing"}
+  },
+  "PondFish_InitStartPoint": {
+    "$use": "init_start_point",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    }
+  },
+  "PondFish_TargetQuality": {
+    "$use": "fishing_target_quality",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    }
+  },
+  "PondFish_EnableSprint": {
+    "$kind": "switch",
+    "label": "鱼塘巡逻直道疾跑",
+    "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认开启，配合弯前降速与直道航向门控防冲出岸线）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "enable_sprint",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭",
+      "开启（默认，直道自动疾跑）"
+    ]
+  },
+  "PondFish_PatrolSource": {
+    "$kind": "select",
+    "label": "巡逻路线来源",
+    "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」（连续 3 次丢岸自动回退白线，岸线恢复自动切回）；多段鱼塘围中央草地且有塘间岔路可选「分段环塘内岸」（无需白线，自动凸包修整凹岸与岔路恢复）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "patrol_source",
+    "default_case": "white_line",
+    "cases": [
+      {
+        "name": "white_line",
+        "label": "白线寻路（默认）"
+      },
+      {
+        "name": "white_line_legacy",
+        "label": "白线寻路（旧版）"
+      },
+      {
+        "name": "water_edge",
+        "label": "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）"
+      },
+      {
+        "name": "inner_bank",
+        "label": "分段环塘内岸（无需白线，自动处理塘间岔路）"
+      }
+    ]
+  },
+  "PondFish_FastBite": {
+    "$kind": "switch",
+    "label": "鱼塘快速咬钩识别",
+    "description": "开启后优先在浮漂周边 240×240 局部区域检索咬钩感叹号（每 0.20 秒回退一次全区扫描保底），并在调试日志中记录逐竿耗时，降低等咬延迟（默认关闭）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "fast_bite",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认）",
+      "开启（局部快检 + 逐竿耗时日志）"
+    ]
+  },
+  "PondFish_LineModel": {
+    "$kind": "select",
+    "label": "白线寻路模型",
+    "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "line_model",
+    "default_case": "v7",
+    "cases": [
+      {
+        "name": "v7",
+        "label": "多光照四类 v7（默认，480×288）"
+      },
+      {
+        "name": "v6",
+        "label": "四类经典 v6（480×288）"
+      },
+      {
+        "name": "v4",
+        "label": "三类轻量经典 v4（320×192，量化版）"
+      }
+    ]
+  },
+  "PondFish_NnWhiteLineFastPath": {
+    "$kind": "switch",
+    "label": "白线纯神经直通加速（低配防卡顿）",
+    "description": "默认关闭：全时段使用完整 CV+神经融合白线掩膜与同帧缓存，拐角稳定性最高；低配设备若巡逻掉帧卡顿可开启，直道优先走纯神经白线直通省去每帧 CV 掩膜合并（拐角或失锁时仍自动补跑融合）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "nn_white_line_fast_path",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认，完整融合最稳）",
+      "开启（低配直道纯神经加速）"
+    ]
+  },
+  "PondFish_RouteMaterial": {
+    "$use": "route_material_select",
+    "$vars": {
+      "node": "PetitInlandLakeFishing",
+      "prefix": "PondFish"
+    },
+    "label": "鱼塘路线",
+    "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选路面的中线。请保持铺路连续且宽度稳定，不要分叉。混合路面允许沿途切换材质。"
+  },
+  "PondFish_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "description": "日出–日落，用于补偿鱼塘白线在夜间、清晨和黄昏的颜色变化；与手机时区无关。"
+  },
+  "PondFish_CustomHSV": {
+    "$use": "custom_hsv_input",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    }
+  }
+}

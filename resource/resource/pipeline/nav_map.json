@@ -45,6 +45,10 @@
     "action": "Custom",
     "custom_action": "PetitAutoWoodcutting",
     "custom_action_param": {
+      "map_nav_to_start": false,
+      "map_checkpoint_density": "medium",
+      "map_nav_timeout_s": 90,
+      "init_start_point": false,
       "species_mode": "all",
       "route_style": "white_line",
       "low_angle_pitch_u": 0.55,
@@ -71,6 +75,11 @@
     "action": "Custom",
     "custom_action": "PetitAutoFlowerPicking",
     "custom_action_param": {
+      "nav_mode": "white_line",
+      "map_nav_to_start": false,
+      "map_checkpoint_density": "medium",
+      "map_nav_timeout_s": 90,
+      "init_start_point": false,
       "line_detector": "ai",
       "harvest_sides": "both",
       "patrol_only": false,

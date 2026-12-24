@@ -448,7 +448,16 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(param != nullptr && param->is_object());
     EXPECT_TRUE(param->find("patrol_only") != nullptr && param->find("patrol_only")->is_bool());
     EXPECT_FALSE(param->find("patrol_only")->as_bool(true));
-    EXPECT_TRUE(param->find("use_map")->as_bool(false));
+    EXPECT_TRUE(param->find("map_nav_to_start") != nullptr && param->find("map_nav_to_start")->is_bool());
+    EXPECT_TRUE(param->find("map_nav_to_start")->as_bool(false));
+    EXPECT_TRUE(param->find("init_start_point") != nullptr && param->find("init_start_point")->is_bool());
+    EXPECT_FALSE(param->find("init_start_point")->as_bool(true));
+    EXPECT_TRUE(param->find("nav_mode") != nullptr && param->find("nav_mode")->is_string());
+    EXPECT_EQ(param->find("nav_mode")->as_string(), std::string("coastal_visual"));
+    EXPECT_TRUE(param->find("use_map") == nullptr);
+    EXPECT_TRUE(param->find("use_cached_map") == nullptr);
+    EXPECT_TRUE(param->find("max_catches") == nullptr);
+    EXPECT_TRUE(param->find("patrol_minutes") == nullptr);
     EXPECT_TRUE(param->find("continuous_sprint") != nullptr && param->find("continuous_sprint")->is_bool());
     EXPECT_TRUE(param->find("continuous_sprint")->as_bool(false));
 
@@ -460,23 +469,43 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(opt_po != nullptr && opt_po->is_object());
     EXPECT_EQ(opt_po->find("default_case")->as_string(), std::string("off"));
 
-    const JsonValue* opt_um = options->find("CoastalFish_UseMap");
-    EXPECT_TRUE(opt_um != nullptr && opt_um->is_object());
-    EXPECT_EQ(opt_um->find("default_case")->as_string(), std::string("on"));
-    const JsonValue* um_cases = opt_um->find("cases");
-    EXPECT_TRUE(um_cases != nullptr && um_cases->is_array());
+    // 验证已移除旧地图开关与旧停止条件选项，替换为统一「启用地图寻路到开始点」及其子配置。
+    EXPECT_TRUE(options->find("CoastalFish_UseMap") == nullptr);
+    EXPECT_TRUE(options->find("CoastalFish_UseCachedMap") == nullptr);
+    EXPECT_TRUE(options->find("CoastalFish_MaxCatches") == nullptr);
+    EXPECT_TRUE(options->find("CoastalFish_PatrolMinutes") == nullptr);
+
+    const JsonValue* opt_mn = options->find("CoastalFish_MapNavToStart");
+    EXPECT_TRUE(opt_mn != nullptr && opt_mn->is_object());
+    EXPECT_EQ(opt_mn->find("default_case")->as_string(), std::string("on"));
+    const JsonValue* mn_cases = opt_mn->find("cases");
+    EXPECT_TRUE(mn_cases != nullptr && mn_cases->is_array());
     bool found_off_false = false;
-    for (const auto& c : um_cases->as_array()) {
-        if (c.find("name")->as_string() == "off") {
+    bool found_on_children = false;
+    for (const auto& c : mn_cases->as_array()) {
+        const std::string cname = c.find("name") ? c.find("name")->as_string() : std::string{};
+        if (cname == "off") {
             const JsonValue* po = c.find("pipeline_override");
             const JsonValue* node = po ? po->find("PetitCoastalFishing") : nullptr;
             const JsonValue* cp = node ? node->find("custom_action_param") : nullptr;
-            if (cp && cp->find("use_map") && !cp->find("use_map")->as_bool(true)) {
+            if (cp && cp->find("map_nav_to_start") && !cp->find("map_nav_to_start")->as_bool(true)) {
                 found_off_false = true;
             }
+        } else if (cname == "on") {
+            const JsonValue* child_opts = c.find("option");
+            bool has_auto_coast = false;
+            bool has_init_sp = false;
+            if (child_opts && child_opts->is_array()) {
+                for (const auto& co : child_opts->as_array()) {
+                    if (co.as_string() == "CoastalFish_AutoNavToCoast") has_auto_coast = true;
+                    if (co.as_string() == "CoastalFish_InitStartPoint") has_init_sp = true;
+                }
+            }
+            found_on_children = has_auto_coast && has_init_sp;
         }
     }
     EXPECT_TRUE(found_off_false);
+    EXPECT_TRUE(found_on_children);
 
     const JsonValue* opt_cs = options->find("CoastalFish_ContinuousSprint");
     EXPECT_TRUE(opt_cs != nullptr && opt_cs->is_object());
@@ -519,15 +548,23 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
                     const JsonValue* topt = tk.find("option");
                     EXPECT_TRUE(topt != nullptr && topt->is_object());
                     if (pname == "CoastalFishing") {
+                        EXPECT_TRUE(topt->find("CoastalFish_PatrolOnly") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("off"));
-                        EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("on"));
+                        EXPECT_TRUE(topt->find("CoastalFish_MapNavToStart") != nullptr);
+                        EXPECT_EQ(topt->find("CoastalFish_MapNavToStart")->as_string(), std::string("on"));
+                        EXPECT_TRUE(topt->find("CoastalFish_ContinuousSprint") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("smart"));
                         saw_coastal_preset_locked = true;
                     } else if (pname == "CoastalPatrolAcceptance") {
+                        EXPECT_TRUE(topt->find("CoastalFish_PatrolOnly") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("on"));
-                        EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("off"));
+                        EXPECT_TRUE(topt->find("CoastalFish_MapNavToStart") != nullptr);
+                        EXPECT_EQ(topt->find("CoastalFish_MapNavToStart")->as_string(), std::string("off"));
+                        EXPECT_TRUE(topt->find("CoastalFish_ContinuousSprint") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("smart"));
+                        EXPECT_TRUE(topt->find("CoastalFish_AutoClaimFootprints") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_AutoClaimFootprints")->as_string(), std::string("off"));
+                        EXPECT_TRUE(topt->find("CoastalFish_AutoEat") != nullptr);
                         EXPECT_EQ(topt->find("CoastalFish_AutoEat")->as_string(), std::string("off"));
                         saw_acceptance_preset = true;
                     }

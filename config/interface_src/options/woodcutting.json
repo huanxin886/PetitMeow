@@ -212,5 +212,32 @@
     },
     "label": "饥饿值为 0 时自动吃食物",
     "description": "检测到饥饿归零或低体力提示时自动进食；无可用食物时安全停机。"
+  },
+  "Wood_MapNavToStart": {
+    "$use": "map_nav_to_start",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    },
+    "case_options": {
+      "on": [
+        "Wood_CheckpointDensity",
+        "Wood_MapNavTimeoutS",
+        "Wood_InitStartPoint"
+      ]
+    }
+  },
+  "Wood_CheckpointDensity": {
+    "$use": "map_checkpoint_density",
+    "$vars": {"node": "PetitAutoWoodcutting"}
+  },
+  "Wood_MapNavTimeoutS": {
+    "$use": "map_nav_timeout_s",
+    "$vars": {"node": "PetitAutoWoodcutting"}
+  },
+  "Wood_InitStartPoint": {
+    "$use": "init_start_point",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    }
   }
 }

@@ -561,13 +561,6 @@
       }
     ]
   },
-  "NpcChat_UseCachedMap": {
-    "$use": "use_cached_map",
-    "$vars": {
-      "node": "PetitNpcChat"
-    },
-    "description": "寻找友邻时优先复用当前岛屿离线导航图与通行栅格规划路径；无缓存时自动静默降级为纯视觉寻路。"
-  },
   "Meteor_Types": {
     "$kind": "select",
     "label": "流星类型",

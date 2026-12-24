@@ -134,7 +134,7 @@
   {
     "name": "CoastalFishing",
     "label": "海岸巡逻海钓",
-    "description": "支持从岛上任意位置一键开钓（默认 20 条、15 分钟往返巡逻）：不在海边时先自动寻路前往海岸，再以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "description": "支持从岛上任意位置一键开钓：启用地图寻路到开始点（含子配置自动寻路到海边），抵达海岸后立即停止地图寻路并切回 2D 等高线纯追踪与多光照水域分割巡钓，也可自由切换地图寻路或白线/地砖模式；默认不限条数与时长（可在「自定义停止条件」中设置）。",
     "controller": [
       "petit_android"
     ],
@@ -156,13 +156,14 @@
         "name": "PetitCoastalFishing",
         "enabled": true,
         "option": {
+          "CoastalFish_NavMode": "coastal_visual",
+          "CoastalFish_MapNavToStart": "on",
+          "CoastalFish_AutoNavToCoast": "on",
+          "CoastalFish_InitStartPoint": "off",
           "CoastalFish_PatrolMode": "loop",
           "CoastalFish_PatrolOnly": "off",
-          "CoastalFish_UseMap": "on",
           "CoastalFish_ContinuousSprint": "smart",
           "CoastalFish_ShoreMode": "contour_2d",
-          "CoastalFish_AutoNavToCoast": "on",
-          "CoastalFish_UseCachedMap": "on",
           "CoastalFish_TargetQuality": "all",
           "CoastalFish_CastStrategy": "v034_classic",
           "CoastalFish_AutoEat": "on",
@@ -186,7 +187,7 @@
   {
     "name": "CoastalPatrolAcceptance",
     "label": "纯海岸巡逻验收（零开图不钓鱼）",
-    "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭大地图定位与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
+    "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭地图寻路到开始点与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
     "controller": [
       "petit_android"
     ],
@@ -208,16 +209,12 @@
         "name": "PetitCoastalFishing",
         "enabled": true,
         "option": {
-          "CoastalFish_PatrolMinutes": {
-            "patrol_minutes": "15"
-          },
+          "CoastalFish_NavMode": "coastal_visual",
+          "CoastalFish_MapNavToStart": "off",
           "CoastalFish_PatrolMode": "loop",
           "CoastalFish_PatrolOnly": "on",
-          "CoastalFish_UseMap": "off",
           "CoastalFish_ContinuousSprint": "smart",
           "CoastalFish_ShoreMode": "contour_2d",
-          "CoastalFish_AutoNavToCoast": "off",
-          "CoastalFish_UseCachedMap": "off",
           "CoastalFish_AutoEat": "off",
           "CoastalFish_AutoClaimFootprints": "off",
           "CoastalFish_UseOnnx": "on"
@@ -237,7 +234,7 @@
   {
     "name": "CoastalPickup",
     "label": "定时自动赶海",
-    "description": "默认沿沙滩往返巡逻 5 分钟（不在海边时先自动寻路前往海岸），仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海（默认 1 轮，可按需调大循环轮数与 30 分钟间隔）。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "description": "默认沿沙滩往返巡逻 5 分钟（启用地图寻路到开始点并在不在海边时优先自动寻路到海边，到点后停用地图寻路），仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海。",
     "controller": [
       "petit_android"
     ],
@@ -246,11 +243,13 @@
         "name": "PetitCoastalPickup",
         "enabled": true,
         "option": {
+          "CoastalPickup_NavMode": "coastal_visual",
+          "CoastalPickup_MapNavToStart": "on",
+          "CoastalPickup_AutoNavToCoast": "on",
+          "CoastalPickup_InitStartPoint": "off",
           "CoastalPickup_FilterMode": "shell_coral",
           "CoastalPickup_BlockSnowball": "on",
           "CoastalPickup_PatrolMode": "loop",
-          "CoastalPickup_AutoNavToCoast": "on",
-          "CoastalPickup_UseCachedMap": "on",
           "CoastalPickup_PatrolMinutes": {
             "patrol_minutes": "5"
           },
@@ -357,7 +356,7 @@
   {
     "name": "InlandLakeFishing",
     "label": "鱼塘沿线钓鱼",
-    "description": "可选白线或铺路，沿鱼塘岸线找鱼、抛竿与收线。默认白线，15 分钟或 20 条停止。",
+    "description": "可选白线/地砖或地图寻路，支持开启「启用地图寻路到开始点」自动走到鱼塘白线起点后切入沿线钓鱼；默认不限条数与时长（可在「自定义停止条件」中设置）。",
     "controller": [
       "petit_android"
     ],
@@ -366,13 +365,9 @@
         "name": "PetitInlandLakeFishing",
         "enabled": true,
         "option": {
+          "PondFish_NavMode": "white_line",
+          "PondFish_MapNavToStart": "off",
           "PondFish_CastStrategy": "v034_classic",
-          "PondFish_MaxCatches": {
-            "max_catches": "20"
-          },
-          "PondFish_PatrolMinutes": {
-            "patrol_minutes": "15"
-          },
           "PondFish_RouteMaterial": "white_line",
           "PondFish_SunHours": {
             "sun_hours": "07:00-16:00"

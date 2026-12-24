@@ -285,8 +285,7 @@
       "NpcChat_Target",
       "NpcChat_TargetName",
       "NpcChat_NavMode",
-      "NpcChat_Rounds",
-      "NpcChat_UseCachedMap"
+      "NpcChat_Rounds"
     ]
   }
 ]

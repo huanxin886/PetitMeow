@@ -396,21 +396,27 @@ class GameServerSelectorAndWhitelistTest {
         val def = (loaded as ProjectLoadResult.Ready).definition
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
 
+        // 旧的目标钓获数量、最长巡逻时间、使用地图导航与使用离线缓存岛屿地图导航选项已清理删除。
+        assertFalse("CoastalFish_MaxCatches" in def.options)
+        assertFalse("CoastalFish_PatrolMinutes" in def.options)
+        assertFalse("CoastalFish_UseMap" in def.options)
+        assertFalse("CoastalFish_UseCachedMap" in def.options)
+        assertTrue("CoastalFish_MapNavToStart" in def.options)
+        assertTrue("CoastalFish_InitStartPoint" in def.options)
+        assertTrue("CoastalFish_AutoNavToCoast" in def.options)
+
         val preset = def.templates.single { it.name == "CoastalFishing" }
         val description = preset.description.orEmpty()
         assertTrue(
-            "CoastalFishing preset description should advertise 20 catches / 15 minutes",
-            description.contains("20") && description.contains("15"),
+            "CoastalFishing preset description should describe start-point map nav & custom stop",
+            description.contains("开始点") && description.contains("自定义停止条件"),
         )
         val presetTask = preset.tasks.single { it.taskName == "PetitCoastalFishing" }
-        assertFalse(
-            "CoastalFishing preset must not override CoastalFish_MaxCatches away from default 20",
-            "CoastalFish_MaxCatches" in presetTask.optionValues,
-        )
-        assertFalse(
-            "CoastalFishing preset must not override CoastalFish_PatrolMinutes away from default 15",
-            "CoastalFish_PatrolMinutes" in presetTask.optionValues,
-        )
+        assertFalse("CoastalFish_MaxCatches" in presetTask.optionValues)
+        assertFalse("CoastalFish_PatrolMinutes" in presetTask.optionValues)
+        assertEquals(OptionValue.SingleCase("on"), presetTask.optionValues["CoastalFish_MapNavToStart"])
+        assertEquals(OptionValue.SingleCase("on"), presetTask.optionValues["CoastalFish_AutoNavToCoast"])
+        assertEquals(OptionValue.SingleCase("off"), presetTask.optionValues["CoastalFish_InitStartPoint"])
 
         val created = ConfigurationResolver.createFromTemplate(def, "CoastalFishing")
         assertTrue("CoastalFishing preset should instantiate cleanly", created != null)
@@ -427,11 +433,17 @@ class GameServerSelectorAndWhitelistTest {
             entryNode = coastalItem.entry,
             mergedOverrides = coastalItem.pipelineOverrides,
         )!!
-        assertEquals("20", effective["max_catches"]!!.jsonPrimitive.content)
-        assertEquals("15", effective["patrol_minutes"]!!.jsonPrimitive.content)
+        assertFalse("max_catches" in effective)
+        assertFalse("patrol_minutes" in effective)
+        assertEquals("true", effective["map_nav_to_start"]!!.jsonPrimitive.content)
+        assertEquals("true", effective["auto_nav_to_coast"]!!.jsonPrimitive.content)
+        assertEquals("false", effective["init_start_point"]!!.jsonPrimitive.content)
         assertEquals("5", effective["no_catch_stop_minutes"]!!.jsonPrimitive.content)
         val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(coastalItem.entry, effective)
         assertTrue("Expected Valid S1 config for PetitCoastalFishing, got $normalized", normalized is PiNormalizedConfigResult.Valid)
+        val valid = normalized as PiNormalizedConfigResult.Valid
+        assertEquals("0", valid.normalizedExpected["effective_max_catches"]!!.jsonPrimitive.content)
+        assertEquals("86400", valid.normalizedExpected["effective_patrol_seconds"]!!.jsonPrimitive.content)
     }
 
     @Test
