@@ -462,7 +462,12 @@ object PrivilegedCoroutineGuard {
     private fun resolveCurrentPid(): Int {
         val androidPid = runCatching { Process.myPid() }.getOrDefault(0)
         if (androidPid > 0) return androidPid
-        return runCatching { ProcessHandle.current().pid().toInt() }.getOrDefault(0)
+        // 宿主机 JVM 单测回退读取 PID；反射调用避免 Android Release R8 报 Missing class java.lang.ProcessHandle
+        return runCatching {
+            val handleClass = Class.forName("java.lang.ProcessHandle")
+            val current = handleClass.getMethod("current").invoke(null)
+            (handleClass.getMethod("pid").invoke(current) as? Number)?.toInt() ?: 0
+        }.getOrDefault(0)
     }
 
     private fun safeLogError(message: String, throwable: Throwable) {
