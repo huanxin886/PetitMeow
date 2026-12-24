@@ -124,10 +124,10 @@
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
       "role": "fish_shadow_detector_int8",
       "required": false,
-      "size": 3400220,
-      "sha256": "4d6f03eb1af1607b586d5980dcb21877ed8e6a2f83f01af0c639c924f16d7a11",
+      "size": 3973469,
+      "sha256": "ddfe1450c522deaea24ad791cc4884b9882be2d3fdfc3cb3df5997bddedc73b4",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of bpp_fishing_v5 6-class 960x640 detector (opset 13, XNNPACK-native)"
+      "source": "static QDQ INT8 quantization of upstream fish_det.onnx PR #1339 (640x384 2-class, clean opset 13)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",

@@ -569,6 +569,8 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
     OrtSession s1;
     EXPECT_TRUE(s1.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_EQ(s1.active_ep(), ActiveExecutionProvider::Cpu);
+    EXPECT_FALSE(s1.using_xnnpack());
     std::size_t ort_files = 0;
     fs::path created_cache;
     for (const auto& entry : fs::directory_iterator(cache_dir)) {
@@ -637,12 +639,11 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     OrtSession s3;
     EXPECT_TRUE(s3.load_result(reticle_path, 2, InferenceEp::Auto).ok());
 
-    // 全套 9 个 S8S8 *_int8.onnx 均须通过 should_use_xnnpack_for_model，且多核 Auto 下 auto_budget_aware 自动选用 S8S8。
+    // 8 个 S8S8 *_int8.onnx 均须保留 s8s8 标记并通过探针，且多核 Auto 下 auto_budget_aware 自动选用 S8S8（fish_det_int8 保持 640x384 #1339 INT8）。
     const std::vector<fs::path> all_s8s8 = {
         repo_res / "model/coastal/coastal_seg_int8.onnx",
         repo_res / "model/coastal/beach_seg_int8.onnx",
         repo_res / "model/coastal/reticle_cls_int8.onnx",
-        repo_res / "model/detect/fishing/fish_det_int8.onnx",
         repo_res / "model/detect/beachcombing/beachcombing_det_int8.onnx",
         repo_res / "model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
         repo_res / "model/inland/inland_seg_v7_int8.onnx",

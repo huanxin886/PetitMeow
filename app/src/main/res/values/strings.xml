@@ -2438,7 +2438,7 @@
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
     <string name="settings_ai_inference_desc">按当前已安装资源包与 overrides/ 实际包含的模型变体动态开放精度切换，缺失时自动回退默认版本</string>
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自动模式优先使用 XNNPACK（含 Arm KleidiAI 加速），旧版 U8S8 量化模型或不兼容时自动走 CPU；CPU 模式全程仅使用 CPU</string>
+    <string name="settings_ai_ep_desc">自动模式默认选用低发热、关闭忙等自旋的原生 CPU 推理后端，兼顾速度与 3D 游戏并发稳定性；CPU 模式固定仅使用 CPU</string>
     <string name="settings_ai_ep_auto">自动（推荐·默认）</string>
     <string name="settings_ai_ep_cpu">CPU（稳定兼容）</string>
     <string name="settings_ai_threads_title">推理线程上限</string>

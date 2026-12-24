@@ -2452,7 +2452,7 @@
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_ep_title">Inference</string>
-    <string name="settings_ai_ep_desc">Auto mode prefers XNNPACK (with Arm KleidiAI acceleration), automatically using CPU for legacy U8S8 quantized models or when unavailable; CPU mode uses CPU only</string>
+    <string name="settings_ai_ep_desc">Auto mode defaults to the low-heat, non-spinning native CPU backend to stay smooth alongside 3D games; CPU mode always uses CPU only</string>
     <string name="settings_ai_ep_auto">Auto (Recommended, Default)</string>
     <string name="settings_ai_ep_cpu">CPU (Stable Compatibility)</string>
     <string name="settings_ai_threads_title">Inference Thread Cap</string>

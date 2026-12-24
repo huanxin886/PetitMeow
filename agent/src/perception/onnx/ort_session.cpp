@@ -267,8 +267,15 @@ void close_unused_lib_handle(void* handle, bool owns_handle) noexcept {
 }
 
 bool is_xnnpack_disabled_by_env() noexcept {
-    const char* v = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
-    return v != nullptr && std::strcmp(v, "1") == 0;
+    // Android 下 XNNPACK 内部 pthreadpool 硬编码 10 万次忙等自旋，会绕过 allow_spinning=0
+    // 并与前台 3D 游戏争抢大核引发热降频；默认走纯 CPU EP，仅在显式配置 PETIT_ORT_ENABLE_XNNPACK=1
+    // 且未设置 PETIT_ORT_DISABLE_XNNPACK=1 时才开启实验性 XNNPACK 路径。
+    if (const char* dis = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
+        dis != nullptr && std::strcmp(dis, "1") == 0) {
+        return true;
+    }
+    const char* en = std::getenv("PETIT_ORT_ENABLE_XNNPACK");
+    return !(en != nullptr && std::strcmp(en, "1") == 0);
 }
 
 std::string sanitize_cache_token(std::string_view raw) {

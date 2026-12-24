@@ -256,7 +256,7 @@ data class AppSettings(
 
     /**
      * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
-     * `"auto"`（默认：按 XNNPACK → CPU 自动选优）/ `"cpu"`（稳定兼容，仅使用 CPU）；
+     * `"auto"`（默认：低发热防自旋原生 CPU 后端）/ `"cpu"`（稳定兼容，仅使用 CPU）；
      * 历史配置 `"nnapi"` / `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
     @PrefKey(default = "auto")

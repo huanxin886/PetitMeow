@@ -3236,7 +3236,7 @@
 
     <!-- 推理計算後端 (M2) -->
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自動模式優先使用 XNNPACK（含 Arm KleidiAI 加速），舊版 U8S8 量化模型或不相容時自動改走 CPU；CPU 模式全程僅使用 CPU</string>
+    <string name="settings_ai_ep_desc">自動模式預設選用低發熱、關閉忙等自旋的原生 CPU 推理後端，兼顧速度與 3D 遊戲併發穩定性；CPU 模式固定僅使用 CPU</string>
     <string name="settings_ai_ep_auto">自動（推薦·預設）</string>
     <string name="settings_ai_ep_cpu">CPU（穩定相容）</string>
 
