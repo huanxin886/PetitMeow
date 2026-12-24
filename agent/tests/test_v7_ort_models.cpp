@@ -417,6 +417,36 @@ PETIT_TEST(V7FishLetterboxAndDecodeNms) {
     EXPECT_EQ(all6.aim_rings[0].raw_class_id, petit::kBppFishClassAimSolid);
     EXPECT_NEAR(all6.aim_rings[0].score, 0.96, 1e-5);
 
+    // 同锚点被禁用高分类（如 bobber=0.85, thr=2.0）不得掩盖合法目标类（aim_ring_solid=0.65 / single_shadow=0.72）。
+    {
+        constexpr int kNOverlap = 2;
+        std::vector<float> raw_ov(10u * kNOverlap, 0.0f);
+        auto set_box = [&](int idx, float cx, float cy, float bw, float bh) {
+            raw_ov[0 * kNOverlap + idx] = cx;
+            raw_ov[1 * kNOverlap + idx] = cy;
+            raw_ov[2 * kNOverlap + idx] = bw;
+            raw_ov[3 * kNOverlap + idx] = bh;
+        };
+        set_box(0, 420.0f, 240.0f, 40.0f, 40.0f);
+        raw_ov[(4 + petit::kBppFishClassBobber) * kNOverlap + 0] = 0.85f;
+        raw_ov[(4 + petit::kBppFishClassAimSolid) * kNOverlap + 0] = 0.65f;
+        set_box(1, 700.0f, 360.0f, 52.0f, 26.0f);
+        raw_ov[(4 + petit::kBppFishClassBobber) * kNOverlap + 1] = 0.85f;
+        raw_ov[(4 + petit::kBppFishClassSingle) * kNOverlap + 1] = 0.72f;
+
+        const auto aim_only = petit::FishDetectorOnnx::decode_all_classes(
+            raw_ov.data(), {1, 10, kNOverlap}, meta960, 2.0, 2.0, 2.0, 0.40, 0.45);
+        EXPECT_EQ(aim_only.aim_rings.size(), std::size_t{1});
+        EXPECT_EQ(aim_only.aim_rings[0].raw_class_id, petit::kBppFishClassAimSolid);
+        EXPECT_NEAR(aim_only.aim_rings[0].score, 0.65, 1e-5);
+
+        const auto fish_only = petit::FishDetectorOnnx::decode_output(
+            raw_ov.data(), {1, 10, kNOverlap}, meta960, 0.25, 0.20, 0.45);
+        EXPECT_EQ(fish_only.size(), std::size_t{1});
+        EXPECT_EQ(fish_only[0].raw_class_id, petit::kBppFishClassSingle);
+        EXPECT_NEAR(fish_only[0].score, 0.72, 1e-5);
+    }
+
     // 2 类旧模型 decode_all_classes 必须保持 is_multiclass_6==false 且辅助向量为空。
     const auto all2 = petit::FishDetectorOnnx::decode_all_classes(
         raw.data(), {1, 6, kN}, meta720, 0.20, 0.26, 0.35, 0.35, 0.45);

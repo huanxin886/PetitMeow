@@ -173,9 +173,10 @@ BeachTargetPlan evaluate_beachcombing_frame_throttled(const ImageView& frame_bgr
         struct CropCandidate {
             std::size_t index = 0;
             bool hazard_priority = false;
-            double dist_px = 0.0;
+            int dist_bucket = 0;
             float uncertainty = 0.0f;
         };
+        const double dist_bucket_px = std::max(1.0, 24.0 * frame_s);
         std::vector<CropCandidate> candidates;
         for (std::size_t i = 0; i < raw_dets.size(); ++i) {
             const BeachDetection& d = raw_dets[i];
@@ -195,18 +196,23 @@ BeachTargetPlan evaluate_beachcombing_frame_throttled(const ImageView& frame_bgr
             if (!opts.force_crop_verify && !has_warn && !in_warn_radius && d.confidence >= kCropSkipHighConf) {
                 continue;
             }
+            const double safe_dist = std::isfinite(dist_px) ? std::max(0.0, dist_px) : 1e9;
+            const int dist_bucket = static_cast<int>(std::floor(safe_dist / dist_bucket_px));
+            const float raw_unc = std::abs(d.confidence - opts.lobster_crop_verified_conf);
+            const float safe_unc = std::isfinite(raw_unc) ? raw_unc : 1e9f;
             candidates.push_back(CropCandidate{
                 i,
                 has_warn || in_warn_radius,
-                dist_px,
-                std::abs(d.confidence - opts.lobster_crop_verified_conf)});
+                dist_bucket,
+                safe_unc});
         }
 
+        // 严格弱序：按 (hazard_priority desc, 24px 离散距离桶 asc, uncertainty asc, index asc) 排序，杜绝容差环 UB。
         std::stable_sort(candidates.begin(), candidates.end(),
-                         [frame_s](const CropCandidate& a, const CropCandidate& b) {
+                         [](const CropCandidate& a, const CropCandidate& b) {
                              if (a.hazard_priority != b.hazard_priority) return a.hazard_priority;
-                             if (std::abs(a.dist_px - b.dist_px) > 24.0 * frame_s) return a.dist_px < b.dist_px;
-                             if (std::abs(a.uncertainty - b.uncertainty) > 1e-4f) return a.uncertainty < b.uncertainty;
+                             if (a.dist_bucket != b.dist_bucket) return a.dist_bucket < b.dist_bucket;
+                             if (a.uncertainty != b.uncertainty) return a.uncertainty < b.uncertainty;
                              return a.index < b.index;
                          });
 

@@ -706,11 +706,9 @@ std::vector<YoloBox> decode_yolo_ultralytics(const float* raw_output,
         num_classes = static_cast<std::size_t>(expected_classes);
     }
 
-    float min_conf = default_conf;
-    for (float c : per_class_conf) {
-        if (c < min_conf) {
-            min_conf = c;
-        }
+    std::vector<float> class_thr(num_classes, default_conf);
+    for (std::size_t c = 0; c < std::min(num_classes, per_class_conf.size()); ++c) {
+        class_thr[c] = per_class_conf[c];
     }
 
     const double inv_scale = 1.0 / geom.scale;
@@ -763,35 +761,38 @@ std::vector<YoloBox> decode_yolo_ultralytics(const float* raw_output,
         if (num_classes == 2u) {
             const float* c0 = p_cls_base;
             const float* c1 = p_cls_base + num_anchors;
+            const float t0 = class_thr[0];
+            const float t1 = class_thr[1];
             for (std::size_t i = 0; i < num_anchors; ++i) {
                 const float s0 = c0[i];
                 const float s1 = c1[i];
                 int best_cls = -1;
                 float best_sc = -1.0f;
-                if (std::isfinite(s0) && s0 > best_sc) {
+                if (std::isfinite(s0) && s0 >= t0 && s0 > best_sc) {
                     best_sc = s0;
                     best_cls = 0;
                 }
-                if (std::isfinite(s1) && s1 > best_sc) {
+                if (std::isfinite(s1) && s1 >= t1 && s1 > best_sc) {
                     best_sc = s1;
                     best_cls = 1;
                 }
-                if (best_cls >= 0 && best_sc >= min_conf) {
+                if (best_cls >= 0) {
                     push_if_valid(p_cx[i], p_cy[i], p_bw[i], p_bh[i], best_sc, best_cls);
                 }
             }
         } else {
+            // 先按逐类阈值过滤再取 argmax，防止被禁用的高分类别（如 thr=2.0 的 bobber）掩盖同锚点合法目标类。
             for (std::size_t i = 0; i < num_anchors; ++i) {
                 int best_cls = -1;
                 float best_sc = -1.0f;
                 for (std::size_t c = 0; c < num_classes; ++c) {
                     const float s = p_cls_base[c * num_anchors + i];
-                    if (std::isfinite(s) && s > best_sc) {
+                    if (std::isfinite(s) && s >= class_thr[c] && s > best_sc) {
                         best_sc = s;
                         best_cls = static_cast<int>(c);
                     }
                 }
-                if (best_cls >= 0 && best_sc >= min_conf) {
+                if (best_cls >= 0) {
                     push_if_valid(p_cx[i], p_cy[i], p_bw[i], p_bh[i], best_sc, best_cls);
                 }
             }
@@ -803,12 +804,12 @@ std::vector<YoloBox> decode_yolo_ultralytics(const float* raw_output,
             float best_sc = -1.0f;
             for (std::size_t c = 0; c < num_classes; ++c) {
                 const float s = row[4u + c];
-                if (std::isfinite(s) && s > best_sc) {
+                if (std::isfinite(s) && s >= class_thr[c] && s > best_sc) {
                     best_sc = s;
                     best_cls = static_cast<int>(c);
                 }
             }
-            if (best_cls >= 0 && best_sc >= min_conf) {
+            if (best_cls >= 0) {
                 push_if_valid(row[0], row[1], row[2], row[3], best_sc, best_cls);
             }
         }
