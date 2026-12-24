@@ -514,47 +514,176 @@ PETIT_TEST(LShapedEmeraldTidalFlatNoSpinAndJoystickCalibration) {
     stick.release_all();
 }
 
-// 8. 拍照模式识别与 (1228, 38) 自动退出（防误点左下相机图标后永久原地锁死）。
+// 8. 拍照模式多特征结构指纹识别、(1240, 43) 自动退出、2 帧防抖、负样本零误报与跨 tick 限流熔断。
 PETIT_TEST(PhotoModeDetectionAndAutoExit1228x38) {
-    petit::CoordMapper mapper(1280, 720);
-    petit::Image photo(1280, 720, 3);
-    photo.fill_bgr(135, 150, 65);
-    // 右侧深色竖向快门侧栏
-    photo.fill_rect_bgr({1196, 0, 84, 720}, 28, 30, 32);
-    // 居中白色圆形快门键 (1222, 360)
-    for (int dy = -26; dy <= 26; ++dy) {
-        for (int dx = -26; dx <= 26; ++dx) {
-            if (dx * dx + dy * dy <= 676) {
-                photo.set_bgr(1222 + dx, 360 + dy, 242, 244, 246);
+    auto build_realistic_photo_frame = [](int w, int h) -> petit::Image {
+        petit::Image img(w, h, 3);
+        const double sx = static_cast<double>(w) / 1280.0;
+        const double sy = static_cast<double>(h) / 720.0;
+        const double s = std::min(sx, sy);
+        // 内部取景画面（模拟亮天空 + 地板）
+        img.fill_bgr(200, 175, 130);
+        // 四周半透明暗色圆角取景框：顶部偏亮透天空 (V≈99)，底部偏暗 (V≈74)，差值 25 > 旧上限 22
+        img.fill_rect_bgr({0, 0, w, static_cast<int>(std::lround(34.0 * sy))}, 99, 95, 88);
+        img.fill_rect_bgr({0, h - static_cast<int>(std::lround(34.0 * sy)), w, static_cast<int>(std::lround(34.0 * sy))}, 74, 70, 66);
+        img.fill_rect_bgr({0, 0, static_cast<int>(std::lround(34.0 * sx)), h}, 72, 68, 65);
+        img.fill_rect_bgr({w - static_cast<int>(std::lround(84.0 * sx)), 0, static_cast<int>(std::lround(84.0 * sx)), static_cast<int>(std::lround(360.0 * sy))}, 96, 92, 86);
+        img.fill_rect_bgr({w - static_cast<int>(std::lround(84.0 * sx)), static_cast<int>(std::lround(360.0 * sy)), static_cast<int>(std::lround(84.0 * sx)), h - static_cast<int>(std::lround(360.0 * sy))}, 71, 68, 64);
+
+        // 右侧居中同心圆环快门 (1235, 359)：外暗底 + 奶油白环 r∈[22,42] + 内核深色相机剪影 r<19
+        const int scx = w - static_cast<int>(std::lround(45.0 * s));
+        const int scy = h / 2 - static_cast<int>(std::lround(1.0 * s));
+        const int r_outer = static_cast<int>(std::lround(42.0 * s));
+        const int r_inner = static_cast<int>(std::lround(19.0 * s));
+        for (int dy = -r_outer; dy <= r_outer; ++dy) {
+            for (int dx = -r_outer; dx <= r_outer; ++dx) {
+                const int px = scx + dx;
+                const int py = scy + dy;
+                if (px < 0 || px >= w || py < 0 || py >= h) continue;
+                const double d = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+                if (d <= static_cast<double>(r_inner)) {
+                    img.set_bgr(px, py, 54, 58, 62); // 深色相机剪影
+                } else if (d <= static_cast<double>(r_outer)) {
+                    img.set_bgr(px, py, 204, 224, 232); // 奶油白快门环
+                }
             }
         }
+
+        // 右上纯白「×」退出图标 (1240, 43)（位于暗底之上）
+        const int xcx = w - static_cast<int>(std::lround(40.0 * s));
+        const int xcy = static_cast<int>(std::lround(43.0 * s));
+        const int arm = std::max(4, static_cast<int>(std::lround(11.0 * s)));
+        const int thick = std::max(2, static_cast<int>(std::lround(3.5 * s)));
+        for (int dy = -arm; dy <= arm; ++dy) {
+            for (int dx = -arm; dx <= arm; ++dx) {
+                if (std::abs(dx - dy) <= thick || std::abs(dx + dy) <= thick) {
+                    const int px = xcx + dx;
+                    const int py = xcy + dy;
+                    if (px >= 0 && px < w && py >= 0 && py < h) {
+                        img.set_bgr(px, py, 240, 244, 248);
+                    }
+                }
+            }
+        }
+        return img;
+    };
+
+    // 8a. 720p 与 1080p 真机同构正样本（含上偏亮透天空、中心相机剪影、纯白 ×）必须稳定识别并点击 (1240, 43)
+    {
+        petit::CoordMapper mapper720(1280, 720);
+        const petit::Image photo720 = build_realistic_photo_frame(1280, 720);
+        EXPECT_TRUE(petit::is_photo_mode_open(photo720.view(), mapper720));
+
+        petit::CoordMapper mapper1080(1920, 1080);
+        const petit::Image photo1080 = build_realistic_photo_frame(1920, 1080);
+        EXPECT_TRUE(petit::is_photo_mode_open(photo1080.view(), mapper1080));
+
+        V8Clock clk;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper720, clk);
+        petit::Image world(1280, 720, 3);
+        world.fill_bgr(135, 150, 65);
+        int cap_idx = 0;
+        // cap 0: 2 帧确认帧仍为 photo720；cap 1+: 点击退出后恢复主世界 world
+        V8Frames frames([&]() {
+            return petit::Result<petit::Image>::success((cap_idx++ == 0) ? photo720.clone() : world.clone());
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper720;
+
+        petit::PhotoModeDismissBudget budget{};
+        EXPECT_TRUE(petit::dismiss_photo_mode_if_open(ctx, photo720.view(), &stick, &budget));
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_NEAR(static_cast<double>(tb.clicks.front().x), 1240.0, 4.0);
+        EXPECT_NEAR(static_cast<double>(tb.clicks.front().y), 43.0, 4.0);
     }
-    // 右上白色退出门框图标 (1228, 38)
-    photo.fill_rect_bgr({1218, 28, 20, 20}, 238, 240, 242);
-    photo.fill_rect_bgr({1222, 32, 12, 12}, 28, 30, 32);
 
-    EXPECT_TRUE(petit::is_photo_mode_open(photo.view(), mapper));
+    // 8b. 2 帧防抖：单帧闪现后第 2 帧恢复主世界，必须零点击拦截
+    {
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Image photo = build_realistic_photo_frame(1280, 720);
+        petit::Image world(1280, 720, 3);
+        world.fill_bgr(135, 150, 65);
+        V8Clock clk;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+        V8Frames frames([&]() { return petit::Result<petit::Image>::success(world.clone()); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
 
-    V8Clock clk;
-    V8Touch tb;
-    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::VirtualJoystick stick(guard, mapper, clk);
-    petit::Image world(1280, 720, 3);
-    world.fill_bgr(135, 150, 65);
-    int cap_idx = 0;
-    V8Frames frames([&]() {
-        return petit::Result<petit::Image>::success((cap_idx++ == 0) ? world.clone() : world.clone());
-    });
-    petit::TaskContext ctx{};
-    ctx.frames = &frames;
-    ctx.touch = &guard;
-    ctx.clock = &clk;
-    ctx.mapper = &mapper;
+        EXPECT_FALSE(petit::dismiss_photo_mode_if_open(ctx, photo.view(), &stick));
+        EXPECT_TRUE(tb.clicks.empty());
+    }
 
-    EXPECT_TRUE(petit::dismiss_photo_mode_if_open(ctx, photo.view(), &stick));
-    EXPECT_FALSE(tb.clicks.empty());
-    EXPECT_NEAR(static_cast<double>(tb.clicks.front().x), 1228.0, 4.0);
-    EXPECT_NEAR(static_cast<double>(tb.clicks.front().y), 38.0, 4.0);
+    // 8c. 负样本零误报：旧实心白圆（无相机剪影）、鱼塘深绿草地 + 奶白圆斑、米白背包页、主世界角落 HUD 均须返回 false
+    {
+        petit::CoordMapper mapper(1280, 720);
+        // 负样本 1：旧合成实心白圆（无四周边框与相机剪影）
+        petit::Image legacy_solid(1280, 720, 3);
+        legacy_solid.fill_bgr(135, 150, 65);
+        legacy_solid.fill_rect_bgr({1196, 0, 84, 720}, 28, 30, 32);
+        for (int dy = -26; dy <= 26; ++dy) {
+            for (int dx = -26; dx <= 26; ++dx) {
+                if (dx * dx + dy * dy <= 676) legacy_solid.set_bgr(1222 + dx, 360 + dy, 242, 244, 246);
+            }
+        }
+        EXPECT_FALSE(petit::is_photo_mode_open(legacy_solid.view(), mapper));
+
+        // 负样本 2：鱼塘深绿草地 BGR=(51, 78, 69) + 右侧奶白圆斑（线上误报元凶）
+        petit::Image pond_grass(1280, 720, 3);
+        pond_grass.fill_bgr(51, 78, 69);
+        pond_grass.fill_rect_bgr({0, 0, 500, 720}, 215, 220, 225); // 左侧雪地
+        for (int dy = -35; dy <= 35; ++dy) {
+            for (int dx = -35; dx <= 35; ++dx) {
+                if (dx * dx + dy * dy <= 1225) pond_grass.set_bgr(1222 + dx, 360 + dy, 232, 238, 240);
+            }
+        }
+        EXPECT_FALSE(petit::is_photo_mode_open(pond_grass.view(), mapper));
+
+        // 负样本 3：已打开的米白背包界面 + 右上深色 ×
+        petit::Image bag_panel(1280, 720, 3);
+        bag_panel.fill_bgr(51, 78, 69);
+        bag_panel.fill_rect_bgr({780, 15, 480, 690}, 205, 226, 232);
+        bag_panel.fill_rect_bgr({1203, 25, 22, 20}, 60, 55, 50);
+        EXPECT_FALSE(petit::is_photo_mode_open(bag_panel.view(), mapper));
+    }
+
+    // 8d. 跨 tick 限流熔断：连续喂入 5 次持续拍照帧（每次间隔超过冷却），最多触发 3 次即熔断停手
+    {
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Image photo = build_realistic_photo_frame(1280, 720);
+        V8Clock clk;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+        V8Frames frames([&]() { return petit::Result<petit::Image>::success(photo.clone()); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::PhotoModeDismissBudget budget{};
+        budget.max_attempts = 3;
+        budget.cooldown_s = 2.0;
+        int fired = 0;
+        for (int i = 0; i < 5; ++i) {
+            if (petit::dismiss_photo_mode_if_open(ctx, photo.view(), &stick, &budget)) {
+                ++fired;
+            }
+            clk.sleep_s(3.0);
+        }
+        EXPECT_EQ(fired, 3);
+        EXPECT_TRUE(budget.exhausted_logged);
+    }
 }
 
 // 9. 服务器资源 1080p 多层覆盖解析、1920x1080 锚点归一化与 1.5x 高清模板原尺寸直通测试。

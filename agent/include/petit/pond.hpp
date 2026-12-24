@@ -8,6 +8,7 @@
 
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/overlay_guard.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit {
@@ -217,6 +218,7 @@ struct PondPopupGuardState {
     double last_call_check_s = -1e9;
     double next_popup_check_at = -1e9;
     std::uint64_t frame_seq = 0;
+    PhotoModeDismissBudget photo_mode_budget{};
     services::OverlayGuard fallback_overlay_guard{};
     services::DialogueService fallback_dialogue_service{};
 

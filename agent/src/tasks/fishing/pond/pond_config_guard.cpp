@@ -413,8 +413,9 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         }
     }
 
-    // 2. 滞留世界地图或误入拍照模式（零 OCR 极速检测，移动端纯触控关闭）。
-    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick) || dismiss_photo_mode_if_open(ctx, frame, &stick)) {
+    // 2. 滞留世界地图或误入拍照模式（零 OCR 极速检测，附带 2 帧防抖与跨 tick 限流熔断）。
+    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick) ||
+        dismiss_photo_mode_if_open(ctx, frame, &stick, &state.photo_mode_budget)) {
         stick.release_all(TouchReleaseReason::Interact);
         state.reset_after_overlay();
         return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;

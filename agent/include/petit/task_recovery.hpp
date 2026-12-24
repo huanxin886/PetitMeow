@@ -37,12 +37,27 @@ struct DialogueRecoveryResult {
 // 检测暖米白居中模态弹窗（文本输入弹窗 / 确认弹窗），排除全屏纯白/浅灰底色误报。
 bool is_text_input_modal_open(const ImageView& frame_bgr, const CoordMapper& mapper);
 
-// 零 OCR 极速检测是否误入「拍照模式」（右侧深炭底条 x∈[1196,1280] + 中部纯白圆形快门钮 (1222,360)），
-// 命中时点击右上角退出门钮 (1228,38) 即可退回主世界，防止巡海在拍照界面空手死循环。
+// 拍照模式跨 tick 退出限流预算：防止异常场景下高频振荡狂点右上角。
+struct PhotoModeDismissBudget {
+    int max_attempts = 3;
+    double cooldown_s = 2.0;
+    double reset_window_s = 60.0;
+    int attempts = 0;
+    double last_attempt_s = -1e9;
+    bool exhausted_logged = false;
+};
+
+// 拍照模式右上角纯白「×」退出按钮统一锚点（720p 实测中心 (1240, 43)，按 TopRight 等比自适应）。
+[[nodiscard]] Point photo_mode_exit_point(const CoordMapper& mapper) noexcept;
+
+// 零 OCR 多特征结构指纹检测是否误入「拍照模式」：
+// 需同时满足主世界角落 HUD 反向否决 + 四周半透明暗色圆角取景框 + 右侧居中同心圆环快门（含中心深色相机剪影）
+// + 右上暗底纯白「×」退出图标 + 非全黑屏；命中经 2 帧确认后点击 photo_mode_exit_point 退回主世界。
 bool is_photo_mode_open(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 bool dismiss_photo_mode_if_open(TaskContext& ctx,
                                 const ImageView& frame_bgr,
-                                VirtualJoystick* stick = nullptr);
+                                VirtualJoystick* stick = nullptr,
+                                PhotoModeDismissBudget* budget = nullptr);
 
 // 检查底部播报区域 OCR 是否命中「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」等播报关键词（同时排除付费禁词）。
 bool has_broadcast_ocr_keyword(TaskContext& ctx, const ImageView& frame);

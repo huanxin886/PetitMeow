@@ -425,86 +425,172 @@ double compute_center_world_mad_gray(const ImageView& a, const ImageView& b) noe
 
 } // namespace detail::recovery
 
+Point photo_mode_exit_point(const CoordMapper& mapper) noexcept {
+    return mapper.map_point({Anchor::TopRight, -40.0, 43.0});
+}
+
 bool is_photo_mode_open(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
         frame_bgr.width() < 320 || frame_bgr.height() < 240) {
         return false;
     }
+    // 0) 反向否决：主世界左上手机 + 右上暖色背包同时存在时绝不可能是拍照模式。
+    if (detail::recovery::has_main_world_corner_icons_visual(frame_bgr, mapper)) {
+        return false;
+    }
+
+    const int w = frame_bgr.width();
+    const int h = frame_bgr.height();
     const int sc = frame_bgr.channels();
-    const Rect upper_bar = detail::map_720(mapper, 1198.0, 92.0, 76.0, 200.0)
-                               .clamped(frame_bgr.width(), frame_bgr.height());
-    const Rect lower_bar = detail::map_720(mapper, 1198.0, 428.0, 76.0, 200.0)
-                               .clamped(frame_bgr.width(), frame_bgr.height());
-    if (upper_bar.w < 12 || upper_bar.h < 24 || lower_bar.w < 12 || lower_bar.h < 24) {
-        return false;
-    }
-    auto check_dark_slate_bar = [&](const Rect& r, double& out_mean_v) -> bool {
-        int tot = 0, hit = 0;
-        long long sum_v = 0;
-        for (int y = r.y; y < r.bottom(); y += 4) {
-            const std::uint8_t* row = frame_bgr.row(y);
-            for (int x = r.x; x < r.right(); x += 4) {
-                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
-                const int b = p[0], g = p[1], rv = p[2];
-                const int mx = std::max({b, g, rv});
-                const int mn = std::min({b, g, rv});
-                ++tot;
-                sum_v += mx;
-                if (mx >= 28 && mx <= 112 && (mx - mn) <= 38) {
-                    ++hit;
-                }
-            }
-        }
-        out_mean_v = (tot > 0) ? (static_cast<double>(sum_v) / static_cast<double>(tot)) : 0.0;
-        return tot >= 12 && (static_cast<double>(hit) / static_cast<double>(tot)) >= 0.82;
-    };
-    double up_v = 0.0, lo_v = 0.0;
-    if (!check_dark_slate_bar(upper_bar, up_v) || !check_dark_slate_bar(lower_bar, lo_v) ||
-        std::abs(up_v - lo_v) > 22.0) {
-        return false;
-    }
-
-    const Point shutter_c = detail::map_pt_720(mapper, 1222.0, 360.0);
     const double s = std::max(0.25, mapper.scale());
-    const int rad = std::max(4, static_cast<int>(std::lround(17.0 * s)));
-    const int rad2 = rad * rad;
-    if (shutter_c.x - rad < 0 || shutter_c.x + rad >= frame_bgr.width() ||
-        shutter_c.y - rad < 0 || shutter_c.y + rad >= frame_bgr.height()) {
-        return false;
-    }
-    int c_tot = 0, c_white = 0;
-    long long sum_white_v = 0;
-    for (int dy = -rad; dy <= rad; dy += 2) {
-        const std::uint8_t* row = frame_bgr.row(shutter_c.y + dy);
-        for (int dx = -rad; dx <= rad; dx += 2) {
-            if (dx * dx + dy * dy > rad2) continue;
-            const std::uint8_t* p =
-                row + static_cast<std::size_t>(shutter_c.x + dx) * static_cast<std::size_t>(sc);
-            const int b = p[0], g = p[1], rv = p[2];
-            const int mx = std::max({b, g, rv});
-            const int mn = std::min({b, g, rv});
-            ++c_tot;
-            sum_white_v += mx;
-            if (mx >= 195 && (mx - mn) <= 40) {
-                ++c_white;
+    const double vs = std::max(0.50, mapper.vertical_scale());
+
+    auto is_neutral_dark = [](int b, int g, int r) noexcept -> bool {
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        return mx >= 18 && mx <= 130 && (mx - mn) <= 42;
+    };
+    auto is_cream_white = [](int b, int g, int r) noexcept -> bool {
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        return r >= 195 && g >= 190 && b >= 165 && (mx - mn) <= 50;
+    };
+    auto is_pure_white = [](int b, int g, int r) noexcept -> bool {
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        return mn >= 200 && (mx - mn) <= 38;
+    };
+
+    auto neutral_dark_rect_ratio = [&](const Rect& r_in, int step) noexcept -> double {
+        const Rect r = r_in.clamped(w, h);
+        if (r.w < 4 || r.h < 4) return 0.0;
+        const int st = std::max(1, step);
+        int tot = 0, hit = 0;
+        for (int y = r.y; y < r.bottom(); y += st) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = r.x; x < r.right(); x += st) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+                ++tot;
+                if (is_neutral_dark(p[0], p[1], p[2])) ++hit;
             }
         }
-    }
-    if (c_tot < 8 || (static_cast<double>(c_white) / static_cast<double>(c_tot)) < 0.68) {
-        return false;
-    }
-    const double mean_shutter_v = static_cast<double>(sum_white_v) / static_cast<double>(c_tot);
-    if ((mean_shutter_v - 0.5 * (up_v + lo_v)) < 95.0) {
+        return (tot >= 8) ? (static_cast<double>(hit) / static_cast<double>(tot)) : 0.0;
+    };
+
+    // A) 四周半透明暗色圆角取景框（放宽中性暗色上限至 130，并取消上下亮度差 <=22 约束以兼容顶部透天空）。
+    const int bar_step = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    const Rect top_bar = mapper.map_roi({Anchor::TopCenter, -460.0, 4.0, 920.0, 22.0});
+    const Rect bot_bar = mapper.map_roi({Anchor::BottomCenter, -460.0, -26.0, 920.0, 22.0});
+    const Rect left_bar = mapper.map_roi({Anchor::CenterLeft, 4.0, -220.0, 22.0, 440.0});
+    const Rect right_up = mapper.map_roi({Anchor::TopRight, -76.0, 80.0, 70.0, 210.0});
+    const Rect right_lo = mapper.map_roi({Anchor::BottomRight, -76.0, -290.0, 70.0, 190.0});
+    if (neutral_dark_rect_ratio(top_bar, bar_step) < 0.70 ||
+        neutral_dark_rect_ratio(bot_bar, bar_step) < 0.70 ||
+        neutral_dark_rect_ratio(left_bar, bar_step) < 0.70 ||
+        neutral_dark_rect_ratio(right_up, bar_step) < 0.70 ||
+        neutral_dark_rect_ratio(right_lo, bar_step) < 0.75) {
         return false;
     }
 
-    const Rect view_roi = detail::map_720(mapper, 160.0, 120.0, 860.0, 480.0)
-                              .clamped(frame_bgr.width(), frame_bgr.height());
+    // B) 右侧居中同心圆环快门（核心防误报指纹：内核深色相机剪影 + 中环奶油白 + 外围暗底晕圈）。
+    const Point shutter_c = mapper.map_point({Anchor::CenterRight, -45.0, -1.0});
+    const double r_in_max = 18.0 * s;
+    const double r_ring_lo = 25.0 * s;
+    const double r_ring_hi = 37.0 * s;
+    const double r_out_lo = 45.0 * s;
+    const double r_out_hi = 53.0 * s;
+    const int scan_rad = std::max(12, static_cast<int>(std::ceil(r_out_hi)));
+    const int ring_step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    int in_tot = 0, in_dark = 0;
+    int rg_tot = 0, rg_cream = 0;
+    int out_tot = 0, out_dark = 0;
+    long long in_v_sum = 0, rg_v_sum = 0, out_v_sum = 0;
+    for (int dy = -scan_rad; dy <= scan_rad; dy += ring_step) {
+        const int y = shutter_c.y + dy;
+        if (y < 0 || y >= h) continue;
+        const std::uint8_t* row = frame_bgr.row(y);
+        const double ny = static_cast<double>(dy) / vs;
+        for (int dx = -scan_rad; dx <= scan_rad; dx += ring_step) {
+            const int x = shutter_c.x + dx;
+            if (x < 0 || x >= w) continue;
+            const double dist = std::hypot(static_cast<double>(dx), ny);
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            const int b = p[0], g = p[1], r = p[2];
+            const int mx = std::max({b, g, r});
+            if (dist < r_in_max) {
+                ++in_tot;
+                in_v_sum += mx;
+                if (is_neutral_dark(b, g, r)) ++in_dark;
+            } else if (dist >= r_ring_lo && dist <= r_ring_hi) {
+                ++rg_tot;
+                rg_v_sum += mx;
+                if (is_cream_white(b, g, r)) ++rg_cream;
+            } else if (dist >= r_out_lo && dist <= r_out_hi) {
+                ++out_tot;
+                out_v_sum += mx;
+                if (is_neutral_dark(b, g, r)) ++out_dark;
+            }
+        }
+    }
+    if (in_tot < 8 || rg_tot < 16 || out_tot < 12) {
+        return false;
+    }
+    const double in_dark_ratio = static_cast<double>(in_dark) / static_cast<double>(in_tot);
+    const double rg_cream_ratio = static_cast<double>(rg_cream) / static_cast<double>(rg_tot);
+    const double out_dark_ratio = static_cast<double>(out_dark) / static_cast<double>(out_tot);
+    const double in_mean_v = static_cast<double>(in_v_sum) / static_cast<double>(in_tot);
+    const double rg_mean_v = static_cast<double>(rg_v_sum) / static_cast<double>(rg_tot);
+    const double out_mean_v = static_cast<double>(out_v_sum) / static_cast<double>(out_tot);
+    if (in_dark_ratio < 0.50 || rg_cream_ratio < 0.85 || out_dark_ratio < 0.75 ||
+        (rg_mean_v - out_mean_v) < 90.0 || (rg_mean_v - in_mean_v) < 70.0) {
+        return false;
+    }
+
+    // C) 右上暗底纯白「×」退出图标（中心 (1240, 43)）：内框白占比 [0.22, 0.78] 且周围圆环为暗底 >= 0.80。
+    const Point x_c = photo_mode_exit_point(mapper);
+    const int x_box_half = std::max(4, static_cast<int>(std::lround(14.0 * s)));
+    const double x_ring_lo = 18.0 * s;
+    const double x_ring_hi = 26.0 * s;
+    const int x_scan = std::max(x_box_half, static_cast<int>(std::ceil(x_ring_hi)));
+    const int x_step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    int x_in_tot = 0, x_in_white = 0;
+    int x_ring_tot = 0, x_ring_dark = 0;
+    for (int dy = -x_scan; dy <= x_scan; dy += x_step) {
+        const int y = x_c.y + dy;
+        if (y < 0 || y >= h) continue;
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int dx = -x_scan; dx <= x_scan; dx += x_step) {
+            const int x = x_c.x + dx;
+            if (x < 0 || x >= w) continue;
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            if (std::abs(dx) <= x_box_half && std::abs(dy) <= x_box_half) {
+                ++x_in_tot;
+                if (is_pure_white(p[0], p[1], p[2])) ++x_in_white;
+            }
+            const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+            if (dist >= x_ring_lo && dist <= x_ring_hi) {
+                ++x_ring_tot;
+                if (is_neutral_dark(p[0], p[1], p[2])) ++x_ring_dark;
+            }
+        }
+    }
+    if (x_in_tot < 8 || x_ring_tot < 8) {
+        return false;
+    }
+    const double x_white_ratio = static_cast<double>(x_in_white) / static_cast<double>(x_in_tot);
+    const double x_ring_dark_ratio = static_cast<double>(x_ring_dark) / static_cast<double>(x_ring_tot);
+    if (x_white_ratio < 0.22 || x_white_ratio > 0.78 || x_ring_dark_ratio < 0.80) {
+        return false;
+    }
+
+    // D) 防全黑屏误触发。
+    const Rect view_roi = mapper.map_roi({Anchor::Center, -430.0, -240.0, 860.0, 480.0}).clamped(w, h);
     int v_tot = 0;
     long long v_sum = 0;
-    for (int y = view_roi.y; y < view_roi.bottom(); y += 16) {
+    const int v_step = std::max(4, static_cast<int>(std::lround(16.0 * s)));
+    for (int y = view_roi.y; y < view_roi.bottom(); y += v_step) {
         const std::uint8_t* row = frame_bgr.row(y);
-        for (int x = view_roi.x; x < view_roi.right(); x += 16) {
+        for (int x = view_roi.x; x < view_roi.right(); x += v_step) {
             const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
             ++v_tot;
             v_sum += std::max({p[0], p[1], p[2]});
@@ -515,18 +601,53 @@ bool is_photo_mode_open(const ImageView& frame_bgr, const CoordMapper& mapper) n
 
 bool dismiss_photo_mode_if_open(TaskContext& ctx,
                                 const ImageView& frame_bgr,
-                                VirtualJoystick* stick) {
+                                VirtualJoystick* stick,
+                                PhotoModeDismissBudget* budget) {
     if (!ctx.mapper || !ctx.touch || !ctx.clock || frame_bgr.empty() || ctx.should_stop()) {
         return false;
     }
     if (!is_photo_mode_open(frame_bgr, *ctx.mapper)) {
         return false;
     }
+    const double now_s = ctx.clock->now_s();
+    if (budget != nullptr) {
+        if (budget->attempts > 0 && budget->reset_window_s > 0.0 &&
+            (now_s - budget->last_attempt_s) >= budget->reset_window_s) {
+            budget->attempts = 0;
+            budget->exhausted_logged = false;
+        }
+        if (budget->attempts >= budget->max_attempts) {
+            if (!budget->exhausted_logged) {
+                budget->exhausted_logged = true;
+                detail::emit_warn(ctx, "拍照模式自动退出已达连续上限（" +
+                                           std::to_string(budget->max_attempts) + " 次），暂停重试以防误点");
+            }
+            return false;
+        }
+        if (budget->cooldown_s > 0.0 && (now_s - budget->last_attempt_s) < budget->cooldown_s) {
+            return false;
+        }
+    }
+
     if (stick != nullptr) {
         stick->release_move();
     }
-    const Point exit_pt = detail::map_pt_720(*ctx.mapper, 1228.0, 38.0);
-    detail::emit_warn(ctx, "检测到误入拍照模式界面，立即点击右上角退出门钮 (" +
+    // 2 帧确认防抖：避免加载/页面切换过渡单帧闪现误触发点击右上角。
+    if (ctx.frames != nullptr && !ctx.should_stop()) {
+        ctx.clock->sleep_s(0.15);
+        if (ctx.should_stop()) return false;
+        auto confirm = ctx.frames->capture();
+        if (!confirm.ok() || confirm.value.empty() || !is_photo_mode_open(confirm.value.view(), *ctx.mapper)) {
+            return false;
+        }
+    }
+
+    if (budget != nullptr) {
+        ++budget->attempts;
+        budget->last_attempt_s = ctx.clock->now_s();
+    }
+    const Point exit_pt = photo_mode_exit_point(*ctx.mapper);
+    detail::emit_warn(ctx, "检测到误入拍照模式界面，立即点击右上角退出按钮 (" +
                                std::to_string(exit_pt.x) + "," + std::to_string(exit_pt.y) + ") 返回主世界");
     (void)ctx.touch->click(exit_pt.x, exit_pt.y);
     ctx.clock->sleep_s(0.50);

@@ -321,7 +321,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                                  : detail::map_pt_720(*ctx.mapper, 640.0, 620.0);
     // 手机应用菜单左上外侧黑色圆底关闭钮（1280x720 实测 (83, 71)）与右上背包/面板关闭钮 (1212, 54)。
     const Point phone_close_pt = detail::map_pt_720(*ctx.mapper, 83.0, 71.0);
-    const Point photo_exit_pt = detail::map_pt_720(*ctx.mapper, 1228.0, 38.0);
+    const Point photo_exit_pt = photo_mode_exit_point(*ctx.mapper);
     const Point right_panel_close_pt = detail::map_pt_720(*ctx.mapper, 1212.0, 54.0);
     const Rect modal_btns_roi = detail::map_720(*ctx.mapper, 360.0, 400.0, 560.0, 150.0);
 
