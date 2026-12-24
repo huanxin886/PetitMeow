@@ -404,6 +404,26 @@ PETIT_TEST(V7FishLetterboxAndDecodeNms) {
     EXPECT_FALSE(dets6[2].is_gold);
     EXPECT_EQ(dets6[2].raw_class_id, petit::kBppFishClassFiveSchool);
     EXPECT_NEAR(dets6[2].score, 0.76, 1e-5);
+
+    // 方案 A 全类解码：同一张 6 类输出张量同时拆出 fishes / bobbers / aim_rings。
+    const auto all6 = petit::FishDetectorOnnx::decode_all_classes(
+        raw6.data(), {1, 10, kN6}, meta960, 0.20, 0.26, 0.35, 0.35, 0.45);
+    EXPECT_TRUE(all6.is_multiclass_6);
+    EXPECT_EQ(all6.fishes.size(), std::size_t{3});
+    EXPECT_EQ(all6.bobbers.size(), std::size_t{1});
+    EXPECT_EQ(all6.bobbers[0].raw_class_id, petit::kBppFishClassBobber);
+    EXPECT_NEAR(all6.bobbers[0].score, 0.95, 1e-5);
+    EXPECT_EQ(all6.aim_rings.size(), std::size_t{1});
+    EXPECT_EQ(all6.aim_rings[0].raw_class_id, petit::kBppFishClassAimSolid);
+    EXPECT_NEAR(all6.aim_rings[0].score, 0.96, 1e-5);
+
+    // 2 类旧模型 decode_all_classes 必须保持 is_multiclass_6==false 且辅助向量为空。
+    const auto all2 = petit::FishDetectorOnnx::decode_all_classes(
+        raw.data(), {1, 6, kN}, meta720, 0.20, 0.26, 0.35, 0.35, 0.45);
+    EXPECT_FALSE(all2.is_multiclass_6);
+    EXPECT_EQ(all2.fishes.size(), std::size_t{3});
+    EXPECT_TRUE(all2.bobbers.empty());
+    EXPECT_TRUE(all2.aim_rings.empty());
 }
 
 PETIT_TEST(V7OrtSessionGracefulDegradation) {
@@ -615,6 +635,25 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
     petit::Image blank_shadow_sand(1280, 720, petit::PixelFormat::BGR24, 0);
     blank_shadow_sand.fill_bgr(96, 92, 138);
     EXPECT_TRUE(bundle.fish.detect(blank_shadow_sand.view(), 0.20, 0.26, 0.45).empty());
+
+    // 校验随包 bpp_fishing_v5 6 类 960x640 S8S8 模型动态尺寸、6 类识别与空图零误检
+    const fs::path fish_int8_path = repo_res / "model/detect/fishing/fish_det_int8.onnx";
+    if (fs::is_regular_file(fish_int8_path)) {
+        petit::FishDetectorOnnx fish_s8s8;
+        std::string fish_err;
+        EXPECT_TRUE(fish_s8s8.load(fish_int8_path, 2, &fish_err));
+        EXPECT_EQ(fish_s8s8.input_w(), 960);
+        EXPECT_EQ(fish_s8s8.input_h(), 640);
+        EXPECT_TRUE(fish_s8s8.is_multiclass_6());
+        bool ok_all = false;
+        const auto blank_all = fish_s8s8.detect_all_classes(
+            blank_shadow_sand.view(), 0.20, 0.26, 0.35, 0.40, 0.45, &ok_all);
+        EXPECT_TRUE(ok_all);
+        EXPECT_TRUE(blank_all.is_multiclass_6);
+        EXPECT_TRUE(blank_all.fishes.empty());
+        EXPECT_TRUE(blank_all.bobbers.empty());
+        EXPECT_TRUE(blank_all.aim_rings.empty());
+    }
 
     double fish_rep_err = 0.0;
     {

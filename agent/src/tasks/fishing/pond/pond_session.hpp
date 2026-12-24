@@ -160,7 +160,8 @@ std::optional<FishShadow> match_pond_fish_for_confirm(const FishShadow& target, 
                                                       double radius, std::string_view target_quality);
 std::vector<Point> pond_floats(const ImageView& frame, const detail::PondSceneSegment& scene,
                                const CoordMapper& mapper, Point feet, Point landing,
-                               const PondNavProfile* nav_profile = nullptr);
+                               const PondNavProfile* nav_profile = nullptr,
+                               const FishDetectorOnnx* fish_ai = nullptr);
 bool frame_geometry_ok(const TaskContext& ctx, const ImageView& frame, Size size, Rect safe);
 bool apply_pond_tuning_json_text(std::string_view json_text,
                                  PondTuningConfig& tuning,

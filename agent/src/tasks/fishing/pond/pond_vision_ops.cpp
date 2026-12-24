@@ -511,13 +511,14 @@ std::optional<FishShadow> match_pond_fish_for_confirm(const FishShadow& target,
     return match_pond_fish_impl(target, candidates, radius, /*require_exact_quality=*/false);
 }
 
-// 落水后的真实浮漂：委托 4 边围水 + 白帽联合校验 find_inland_red_white_bobber 并按落点半径收紧。
+// 落水后的真实浮漂：优先纯 CV 4 边围水 + 白帽校验；夕阳/夜间未检出时，若 6 类 bpp_fishing_v5 就绪则用 bobber (class 3) 兜底。
 std::vector<Point> pond_floats(const ImageView& frame,
                                const detail::PondSceneSegment& scene,
                                const CoordMapper& mapper,
                                Point feet,
                                Point landing,
-                               const PondNavProfile* nav_profile) {
+                               const PondNavProfile* nav_profile,
+                               const FishDetectorOnnx* fish_ai) {
     if (!pond_scene_water_valid(scene)) return {};
     const double scale = mapper.scale();
     const double max_dist = std::max(4.0, 31.0 * scale);
@@ -526,6 +527,18 @@ std::vector<Point> pond_floats(const ImageView& frame,
     std::erase_if(hits, [&](Point p) {
         return distance(p, landing) > max_dist || !is_safe_target(scene, mapper, feet, p, {}, 0.0, nav_profile);
     });
+    if (hits.empty() && fish_ai != nullptr && fish_ai->ready() && fish_ai->is_multiclass_6()) {
+        const auto all = fish_ai->detect_all_classes(
+            frame, /*conf_fish=*/2.0, /*conf_gold=*/2.0, /*conf_bobber=*/0.35, /*conf_aim_ring=*/2.0, 0.45);
+        for (const auto& b : all.bobbers) {
+            const Point pt{static_cast<int>(std::lround(0.5 * (b.x1 + b.x2))),
+                           static_cast<int>(std::lround(0.5 * (b.y1 + b.y2)))};
+            if (distance(pt, landing) <= max_dist &&
+                is_safe_target(scene, mapper, feet, pt, {}, 0.0, nav_profile)) {
+                hits.push_back(pt);
+            }
+        }
+    }
     return hits;
 }
 

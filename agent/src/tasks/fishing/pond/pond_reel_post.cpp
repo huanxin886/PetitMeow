@@ -107,8 +107,12 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 if ((since_cast_s >= 0.60 || non_idle_confirm_polls == 0) &&
                     route_frame_changed(previous.view(), cast_view)) {
                     const auto cast_scene = segment_frame(cast_view);
+                    const FishDetectorOnnx* bobber_ai =
+                        (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
+                            ? &ctx.coastal_ai->fish
+                            : nullptr;
                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
-                                                      confirmed_route.feet, aim.final_bobber, &nav_profile);
+                                                      confirmed_route.feet, aim.final_bobber, &nav_profile, bobber_ai);
                     const double same_radius = 10.0 * ctx.mapper->scale();
                     const double remote_float_limit = 140.0 * ctx.mapper->scale();
                     const bool within_drop_guard =

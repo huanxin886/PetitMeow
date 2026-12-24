@@ -278,6 +278,14 @@ struct FishDetBox {
     int raw_class_id = -1;
 };
 
+// 方案 A 统一 6 类输出：鱼影/金鱼 + 落水浮漂（class 3）+ 实/虚瞄准落点圈（class 4/5），旧 2 类模型后两项为空。
+struct FishAllClassDetections {
+    std::vector<FishDetBox> fishes;
+    std::vector<FishDetBox> bobbers;
+    std::vector<FishDetBox> aim_rings;
+    bool is_multiclass_6 = false;
+};
+
 struct FishLetterboxMeta {
     int input_w = 640;
     int input_h = 384;
@@ -323,10 +331,12 @@ public:
         lut_controller_.reset();
         input_w_ = kInputW;
         input_h_ = kInputH;
+        is_multiclass_6_ = false;
     }
     [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
     [[nodiscard]] int input_w() const noexcept { return input_w_; }
     [[nodiscard]] int input_h() const noexcept { return input_h_; }
+    [[nodiscard]] bool is_multiclass_6() const noexcept { return is_multiclass_6_; }
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
@@ -342,6 +352,16 @@ public:
     std::vector<FishDetBox> detect(
         const ImageView& bgr_frame, double conf_fish = 0.20, double conf_gold = 0.26,
         double nms_iou = 0.45, bool* infer_ok = nullptr) const;
+
+    // 方案 A 全类单次推理：一次前向同步产出鱼影、落水浮漂（bobber）与实/虚瞄准圈（aim_ring_solid/dashed）。
+    [[nodiscard]] Result<FishAllClassDetections> detect_all_classes_result(
+        const ImageView& bgr_frame, double conf_fish = 0.20, double conf_gold = 0.26,
+        double conf_bobber = 0.35, double conf_aim_ring = 0.35, double nms_iou = 0.45) const;
+
+    FishAllClassDetections detect_all_classes(
+        const ImageView& bgr_frame, double conf_fish = 0.20, double conf_gold = 0.26,
+        double conf_bobber = 0.35, double conf_aim_ring = 0.35, double nms_iou = 0.45,
+        bool* infer_ok = nullptr) const;
 
     [[nodiscard]] Result<std::vector<FishDetBox>> detect_in_roi_result(
         const ImageView& bgr_frame, const Rect& roi_rect,
@@ -374,6 +394,10 @@ public:
         const ImageView& water_mask_small = {}, const ImageView& pier_mask_small = {},
         const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}, const FishDetLutTable* lut = nullptr,
         int input_w = kInputW, int input_h = kInputH);
+    static FishAllClassDetections decode_all_classes(
+        const float* raw_output, const std::vector<int64_t>& out_shape, const FishLetterboxMeta& meta,
+        double conf_fish = 0.20, double conf_gold = 0.26, double conf_bobber = 0.35,
+        double conf_aim_ring = 0.35, double nms_iou = 0.45);
     static std::vector<FishDetBox> decode_output(
         const float* raw_output, const std::vector<int64_t>& out_shape, const FishLetterboxMeta& meta,
         double conf_fish = 0.20, double conf_gold = 0.26, double nms_iou = 0.45);
@@ -384,6 +408,7 @@ private:
     mutable FishDetLutController lut_controller_;
     int input_w_ = kInputW;
     int input_h_ = kInputH;
+    bool is_multiclass_6_ = false;
 };
 
 // ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det & beachcombing_det_crop） ----

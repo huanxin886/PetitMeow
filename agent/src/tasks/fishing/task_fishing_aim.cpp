@@ -340,6 +340,56 @@ void AimSession::reset_direct_settling(bool clear_anchor) noexcept {
 BobberHit AimSession::detect_bobber_now(const ImageView& fv, std::optional<Point> pred) {
     const double t0 = ctx.clock->now_s();
     BobberHit out = invoke_bobber_detect(ctx, fv, pred, reticle_ai, use_onnx);
+    // 方案 A 融合兜底：正常 30Hz 帧保持 CV + 71KB reticle_cls 零额外开销；仅当连续失锁（none_streak>=2）
+    // 且 6 类 bpp_fishing_v5 就绪时，按 0.25s 节流借 aim_ring_solid/dashed 找回白圈，并用 reticle_cls 保底 Red 红叉防线。
+    if (!static_cast<bool>(g_bobber_detect_test_hook) &&
+        out.state == BobberState::None && none_streak >= 2 && use_onnx &&
+        ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready() && ctx.coastal_ai->fish.is_multiclass_6() &&
+        (t0 - last_aim_ring_yolo_t) >= 0.25) {
+        last_aim_ring_yolo_t = t0;
+        const auto all = ctx.coastal_ai->fish.detect_all_classes(
+            fv, /*conf_fish=*/2.0, /*conf_gold=*/2.0, /*conf_bobber=*/2.0, /*conf_aim_ring=*/0.40, 0.45);
+        if (!all.aim_rings.empty()) {
+            const FishDetBox* best = nullptr;
+            double best_key = -1e9;
+            for (const auto& ring : all.aim_rings) {
+                const Point pt{static_cast<int>(std::lround(0.5 * (ring.x1 + ring.x2))),
+                               static_cast<int>(std::lround(0.5 * (ring.y1 + ring.y2)))};
+                double key = ring.score;
+                if (pred.has_value()) {
+                    const double d720 = std::hypot(static_cast<double>(pt.x - pred->x),
+                                                   static_cast<double>(pt.y - pred->y)) / std::max(0.25, s);
+                    if (d720 > 320.0) continue;
+                    key -= d720 * 0.0005;
+                }
+                if (best == nullptr || key > best_key) {
+                    best = &ring;
+                    best_key = key;
+                }
+            }
+            if (best != nullptr) {
+                const Point pt{static_cast<int>(std::lround(0.5 * (best->x1 + best->x2))),
+                               static_cast<int>(std::lround(0.5 * (best->y1 + best->y2)))};
+                const bool is_solid = (best->raw_class_id == kBppFishClassAimSolid);
+                out.center = pt;
+                out.score = best->score;
+                out.state = is_solid ? BobberState::Hit : BobberState::Miss;
+                out.ai_used = true;
+                out.ai_confidence = best->score;
+                out.ai_label = is_solid ? ReticleClass::Solid : ReticleClass::Miss;
+                if (reticle_ai != nullptr && reticle_ai->ready()) {
+                    if (const auto cls = reticle_ai->classify(fv, pt.x, pt.y, s, 1.0); cls.has_value()) {
+                        out.ai_probs = cls->probs;
+                        if (cls->label == ReticleClass::Red && cls->probs[static_cast<std::size_t>(ReticleClass::Red)] >= 0.65) {
+                            out.state = BobberState::Red;
+                            out.ai_label = ReticleClass::Red;
+                            out.ai_confidence = cls->confidence;
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Run 28 防误检护栏：拦截单帧跳变至右侧 HUD 按钮区（如鱼竿红漂图标）的虚假红圈。
     if (out.state == BobberState::Red && pred.has_value()) {
         const Rect safe = ctx.mapper->safe_rect();

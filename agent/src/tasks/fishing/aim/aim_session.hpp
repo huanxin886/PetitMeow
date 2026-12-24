@@ -155,6 +155,7 @@ struct AimSession {
     double last_bobber_step_720 = 0.0, best_stall_dist_720 = 1e9, last_d_body_720 = 1e9, hit_refine_started_s = -1.0;
     double best_hit_sx = 0.0, best_hit_sy = 0.0, best_hit_d = 1e9, best_hit_t = -1.0, red_started_s = -1.0;
     double last_ai_log_t = 0.0, last_fish_sync_t = 0.0, last_real_fish_obs_t = 0.0;
+    double last_aim_ring_yolo_t = -1e9;
     bool direct_settling = false, last_step_was_direct = false, last_step_boundary_clipped = false;
     bool reticle_ever_seen = false;
     double first_reticle_seen_t = -1.0;

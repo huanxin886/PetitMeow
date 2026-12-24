@@ -97,11 +97,18 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
                             InferenceEp ep) {
     input_w_ = kInputW;
     input_h_ = kInputH;
+    is_multiclass_6_ = false;
     if (!session_.load(model_path, intra_threads, err_out, ep)) return false;
     const std::vector<int64_t> shape = session_.input_shape(0);
     if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
         input_h_ = static_cast<int>(shape[2]);
         input_w_ = static_cast<int>(shape[3]);
+    }
+    const std::vector<int64_t> out_shape = session_.output_shape(0);
+    if (out_shape.size() == 3u && (out_shape[1] == 10 || out_shape[2] == 10)) {
+        is_multiclass_6_ = true;
+    } else if (out_shape.size() == 2u && (out_shape[0] == 10 || out_shape[1] == 10)) {
+        is_multiclass_6_ = true;
     }
     return true;
 }
@@ -245,12 +252,15 @@ std::vector<FishDetBox> FishDetectorOnnx::nms_per_class(std::vector<FishDetBox> 
     return kept;
 }
 
-std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
-                                                        const std::vector<int64_t>& out_shape,
-                                                        const FishLetterboxMeta& meta,
-                                                        double conf_fish,
-                                                        double conf_gold,
-                                                        double nms_iou) {
+FishAllClassDetections FishDetectorOnnx::decode_all_classes(const float* raw_output,
+                                                            const std::vector<int64_t>& out_shape,
+                                                            const FishLetterboxMeta& meta,
+                                                            double conf_fish,
+                                                            double conf_gold,
+                                                            double conf_bobber,
+                                                            double conf_aim_ring,
+                                                            double nms_iou) {
+    FishAllClassDetections result{};
     int64_t d0 = 0;
     int64_t d1 = 0;
     if (out_shape.size() == 3u && out_shape[0] == 1) {
@@ -260,7 +270,7 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
         d0 = out_shape[0];
         d1 = out_shape[1];
     } else {
-        return {};
+        return result;
     }
     int64_t num_attrs = 0;
     if (d0 == 10 && d1 != 10) {
@@ -275,52 +285,70 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
         num_attrs = std::min(d0, d1);
     }
 
-    // 6 类 bpp_fishing_v5 输出 [1, 10, N]：0=single_shadow, 1=five_school, 2=golden_shadow, 3..5=bobber/aim_ring(忽略)。
+    // 6 类 bpp_fishing_v5 输出 [1, 10, N]：0=single_shadow, 1=five_school, 2=golden_shadow, 3=bobber, 4/5=aim_ring。
     if (num_attrs == 10) {
+        result.is_multiclass_6 = true;
         const std::array<float, 6> per_cls = {
             static_cast<float>(conf_fish),
             static_cast<float>(conf_fish),
             static_cast<float>(conf_gold),
-            2.0f, // bobber 不进入鱼影输出
-            2.0f, // aim_ring_solid 不进入鱼影输出
-            2.0f, // aim_ring_dashed 不进入鱼影输出
+            static_cast<float>(conf_bobber),
+            static_cast<float>(conf_aim_ring),
+            static_cast<float>(conf_aim_ring),
         };
         const auto boxes = perception::onnx::decode_yolo_ultralytics(
             raw_output, out_shape, from_fish_meta(meta), 2.0f, nms_iou, 6, per_cls, true);
-        std::vector<FishDetBox> mapped;
-        mapped.reserve(boxes.size());
+        std::vector<FishDetBox> raw_fishes;
+        raw_fishes.reserve(boxes.size());
         for (const auto& b : boxes) {
             if (b.class_id == kBppFishClassSingle || b.class_id == kBppFishClassFiveSchool) {
-                mapped.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
-                                            0, false, b.class_id});
+                raw_fishes.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                                0, false, b.class_id});
             } else if (b.class_id == kBppFishClassGolden) {
-                mapped.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
-                                            1, true, b.class_id});
+                raw_fishes.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                                1, true, b.class_id});
+            } else if (b.class_id == kBppFishClassBobber) {
+                result.bobbers.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                                    b.class_id, false, b.class_id});
+            } else if (b.class_id == kBppFishClassAimSolid || b.class_id == kBppFishClassAimDashed) {
+                result.aim_rings.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                                      b.class_id, false, b.class_id});
             }
         }
         // 将 single_shadow(0) 与 five_school(1) 归一为鱼影 class_id=0 后再执行一次按类 NMS 去重重叠框。
-        return nms_per_class(std::move(mapped), nms_iou);
+        result.fishes = nms_per_class(std::move(raw_fishes), nms_iou);
+        return result;
     }
 
     // 兼容旧版 2 类输出 [1, 6, N]：0=fish, 1=gold。
     const std::array<float, 2> per_cls = {static_cast<float>(conf_fish), static_cast<float>(conf_gold)};
     const auto boxes = perception::onnx::decode_yolo_ultralytics(
         raw_output, out_shape, from_fish_meta(meta), static_cast<float>(conf_fish), nms_iou, 2, per_cls, true);
-    std::vector<FishDetBox> out;
-    out.reserve(boxes.size());
+    result.fishes.reserve(boxes.size());
     for (const auto& b : boxes) {
-        out.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
-                                 b.class_id, b.class_id == 1, b.class_id});
+        result.fishes.push_back(FishDetBox{b.x1, b.y1, b.x2, b.y2, static_cast<double>(b.score),
+                                           b.class_id, b.class_id == 1, b.class_id});
     }
-    return out;
+    return result;
 }
 
-Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView& bgr_frame,
-                                                                double conf_fish,
-                                                                double conf_gold,
-                                                                double nms_iou) const {
+std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
+                                                        const std::vector<int64_t>& out_shape,
+                                                        const FishLetterboxMeta& meta,
+                                                        double conf_fish,
+                                                        double conf_gold,
+                                                        double nms_iou) {
+    return decode_all_classes(raw_output, out_shape, meta, conf_fish, conf_gold, 2.0, 2.0, nms_iou).fishes;
+}
+
+Result<FishAllClassDetections> FishDetectorOnnx::detect_all_classes_result(const ImageView& bgr_frame,
+                                                                           double conf_fish,
+                                                                           double conf_gold,
+                                                                           double conf_bobber,
+                                                                           double conf_aim_ring,
+                                                                           double nms_iou) const {
     if (!ready()) {
-        return Result<std::vector<FishDetBox>>::failure(ErrorCode::ModelLoadFailed, "fish_det not loaded");
+        return Result<FishAllClassDetections>::failure(ErrorCode::ModelLoadFailed, "fish_det not loaded");
     }
     FishDetLutTable lut_table{};
     const FishDetLutTable* lut_ptr = nullptr;
@@ -333,20 +361,46 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView&
     LetterboxGeometry geom{};
     if (!perception::onnx::letterbox_bgr_to_nchw_into(
             bgr_frame, input_w_, input_h_, sc.input_nchw, &geom, nullptr, 0.0, lut_ptr)) {
-        return Result<std::vector<FishDetBox>>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det preprocess failed");
+        return Result<FishAllClassDetections>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
-        return Result<std::vector<FishDetBox>>::failure(rr.code, std::move(rr.error));
+        return Result<FishAllClassDetections>::failure(rr.code, std::move(rr.error));
     }
     if (!validate_output_elements(sc.output_buf, sc.output_shape)) {
         ModelDiagnostics::instance().report_model_error("fish_det", ErrorCode::ModelShapeMismatch, "invalid output tensor");
-        return Result<std::vector<FishDetBox>>::failure(ErrorCode::ModelShapeMismatch, "invalid fish_det output");
+        return Result<FishAllClassDetections>::failure(ErrorCode::ModelShapeMismatch, "invalid fish_det output");
     }
-    return Result<std::vector<FishDetBox>>::success(
-        decode_output(sc.output_buf.data(), sc.output_shape, to_fish_meta(geom), conf_fish, conf_gold, nms_iou));
+    return Result<FishAllClassDetections>::success(decode_all_classes(
+        sc.output_buf.data(), sc.output_shape, to_fish_meta(geom),
+        conf_fish, conf_gold, conf_bobber, conf_aim_ring, nms_iou));
+}
+
+FishAllClassDetections FishDetectorOnnx::detect_all_classes(const ImageView& bgr_frame,
+                                                            double conf_fish,
+                                                            double conf_gold,
+                                                            double conf_bobber,
+                                                            double conf_aim_ring,
+                                                            double nms_iou,
+                                                            bool* infer_ok) const {
+    if (infer_ok != nullptr) *infer_ok = false;
+    auto res = detect_all_classes_result(bgr_frame, conf_fish, conf_gold, conf_bobber, conf_aim_ring, nms_iou);
+    if (!res.ok()) return {};
+    if (infer_ok != nullptr) *infer_ok = true;
+    return std::move(res.value);
+}
+
+Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView& bgr_frame,
+                                                                double conf_fish,
+                                                                double conf_gold,
+                                                                double nms_iou) const {
+    auto res = detect_all_classes_result(bgr_frame, conf_fish, conf_gold, 2.0, 2.0, nms_iou);
+    if (!res.ok()) {
+        return Result<std::vector<FishDetBox>>::failure(res.code, std::move(res.error));
+    }
+    return Result<std::vector<FishDetBox>>::success(std::move(res.value.fishes));
 }
 
 std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,

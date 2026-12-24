@@ -137,6 +137,7 @@ public:
     [[nodiscard]] const std::string& model_name() const noexcept;
 
     std::vector<int64_t> input_shape(std::size_t index = 0) const;
+    std::vector<int64_t> output_shape(std::size_t index = 0) const;
     std::string input_name(std::size_t index = 0) const;
 
     // 复用 out_buf 零堆重分配推理；若 out_buf 已有容量且与固定输出形状一致，直接绑定为 ORT 输出张量零拷贝写入。
