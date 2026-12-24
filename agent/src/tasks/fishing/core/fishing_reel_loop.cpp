@@ -124,6 +124,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
     Image baseline_toast_crop;
     bool saw_toast_visual_pop_in = false;
     double last_red_tension_t = -1e9;
+    // 拉线鱼确认后连续未见渔轮帧数：1 帧闪烁不丢真实红线，连续 >=2 帧无渔轮（~2.6s 庆祝动画期）不更新 last_red_tension_t。
+    int pull_no_spool_streak = 0;
     Image last_pre_idle_snap_crop;
     Image first_idle_snap_crop;
     const Rect snap_roi_full = detail::line_snap_roi(*ctx.mapper);
@@ -319,6 +321,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_release();
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;
+                    pull_no_spool_streak = 0;
                     toast_pause_state = {};
                     pulser.reset();
                     line_lock.reset();
@@ -382,6 +385,11 @@ ReelResult run_reel_loop(TaskContext& ctx,
             detail::emit_info(ctx, "识别到拉线鱼状态（渔轮无黄色波动），启用持续拉线 + 红线延迟放拉控线");
         } else if (mode_ev == fishing_core::ReelModeLogEvent::SwitchedToOrdinary) {
             detail::emit_info(ctx, "识别到普通鱼按钮黄色波动，切换高频连续点击收竿");
+        }
+        if (btn_vis.has_reel_spool) {
+            pull_no_spool_streak = 0;
+        } else if (mode_state.line_pull_confirmed) {
+            ++pull_no_spool_streak;
         }
 
         // 仅允许空闲确认过渡帧（idle_streak > 0）或经多帧确认且可逆的普通鱼吐司暂止松手；
@@ -466,7 +474,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
             const bool was_in_red_mode = pulser.in_red_mode();
             const PulseAction act = pulser.update(red_hit.has_value(), post_cap_s);
-            if (red_hit.has_value() || pulser.in_red_mode()) {
+            if ((red_hit.has_value() || pulser.in_red_mode()) &&
+                !(mode_state.line_pull_confirmed && pull_no_spool_streak >= 2)) {
                 last_red_tension_t = post_cap_s;
             }
             if (!red_hit.has_value() && !was_in_red_mode && !pulser.in_red_mode()) {

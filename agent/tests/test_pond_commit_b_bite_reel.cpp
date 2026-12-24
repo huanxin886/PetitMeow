@@ -18,6 +18,7 @@
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/pond.hpp"
+#include "petit/redline_detector.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 
@@ -197,6 +198,28 @@ void draw_bite_yellow_hook_icon(Image& img, const CoordMapper&) {
 void draw_white_reel_spool(Image& img) {
     // 720p 主按钮 ROI [1035..1235, 445..645] 绘制高密白色渔轮中心
     draw_filled_circle(img, 1135, 545, 36, 240, 245, 245);
+}
+
+void draw_red_line_tension_for_reel(Image& img, const CoordMapper& mapper) {
+    const Rect r = mapper.roi("red_line").clamped(img.width(), img.height());
+    if (r.empty()) return;
+    const int x1 = r.x + r.w / 4;
+    const int y1 = r.y + r.h / 3;
+    const int x2 = r.x + (r.w * 3) / 4;
+    const int y2 = r.y + (r.h * 2) / 3;
+    const int steps = std::max(std::abs(x2 - x1), std::abs(y2 - y1)) * 2 + 1;
+    for (int i = 0; i <= steps; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(steps);
+        const int px = static_cast<int>(std::lround(x1 + (x2 - x1) * t));
+        const int py = static_cast<int>(std::lround(y1 + (y2 - y1) * t));
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (px + dx >= 0 && px + dx < img.width() && py + dy >= 0 && py + dy < img.height()) {
+                    img.set_bgr(px + dx, py + dy, 40, 48, 245);
+                }
+            }
+        }
+    }
 }
 
 PETIT_TEST(P0_2_ReelFirstSecond_Anti9msAndFilterBiteFlash) {
@@ -1275,6 +1298,119 @@ PETIT_TEST(PullFishIgnoresFalseCatchToastAndOrdinaryToastPauseRecovers) {
         EXPECT_EQ(fishing_core::step_reel_toast_pause_state(st, active_spool, false, true, true, 6.3, 20.3, 0.80),
                   fishing_core::ReelToastPauseEvent::None);
         EXPECT_FALSE(st.paused);
+    }
+}
+
+PETIT_TEST(PullFishCelebrationNoSpoolIgnoresRedLine_CombatSpoolRedLineSetsNearTension) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    // 预检：构造的红线干扰样本确实能触发 RedLineDetector，避免测试因红线本身未被检出而假通过。
+    {
+        Image probe_img = calm.clone();
+        draw_red_line_tension_for_reel(probe_img, mapper);
+        IlluminantCache probe_illum;
+        const auto& illum = probe_illum.get(probe_img.view(), 1.0);
+        EXPECT_TRUE(RedLineDetector::detect(probe_img.view(), mapper, illum, nullptr, nullptr).has_value());
+    }
+
+    // 1. 拉线鱼战斗期间 has_reel_spool=true（0 红线），随后进入 2.6s 庆祝动画（has_reel_spool=false）
+    //    且画面持续出现红线背景干扰 -> 不得污染 last_red_tension_t，res.ended_near_red_tension 必为 false。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 4.60; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed < 2.00) {
+                // 拉线鱼战斗期：持续可见白色渔轮且无红线。
+                draw_white_reel_spool(img);
+            } else if (elapsed < 4.60) {
+                // 2.6s 庆祝动画期：无渔轮，但背景持续出现可被 RedLineDetector 误检的红线干扰。
+                if (elapsed >= 2.20) {
+                    draw_red_line_tension_for_reel(img, mapper);
+                }
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 12.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_FALSE(rr.ended_near_red_tension);
+    }
+
+    // 2. 拉线鱼战斗中 has_reel_spool=true 期间真实出现红线，紧接 0.6s 内断线回空闲 HUD -> ended_near_red_tension 必为 true。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 2.55; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.04);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed < 2.55) {
+                draw_white_reel_spool(img);
+                // 越过起竿保护期后，在 1.65s..2.10s 战斗中真实拉红线，随后 ~0.45s（<=0.6s）断线回空闲 HUD。
+                if (elapsed >= 1.65 && elapsed <= 2.10) {
+                    draw_red_line_tension_for_reel(img, mapper);
+                }
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 10.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_TRUE(rr.red_events >= 1);
+        EXPECT_TRUE(rr.ended_near_red_tension);
     }
 }
 
