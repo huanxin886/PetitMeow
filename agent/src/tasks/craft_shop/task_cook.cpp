@@ -180,6 +180,30 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
+namespace {
+
+std::string format_no_slots_diag(const ImageView& frame,
+                                 const std::optional<CookStartButtonHit>& btn,
+                                 const MobileSlotSafetyReport& report) {
+    char buf[256];
+    const int bx = btn.has_value() ? btn->box.x : -1;
+    const int by = btn.has_value() ? btn->box.y : -1;
+    const int bw = btn.has_value() ? btn->box.w : 0;
+    const int bh = btn.has_value() ? btn->box.h : 0;
+    const double bsc = btn.has_value() ? btn->score : 0.0;
+    const double byr = btn.has_value() ? btn->yellow_ratio : 0.0;
+    std::snprintf(
+        buf, sizeof(buf),
+        "frame=%dx%d btn=(%d,%d,%d,%d) sc=%.2f yr=%.2f p0=%d rim=%.2f c=%.1f pt=(%d,%d) ref_bgr=(%d,%d,%d)",
+        frame.width(), frame.height(), bx, by, bw, bh, bsc, byr,
+        report.p0_pass_count, report.best_probe_rim_ratio, report.best_probe_contrast,
+        report.best_probe_center.x, report.best_probe_center.y,
+        report.sample_p0_bgr[0], report.sample_p0_bgr[1], report.sample_p0_bgr[2]);
+    return std::string(buf);
+}
+
+} // namespace
+
 // ---- 主动连续做菜状态机入口 ----
 
 AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
@@ -383,17 +407,27 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
             if (!reason.empty()) {
                 const bool retryable = (reason == "unknown_slot" || reason == "no_slots");
-                if (!retryable || retries >= kSlotMaxRetries) {
+                const int max_retries = (reason == "no_slots") ? kNoSlotsFadeMaxRetries : kSlotMaxRetries;
+                if (!retryable || retries >= max_retries) {
                     res.stop_reason = reason;
-                    res.message = slot_block_message_cn(reason, cfg.max_quality) +
-                                  "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                    if (reason == "no_slots") {
+                        // 未检测到右侧食材槽位属于视觉检测失败而非正常品质保护拦截，显式标错以触发 save_on_error 留图取证。
+                        res.ok = false;
+                        const std::string diag = format_no_slots_diag(frame1.view(), btn1, report);
+                        PETIT_DBG_LOG(ctx, "[COOK] no_slots_abort " + diag);
+                        res.message = slot_block_message_cn(reason, cfg.max_quality) +
+                                      "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                    } else {
+                        res.message = slot_block_message_cn(reason, cfg.max_quality) +
+                                      "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                    }
                     detail::emit_warn(ctx, res.message);
                     break;
                 }
                 clear_frames = 0;
                 ++retries;
                 PETIT_DBG_LOG(ctx, "[COOK] slot_retry reason=" + reason + " attempt=" +
-                                       std::to_string(retries) + "/" + std::to_string(kSlotMaxRetries) +
+                                       std::to_string(retries) + "/" + std::to_string(max_retries) +
                                        " rows=" + std::to_string(expected_rows.size()));
             } else {
                 if (adjust_batch) {
@@ -678,8 +712,16 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                         const auto recheck = MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality);
                         if (!recheck.allowed) {
                             res.stop_reason = recheck.blocked_reason;
-                            res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
-                                          "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                            if (recheck.blocked_reason == "no_slots") {
+                                res.ok = false;
+                                const std::string diag = format_no_slots_diag(fv, btn, recheck);
+                                PETIT_DBG_LOG(ctx, "[COOK] recheck_no_slots_abort " + diag);
+                                res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
+                                              "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                            } else {
+                                res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
+                                              "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                            }
                             detail::emit_warn(ctx, res.message);
                             aborted = true;
                             break;
@@ -691,6 +733,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                         continue;
                     }
                     res.stop_reason = "cook_start_no_response";
+                    if (res.rounds_completed == 0) {
+                        res.ok = false;
+                    }
                     res.message = "点击「开始烹饪」后未进入烹饪（可能背包已满，已完成 " +
                                   std::to_string(res.rounds_completed) + " 轮），安全停止。";
                     detail::emit_warn(ctx, res.message);

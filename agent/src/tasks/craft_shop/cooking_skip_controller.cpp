@@ -345,6 +345,7 @@ bool run_cook_preflight(TaskContext& ctx,
         /*require_full_reward=*/true, kPostSkipWindowS,
         cfg.skip_cooldown_s, cfg.stage2_cooldown_s, cfg.reward_cooldown_s, cfg.reward_fade_hold_s);
     double next_skip_at = 0.0;
+    bool had_transition = false;
     MiracleFeastRoundTracker preflight_miracle{
         cfg.auto_miracle_feast_screenshot,
         false,
@@ -378,10 +379,19 @@ bool run_cook_preflight(TaskContext& ctx,
             return false;
         }
         if (!has_reward_overlay(fv)) {
-            if (const auto pre_btn = vision.detect_cook_button(fv, *ctx.mapper);
-                pre_btn.has_value() && !pre_btn->dimmed()) {
+            const auto pre_btn = vision.detect_cook_button(fv, *ctx.mapper);
+            if (pre_btn.has_value() && !pre_btn->dimmed()) {
+                // 若经历过结算遮罩/暗幕/跳过过渡，待按钮亮起后补齐 settle_s 稳定等待，避免右侧槽位尚在淡入即早停。
+                if (had_transition && cfg.settle_s > 0.0) {
+                    ctx.clock->sleep_s(cfg.settle_s);
+                }
                 return true;
             }
+            if (pre_btn.has_value() && pre_btn->dimmed()) {
+                had_transition = true;
+            }
+        } else {
+            had_transition = true;
         }
 
         const double now = ctx.clock->now_s();
@@ -404,6 +414,7 @@ bool run_cook_preflight(TaskContext& ctx,
                 else ++res.stage2_clicks;
                 const double now_done = ctx.clock->now_s();
                 preflight_ctrl.on_acted(d, now_done);
+                had_transition = true;
                 PETIT_DBG_LOG(ctx, "[COOK_PRE] act kind=" + std::to_string(static_cast<int>(d.kind)) +
                                        " pt=(" + std::to_string(d.click_pt.x) + "," + std::to_string(d.click_pt.y) +
                                        ") cd_ms=" + std::to_string(static_cast<int>(std::lround(d.cooldown_s * 1000.0))));
@@ -416,6 +427,7 @@ bool run_cook_preflight(TaskContext& ctx,
             step_sleep = preflight_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s;
         } else if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
                    d.kind == MobileCookingSkipController::Kind::RewardClosing) {
+            had_transition = true;
             if (d.kind == MobileCookingSkipController::Kind::RewardFade) {
                 start_deadline = std::min(hard_start_deadline, std::max(start_deadline, now + 4.0));
             }

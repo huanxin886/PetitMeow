@@ -158,6 +158,12 @@ struct MobileSlotSafetyReport {
     bool allowed = false;
     std::string blocked_reason; // "", "no_slots", "blue_slot", "purple_slot", "gold_slot", "radiant_slot", "unknown_slot"
     CookMaxQuality max_quality = CookMaxQuality::Blue;
+    // 仅用于 no_slots/unknown_slot 结构化诊断留痕（纯几何/像素统计，无隐私信息）。
+    double best_probe_rim_ratio = 0.0;
+    double best_probe_contrast = 0.0;
+    Point best_probe_center{};
+    std::array<int, 3> sample_p0_bgr{0, 0, 0};
+    int p0_pass_count = 0;
 };
 
 struct HighQualityWarningHit {
@@ -237,11 +243,14 @@ public:
     static constexpr double kQuantityPlusRelDx720 = 111.2;
     static constexpr double kQuantityPlusRelDy720 = 9.1;
 
-    static constexpr std::array<double, 3> kSlotRightDxCandidates720{-85.5, -87.5, -83.5};
+    // 以 1280x720 实机拟合圆心 right_dx ≈ -87.0 为中心对称覆盖 ±8px 受控安全带（已实测大世界零误报），
+    // 兼容真机轻度安全区/比例微偏移；内背景环收至 29..33px，距内描边(~35.9)与食材图标(~26..27)均留 >=2.5px 缓冲。
+    static constexpr std::array<double, 9> kSlotRightDxCandidates720{
+        -87.0, -89.0, -85.0, -91.0, -83.0, -93.0, -81.0, -95.0, -79.0};
     static constexpr double kSlotRimRadiusLo720 = 38.0;
     static constexpr double kSlotRimRadiusHi720 = 41.0;
-    static constexpr double kSlotBgRadiusLo720 = 31.0;
-    static constexpr double kSlotBgRadiusHi720 = 35.0;
+    static constexpr double kSlotBgRadiusLo720 = 29.0;
+    static constexpr double kSlotBgRadiusHi720 = 33.0;
     static constexpr double kSlotPatchRadius720 = 43.0;
     static constexpr double kSlotProbeDx720 = 39.5;
     static constexpr int kSlotScanYMin720 = 130;

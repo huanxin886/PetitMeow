@@ -12,6 +12,8 @@ namespace petit::detail::cook {
 
 inline constexpr int kQuantityMaxPlusClicks = 6;
 inline constexpr int kSlotMaxRetries = 2;
+// 仅用于 no_slots（界面淡入/右侧槽位滑入过渡期容错：8 * 0.14s ≈ 1.12s），不影响已检出槽位后的品质红线拦截速度。
+inline constexpr int kNoSlotsFadeMaxRetries = 8;
 inline constexpr int kPostClickInsufficientConfirmFrames = 2;
 inline constexpr int kPostClickDisabledConfirmFrames = 3;
 inline constexpr int kHqConfirmMaxAttempts = 2;

@@ -342,6 +342,16 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
         return rep;
     }
 
+    // 在实测首槽参考点 (-87, 317) 采样 p0 原始 BGR，供 no_slots 时快速判别亮度淡入/通道序/偏移问题。
+    {
+        const Point ref_c = mapper.map_point({Anchor::TopRight, -87.0, 317.0});
+        const int ref_px = ref_c.x - probe_dx;
+        if (ref_px >= 0 && ref_px < frame_bgr.width() && ref_c.y >= 0 && ref_c.y < frame_bgr.height()) {
+            const std::uint8_t* rp0 = frame_bgr.ptr(ref_px, ref_c.y);
+            rep.sample_p0_bgr = {static_cast<int>(rp0[0]), static_cast<int>(rp0[1]), static_cast<int>(rp0[2])};
+        }
+    }
+
     struct SlotCand { double score; int cx; int cy; };
     std::vector<SlotCand> cands;
     for (int y720 = kSlotScanYMin720; y720 <= kSlotScanYMax720; y720 += 2) {
@@ -354,8 +364,19 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
                 c.y - rad < 0 || c.y + rad >= frame_bgr.height()) {
                 continue;
             }
-            const std::uint8_t* p0 = frame_bgr.ptr(c.x - probe_dx, c.y);
-            if (!(p0[0] > 195 && p0[1] > 215 && p0[2] > 220)) continue;
+            // 3 点抗抖探针（probe_dx 及 ±1px 任一点命中高白奶油描边即进入完整左弧校验），消除 1~2px 圆心抖动漏检。
+            bool p0_ok = false;
+            for (int jitter : {0, 1, -1}) {
+                const int px = c.x - probe_dx + jitter;
+                if (px < 0 || px >= frame_bgr.width()) continue;
+                const std::uint8_t* p0 = frame_bgr.ptr(px, c.y);
+                if (p0[0] > 195 && p0[1] > 215 && p0[2] > 220) {
+                    p0_ok = true;
+                    break;
+                }
+            }
+            if (!p0_ok) continue;
+            ++rep.p0_pass_count;
 
             int rim_ok = 0;
             double rim_mean[3] = {0.0, 0.0, 0.0};
@@ -367,7 +388,6 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
                 rim_mean[2] += p[2];
             }
             const double rim_ratio = static_cast<double>(rim_ok) / static_cast<double>(rim_offs.size());
-            if (rim_ratio < kRimMinRatio) continue;
 
             double bg_mean[3] = {0.0, 0.0, 0.0};
             for (const auto& [ox, oy] : bg_offs) {
@@ -381,7 +401,16 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
             const double d0 = rim_mean[0] * inv_rim - bg_mean[0] * inv_bg;
             const double d1 = rim_mean[1] * inv_rim - bg_mean[1] * inv_bg;
             const double d2 = rim_mean[2] * inv_rim - bg_mean[2] * inv_bg;
-            if (std::sqrt(d0 * d0 + d1 * d1 + d2 * d2) < kRimMinContrast) continue;
+            const double contrast = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+
+            if (rim_ratio > rep.best_probe_rim_ratio ||
+                (std::abs(rim_ratio - rep.best_probe_rim_ratio) <= 1e-6 && contrast > rep.best_probe_contrast)) {
+                rep.best_probe_rim_ratio = rim_ratio;
+                rep.best_probe_contrast = contrast;
+                rep.best_probe_center = c;
+            }
+            if (rim_ratio < kRimMinRatio) continue;
+            if (contrast < kRimMinContrast) continue;
 
             if (rim_ratio > best_sc) {
                 best_sc = rim_ratio;

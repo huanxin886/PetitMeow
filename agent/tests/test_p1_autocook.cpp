@@ -1775,6 +1775,161 @@ PETIT_TEST(UltrawideQuantityPlusDesquashDetection1311) {
     EXPECT_TRUE(near_pt(hit->click_pt, expected_cx, expected_cy, 3));
 }
 
+PETIT_TEST(AutoCookNoSlotsFadeRecoveryOffsetBandAndFailureStatus) {
+    const auto assets = load_assets();
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 受控安全带 [-95..-79]：右侧槽位向左偏移 6px（right_dx = -93.0，cx = 1187）仍稳定检出 2 槽且不误判品质。
+    {
+        petit::Image shifted(1280, 720, petit::PixelFormat::BGR24, 0);
+        shifted.fill_bgr(46, 52, 58);
+        draw_mobile_slot(shifted, 1187.0, 316.5, 1.0, petit::CookingDetector::kSlotSwatchNormalBgr);
+        draw_mobile_slot(shifted, 1187.0, 423.5, 1.0, petit::CookingDetector::kSlotSwatchNormalBgr);
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            shifted.view(), mapper, petit::CookMaxQuality::White);
+        EXPECT_TRUE(rep.allowed);
+        EXPECT_EQ(rep.slots.size(), std::size_t{2});
+        EXPECT_TRUE(rep.best_probe_rim_ratio >= 0.90);
+        EXPECT_TRUE(rep.p0_pass_count > 0);
+    }
+
+    // 2. 过渡期淡入恢复：前 4 帧（超出旧 280ms 2 次上限）无槽位，第 5 帧槽位出现后能成功完成 1 轮烹饪。
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        petit::Image no_slot_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        no_slot_frame.fill_bgr(46, 52, 58);
+        blit_image(no_slot_frame, assets.start_btn, 1052, 632);
+
+        const petit::Image ready_frame = make_main_cook_frame(
+            assets,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/false);
+        const petit::Image reward_frame = make_reward_frame(assets);
+
+        int cap_idx = 0;
+        LambdaFrameSource frames([&]() {
+            ++cap_idx;
+            // cap 1: preflight 命中 start_btn
+            // cap 2..5: round1 Layer1 前 4 帧槽位尚未淡入
+            // cap 6..7: round1 Layer1 槽位淡入完成并通过 2 帧稳定复核 -> 点击开始烹饪
+            // cap 8: 离主界面进入结算
+            // cap 9+: 返回主界面完成第 1 轮
+            if (cap_idx <= 5) return no_slot_frame.clone();
+            if (cap_idx <= 7) return ready_frame.clone();
+            if (cap_idx == 8) return reward_frame.clone();
+            return ready_frame.clone();
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+    }
+
+    // 3. 持续缺失槽位（no_slots）：必须返回 ok == false（触发 save_on_error 留图）并在消息中携带结构化诊断字段。
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        petit::Image no_slot_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        no_slot_frame.fill_bgr(46, 52, 58);
+        blit_image(no_slot_frame, assets.start_btn, 1052, 632);
+
+        LambdaFrameSource frames([&]() { return no_slot_frame.clone(); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("no_slots"));
+        EXPECT_TRUE(touch_backend.clicks.empty());
+        EXPECT_TRUE(res.message.find("frame=1280x720") != std::string::npos);
+        EXPECT_TRUE(res.message.find("ref_bgr=(46,52,58)") != std::string::npos);
+    }
+
+    // 4. 通过公共入口验证：preflight 经历结算遮罩过渡后返回主界面前自动等待 settle_s，稳态直入则零额外等待。
+    {
+        const petit::Image reward_frame = make_reward_frame(assets);
+        const petit::Image insuff_frame = make_main_cook_frame(
+            assets,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/false,
+            /*insufficient=*/true);
+
+        // 4a: 稳态直入（第 1 帧即为非暗幕按钮，随后立即以 ingredients_exhausted 停机，不触发 preflight settle_s）
+        double elapsed_steady = 0.0;
+        {
+            FakeClock clock;
+            MockTouch touch_backend;
+            petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            LambdaFrameSource frames([&]() { return insuff_frame.clone(); });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            auto cfg = fast_cfg();
+            cfg.settle_s = 0.50;
+            cfg.reward_fade_hold_s = 0.0;
+            cfg.double_check_s = 0.0;
+            const double t0 = clock.now_s();
+            const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+            elapsed_steady = clock.now_s() - t0;
+            EXPECT_TRUE(res.ok);
+            EXPECT_EQ(res.stop_reason, std::string("ingredients_exhausted"));
+            EXPECT_TRUE(elapsed_steady < 0.20);
+        }
+
+        // 4b: 经历结算遮罩过渡后返回主界面，preflight 必须额外补齐 settle_s(0.50s) 稳定等待
+        {
+            FakeClock clock;
+            MockTouch touch_backend;
+            petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            int cap_idx = 0;
+            LambdaFrameSource frames([&]() {
+                ++cap_idx;
+                return (cap_idx == 1) ? reward_frame.clone() : insuff_frame.clone();
+            });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            auto cfg = fast_cfg();
+            cfg.settle_s = 0.50;
+            cfg.reward_fade_hold_s = 0.0;
+            cfg.double_check_s = 0.0;
+            const double t0 = clock.now_s();
+            const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+            const double elapsed_transition = clock.now_s() - t0;
+            EXPECT_TRUE(res.ok);
+            EXPECT_EQ(res.stop_reason, std::string("ingredients_exhausted"));
+            EXPECT_TRUE(elapsed_transition >= elapsed_steady + 0.50);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
