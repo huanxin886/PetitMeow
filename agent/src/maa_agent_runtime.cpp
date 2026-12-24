@@ -553,12 +553,10 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     ai_load_opts.lazy_load = true;
     coastal_ai.configure_lazy(resolver, ai_load_opts);
 
-    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销；
-    // 启动日志仅检查符号存在性，避免在启动期/零模型任务中提前 dlopen libneuralnetworks.so 拉起 HwBinder 线程。
+    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销。
     const auto& ort_rt = petit::OrtRuntime::instance();
     const std::string ort_tag = ort_rt.available()
-        ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()) +
-           (ort_rt.nnapi_symbol_present() ? "+nnapi(lazy)" : ""))
+        ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
         : ("degraded:" + ort_rt.last_error());
 
     const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
@@ -1028,9 +1026,6 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
     if (argc >= 2 && argv[1] != nullptr && std::string_view(argv[1]) == "--probe") {
         return petit::run_probe_cli(argc, argv);
-    }
-    if (argc >= 2 && argv[1] != nullptr && std::string_view(argv[1]) == "--probe-nnapi") {
-        return petit::perception::onnx::run_nnapi_probe_cli(argc, argv);
     }
     if (argc < 2 || argv[argc - 1] == nullptr || argv[argc - 1][0] == '\0') {
         std::fprintf(stderr, "usage: %s [args...] <socket_identifier>\n",

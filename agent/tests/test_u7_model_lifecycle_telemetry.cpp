@@ -35,9 +35,6 @@ using petit::perception::onnx::ModelDiagnostics;
 using petit::perception::onnx::ModelId;
 using petit::perception::onnx::ModelRegistry;
 using petit::perception::onnx::ModelRegistryConfig;
-using petit::perception::onnx::NnapiProbeCache;
-using petit::perception::onnx::NnapiProbeConfig;
-using petit::perception::onnx::ProbeRunOutput;
 
 struct ScopedLogLevelReset {
     LogLevel prev;
@@ -164,7 +161,7 @@ PETIT_TEST(U7LoadTelemetryDebugGateAutoTouchAndReLoadAfterEvict) {
 
     ModelRegistryConfig cfg{};
     cfg.inference = InferenceConfig::from_cores(4, 2);
-    cfg.inference_ep = InferenceEp::Xnnpack;
+    cfg.inference_ep = InferenceEp::Auto;
     cfg.idle_ttl_s = 60.0;
     for (auto& p : cfg.precision_prefs) p = "fp32";
 
@@ -283,7 +280,7 @@ PETIT_TEST(U7CoastalBundleLazyResolveSingleFailureMemoryAndActionSwitch) {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts = CoastalAiLoadOptions::from_env();
         opts.lazy_load = true;
-        opts.inference_ep = InferenceEp::Xnnpack;
+        opts.inference_ep = InferenceEp::Auto;
         bundle.configure_lazy(empty_res, opts);
 
         EXPECT_TRUE(bundle.resolve_coastal_segmenter(&empty_res) == nullptr);
@@ -315,7 +312,7 @@ PETIT_TEST(U7CoastalBundleLazyResolveSingleFailureMemoryAndActionSwitch) {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts = CoastalAiLoadOptions::from_env();
         opts.lazy_load = true;
-        opts.inference_ep = InferenceEp::Xnnpack;
+        opts.inference_ep = InferenceEp::Auto;
         opts.fish_det_precision = "fp32";
         opts.reticle_cls_precision = "fp32";
         opts.coastal_seg_precision = "fp32";
@@ -348,52 +345,6 @@ PETIT_TEST(U7CoastalBundleLazyResolveSingleFailureMemoryAndActionSwitch) {
         bundle.prepare_for_action("PetitAutoReel", ModelRegistry::steady_now_s());
         EXPECT_EQ(bundle.registry().loaded_count(), std::size_t{0});
         EXPECT_TRUE(contains_substr(diag.lines, "@@PETIT:DEBUG@@ 切任务卸载 3 个非必需模型:"));
-    }
-}
-
-PETIT_TEST(U7NnapiProbeEmitsInfoOnApprovalAndWarnOnFallback) {
-    ScopedLogLevelReset lvl(LogLevel::Info);
-    ScopedDiagEmitter diag;
-    NnapiProbeConfig cfg{};
-    cfg.probe_warmup = 0;
-    cfg.probe_iters = 1;
-    cfg.max_latency_ratio = 1.0;
-
-    // 通过分支 -> 纯指标 emitter 保持为空，全局日志通道收到 INFO 探针通过日志。
-    {
-        diag.lines.clear();
-        std::vector<std::string> metric_lines;
-        ProtocolEmitter emitter([&](std::string_view l) { metric_lines.emplace_back(l); });
-        NnapiProbeCache cache;
-        auto xnn = []() {
-            return petit::Result<ProbeRunOutput>::success(ProbeRunOutput{{0.1f, 0.9f}, {1, 2}, 20.0});
-        };
-        auto nnapi = []() {
-            return petit::Result<ProbeRunOutput>::success(ProbeRunOutput{{0.11f, 0.89f}, {1, 2}, 10.0});
-        };
-        const auto v = cache.probe_or_get("reticle_cls", "fp_ok", xnn, nnapi, cfg, &emitter, 0);
-        EXPECT_TRUE(v.enable_nnapi);
-        EXPECT_TRUE(metric_lines.empty());
-        EXPECT_TRUE(contains_substr(diag.lines, "@@PETIT:INFO@@ NNAPI 首次自检通过: model=reticle_cls"));
-    }
-
-    // 慢于 XNNPACK 回退分支 -> 指标 emitter 收到 model_ep_fallback，全局日志通道收到 WARN 探针回退日志。
-    {
-        diag.lines.clear();
-        std::vector<std::string> metric_lines;
-        ProtocolEmitter emitter([&](std::string_view l) { metric_lines.emplace_back(l); });
-        NnapiProbeCache cache;
-        auto xnn = []() {
-            return petit::Result<ProbeRunOutput>::success(ProbeRunOutput{{0.1f, 0.9f}, {1, 2}, 10.0});
-        };
-        auto nnapi = []() {
-            return petit::Result<ProbeRunOutput>::success(ProbeRunOutput{{0.1f, 0.9f}, {1, 2}, 30.0});
-        };
-        const auto v = cache.probe_or_get("coastal_seg", "fp_slow", xnn, nnapi, cfg, &emitter, 0);
-        EXPECT_FALSE(v.enable_nnapi);
-        EXPECT_EQ(v.reason, "slower_than_xnnpack");
-        EXPECT_TRUE(find_metric_event(metric_lines, "model_ep_fallback", "coastal_seg").has_value());
-        EXPECT_TRUE(contains_substr(diag.lines, "@@PETIT:WARN@@ NNAPI 首次自检回退 XNNPACK: model=coastal_seg"));
     }
 }
 

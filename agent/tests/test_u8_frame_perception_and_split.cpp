@@ -104,7 +104,7 @@ PETIT_TEST(U8ScopedFramePerceptionHitsForCoastalBeachAndInlandChopTile) {
     ResourceResolver resolver(*res_dir, fs::path{});
     ModelRegistryConfig cfg{};
     cfg.inference = InferenceConfig::from_cores(/*real_cores=*/4, /*configured=*/2);
-    cfg.inference_ep = InferenceEp::Xnnpack;
+    cfg.inference_ep = InferenceEp::Auto;
     for (auto& p : cfg.precision_prefs) p = "fp32";
 
     ModelRegistry reg;

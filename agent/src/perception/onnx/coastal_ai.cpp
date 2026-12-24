@@ -125,7 +125,6 @@ CoastalAiModelLoadStatus to_legacy_status(const ModelSlotStatus& s) {
     out.fallback_reason = s.fallback_reason;
     out.load_error = s.load_error;
     out.last_load_ms = s.last_load_ms;
-    out.last_probe_ms = s.last_probe_ms;
     return out;
 }
 
@@ -151,7 +150,6 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.inference_ep = opts.inference_ep;
     cfg.idle_ttl_s = opts.idle_ttl_s;
     cfg.auto_touch_on_inference = opts.auto_touch_on_inference;
-    cfg.nnapi_cache_path = opts.nnapi_cache_path;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)] = opts.reticle_cls_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)] = opts.coastal_seg_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)] = opts.fish_det_precision;
@@ -257,7 +255,6 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.chop_tile_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopTileSeg)];
     opts.chop_viewgen_seg_precision =
         reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopViewgenSeg)];
-    opts.nnapi_cache_path = reg_cfg.nnapi_cache_path;
     opts.fish_det_lut = fish_det_lut_config_from_env();
     opts.fish_det_lut_enabled = opts.fish_det_lut.enabled;
     return opts;

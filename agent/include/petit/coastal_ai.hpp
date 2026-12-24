@@ -57,7 +57,6 @@ struct CoastalAiLoadOptions {
     bool lazy_load = false;
     double idle_ttl_s = 120.0;
     bool auto_touch_on_inference = false;
-    std::filesystem::path nnapi_cache_path;
     bool fish_det_lut_enabled = false;
     FishDetLutConfig fish_det_lut{};
 
@@ -77,7 +76,6 @@ struct CoastalAiModelLoadStatus {
     std::string fallback_reason;
     std::string load_error;
     double last_load_ms = 0.0;
-    double last_probe_ms = 0.0;
 };
 
 using ModelLoadReport = CoastalAiModelLoadStatus;
@@ -145,7 +143,7 @@ struct CoastalAiBundle {
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
 
-    // 生产与测试统一加载入口（强制 <=50% CPU 核数硬上限、变体回退与 NNAPI/XNNPACK 策略；lazy_load=true 时仅配置）。
+    // 生产与测试统一加载入口（强制 <=50% CPU 核数硬上限、变体回退与 XNNPACK/CPU 策略；lazy_load=true 时仅配置）。
     bool load_from_resolver_with_options(const ResourceResolver& resolver,
                                          const CoastalAiLoadOptions& opts,
                                          std::vector<std::string>* diag_warnings = nullptr);

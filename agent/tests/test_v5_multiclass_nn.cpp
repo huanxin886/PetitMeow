@@ -95,17 +95,17 @@ PETIT_TEST(M5HudMaskAndInferenceEpMapping) {
     EXPECT_EQ(petit::parse_inference_ep("  AUTO\t"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep("cpu"), petit::InferenceEp::Cpu);
     EXPECT_EQ(petit::parse_inference_ep("Cpu"), petit::InferenceEp::Cpu);
-    EXPECT_EQ(petit::parse_inference_ep("ncnn"), petit::InferenceEp::Ncnn);
-    EXPECT_EQ(petit::parse_inference_ep(" NCNN "), petit::InferenceEp::Ncnn);
+    EXPECT_EQ(petit::parse_inference_ep("ncnn"), petit::InferenceEp::Auto);
+    EXPECT_EQ(petit::parse_inference_ep(" NCNN "), petit::InferenceEp::Auto);
+    EXPECT_EQ(petit::parse_inference_ep("nnapi"), petit::InferenceEp::Auto);
+    EXPECT_EQ(petit::parse_inference_ep("xnnpack"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep("cuda"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep(""), petit::InferenceEp::Auto);
 
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Auto), 0);
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Cpu), 1);
-    EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Ncnn), 6);
     EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Auto)), "auto");
     EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Cpu)), "cpu");
-    EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Ncnn)), "ncnn");
 
     // 2. HUD 掩膜清零左下摇杆与右下动作按钮，同时保留上方水域像素。
     petit::CoordMapper m720(1280, 720);

@@ -232,10 +232,6 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_TILE_SEG", "auto");
     cfg.precision_prefs[model_id_index(ModelId::ChopViewgenSeg)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "auto");
-    if (const char* cache_env = std::getenv("PETIT_NNAPI_PROBE_CACHE");
-        cache_env != nullptr && cache_env[0] != '\0') {
-        cfg.nnapi_cache_path = std::filesystem::path(cache_env);
-    }
     return cfg;
 }
 
@@ -335,19 +331,12 @@ bool ModelRegistry::release(ModelId id) noexcept {
     std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
     const bool was_ready = is_model_ready_slot(id);
     reset_model_slot(id);
-    std::string pending_fp;
     {
         std::lock_guard<std::mutex> meta_lock(mutex_);
-        if (first_run_pending_[idx]) {
-            pending_fp = loaded_fingerprints_[idx];
-        }
         clear_slot_metadata_locked(id);
         if (was_ready) {
             ++statuses_[idx].evict_count;
         }
-    }
-    if (!pending_fp.empty()) {
-        revert_first_run_pending_unlocked(id, pending_fp);
     }
     return was_ready;
 }
@@ -377,17 +366,10 @@ std::size_t ModelRegistry::release_idle(double now_s, double idle_ttl_s) noexcep
         }
         if (should_evict) {
             reset_model_slot(id);
-            std::string pending_fp;
             {
                 std::lock_guard<std::mutex> meta_lock(mutex_);
-                if (first_run_pending_[i]) {
-                    pending_fp = loaded_fingerprints_[i];
-                }
                 clear_slot_metadata_locked(id);
                 ++statuses_[i].evict_count;
-            }
-            if (!pending_fp.empty()) {
-                revert_first_run_pending_unlocked(id, pending_fp);
             }
             if (!evicted_names.empty()) evicted_names += ", ";
             evicted_names += model_descriptor(id).name;
@@ -418,17 +400,10 @@ std::size_t ModelRegistry::release_except(std::span<const ModelId> keep) noexcep
             continue;
         }
         reset_model_slot(id);
-        std::string pending_fp;
         {
             std::lock_guard<std::mutex> meta_lock(mutex_);
-            if (first_run_pending_[i]) {
-                pending_fp = loaded_fingerprints_[i];
-            }
             clear_slot_metadata_locked(id);
             ++statuses_[i].evict_count;
-        }
-        if (!pending_fp.empty()) {
-            revert_first_run_pending_unlocked(id, pending_fp);
         }
         if (!evicted_names.empty()) evicted_names += ", ";
         evicted_names += model_descriptor(id).name;

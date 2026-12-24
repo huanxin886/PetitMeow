@@ -65,13 +65,13 @@ struct ModelDescriptor {
     const char* stem = "";
     // 低核预算 auto 优先 int8、高核预算 auto 优先 fp32（用于 480x288 语义分割模型）。
     bool auto_budget_aware = false;
-    int mask_num_classes = 0; // 用于 NNAPI 自检掩膜一致率校验（0 表示非空间分割掩膜）
+    int mask_num_classes = 0;
     const char* default_input_name = "images";
     const char* output_tensor_name = "logits";
 };
 
 [[nodiscard]] const ModelDescriptor& model_descriptor(ModelId id) noexcept;
-// 按模型名称（如 "coastal_seg"、"inland_seg_v7"）反查枚举，供 --probe-nnapi 与上层复用单一描述符真源。
+// 按模型名称（如 "coastal_seg"、"inland_seg_v7"）反查枚举，复用单一描述符真源。
 [[nodiscard]] std::optional<ModelId> parse_model_id(std::string_view name) noexcept;
 
 // 轻量常驻单工作线程执行器：替代每帧 std::async 反复建/毁 OS 线程，仅在首次并行派发时懒启动，
@@ -134,10 +134,8 @@ struct ModelRegistryConfig {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     InferenceEp inference_ep = InferenceEp::Auto;
     double idle_ttl_s = 120.0;
-    // true 时每次模型推理完成（CPU/XNNPACK/NNAPI 全后端）自动用当前时钟刷新 last_used_s，防止长任务结束被 release_idle 误卸载。
+    // true 时每次模型推理完成（CPU/XNNPACK 全后端）自动用当前时钟刷新 last_used_s，防止长任务结束被 release_idle 误卸载。
     bool auto_touch_on_inference = false;
-    std::filesystem::path nnapi_cache_path;
-    NnapiProbeConfig nnapi_probe{};
     std::array<std::string, kActiveModelCount> precision_prefs = {
         "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
@@ -161,7 +159,6 @@ struct ModelSlotStatus {
     double last_used_s = 0.0;
     bool load_attempted = false;
     double last_load_ms = 0.0;
-    double last_probe_ms = 0.0;
     std::uint64_t load_count = 0;
     std::uint64_t reuse_count = 0;
     std::uint64_t evict_count = 0;
@@ -171,8 +168,7 @@ struct ModelSlotStatus {
 // - 全模型按需懒加载（零启动常驻浪费）；
 // - 支持 release(ModelId)、release_idle(now_s, idle_ttl_s)、release_except(...) 与任务切换按需准备；
 // - 单跑模型独享满 effective_budget()，仅双模型显式并行对（coastal_seg + fish_det）拆分核数；
-// - 细粒度按模型加载锁（load_mutexes_）隔离冷加载/NNAPI 探针/写盘 I/O，不阻塞并发只读状态查询；
-// - 自动绑定全部 9 模型 OrtSession 运行期结果钩子，驱动 EpCircuitBreaker 熔断并切回 XNNPACK。
+// - 细粒度按模型加载锁（load_mutexes_）隔离冷加载 I/O，不阻塞并发只读状态查询。
 class ModelRegistry {
 public:
     struct BoundModels {
@@ -238,25 +234,9 @@ public:
     [[nodiscard]] ModelSlotStatus status(ModelId id) const;
     [[nodiscard]] double last_used_s(ModelId id) const noexcept;
 
-    // 对处于 NNAPI 模式的模型记录运行期推理结果；
-    // - 连续成功跑满 kNnapiFirstRunVerifyFrames (3) 帧后清除实机首帧防崩哨兵并落盘；
-    // - 连续失败/慢帧触发熔断时自动重载为 XNNPACK 并上报 MODEL_EP_CIRCUIT_OPEN。
+    // 记录运行期推理完成事件（在开启 auto_touch_on_inference 或注入时钟时自动刷新 last_used_s 保活）。
     bool record_runtime_outcome(ModelId id, bool ok, double elapsed_ms);
 
-    // 注入实例级隔离子进程探针钩子（优先级高于进程级钩子与默认 POSIX 子进程启动器），供单测覆测隔离探针全分支。
-    void set_isolated_nnapi_probe_hook(IsolatedNnapiProbeHook hook);
-
-    // 供宿主机无 NNAPI 硬件时测试端到端熔断->切 XNNPACK 重载及实机首 3 帧防崩哨兵的受控注入入口。
-    void set_nnapi_runtime_state_for_tests(ModelId id,
-                                           const std::filesystem::path& reload_path,
-                                           std::string fingerprint,
-                                           int failure_threshold = 3,
-                                           int slow_threshold = 3,
-                                           double slow_limit_ms = 120.0,
-                                           bool mark_first_run_pending = false);
-
-    [[nodiscard]] NnapiProbeCache& nnapi_cache() noexcept { return nnapi_cache_; }
-    [[nodiscard]] const NnapiProbeCache& nnapi_cache() const noexcept { return nnapi_cache_; }
     [[nodiscard]] SingleWorkerExecutor& worker() noexcept { return worker_; }
 
     // 独立使用时的强类型按需获取接口（自动按需懒加载）。
@@ -277,7 +257,6 @@ private:
     void unbind_outcome_hooks() noexcept;
     void reset_model_slot(ModelId id) noexcept;
     void clear_slot_metadata_locked(ModelId id) noexcept;
-    void revert_first_run_pending_unlocked(ModelId id, std::string_view fp) noexcept;
     bool is_model_ready_slot(ModelId id) const noexcept;
     int model_threads_slot(ModelId id) const noexcept;
     [[nodiscard]] double current_clock_s() const noexcept;
@@ -289,42 +268,19 @@ private:
                                   std::string* err_out,
                                   ActiveExecutionProvider* actual_ep_out);
 
-    // 锁顺序不变量：仅允许 load_mutexes_[i] -> nnapi_probe_mutex_ -> mutex_，严禁反向加锁。
+    // 锁顺序不变量：仅允许 load_mutexes_[i] -> mutex_，严禁反向加锁。
     std::unique_ptr<OwnedModels> owned_;
     BoundModels slots_{};
     mutable std::array<std::mutex, kActiveModelCount> load_mutexes_;
-    mutable std::mutex nnapi_probe_mutex_;
     mutable std::mutex mutex_;
     bool configured_ = false;
     ResourceResolver resolver_{};
     ModelRegistryConfig cfg_{};
     ClockFn clock_fn_ = nullptr;
     void* clock_ctx_ = nullptr;
-    IsolatedNnapiProbeHook isolated_probe_hook_{};
     std::array<ModelSlotStatus, kActiveModelCount> statuses_{};
-    std::array<EpCircuitBreaker, kActiveModelCount> breakers_{};
-    std::array<std::filesystem::path, kActiveModelCount> loaded_paths_{};
-    std::array<std::string, kActiveModelCount> loaded_fingerprints_{};
-    std::array<bool, kActiveModelCount> first_run_pending_{};
-    std::array<int, kActiveModelCount> first_run_success_streak_{};
-    NnapiProbeCache nnapi_cache_{};
     SingleWorkerExecutor worker_{};
 };
-
-// 对单模型在当前进程执行 NNAPI 离线自检（复用单会话 runner + 精度/耗时门禁）并原子落盘：
-// 供 --probe-nnapi 隔离子进程与宿主机无外部可执行体时的进程内回退路径共享单一真源。
-[[nodiscard]] NnapiProbeVerdict run_inprocess_nnapi_probe_for_model(
-    ModelId id,
-    const std::filesystem::path& model_path,
-    int intra_threads,
-    std::string_view fingerprint,
-    NnapiProbeCache& cache,
-    const NnapiProbeConfig& cfg = {},
-    const common::ProtocolEmitter* emitter = nullptr,
-    InferenceEp requested_ep = InferenceEp::Nnapi);
-
-// `--probe-nnapi` 独立短命探针子进程 CLI 入口（供 petit_agent_cli_main 与宿主机单测复用）。
-[[nodiscard]] int run_nnapi_probe_cli(int argc, char** argv);
 
 // 共享 ORT 会话加载 helper：加载模型并自动探测第 0 输入张量名（缺失时回退 default_input_name）。
 [[nodiscard]] Result<void> load_ort_session_with_input_name(OrtSession& session,

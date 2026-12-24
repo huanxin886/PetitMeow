@@ -312,7 +312,7 @@ void test_model_registry_and_live_onnx() {
         ModelRegistry shared_reg;
         ModelRegistryConfig shared_cfg{};
         shared_cfg.inference = InferenceConfig::from_cores(4, 2);
-        shared_cfg.inference_ep = InferenceEp::Xnnpack;
+        shared_cfg.inference_ep = InferenceEp::Auto;
         shared_cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] = "int8";
         shared_cfg.precision_prefs[model_id_index(ModelId::InlandSeg)] = "fp32";
         shared_reg.configure(resolver, shared_cfg);
@@ -333,7 +333,7 @@ void test_model_registry_and_live_onnx() {
         EXPECT_EQ(fname_fp32, std::string("chop_viewgen_seg.onnx"));
 
         const auto after_cfg = shared_reg.config();
-        EXPECT_TRUE(after_cfg.inference_ep == InferenceEp::Xnnpack);
+        EXPECT_TRUE(after_cfg.inference_ep == InferenceEp::Auto);
         EXPECT_EQ(after_cfg.inference.configured_threads, 2);
         EXPECT_EQ(after_cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)], std::string("int8"));
         EXPECT_EQ(after_cfg.precision_prefs[model_id_index(ModelId::InlandSeg)], std::string("fp32"));
@@ -349,7 +349,7 @@ void test_model_registry_and_live_onnx() {
                 resolver, "int8", 1, &warns, &fname_int8, InferenceEp::Cpu, 25.0));
             EXPECT_TRUE(vg_shared.ready());
             EXPECT_EQ(fname_int8, std::string("chop_viewgen_seg_int8.onnx"));
-            EXPECT_TRUE(shared_reg.config().inference_ep == InferenceEp::Xnnpack);
+            EXPECT_TRUE(shared_reg.config().inference_ep == InferenceEp::Auto);
             if (coastal_loaded) {
                 EXPECT_TRUE(shared_reg.is_loaded(ModelId::CoastalSeg));
                 EXPECT_TRUE(shared_reg.status(ModelId::CoastalSeg).load_attempted);

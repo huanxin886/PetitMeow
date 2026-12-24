@@ -41,7 +41,6 @@ static_assert(ORT_API_VERSION == 17, "onnxruntime_c_api.h must target ORT_API_VE
 constexpr std::uint32_t kTargetOrtApiVersion = 17u;
 
 using OrtGetApiBaseFn = const ::OrtApiBase*(ORT_API_CALL*)();
-using OrtAppendNnapiFn = ::OrtStatus*(ORT_API_CALL*)(::OrtSessionOptions*, std::uint32_t);
 
 // 防止进程退出阶段静态存储期 OrtSession 晚于 OrtRuntime 析构时触碰已销毁的 OrtEnv。
 std::atomic<bool> g_ort_runtime_alive{false};
@@ -120,12 +119,10 @@ std::string narrow_utf8_lossy(const wchar_t* ws) {
 bool load_ort_symbol_windows(void*& out_handle,
                              bool& out_owns_handle,
                              OrtGetApiBaseFn& out_fn,
-                             OrtAppendNnapiFn& out_nnapi_fn,
                              std::string& out_error) {
     out_handle = nullptr;
     out_owns_handle = false;
     out_fn = nullptr;
-    out_nnapi_fn = nullptr;
 
     auto resolve_sym = [&](HMODULE mod, bool owns, const std::string& label) -> bool {
         if (mod == nullptr) {
@@ -141,10 +138,6 @@ bool load_ort_symbol_windows(void*& out_handle,
         OrtGetApiBaseFn fn = nullptr;
         static_assert(sizeof(fn) == sizeof(proc), "function pointer size mismatch");
         std::memcpy(&fn, &proc, sizeof(fn));
-        if (const FARPROC nnapi_proc = ::GetProcAddress(mod, "OrtSessionOptionsAppendExecutionProvider_Nnapi");
-            nnapi_proc != nullptr) {
-            std::memcpy(&out_nnapi_fn, &nnapi_proc, sizeof(out_nnapi_fn));
-        }
         out_handle = static_cast<void*>(mod);
         out_owns_handle = owns;
         out_fn = fn;
@@ -180,25 +173,13 @@ bool load_ort_symbol_windows(void*& out_handle,
 bool load_ort_symbol_posix(void*& out_handle,
                            bool& out_owns_handle,
                            OrtGetApiBaseFn& out_fn,
-                           OrtAppendNnapiFn& out_nnapi_fn,
                            std::string& out_error) {
     out_handle = nullptr;
     out_owns_handle = false;
     out_fn = nullptr;
-    out_nnapi_fn = nullptr;
 
     auto extract_base = [](void* sym) -> OrtGetApiBaseFn {
         OrtGetApiBaseFn fn = nullptr;
-        static_assert(sizeof(fn) == sizeof(sym), "function pointer size mismatch");
-        std::memcpy(&fn, &sym, sizeof(fn));
-        return fn;
-    };
-    auto extract_nnapi = [](void* handle) -> OrtAppendNnapiFn {
-        if (handle == nullptr) return nullptr;
-        ::dlerror();
-        void* sym = ::dlsym(handle, "OrtSessionOptionsAppendExecutionProvider_Nnapi");
-        if (sym == nullptr) return nullptr;
-        OrtAppendNnapiFn fn = nullptr;
         static_assert(sizeof(fn) == sizeof(sym), "function pointer size mismatch");
         std::memcpy(&fn, &sym, sizeof(fn));
         return fn;
@@ -225,7 +206,6 @@ bool load_ort_symbol_posix(void*& out_handle,
         out_handle = handle;
         out_owns_handle = true;
         out_fn = extract_base(sym);
-        out_nnapi_fn = extract_nnapi(handle);
         return true;
     }
 
@@ -234,7 +214,6 @@ bool load_ort_symbol_posix(void*& out_handle,
         ::dlerror();
         void* sym = ::dlsym(self_handle, "OrtGetApiBase");
         if (sym != nullptr) {
-            out_nnapi_fn = extract_nnapi(self_handle);
             ::dlclose(self_handle);
             out_handle = nullptr;
             out_owns_handle = false;
@@ -269,7 +248,6 @@ bool load_ort_symbol_posix(void*& out_handle,
         out_handle = handle;
         out_owns_handle = true;
         out_fn = extract_base(sym);
-        out_nnapi_fn = extract_nnapi(handle);
         return true;
     }
     return false;
@@ -289,109 +267,6 @@ bool is_xnnpack_disabled_by_env() noexcept {
     const char* v = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
     return v != nullptr && std::strcmp(v, "1") == 0;
 }
-
-bool is_nnapi_disabled_by_env() noexcept {
-    const char* v = std::getenv("PETIT_ORT_DISABLE_NNAPI");
-    return v != nullptr && is_nnapi_disabled_env_value(v);
-}
-
-#ifdef __ANDROID__
-bool probe_android_nnapi_runtime_ready() noexcept {
-#if defined(__x86_64__) || defined(__i386__)
-    // 环境变量禁用由 OrtRuntime::nnapi_available() 入口动态检查，此处仅探测底层硬件 ABI 能力。
-    return should_probe_android_nnapi(
-        /*append_symbol_found=*/true, /*is_x86_abi=*/true, /*env_disabled=*/false);
-#else
-    if (!should_probe_android_nnapi(
-            /*append_symbol_found=*/true, /*is_x86_abi=*/false, /*env_disabled=*/false)) {
-        return false;
-    }
-    int dlopen_flags = RTLD_LAZY | RTLD_LOCAL;
-#ifdef RTLD_NODELETE
-    dlopen_flags |= RTLD_NODELETE;
-#endif
-    // 句柄常驻进程生命周期，严禁 ::dlclose：ANeuralNetworks_getDeviceCount 会拉起 QTI/厂商 HIDL HwBinder 线程，
-    // 卸载 libneuralnetworks.so 会回收代码/只读页导致后台 HwBinder 线程触发 SIGSEGV (SEGV_ACCERR)。
-    // 使用函数局部静态 lambda 保证即使被并发直接调用也具备线程安全一次性初始化语义。
-    static void* const s_nn_handle = [dlopen_flags]() noexcept -> void* {
-        ::dlerror();
-        return ::dlopen("libneuralnetworks.so", dlopen_flags);
-    }();
-    if (s_nn_handle == nullptr) {
-        return OrtRuntime::is_nnapi_runtime_safe_for_abi(
-            /*append_symbol_found=*/true, /*system_lib_loaded=*/false,
-            /*core_symbols_present=*/false, /*device_count=*/0u, /*is_x86_abi=*/false);
-    }
-    void* sym_get_count = ::dlsym(s_nn_handle, "ANeuralNetworks_getDeviceCount");
-    void* sym_get_dev = ::dlsym(s_nn_handle, "ANeuralNetworks_getDevice");
-    void* sym_feat = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getFeatureLevel");
-    void* sym_model = ::dlsym(s_nn_handle, "ANeuralNetworksModel_create");
-    void* sym_comp = ::dlsym(s_nn_handle, "ANeuralNetworksCompilation_create");
-    void* sym_exec = ::dlsym(s_nn_handle, "ANeuralNetworksExecution_create");
-    void* sym_get_name = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getName");
-    void* sym_get_type = ::dlsym(s_nn_handle, "ANeuralNetworksDevice_getType");
-    const bool core_syms_ok = (sym_get_count != nullptr && sym_get_dev != nullptr &&
-                               sym_feat != nullptr && sym_model != nullptr &&
-                               sym_comp != nullptr && sym_exec != nullptr);
-    std::uint32_t device_count = 0u;
-    std::uint32_t hardware_device_count = 0u;
-    if (core_syms_ok) {
-        using GetDeviceCountFn = int (*)(std::uint32_t*);
-        using GetDeviceFn = int (*)(std::uint32_t, void**);
-        using GetDeviceNameFn = int (*)(const void*, const char**);
-        using GetDeviceTypeFn = int (*)(const void*, std::int32_t*);
-        GetDeviceCountFn fn_count = nullptr;
-        GetDeviceFn fn_dev = nullptr;
-        GetDeviceNameFn fn_name = nullptr;
-        GetDeviceTypeFn fn_type = nullptr;
-        static_assert(sizeof(fn_count) == sizeof(sym_get_count), "function pointer size mismatch");
-        static_assert(sizeof(fn_dev) == sizeof(sym_get_dev), "function pointer size mismatch");
-        static_assert(sizeof(fn_name) == sizeof(sym_get_name), "function pointer size mismatch");
-        static_assert(sizeof(fn_type) == sizeof(sym_get_type), "function pointer size mismatch");
-        std::memcpy(&fn_count, &sym_get_count, sizeof(fn_count));
-        std::memcpy(&fn_dev, &sym_get_dev, sizeof(fn_dev));
-        if (sym_get_name != nullptr) std::memcpy(&fn_name, &sym_get_name, sizeof(fn_name));
-        if (sym_get_type != nullptr) std::memcpy(&fn_type, &sym_get_type, sizeof(fn_type));
-
-        if (fn_count == nullptr || fn_count(&device_count) != 0) {
-            device_count = 0u;
-        } else if (device_count > 0u) {
-            if (fn_dev != nullptr && (fn_name != nullptr || fn_type != nullptr)) {
-                for (std::uint32_t i = 0; i < device_count; ++i) {
-                    void* dev = nullptr;
-                    if (fn_dev(i, &dev) != 0 || dev == nullptr) {
-                        continue;
-                    }
-                    std::string_view dev_name{};
-                    if (fn_name != nullptr) {
-                        const char* raw_name = nullptr;
-                        if (fn_name(dev, &raw_name) == 0 && raw_name != nullptr) {
-                            dev_name = raw_name;
-                        }
-                    }
-                    std::optional<std::int32_t> dev_type;
-                    if (fn_type != nullptr) {
-                        std::int32_t raw_type = kNnapiDeviceTypeUnknown;
-                        if (fn_type(dev, &raw_type) == 0) {
-                            dev_type = raw_type;
-                        }
-                    }
-                    if (is_nnapi_hardware_device(dev_name, dev_type)) {
-                        ++hardware_device_count;
-                    }
-                }
-            } else {
-                // 仅当设备名与设备类型两个可选符号同时缺失时保守回退按总数放行。
-                hardware_device_count = device_count;
-            }
-        }
-    }
-    return OrtRuntime::is_nnapi_runtime_safe_for_abi(
-        /*append_symbol_found=*/true, /*system_lib_loaded=*/true,
-        core_syms_ok, hardware_device_count, /*is_x86_abi=*/false);
-#endif
-}
-#endif
 
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
     if (text.empty()) return std::nullopt;
@@ -433,8 +308,6 @@ struct OrtRuntime::Impl {
     void* lib_handle = nullptr;
     bool owns_lib = false;
     const ::OrtApi* api = nullptr;
-    OrtAppendNnapiFn append_nnapi = nullptr;
-    LazyOnceBool nnapi_runtime_probe;
     ::OrtEnv* env = nullptr;
     ::OrtMemoryInfo* cpu_mem_info = nullptr;
     std::uint32_t api_version = 0;
@@ -442,33 +315,6 @@ struct OrtRuntime::Impl {
     std::string last_error;
     bool available = false;
 };
-
-bool is_nnapi_disabled_env_value(std::string_view value) noexcept {
-    const std::string_view trimmed = common::trim_ascii_view(value);
-    return trimmed == "1" || common::ieq_ascii(trimmed, "true") || common::ieq_ascii(trimmed, "yes");
-}
-
-bool should_probe_android_nnapi(bool append_symbol_found,
-                                bool is_x86_abi,
-                                bool env_disabled) noexcept {
-    return append_symbol_found && !is_x86_abi && !env_disabled;
-}
-
-bool is_nnapi_hardware_device(std::string_view device_name,
-                              std::optional<std::int32_t> device_type) noexcept {
-    constexpr std::string_view kRefNeedle = "nnapi-reference";
-    if (device_name.size() >= kRefNeedle.size()) {
-        for (std::size_t i = 0; i + kRefNeedle.size() <= device_name.size(); ++i) {
-            if (common::ieq_ascii(device_name.substr(i, kRefNeedle.size()), kRefNeedle)) {
-                return false;
-            }
-        }
-    }
-    if (device_type.has_value() && *device_type == kNnapiDeviceTypeCpu) {
-        return false;
-    }
-    return true;
-}
 
 OrtRuntime& OrtRuntime::instance() {
     static OrtRuntime runtime;
@@ -479,10 +325,10 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     OrtGetApiBaseFn get_api_base = nullptr;
 #ifdef _WIN32
     const bool loaded = load_ort_symbol_windows(
-        impl_->lib_handle, impl_->owns_lib, get_api_base, impl_->append_nnapi, impl_->last_error);
+        impl_->lib_handle, impl_->owns_lib, get_api_base, impl_->last_error);
 #else
     const bool loaded = load_ort_symbol_posix(
-        impl_->lib_handle, impl_->owns_lib, get_api_base, impl_->append_nnapi, impl_->last_error);
+        impl_->lib_handle, impl_->owns_lib, get_api_base, impl_->last_error);
 #endif
     if (!loaded || get_api_base == nullptr) {
         return;
@@ -491,7 +337,6 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     const ::OrtApiBase* base = get_api_base();
     if (base == nullptr) {
         impl_->last_error = "OrtGetApiBase returned nullptr";
-        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -506,7 +351,6 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (api == nullptr) {
         impl_->last_error = "OrtApiBase::GetApi(17) returned nullptr (runtime version='" +
                             impl_->version_string + "')";
-        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -514,7 +358,6 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
 
     ::OrtEnv* env = nullptr;
     if (!consume_status(api, api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "petit_agent", &env), &impl_->last_error)) {
-        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -524,7 +367,6 @@ OrtRuntime::OrtRuntime() : impl_(std::make_unique<Impl>()) {
     if (!consume_status(api, api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem_info),
                         &impl_->last_error)) {
         api->ReleaseEnv(env);
-        impl_->append_nnapi = nullptr;
         close_unused_lib_handle(impl_->lib_handle, impl_->owns_lib);
         impl_->lib_handle = nullptr;
         return;
@@ -550,40 +392,10 @@ OrtRuntime::~OrtRuntime() {
         impl_->api->ReleaseEnv(impl_->env);
         impl_->env = nullptr;
     }
-    impl_->append_nnapi = nullptr;
     impl_->available = false;
 }
 
 bool OrtRuntime::available() const noexcept { return impl_ && impl_->available; }
-bool OrtRuntime::nnapi_symbol_present() const noexcept {
-    return impl_ && impl_->available && impl_->append_nnapi != nullptr;
-}
-bool OrtRuntime::nnapi_available() const noexcept {
-    if (!nnapi_symbol_present()) {
-        return false;
-    }
-    return evaluate_nnapi_availability(
-        /*append_symbol_found=*/true,
-        is_nnapi_disabled_by_env(),
-        impl_->nnapi_runtime_probe,
-        []() noexcept {
-#ifdef __ANDROID__
-            return probe_android_nnapi_runtime_ready();
-#else
-            return true;
-#endif
-        });
-}
-bool OrtRuntime::is_nnapi_runtime_safe_for_abi(bool append_symbol_found,
-                                               bool system_lib_loaded,
-                                               bool core_symbols_present,
-                                               std::uint32_t device_count,
-                                               bool is_x86_abi) noexcept {
-    if (!append_symbol_found || is_x86_abi) {
-        return false;
-    }
-    return system_lib_loaded && core_symbols_present && (device_count > 0u);
-}
 std::uint32_t OrtRuntime::api_version() const noexcept { return impl_ ? impl_->api_version : 0u; }
 const std::string& OrtRuntime::version_string() const noexcept {
     static const std::string kEmpty;
@@ -686,31 +498,11 @@ std::atomic<bool> g_xnnpack_fallback_logged{false};
 
 std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
                                                         bool allow_ep_fallback,
-                                                        bool nnapi_available,
                                                         bool xnnpack_disabled) {
-    // - allow_ep_fallback == false 时严格仅尝试指定后端（用于 NNAPI 探针，严禁静默回退自比）；
-    // - allow_ep_fallback == true 时：Cpu 仅 CPU；Nnapi 按 NNAPI -> XNNPACK -> CPU；
-    //   Auto / Xnnpack / Ncnn 在 OrtSession::load_result 层均按 XNNPACK -> CPU
-    //   （Auto 的 NNAPI 决策已统一由上层 ModelRegistry + NnapiProbeCache 经隔离子进程裁决后传入 Nnapi 或 Xnnpack）。
     if (ep == InferenceEp::Cpu) {
         return {ActiveExecutionProvider::Cpu};
     }
-    if (ep == InferenceEp::Nnapi) {
-        if (!allow_ep_fallback) {
-            return nnapi_available ? std::vector<ActiveExecutionProvider>{ActiveExecutionProvider::Nnapi}
-                                   : std::vector<ActiveExecutionProvider>{};
-        }
-        std::vector<ActiveExecutionProvider> chain;
-        if (nnapi_available) {
-            chain.push_back(ActiveExecutionProvider::Nnapi);
-        }
-        if (!xnnpack_disabled) {
-            chain.push_back(ActiveExecutionProvider::Xnnpack);
-        }
-        chain.push_back(ActiveExecutionProvider::Cpu);
-        return chain;
-    }
-    if (ep == InferenceEp::Xnnpack && !allow_ep_fallback) {
+    if (!allow_ep_fallback) {
         return xnnpack_disabled ? std::vector<ActiveExecutionProvider>{}
                                 : std::vector<ActiveExecutionProvider>{ActiveExecutionProvider::Xnnpack};
     }
@@ -749,11 +541,6 @@ std::uint64_t ort_sessions_created_count() noexcept {
 
 void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept {
     g_ort_spinning_violation.store(!disabled, std::memory_order_release);
-}
-
-bool OrtSession::using_nnapi() const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return impl_ && impl_->session != nullptr && impl_->active_ep == ActiveExecutionProvider::Nnapi;
 }
 
 bool OrtSession::allow_spinning_disabled() const noexcept {
@@ -831,7 +618,6 @@ std::string OrtSession::input_name(std::size_t index) const {
 Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
                                      int intra_threads,
                                      InferenceEp ep,
-                                     std::uint32_t nnapi_flags,
                                      bool allow_ep_fallback) {
     if (model_path.empty()) {
         return Result<void>::failure(ErrorCode::ModelFileMissing, "empty model path");
@@ -878,16 +664,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         const bool spin_disabled = intra_spin_disabled && inter_spin_disabled;
 
         ActiveExecutionProvider attached_ep = ActiveExecutionProvider::Cpu;
-        if (target_ep == ActiveExecutionProvider::Nnapi) {
-            if (!runtime.nnapi_available() || runtime.impl_->append_nnapi == nullptr) {
-                err = "NNAPI execution provider unavailable";
-                return nullptr;
-            }
-            if (!consume_status(api, runtime.impl_->append_nnapi(opts.get(), nnapi_flags), &err)) {
-                return nullptr;
-            }
-            attached_ep = ActiveExecutionProvider::Nnapi;
-        } else if (target_ep == ActiveExecutionProvider::Xnnpack) {
+        if (target_ep == ActiveExecutionProvider::Xnnpack) {
             if (is_xnnpack_disabled_by_env() || api->SessionOptionsAppendExecutionProvider == nullptr) {
                 err = "XNNPACK disabled or unavailable";
                 return nullptr;
@@ -933,17 +710,11 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         return next;
     };
 
-    // 构建后端尝试链：仅当上层显式传入 InferenceEp::Nnapi 时才在本层查询 runtime.nnapi_available()；
-    // Auto 的 NNAPI 决策已统一由上层 ModelRegistry + NnapiProbeCache 隔离子进程裁决并转换为 Nnapi / Xnnpack，
-    // 直接传入 Auto / Xnnpack / Cpu / Ncnn 时保持 XNNPACK -> CPU（Cpu 仅 CPU）干净落地。
+    // 构建后端尝试链：Auto 按 XNNPACK -> CPU，Cpu 仅 CPU。
     const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
-    const bool nnapi_ready = (ep == InferenceEp::Nnapi) && runtime.nnapi_available();
     const std::vector<ActiveExecutionProvider> ep_chain =
-        build_ort_ep_chain(ep, allow_ep_fallback, nnapi_ready, xnnpack_disabled);
+        build_ort_ep_chain(ep, allow_ep_fallback, xnnpack_disabled);
     if (ep_chain.empty()) {
-        if (ep == InferenceEp::Nnapi) {
-            return Result<void>::failure(ErrorCode::ModelEpFallback, "NNAPI execution provider unavailable");
-        }
         return Result<void>::failure(ErrorCode::ModelEpFallback, "XNNPACK disabled by environment");
     }
 
@@ -966,9 +737,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
     }
 
     if (!created_impl) {
-        const ErrorCode fail_code =
-            (!allow_ep_fallback && ep == InferenceEp::Nnapi) ? ErrorCode::ModelEpFallback : ErrorCode::ModelLoadFailed;
-        return Result<void>::failure(fail_code,
+        return Result<void>::failure(ErrorCode::ModelLoadFailed,
                                      last_err.empty() ? "failed to create ORT session" : last_err);
     }
     if (created_impl->active_ep == ActiveExecutionProvider::Cpu && !xnnpack_fail_err.empty()) {
@@ -1130,9 +899,7 @@ Result<void> OrtSession::run_float_into_result(const char* input_name,
             }
         }
 
-        const char* ep_tag = (run_ep == ActiveExecutionProvider::Nnapi)
-                                 ? "NNAPI"
-                                 : ((run_ep == ActiveExecutionProvider::Xnnpack) ? "XNNPACK" : "CPU");
+        const char* ep_tag = (run_ep == ActiveExecutionProvider::Xnnpack) ? "XNNPACK" : "CPU";
         // 仅在输入张量构造成功、即将调用 api->Run 时才标记 has_run_once，避免前置校验失败丢弃首推 cold=true。
         const bool is_cold_run = !impl_->has_run_once;
         impl_->has_run_once = true;
