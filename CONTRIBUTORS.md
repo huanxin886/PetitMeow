@@ -6,13 +6,13 @@
 
 - **统计总览**：共 **74** 位贡献者（本项目 **2** 位 · 上游源版 **74** 位 · 双仓重合 **2** 位）
 - **数据来源**：本项目 [`huanxin886/PetitMeow`](https://github.com/huanxin886/PetitMeow) · 上游源版 [`architect9331/MaaPetit`](https://github.com/architect9331/MaaPetit)
-- **数据更新时间**：`2026-12-23T16:24:43Z`
+- **数据更新时间**：`2026-12-23T23:49:37Z`
 
 ## 贡献者头像墙
 
 <table>
   <tr>
-    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (1141 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (1146 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/MirrorChyanDesu" title="MirrorChyanDesu (2 commits)"><img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=128" width="64" height="64" alt="MirrorChyanDesu" style="border-radius: 50%;" /><br /><sub><b>MirrorChyanDesu</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/architect9331" title="architect9331 (404 commits)"><img src="https://avatars.githubusercontent.com/u/139700833?v=4&amp;s=128" width="64" height="64" alt="architect9331" style="border-radius: 50%;" /><br /><sub><b>architect9331</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/XiYue-FireFly" title="XiYue-FireFly (107 commits)"><img src="https://avatars.githubusercontent.com/u/190439337?v=4&amp;s=128" width="64" height="64" alt="XiYue-FireFly" style="border-radius: 50%;" /><br /><sub><b>XiYue-FireFly</b></sub></a></td>
@@ -115,7 +115,7 @@
 
 | 头像 | 开发者 | 本项目提交 | 上游源版提交 | 合计 | 参与来源 |
 | :---: | :--- | :---: | :---: | :---: | :--- |
-| <img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="28" height="28" alt="huanxin886" style="border-radius: 50%;" /> | [huanxin886](https://github.com/huanxin886) | 1121 | 20 | 1141 | 本项目 + 上游源版 |
+| <img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="28" height="28" alt="huanxin886" style="border-radius: 50%;" /> | [huanxin886](https://github.com/huanxin886) | 1126 | 20 | 1146 | 本项目 + 上游源版 |
 | <img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=128" width="28" height="28" alt="MirrorChyanDesu" style="border-radius: 50%;" /> | [MirrorChyanDesu](https://github.com/MirrorChyanDesu) | 1 | 1 | 2 | 本项目 + 上游源版 |
 
 ## 上游源版贡献者
