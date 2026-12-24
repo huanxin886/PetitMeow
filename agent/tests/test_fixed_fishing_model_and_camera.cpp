@@ -1869,6 +1869,45 @@ PETIT_TEST(FixedFishingRejectsBehindAndSideFishAndAlignsBodyAfterCatch) {
     }
 }
 
+// Commit 3 回归：定点钓鱼静止机位分割缓存命中复用、18s TTL 自动刷新与尺寸/场景/显式失效。
+PETIT_TEST(FixedWaitSegCacheHitRefreshAndInvalidation) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.mapper = &mapper;
+
+    petit::Image sea(1280, 720, 3);
+    sea.fill_bgr(195, 125, 18);
+    // 1. 首次检测未命中缓存
+    const auto first = petit::detect_fixed_spot_scene_and_fish(
+        ctx, sea.view(), /*use_onnx=*/false, "all", petit::FixedWaterKind::Unknown, /*confirming=*/false);
+    EXPECT_FALSE(first.reused_seg_cache);
+    EXPECT_TRUE(first.scene.kind != petit::FixedWaterKind::Unknown);
+    EXPECT_FALSE(first.scene.water_mask_small.empty());
+
+    // 2. 写入缓存后：TTL 内命中复用，超 18s 自动失效，分辨率变化或场景切换立即失效。
+    petit::FixedWaitSegCache cache{};
+    cache.store(100.0, 1280, 720, first.scene);
+    EXPECT_TRUE(cache.usable(105.0, 1280, 720, first.scene.kind));
+    EXPECT_FALSE(cache.usable(118.0, 1280, 720, first.scene.kind));
+    EXPECT_FALSE(cache.usable(105.0, 960, 540, first.scene.kind));
+    const auto other_kind = (first.scene.kind == petit::FixedWaterKind::Ocean)
+                                ? petit::FixedWaterKind::BazaarCanal
+                                : petit::FixedWaterKind::Ocean;
+    EXPECT_FALSE(cache.usable(105.0, 1280, 720, other_kind));
+
+    // 3. 传入可用缓存调用 detect_fixed_spot_scene_and_fish：reused_seg_cache==true 且保留水域掩膜。
+    const auto cached_det = petit::detect_fixed_spot_scene_and_fish(
+        ctx, sea.view(), /*use_onnx=*/false, "all", first.scene.kind, /*confirming=*/false,
+        &cache.scene, nullptr, nullptr);
+    EXPECT_TRUE(cached_det.reused_seg_cache);
+    EXPECT_EQ(cached_det.scene.kind, first.scene.kind);
+    EXPECT_FALSE(cached_det.scene.water_mask_small.empty());
+
+    // 4. 显式失效（模拟弹窗恢复/转镜/回正）后必须不再命中。
+    cache.invalidate();
+    EXPECT_FALSE(cache.usable(105.0, 1280, 720, first.scene.kind));
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

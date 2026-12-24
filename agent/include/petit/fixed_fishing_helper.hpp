@@ -54,6 +54,57 @@ struct FixedSpotDetection {
     FixedWaterScene scene{};
     std::vector<FishShadow> shadows;
     bool missing_fish_model_fallback = false;
+    bool reused_seg_cache = false;
+};
+
+// 定点钓鱼静止机位水域分割缓存（默认值 18s 周期自动刷新；弹窗/转镜/回正/切场景时主动失效）。
+inline constexpr double kFixedWaitSegCacheTtlS = 18.0;
+struct FixedWaitSegCache {
+    FixedWaterScene scene{};
+    CoastalSegResult coastal_raw{};
+    bool has_coastal_raw = false;
+    bool valid = false;
+    double cached_at_s = -1e9;
+    int cached_w = 0;
+    int cached_h = 0;
+
+    void invalidate() noexcept {
+        scene = {};
+        coastal_raw = {};
+        has_coastal_raw = false;
+        valid = false;
+        cached_at_s = -1e9;
+        cached_w = 0;
+        cached_h = 0;
+    }
+
+    [[nodiscard]] bool usable(double now_s, int w, int h,
+                              FixedWaterKind expected_kind = FixedWaterKind::Unknown,
+                              double ttl_s = kFixedWaitSegCacheTtlS) const noexcept {
+        if (!valid || scene.kind == FixedWaterKind::Unknown || scene.water_mask_small.empty()) {
+            return false;
+        }
+        if (cached_w != w || cached_h != h) return false;
+        if (expected_kind != FixedWaterKind::Unknown && scene.kind != expected_kind) return false;
+        const double age_s = now_s - cached_at_s;
+        return age_s >= 0.0 && age_s < ttl_s;
+    }
+
+    void store(double now_s, int w, int h, const FixedWaterScene& s,
+               const CoastalSegResult* raw_coastal = nullptr) {
+        scene = s;
+        if (raw_coastal != nullptr && !raw_coastal->ocean_mask.empty()) {
+            coastal_raw = *raw_coastal;
+            has_coastal_raw = true;
+        } else {
+            coastal_raw = {};
+            has_coastal_raw = false;
+        }
+        valid = true;
+        cached_at_s = now_s;
+        cached_w = w;
+        cached_h = h;
+    }
 };
 
 // 超距触限失败的临时暂避鱼点（默认 3s 内优先选其他更近鱼影，避免在同一点反复 Clamped）。
@@ -69,12 +120,16 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
                                              FixedWaterKind preferred_kind = FixedWaterKind::Unknown);
 
 // 统一四水域（Ocean / BazaarCanal / InlandRiverOrPond）场景识别与鱼影检测。
+// 传入仍有效的 cached_scene/cached_coastal_seg 时跳过重分割，仅跑鱼影检测。
 FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
                                                     const ImageView& frame_bgr,
                                                     bool use_onnx,
                                                     std::string_view target_quality,
                                                     FixedWaterKind preferred_kind = FixedWaterKind::Unknown,
-                                                    bool confirming = false);
+                                                    bool confirming = false,
+                                                    const FixedWaterScene* cached_scene = nullptr,
+                                                    const CoastalSegResult* cached_coastal_seg = nullptr,
+                                                    CoastalSegResult* out_coastal_seg = nullptr);
 
 // 瞄准期零重跑分割回调构造器：复用本轮已确立的水域掩膜，仅运行鱼影检测。
 std::function<std::vector<FishShadow>(const ImageView&)> make_fixed_spot_live_fish_fn(

@@ -405,7 +405,10 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
                                                     bool use_onnx,
                                                     std::string_view target_quality,
                                                     FixedWaterKind preferred_kind,
-                                                    bool confirming) {
+                                                    bool confirming,
+                                                    const FixedWaterScene* cached_scene,
+                                                    const CoastalSegResult* cached_coastal_seg,
+                                                    CoastalSegResult* out_coastal_seg) {
     FixedSpotDetection out{};
     if (ctx.mapper == nullptr || frame_bgr.empty() || frame_bgr.channels() < 3) {
         return out;
@@ -414,6 +417,36 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
 
     const FishDetectorOnnx* fish_ai = resolve_fixed_fish_ai(ctx, use_onnx);
     out.missing_fish_model_fallback = use_onnx && (fish_ai == nullptr);
+    const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
+
+    // 静止机位缓存命中时跳过水域重分割（海岸走 skip_seg_when_cached 并行接口，其余走掩膜复用）。
+    if (cached_scene != nullptr && cached_scene->kind != FixedWaterKind::Unknown &&
+        !cached_scene->water_mask_small.empty() &&
+        (preferred_kind == FixedWaterKind::Unknown || cached_scene->kind == preferred_kind)) {
+        out.scene = *cached_scene;
+        out.reused_seg_cache = true;
+        if (cached_scene->kind == FixedWaterKind::Ocean && seg_ai != nullptr && fish_ai != nullptr &&
+            ctx.coastal_ai != nullptr && cached_coastal_seg != nullptr &&
+            !cached_coastal_seg->ocean_mask.empty() && cached_coastal_seg->ocean_mask.channels() == 1) {
+            CoastalParallelOptions par_opts{};
+            par_opts.use_prev_mask_roi = true;
+            par_opts.skip_seg_when_cached = true;
+            const CoastalParallelResult par =
+                ctx.coastal_ai->segment_and_detect_fish_parallel(frame_bgr, cached_coastal_seg, par_opts);
+            if (par.reused_cached_seg) {
+                const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(cached_scene->coastal_scene);
+                out.shadows = filter_onnx_fish_boxes(
+                    frame_bgr, *ctx.mapper, par.fish_boxes, fish_ocean.mask_small.view(),
+                    cached_scene->coastal_scene.pier_mask_small.view(), std::nullopt, target_quality,
+                    /*min_y_720=*/55.0, /*max_y_720=*/595.0, /*water_tol_px_720=*/6.0,
+                    /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                    out.scene.non_fish_exclusion_mask_small.view());
+                return out;
+            }
+        }
+        out.shadows = detect_fish_on_cached_scene(ctx, frame_bgr, out.scene, use_onnx, target_quality, confirming);
+        return out;
+    }
 
     auto finish_bazaar = [&](const Image& canal_mask) -> FixedSpotDetection {
         out.scene = build_bazaar_scene(canal_mask, ctx.mapper);
@@ -456,7 +489,6 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     // Priority A：海岸 / 海边栈桥（双模型就绪且线程预算满足时并发执行 coastal_seg + fish_det；beach_seg 按协同门控懒加载）。
     const auto ff_prof = load_fishing_tuning_profile(ctx.resolver);
     const double min_usable_water = ff_prof->cast_aim.fixed_fishing.min_usable_water_ratio;
-    const CoastalSegmenterAI* seg_ai = resolve_fixed_coastal_seg_ai(ctx, use_onnx);
     const double ocean_min_ratio =
         (preferred_kind == FixedWaterKind::Ocean) ? min_usable_water : 0.04;
     CoastalSceneSegment coastal{};
@@ -468,6 +500,7 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         const CoastalParallelResult par =
             ctx.coastal_ai->segment_and_detect_fish_parallel(frame_bgr, nullptr, par_opts);
         if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
+            if (out_coastal_seg != nullptr) *out_coastal_seg = *par.seg;
             coastal = build_coastal_scene_from_onnx_seg(frame_bgr, *par.seg, ctx.mapper);
             maybe_apply_lazy_beach_seg_synergy(ctx, frame_bgr, coastal, use_onnx);
             if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
@@ -1121,6 +1154,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
     const double s = std::max(0.25, ctx.mapper->scale());
     perception::FramePerception wait_fp;
     std::uint64_t wait_frame_seq = 0u;
+    FixedWaitSegCache seg_cache{};
 
     while (true) {
         const double iter_start_t = ctx.clock->now_s();
@@ -1166,6 +1200,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
             if (net_rc > 0) {
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
         }
@@ -1182,6 +1217,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &fv);
             if (rec.was_blocked) {
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
         }
@@ -1203,11 +1239,13 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                 }
                 if (net_rc > 0) {
                     tracker.reset();
+                    seg_cache.invalidate();
                     continue;
                 }
             }
             if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
             bool zero_stamina_non_idle = false;
@@ -1228,6 +1266,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             state.first_cast_prepared = true;
             if (cbs.prepare_before_first_cast && cbs.prepare_before_first_cast(fv)) {
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
         }
@@ -1256,6 +1295,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                     }
                 }
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
         }
@@ -1274,6 +1314,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
             if (fp_st == FixedWaitFootprintsStatus::ClaimedReturnedHud) {
                 tracker.reset();
+                seg_cache.invalidate();
                 if (cfg.recenter_water_after_catch && !ctx.should_stop()) {
                     (void)recenter_camera_on_water(ctx, stick, anchor, 0.0, cfg.use_onnx, cfg.recenter_tol_norm);
                 }
@@ -1281,9 +1322,23 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
         }
 
-        // 9. 四水域统一检测与鱼影跟踪
+        // 9. 四水域统一检测与鱼影跟踪（静止机位 18s 内复用缓存分割结果，丢水/切场景立即失效）
+        const bool use_seg_cache = seg_cache.usable(cap_t, fv.width(), fv.height(), anchor.anchor_kind);
+        CoastalSegResult fresh_coastal_raw{};
         const FixedSpotDetection det = detect_fixed_spot_scene_and_fish(
-            ctx, fv, cfg.use_onnx, cfg.target_quality, anchor.anchor_kind, /*confirming=*/false);
+            ctx, fv, cfg.use_onnx, cfg.target_quality, anchor.anchor_kind, /*confirming=*/false,
+            use_seg_cache ? &seg_cache.scene : nullptr,
+            (use_seg_cache && seg_cache.has_coastal_raw) ? &seg_cache.coastal_raw : nullptr,
+            &fresh_coastal_raw);
+        if (det.scene.water_ratio >= ff.min_usable_water_ratio &&
+            det.scene.kind != FixedWaterKind::Unknown && !det.scene.water_mask_small.empty()) {
+            if (!det.reused_seg_cache) {
+                seg_cache.store(cap_t, fv.width(), fv.height(), det.scene,
+                                fresh_coastal_raw.ocean_mask.empty() ? nullptr : &fresh_coastal_raw);
+            }
+        } else {
+            seg_cache.invalidate();
+        }
         if (!anchor.initialized && det.scene.water_ratio >= 0.05) {
             anchor = build_fixed_water_anchor(det.scene);
         }
@@ -1305,6 +1360,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                                            "%），尝试纯镜头回正对准水面……");
                 (void)recenter_camera_on_water(ctx, stick, anchor, 0.0, cfg.use_onnx, cfg.recenter_tol_norm);
                 tracker.reset();
+                seg_cache.invalidate();
                 continue;
             }
             if (det.missing_fish_model_fallback && !warned_no_water_no_model && (cap_t - no_water_since_t) >= 20.0) {
