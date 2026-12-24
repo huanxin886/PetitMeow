@@ -563,7 +563,7 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         last_pitch_t = now;
         pitch_guard.reset();
     }
-    if (!cfg.patrol_only && fishing_core::check_bag_full(ctx, fv)) {
+    if (!cfg.patrol_only && fishing_core::check_bag_full(ctx, fv, &last_bag_ocr_t, 0.8)) {
         res.interrupt_reason = "bag_full";
         res.message = "背包已满或工具损坏，停止海岸巡海钓鱼";
         session_interrupted = true;

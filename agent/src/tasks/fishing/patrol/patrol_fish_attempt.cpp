@@ -47,7 +47,7 @@ PatrolGuardAction run_patrol_tick_guards(TaskContext& ctx,
             return PatrolGuardAction::Continue;
         }
     }
-    if (fishing_core::check_bag_full(ctx, fv)) {
+    if (fishing_core::check_bag_full(ctx, fv, &gs.last_bag_ocr_t, 0.8)) {
         res.message = std::string("背包已满或工具损坏，停止") + mode_label_cn;
         session_interrupted = true;
         detail::emit_warn(ctx, res.message);

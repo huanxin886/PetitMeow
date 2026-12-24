@@ -87,6 +87,7 @@ struct PatrolTickGuardState {
     double last_call_check_t = -1e9;
     double last_friend_popup_t = -1e9;
     double last_dlg_check_t = -1e9;
+    double last_bag_ocr_t = -1e9;
     bool rod_checked = false;
 };
 

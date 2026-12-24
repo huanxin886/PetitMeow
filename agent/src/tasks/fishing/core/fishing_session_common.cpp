@@ -12,6 +12,8 @@
 #include "petit/fishing_funnel.hpp"
 #include "petit/harvest_catalog.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
@@ -251,12 +253,108 @@ bool has_no_stamina_toast(TaskContext& ctx, const ImageView& fv, bool allow_ocr)
     return false;
 }
 
-bool check_bag_full(TaskContext& ctx, const ImageView& fv) {
-    std::vector<std::string> texts;
-    for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
-        texts.push_back(h.text);
+bool has_center_toast_pill(const ImageView& fv, const CoordMapper& mapper) noexcept {
+    if (fv.empty() || fv.channels() < 3) return false;
+    const Rect r = mapper.roi("center_toast").clamped(fv.width(), fv.height());
+    if (r.w < 24 || r.h < 12) return false;
+
+    const double s = std::max(0.25, mapper.scale());
+    const int step = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    const int ch = fv.channels();
+    const int min_span_px = std::max(24, static_cast<int>(std::lround(80.0 * s)));
+    const int row_total = (r.w + step - 1) / step;
+    const int min_row_dark = std::max(6, row_total / 10);
+
+    auto is_dark_pill_px = [](int b, int g, int rv) noexcept {
+        return b < 135 && g < 135 && rv < 135 &&
+               std::abs(rv - b) <= 40 && std::abs(rv - g) <= 34;
+    };
+    auto is_white_text_px = [](int b, int g, int rv) noexcept {
+        const int mx = std::max({b, g, rv});
+        const int mn = std::min({b, g, rv});
+        return mx >= 190 && (mx - mn) * 255 <= mx * 75;
+    };
+
+    int pill_rows = 0;
+    int total_white_in_dark = 0;
+    for (int y = r.y; y < r.bottom(); y += step) {
+        const std::uint8_t* row = fv.row(y);
+        int row_dark = 0;
+        int row_white = 0;
+        int min_dark_x = r.right();
+        int max_dark_x = r.x - 1;
+        for (int x = r.x; x < r.right(); x += step) {
+            const std::uint8_t* p = row + x * ch;
+            const int b = p[0], g = p[1], rv = p[2];
+            if (is_dark_pill_px(b, g, rv)) {
+                ++row_dark;
+                if (x < min_dark_x) min_dark_x = x;
+                if (x > max_dark_x) max_dark_x = x;
+            } else if (is_white_text_px(b, g, rv)) {
+                ++row_white;
+            }
+        }
+        if (row_dark < min_row_dark || row_white < 2 || (max_dark_x - min_dark_x) < min_span_px) {
+            continue;
+        }
+        // 只要求亮白文字像素落在同一行深色横条左右边界之内，过滤“左暗树右亮天”伪命中。
+        int white_in_dark = 0;
+        for (int x = min_dark_x + step; x < max_dark_x; x += step) {
+            const std::uint8_t* p = row + x * ch;
+            if (is_white_text_px(p[0], p[1], p[2])) {
+                ++white_in_dark;
+            }
+        }
+        if (white_in_dark >= 2) {
+            ++pill_rows;
+            total_white_in_dark += white_in_dark;
+            if (pill_rows >= 2) return true;
+        }
     }
-    return is_bag_full_texts(texts);
+    return total_white_in_dark >= 6;
+}
+
+std::vector<std::string> ocr_center_toast_cached(TaskContext& ctx, const ImageView& fv) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || fv.empty() || ctx.should_stop()) {
+        return {};
+    }
+    const Rect roi = ctx.mapper->roi("center_toast");
+    std::vector<std::string> texts;
+    if (auto* fp = perception::onnx::ScopedFramePerception::current();
+        fp != nullptr && perception::onnx::ScopedFramePerception::matches_frame(fv)) {
+        const auto res = fp->get_ocr_roi(*ctx.ocr, roi);
+        if (!res.ok()) return {};
+        texts.reserve(res.value.size());
+        for (const auto& h : res.value) {
+            if (!h.text.empty()) texts.push_back(h.text);
+        }
+        return texts;
+    }
+    const auto hits = detail::ocr_roi(ctx, fv, roi);
+    texts.reserve(hits.size());
+    for (const auto& h : hits) {
+        if (!h.text.empty()) texts.push_back(h.text);
+    }
+    return texts;
+}
+
+bool check_bag_full(TaskContext& ctx, const ImageView& fv,
+                    double* io_last_ocr_t, double min_interval_s) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || fv.empty() || ctx.should_stop()) {
+        return false;
+    }
+    // 无中心提示胶囊特征时直接跳过 PP-OCRv6 且不消耗节流窗口，确保胶囊出现首帧立即响应。
+    if (!has_center_toast_pill(fv, *ctx.mapper)) {
+        return false;
+    }
+    if (io_last_ocr_t != nullptr && ctx.clock != nullptr && min_interval_s > 0.0) {
+        const double now = ctx.clock->now_s();
+        if ((now - *io_last_ocr_t) < min_interval_s) {
+            return false;
+        }
+        *io_last_ocr_t = now;
+    }
+    return is_bag_full_texts(ocr_center_toast_cached(ctx, fv));
 }
 
 bool ensure_patrol_stamina_ok(TaskContext& ctx,

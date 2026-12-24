@@ -15,10 +15,13 @@
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/fishing/core/fishing_core.hpp"
 #include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 namespace {
@@ -1458,6 +1461,69 @@ PETIT_TEST(PondLineSnap1092GuardsStaleAndFriendToast) {
         EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
         EXPECT_FALSE(settled.fish_name.has_value());
     }
+}
+
+// 9. Commit 1 回归：center_toast 胶囊视觉门控（正常海面/分裂亮暗帧 0 OCR；胶囊帧 100% 触发 OCR；节流与同帧缓存生效）。
+PETIT_TEST(CenterToastPillGateAndBagFullThrottle) {
+    petit::CoordMapper mapper(1280, 720);
+    Issue16Clock clk;
+    int ocr_calls = 0;
+    Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        ++ocr_calls;
+        if (roi == mapper.roi("center_toast")) {
+            return {{"背包已满，请先清理", {460, 190, 260, 32}, 0.99}};
+        }
+        return {};
+    });
+    petit::TaskContext ctx{};
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.ocr = &ocr;
+
+    // 9a. 正常蓝海帧：0 次 OCR。
+    petit::Image sea(1280, 720, 3);
+    sea.fill_bgr(195, 125, 18);
+    EXPECT_FALSE(petit::fishing_core::has_center_toast_pill(sea.view(), mapper));
+    double last_ocr_t = -1e9;
+    EXPECT_FALSE(petit::fishing_core::check_bag_full(ctx, sea.view(), &last_ocr_t, 0.8));
+    EXPECT_EQ(ocr_calls, 0);
+
+    // 9b. “左暗树 + 右亮天”伪分裂帧：不误触发 OCR。
+    petit::Image split(1280, 720, 3);
+    split.fill_bgr(100, 140, 110);
+    split.fill_rect_bgr({280, 140, 160, 80}, 45, 48, 50);
+    split.fill_rect_bgr({760, 140, 220, 80}, 240, 242, 245);
+    EXPECT_FALSE(petit::fishing_core::has_center_toast_pill(split.view(), mapper));
+    EXPECT_FALSE(petit::fishing_core::check_bag_full(ctx, split.view(), &last_ocr_t, 0.8));
+    EXPECT_EQ(ocr_calls, 0);
+
+    // 9c. 真实风格深炭胶囊 + 内部白字：首帧立即放行 OCR（前序无胶囊帧不消耗节流窗），并识别背包满。
+    petit::Image pill = sea.clone();
+    pill.fill_rect_bgr({430, 180, 420, 52}, 42, 46, 52);
+    for (int i = 0; i < 6; ++i) {
+        pill.fill_rect_bgr({468 + i * 58, 194, 34, 22}, 238, 240, 244);
+    }
+    EXPECT_TRUE(petit::fishing_core::has_center_toast_pill(pill.view(), mapper));
+    EXPECT_TRUE(petit::fishing_core::check_bag_full(ctx, pill.view(), &last_ocr_t, 0.8));
+    EXPECT_EQ(ocr_calls, 1);
+
+    // 9d. 节流窗内（0.4s < 0.8s）重复胶囊帧：跳过 OCR；过窗后（+0.5s => 0.9s）再次放行。
+    clk.t += 0.4;
+    EXPECT_FALSE(petit::fishing_core::check_bag_full(ctx, pill.view(), &last_ocr_t, 0.8));
+    EXPECT_EQ(ocr_calls, 1);
+    clk.t += 0.5;
+    EXPECT_TRUE(petit::fishing_core::check_bag_full(ctx, pill.view(), &last_ocr_t, 0.8));
+    EXPECT_EQ(ocr_calls, 2);
+
+    // 9e. 同帧挂载 ScopedFramePerception：连续两次调用仅触发 1 次 OCR。
+    petit::perception::FramePerception fp;
+    fp.reset_for_frame(pill.view(), 42u);
+    petit::perception::onnx::ScopedFramePerception scope(fp);
+    const auto t1 = petit::fishing_core::ocr_center_toast_cached(ctx, pill.view());
+    const auto t2 = petit::fishing_core::ocr_center_toast_cached(ctx, pill.view());
+    EXPECT_EQ(ocr_calls, 3);
+    EXPECT_EQ(t1.size(), 1u);
+    EXPECT_EQ(t2.size(), 1u);
 }
 
 int main() {

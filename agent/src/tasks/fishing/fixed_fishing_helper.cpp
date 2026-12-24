@@ -10,6 +10,7 @@
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
 #include "../task_internal.hpp"
+#include "core/fishing_core.hpp"
 
 namespace petit {
 namespace {
@@ -275,17 +276,9 @@ void drag_camera_bounded_vertical(VirtualJoystick& stick,
     }
 }
 
-bool is_center_toast_bag_full(TaskContext& ctx, const ImageView& fv) {
-    if (ctx.ocr == nullptr || ctx.mapper == nullptr || fv.empty()) {
-        return false;
-    }
-    const auto hits = ctx.ocr->recognize(fv, ctx.mapper->roi("center_toast"));
-    std::vector<std::string> texts;
-    texts.reserve(hits.size());
-    for (const auto& h : hits) {
-        if (!h.text.empty()) texts.push_back(h.text);
-    }
-    return is_bag_full_texts(texts);
+bool is_center_toast_bag_full(TaskContext& ctx, const ImageView& fv,
+                              double* io_last_ocr_t = nullptr, double min_interval_s = 0.0) {
+    return fishing_core::check_bag_full(ctx, fv, io_last_ocr_t, min_interval_s);
 }
 
 bool is_spot_avoided(Point pt, const std::vector<FixedAvoidSpot>& avoid_spots, double now_s, double scale) {
@@ -1177,14 +1170,11 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
             }
         }
 
-        // 3. 节流核查背包满 / 工具损坏
-        if (out.poll_iterations == 1 || (cap_t - last_bag_ocr_t) >= 1.0) {
-            last_bag_ocr_t = cap_t;
-            if (is_center_toast_bag_full(ctx, fv)) {
-                out.status = FixedWaitStatus::BagFullOrToolBroken;
-                out.message = "检测到背包已满或鱼竿耐久/鱼饵不足";
-                return out;
-            }
+        // 3. 胶囊视觉门控 + 1.0s 节流核查背包满 / 工具损坏（无胶囊零 OCR）
+        if (is_center_toast_bag_full(ctx, fv, &last_bag_ocr_t, 1.0)) {
+            out.status = FixedWaitStatus::BagFullOrToolBroken;
+            out.message = "检测到背包已满或鱼竿耐久/鱼饵不足";
+            return out;
         }
 
         // 4. 误触对白 / 过饱 / 星光播报自愈（传 nullptr 严守 0 左摇杆）

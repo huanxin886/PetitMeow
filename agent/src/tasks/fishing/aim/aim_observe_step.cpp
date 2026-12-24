@@ -1,4 +1,5 @@
 #include "aim_session.hpp"
+#include "../core/fishing_core.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -32,14 +33,24 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         reticle_ever_seen = true;
     }
-    // #983 直推快瞄引入 reticle_ever_seen + food_vision 门控；无实时体力视觉读数时按 fail-safe 保守放行 OCR。
+    // 实时接入 center_toast 胶囊视觉门控与 FoodVision 读数，避免健康帧无谓跑 OCR 或重复 inspect。
+    const bool has_toast_pill = fishing_core::has_center_toast_pill(fv, *ctx.mapper);
+    bool stamina_healthy = false;
+    if (ctx.food != nullptr) {
+        const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+        if (fst.hunger_zero || fst.low_stamina_toast) {
+            res = abort_stamina(ts.frame);
+            return AimFlow::ReturnOutcome;
+        }
+        stamina_healthy = true;
+    }
     const bool allow_ocr = should_run_aim_stamina_ocr(
         prof.strategy,
         reticle_ever_seen,
         /*food_vision_ready=*/ctx.food != nullptr,
-        /*toast_ready=*/ctx.food != nullptr,
-        /*has_center_toast_pill=*/false,
-        /*stamina_healthy=*/false,
+        /*toast_ready=*/(ctx.food != nullptr) && ctx.food->has_no_stamina_template(),
+        has_toast_pill,
+        stamina_healthy,
         (bh.state == BobberState::None) ? none_streak : 0,
         (bh.state == BobberState::Red) ? red_streak : 0,
         now - last_stamina_ocr_t);

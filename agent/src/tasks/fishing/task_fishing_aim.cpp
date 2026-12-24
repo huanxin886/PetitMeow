@@ -372,7 +372,7 @@ bool AimSession::check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out
         }
     }
     if (allow_ocr && ctx.ocr != nullptr) {
-        const auto texts = fishing_core::ocr_texts(ctx, fv, ctx.mapper->roi("center_toast"));
+        const auto texts = fishing_core::ocr_center_toast_cached(ctx, fv);
         if (is_no_stamina_texts(texts)) {
             return true;
         }

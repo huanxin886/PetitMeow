@@ -114,7 +114,12 @@ bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts);
 PatrolNetAction apply_patrol_network_result(const NetworkRecoveryResult& nr, PatrolFishingResult& res,
                                             bool& session_interrupted, bool& network_fatal_triggered);
 bool has_no_stamina_toast(TaskContext& ctx, const ImageView& fv, bool allow_ocr = true);
-bool check_bag_full(TaskContext& ctx, const ImageView& fv);
+// 轻量 <0.05ms 中心提示胶囊视觉门控：仅当 center_toast ROI 内出现深炭色横条 + 内部亮白文字像素时放行 OCR。
+bool has_center_toast_pill(const ImageView& fv, const CoordMapper& mapper) noexcept;
+// 优先命中当前线程绑定的同帧 ScopedFramePerception OCR 缓存，避免同帧重复调用 PP-OCRv6。
+std::vector<std::string> ocr_center_toast_cached(TaskContext& ctx, const ImageView& fv);
+bool check_bag_full(TaskContext& ctx, const ImageView& fv,
+                    double* io_last_ocr_t = nullptr, double min_interval_s = 0.0);
 bool ensure_patrol_stamina_ok(TaskContext& ctx, VirtualJoystick& stick, const ImageView& fv,
                               bool auto_eat, int& eat_attempts, bool* out_ate = nullptr);
 
