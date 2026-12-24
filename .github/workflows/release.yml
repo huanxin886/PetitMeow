@@ -180,7 +180,7 @@ jobs:
         id: ort_cache
         uses: actions/cache@v5
         with:
-          path: .ort-xnnpack-out/${{ matrix.abi }}
+          path: ort-xnnpack-out/${{ matrix.abi }}
           key: ort-xnnpack-${{ env.ORT_VERSION }}-${{ runner.os }}-${{ env.BUILD_NDK_VERSION }}-${{ matrix.abi }}-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
 
       - name: 安装 ninja 与 patch（缓存未命中）
@@ -237,21 +237,21 @@ jobs:
               --ort-tag "${ORT_VERSION}" \
               --ndk-dir "${ndk_dir}" \
               --work-dir "${RUNNER_TEMP}/ort-xnnpack-build" \
-              --out-dir .ort-xnnpack-out \
+              --out-dir ort-xnnpack-out \
               --clean-build-dir
           else
             python3 scripts/build_ort_xnnpack.py \
               --verify-only \
               --abi "${TARGET_ABI}" \
               --ort-tag "${ORT_VERSION}" \
-              --out-dir .ort-xnnpack-out
+              --out-dir ort-xnnpack-out
           fi
 
       - name: 上传预编译 ORT Artifact
         uses: actions/upload-artifact@v7
         with:
           name: ort-xnnpack-${{ github.run_id }}-${{ matrix.abi }}
-          path: .ort-xnnpack-out/
+          path: ort-xnnpack-out/
           retention-days: 1
           if-no-files-found: error
 

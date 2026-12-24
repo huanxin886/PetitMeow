@@ -356,14 +356,14 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ inputs.ort_artifact_prefix }}-*
-          path: .ort-xnnpack-out
+          path: ort-xnnpack-out
           merge-multiple: true
 
       - name: 缓存预编译 XNNPACK+KleidiAI ORT（独立工作流回退）
         if: inputs.ort_artifact_prefix == ''
         uses: actions/cache@v5
         with:
-          path: .ort-xnnpack-out
+          path: ort-xnnpack-out
           key: ort-xnnpack-${{ inputs.ort_version }}-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
           restore-keys: |
             ort-xnnpack-${{ inputs.ort_version }}-${{ runner.os }}-${{ inputs.ndk_version }}-arm64-v8a-${{ hashFiles('scripts/build_ort_xnnpack.py') }}
@@ -381,7 +381,7 @@ jobs:
           for abi in "${abis[@]}"; do
             abi="${abi// /}"
             [[ -z "${abi}" ]] && continue
-            if [[ ! -f ".ort-xnnpack-out/${abi}/libonnxruntime.so" ]]; then
+            if [[ ! -f "ort-xnnpack-out/${abi}/libonnxruntime.so" ]]; then
               missing_abis+=("${abi}")
             fi
           done
@@ -393,7 +393,7 @@ jobs:
               --ort-tag "${ORT_VERSION}" \
               --ndk-dir "${ndk_dir}" \
               --work-dir "${RUNNER_TEMP}/ort-xnnpack-build" \
-              --out-dir .ort-xnnpack-out \
+              --out-dir ort-xnnpack-out \
               --clean-build-dir
           fi
           python3 scripts/build_ort_xnnpack.py \
@@ -401,7 +401,7 @@ jobs:
             --abi "${RELEASE_ABI}" \
             --ort-tag "${ORT_VERSION}" \
             --ndk-dir "${ndk_dir}" \
-            --out-dir .ort-xnnpack-out \
+            --out-dir ort-xnnpack-out \
             --overlay-jnilibs app/src/main/jniLibs
 
       - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐
