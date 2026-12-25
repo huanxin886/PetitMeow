@@ -536,14 +536,15 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
     const bool pure_yaw_wall_pivot =
         pure_yaw_patrol_active && pure_pd_out.need_pivot && !pier_auto_pre_steer;
     // 纯镜头巡航解锁曲率门控安全疾跑：直道/缓弯且远离木桥、巨石与草/雪边界时满速疾跑，
-    // 遇急弯、深海墙或临桥早警自动抑制续跑，兼顾巡航翻倍提速与 0 冲海/0 撞桥。
+    // 兼容冬日雪岛岸边常态 15%~26% 积雪与平缓弧湾（48°/58°），遇急弯、深海墙或临桥早警自动抑制续跑，
+    // 兼顾巡航满速提效与 0 冲海/0 撞桥。
     const bool pure_yaw_sprint_safe =
         !pure_yaw_patrol_active ||
         (!pier_early_warning && !pure_pd_out.need_pivot && !pure_pd_out.urgent &&
-         coast.ahead_corridor_water_ratio < 0.42 &&
-         std::abs(contour_plan->bearing_deg) <= 38.0 &&
-         std::abs(contour_plan->preview_bearing_deg) <= 48.0 &&
-         scene.inland_grass_ratio < 0.12 && scene.inland_snow_ratio < 0.15);
+         coast.ahead_corridor_water_ratio < 0.48 &&
+         std::abs(contour_plan->bearing_deg) <= 48.0 &&
+         std::abs(contour_plan->preview_bearing_deg) <= 58.0 &&
+         scene.inland_grass_ratio < 0.16 && scene.inland_snow_ratio < 0.28);
     const bool allow_sprint_now =
         pure_yaw_sprint_safe &&
         !route_recast.active() && !pier_close_for_sprint &&

@@ -617,13 +617,14 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         }
     }
     // 俯视角净抬升保护：若有轻抬头遗留净抬升且稳态巡航满 18s（且未按住右手镜头），自动补压回俯视；
-    // 另外沿用 12s 周期在空闲镜头间隙补压俯角（+110px），彻底杜绝长期巡航视角漂平影响鱼影识别。
+    // 常规巡海周期补压放宽至 30s 空闲间隙（兜底 45s），消除每 12s 插入 1s 压镜卡顿并保持连续疾跑不断触。
     const double guard_press_px = pitch_guard.poll_periodic_relock_px(
         now, stick.is_camera_held(), side != OceanSide::None && lost_coast_streak == 0);
     if (guard_press_px > 0.5) {
         (void)stick.drag_camera(0.0, guard_press_px, 4, 0.014, /*resume_move=*/true);
         last_pitch_t = ctx.clock->now_s();
-    } else if ((now - last_pitch_t) >= 12.0) {
+    } else if ((((now - last_pitch_t) >= 30.0) && !stick.is_camera_held()) ||
+               ((now - last_pitch_t) >= 45.0)) {
         (void)stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true);
         last_pitch_t = now;
         pitch_guard.reset();

@@ -337,10 +337,10 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                ? rsc.raw_deep_mask_small
                                : rsc.ocean.mask_small;
                 };
-                // 海岸开阔滩面（区别于近水石坎池塘）：Run 1 实测 287~322px 远鱼未先贴岸会直接触发右下红球双拒或
-                // 追鱼超时取消；对海岸巡逻将靠岸触发门限收紧至 <=265px（理想距 <=220px），配合 mag=0.98 一步贴岸再抛。
-                const double kApproachTriggerDist720 = std::min(cast_prof.approach_trigger_dist_720, 265.0);
-                const double kApproachIdealDist720 = std::min(cast_prof.approach_ideal_dist_720, 220.0);
+                // 海岸开阔滩面（配合 420px 全屏抛竿拖拽与 Wave 3 紧实线收心）：285px 以内海鱼直接原地秒抛免 1s 走近惊鱼，
+                // 超过 285px 的超远海鱼再执行一步贴岸至 235px 舒适区。
+                const double kApproachTriggerDist720 = std::min(cast_prof.approach_trigger_dist_720, 285.0);
+                const double kApproachIdealDist720 = std::min(cast_prof.approach_ideal_dist_720, 235.0);
                 const double kRejectDist720 = cast_prof.reject_dist_720;
                 const ImageView* approach_seed_frame =
                     (std::abs(pre_aim_cam_dx) < 1.0 && !fv.empty()) ? &fv : nullptr;
@@ -651,8 +651,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                             }
                         }
                         if (post_rotated_cam) {
-                            const int restore_steps = cast_prof.fast_damped_first_jump ? 4 : 5;
-                            const double restore_step_s = cast_prof.fast_damped_first_jump ? 0.014 : 0.020;
+                            const int restore_steps = cast_prof.fast_damped_first_jump ? 3 : 5;
+                            const double restore_step_s = cast_prof.fast_damped_first_jump ? 0.011 : 0.020;
                             (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, restore_steps, restore_step_s, /*resume_move=*/false);
                             if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
                             reusable_post_frame = {};
@@ -661,10 +661,11 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                             (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
                             reusable_post_frame = {};
                         }
-                        // 正前直抛未转镜且距上次压俯视 < 18s 时视角俯仰未发生漂移，跳过无谓重压（保留转镜/超时/异常后的压底）。
+                        // 水平转镜 (-pre_aim_cam_dx) 绝不改变相机俯仰角；正常上鱼回空闲 HUD 且距上次压俯视 < 30s 时，
+                        // 跳过冗余 lock_top_down_pitch（每条鱼省 ~0.55s 并无缝恢复巡航；超时/异常仍保底压俯视）。
                         const bool skip_redundant_pitch =
-                            (f_res == FishAttemptResult::Caught && post_idle_ok && !post_rotated_cam &&
-                             last_pitch_t > 0.0 && (ctx.clock->now_s() - last_pitch_t) < 18.0);
+                            (f_res == FishAttemptResult::Caught && post_idle_ok &&
+                             last_pitch_t > 0.0 && (ctx.clock->now_s() - last_pitch_t) < 30.0);
                         if (!skip_redundant_pitch) {
                             (void)lock_top_down_pitch(
                                 ctx, stick,
@@ -773,7 +774,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     if (pre_fish_locked_side != OceanSide::None && !ctx.should_stop()) {
                         for (int r_try = 0; r_try < 2 && !ctx.should_stop(); ++r_try) {
                             Image r_frame;
-                            if (r_try == 0 && !reusable_post_frame.empty() && !post_rotated_cam && !post_fp_triggered) {
+                            if (r_try == 0 && !reusable_post_frame.empty() && !post_fp_triggered) {
+                                // reusable_post_frame 在水平回正后已被清空并于上方空闲校验处重新抓取，此处可直接复用免重复抓帧。
                                 r_frame = std::move(reusable_post_frame);
                             } else {
                                 auto rc = ctx.frames->capture();
