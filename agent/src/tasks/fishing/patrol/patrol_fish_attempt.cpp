@@ -31,7 +31,8 @@ PatrolGuardAction run_patrol_tick_guards(TaskContext& ctx,
         if (out_call_dismissed) *out_call_dismissed = true;
     }
     {
-        const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, true, 8.0);
+        // 正常巡逻期取消 8s 无条件 OCR，仅在弹窗视觉线索出现时触发核验（HUD 失常路径由调用方兜底）。
+        const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, true, 0.0);
         const auto na = fishing_core::apply_patrol_network_result(
             nr, res, session_interrupted, network_fatal_triggered);
         if (na == fishing_core::PatrolNetAction::Abort) return PatrolGuardAction::Abort;

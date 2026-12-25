@@ -4,11 +4,87 @@
 #include <cmath>
 #include <string>
 
+#include "petit/json_lite.hpp"
 #include "petit/nav/start_point_navigator.hpp"
 #include "petit/pond.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit::patrol_internal {
 namespace {
+
+// 仅当调试配置显式设置 enable_parallel_dual_model=true 时才允许海岸巡逻走 4 核双模并发；默认强制关闭改走串行门控。
+bool resolve_explicit_coastal_parallel_flag(const PierBypassTuningConfig& pier_cfg) {
+    bool enabled = false;
+    auto read_obj = [&](const JsonValue& obj) {
+        if (!obj.is_object()) return;
+        const JsonValue* root = &obj;
+        if (const auto* nested = obj.find("pier_tuning"); nested && nested->is_object()) {
+            root = nested;
+        }
+        if (const auto* v = root->find("enable_parallel_dual_model"); v && v->is_bool()) {
+            enabled = v->as_bool();
+        }
+    };
+    if (!pier_cfg.tuning_file.empty()) {
+        std::string text;
+        if (common::read_bounded_file(pier_cfg.tuning_file, 256u * 1024u, text) && !text.empty()) {
+            if (auto parsed = parse_json(text); parsed.ok()) {
+                read_obj(parsed.value);
+            }
+        }
+    }
+    if (pier_cfg.has_inline_override && !pier_cfg.inline_override_json.empty()) {
+        if (auto parsed = parse_json(pier_cfg.inline_override_json); parsed.ok()) {
+            read_obj(parsed.value);
+        }
+    }
+    return enabled;
+}
+
+// 轻量 64x36 灰度抽样计算核心非 HUD 区帧间 MAD（<0.05ms、零堆分配），用于识别暗色弹窗导致的连续停帧。
+double sample_patrol_frame_mad_64x36(const ImageView& fv,
+                                     std::array<std::uint8_t, 64u * 36u>& prev_thumb,
+                                     bool& has_prev) noexcept {
+    constexpr int kW = 64;
+    constexpr int kH = 36;
+    if (fv.empty() || fv.channels() < 3) {
+        has_prev = false;
+        return 255.0;
+    }
+    std::array<std::uint8_t, kW * kH> cur{};
+    const int fw = fv.width();
+    const int fh = fv.height();
+    const int ch = fv.channels();
+    for (int gy = 0; gy < kH; ++gy) {
+        const int sy = std::clamp((gy * 2 + 1) * fh / (kH * 2), 0, fh - 1);
+        const std::uint8_t* row = fv.row(sy);
+        const int base = gy * kW;
+        for (int gx = 0; gx < kW; ++gx) {
+            const int sx = std::clamp((gx * 2 + 1) * fw / (kW * 2), 0, fw - 1);
+            const std::uint8_t* p = row + sx * ch;
+            cur[static_cast<std::size_t>(base + gx)] =
+                static_cast<std::uint8_t>((p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8);
+        }
+    }
+    if (!has_prev) {
+        prev_thumb = cur;
+        has_prev = true;
+        return 255.0;
+    }
+    int diff_sum = 0;
+    int cnt = 0;
+    // 避开顶栏与底部左右摇杆/按钮 UI 区，聚焦中间核心游戏世界视野。
+    for (int gy = 5; gy < 31; ++gy) {
+        const int base = gy * kW;
+        for (int gx = 6; gx < 58; ++gx) {
+            const std::size_t idx = static_cast<std::size_t>(base + gx);
+            diff_sum += std::abs(static_cast<int>(cur[idx]) - static_cast<int>(prev_thumb[idx]));
+            ++cnt;
+        }
+    }
+    prev_thumb = cur;
+    return (cnt > 0) ? (static_cast<double>(diff_sum) / static_cast<double>(cnt)) : 255.0;
+}
 
 petit::coastal::PatrolTrackerConfig make_coastal_tracker_cfg(bool use_contour_2d, double coast_track_offset) {
     petit::coastal::PatrolTrackerConfig tracker_cfg = petit::coastal::PatrolTrackerConfig::tight_shore();
@@ -96,6 +172,7 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
       has_reticle_ai(cfg_in.use_onnx && ctx_in.coastal_ai != nullptr && ctx_in.coastal_ai->reticle.ready()),
       has_any_onnx(seg_ai != nullptr || fish_ai != nullptr || has_reticle_ai),
       pier_tuning(resolve_effective_pier_tuning(cfg_in.pier_tuning, &pier_tuning_src, ctx_in.resolver)),
+      enable_parallel_dual_model(resolve_explicit_coastal_parallel_flag(pier_tuning)),
       coastal_avoid_scope(ctx_in.resolver),
       session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0, 0},
       eff_no_catch_s(cfg_in.effective_no_catch_stop_seconds()),
@@ -529,11 +606,35 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         return TickFlow::ContinueTick;
     }
 
+    // 追踪连续停帧：正常巡航画面持续移动时保持清零；仅真正停帧（核心区 MAD < 0.8）才累计。
+    const double tick_freeze_mad = sample_patrol_frame_mad_64x36(fv, net_freeze_prev_thumb_, net_freeze_has_prev_);
+    if (tick_freeze_mad < 0.8) {
+        if (frozen_frame_since_s < 0.0) frozen_frame_since_s = now;
+        ++frozen_frame_streak;
+    } else {
+        frozen_frame_streak = 0;
+        frozen_frame_since_s = -1.0;
+    }
+
     if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
         stick.release_move();
     }
-    if (const TickFlow net_flow = apply_network_check_flow(net_guard.check_throttled(
-            ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0));
+    // 正常挂机巡海期取消每 8s 无条件 OCR：
+    // 平时每 2s 仅运行零 OCR 弹窗视觉线索预检；仅在 HUD 失常或连续停帧（>=3 帧且 >=2.5s）时以 4s 独立冷却触发 OCR 核验。
+    const bool frozen_frame_trigger =
+        (frozen_frame_streak >= 3) && (frozen_frame_since_s >= 0.0) &&
+        ((now - frozen_frame_since_s) >= 2.5);
+    const bool hud_lost_trigger =
+        (hud_missing_since >= 0.0) && ((now - hud_missing_since) >= 2.5);
+    if ((frozen_frame_trigger || hud_lost_trigger) && (now - last_event_net_ocr_t) >= 4.0) {
+        last_event_net_ocr_t = now;
+        if (const TickFlow net_flow = apply_network_check_flow(
+                net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false));
+            net_flow != TickFlow::NextStep) {
+            return net_flow;
+        }
+    } else if (const TickFlow net_flow = apply_network_check_flow(net_guard.check_throttled(
+            ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/0.0));
         net_flow != TickFlow::NextStep) {
         return net_flow;
     }
@@ -638,9 +739,11 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
 
     const double seg_t0 = ctx.clock->now_s();
     ts.parallel_fish_boxes.reset();
-    // 稳态有海巡逻帧兑现 PetitCoastalFishing 双模并行线程预算（coastal_seg + fish_det 并发），
-    // 透传上一帧有效海面掩膜与 max_scale_720=0.72 保持与串行 detect_fish_shadows 一致的 ROI 与非水域抑制契约。
-    if (!cfg.patrol_only && cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel() &&
+    // 默认关闭 4 核双模并发（enable_parallel_dual_model=false），统一先串行跑 coastal_seg，
+    // 再由 run_fish_step 在 !out_of_zone && (raw_deep_ocean_ratio>=0.008 || ocean_ratio>=0.06) 时按需跑 fish_det，
+    // 消除浅滩/越界白跑 fish_det 与 4 核 Turbo 升压；仅调试配置显式开启时保留并行路径。
+    if (enable_parallel_dual_model &&
+        !cfg.patrol_only && cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel() &&
         seg_ai != nullptr && seg_ai->ready() && fish_ai != nullptr && fish_ai->ready() &&
         side != OceanSide::None && lost_coast_streak == 0) {
         CoastalParallelOptions par_opts{};
@@ -737,7 +840,9 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
 void CoastalPatrolSession::run() {
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         PETIT_OP_ROUND(ctx);
+        const double iter_start_t = ctx.clock->now_s();
         CoastalTickState ts{};
+        ts.iter_start_t = iter_start_t;
         auto step_or_finish = [&](TickFlow f) -> int {
             if (f == TickFlow::BreakLoop) return 2;
             if (f == TickFlow::ContinueTick) return 1;
@@ -763,7 +868,9 @@ void CoastalPatrolSession::run() {
             nav_trk.end_tick(stick, ts.nav_did_discrete_step, ts.commanded_walk, ts.walk_angle, ts.walk_mag,
                              std::move(ts.frame), since, sprinting);
         }
-        ctx.clock->sleep_s(ts.scene.from_onnx ? (pier_tuning.pure_yaw_steer_enabled ? 0.02 : 0.06) : 0.12);
+        // 基于拍首的定周期控频（ONNX 100ms / CV 120ms），消除 20ms 固定 sleep 死刷与推理加速后的杰文斯悖论。
+        const double target_period_s = ts.scene.from_onnx ? 0.10 : 0.12;
+        detail::sleep_until_deadline(ctx.clock, iter_start_t + target_period_s);
     }
 
     stop_cruise_timing();

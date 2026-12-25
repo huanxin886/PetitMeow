@@ -202,7 +202,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                                            "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
                                            std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
                                            (flick.boundary_clipped ? " clipped" : "") + "]");
-                ctx.clock->sleep_s(kCastDirectSettleS);
+                pace_aim_tick(ts.iter_start_t, kCastDirectSettleS);
                 return AimFlow::ContinueTick;
             }
         }
@@ -218,7 +218,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                 max_stick_radius_720 * 0.85, 0.0, now)) {
             first_live_snap = false;
             v034_first_miss_jump_done = true;
-            ctx.clock->sleep_s(prof.loop_sleep_s);
+            pace_aim_tick(ts.iter_start_t, prof.loop_sleep_s);
             return AimFlow::ContinueTick;
         }
     }
@@ -270,7 +270,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                                        "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
                                        std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
                                        (flick.boundary_clipped ? " clipped" : "") + "]");
-            ctx.clock->sleep_s(eff_loop_sleep_s);
+            pace_aim_tick(ts.iter_start_t, eff_loop_sleep_s);
             return AimFlow::ContinueTick;
         }
         last_sent_dx = 0.0;
@@ -310,7 +310,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         if (prof.fast_damped_first_jump && fresh_in_flight && std::hypot(ex, ey) <= inflight_skip_px) {
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;
-            ctx.clock->sleep_s(eff_loop_sleep_s);
+            pace_aim_tick(ts.iter_start_t, eff_loop_sleep_s);
             return AimFlow::ContinueTick;
         }
     }
@@ -367,7 +367,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
                 last_sent_dx = 0.0;
                 last_sent_dy = 0.0;
                 clear_in_flight();
-                ctx.clock->sleep_s(0.05);
+                pace_aim_tick(ts.iter_start_t, 0.05);
                 return AimFlow::ContinueTick;
             }
             dashed_cancel_abort = true;
@@ -384,7 +384,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             if (!in_flight_moves.empty() && (now - in_flight_moves.back().ts) < 0.18) {
                 last_sent_dx = 0.0;
                 last_sent_dy = 0.0;
-                ctx.clock->sleep_s(eff_loop_sleep_s);
+                pace_aim_tick(ts.iter_start_t, eff_loop_sleep_s);
                 return AimFlow::ContinueTick;
             }
         }
@@ -492,7 +492,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         (!prof.verify_fish_before_release || near_miss_streak < 3)) {
         last_sent_dx = 0.0;
         last_sent_dy = 0.0;
-        ctx.clock->sleep_s(prof.fast_damped_first_jump ? eff_loop_sleep_s : 0.06);
+        pace_aim_tick(ts.iter_start_t, prof.fast_damped_first_jump ? eff_loop_sleep_s : 0.06);
         return AimFlow::ContinueTick;
     }
     bool used_probing_sweep = false;
@@ -638,7 +638,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     if (commit_stick_move(ax, ay, now)) {
         first_live_snap = false;
     }
-    ctx.clock->sleep_s(eff_loop_sleep_s);
+    pace_aim_tick(ts.iter_start_t, eff_loop_sleep_s);
     return AimFlow::NextStep;
 }
 

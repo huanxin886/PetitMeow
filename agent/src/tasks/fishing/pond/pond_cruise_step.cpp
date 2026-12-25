@@ -647,9 +647,9 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     if (red_retry_protect_ticks > 0) {
         --red_retry_protect_ticks;
     }
-    if (!continuous_hold) {
-        ctx.clock->sleep_s(0.10);
-    }
+    // 主巡逻步末按拍首定周期控频：非连续持杆步封顶 0.12s，连续持杆步亦设 0.10s 下限防短路空转。
+    const double target_period_s = continuous_hold ? 0.10 : 0.12;
+    detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + target_period_s);
     pond_nav_step_sum_s += std::max(0.0, ctx.clock->now_s() - pond_nav_t0);
     ++pond_nav_steps;
     last_cast_released_here = false;

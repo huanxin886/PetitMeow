@@ -65,6 +65,7 @@ enum class AimFlow {
 };
 
 struct AimTickState {
+    double iter_start_t = 0.0;
     Image frame;
     ImageView fv;
     double now = 0.0;
@@ -440,8 +441,16 @@ struct AimSession {
                const std::function<bool(const ImageView&, Point)>& authorize_release_in,
                bool use_onnx_in, std::optional<Point> player_feet_in = std::nullopt);
 
+    // 瞄准主循环定周期下限（1/14s ≈ 71.4ms，严格封顶 14 Hz，落于 12–15 Hz），
+    // 确保 ZNCC 跳过 fish_det 推理后不会反向推高 screencap() 抓帧率。
+    static constexpr double kAimMinLoopPeriodS = 1.0 / 14.0;
+
     double active_kx() const noexcept;
     double active_ky() const noexcept;
+    void pace_aim_tick(double iter_start_t, double desired_period_s) const {
+        const double target_period_s = std::max(kAimMinLoopPeriodS, desired_period_s);
+        detail::sleep_until_deadline(ctx.clock, iter_start_t + target_period_s);
+    }
     bool is_stick_pinned_at_drag_edge() const noexcept {
         return cur_ax <= drag_x0 + 2 || cur_ax >= drag_x1 - 2 ||
                cur_ay <= drag_y0 + 2 || cur_ay >= drag_y1 - 2;

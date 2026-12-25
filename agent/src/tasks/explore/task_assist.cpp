@@ -226,6 +226,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         PETIT_OP_ROUND(ctx);
+        const double iter_start_t = ctx.clock->now_s();
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
 
@@ -357,7 +358,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     }
                 }
                 reset_jump_prompt_missing_streak();
-                ctx.clock->sleep_s(0.10);
+                detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.10);
                 continue;
             }
             if (dlg_was_active) {
@@ -789,7 +790,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        ctx.clock->sleep_s(assist_fish_active ? kWaitBiteFastPollS : 0.10);
+        // 定周期控频（辅助收杆 33.3ms / 常驻轮询 100ms），确保处理耗时变动时维持稳定抓帧率。
+        detail::sleep_until_deadline(ctx.clock, iter_start_t + (assist_fish_active ? kWaitBiteFastPollS : 0.10));
     }
 
     if (res.message.empty()) {

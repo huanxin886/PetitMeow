@@ -631,6 +631,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         while (ctx.clock->now_s() < cycle_end && !ctx.should_stop()) {
             PETIT_OP_ROUND(ctx);
             PETIT_OP_SPAN(common::OpCategory::Action, "patrol_pickup");
+            const double iter_start_t = ctx.clock->now_s();
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) {
                 stick.release_move();
@@ -892,7 +893,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                  std::to_string(static_cast<int>(std::lround(beach_plan.active_warning_dist_px_720))) +
                                  "px），停步等待解除再出钳");
                 }
-                ctx.clock->sleep_s(0.15);
+                detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.22);
                 continue;
             }
             if (warn_timed_out) {
@@ -1015,7 +1016,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             stick, false, pushed, -VirtualJoystick::kPi * 0.5, 0.95,
                             std::move(cap.value), ctx.clock->now_s());
                     }
-                    ctx.clock->sleep_s(0.12);
+                    detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.22);
                     continue;
                 }
             }
@@ -1213,7 +1214,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
             nav_track.update_after_tick(stick, nav_did_discrete_step, commanded_walk, walk_angle, walk_mag,
                                         std::move(cap.value), ctx.clock->now_s());
-            ctx.clock->sleep_s(0.12);
+            // 定周期 0.22s 控频，使跳分割与 Tight-ROI 短路帧真正进入休眠而不反增截屏频率。
+            detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.22);
         }
 
         nav_track.flush_pending_motion(ctx.clock->now_s());

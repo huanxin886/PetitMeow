@@ -196,6 +196,7 @@ private:
 };
 
 struct PondTickState {
+    double iter_start_s = 0.0;
     Image frame_img;
     ImageView frame;
     // 声明在 frame_img 之后确保析构先解绑线程局部 ScopedFramePerception 再释放帧内存，杜绝悬空视图。

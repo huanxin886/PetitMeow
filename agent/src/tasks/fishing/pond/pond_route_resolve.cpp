@@ -457,7 +457,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         if (route.status == RouteStatus::End) {
             route_lost_frames = 0;
             if (++dead_end_ticks < kPondDeadEndConfirmTicks) {
-                ctx.clock->sleep_s(0.13);
+                detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + 0.13);
                 return PondFlow::ContinueTick;
             }
             const int rc = handle_net_boundary(frame, /*require_visual_hint=*/false);
@@ -478,7 +478,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         const int lost_trigger =
             (moved && pond_scene_water_valid(scene)) ? 2 : nav_profile.max_lost_frames;
         if (++route_lost_frames < lost_trigger) {
-            ctx.clock->sleep_s(fishing_last_tick ? 0.06 : 0.10);
+            detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + (fishing_last_tick ? 0.08 : 0.12));
             return PondFlow::ContinueTick;
         }
         const int rc = handle_net_boundary(frame, /*require_visual_hint=*/false);

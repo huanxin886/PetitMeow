@@ -23,9 +23,17 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
     const double walk_mag = ts.walk_mag;
     auto& nav_did_discrete_step = ts.nav_did_discrete_step;
 
-    // 卡滞（画面零位移）时优先做一次节流断网/顶号兜底 OCR，避免在陌生暗色掉线弹窗上先白跑转镜滑步脱困。
+    // 仅在 HUD 失常、连续停帧（画面零位移）或弹窗视觉线索命中时才触发断网/顶号 OCR 核验，
+    // 取消普通地形卡滞期每 4s 无条件 OCR，兼顾陌生暗色弹窗兜底与挂机功耗控制。
+    const bool frozen_or_hud_lost =
+        (hud_missing_since >= 0.0) ||
+        (frozen_frame_streak >= 3) ||
+        (stall_ticks >= 3 && last_scene_motion < 1.2 && last_land_mad < 1.2);
     if (const TickFlow net_flow = apply_network_check_flow(net_guard.check_throttled(
-            ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/4.0));
+            ctx, fv, &stick,
+            frozen_or_hud_lost ? 4.0 : 2.0,
+            /*require_visual_hint=*/!frozen_or_hud_lost,
+            /*unconditional_ocr_interval_s=*/0.0));
         net_flow != TickFlow::NextStep) {
         if (net_flow == TickFlow::ContinueTick) {
             stall_ticks = 0;

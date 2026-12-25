@@ -3663,6 +3663,116 @@ PETIT_TEST(coastal_patrol_p1_34_one_way_stall_and_fish_abort_return_not_ok) {
     }
 }
 
+PETIT_TEST(L0_3_FixedPeriodAimCapAndNoUnconditionalPatrolOcr) {
+    // 1. 瞄准主循环在极速帧（无 ONNX 耗时 / ZNCC 跳过 fish_det）下，抓帧率必须被定周期下限严格封顶在 <= 15 Hz。
+    {
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::detail::reset_reticle_aim_calib_for_test(2.5, 2.5, 0);
+
+        // 构造含高纹理目标鱼影的静态画面，驱动 ZNCC 正常接管多拍跟踪且持续 Miss 至 timeout 结束。
+        petit::Image scene_frame(1280, 720, 3);
+        scene_frame.fill_bgr(190, 125, 25);
+        for (int dy = -12; dy <= 12; ++dy) {
+            for (int dx = -20; dx <= 20; ++dx) {
+                const std::uint8_t shade = static_cast<std::uint8_t>(((dx + dy) & 2) ? 35 : 75);
+                scene_frame.set_bgr(680 + dx, 300 + dy, shade, static_cast<std::uint8_t>(shade + 10), 20);
+            }
+        }
+        LambdaFrames frames([&](int) { return scene_frame.clone(); });
+        ScopedBobberHook bobber_hook([](const petit::ImageView&, const petit::CoordMapper&,
+                                        std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            // 始终与鱼影保持 55px 距离的 Miss，促使瞄准循环完整运行至 timeout_s 以便测量真实抓帧频率。
+            return make_ai_bobber(petit::BobberState::Miss, petit::Point{625, 300}, 0.05, 0.92);
+        });
+        int live_fish_calls = 0;
+        auto live_fish_fn = [&](const petit::ImageView&) {
+            ++live_fish_calls;
+            petit::FishShadow f{};
+            f.cx = 680;
+            f.cy = 300;
+            f.area_px_720 = 900;
+            f.score = 0.85;
+            f.from_onnx = true;
+            return std::vector<petit::FishShadow>{f};
+        };
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        const double t0 = clk.now_s();
+        (void)petit::aim_and_cast_reticle_guarded(
+            ctx, petit::Point{680, 300}, 0.16, /*timeout_s=*/1.8, /*strict_hit=*/true,
+            /*cancel_down=*/false, petit::OceanSide::Left, /*guard_competitor=*/false,
+            petit::ImageView{}, live_fish_fn, std::nullopt, petit::CastStrategy::V040Adaptive);
+        const double elapsed_s = std::max(0.1, clk.now_s() - t0);
+        const double capture_hz = static_cast<double>(frames.count) / elapsed_s;
+        EXPECT_TRUE(live_fish_calls >= 1);
+        EXPECT_TRUE(frames.count >= 5);
+        // 严格封顶 <= 15.0 Hz（1/14s 下限），消除 ZNCC 跳 fish_det 后反增 screencap 的杰文斯悖论。
+        EXPECT_TRUE(capture_hz <= 15.0);
+    }
+
+    // 2. 海岸巡逻正常挂机期（HUD 正常、画面持续滚动、无居中弹窗线索）：12s+ 期间 net_guard 必须 0 次无条件 OCR。
+    {
+        struct CountingOcr final : public petit::IOcrProvider {
+            int modal_roi_calls = 0;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                // 仅统计网络弹窗中央扫描区 ROI（排除开局左上角备忘录检查）。
+                if (roi.x >= 200 && roi.y >= 100 && roi.w >= 400 && roi.h >= 200) {
+                    ++modal_roi_calls;
+                }
+                return {};
+            }
+        };
+        struct AlwaysIdleHud final : public petit::IHudProbe {
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        };
+
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        AlwaysIdleHud hud;
+        CountingOcr ocr;
+
+        // 每帧沿纵向滚动暗沙滩纹理（避开居中亮框弹窗线索），左海右滩保持健康稳态巡航。
+        LambdaFrames frames([](int idx) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(110, 140, 165);
+            img.fill_rect_bgr({0, 80, 480, 580}, 202, 128, 18);
+            const int stripe_y = (idx * 36) % 440;
+            img.fill_rect_bgr({780, 100 + stripe_y, 380, 64}, 68, 92, 118);
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_onnx = false;
+        cfg.use_map = false;
+        cfg.map_nav_to_start = false;
+        cfg.auto_claim_footprints = false;
+        cfg.patrol_minutes = 0.22; // 13.2s > 原 8s 无条件 OCR 周期
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(ocr.modal_roi_calls, 0);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

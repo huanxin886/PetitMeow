@@ -84,7 +84,7 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                 nav_trk.pending_cam_dx += slew.applied_dx_720;
             }
             prev_frame = {};
-            ctx.clock->sleep_s(0.02);
+            detail::sleep_until_deadline(ctx.clock, ts.iter_start_t + 0.10);
             return TickFlow::ContinueTick;
         }
         stick.release_camera(TouchReleaseReason::SharpTurn);
@@ -353,7 +353,7 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                 if (slew.ok && std::abs(slew.applied_dx_720) > 0.5) {
                     if (nav.active()) nav_trk.pending_cam_dx += slew.applied_dx_720;
                 }
-                ctx.clock->sleep_s(0.02);
+                detail::sleep_until_deadline(ctx.clock, ts.iter_start_t + 0.10);
             } else {
                 stick.release_camera(TouchReleaseReason::StaleFrame);
                 stick.release_move(TouchReleaseReason::StaleFrame);

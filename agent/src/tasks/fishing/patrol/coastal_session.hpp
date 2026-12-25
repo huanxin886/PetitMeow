@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -47,6 +48,7 @@ struct BeachGuardEvent {
 };
 
 struct CoastalTickState {
+    double iter_start_t = 0.0;
     Image frame;
     ImageView fv;
     // 声明在 frame 之后确保析构先解绑线程局部 ScopedFramePerception 再释放帧内存，杜绝悬空视图。
@@ -143,6 +145,8 @@ struct CoastalPatrolSession {
     bool has_reticle_ai = false, has_any_onnx = false;
     std::string pier_tuning_src;
     PierBypassTuningConfig pier_tuning{};
+    // 默认关闭 4 核双模并发（coastal_seg + fish_det），仅在调试配置显式开启时启用，避免浅滩/越界白跑 fish_det 与 Turbo 升压。
+    bool enable_parallel_dual_model = false;
     ScopedCoastalAvoidProfile coastal_avoid_scope;
 
     fishing_core::PatrolSessionStats session_stats{};
@@ -204,6 +208,12 @@ struct CoastalPatrolSession {
     RouteRecastTracker route_recast;
     double last_map_nav_coast_t = -1e9, hud_missing_since = -1.0, hud_no_ocean_since = -1.0;
     double last_hud_net_check_t = -1e9, last_visit_reset_t = -1e9, dbg_total_fish_s = 0.0;
+    // 连续停帧检测（轻量 64x36 灰度抽样，零堆分配）：供 net_guard 在正常挂机零无条件 OCR 时精准捕获暗色停帧弹窗。
+    std::array<std::uint8_t, 64u * 36u> net_freeze_prev_thumb_{};
+    bool net_freeze_has_prev_ = false;
+    int frozen_frame_streak = 0;
+    double frozen_frame_since_s = -1.0;
+    double last_event_net_ocr_t = -1e9;
     int map_nav_fail_streak = 0, dbg_fish_skipped_sector = 0, dbg_fish_skipped_lost = 0;
     int resupplies_done = 0;
     bool map_nav_disabled = false, map_nav_fatal = false, cruise_active = false;

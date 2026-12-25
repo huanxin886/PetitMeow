@@ -787,7 +787,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
         hit_refine_started_s = -1.0;
         hit_refine_ticks = 0;
         if (!relocated_target) {
-            ctx.clock->sleep_s(use_v037_verify2 ? eff_loop_sleep_s : 0.05);
+            pace_aim_tick(ts.iter_start_t, use_v037_verify2 ? eff_loop_sleep_s : 0.05);
             return AimFlow::ContinueTick;
         }
         return AimFlow::NextStep;

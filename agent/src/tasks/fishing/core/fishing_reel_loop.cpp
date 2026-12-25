@@ -566,8 +566,12 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ensure_hold();
         }
 
+        // 从本帧截屏落盘时刻 post_cap_s 起按 1/26s 定周期稳控，自动扣减帧后视觉/红线处理耗时，
+        // 既避免处理加速时反增抓帧率，也防止把 15-25ms 截屏耗时吞掉而反手将抓帧率推高至 26Hz 击穿 2 帧防抖窗。
         const double interval = base_frame_interval_s(ActivityPhase::Reel);
-        if (interval > 0.0) ctx.clock->sleep_s(interval);
+        if (interval > 0.0) {
+            detail::sleep_until_deadline(ctx.clock, post_cap_s + interval);
+        }
     }
 }
 

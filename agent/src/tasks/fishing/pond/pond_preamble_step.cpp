@@ -80,7 +80,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                 fail("pond_frame_unverified", "移动后未能确认画面更新，已松开摇杆");
                 return PondFlow::BreakLoop;
             }
-            ctx.clock->sleep_s(0.12);
+            detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + 0.12);
             return PondFlow::ContinueTick;
         }
         unchanged_moves = 0;

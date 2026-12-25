@@ -779,15 +779,22 @@ AimCastOutcome AimSession::run() {
     bool exited_by_break = false;
     while ((ctx.clock->now_s() - started) < timeout_s && !ctx.should_stop()) {
         AimTickState ts{};
+        ts.iter_start_t = ctx.clock->now_s();
         const AimFlow obs_flow = run_observe_and_sync_step(ts);
         if (obs_flow == AimFlow::ReturnOutcome) return res;
         if (obs_flow == AimFlow::BreakLoop) { exited_by_break = true; break; }
-        if (obs_flow == AimFlow::ContinueTick) continue;
+        if (obs_flow == AimFlow::ContinueTick) {
+            pace_aim_tick(ts.iter_start_t, 0.0);
+            continue;
+        }
 
         const AimFlow ver_flow = run_hit_verify_step(ts);
         if (ver_flow == AimFlow::ReturnOutcome) return res;
         if (ver_flow == AimFlow::BreakLoop) { exited_by_break = true; break; }
-        if (ver_flow == AimFlow::ContinueTick) continue;
+        if (ver_flow == AimFlow::ContinueTick) {
+            pace_aim_tick(ts.iter_start_t, 0.0);
+            continue;
+        }
 
         const AimFlow st_flow = run_steer_step(ts);
         if (st_flow == AimFlow::ReturnOutcome) return res;
