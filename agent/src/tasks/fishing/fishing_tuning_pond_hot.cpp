@@ -84,8 +84,8 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "dragged_red_pullback_wait_ms", 0.0, 200.0, dst.dragged_red_pullback_wait_ms, report);
     read_double_field(obj, "bobber_jump_filter_px_720", 160.0, 600.0, dst.bobber_jump_filter_px_720, report);
     read_double_field(obj, "near_clamp_soft_retry_dist_720", 0.0, 200.0, dst.near_clamp_soft_retry_dist_720, report);
-    read_double_field(obj, "cast_hold_before_drag_s", 0.14, 0.35, dst.cast_hold_before_drag_s, report);
-    read_double_field(obj, "first_jump_glide_guard_s", 0.25, 0.80, dst.first_jump_glide_guard_s, report);
+    read_double_field(obj, "cast_hold_before_drag_s", 0.08, 0.35, dst.cast_hold_before_drag_s, report);
+    read_double_field(obj, "first_jump_glide_guard_s", 0.16, 0.80, dst.first_jump_glide_guard_s, report);
     read_double_field(obj, "max_stick_radius_720", 114.0, 560.0, dst.max_stick_radius_720, report);
     read_double_field(obj, "min_drag_x_720", 280.0, 960.0, dst.min_drag_x_720, report);
     read_double_field(obj, "min_drag_y_720", 40.0, 320.0, dst.min_drag_y_720, report);
@@ -117,8 +117,9 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
                       dst.corner_wrong_side_block_heading_deg, report);
     read_double_field(obj, "opposite_side_max_dx_720", 10.0, 360.0, dst.opposite_side_max_dx_720, report);
     read_double_field(obj, "pre_cast_turn_min_mag", 0.40, 0.85, dst.pre_cast_turn_min_mag, report);
-    read_double_field(obj, "pre_cast_turn_large_dur_s", 0.12, 0.30, dst.pre_cast_turn_large_dur_s, report);
+    read_double_field(obj, "pre_cast_turn_large_dur_s", 0.08, 0.30, dst.pre_cast_turn_large_dur_s, report);
     read_double_field(obj, "pre_cast_turn_settle_s", 0.02, 0.20, dst.pre_cast_turn_settle_s, report);
+    read_double_field(obj, "pre_cast_turn_skip_deg", 12.0, 50.0, dst.pre_cast_turn_skip_deg, report);
     read_double_field(obj, "shore_approach_trigger_px_720", 0.0, 180.0, dst.shore_approach_trigger_px_720, report);
     read_double_field(obj, "shore_approach_target_px_720", 12.0, 90.0, dst.shore_approach_target_px_720, report);
     read_double_field(obj, "sector_clamp_realign_min_deg", 12.0, 90.0, dst.sector_clamp_realign_min_deg, report);

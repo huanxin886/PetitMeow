@@ -369,16 +369,17 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         ctx.touch->release_all();
     }
 
-    // Step D：抬指后先在 0.70s 窗口内快检 is_idle_hud（0.06s + 最多 14×0.045s），覆盖游戏 ~0.42–0.50s
-    // HUD 渐显耗时以避免误坠 0.90s 盲睡；仅在残线仍 !is_idle_hud 时补足落水后 >=0.90s 兜底单次收竿。
+    // Step D：抬指后先在快检窗内轮询 is_idle_hud，覆盖游戏 ~0.42–0.50s HUD 渐显耗时以避免误坠 0.90s 盲睡；
+    // 若 already_invalid && skip_drag_to_cancel（红球原地取消、鱼钩从未入水），延长纯空闲轮询至 1.15s 且严禁盲点 cast_button 误重抛。
     if (!ctx.should_stop() && ctx.frames && ctx.hud_probe) {
+        const bool red_knob_no_cast = already_invalid && skip_drag_to_cancel;
         bool idle_restored = false;
         int polls_used = 0;
-        constexpr int kIdleFastPollMax = 14;
-        constexpr double kIdleFastPollBudgetS = 0.70;
+        const int idle_fast_poll_max = red_knob_no_cast ? 24 : 14;
+        const double idle_fast_poll_budget_s = red_knob_no_cast ? 1.15 : 0.70;
         ctx.clock->sleep_s(0.06);
         Image last_after_cap;
-        for (int poll = 0; poll < kIdleFastPollMax && !ctx.should_stop(); ++poll) {
+        for (int poll = 0; poll < idle_fast_poll_max && !ctx.should_stop(); ++poll) {
             ++polls_used;
             if (auto after_cap = ctx.frames->capture(); after_cap.ok() && !after_cap.value.empty()) {
                 if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -387,13 +388,13 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 }
                 last_after_cap = std::move(after_cap.value);
             }
-            if (poll + 1 < kIdleFastPollMax && (ctx.clock->now_s() - up_ts) < kIdleFastPollBudgetS) {
+            if (poll + 1 < idle_fast_poll_max && (ctx.clock->now_s() - up_ts) < idle_fast_poll_budget_s) {
                 ctx.clock->sleep_s(0.045);
             } else {
                 break;
             }
         }
-        if (!idle_restored && !ctx.should_stop()) {
+        if (!idle_restored && !red_knob_no_cast && !ctx.should_stop()) {
             const double elapsed_since_up = ctx.clock->now_s() - up_ts;
             if (elapsed_since_up < 0.90) {
                 ctx.clock->sleep_s(0.90 - elapsed_since_up);

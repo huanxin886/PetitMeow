@@ -245,6 +245,7 @@ struct PondHotTuningProfile {
     double pre_cast_turn_min_mag = 0.54;             // 抛竿前身体原地轻转幅值，防跨步前冲
     double pre_cast_turn_large_dur_s = 0.160;        // 大偏角 (>65°) 抛竿前原地转向脉冲时长（秒）
     double pre_cast_turn_settle_s = 0.040;           // 抛竿前转身后姿态稳定等待时长（秒）
+    double pre_cast_turn_skip_deg = 12.0;            // <=该偏角免做抛竿前冗余转向（度，默认 12° 保持兼容，高速档可放宽至 38°）
     double shore_approach_trigger_px_720 = 52.0;     // 抛竿前距最近水缘 >52px（停在内陆砖道）时先垂直迈步贴坎，0 禁用
     double shore_approach_target_px_720 = 28.0;      // 抛竿前贴岸步进目标距水缘像素（落在最外侧临水石坎）
     double sector_clamp_realign_min_deg = 22.0;      // 限幅后基于实测初始白圈判定扇区偏角错位重试的最小夹角（度）

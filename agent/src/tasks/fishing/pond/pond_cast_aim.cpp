@@ -625,6 +625,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             /*large_turn_dur_s=*/hot_tuning.pre_cast_turn_large_dur_s,
             /*settle_s=*/hot_tuning.pre_cast_turn_settle_s,
             /*fish_dy_720=*/fish_dy_720,
+            /*skip_turn_max_deg=*/hot_tuning.pre_cast_turn_skip_deg,
         });
         if (turn_plan.should_turn) {
             double effective_turn_ang = turn_plan.effective_turn_ang;

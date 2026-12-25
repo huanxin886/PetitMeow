@@ -83,6 +83,7 @@ struct PondPreCastTurnInput {
     double large_turn_dur_s = 0.160;
     double settle_s = 0.040;
     double fish_dy_720 = 0.0;
+    double skip_turn_max_deg = 12.0;
 };
 
 struct PondPreCastTurnPlan {
@@ -105,10 +106,11 @@ struct PondPreCastTurnPlan {
     plan.turn_diff_deg = diff_rad * (180.0 / std::numbers::pi);
     const double abs_diff = std::abs(plan.turn_diff_deg);
 
-    if (in.last_cast_released_here && abs_diff <= 15.0) {
+    const double skip_deg = std::clamp(in.skip_turn_max_deg, 12.0, 50.0);
+    if (in.last_cast_released_here && abs_diff <= std::max(15.0, skip_deg)) {
         return plan;
     }
-    if (abs_diff <= 12.0 && std::isfinite(in.last_move_angle)) {
+    if (abs_diff <= skip_deg && std::isfinite(in.last_move_angle)) {
         return plan;
     }
 
@@ -120,7 +122,7 @@ struct PondPreCastTurnPlan {
 
     const double base_mag = std::clamp(in.base_mag, 0.35, 0.85);
     const double min_mag = std::clamp(in.min_turn_mag, 0.40, 0.85);
-    const double large_dur = std::clamp(in.large_turn_dur_s, 0.12, 0.28);
+    const double large_dur = std::clamp(in.large_turn_dur_s, 0.08, 0.28);
     const double base_settle = std::clamp(in.settle_s, 0.02, 0.16);
 
     if (abs_diff > 65.0) {
@@ -129,12 +131,12 @@ struct PondPreCastTurnPlan {
         plan.settle_s = base_settle;
     } else if (abs_diff > 35.0) {
         plan.turn_mag = std::clamp(std::max(base_mag, min_mag + 0.02), 0.45, 0.68);
-        plan.turn_dur_s = std::clamp(large_dur * 0.875, 0.115, large_dur);
-        plan.settle_s = std::clamp(base_settle * 0.85, 0.025, 0.12);
+        plan.turn_dur_s = std::clamp(large_dur * 0.875, 0.075, large_dur);
+        plan.settle_s = std::clamp(base_settle * 0.85, 0.020, 0.12);
     } else {
         plan.turn_mag = std::clamp(std::max(base_mag, min_mag), 0.42, 0.64);
-        plan.turn_dur_s = std::clamp(large_dur * 0.75, 0.105, large_dur);
-        plan.settle_s = std::clamp(base_settle * 0.75, 0.025, 0.10);
+        plan.turn_dur_s = std::clamp(large_dur * 0.75, 0.070, large_dur);
+        plan.settle_s = std::clamp(base_settle * 0.75, 0.020, 0.10);
     }
 
     const double near_feet_cap_dist_720 = (in.fish_dy_720 > 35.0) ? 170.0 : 130.0;

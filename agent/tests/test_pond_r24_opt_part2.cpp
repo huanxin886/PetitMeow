@@ -62,6 +62,21 @@ void test_universal_pre_cast_turn_and_clamp_recovery() {
     check(close_plan.should_turn && close_plan.turn_mag <= 0.52 + 1e-6 && close_plan.turn_dur_s <= 0.136,
           "near-feet fish (<130px) must cap turn_mag<=0.52 and dur<=0.135s to avoid walking closer into inner blind zone");
 
+    // 1c) Run 112 热参 skip_turn_max_deg=38° 跳过小偏角 32°，且放宽大偏角脉宽下限至 0.10s
+    PondPreCastTurnInput fast_turn = stale_in;
+    fast_turn.last_cast_released_here = false;
+    fast_turn.fish_turn_ang = 32.0 * kDeg;
+    fast_turn.skip_turn_max_deg = 38.0;
+    fast_turn.large_turn_dur_s = 0.10;
+    fast_turn.settle_s = 0.02;
+    check(!plan_pond_pre_cast_turn(fast_turn).should_turn,
+          "skip_turn_max_deg=38 must skip redundant 32-deg pre-cast turn");
+    fast_turn.fish_turn_ang = 75.0 * kDeg;
+    const auto fast_big_plan = plan_pond_pre_cast_turn(fast_turn);
+    check(fast_big_plan.should_turn && std::abs(fast_big_plan.turn_dur_s - 0.10) < 1e-6 &&
+              std::abs(fast_big_plan.settle_s - 0.02) < 1e-6,
+          "large_turn_dur_s=0.10 & settle_s=0.02 must not be clamped back to 0.12");
+
     // 2. 限幅闭环自愈诊断：
     // 2a) 朝向偏角错位（25.4° >= 22°，距脚 170px 在可钓区）-> 单次朝鱼转正重瞄
     PondClampRecoveryInput misalign_in{};

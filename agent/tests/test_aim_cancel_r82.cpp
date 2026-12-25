@@ -1615,6 +1615,69 @@ PETIT_TEST(Run108_CancelIdleRestoredAt460ms_ExitsBefore900msFallback) {
     EXPECT_EQ(post_up_taps, 0);
 }
 
+// Run 112 回归：already_invalid && skip_drag_to_cancel（起手红球原地取消，鱼钩从未入水）时，
+// 若空闲 HUD 延迟至 ~0.85s 才恢复，Step D 必须继续纯空闲轮询退出，严禁误点 cast_button 触发 1.7s 收竿/复抛。
+PETIT_TEST(Run112_AlreadyInvalidRedKnob_ExtendsIdlePollAndNeverBlindRetracts) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            BobberHit bh{};
+            bh.state = BobberState::None;
+            return bh;
+        });
+
+    double up_ts = -1.0;
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up" && up_ts < 0.0) up_ts = ev.ts;
+        }
+        return up_ts >= 0.0 && (clock.now_s() - up_ts) >= 0.85;
+    });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.005);
+        Image img(1280, 720, 3);
+        img.fill_bgr(165, 195, 210);
+        draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{440, 389}, 0.20, 2.0, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 389});
+    EXPECT_EQ(ar.status, AimCastStatus::CastRejected);
+    EXPECT_TRUE(up_ts > 0.0);
+    const double post_up_elapsed = clock.now_s() - up_ts;
+    EXPECT_TRUE(post_up_elapsed >= 0.85);
+    EXPECT_TRUE(post_up_elapsed < 1.10);
+
+    int post_up_taps = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.ts > up_ts && (ev.op == "click" || ev.op == "down")) {
+            ++post_up_taps;
+        }
+    }
+    EXPECT_EQ(post_up_taps, 0);
+}
+
 } // namespace
 
 int main() {
