@@ -89,6 +89,9 @@ public:
     static constexpr float kLowFpsPadThreshold = 18.0f;
     static constexpr int kStreamResetGapCapMs = 120;
     static constexpr int kLowFpsTapHoldCapMs = 190;
+    // Android 16 InputDispatcher 偶发丢弃/取消长按后的 TOUCH_UP；首次失败保守保留重试，
+    // 连续失败达到该阈值即判定底层已清槽并自愈复位，阻断上百次死循环与 down() 永久锁死。
+    static constexpr int kUpDesyncResetThreshold = 2;
 
     TouchGuard(ITouchBackend& backend, BackendCapability capability, IClock* clock = nullptr);
     ~TouchGuard() noexcept;
@@ -136,13 +139,20 @@ public:
     // 急停或任务退出时释放所有仍处于按下状态的触点，不抛异常。
     void release_all() noexcept;
     void emergency_stop() noexcept;
+    // 复位全部触控追踪、失同步计数与急停状态（先尽最大努力释放已按触点），供新会话或单测复用。
+    void reset() noexcept;
 
     bool is_pressed(int contact) const;
     int active_count() const;
+    int up_fail_streak(int contact) const noexcept;
+    std::uint64_t desync_reset_count() const noexcept { return desync_reset_count_; }
     double last_contact_up_s(int contact) const noexcept;
     double last_stream_end_s() const noexcept;
     bool is_stopped() const { return emergency_stopped_; }
-    void clear_emergency_stop() { emergency_stopped_ = false; }
+    void clear_emergency_stop() {
+        emergency_stopped_ = false;
+        up_fail_streak_.fill(0);
+    }
 
     TouchPacingStats pacing_stats() const noexcept { return pacing_stats_; }
     void reset_pacing_stats() noexcept { pacing_stats_ = {}; }
@@ -169,10 +179,12 @@ private:
     IClock* clock_ = nullptr;
     float observed_fps_ = 0.0f;
     std::array<bool, kMaxContacts> active_{};
+    std::array<int, kMaxContacts> up_fail_streak_{};
     std::array<ContactTiming, kMaxContacts> timings_{};
     bool has_stream_end_ = false;
     double last_stream_end_s_ = 0.0;
     TouchPacingStats pacing_stats_{};
+    std::uint64_t desync_reset_count_ = 0;
     bool emergency_stopped_ = false;
 };
 

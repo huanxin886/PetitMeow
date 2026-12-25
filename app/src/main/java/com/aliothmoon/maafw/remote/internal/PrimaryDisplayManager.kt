@@ -41,6 +41,11 @@ object PrimaryDisplayManager {
     }
 
 
+    internal fun hasDisplayGeometryChanged(oldInfo: DisplayInfo?, newInfo: DisplayInfo): Boolean {
+        if (oldInfo == null) return true
+        return oldInfo.size() != newInfo.size() || oldInfo.rotation() != newInfo.rotation()
+    }
+
     // 在监听线程上来，与 binder 线程的起停抢同一份 capturer
     private fun onDisplayChange(displayId: Int): Unit = synchronized(DisplayLifecycle.lock) {
         if (displayId != DISPLAY_ID) {
@@ -48,8 +53,11 @@ object PrimaryDisplayManager {
         }
         val info = getDisplayInfo()
         val oldInfo = displayInfo.get()
-        if (info.size() != oldInfo?.size()) {
-            Ln.i("Display changed: ${oldInfo?.size()} -> ${info.size()}, triggering restart")
+        if (hasDisplayGeometryChanged(oldInfo, info)) {
+            Ln.i(
+                "Display changed: ${oldInfo?.size()}(rot=${oldInfo?.rotation()}) -> " +
+                    "${info.size()}(rot=${info.rotation()}), triggering restart"
+            )
             displayInfo.set(info)
             restart()
         }
@@ -63,13 +71,20 @@ object PrimaryDisplayManager {
     }
 
     fun start(): Int = synchronized(DisplayLifecycle.lock) {
-        if (!setup.get()) {
+        val freshSetup = !setup.get()
+        if (freshSetup) {
             setup()
             setup.set(true)
         }
         if (!state.compareAndSet(STATE_IDLE, STATE_CAPTURING)) {
             Ln.w("start: already capturing")
+            refreshIfDisplayChanged()
             return DISPLAY_ID
+        }
+        if (!freshSetup) {
+            runCatching { getDisplayInfo() }
+                .onSuccess { displayInfo.set(it) }
+                .onFailure { Ln.w("start: refresh displayInfo failed, reusing cached: $it") }
         }
         startInternal()
     }
@@ -124,6 +139,42 @@ object PrimaryDisplayManager {
         if (state.get() != STATE_CAPTURING) return null
         val size = displayInfo.get()?.size() ?: return null
         return size.width() to size.height()
+    }
+
+    /**
+     * 主动复查物理主屏最新尺寸与旋转角，兜底 Android 16 / 定制 ROM 漏派发 DisplayListener 回调导致
+     * 竖屏启动切回横屏后采集尺寸永久锁死的问题。
+     *
+     * 未开始采集时返回 null；检测到 size 或 rotation 变化时更新缓存并重建 capturer 后返回最新宽高。
+     */
+    fun refreshIfDisplayChanged(): Pair<Int, Int>? =
+        refreshIfDisplayChangedInternal(
+            fetchDisplayInfo = ::getDisplayInfo,
+            onRestart = ::restart,
+        )
+
+    internal fun refreshIfDisplayChangedInternal(
+        fetchDisplayInfo: () -> DisplayInfo,
+        onRestart: () -> Unit,
+    ): Pair<Int, Int>? = synchronized(DisplayLifecycle.lock) {
+        if (state.get() != STATE_CAPTURING) {
+            return null
+        }
+        val oldInfo = displayInfo.get()
+        val latestInfo = runCatching { fetchDisplayInfo() }
+            .onFailure { Ln.w("PrimaryDisplayManager refreshIfDisplayChanged failed to query displayInfo: $it") }
+            .getOrNull()
+            ?: return oldInfo?.size()?.let { it.width() to it.height() }
+        if (hasDisplayGeometryChanged(oldInfo, latestInfo)) {
+            Ln.i(
+                "PrimaryDisplayManager active refresh detected change: " +
+                    "${oldInfo?.size()}(rot=${oldInfo?.rotation()}) -> " +
+                    "${latestInfo.size()}(rot=${latestInfo.rotation()}), triggering restart"
+            )
+            displayInfo.set(latestInfo)
+            onRestart()
+        }
+        return getCaptureSize()
     }
 
     private fun releaseResources() {

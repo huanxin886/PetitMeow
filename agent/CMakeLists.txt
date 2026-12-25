@@ -1053,4 +1053,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_bpp_dock_departure COST 25)
     # BPP P1 SpotTour 加权集合覆盖（1-for-k / 3-for-2 / 小池单点）与有向 2-opt/Or-opt 闭环路径优化离线单测
     petit_add_host_test(test_bpp_spot_tour COST 25)
+    # 前台自动收线治本修复（竖屏画面门控）与手动/常驻自动收杆声音识别 + 鱼钩图标增强离线单测
+    petit_add_host_test(test_fg_reel_and_bite_audio COST 25)
 endif()

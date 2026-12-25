@@ -162,6 +162,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     detail::TransientCaptureTracker capture_tracker{};
     Image reel_calm_baseline;
     double reel_calm_baseline_t = -1e9;
+    common::ThrottleTimer reel_portrait_log_timer(10.0);
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
     RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
     RhythmAudioRuntime rhythm_audio;
@@ -409,40 +410,49 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护，纯黄钩气泡图标主检测）。
         assist_fish_active = false;
         if (cfg.enable_auto_reel && ctx.bite && !in_eat_guard && (now - last_fish_t) >= 0.80) {
-            const bool safety_refine = (((ticks - 1) % 6) == 0);
-            const bool bite_by_icon =
-                ctx.bite->ready() && ctx.bite->detect(fv, *ctx.mapper).has_value() && !get_hud_idle();
-            if (bite_by_icon) {
-                PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=1");
-                FixedFishingConfig fcfg{};
-                const auto rr = run_reel_loop(ctx, fcfg, illum, reel_calm_baseline.view());
+            if (fv.height() > fv.width()) {
+                // 前台竖屏画面门控：停留在 App 竖屏页时跳过自动收线判定与触控注入，清空冷静基线并 10s 限流提示。
                 reel_calm_baseline = {};
                 reel_calm_baseline_t = -1e9;
-                if (rr.outcome == ReelOutcome::CaptureFailed) {
-                    if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) !=
-                        detail::TransientCaptureAction::Retry) {
-                        res.ok = false;
-                        res.message = "收线过程中截屏失败";
-                        break;
-                    }
-                } else if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
-                    detail::SettleReelOptions sopts{};
-                    sopts.ocr_catch_name = (ctx.ocr != nullptr);
-                    sopts.deadline_s = deadline;
-                    if (detail::settle_reel_outcome(ctx, rr, sopts).outcome == detail::SettledReelOutcome::Caught) {
-                        ++res.fish_caught;
-                    }
+                if (reel_portrait_log_timer.try_acquire(now)) {
+                    detail::emit_warn(ctx, "当前为竖屏画面，等待切回横屏游戏后再自动收线");
                 }
-                last_fish_t = ctx.clock->now_s();
-                reset_jump_prompt_missing_streak();
-                continue;
-            }
-            if (safety_refine && ctx.hud_probe != nullptr) (void)get_hud_idle();
-            assist_fish_active = (ctx.hud_probe != nullptr) ? !assist_last_hud_idle : true;
-            if (!is_map_overlay_frame(fv) &&
-                (reel_calm_baseline.empty() || (now - reel_calm_baseline_t) >= 0.35)) {
-                reel_calm_baseline = cap.value.clone();
-                reel_calm_baseline_t = now;
+            } else {
+                const bool safety_refine = (((ticks - 1) % 6) == 0);
+                const bool bite_by_icon =
+                    ctx.bite->ready() && ctx.bite->detect(fv, *ctx.mapper).has_value() && !get_hud_idle();
+                if (bite_by_icon) {
+                    PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=1");
+                    FixedFishingConfig fcfg{};
+                    const auto rr = run_reel_loop(ctx, fcfg, illum, reel_calm_baseline.view());
+                    reel_calm_baseline = {};
+                    reel_calm_baseline_t = -1e9;
+                    if (rr.outcome == ReelOutcome::CaptureFailed) {
+                        if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) !=
+                            detail::TransientCaptureAction::Retry) {
+                            res.ok = false;
+                            res.message = "收线过程中截屏失败";
+                            break;
+                        }
+                    } else if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
+                        detail::SettleReelOptions sopts{};
+                        sopts.ocr_catch_name = (ctx.ocr != nullptr);
+                        sopts.deadline_s = deadline;
+                        if (detail::settle_reel_outcome(ctx, rr, sopts).outcome == detail::SettledReelOutcome::Caught) {
+                            ++res.fish_caught;
+                        }
+                    }
+                    last_fish_t = ctx.clock->now_s();
+                    reset_jump_prompt_missing_streak();
+                    continue;
+                }
+                if (safety_refine && ctx.hud_probe != nullptr) (void)get_hud_idle();
+                assist_fish_active = (ctx.hud_probe != nullptr) ? !assist_last_hud_idle : true;
+                if (!is_map_overlay_frame(fv) &&
+                    (reel_calm_baseline.empty() || (now - reel_calm_baseline_t) >= 0.35)) {
+                    reel_calm_baseline = cap.value.clone();
+                    reel_calm_baseline_t = now;
+                }
             }
         }
         const bool need_hud_idle_later =

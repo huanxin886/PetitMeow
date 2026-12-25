@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 
+#include "petit/common/runtime/timing.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit {
@@ -65,6 +66,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     detail::TransientCaptureTracker capture_tracker{};
     Image calm_button_baseline;
     double calm_baseline_t = -1e9;
+    common::ThrottleTimer portrait_log_timer(10.0);
 
     while (!ctx.should_stop()) {
         const int cur_frame_idx = poll_idx++;
@@ -96,6 +98,16 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             break;
         }
         const ImageView fv = cap.value.view();
+        // 前台竖屏画面门控（如停留在 App 日志页）：严禁对竖屏 UI 做咬钩判定与触控注入，切回横屏自动恢复。
+        if (fv.height() > fv.width()) {
+            calm_button_baseline = {};
+            calm_baseline_t = -1e9;
+            if (portrait_log_timer.try_acquire(iter_start_s)) {
+                detail::emit_warn(ctx, "当前为竖屏画面，等待切回横屏游戏后再自动收线");
+            }
+            detail::sleep_until_deadline(ctx.clock, next_tick_s);
+            continue;
+        }
         // 咬钩检测优先于补食，避免鱼已上钩时强行点食物槽既吞食又错过提竿。
         const fishing_core::BiteFrameEval ev = fishing_core::evaluate_bite_frame(ctx, fv);
         if (ev.got_bite()) {

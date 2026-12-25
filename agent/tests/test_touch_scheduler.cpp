@@ -65,6 +65,8 @@ class RecBackend final : public petit::ITouchBackend {
 public:
     explicit RecBackend(const SimClock& clk) : clk_(clk) {}
     std::vector<TouchRec> events;
+    int fail_up_remaining = 0;
+    bool fail_up_always = false;
 
     bool touch_down(int contact, int x, int y, int) override {
         events.push_back({clk_.now_s(), "down", contact, x, y, 0});
@@ -76,6 +78,13 @@ public:
     }
     bool touch_up(int contact) override {
         events.push_back({clk_.now_s(), "up", contact, 0, 0, 0});
+        if (fail_up_always) {
+            return false;
+        }
+        if (fail_up_remaining > 0) {
+            --fail_up_remaining;
+            return false;
+        }
         return true;
     }
     bool click(int x, int y, int contact, int) override {
@@ -259,6 +268,132 @@ void test_contact_dwell_and_hold_tap() {
     EXPECT_TRUE(no_clock_guard.active_count() == 0);
 }
 
+void test_up_desync_self_heal_and_reset() {
+    // 1. 复现 Android 16 前台长按后 TOUCH_UP 连续被 InputDispatcher 丢弃（UP_DESYNC）：
+    //    首次失败保守返回 false 保留重试机会；连续失败 >= 2 次时强制自愈清槽并刷新时间戳，
+    //    阻断 ensure_release() 无限连刷且允许后续 down() 恢复工作。
+    {
+        SimClock clk(6000.0);
+        RecBackend be(clk);
+        petit::TouchGuard guard(be, petit::capability_for_backend(petit::BackendMode::Shizuku), &clk);
+
+        EXPECT_TRUE(guard.down(0, 1100, 520));
+        clk.advance_s(2.4);
+        be.fail_up_always = true;
+
+        // 第 1 次 up 失败：保守保持 active_，允许上层重试一次
+        EXPECT_TRUE(!guard.up(0));
+        EXPECT_TRUE(guard.is_pressed(0));
+        EXPECT_TRUE(guard.active_count() == 1);
+        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
+        EXPECT_TRUE(guard.desync_reset_count() == 0);
+
+        // 第 2 次 up 仍失败：触发有界失同步自愈，强清 active_、记录流结束并递增诊断计数
+        const double t_heal = clk.now_s();
+        EXPECT_TRUE(guard.up(0));
+        EXPECT_TRUE(!guard.is_pressed(0));
+        EXPECT_TRUE(guard.active_count() == 0);
+        EXPECT_TRUE(guard.up_fail_streak(0) == 0);
+        EXPECT_TRUE(guard.desync_reset_count() == 1);
+        EXPECT_NEAR(guard.last_contact_up_s(0), t_heal, 1e-9);
+        EXPECT_NEAR(guard.last_stream_end_s(), t_heal, 1e-9);
+
+        // 模拟 ensure_release() 后续 200 次轮询：不再下发任何无效 touch_up
+        const std::size_t events_after_heal = be.events.size();
+        for (int i = 0; i < 200; ++i) {
+            if (guard.is_pressed(0)) {
+                (void)guard.up(0);
+            }
+        }
+        EXPECT_TRUE(be.events.size() == events_after_heal);
+
+        // 后续 down() 立即恢复工作，并遵守流重置跨帧间隔 (>=50ms)
+        be.fail_up_always = false;
+        EXPECT_TRUE(guard.down(0, 1100, 520));
+        EXPECT_TRUE(guard.is_pressed(0));
+        EXPECT_TRUE((be.events.back().t_s - t_heal) >= 0.050 - 1e-6);
+        EXPECT_TRUE(guard.up(0));
+    }
+
+    // 2. 第 1 次 up 失败后紧接调用 down()：down() 内部触发第 2 次 up 自愈并立即成功落指，不死锁。
+    {
+        SimClock clk(7000.0);
+        RecBackend be(clk);
+        petit::TouchGuard guard(be, petit::capability_for_backend(petit::BackendMode::Shizuku), &clk);
+
+        EXPECT_TRUE(guard.down(0, 900, 480));
+        be.fail_up_always = true;
+        EXPECT_TRUE(!guard.up(0));
+        EXPECT_TRUE(guard.is_pressed(0));
+
+        // 直接 down(0)：自动完成第 2 次 up 自愈后成功落指
+        EXPECT_TRUE(guard.down(0, 900, 480));
+        EXPECT_TRUE(guard.is_pressed(0));
+        EXPECT_TRUE(guard.desync_reset_count() == 1);
+        EXPECT_TRUE(be.events.back().op == "down");
+
+        be.fail_up_always = false;
+        EXPECT_TRUE(guard.up(0));
+    }
+
+    // 3. 瞬态单次失败后第 2 次重试成功 / move 成功：正常清零 streak，不误增 desync_reset_count_。
+    {
+        SimClock clk(8000.0);
+        RecBackend be(clk);
+        petit::TouchGuard guard(be, petit::capability_for_backend(petit::BackendMode::Shizuku), &clk);
+
+        EXPECT_TRUE(guard.down(0, 800, 400));
+        be.fail_up_remaining = 1;
+        EXPECT_TRUE(!guard.up(0));
+        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
+        // 第 2 次重试成功：正常释放，非失同步自愈
+        EXPECT_TRUE(guard.up(0));
+        EXPECT_TRUE(!guard.is_pressed(0));
+        EXPECT_TRUE(guard.up_fail_streak(0) == 0);
+        EXPECT_TRUE(guard.desync_reset_count() == 0);
+
+        // 单次失败后 move 成功证明触点仍存活，必须清零 streak
+        EXPECT_TRUE(guard.down(0, 800, 400));
+        be.fail_up_remaining = 1;
+        EXPECT_TRUE(!guard.up(0));
+        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
+        EXPECT_TRUE(guard.move(0, 810, 405));
+        EXPECT_TRUE(guard.up_fail_streak(0) == 0);
+        EXPECT_TRUE(guard.up(0));
+        EXPECT_TRUE(guard.desync_reset_count() == 0);
+    }
+
+    // 4. emergency_stop() 与 reset() 正确清零计数器与状态。
+    {
+        SimClock clk(9000.0);
+        RecBackend be(clk);
+        petit::TouchGuard guard(be, petit::capability_for_backend(petit::BackendMode::Shizuku), &clk);
+
+        EXPECT_TRUE(guard.down(0, 700, 350));
+        be.fail_up_always = true;
+        EXPECT_TRUE(!guard.up(0));
+        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
+        // emergency_stop 内部尝试 release_all 触发第 2 次失败自愈并清零 streak
+        guard.emergency_stop();
+        EXPECT_TRUE(guard.is_stopped());
+        EXPECT_TRUE(guard.active_count() == 0);
+        EXPECT_TRUE(guard.up_fail_streak(0) == 0);
+        EXPECT_TRUE(guard.desync_reset_count() == 1);
+
+        // reset() 清零 desync_reset_count_、streak、急停标志与节拍统计
+        guard.reset();
+        EXPECT_TRUE(!guard.is_stopped());
+        EXPECT_TRUE(guard.active_count() == 0);
+        EXPECT_TRUE(guard.up_fail_streak(0) == 0);
+        EXPECT_TRUE(guard.desync_reset_count() == 0);
+        EXPECT_TRUE(guard.pacing_stats().stream_gap_waits == 0);
+
+        be.fail_up_always = false;
+        EXPECT_TRUE(guard.down(0, 700, 350));
+        EXPECT_TRUE(guard.up(0));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -267,10 +402,11 @@ int main() {
     test_low_fps_adaptive_pacing_and_tap_profiles();
     test_scope_interrupt_during_pacing_and_accessibility_gap();
     test_contact_dwell_and_hold_tap();
+    test_up_desync_self_heal_and_reset();
     if (g_failed != 0) {
         std::cerr << "test_touch_scheduler failed count=" << g_failed << "\n";
         return 1;
     }
-    std::cout << "[PASS] test_touch_scheduler (all 5 suites)\n";
+    std::cout << "[PASS] test_touch_scheduler (all 6 suites)\n";
     return 0;
 }

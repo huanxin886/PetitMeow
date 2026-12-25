@@ -339,9 +339,11 @@ bool TouchGuard::down(int contact, int x, int y, int pressure) {
         return false;
     }
     // 先置位再调用：即便底层 touch_down 内部抛异常，析构/急停也会尝试补发 touch_up。
-    active_[static_cast<std::size_t>(contact)] = true;
+    const auto idx = static_cast<std::size_t>(contact);
+    active_[idx] = true;
+    up_fail_streak_[idx] = 0;
     if (!backend_.touch_down(contact, x, y, pressure)) {
-        active_[static_cast<std::size_t>(contact)] = false;
+        active_[idx] = false;
         return false;
     }
     double now = 0.0;
@@ -361,6 +363,7 @@ bool TouchGuard::move(int contact, int x, int y, int pressure) {
     if (!TouchCommandScope::permits(*this)) return false;
     const bool ok = backend_.touch_move(contact, x, y, pressure);
     if (ok) {
+        up_fail_streak_[static_cast<std::size_t>(contact)] = 0;
         double now = 0.0;
         if (now_s_safe(now)) {
             auto& timing = timings_[static_cast<std::size_t>(contact)];
@@ -375,15 +378,28 @@ bool TouchGuard::up(int contact) {
     if (contact < 0 || contact >= kMaxContacts) {
         return false;
     }
-    if (!active_[static_cast<std::size_t>(contact)]) {
+    const auto idx = static_cast<std::size_t>(contact);
+    if (!active_[idx]) {
+        up_fail_streak_[idx] = 0;
         return true;
     }
     const bool ok = backend_.touch_up(contact);
     if (ok) {
-        active_[static_cast<std::size_t>(contact)] = false;
+        active_[idx] = false;
+        up_fail_streak_[idx] = 0;
         record_contact_up_now(contact, active_count() == 0);
+        return true;
     }
-    return ok;
+    // 首次失败保守保留 active_ 允许上层重试一次；连续失败达到有界阈值即判定底层流已取消/清槽，
+    // 强制本地自愈复位并刷新抬指时间戳，允许后续 down() 在正常流重置间隔后恢复工作。
+    if (++up_fail_streak_[idx] >= kUpDesyncResetThreshold) {
+        active_[idx] = false;
+        up_fail_streak_[idx] = 0;
+        ++desync_reset_count_;
+        record_contact_up_now(contact, active_count() == 0);
+        return true;
+    }
+    return false;
 }
 
 bool TouchGuard::click(int x, int y, int contact, int pressure) {
@@ -400,13 +416,14 @@ bool TouchGuard::click(int x, int y, int contact, int pressure) {
         return false;
     }
     // 先置位再点击：若底层点击抬起失败或中途异常，保留 active_ 供 emergency_stop()/release_all() 补发 touch_up。
-    active_[static_cast<std::size_t>(contact)] = true;
+    const auto idx = static_cast<std::size_t>(contact);
+    active_[idx] = true;
+    up_fail_streak_[idx] = 0;
     const bool ok = backend_.click(x, y, contact, pressure);
     if (ok) {
-        active_[static_cast<std::size_t>(contact)] = false;
-    } else if (backend_.touch_up(contact)) {
-        active_[static_cast<std::size_t>(contact)] = false;
+        active_[idx] = false;
     } else {
+        (void)up(contact);
         return false;
     }
     record_complete_gesture_now(contact, was_idle);
@@ -427,13 +444,14 @@ bool TouchGuard::click_short(int x, int y, int hold_ms, int contact, int pressur
         return false;
     }
     // 先置位再短按：保护异常/抬起失败场景下的急停兜底清理，同时保持 0ms 流重置节拍不变。
-    active_[static_cast<std::size_t>(contact)] = true;
+    const auto idx = static_cast<std::size_t>(contact);
+    active_[idx] = true;
+    up_fail_streak_[idx] = 0;
     const bool ok = backend_.click_short(x, y, hold_ms, contact, pressure);
     if (ok) {
-        active_[static_cast<std::size_t>(contact)] = false;
-    } else if (backend_.touch_up(contact)) {
-        active_[static_cast<std::size_t>(contact)] = false;
+        active_[idx] = false;
     } else {
+        (void)up(contact);
         return false;
     }
     record_complete_gesture_now(contact, was_idle);
@@ -547,12 +565,22 @@ void TouchGuard::release_all() noexcept {
     bool released_any = false;
     int last_contact = -1;
     for (int i = 0; i < kMaxContacts; ++i) {
-        if (!active_[static_cast<std::size_t>(i)]) {
+        const auto idx = static_cast<std::size_t>(i);
+        if (!active_[idx]) {
+            up_fail_streak_[idx] = 0;
             continue;
         }
         try {
             if (backend_.touch_up(i)) {
-                active_[static_cast<std::size_t>(i)] = false;
+                active_[idx] = false;
+                up_fail_streak_[idx] = 0;
+                released_any = true;
+                last_contact = i;
+                record_contact_up_now(i, false);
+            } else if (++up_fail_streak_[idx] >= kUpDesyncResetThreshold) {
+                active_[idx] = false;
+                up_fail_streak_[idx] = 0;
+                ++desync_reset_count_;
                 released_any = true;
                 last_contact = i;
                 record_contact_up_now(i, false);
@@ -569,6 +597,19 @@ void TouchGuard::release_all() noexcept {
 void TouchGuard::emergency_stop() noexcept {
     emergency_stopped_ = true;
     release_all();
+    up_fail_streak_.fill(0);
+}
+
+void TouchGuard::reset() noexcept {
+    release_all();
+    active_.fill(false);
+    up_fail_streak_.fill(0);
+    timings_ = {};
+    has_stream_end_ = false;
+    last_stream_end_s_ = 0.0;
+    pacing_stats_ = {};
+    desync_reset_count_ = 0;
+    emergency_stopped_ = false;
 }
 
 bool TouchGuard::is_pressed(int contact) const {
@@ -584,6 +625,13 @@ int TouchGuard::active_count() const {
         n += pressed ? 1 : 0;
     }
     return n;
+}
+
+int TouchGuard::up_fail_streak(int contact) const noexcept {
+    if (contact < 0 || contact >= kMaxContacts) {
+        return 0;
+    }
+    return up_fail_streak_[static_cast<std::size_t>(contact)];
 }
 
 double TouchGuard::last_contact_up_s(int contact) const noexcept {
