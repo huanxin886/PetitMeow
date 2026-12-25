@@ -130,4 +130,55 @@ class XmsfFirewallTest {
         assertFalse(flag.exists())
         assertTrue("只应回滚标志记录的后端或完成恢复", rebootOps.cmdCalls.contains(false))
     }
+
+    @Suppress("unused")
+    private class LegacyBooleanFirewallProxy {
+        val enabledCalls = mutableListOf<Boolean>()
+        val ruleCalls = mutableListOf<Pair<Int, Boolean>>()
+
+        fun setFirewallEnabled(enabled: Boolean) {
+            enabledCalls += enabled
+        }
+
+        fun setFirewallUidRule(uid: Int, allow: Boolean) {
+            ruleCalls += uid to allow
+        }
+    }
+
+    @Suppress("unused")
+    private class AmbiguousIntFirewallProxy {
+        val enabledCalls = mutableListOf<Boolean>()
+        val intRuleCalls = mutableListOf<Pair<Int, Int>>()
+
+        fun setFirewallEnabled(enabled: Boolean) {
+            enabledCalls += enabled
+        }
+
+        fun setFirewallUidRule(uid: Int, rule: Int) {
+            intRuleCalls += uid to rule
+        }
+    }
+
+    @Test
+    fun legacyTwoArgFallbackEnablesFirewallOnlyOnDenyAndPassesAllowFlag() {
+        val proxy = LegacyBooleanFirewallProxy()
+
+        // 阻断：先开启全局防火墙，再以 allow = false 下发 2-arg 规则
+        assertTrue(XmsfFirewall.applyFirewallRule(proxy, uid = 10123, deny = true))
+        assertEquals(listOf(true), proxy.enabledCalls)
+        assertEquals(listOf(10123 to false), proxy.ruleCalls)
+
+        // 放行恢复：不得开启全局防火墙，且以 allow = true 下发 2-arg 规则
+        assertTrue(XmsfFirewall.applyFirewallRule(proxy, uid = 10123, deny = false))
+        assertEquals(listOf(true), proxy.enabledCalls)
+        assertEquals(listOf(10123 to false, 10123 to true), proxy.ruleCalls)
+    }
+
+    @Test
+    fun legacyTwoArgFallbackRejectsAmbiguousIntOverload() {
+        val proxy = AmbiguousIntFirewallProxy()
+
+        assertFalse(XmsfFirewall.applyFirewallRule(proxy, uid = 10123, deny = true))
+        assertTrue("歧义 2-arg int 重载不得被调用", proxy.intRuleCalls.isEmpty())
+    }
 }

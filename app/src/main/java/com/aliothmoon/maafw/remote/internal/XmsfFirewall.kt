@@ -319,7 +319,7 @@ object XmsfFirewall {
         }
     }
 
-    private fun applyFirewallRule(proxy: Any, uid: Int, deny: Boolean): Boolean {
+    internal fun applyFirewallRule(proxy: Any, uid: Int, deny: Boolean): Boolean {
         val rule = if (deny) RULE_DENY else RULE_DEFAULT
         for (chain in OEM_DENY_CHAINS) {
             if (deny) invoke(proxy, listOf("setFirewallChainEnabled"), chain, true)
@@ -341,22 +341,17 @@ object XmsfFirewall {
             }
             // 不用 replaceFirewallChain：整链替换会抹掉其它应用的规则且无法还原
         }
-        // 旧式 netd 全局链兜底
-        if (invoke(proxy, listOf("setFirewallEnabled"), true)) {
-            if (invoke(
-                    proxy,
-                    listOf("setUidFirewallRule", "setFirewallUidRule"),
-                    uid,
-                    deny
-                )
-            ) return true
-            if (invoke(
-                    proxy,
-                    listOf("setUidFirewallRule", "setFirewallUidRule"),
-                    uid,
-                    rule
-                )
-            ) return true
+        // 旧式 netd 全局链兜底：仅阻断时开启全局防火墙；2-arg 签名语义为 (uid, allow)，必须传 !deny 且移除歧义 int 回退
+        val firewallReady = !deny || invoke(proxy, listOf("setFirewallEnabled"), true)
+        if (firewallReady &&
+            invoke(
+                proxy,
+                listOf("setUidFirewallRule", "setFirewallUidRule"),
+                uid,
+                !deny,
+            )
+        ) {
+            return true
         }
         return false
     }

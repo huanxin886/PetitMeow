@@ -660,6 +660,83 @@ class RunLogRecorderTest {
         assertEquals(0L, snapshot.omittedRaw)
     }
 
+    @Test
+    fun `collector survives unexpected exception during record without paralyzing downstream`() = runTest(dispatcher) {
+        val runner = RecordingEventRunnerPort()
+        var failNext = true
+        val recorder = RunLogRecorder(
+            focusDispatcher = FocusDispatcher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(DEFINITION, emptyList())),
+                resolver = PassthroughFocusContentResolver,
+                runnerPort = runner,
+                scope = backgroundScope,
+            ),
+            store = RunSessionLogStore(),
+            renderText = { text ->
+                if (failNext) {
+                    failNext = false
+                    throw IllegalStateException("simulated transient render failure")
+                }
+                (text as? UiText.Verbatim)?.value ?: "<res>"
+            },
+            includeDetails = { false },
+            scope = backgroundScope,
+            clock = { now ?: System.currentTimeMillis() },
+        )
+
+        runner.emit(RunnerEvent.Log("first throws"))
+        runner.emit(RunnerEvent.Log("second survives"))
+        settleRunLog()
+
+        assertEquals("second survives", recorder.lastUserFacing.value)
+        assertEquals(1, recorder.runLog.value.all.size)
+        assertEquals(UiText.Verbatim("second survives"), recorder.runLog.value.all.single().text)
+    }
+
+    @Test
+    fun `concurrent clear and event recording stay synchronized on composerLock`() = runTest {
+        val runner = RecordingEventRunnerPort()
+        val ioDispatcher = kotlinx.coroutines.Dispatchers.Default
+        val realScope = kotlinx.coroutines.CoroutineScope(ioDispatcher + kotlinx.coroutines.SupervisorJob())
+        try {
+            val recorder = RunLogRecorder(
+                focusDispatcher = FocusDispatcher(
+                    projectRepository = FakeProjectRepository(ProjectState.Ready(DEFINITION, emptyList())),
+                    resolver = PassthroughFocusContentResolver,
+                    runnerPort = runner,
+                    scope = realScope,
+                ),
+                store = RunSessionLogStore(),
+                renderText = { text -> (text as? UiText.Verbatim)?.value ?: "<res>" },
+                includeDetails = { false },
+                scope = realScope,
+                clock = System::currentTimeMillis,
+            )
+            val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val clearer = Thread {
+                runCatching {
+                    repeat(200) {
+                        recorder.clear()
+                        Thread.yield()
+                    }
+                }.onFailure(errors::add)
+            }.apply { start() }
+            val emitter = Thread {
+                runCatching {
+                    repeat(200) { idx ->
+                        runner.emit(RunnerEvent.AgentOutput("line $idx", fromStderr = false))
+                    }
+                }.onFailure(errors::add)
+            }.apply { start() }
+
+            clearer.join(5_000)
+            emitter.join(5_000)
+            assertTrue("concurrent clear/compose must not throw: $errors", errors.isEmpty())
+        } finally {
+            realScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
     private fun planOf(vararg taskNames: String) = RunPlan(
         projectName = "demo",
         projectVersion = "1",

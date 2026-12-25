@@ -18,6 +18,7 @@ import io.github.huanxin886.petitmeow.core.logging.StopSource
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -96,6 +97,7 @@ class RunLogRecorder(
     private val _liveUpdateStatus = MutableStateFlow<String?>(null)
     val liveUpdateStatus: StateFlow<String?> = _liveUpdateStatus.asStateFlow()
 
+    private val composerLock = Any()
     private val composer = RunLogComposer()
     private val nextId = AtomicLong(0L)
     private val sourceSeq = AtomicLong(0L)
@@ -159,7 +161,15 @@ class RunLogRecorder(
                     val event = it.event
                     event !is RunnerEvent.Focus || FocusChannel.Log in event.focus.channels
                 }
-                .collect(::record)
+                .collect { envelope ->
+                    try {
+                        record(envelope)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Timber.e(t, "RunLogRecorder failed to record event: %s", envelope.event::class.java.simpleName)
+                    }
+                }
         }
         // 先发后等：第一条即时可见，随后那串攒成一次。等待期间来的由 CONFLATED 留到下一轮
         scope.launch {
@@ -182,7 +192,9 @@ class RunLogRecorder(
 
     /** 只清屏上这份，不动已落盘的历史——用户按的是「清空」不是「删记录」 */
     fun clear() {
-        composer.reset()
+        synchronized(composerLock) {
+            composer.reset()
+        }
         synchronized(uiLock) {
             progressBuffer.clear()
             rawBuffer.clear()
@@ -659,17 +671,19 @@ class RunLogRecorder(
             }
             else -> Unit
         }
-        val entry = composer.compose(
-            event = event,
-            id = nextId.incrementAndGet(),
-            atMillis = clock(),
-            context = RunLogContext(
-                currentTaskName = envelope.taskLabel,
-                resourceLabel = session?.resourceLabel,
-                resourceBundleCount = session?.resourceBundleCount,
-                executionId = envelope.executionId,
-            ),
-        ) ?: return
+        val entry = synchronized(composerLock) {
+            composer.compose(
+                event = event,
+                id = nextId.incrementAndGet(),
+                atMillis = clock(),
+                context = RunLogContext(
+                    currentTaskName = envelope.taskLabel,
+                    resourceLabel = session?.resourceLabel,
+                    resourceBundleCount = session?.resourceBundleCount,
+                    executionId = envelope.executionId,
+                ),
+            )
+        } ?: return
         // AgentExited 的 detail 是退出前攒下的 stderr 尾巴，非调试模式也落盘，避免导出缺死因
         publish(
             entry = entry,

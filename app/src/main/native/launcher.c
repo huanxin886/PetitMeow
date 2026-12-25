@@ -73,12 +73,12 @@ static void flogf(const char *fmt, ...) {
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
     va_end(ap);
-    if (n > 0) {
-        size_t len = (size_t) n;
-        if (len >= sizeof(buf) - 1) len = sizeof(buf) - 2;
-        buf[len] = '\n';
-        write(g_log_fd, buf, len + 1);
-    }
+    /* 防 vsnprintf 返回负值或超长截断值导致 buf[len] 栈溢出写或把未初始化栈内存写入日志 */
+    if (n <= 0) return;
+    size_t len = (size_t) n;
+    if (len >= sizeof(buf) - 1) len = sizeof(buf) - 2;
+    buf[len] = '\n';
+    write(g_log_fd, buf, len + 1);
 }
 
 /* 同时写 logcat 和文件 */
@@ -216,9 +216,18 @@ static void exec_app_process(const LauncherArgs *args) {
     LOGFI("execv: %s CLASSPATH=%s nice-name=%s",
           kAppProcessPath, args->apk_path, args->process_name);
 
-    /* 把 stderr 重定向到日志文件，捕获 Java 侧的异常和 System.err 输出 */
+    /* 把 stderr 重定向到日志文件，捕获 Java 侧的异常和 System.err 输出；随后关闭多余的 g_log_fd 避免泄漏 */
     if (g_log_fd >= 0) {
-        dup2(g_log_fd, STDERR_FILENO);
+        if (g_log_fd == STDERR_FILENO) {
+            int fd_flags = fcntl(STDERR_FILENO, F_GETFD);
+            if (fd_flags >= 0) {
+                fcntl(STDERR_FILENO, F_SETFD, fd_flags & ~FD_CLOEXEC);
+            }
+        } else {
+            dup2(g_log_fd, STDERR_FILENO);
+            close(g_log_fd);
+            g_log_fd = -1;
+        }
     }
 
     execv(kAppProcessPath, exec_args);
@@ -277,9 +286,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* 以 root 身份打开日志文件（demote 之后 fd 依然有效） */
+    /* 以 root 身份打开日志文件（O_NOFOLLOW 防符号链接劫持，O_CLOEXEC 防 fd 泄漏给子进程） */
     if (args.log_file != NULL) {
-        g_log_fd = open(args.log_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        g_log_fd = open(args.log_file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
         if (g_log_fd < 0) {
             LOGW("Cannot open log file %s: %s", args.log_file, strerror(errno));
         } else {

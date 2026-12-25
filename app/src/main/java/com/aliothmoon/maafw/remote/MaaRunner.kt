@@ -47,6 +47,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * 特权进程内的 MaaFramework 执行器
@@ -95,7 +98,8 @@ class MaaRunner(
     private val lastRunSummaries = ConcurrentHashMap<String, String>()
     private val summaryOrder = ArrayDeque<String>()
 
-    // native handle
+    // native handle（controller 句柄读写受 controllerLock 保护，防止并发 saveCachedImage 与销毁产生 UAF）
+    private val controllerLock = ReentrantReadWriteLock()
     private var resource: Pointer? = null
     private var controller: Pointer? = null
     private var tasker: Pointer? = null
@@ -264,10 +268,10 @@ class MaaRunner(
      * 走文件而不是把字节回传：一张 720p PNG 动辄几百 KB，binder 事务缓冲总共才 1MB，
      * 直接传是在赌。落点由 app 侧给，它挑的是双方都读得到的外部私有目录
      */
-    fun saveCachedImage(path: String): Boolean {
-        val lib = MaaFrameworkLoader.library ?: return false
+    fun saveCachedImage(path: String): Boolean = controllerLock.read {
+        val lib = frameworkLibraryProvider() ?: return false
         val ctrl = controller ?: return false
-        return MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
+        MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
             Ln.w("MaaRunner: saveCachedImage failed: ${e.message}")
         }
     }
@@ -982,11 +986,14 @@ class MaaRunner(
                 lib.MaaControllerDestroy(ctrl)
                 return PrepareFailure.of(PrepareFailureCode.CONTROLLER_CONNECT, "controller connection failed")
             }
-            // Tasker 手里是旧 controller 的裸指针，跟着一起退
-            retired = RetiredHandles(controller, takeTasker())
-            controller = ctrl
-            boundDisplayId = displayId
-            boundResolution = if (payload.displayMode == DisplayMode.PRIMARY) currentPrimaryResolution else null
+            // Tasker 手里是旧 controller 的裸指针，跟着一起退；写锁下切换句柄避免并发 saveCachedImage 读到已销毁对象
+            retired = controllerLock.write {
+                val oldController = controller
+                controller = ctrl
+                boundDisplayId = displayId
+                boundResolution = if (payload.displayMode == DisplayMode.PRIMARY) currentPrimaryResolution else null
+                RetiredHandles(oldController, takeTasker())
+            }
         }
 
         try {
@@ -1011,7 +1018,9 @@ class MaaRunner(
             // 没能改登记过去的（建 tasker 或登记失败），由 destroyTasker / destroyController 先收掉 agent
             retired?.let {
                 it.tasker?.let { handle -> destroyTasker(lib, handle) }
-                it.controller?.let { handle -> destroyController(lib, handle) }
+                it.controller?.let { handle ->
+                    controllerLock.write { destroyController(lib, handle) }
+                }
             }
         }
     }
@@ -1409,14 +1418,19 @@ class MaaRunner(
         lib.MaaTaskerDestroy(handle)
     }
 
-    /** Tasker 手里是 controller 的裸指针，停止时还要用，必须先于它拆 */
+    /** Tasker 手里是 controller 的裸指针，停止时还要用，必须先于它拆；写锁保护下先置空再销毁防并发 saveCachedImage UAF */
     private fun releaseController(lib: MaaFrameworkLibrary) {
         releaseTasker(lib)
-        controller?.let { destroyController(lib, it) }
-        controller = null
-        boundDisplayId = null
-        boundResolution = null
+        controllerLock.write {
+            val current = controller
+            controller = null
+            boundDisplayId = null
+            boundResolution = null
+            current?.let { destroyController(lib, it) }
+        }
     }
+
+    internal fun releaseControllerForTest(lib: MaaFrameworkLibrary) = releaseController(lib)
 
     private fun destroyController(lib: MaaFrameworkLibrary, handle: Pointer) {
         releaseAgentsRegisteredOn { it.controller == handle }
