@@ -538,6 +538,8 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     // apply_cell_overrides 已刷新软缓冲；旧版 soft_cost.bin 可能不含新增 Building/Trunk 安全缓冲，
     // 显式确保 std::max 叠加最新危险格软代价而不丢失既有 BPP 数值。
     grid_.refresh_soft_buffer();
+    init_obstacle_overlay();
+    sync_obstacle_overlay_to_grid();
     if (meta_.bpp_used && !calib.speed_calibrated && std::abs(calib.v_walk - 1.30) < 0.05) {
         // 兼容升级旧版未标定的 BPP 缓存（0.6 m/cell），防止沿用低估 3.71x 的默认步速。
         apply_bpp_metric_defaults(calib);
@@ -682,6 +684,8 @@ bool NavSession::poll_overrides() {
     // apply_cell_overrides 已刷新软缓冲；旧版 soft_cost.bin 可能不含新增 Building/Trunk 安全缓冲，
     // 显式确保 std::max 叠加最新危险格软代价而不丢失既有 BPP 数值。
     grid_.refresh_soft_buffer();
+    init_obstacle_overlay();
+    sync_obstacle_overlay_to_grid();
     return true;
 }
 
@@ -1222,6 +1226,10 @@ bool NavSession::learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy) {
     if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) {
         return false;
     }
+    // 严格保护楼梯/桥梁出入口与窄通道两端 3x3 豁免区，防止误标永久封死咽喉通路。
+    if (obstacle_overlay_ != nullptr && obstacle_overlay_->is_protected(gx, gy)) {
+        return false;
+    }
     for (const auto& ov : overrides_.cell_overrides) {
         if (ov.gx == gx && ov.gy == gy) {
             if (ov.kind == "walkable") {
@@ -1236,12 +1244,24 @@ bool NavSession::learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy) {
         }
     }
     const int hits = ++learned_obstacle_hits_[{gx, gy}];
+    if (obstacle_overlay_ != nullptr) {
+        const std::int64_t now_ms = current_epoch_ms();
+        ObstacleContact contact{};
+        contact.hit_gx = gx;
+        contact.hit_gy = gy;
+        contact.radius = 0;
+        contact.scope = ObstacleBlockScope::Session;
+        contact.expires_at_ms = std::numeric_limits<std::int64_t>::max();
+        contact.evidence_id = "flat_stall_hit_" + std::to_string(hits);
+        (void)obstacle_overlay_->record(contact, {{self_gx, self_gy}}, now_ms);
+    }
     if (hits < 2) {
         return false;
     }
     grid_.set_cell_kind(gx, gy, GridCellKind::Blocked);
     base_grid_.set(gx, gy, GridCellKind::Blocked);
     grid_.refresh_soft_buffer();
+    sync_obstacle_overlay_to_grid();
     (void)grid_.block_jump_cell_edges(gx, gy);
     constexpr std::size_t kMaxPersistedCellOverrides = 200u;
     if (overrides_.cell_overrides.size() < kMaxPersistedCellOverrides) {
@@ -1260,6 +1280,115 @@ bool NavSession::learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy) {
                            " sigma=" + std::to_string(cur.sigma_xy) +
                            " total_ov=" + std::to_string(overrides_.cell_overrides.size()));
     return true;
+}
+
+bool NavSession::record_dynamic_obstacle_hit(TaskContext& ctx,
+                                             int gx,
+                                             int gy,
+                                             int radius,
+                                             ObstacleBlockScope scope,
+                                             std::string_view evidence_id,
+                                             std::optional<double> soft_seconds,
+                                             std::int64_t ttl_ms) {
+    if (!active_ || obstacle_overlay_ == nullptr || grid_.empty() || !grid_.in_bounds(gx, gy)) {
+        return false;
+    }
+    const Pose2D cur = pose_.pose();
+    if (!pose_.has_anchor() || !std::isfinite(cur.sigma_xy) || cur.sigma_xy > 1.2) {
+        return false;
+    }
+    const int self_gx = static_cast<int>(std::floor(cur.x));
+    const int self_gy = static_cast<int>(std::floor(cur.y));
+    if (gx == self_gx && gy == self_gy) {
+        return false;
+    }
+    for (const auto& ov : overrides_.cell_overrides) {
+        if (ov.gx == gx && ov.gy == gy && ov.kind == "walkable") {
+            return false;
+        }
+    }
+    const std::int64_t now_ms = current_epoch_ms();
+    ObstacleContact contact{};
+    contact.hit_gx = gx;
+    contact.hit_gy = gy;
+    contact.radius = std::clamp(radius, 0, 1);
+    contact.scope = scope;
+    contact.expires_at_ms =
+        (ttl_ms > 0 && now_ms <= std::numeric_limits<std::int64_t>::max() - ttl_ms)
+            ? (now_ms + ttl_ms)
+            : std::numeric_limits<std::int64_t>::max();
+    contact.evidence_id = evidence_id.empty() ? std::string("runtime_collision") : std::string(evidence_id);
+    contact.soft_seconds = soft_seconds;
+
+    auto res = obstacle_overlay_->record(contact, {{self_gx, self_gy}}, now_ms);
+    if (!res.ok()) {
+        return false;
+    }
+    grid_.apply_obstacle_snapshot(res.value);
+    PETIT_DBG_LOG(ctx, "[NAV_DYN_OBS] tile=(" + std::to_string(gx) + "," + std::to_string(gy) +
+                           ") r=" + std::to_string(contact.radius) +
+                           " scope=" + std::to_string(static_cast<int>(scope)) +
+                           " ver=" + std::to_string(res.value.version));
+    return true;
+}
+
+bool NavSession::block_directed_step(int from_gx, int from_gy, int to_gx, int to_gy) {
+    if (!active_ || grid_.empty()) {
+        return false;
+    }
+    const DirectedGridStep step{from_gx, from_gy, to_gx, to_gy};
+    bool added = grid_.blacklist_directed_step(step);
+    if (obstacle_overlay_ != nullptr) {
+        auto res = obstacle_overlay_->block_directed_step(step);
+        if (res.ok()) {
+            added = added || res.value;
+            sync_obstacle_overlay_to_grid();
+        }
+    }
+    return added;
+}
+
+void NavSession::end_obstacle_sweep() {
+    if (!active_ || obstacle_overlay_ == nullptr) {
+        return;
+    }
+    obstacle_overlay_->end_sweep();
+    sync_obstacle_overlay_to_grid();
+}
+
+void NavSession::reset_obstacle_session(bool keep_persisted) {
+    if (!active_ || obstacle_overlay_ == nullptr) {
+        return;
+    }
+    obstacle_overlay_->reset_session(keep_persisted);
+    sync_obstacle_overlay_to_grid();
+}
+
+void NavSession::init_obstacle_overlay() {
+    if (base_grid_.empty()) {
+        obstacle_overlay_.reset();
+        return;
+    }
+    SessionObstacleOverlayConfig cfg{};
+    cfg.island_id = island_id_;
+    cfg.map_revision = meta_.updated_at;
+    if (!island_dir_.empty()) {
+        cfg.persistence_path = island_dir_ / "learned_obstacles.json";
+    }
+    cfg.confirmation_count = 2;
+    for (const auto& ov : overrides_.cell_overrides) {
+        if (ov.kind == "walkable") {
+            cfg.retreat_cells.push_back(Point{ov.gx, ov.gy});
+        }
+    }
+    obstacle_overlay_ = std::make_unique<SessionObstacleOverlay>(base_grid_, std::move(cfg));
+}
+
+void NavSession::sync_obstacle_overlay_to_grid() {
+    if (obstacle_overlay_ == nullptr || grid_.empty()) {
+        return;
+    }
+    grid_.apply_obstacle_snapshot(obstacle_overlay_->snapshot(current_epoch_ms()));
 }
 
 void NavSession::publish_state(std::string_view status,

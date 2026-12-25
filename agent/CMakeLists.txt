@@ -516,6 +516,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/player_locator_offscreen.cpp
     src/tasks/nav/player_locator_adaptive.cpp
     src/tasks/nav/route_planner.cpp
+    src/tasks/nav/session_obstacle_overlay.cpp
     src/tasks/nav/mobile_map_io.cpp
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
@@ -1044,4 +1045,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_six_pond_fishing INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 30)
     # BPP 张力控线增强（帧间色相滞回、_redLatched 防抖锁、第2+轮 YellowPreempt 预泄压与普通鱼连点不变量）离线单测
     petit_add_host_test(test_reel_tension_bpp COST 25)
+    # BPP P0 二次确认单格动态障碍持久化、3x3 楼梯/桥梁/窄口豁免区与有向步进封禁离线单测
+    petit_add_host_test(test_bpp_session_obstacles COST 25)
 endif()

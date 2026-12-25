@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "petit/nav/nav_types.hpp"
+#include "petit/nav/session_obstacle_overlay.hpp"
 #include "petit/types.hpp"
 
 namespace petit::nav {
@@ -39,14 +40,50 @@ public:
     std::uint8_t elevation_at(int gx, int gy) const { return data_.elevation_at(gx, gy); }
     void set_elevation(int gx, int gy, std::uint8_t level) { data_.set_elevation(gx, gy, level); }
 
-    // Walkable 格附加 CliffHigh / WaterDeep 软绕行缓冲代价，其余地形保持基础代价。
+    // Walkable 格附加 CliffHigh / WaterDeep 软绕行缓冲与会话动态障碍软惩罚；
+    // 会话动态硬障碍格返回 +INF，其余地形保持基础代价。
     double cell_cost(int gx, int gy) const {
+        if (!in_bounds(gx, gy) || overlay_blocked_cells_.count({gx, gy}) > 0) {
+            return kInfCost;
+        }
         const GridCellKind kind = data_.get(gx, gy);
         const double base = cell_base_cost(kind);
-        return (kind == GridCellKind::Walkable) ? (base + data_.soft_cost_at(gx, gy)) : base;
+        if (!std::isfinite(base)) {
+            return kInfCost;
+        }
+        double cost = (kind == GridCellKind::Walkable) ? (base + data_.soft_cost_at(gx, gy)) : base;
+        if (const auto it = overlay_soft_costs_.find({gx, gy}); it != overlay_soft_costs_.end()) {
+            cost += it->second;
+        }
+        return cost;
     }
-    bool is_walkable(int gx, int gy) const { return cell_is_walkable(data_.get(gx, gy)); }
+    bool is_walkable(int gx, int gy) const {
+        return in_bounds(gx, gy) &&
+               cell_is_walkable(data_.get(gx, gy)) &&
+               overlay_blocked_cells_.count({gx, gy}) == 0;
+    }
     bool requires_jump(int gx, int gy) const { return cell_requires_jump(data_.get(gx, gy)); }
+
+    // 查询单格总软绕行附加代价（静态软缓冲 + 动态会话软惩罚）。
+    double total_soft_cost_at(int gx, int gy) const {
+        double soft = data_.soft_cost_at(gx, gy);
+        if (const auto it = overlay_soft_costs_.find({gx, gy}); it != overlay_soft_costs_.end()) {
+            soft += it->second;
+        }
+        return soft;
+    }
+
+    // 同步会话级动态障碍快照（仅叠加运行态阻塞格、软惩罚与有向步进封禁，不破坏基础栅格）。
+    void apply_obstacle_snapshot(const ObstacleSnapshot& snap);
+    void clear_obstacle_snapshot();
+
+    // 有向步进边封禁：(from -> to) 封禁不影响逆向 (to -> from)。
+    bool blacklist_directed_step(const DirectedGridStep& step);
+    bool unblock_directed_step(const DirectedGridStep& step);
+    bool is_directed_step_blacklisted(const DirectedGridStep& step) const;
+    std::size_t blacklisted_directed_step_count() const {
+        return blacklisted_directed_steps_.size() + overlay_blocked_steps_.size();
+    }
 
     // 重新计算 data_.soft_cost（构造时若 soft_cost 为空与 apply_cell_overrides 后自动调用）。
     void refresh_soft_buffer();
@@ -77,6 +114,10 @@ private:
     GridData data_;
     std::map<GridEdge, int> jump_fail_counts_;
     std::set<GridEdge> blacklisted_edges_;
+    std::set<DirectedGridStep> blacklisted_directed_steps_;
+    std::set<std::pair<int, int>> overlay_blocked_cells_;
+    std::map<std::pair<int, int>, double> overlay_soft_costs_;
+    std::set<DirectedGridStep> overlay_blocked_steps_;
 };
 
 struct AStarResult {

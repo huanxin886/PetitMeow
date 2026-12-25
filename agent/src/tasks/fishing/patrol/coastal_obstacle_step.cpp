@@ -770,6 +770,18 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                 return TickFlow::ContinueTick;
             }
             if (one_way) { res.message = "单程到达巨石崖壁尽头"; return TickFlow::BreakLoop; }
+            // 离线地图模式且锚定可信时，向会话动态障碍层上报单次碰撞观察（二次确认后仅持久化单格中心，且受 3x3 豁免区保护）。
+            if (nav.active() && nav.has_map_anchor()) {
+                const auto cur_pose = nav.pose();
+                if (cur_pose.yaw_known && std::isfinite(cur_pose.sigma_xy) && cur_pose.sigma_xy <= 1.2) {
+                    const double rad = cur_pose.yaw_deg * nav::kDegToRad;
+                    const int obs_gx = static_cast<int>(std::floor(cur_pose.x + std::sin(rad)));
+                    const int obs_gy = static_cast<int>(std::floor(cur_pose.y - std::cos(rad)));
+                    (void)nav.record_dynamic_obstacle_hit(
+                        ctx, obs_gx, obs_gy, /*radius=*/1,
+                        nav::ObstacleBlockScope::Session, "coastal_boulder_hit");
+                }
+            }
             JsonValue shot_meta = JsonValue::object();
             shot_meta.set("area_px_720", b3d.area_px_720);
             shot_meta.set("center_rock", b3d.center_rock);

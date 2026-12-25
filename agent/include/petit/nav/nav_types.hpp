@@ -497,6 +497,23 @@ struct GridEdge {
     }
 };
 
+// 有向栅格步进边（用于单向台阶/高台封禁：(from -> to) 封禁不影响逆向 (to -> from)）。
+struct DirectedGridStep {
+    int from_gx = 0;
+    int from_gy = 0;
+    int to_gx = 0;
+    int to_gy = 0;
+
+    bool operator<(const DirectedGridStep& other) const noexcept {
+        if (from_gx != other.from_gx) return from_gx < other.from_gx;
+        if (from_gy != other.from_gy) return from_gy < other.from_gy;
+        if (to_gx != other.to_gx) return to_gx < other.to_gx;
+        return to_gy < other.to_gy;
+    }
+
+    bool operator==(const DirectedGridStep& other) const noexcept = default;
+};
+
 struct Waypoint {
     int gx = 0;
     int gy = 0;

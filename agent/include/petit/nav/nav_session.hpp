@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -17,6 +18,7 @@
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/route_planner.hpp"
+#include "petit/nav/session_obstacle_overlay.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit {
@@ -331,9 +333,24 @@ public:
     bool record_jump_fail_at_cell(int gx, int gy);
     void reset_jump_fail_at_cell(int gx, int gy);
 
-    // 记录平地无跳跃按钮阻挡格；在锚定精度可信（sigma_xy <= 1.2）且累计 2 次确认阻挡时，
-    // 永久标为 Blocked 并持久化至 user_overrides.json（绝不覆写桥梁/台阶或手动 walkable 覆写）。
+    // 记录平地无跳跃按钮阻挡格；在锚定精度可信（sigma_xy <= 1.2）、非楼梯/桥梁/窄口 3x3 豁免区
+    // 且累计 >=2 次确认阻挡时，仅持久化单格中心至 learned_obstacles.json 与 user_overrides.json。
     bool learn_flat_obstacle_cell(TaskContext& ctx, int gx, int gy);
+
+    // 动态障碍叠加层接口（二次确认单格持久化 + 3x3 楼梯/桥梁/窄口保护 + 有向步进封禁 + 会话衰减）。
+    const SessionObstacleOverlay* obstacle_overlay() const noexcept { return obstacle_overlay_.get(); }
+    SessionObstacleOverlay* obstacle_overlay_mut() noexcept { return obstacle_overlay_.get(); }
+    bool record_dynamic_obstacle_hit(TaskContext& ctx,
+                                     int gx,
+                                     int gy,
+                                     int radius = 0,
+                                     ObstacleBlockScope scope = ObstacleBlockScope::Session,
+                                     std::string_view evidence_id = "runtime_collision",
+                                     std::optional<double> soft_seconds = std::nullopt,
+                                     std::int64_t ttl_ms = 600000);
+    bool block_directed_step(int from_gx, int from_gy, int to_gx, int to_gy);
+    void end_obstacle_sweep();
+    void reset_obstacle_session(bool keep_persisted = true);
 
     // 写出 MinimapStateSnapshot（默认 <= 12 Hz，force=true 立即写出）；
     // 写入 pano_w / pano_h / pano_updated_at / phase / targets_total / targets_done；绝不含 PII。
@@ -420,6 +437,8 @@ private:
         const std::set<std::pair<int, int>>* excluded_shores) const;
     WeightedTraversableGrid build_planning_grid(bool allow_cliff_jump,
                                                 bool mask_disallowed_zones) const;
+    void init_obstacle_overlay();
+    void sync_obstacle_overlay_to_grid();
 
     bool active_ = false;
     bool camera_yaw_verified_ = false;
@@ -436,6 +455,7 @@ private:
     Image pano_bgr_{};
     GridData base_grid_{};
     WeightedTraversableGrid grid_{};
+    std::unique_ptr<SessionObstacleOverlay> obstacle_overlay_;
     std::vector<MapObject> objects_{};
     UserMapOverrides overrides_{};
     std::int64_t override_rev_ = 0;

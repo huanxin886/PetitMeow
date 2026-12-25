@@ -125,6 +125,20 @@ Result<bool> save_user_overrides(const std::filesystem::path& path,
                                  const UserMapOverrides& overrides);
 Result<UserMapOverrides> load_user_overrides(const std::filesystem::path& path);
 
+// 会话级动态学习障碍持久化文件（learned_obstacles.json）：
+// 仅持久化二次确认后的单格中心坐标与有向步进封禁，绑定 island_id 与 map_revision 防跨代污染。
+struct LearnedObstaclesData {
+    int schema_version = 1;
+    std::string island_id;
+    std::int64_t map_revision = 0;
+    std::vector<Point> cells;
+    std::vector<DirectedGridStep> blocked_steps;
+};
+
+Result<bool> save_learned_obstacles(const std::filesystem::path& path,
+                                    const LearnedObstaclesData& data);
+Result<LearnedObstaclesData> load_learned_obstacles(const std::filesystem::path& path);
+
 // 零重启热重载：当 <island_dir>/user_overrides.json 的 revision > current_revision 且解析成功时，
 // 刷新 out_overrides 与 current_revision 并返回 true；文件缺失或半写入保持原状态返回 false。
 bool poll_overrides_if_updated(const std::filesystem::path& island_dir,

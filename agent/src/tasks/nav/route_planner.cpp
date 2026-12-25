@@ -103,8 +103,8 @@ bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point 
     const bool has_e = grid.has_elevation();
     const std::uint8_t base_e = has_e ? grid.elevation_at(a.x, a.y) : 0u;
     if (has_e && grid.elevation_at(b.x, b.y) != base_e) return false;
-    const double max_soft = std::max(grid.data().soft_cost_at(a.x, a.y),
-                                     grid.data().soft_cost_at(b.x, b.y)) + 0.05;
+    const double max_soft = std::max(grid.total_soft_cost_at(a.x, a.y),
+                                     grid.total_soft_cost_at(b.x, b.y)) + 0.05;
 
     int x0 = a.x;
     int y0 = a.y;
@@ -123,7 +123,7 @@ bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point 
         // 保留木桥路点不被拉直跳过，防止窄桥漂移擦边落水。
         if (grid.cell_kind(gx, gy) == GridCellKind::Bridge) return false;
         if (has_e && grid.elevation_at(gx, gy) != base_e) return false;
-        if (grid.data().soft_cost_at(gx, gy) > max_soft) return false;
+        if (grid.total_soft_cost_at(gx, gy) > max_soft) return false;
         return true;
     };
 
@@ -143,11 +143,16 @@ bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point 
             y0 += sy;
             step_y = true;
         }
-        if (!cell_ok(x0, y0) || grid.is_edge_blacklisted({px, py, x0, y0})) return false;
+        if (!cell_ok(x0, y0) || grid.is_edge_blacklisted({px, py, x0, y0}) ||
+            grid.is_directed_step_blacklisted({px, py, x0, y0})) {
+            return false;
+        }
         if (step_x && step_y) {
             if (!cell_ok(px + sx, py) || !cell_ok(px, py + sy)) return false;
             if (grid.is_edge_blacklisted({px, py, px + sx, py}) ||
-                grid.is_edge_blacklisted({px, py, px, py + sy})) {
+                grid.is_edge_blacklisted({px, py, px, py + sy}) ||
+                grid.is_directed_step_blacklisted({px, py, px + sx, py}) ||
+                grid.is_directed_step_blacklisted({px, py, px, py + sy})) {
                 return false;
             }
         }
@@ -334,7 +339,7 @@ double WeightedTraversableGrid::edge_cost(int x0, int y0, int x1, int y1, bool* 
     if (!std::isfinite(dst_cost)) {
         return kInfCost;
     }
-    if (is_edge_blacklisted({x0, y0, x1, y1})) {
+    if (is_edge_blacklisted({x0, y0, x1, y1}) || is_directed_step_blacklisted({x0, y0, x1, y1})) {
         return kInfCost;
     }
     const bool is_diag = (dx != 0 && dy != 0);
@@ -344,7 +349,9 @@ double WeightedTraversableGrid::edge_cost(int x0, int y0, int x1, int y1, bool* 
             return kInfCost;
         }
         if (is_edge_blacklisted({x0, y0, x0 + dx, y0}) ||
-            is_edge_blacklisted({x0, y0, x0, y0 + dy})) {
+            is_edge_blacklisted({x0, y0, x0, y0 + dy}) ||
+            is_directed_step_blacklisted({x0, y0, x0 + dx, y0}) ||
+            is_directed_step_blacklisted({x0, y0, x0, y0 + dy})) {
             return kInfCost;
         }
     }
@@ -428,9 +435,43 @@ bool WeightedTraversableGrid::is_edge_blacklisted(const GridEdge& edge) const {
     return blacklisted_edges_.count(edge.canonical()) > 0;
 }
 
+void WeightedTraversableGrid::apply_obstacle_snapshot(const ObstacleSnapshot& snap) {
+    overlay_blocked_cells_ = snap.blocked_cells;
+    overlay_soft_costs_.clear();
+    for (const auto& [cell, penalty] : snap.soft_seconds) {
+        if (std::isfinite(penalty) && penalty > 0.0) {
+            overlay_soft_costs_[cell] = penalty;
+        }
+    }
+    overlay_blocked_steps_ = snap.blocked_steps;
+}
+
+void WeightedTraversableGrid::clear_obstacle_snapshot() {
+    overlay_blocked_cells_.clear();
+    overlay_soft_costs_.clear();
+    overlay_blocked_steps_.clear();
+}
+
+bool WeightedTraversableGrid::blacklist_directed_step(const DirectedGridStep& step) {
+    return blacklisted_directed_steps_.insert(step).second;
+}
+
+bool WeightedTraversableGrid::unblock_directed_step(const DirectedGridStep& step) {
+    return blacklisted_directed_steps_.erase(step) > 0u;
+}
+
+bool WeightedTraversableGrid::is_directed_step_blacklisted(const DirectedGridStep& step) const {
+    return blacklisted_directed_steps_.count(step) > 0u ||
+           overlay_blocked_steps_.count(step) > 0u;
+}
+
 void WeightedTraversableGrid::clear_session_blacklist() {
     jump_fail_counts_.clear();
     blacklisted_edges_.clear();
+    blacklisted_directed_steps_.clear();
+    overlay_blocked_cells_.clear();
+    overlay_soft_costs_.clear();
+    overlay_blocked_steps_.clear();
 }
 
 AStarResult plan_path_astar(const WeightedTraversableGrid& grid,

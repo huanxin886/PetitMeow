@@ -1998,4 +1998,80 @@ Result<IslandGenerationManifest> commit_island_generation(
     return Result<IslandGenerationManifest>::success(std::move(manifest));
 }
 
+Result<bool> save_learned_obstacles(const fs::path& path,
+                                    const LearnedObstaclesData& data) {
+    JsonValue root = JsonValue::object();
+    root.set("schema_version", data.schema_version);
+    root.set("island_id", data.island_id);
+    root.set("map_revision", data.map_revision);
+
+    JsonValue cells = JsonValue::array();
+    for (const auto& pt : data.cells) {
+        JsonValue item = JsonValue::object();
+        item.set("gx", pt.x);
+        item.set("gy", pt.y);
+        cells.push_back(std::move(item));
+    }
+    root.set("cells", std::move(cells));
+
+    JsonValue steps = JsonValue::array();
+    for (const auto& st : data.blocked_steps) {
+        JsonValue item = JsonValue::object();
+        item.set("from_gx", st.from_gx);
+        item.set("from_gy", st.from_gy);
+        item.set("to_gx", st.to_gx);
+        item.set("to_gy", st.to_gy);
+        steps.push_back(std::move(item));
+    }
+    root.set("blocked_steps", std::move(steps));
+
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, root.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
+}
+
+Result<LearnedObstaclesData> load_learned_obstacles(const fs::path& path) {
+    auto txt = read_text_file(path);
+    if (!txt.ok()) {
+        return Result<LearnedObstaclesData>::failure(txt.error);
+    }
+    auto parsed = parse_json(txt.value);
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        return Result<LearnedObstaclesData>::failure(
+            "learned_obstacles.json 解析失败: " + parsed.error);
+    }
+    const auto& o = parsed.value;
+    LearnedObstaclesData out{};
+    if (const auto* f = o.find("schema_version")) out.schema_version = f->as_int(1);
+    if (const auto* f = o.find("island_id")) out.island_id = f->as_string_or("");
+    if (const auto* f = o.find("map_revision")) out.map_revision = f->as_int64(0);
+    if (const auto* f = o.find("cells"); f != nullptr && f->is_array()) {
+        for (const auto& v : f->as_array()) {
+            if (!v.is_object()) continue;
+            const auto* gx = v.find("gx");
+            const auto* gy = v.find("gy");
+            if (gx != nullptr && gy != nullptr) {
+                out.cells.push_back(Point{gx->as_int(0), gy->as_int(0)});
+            }
+        }
+    }
+    if (const auto* f = o.find("blocked_steps"); f != nullptr && f->is_array()) {
+        for (const auto& v : f->as_array()) {
+            if (!v.is_object()) continue;
+            const auto* fx = v.find("from_gx");
+            const auto* fy = v.find("from_gy");
+            const auto* tx = v.find("to_gx");
+            const auto* ty = v.find("to_gy");
+            if (fx != nullptr && fy != nullptr && tx != nullptr && ty != nullptr) {
+                out.blocked_steps.push_back(DirectedGridStep{
+                    fx->as_int(0), fy->as_int(0), tx->as_int(0), ty->as_int(0)});
+            }
+        }
+    }
+    return Result<LearnedObstaclesData>::success(std::move(out));
+}
+
 } // namespace petit::nav
