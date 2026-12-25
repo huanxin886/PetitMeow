@@ -1,4 +1,5 @@
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -261,6 +262,7 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
     cfg.inference = InferenceConfig::from_env(real_cores_override);
     cfg.inference_ep = read_inference_ep_from_env();
     cfg.auto_touch_on_inference = true;
+    cfg.vision_telemetry_capture = read_vision_telemetry_capture_from_env();
     cfg.precision_prefs[model_id_index(ModelId::ReticleCls)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
     cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] =
@@ -357,11 +359,16 @@ double ModelRegistry::steady_now_s() noexcept {
 }
 
 void ModelRegistry::set_clock(ClockFn fn, void* ctx) noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    clock_fn_ = fn;
-    clock_ctx_ = ctx;
-    if (fn != nullptr) {
-        cfg_.auto_touch_on_inference = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clock_fn_ = fn;
+        clock_ctx_ = ctx;
+        if (fn != nullptr) {
+            cfg_.auto_touch_on_inference = true;
+        }
+    }
+    if (telemetry_observer_) {
+        telemetry_observer_->set_clock(fn, ctx);
     }
 }
 

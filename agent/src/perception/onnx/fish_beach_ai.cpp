@@ -9,6 +9,7 @@
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 namespace petit {
 namespace {
@@ -18,7 +19,84 @@ using perception::onnx::LetterboxMaskBlendOptions;
 using perception::onnx::ModelDiagnostics;
 using perception::onnx::OnnxScratch;
 using perception::onnx::tls_onnx_scratch;
+using perception::onnx::VisionTelemetryObserver;
 using perception::onnx::YoloBox;
+
+void observe_fish_det_boxes(VisionTelemetryObserver* obs,
+                            const std::vector<FishDetBox>& boxes,
+                            double elapsed_ms) {
+    if (obs == nullptr || !obs->is_enabled()) return;
+    const auto cfg = obs->config();
+    perception::onnx::DetectionObservation det{};
+    det.box_count = static_cast<int>(boxes.size());
+    det.elapsed_ms = elapsed_ms;
+    bool has_bl = false;
+    for (const auto& b : boxes) {
+        if (!std::isfinite(b.score)) continue;
+        if (b.score > det.max_conf) det.max_conf = b.score;
+        if (b.score >= cfg.det_borderline_low && b.score <= cfg.det_borderline_high) {
+            ++det.borderline_count;
+            if (!has_bl || b.score < det.min_borderline_conf) {
+                det.min_borderline_conf = b.score;
+                has_bl = true;
+            }
+        }
+    }
+    obs->observe_detection(perception::onnx::ModelId::FishDet, det);
+}
+
+void observe_fish_det_all(VisionTelemetryObserver* obs,
+                          const FishAllClassDetections& all,
+                          double elapsed_ms) {
+    if (obs == nullptr || !obs->is_enabled()) return;
+    const auto cfg = obs->config();
+    perception::onnx::DetectionObservation det{};
+    det.elapsed_ms = elapsed_ms;
+    bool has_bl = false;
+    auto acc = [&](const std::vector<FishDetBox>& list) {
+        det.box_count += static_cast<int>(list.size());
+        for (const auto& b : list) {
+            if (!std::isfinite(b.score)) continue;
+            if (b.score > det.max_conf) det.max_conf = b.score;
+            if (b.score >= cfg.det_borderline_low && b.score <= cfg.det_borderline_high) {
+                ++det.borderline_count;
+                if (!has_bl || b.score < det.min_borderline_conf) {
+                    det.min_borderline_conf = b.score;
+                    has_bl = true;
+                }
+            }
+        }
+    };
+    acc(all.fishes);
+    acc(all.bobbers);
+    acc(all.aim_rings);
+    obs->observe_detection(perception::onnx::ModelId::FishDet, det);
+}
+
+void observe_beach_det_boxes(VisionTelemetryObserver* obs,
+                             perception::onnx::ModelId model_id,
+                             const std::vector<BeachDetection>& boxes,
+                             double elapsed_ms) {
+    if (obs == nullptr || !obs->is_enabled()) return;
+    const auto cfg = obs->config();
+    perception::onnx::DetectionObservation det{};
+    det.box_count = static_cast<int>(boxes.size());
+    det.elapsed_ms = elapsed_ms;
+    bool has_bl = false;
+    for (const auto& b : boxes) {
+        const double score = static_cast<double>(b.confidence);
+        if (!std::isfinite(score)) continue;
+        if (score > det.max_conf) det.max_conf = score;
+        if (score >= cfg.det_borderline_low && score <= cfg.det_borderline_high) {
+            ++det.borderline_count;
+            if (!has_bl || score < det.min_borderline_conf) {
+                det.min_borderline_conf = score;
+                has_bl = true;
+            }
+        }
+    }
+    obs->observe_detection(model_id, det);
+}
 
 bool validate_output_elements(const std::vector<float>& out_data,
                               const std::vector<int64_t>& out_shape) noexcept {
@@ -364,7 +442,8 @@ Result<FishAllClassDetections> FishDetectorOnnx::detect_all_classes_result(const
         return Result<FishAllClassDetections>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
         return Result<FishAllClassDetections>::failure(rr.code, std::move(rr.error));
@@ -373,9 +452,11 @@ Result<FishAllClassDetections> FishDetectorOnnx::detect_all_classes_result(const
         ModelDiagnostics::instance().report_model_error("fish_det", ErrorCode::ModelShapeMismatch, "invalid output tensor");
         return Result<FishAllClassDetections>::failure(ErrorCode::ModelShapeMismatch, "invalid fish_det output");
     }
-    return Result<FishAllClassDetections>::success(decode_all_classes(
+    auto decoded = decode_all_classes(
         sc.output_buf.data(), sc.output_shape, to_fish_meta(geom),
-        conf_fish, conf_gold, conf_bobber, conf_aim_ring, nms_iou));
+        conf_fish, conf_gold, conf_bobber, conf_aim_ring, nms_iou);
+    observe_fish_det_all(telemetry_observer_, decoded, ort_ms);
+    return Result<FishAllClassDetections>::success(std::move(decoded));
 }
 
 FishAllClassDetections FishDetectorOnnx::detect_all_classes(const ImageView& bgr_frame,
@@ -460,7 +541,8 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det roi preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
         return Result<std::vector<FishDetBox>>::failure(rr.code, std::move(rr.error));
@@ -469,8 +551,9 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
         ModelDiagnostics::instance().report_model_error("fish_det", ErrorCode::ModelShapeMismatch, "invalid roi output");
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::ModelShapeMismatch, "invalid fish_det output");
     }
-    return Result<std::vector<FishDetBox>>::success(
-        decode_output(sc.output_buf.data(), sc.output_shape, to_fish_meta(geom), conf_fish, conf_gold, nms_iou));
+    auto decoded = decode_output(sc.output_buf.data(), sc.output_shape, to_fish_meta(geom), conf_fish, conf_gold, nms_iou);
+    observe_fish_det_boxes(telemetry_observer_, decoded, ort_ms);
+    return Result<std::vector<FishDetBox>>::success(std::move(decoded));
 }
 
 std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_frame,
@@ -777,7 +860,8 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_result(const ImageVi
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "beachcombing preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("beachcombing_det", rr.code, rr.error);
         return Result<std::vector<BeachDetection>>::failure(rr.code, std::move(rr.error));
@@ -786,8 +870,9 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_result(const ImageVi
         ModelDiagnostics::instance().report_model_error("beachcombing_det", ErrorCode::ModelShapeMismatch, "invalid output");
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid beachcombing_det output");
     }
-    return Result<std::vector<BeachDetection>>::success(
-        decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou));
+    auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 
 std::vector<BeachDetection> BeachDetectorAI::detect(const ImageView& bgr_frame, float conf, float nms_iou) const {
@@ -821,7 +906,8 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_in_roi_result(
             ErrorCode::PerceptionEmptyFrame, "beachcombing roi preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("beachcombing_det", rr.code, rr.error);
         return Result<std::vector<BeachDetection>>::failure(rr.code, std::move(rr.error));
@@ -830,8 +916,9 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_in_roi_result(
         ModelDiagnostics::instance().report_model_error("beachcombing_det", ErrorCode::ModelShapeMismatch, "invalid roi output");
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid beachcombing_det output");
     }
-    return Result<std::vector<BeachDetection>>::success(
-        decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou));
+    auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 
 std::vector<BeachDetection> BeachDetectorAI::detect_in_roi(const ImageView& bgr_frame,
@@ -867,7 +954,8 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_crop_result(const Im
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::PerceptionEmptyFrame, "crop preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("beachcombing_det_crop", rr.code, rr.error);
         return Result<std::vector<BeachDetection>>::failure(rr.code, std::move(rr.error));
@@ -876,8 +964,9 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_crop_result(const Im
         ModelDiagnostics::instance().report_model_error("beachcombing_det_crop", ErrorCode::ModelShapeMismatch, "invalid output");
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid crop output");
     }
-    return Result<std::vector<BeachDetection>>::success(
-        decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou));
+    auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 
 std::vector<BeachDetection> BeachDetectorAI::detect_crop(const ImageView& bgr_frame,

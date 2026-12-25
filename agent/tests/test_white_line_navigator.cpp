@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/json_lite.hpp"
 #include "petit/nav/camera_control.hpp"
 #include "petit/nav/corner_turn_gate.hpp"
 #include "petit/nav/white_line_navigator.hpp"
@@ -739,6 +740,100 @@ void test_state3b_overshoot_backstep_hook_and_timeout() {
     }
 }
 
+void test_route_lost_emits_throttled_white_line_runtime_shot() {
+    struct FakeClock final : public petit::IClock {
+        double t = 200.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct DummyTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3, 0);
+            img.fill_bgr(55, 168, 72);
+            const int shift = (idx++ % 4) * 20;
+            img.fill_rect_bgr({120 + shift, 120, 48, 48}, 115, 95, 72);
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+    struct LostHooks final : public petit::nav::IWhiteLineTaskHooks {
+        int calls = 0;
+        FakeClock* clk = nullptr;
+        std::optional<petit::nav::WhiteLineSnapshot> custom_observe(const petit::ImageView&, double) override {
+            ++calls;
+            petit::nav::WhiteLineSnapshot snap{};
+            snap.fused_mask = petit::Image(1280, 720, 1, 0);
+            snap.route.feet = {640, 415};
+            snap.route.status = petit::RouteStatus::Lost;
+            // 在第 3 帧前将时钟推进超出 10s 节流窗，验证节流释放后可再发出 1 条
+            if (calls == 3 && clk != nullptr) {
+                clk->t += 12.0;
+            }
+            return snap;
+        }
+    };
+
+    FakeClock clk;
+    DummyTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    LostHooks hooks;
+    hooks.clk = &clk;
+    std::vector<std::string> shot_lines;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view line) {
+        if (line.rfind("@@PETIT:SHOT@@ ", 0) == 0) {
+            shot_lines.emplace_back(line);
+        }
+    };
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "丢线语义采图单测";
+    cfg.line_detector = "cv";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.allow_corner_turns = false;
+    cfg.use_stall_guard = false;
+    cfg.max_total_minutes = 1.0;
+    cfg.hot_reload_path.clear();
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+    const auto stats = nav.run();
+    CHECK(!stats.completed, "unmoved all-lost run should finish with error after debounce");
+    // 3 帧连续 Lost：第 1 帧发射，第 2 帧在 10s 窗口内被节流，第 3 帧时钟 +12s 后再次发射 -> 共 2 条
+    CHECK(shot_lines.size() == 2u,
+          "RouteStatus::Lost must emit throttled white_line shots (expected 2, got " +
+              std::to_string(shot_lines.size()) + ")");
+    if (!shot_lines.empty()) {
+        const std::string payload_str = shot_lines[0].substr(std::string_view("@@PETIT:SHOT@@ ").size());
+        const auto parsed = petit::parse_json(payload_str);
+        CHECK(parsed.ok() && parsed.value.is_object(), "white_line shot JSON must be valid");
+        if (parsed.ok() && parsed.value.is_object()) {
+            const auto* ev = parsed.value.find("event");
+            const auto* st = parsed.value.find("stage");
+            const auto* tg = parsed.value.find("tag");
+            CHECK(ev != nullptr && ev->as_string() == "white_line", "shot event must be white_line");
+            CHECK(st != nullptr && st->as_string() == "route_lost", "shot stage must be route_lost");
+            CHECK(tg != nullptr && tg->as_string() == "model:white_line|reason:route_lost",
+                  "shot tag must match structured route_lost format");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -750,6 +845,7 @@ int main() {
     test_prev_frame_consumed_once_on_lost_debounce_continue();
     test_corner_180_overshoot_triggers_90_deg_rollback();
     test_state3b_overshoot_backstep_hook_and_timeout();
+    test_route_lost_emits_throttled_white_line_runtime_shot();
     if (g_failures == 0) {
         std::cout << "test_white_line_navigator passed!\n";
         return 0;

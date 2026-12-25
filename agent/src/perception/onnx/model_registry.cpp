@@ -11,6 +11,7 @@
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 namespace petit::perception::onnx {
 namespace {
@@ -55,7 +56,9 @@ struct ModelRegistry::OwnedModels {
     ChopViewGenSegmenterAI chop_viewgen_seg;
 };
 
-ModelRegistry::ModelRegistry() : owned_(std::make_unique<OwnedModels>()) {
+ModelRegistry::ModelRegistry()
+    : owned_(std::make_unique<OwnedModels>()),
+      telemetry_observer_(std::make_unique<VisionTelemetryObserver>()) {
     slots_.reticle = &owned_->reticle;
     slots_.coastal_seg = &owned_->coastal_seg;
     slots_.fish_det = &owned_->fish_det;
@@ -73,7 +76,9 @@ ModelRegistry::ModelRegistry() : owned_(std::make_unique<OwnedModels>()) {
     bind_outcome_hooks();
 }
 
-ModelRegistry::ModelRegistry(BoundModels bound) : slots_(bound) {
+ModelRegistry::ModelRegistry(BoundModels bound)
+    : slots_(bound),
+      telemetry_observer_(std::make_unique<VisionTelemetryObserver>()) {
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
         const auto id = static_cast<ModelId>(i);
         statuses_[i].id = id;
@@ -88,47 +93,103 @@ ModelRegistry::~ModelRegistry() {
 }
 
 void ModelRegistry::bind_outcome_hooks() noexcept {
-    if (slots_.reticle) slots_.reticle->set_outcome_hook(&dispatch_session_outcome<ModelId::ReticleCls>, this);
-    if (slots_.coastal_seg) slots_.coastal_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::CoastalSeg>, this);
-    if (slots_.fish_det) slots_.fish_det->set_outcome_hook(&dispatch_session_outcome<ModelId::FishDet>, this);
-    if (slots_.inland_seg) slots_.inland_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::InlandSeg>, this);
-    if (slots_.beach_seg) slots_.beach_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::BeachSeg>, this);
-    if (slots_.beach_det) slots_.beach_det->set_outcome_hook(&dispatch_session_outcome<ModelId::BeachcombingDet>, this);
+    VisionTelemetryObserver* obs = telemetry_observer_.get();
+    if (slots_.reticle) {
+        slots_.reticle->set_outcome_hook(&dispatch_session_outcome<ModelId::ReticleCls>, this);
+        slots_.reticle->set_telemetry_observer(obs);
+    }
+    if (slots_.coastal_seg) {
+        slots_.coastal_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::CoastalSeg>, this);
+        slots_.coastal_seg->set_telemetry_observer(obs);
+    }
+    if (slots_.fish_det) {
+        slots_.fish_det->set_outcome_hook(&dispatch_session_outcome<ModelId::FishDet>, this);
+        slots_.fish_det->set_telemetry_observer(obs);
+    }
+    if (slots_.inland_seg) {
+        slots_.inland_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::InlandSeg>, this);
+        slots_.inland_seg->set_telemetry_observer(obs);
+    }
+    if (slots_.beach_seg) {
+        slots_.beach_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::BeachSeg>, this);
+        slots_.beach_seg->set_telemetry_observer(obs);
+    }
+    if (slots_.beach_det) {
+        slots_.beach_det->set_outcome_hook(&dispatch_session_outcome<ModelId::BeachcombingDet>, this);
+        slots_.beach_det->set_telemetry_observer(obs, ModelId::BeachcombingDet);
+    }
     if (slots_.beach_crop_det) {
         slots_.beach_crop_det->set_outcome_hook(&dispatch_session_outcome<ModelId::BeachcombingDetCrop>, this);
+        slots_.beach_crop_det->set_telemetry_observer(obs, ModelId::BeachcombingDetCrop);
     }
     if (slots_.chop_tile_seg) {
         slots_.chop_tile_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::ChopTileSeg>, this);
+        slots_.chop_tile_seg->set_telemetry_observer(obs);
     }
     if (slots_.chop_viewgen_seg) {
         slots_.chop_viewgen_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::ChopViewgenSeg>, this);
+        slots_.chop_viewgen_seg->set_telemetry_observer(obs);
     }
 }
 
 void ModelRegistry::unbind_outcome_hooks() noexcept {
-    if (slots_.reticle) slots_.reticle->set_outcome_hook(nullptr, nullptr);
-    if (slots_.coastal_seg) slots_.coastal_seg->set_outcome_hook(nullptr, nullptr);
-    if (slots_.fish_det) slots_.fish_det->set_outcome_hook(nullptr, nullptr);
-    if (slots_.inland_seg) slots_.inland_seg->set_outcome_hook(nullptr, nullptr);
-    if (slots_.beach_seg) slots_.beach_seg->set_outcome_hook(nullptr, nullptr);
-    if (slots_.beach_det) slots_.beach_det->set_outcome_hook(nullptr, nullptr);
-    if (slots_.beach_crop_det) slots_.beach_crop_det->set_outcome_hook(nullptr, nullptr);
-    if (slots_.chop_tile_seg) slots_.chop_tile_seg->set_outcome_hook(nullptr, nullptr);
-    if (slots_.chop_viewgen_seg) slots_.chop_viewgen_seg->set_outcome_hook(nullptr, nullptr);
+    if (slots_.reticle) {
+        slots_.reticle->set_outcome_hook(nullptr, nullptr);
+        slots_.reticle->set_telemetry_observer(nullptr);
+    }
+    if (slots_.coastal_seg) {
+        slots_.coastal_seg->set_outcome_hook(nullptr, nullptr);
+        slots_.coastal_seg->set_telemetry_observer(nullptr);
+    }
+    if (slots_.fish_det) {
+        slots_.fish_det->set_outcome_hook(nullptr, nullptr);
+        slots_.fish_det->set_telemetry_observer(nullptr);
+    }
+    if (slots_.inland_seg) {
+        slots_.inland_seg->set_outcome_hook(nullptr, nullptr);
+        slots_.inland_seg->set_telemetry_observer(nullptr);
+    }
+    if (slots_.beach_seg) {
+        slots_.beach_seg->set_outcome_hook(nullptr, nullptr);
+        slots_.beach_seg->set_telemetry_observer(nullptr);
+    }
+    if (slots_.beach_det) {
+        slots_.beach_det->set_outcome_hook(nullptr, nullptr);
+        slots_.beach_det->set_telemetry_observer(nullptr, ModelId::BeachcombingDet);
+    }
+    if (slots_.beach_crop_det) {
+        slots_.beach_crop_det->set_outcome_hook(nullptr, nullptr);
+        slots_.beach_crop_det->set_telemetry_observer(nullptr, ModelId::BeachcombingDetCrop);
+    }
+    if (slots_.chop_tile_seg) {
+        slots_.chop_tile_seg->set_outcome_hook(nullptr, nullptr);
+        slots_.chop_tile_seg->set_telemetry_observer(nullptr);
+    }
+    if (slots_.chop_viewgen_seg) {
+        slots_.chop_viewgen_seg->set_outcome_hook(nullptr, nullptr);
+        slots_.chop_viewgen_seg->set_telemetry_observer(nullptr);
+    }
 }
 
 void ModelRegistry::configure(const ResourceResolver& resolver, const ModelRegistryConfig& cfg) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    resolver_ = resolver;
-    cfg_ = cfg;
-    cfg_.inference = InferenceConfig::from_cores(cfg.inference.real_cpu_cores, cfg.inference.configured_threads);
-    configured_ = true;
-    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
-        const auto id = static_cast<ModelId>(i);
-        statuses_[i].id = id;
-        statuses_[i].model_id = model_descriptor(id).name;
-        statuses_[i].requested = parse_model_precision(cfg_.precision_prefs[i]);
-        statuses_[i].load_attempted = false;
+    bool telem_enabled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        resolver_ = resolver;
+        cfg_ = cfg;
+        cfg_.inference = InferenceConfig::from_cores(cfg.inference.real_cpu_cores, cfg.inference.configured_threads);
+        configured_ = true;
+        telem_enabled = cfg_.vision_telemetry_capture;
+        for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+            const auto id = static_cast<ModelId>(i);
+            statuses_[i].id = id;
+            statuses_[i].model_id = model_descriptor(id).name;
+            statuses_[i].requested = parse_model_precision(cfg_.precision_prefs[i]);
+            statuses_[i].load_attempted = false;
+        }
+    }
+    if (telemetry_observer_) {
+        telemetry_observer_->set_enabled(telem_enabled);
     }
 }
 

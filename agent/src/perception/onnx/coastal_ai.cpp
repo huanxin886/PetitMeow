@@ -150,6 +150,7 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.inference_ep = opts.inference_ep;
     cfg.idle_ttl_s = opts.idle_ttl_s;
     cfg.auto_touch_on_inference = opts.auto_touch_on_inference;
+    cfg.vision_telemetry_capture = opts.vision_telemetry_capture;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)] = opts.reticle_cls_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)] = opts.coastal_seg_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)] = opts.fish_det_precision;
@@ -243,6 +244,7 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.inference = reg_cfg.inference;
     opts.inference_ep = reg_cfg.inference_ep;
     opts.auto_touch_on_inference = reg_cfg.auto_touch_on_inference;
+    opts.vision_telemetry_capture = reg_cfg.vision_telemetry_capture;
     opts.coastal_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)];
     opts.fish_det_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)];
     opts.reticle_cls_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)];

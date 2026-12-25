@@ -36,6 +36,8 @@ struct CoastalAiModelLoadStatus;
 
 namespace petit::perception::onnx {
 
+class VisionTelemetryObserver;
+
 // 全部 9 个现役非 OCR 逻辑模型唯一枚举标识（inland_seg 已彻底收口为 v7，新增 chop_viewgen_seg）。
 enum class ModelId : std::uint8_t {
     ReticleCls = 0,
@@ -163,6 +165,8 @@ struct ModelRegistryConfig {
     double idle_ttl_s = 120.0;
     // true 时每次模型推理完成（CPU/XNNPACK 全后端）自动用当前时钟刷新 last_used_s，防止长任务结束被 release_idle 误卸载。
     bool auto_touch_on_inference = false;
+    // 全模型统一视觉遥测采图开关：默认严格关闭，仅当主遥测与二级优化开关均开启时通过环境变量启用。
+    bool vision_telemetry_capture = false;
     std::array<std::string, kActiveModelCount> precision_prefs = {
         "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
@@ -265,6 +269,8 @@ public:
     bool record_runtime_outcome(ModelId id, bool ok, double elapsed_ms);
 
     [[nodiscard]] SingleWorkerExecutor& worker() noexcept { return worker_; }
+    [[nodiscard]] VisionTelemetryObserver& telemetry_observer() noexcept { return *telemetry_observer_; }
+    [[nodiscard]] const VisionTelemetryObserver& telemetry_observer() const noexcept { return *telemetry_observer_; }
 
     // 独立使用时的强类型按需获取接口（自动按需懒加载）。
     ReticleClassifierAI* get_reticle(double now_s = 0.0);
@@ -307,6 +313,7 @@ private:
     void* clock_ctx_ = nullptr;
     std::array<ModelSlotStatus, kActiveModelCount> statuses_{};
     SingleWorkerExecutor worker_{};
+    std::unique_ptr<VisionTelemetryObserver> telemetry_observer_;
 };
 
 // 共享 ORT 会话加载 helper：加载模型并自动探测第 0 输入张量名（缺失时回退 default_input_name）。

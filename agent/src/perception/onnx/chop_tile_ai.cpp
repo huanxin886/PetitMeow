@@ -7,6 +7,7 @@
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 namespace petit {
 
@@ -135,8 +136,9 @@ Result<ChopTileSegResult> ChopTileSegmenterAI::segment_from_resized_result(
 
     const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
     const char* in_name = input_tensor_name_.empty() ? "input" : input_tensor_name_.c_str();
+    double ort_ms = 0.0;
     auto run_res = session_.run_float_into_result(
-        in_name, scratch.input_nchw.data(), in_shape, "logits", scratch.output_buf, scratch.output_shape);
+        in_name, scratch.input_nchw.data(), in_shape, "logits", scratch.output_buf, scratch.output_shape, &ort_ms);
     if (!run_res.ok()) {
         perception::onnx::ModelDiagnostics::instance().report_model_error("chop_tile_seg", run_res.code, run_res.error);
         return Result<ChopTileSegResult>::failure(run_res.code, std::move(run_res.error));
@@ -172,6 +174,15 @@ Result<ChopTileSegResult> ChopTileSegmenterAI::segment_from_resized_result(
     }
     res->src_width = src_w;
     res->src_height = src_h;
+    if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
+        const auto unc = perception::onnx::VisionTelemetryObserver::compute_segmentation_uncertainty(
+            scratch.output_buf.data(), kNumClasses, grid_w, grid_h);
+        const double total = std::max(1.0, static_cast<double>(target_w) * static_cast<double>(target_h));
+        const double fg_ratio = std::clamp(static_cast<double>(res->tile_px + res->soil_px) / total, 0.0, 1.0);
+        telemetry_observer_->observe_segmentation(
+            perception::onnx::ModelId::ChopTileSeg,
+            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+    }
     return Result<ChopTileSegResult>::success(std::move(*res));
 }
 

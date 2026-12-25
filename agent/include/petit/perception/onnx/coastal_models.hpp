@@ -18,6 +18,11 @@
 
 namespace petit {
 
+namespace perception::onnx {
+enum class ModelId : std::uint8_t;
+class VisionTelemetryObserver;
+} // namespace perception::onnx
+
 // ---- 1. 抛竿落点准星 4 类分类器（reticle_cls.onnx, [1,3,96,96] -> [1,4]） ----
 
 enum class ReticleClass {
@@ -75,6 +80,9 @@ public:
         outcome_ctx_ = ctx;
         session_.set_outcome_hook(hook, ctx);
     }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
 
     [[nodiscard]] Result<ReticleClassification> classify_result(
         const ImageView& bgr_frame, int cx, int cy, double ui_scale = 1.0, double vertical_scale = 1.0) const;
@@ -94,6 +102,7 @@ private:
     int builtin_threads_ = 0;
     OrtSession::OutcomeHook outcome_hook_ = nullptr;
     void* outcome_ctx_ = nullptr;
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
     OrtSession session_;
 };
 
@@ -124,6 +133,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
 
     [[nodiscard]] Result<CoastalSegResult> segment_result(
         const ImageView& bgr_frame, int out_w = 320, int out_h = 180,
@@ -143,6 +155,7 @@ public:
 
 private:
     OrtSession session_;
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 // ---- 2b. 内陆白线 + 内陆水域 + 耕种土路 4 类语义分割（现役唯一主力 inland_seg_v7 480x288） ----
@@ -198,6 +211,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
     [[nodiscard]] int input_width() const noexcept { return input_w_; }
     [[nodiscard]] int input_height() const noexcept { return input_h_; }
 
@@ -229,6 +245,7 @@ private:
     int input_w_ = kInputW;
     int input_h_ = kInputH;
     std::string input_tensor_name_ = "input";
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 // ---- 2c. 沙滩 + 浅滩 + 深海 4 类语义分割（beach_seg.onnx, [1,3,192,320] -> [1,4,192,320]） ----
@@ -270,6 +287,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
     [[nodiscard]] std::uint64_t inference_count() const noexcept {
         return inference_count_.load(std::memory_order_relaxed);
     }
@@ -288,6 +308,7 @@ public:
 private:
     OrtSession session_;
     mutable std::atomic<std::uint64_t> inference_count_{0};
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 // ---- 3. 鱼影与金鱼 YOLO 检测（兼容旧 2 类 640x384 与 bpp_fishing_v5 6 类 960x640 动态输入） ----
@@ -372,6 +393,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
 
     void set_lut_config(const FishDetLutConfig& cfg) { lut_controller_.set_config(cfg); }
     FishDetLutConfig lut_config() const { return lut_controller_.config(); }
@@ -441,6 +465,7 @@ private:
     int input_w_ = kInputW;
     int input_h_ = kInputH;
     bool is_multiclass_6_ = false;
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 // ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det & beachcombing_det_crop） ----
@@ -532,6 +557,11 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer,
+                                perception::onnx::ModelId model_id) noexcept {
+        telemetry_observer_ = observer;
+        telemetry_model_id_ = model_id;
+    }
     [[nodiscard]] int input_width() const noexcept { return input_w_; }
     [[nodiscard]] int input_height() const noexcept { return input_h_; }
 
@@ -597,6 +627,8 @@ private:
     int default_input_h_ = kDefaultFullH;
     int input_w_ = kDefaultFullW;
     int input_h_ = kDefaultFullH;
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
+    perception::onnx::ModelId telemetry_model_id_ = static_cast<perception::onnx::ModelId>(5);
 };
 
 } // namespace petit

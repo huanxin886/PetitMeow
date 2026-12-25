@@ -13,6 +13,7 @@
 #include "petit/perception/onnx/model_probe.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 #include "petit/reticle_tiny_classifier.hpp"
 
 namespace petit {
@@ -186,13 +187,23 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
         return Result<ReticleClassification>::failure(ErrorCode::ModelLoadFailed, "reticle_cls not loaded");
     }
     if (builtin_loaded_) {
-        const auto t0 = (outcome_hook_ != nullptr) ? std::chrono::steady_clock::now()
-                                                   : std::chrono::steady_clock::time_point{};
+        const bool need_telem = (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled());
+        const bool need_clock = (outcome_hook_ != nullptr || need_telem);
+        const auto t0 = need_clock ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
         auto res = ReticleTinyClassifier::classify_result(bgr_frame, cx, cy, ui_scale, vertical_scale);
+        double elapsed_ms = 0.0;
+        if (need_clock) {
+            elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
         if (outcome_hook_ != nullptr) {
-            const double ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            outcome_hook_(outcome_ctx_, res.ok(), ms);
+            outcome_hook_(outcome_ctx_, res.ok(), elapsed_ms);
+        }
+        if (need_telem && res.ok()) {
+            telemetry_observer_->observe_classification(
+                perception::onnx::ModelId::ReticleCls,
+                perception::onnx::ClassificationObservation{
+                    static_cast<int>(res.value.label), res.value.confidence, elapsed_ms});
         }
         return res;
     }
@@ -205,7 +216,8 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
         return Result<ReticleClassification>::failure(ErrorCode::PerceptionEmptyFrame, "reticle preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, kInputSize, kInputSize};
-    auto rr = session_.run_float_into_result("input", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("input", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("reticle_cls", rr.code, rr.error);
         return Result<ReticleClassification>::failure(rr.code, std::move(rr.error));
@@ -214,6 +226,12 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
     if (!decoded.has_value()) {
         ModelDiagnostics::instance().report_model_error("reticle_cls", ErrorCode::ModelShapeMismatch, "invalid logits");
         return Result<ReticleClassification>::failure(ErrorCode::ModelShapeMismatch, "invalid reticle logits");
+    }
+    if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
+        telemetry_observer_->observe_classification(
+            perception::onnx::ModelId::ReticleCls,
+            perception::onnx::ClassificationObservation{
+                static_cast<int>(decoded->label), decoded->confidence, ort_ms});
     }
     return Result<ReticleClassification>::success(std::move(*decoded));
 }
@@ -345,7 +363,8 @@ Result<CoastalSegResult> CoastalSegmenterAI::segment_result(const ImageView& bgr
     }
 
     const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("coastal_seg", rr.code, rr.error);
         return Result<CoastalSegResult>::failure(rr.code, std::move(rr.error));
@@ -375,6 +394,14 @@ Result<CoastalSegResult> CoastalSegmenterAI::segment_result(const ImageView& bgr
     }
     res->src_width = bgr_frame.width();
     res->src_height = bgr_frame.height();
+    if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
+        const auto unc = perception::onnx::VisionTelemetryObserver::compute_segmentation_uncertainty(
+            sc.output_buf.data(), 3, grid_w, grid_h);
+        const double fg_ratio = std::clamp(res->ocean_ratio + res->pier_ratio, 0.0, 1.0);
+        telemetry_observer_->observe_segmentation(
+            perception::onnx::ModelId::CoastalSeg,
+            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+    }
     return Result<CoastalSegResult>::success(std::move(*res));
 }
 
@@ -548,7 +575,8 @@ Result<InlandSegResult> InlandSegmenterAI::segment_result(const ImageView& bgr_f
 
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     const char* in_name = input_tensor_name_.empty() ? "input" : input_tensor_name_.c_str();
-    auto rr = session_.run_float_into_result(in_name, sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result(in_name, sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("inland_seg_v7", rr.code, rr.error);
         return Result<InlandSegResult>::failure(rr.code, std::move(rr.error));
@@ -584,6 +612,14 @@ Result<InlandSegResult> InlandSegmenterAI::segment_result(const ImageView& bgr_f
     }
     res->src_width = bgr_frame.width();
     res->src_height = bgr_frame.height();
+    if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
+        const auto unc = perception::onnx::VisionTelemetryObserver::compute_segmentation_uncertainty(
+            sc.output_buf.data(), num_classes, grid_w, grid_h);
+        const double fg_ratio = std::clamp(res->white_line_ratio + res->water_ratio + res->soil_ratio, 0.0, 1.0);
+        telemetry_observer_->observe_segmentation(
+            perception::onnx::ModelId::InlandSeg,
+            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+    }
     return Result<InlandSegResult>::success(std::move(*res));
 }
 
@@ -603,13 +639,15 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
 
 BeachSegmenterAI::BeachSegmenterAI(BeachSegmenterAI&& other) noexcept
     : session_(std::move(other.session_)),
-      inference_count_(other.inference_count_.exchange(0u, std::memory_order_relaxed)) {}
+      inference_count_(other.inference_count_.exchange(0u, std::memory_order_relaxed)),
+      telemetry_observer_(std::exchange(other.telemetry_observer_, nullptr)) {}
 
 BeachSegmenterAI& BeachSegmenterAI::operator=(BeachSegmenterAI&& other) noexcept {
     if (this != &other) {
         session_ = std::move(other.session_);
         inference_count_.store(other.inference_count_.exchange(0u, std::memory_order_relaxed),
                                std::memory_order_relaxed);
+        telemetry_observer_ = std::exchange(other.telemetry_observer_, nullptr);
     }
     return *this;
 }
@@ -701,7 +739,8 @@ Result<BeachSegResult> BeachSegmenterAI::segment_result(const ImageView& bgr_fra
 
     inference_count_.fetch_add(1u, std::memory_order_relaxed);
     const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
+    double ort_ms = 0.0;
+    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape, &ort_ms);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("beach_seg", rr.code, rr.error);
         return Result<BeachSegResult>::failure(rr.code, std::move(rr.error));
@@ -732,6 +771,15 @@ Result<BeachSegResult> BeachSegmenterAI::segment_result(const ImageView& bgr_fra
     }
     res->src_width = bgr_frame.width();
     res->src_height = bgr_frame.height();
+    if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
+        const auto unc = perception::onnx::VisionTelemetryObserver::compute_segmentation_uncertainty(
+            sc.output_buf.data(), kNumClasses, grid_w, grid_h);
+        const double fg_ratio =
+            std::clamp(res->deep_ocean_ratio + res->shallow_shoal_ratio + res->beach_sand_ratio, 0.0, 1.0);
+        telemetry_observer_->observe_segmentation(
+            perception::onnx::ModelId::BeachSeg,
+            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+    }
     return Result<BeachSegResult>::success(std::move(*res));
 }
 

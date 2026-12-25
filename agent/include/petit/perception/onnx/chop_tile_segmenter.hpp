@@ -17,6 +17,10 @@
 
 namespace petit {
 
+namespace perception::onnx {
+class VisionTelemetryObserver;
+} // namespace perception::onnx
+
 // ---- 砍树点 3 类语义分割模型（chop_tile_seg.onnx / chop_tile_seg_int8.onnx, [1,3,288,480] -> [1,3,288,480]） ----
 // class 0: background, class 1: chop_tile (tile_thr=0.50 / grow_thr=0.25), class 2: tilled_soil (soil_thr=0.45)。
 // M2 升级：遮罩擦除与滞后连通域 BFS 全程留在原生 480x288 网格，消除 1280x720 全分辨率 double 双线性上采样与拷贝。
@@ -61,6 +65,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
 
     // out_w/out_h <= 0 时自动输出与输入帧同尺寸的掩膜；支持双阈值滞后连通域补全（seed=0.50 / grow=0.25）。
     [[nodiscard]] Result<ChopTileSegResult> segment_result(const ImageView& bgr_frame,
@@ -113,6 +120,7 @@ public:
 private:
     OrtSession session_;
     std::string input_tensor_name_ = "input";
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 } // namespace petit

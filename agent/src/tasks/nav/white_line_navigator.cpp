@@ -11,6 +11,7 @@
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/pitch_control.hpp"
+#include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit::nav {
@@ -139,6 +140,7 @@ WhiteLineRunStats WhiteLineNavigator::run() {
     const int max_unchanged = std::max(1, cfg_.max_unchanged_frames);
     perception::FramePerception wl_fp;
     std::uint64_t wl_frame_seq = 0u;
+    RuntimeShotThrottle lost_shot_throttle(10.0);
 
     while (!stopped()) {
         PETIT_OP_ROUND(ctx_);
@@ -526,6 +528,28 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                 prev_frame = {};
                 continue;
             }
+        }
+
+        // 白线丢线语义采图：受 10s 节流保护，统一携带脱敏结构化 tag 供后续白线模型迭代。
+        if (route.status == RouteStatus::Lost) {
+            const std::string_view model_id =
+                (inland_ai_ != nullptr && inland_ai_->ready()) ? "inland_seg_v7" : "white_line";
+            JsonValue lost_meta = JsonValue::object();
+            lost_meta.set("model", std::string(model_id));
+            lost_meta.set("reason", std::string("route_lost"));
+            lost_meta.set("line_px", snap.line_px);
+            lost_meta.set("up_px", snap.up_px);
+            lost_meta.set("left_px", snap.left_px);
+            lost_meta.set("right_px", snap.right_px);
+            lost_meta.set("down_px", snap.down_px);
+            lost_meta.set("lost_streak", lost);
+            lost_meta.set("steps", forward_steps_);
+            (void)emit_white_line_shot(
+                ctx_,
+                "route_lost",
+                format_structured_shot_tag(model_id, "route_lost"),
+                &lost_meta,
+                &lost_shot_throttle);
         }
 
         // 状态 3：Recover —— 起步吸线 / 脱线拉回（砍树末端站点存在 station_side 时避让，防止将角色拖离末端站点）

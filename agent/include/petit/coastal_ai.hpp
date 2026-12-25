@@ -57,6 +57,7 @@ struct CoastalAiLoadOptions {
     bool lazy_load = false;
     double idle_ttl_s = 120.0;
     bool auto_touch_on_inference = false;
+    bool vision_telemetry_capture = false;
     bool fish_det_lut_enabled = false;
     FishDetLutConfig fish_det_lut{};
 

@@ -19,6 +19,7 @@ namespace petit::perception::onnx {
 class ModelRegistry;
 struct ModelRegistryConfig;
 struct ModelSlotStatus;
+class VisionTelemetryObserver;
 } // namespace petit::perception::onnx
 
 namespace petit {
@@ -144,6 +145,9 @@ public:
     [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
+        telemetry_observer_ = observer;
+    }
 
     [[nodiscard]] Result<ChopViewGenSegResult> segment_from_resized_result(
         const ImageView& resized_bgr_480x288,
@@ -205,6 +209,7 @@ public:
 private:
     OrtSession session_;
     std::string input_tensor_name_ = "input";
+    perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
 // 面向业务侧的兼容门面：严格委托 L1 ModelRegistry 托管 chop_viewgen_seg，严禁绕过注册表裸建 OrtSession。
