@@ -400,7 +400,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         }
     }
 
-    auto drag_and_confirm_red = [&](Point target_pt, double min_red_px_override = 0.0) -> bool {
+    auto drag_and_confirm_red = [&](Point target_pt) -> bool {
         const int start_x = cur_ax;
         const int start_y = cur_ay;
         const double drag_dist = std::hypot(
@@ -462,11 +462,8 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 }
                 const auto cast_chk = BobberDetector::detect_cast_knob_red_invalid(
                     rcap.value.view(), *ctx.mapper, cast_pt);
-                const bool cast_red =
-                    (min_red_px_override > 0.0)
-                        ? (cast_chk.red_pixels_720 >= min_red_px_override)
-                        : ((dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
-                           (cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720));
+                const bool cast_red = (dynamic_dry_shore_cancel && cast_chk.is_red_invalid) ||
+                                      (cast_chk.red_pixels_720 >= kAimR82StrongKnobRedExemptPx720);
                 bool frame_red = cast_red;
                 // 鱼塘动态干岸取消时红球仅钳位在 cast_pt 摇杆盘附近，严禁扫描 target_pt 防止右上角 HUD/场景红像素假阳性。
                 if (!frame_red && !dynamic_dry_shore_cancel) {
@@ -483,7 +480,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 } else {
                     red_streak = 0;
                     if (dynamic_dry_shore_cancel &&
-                        ((!saw_red_this_drag && poll >= 2) || ((max_polls - 1 - poll) + red_streak < req_red_streak))) {
+                        ((!saw_red_this_drag && poll >= 3) || ((max_polls - 1 - poll) + red_streak < req_red_streak))) {
                         break;
                     }
                 }
@@ -501,22 +498,28 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             ++fallback_drag_count;
             drag_ok = drag_and_confirm_red(alt_pt);
         }
-        // Run 127/128 窄堤兜底：前序干岸点仍未变红时沿「浮漂 -> 脚底」补 1 次 0.70x 短距强红确认（>=320px 防边缘闪红误判）。
+        // Run 127/128/132 实机验证终极防落水收竿：保持 {0.65, 1.35} 双向短距包络扫红（Run 128 将 red_ok=0 从 6 次压至 1 次）；
+        // 严禁收紧 poll>=2 或砍掉 1.35x / 抬高至 320px（Run 129/131/132 证实会导致 red_ok=0 反弹至 3–6 次、每次烧 3.6s）。
         if (dynamic_dry_shore_cancel && drag_ok && !cancel_red_confirmed &&
             feet_exact_pt_opt.has_value() && feet_delta_r_720 >= 45.0 && !ctx.should_stop()) {
             const double cos_b = std::cos(feet_base_ang);
             const double sin_b = std::sin(feet_base_ang);
-            const double r_b = std::clamp(feet_delta_r_720 * 0.70, 35.0, max_stick_radius_720);
-            const Point bracket_pt{
-                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) + cos_b * r_b * s)),
-                           drag_x0, drag_x1),
-                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) + sin_b * r_b * s)),
-                           drag_y0, drag_y1),
-            };
-            if (std::hypot(static_cast<double>(bracket_pt.x - cur_ax),
-                           static_cast<double>(bracket_pt.y - cur_ay)) >= 28.0 * s) {
+            constexpr double kBracketScales[2] = {0.65, 1.35};
+            for (const double sc : kBracketScales) {
+                if (!drag_ok || cancel_red_confirmed || ctx.should_stop()) break;
+                const double r_b = std::clamp(feet_delta_r_720 * sc, 35.0, max_stick_radius_720);
+                const Point bracket_pt{
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) + cos_b * r_b * s)),
+                               drag_x0, drag_x1),
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) + sin_b * r_b * s)),
+                               drag_y0, drag_y1),
+                };
+                if (std::hypot(static_cast<double>(bracket_pt.x - cur_ax),
+                               static_cast<double>(bracket_pt.y - cur_ay)) < 28.0 * s) {
+                    continue;
+                }
                 ++fallback_drag_count;
-                drag_ok = drag_and_confirm_red(bracket_pt, 320.0);
+                drag_ok = drag_and_confirm_red(bracket_pt);
             }
         }
     }

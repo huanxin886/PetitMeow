@@ -500,8 +500,8 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
     check(std::abs(hot_v7.upper_bank_min_cy_720 - 225.0) < 1e-6, "v040 runtime upper_bank_min_cy must tighten to 225");
     check(std::abs(hot_v7.lower_bank_max_cy_720 - 545.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 545");
-    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 92.0) < 1e-6, "v040 runtime shore trigger must upgrade to 92");
-    check(std::abs(hot_v7.shore_approach_target_px_720 - 40.0) < 1e-6, "v040 runtime shore target must upgrade to 40");
+    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must upgrade to 95");
+    check(std::abs(hot_v7.shore_approach_target_px_720 - 28.0) < 1e-6, "v040 runtime shore target must preserve verified 28");
     check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
               std::abs(hot_v7.pre_cast_turn_settle_s - 0.025) < 1e-6,
           "v040 runtime pre-turn duration/settle must preserve verified 0.160/0.025");

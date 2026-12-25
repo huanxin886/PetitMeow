@@ -602,12 +602,9 @@ PondFlow PondPatrolSession::try_resolve_wl_corner_vertex(PondTickState& ts,
                 " 左=" + std::to_string(left_arm_px) +
                 " 右=" + std::to_string(right_arm_px) +
                 "，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) + "）");
-        nav::CalibratedYawConfig vertex_yaw_cfg{};
-        vertex_yaw_cfg.deadzone_px = 105.0;
-        vertex_yaw_cfg.px_per_deg = 1.89;
-        vertex_yaw_cfg.inter_seg_wait_s = 0.04;
-        (void)nav::drag_yaw_calibrated_ex(
-            stick, turn_deg, vertex_yaw_cfg,
+        // 拐角顶点 90° 大转镜后必须保留完整 80ms+40ms 渲染稳定窗（Run 132 实证：压至 40ms 会致镜头未停稳误取旧线，180° 翻转与失线翻三倍）。
+        nav::drag_camera_yaw_calibrated(
+            stick, turn_deg, 105.0, 1.89,
             [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
             [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
         apply_camera_yaw_rotation(turn_deg);
@@ -620,7 +617,7 @@ PondFlow PondPatrolSession::try_resolve_wl_corner_vertex(PondTickState& ts,
         need_water_cam_realign = false;
         water_cam_tracker.reset();
         early_water_fish_braked = false;
-        // drag_yaw_calibrated_ex 末尾已等待 inter_seg_wait_s=0.04s（wait_after_last=true），免重复 40ms 睡眠。
+        ctx.clock->sleep_s(0.04);
         return PondFlow::ContinueTick;
     }
     return PondFlow::NextStep;
