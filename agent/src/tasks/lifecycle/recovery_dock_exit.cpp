@@ -235,6 +235,8 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     if (cfg.align_camera_behind_spawn && !ctx.should_stop()) {
         bool need_turn_180 = cfg.force_turn_180_to_bridge;
         if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+            // 出港首帧先校准左摇杆圆心（零额外抓帧），防止刚返航落地摇杆中心漂移导致过桥推偏撞栏杆。
+            (void)stick.calibrate_from_frame(pre_cap.value.view());
             const DockCoastProbe pre = probe_dock_coast_frame(ctx, pre_cap.value.view());
             const double pre_land = std::max(pre.inland_grass_ratio, pre.inland_snow_ratio);
             const bool facing_sea = (pre.ocean_ratio >= 0.06 || pre.raw_deep_ratio >= 0.05) && pre_land < 0.03;
@@ -244,7 +246,12 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                                        "% pier=" + std::to_string(static_cast<int>(pre.pier_ratio * 100.0)) +
                                        "% under=" + std::to_string(pre.pier_under_feet_px) +
                                        " near=" + std::to_string(pre.pier_near_feet_px));
-            if (pre_land >= 0.05 && pre.ocean_ratio < 0.06 && pre.raw_deep_ratio < 0.05) {
+            // 强制返航出生点模式（force_turn_180_to_bridge）下须见到清晰大片陆地 (>=8%) 且基本无海才跳过 180° 转镜，
+            // 防止面向大海时远景露出的少量树梢误跳过转镜导致正面顶海侧栏杆。
+            const double skip_turn_land_min = cfg.force_turn_180_to_bridge ? 0.08 : 0.05;
+            const double skip_turn_ocean_max = cfg.force_turn_180_to_bridge ? 0.05 : 0.06;
+            if (pre_land >= skip_turn_land_min && pre.ocean_ratio < skip_turn_ocean_max &&
+                pre.raw_deep_ratio < 0.05) {
                 need_turn_180 = false;
             } else if (facing_sea) {
                 need_turn_180 = true;
@@ -318,7 +325,13 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                 const double mad = compute_dock_center_world_mad_gray(prev_dock_f.view(), dc.value.view());
                 if (mad >= 0.0 && mad < 2.5) {
                     if (++dock_fwd_stalls >= 2) {
-                        detail::emit_info(ctx, "出码头桥直行遇前方阻挡，提前转入横向缓冲绕离……");
+                        if (still_on_heavy_deck && !ctx.should_stop()) {
+                            // 仍在重度木甲板顶栏杆/木箱时先轻斜退摆脱夹角，再交由横向缓冲绕离，避免卡死在桥口护栏处。
+                            detail::emit_info(ctx, "出码头桥直行顶到护栏/木箱，斜退摆脱夹角后切入横向缓冲……");
+                            (void)stick.step_move(VirtualJoystick::kPi * 0.75, 1.0, 0.35, /*release_after=*/true);
+                        } else {
+                            detail::emit_info(ctx, "出码头桥直行遇前方阻挡，提前转入横向缓冲绕离……");
+                        }
                         break;
                     }
                 } else {

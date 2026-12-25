@@ -428,9 +428,14 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
     visit_reset_used_since_catch = true;
     last_visit_reset_t = ctx.clock->now_s();
 
-    // 拜访回家重生后重新锁俯视、清空旧追踪状态并重新寻岸（必要时再走一次地图返海）。
-    (void)lock_top_down_pitch(ctx, stick, 4);
-    side = OceanSide::None;
+    // 一次性出码头直承快路径：若拜访回家内部已完成标准大码头出港并锁定海侧（ur.exited_dock_to_coast），
+    // 直接复用已对齐的背离码头朝向与俯视角，严禁重跑 360° 扫海把朝向转回码头，并同步施加码头脱离冷却。
+    const bool direct_dock_handoff =
+        ur.exited_dock_to_coast && (ur.dock_exit_side != OceanSide::None);
+    if (!direct_dock_handoff) {
+        (void)lock_top_down_pitch(ctx, stick, 4);
+    }
+    side = direct_dock_handoff ? ur.dock_exit_side : OceanSide::None;
     unknown_side_scan_fails = 0;
     unknown_side_first_lost_t = -1e9;
     lost_coast_streak = 0;
@@ -446,6 +451,8 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
     prev_ahead_x.reset();
     smoothed_bearing_deg.reset();
     cruise_yaw_ctrl.reset();
+    pure_yaw_pd.reset();
+    last_pure_yaw_t = -1e9;
 
     if (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
         if (auto pc = ctx.frames->capture(); pc.ok() && !pc.value.empty()) {
@@ -453,14 +460,16 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
             if (ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(pfv, *ctx.mapper)) {
                 (void)detail::ensure_rod_equipped(ctx, pfv);
             }
-            const CoastalSceneSegment psc = seg_frame(pfv);
-            const ImageView p_deep = psc.raw_deep_mask_small.empty()
-                                         ? psc.ocean.mask_small.view()
-                                         : psc.raw_deep_mask_small.view();
-            if (psc.ocean.ocean_ratio >= 0.06 || psc.raw_deep_ocean_ratio >= 0.045) {
-                side = detect_ocean_side(p_deep);
-                if (side == OceanSide::None) {
-                    side = detect_ocean_side(psc.ocean.mask_small.view());
+            if (!direct_dock_handoff) {
+                const CoastalSceneSegment psc = seg_frame(pfv);
+                const ImageView p_deep = psc.raw_deep_mask_small.empty()
+                                             ? psc.ocean.mask_small.view()
+                                             : psc.raw_deep_mask_small.view();
+                if (psc.ocean.ocean_ratio >= 0.06 || psc.raw_deep_ocean_ratio >= 0.045) {
+                    side = detect_ocean_side(p_deep);
+                    if (side == OceanSide::None) {
+                        side = detect_ocean_side(psc.ocean.mask_small.view());
+                    }
                 }
             }
         }
@@ -501,6 +510,12 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
     coast_patrol_use_map_nav = false;
     last_pitch_t = recovered_t;
     stall_grace_until = recovered_t + 2.0;
+    if (ur.exited_dock_to_coast) {
+        // 刚完成一次性出码头，同步施加 10s 绕桥冷却与 6s 桥尾保护期（对齐开局直出港契约），防回头再被大码头吸回。
+        pier_bypass_cooldown_until = std::max(pier_bypass_cooldown_until, recovered_t + 10.0);
+        pier_post_uturn_grace_until = std::max(pier_post_uturn_grace_until, recovered_t + 6.0);
+        pier_cooldown_from_failure = false;
+    }
     if (nav.active()) nav_trk.reset(recovered_t);
     // 必须先在 pause_depth_>0 期间吸收内部 try_unstuck_recovery 累加的 route_metrics.paused_s()，
     // 再结束本地暂停作用域，防止脱卡时长被双重扣减。

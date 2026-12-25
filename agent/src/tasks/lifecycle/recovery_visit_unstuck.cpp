@@ -679,6 +679,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                     dock_cfg.force_turn_180_to_bridge = true;
                     const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick, dock_cfg);
                     res.exited_dock_to_coast = dock_res.reached_coast;
+                    res.dock_exit_side = dock_res.final_side;
                 }
                 res.recovered = true;
                 res.tier_used = 2;

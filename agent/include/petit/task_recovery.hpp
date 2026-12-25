@@ -148,6 +148,7 @@ struct UnstuckResult {
     bool attempted = false;
     bool recovered = false;
     bool exited_dock_to_coast = false;
+    OceanSide dock_exit_side = OceanSide::None; // 一次性出码头后已锁定的巡海海侧方向，供上层直承免 360° 重扫
     int tier_used = 0; // 0=未触发, 2=拜访星球回家并出码头朝海
     std::string message;
     std::string failure_reason_code;  // 独立失败原因机器码（如 client_version_mismatch）
