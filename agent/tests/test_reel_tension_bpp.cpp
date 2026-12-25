@@ -890,6 +890,92 @@ PETIT_TEST(RedLineMorph1DRowMajorParityAndTier2DarkNightRecall) {
     EXPECT_TRUE(hit.from_strict_red);
 }
 
+// 9. 失线防 0% 占空比死锁回归（针对 2c1f74dc「拉半天拉不起来」）：
+//    - 白线后持续 50 帧 None：首拍短松手防抖后快速恢复 HoldContinuous，绝不永久 0% 死松手；
+//    - 红线恢复态 / 早红防抖锁中持续 None：继续按节拍 PulseTapNow 拉鱼，连续无红线后自动解锁恢复满拉。
+PETIT_TEST(MissingLineNeverDeadlocksZeroDutyInSafeOrRedRecovery) {
+    const BackendCapability cap = capability_for_backend(BackendMode::Shizuku);
+    ReelTensionConfig tcfg{};
+
+    // 9.1 白线后连续 50 帧 None（步长 38ms）：允许初期短暂防抖松手，随后必须恢复持续拉线。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.000, false, true}),
+                  PulseAction::HoldContinuous);
+        int hold_or_tap = 0;
+        int rel_cnt = 0;
+        for (int i = 1; i <= 50; ++i) {
+            const PulseAction act = pulser.update_tension({LineTensionLevel::None, i * 0.038, true, false});
+            if (act == PulseAction::HoldContinuous || act == PulseAction::PulseTapNow) {
+                ++hold_or_tap;
+            } else if (act == PulseAction::ReleaseAndWait) {
+                ++rel_cnt;
+            }
+        }
+        EXPECT_TRUE(hold_or_tap >= 42);
+        EXPECT_TRUE(rel_cnt <= 5);
+    }
+
+    // 9.2 黄线后连续 40 帧 None：先以脉冲点放拉鱼，0.50s 无红线后恢复满拉，绝不 0% 死等。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 0.000, true, true}),
+                  PulseAction::HoldContinuous);
+        int taps = 0;
+        int holds = 0;
+        for (int i = 1; i <= 40; ++i) {
+            const double t = i * 0.038;
+            const PulseAction act = pulser.update_tension({LineTensionLevel::None, t, true, false});
+            if (act == PulseAction::PulseTapNow) ++taps;
+            if (act == PulseAction::HoldContinuous) ++holds;
+        }
+        EXPECT_TRUE(taps >= 1);
+        EXPECT_TRUE(holds >= 20);
+    }
+
+    // 9.3 红线恢复态中连续 40 帧 None（模拟移动端鱼线被水花/暗光遮挡）：必须继续脉冲点放并在 >=0.90s 解锁。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 0.000, true, true}),
+                  PulseAction::RedGraceHold);
+        pulser.finish_red_grace(0.060);
+        EXPECT_TRUE(pulser.in_red_mode());
+        int taps = 0;
+        int holds = 0;
+        double t = 0.098;
+        for (int i = 0; i < 40; ++i) {
+            const PulseAction act = pulser.update_tension({LineTensionLevel::None, t, true, false});
+            if (act == PulseAction::PulseTapNow) {
+                ++taps;
+                t += pulser.pulse_duration_s();
+                pulser.mark_pulse_finished(t);
+            } else if (act == PulseAction::HoldContinuous) {
+                ++holds;
+            }
+            t += 0.038;
+        }
+        EXPECT_TRUE(taps >= 3);
+        EXPECT_TRUE(holds >= 5);
+        EXPECT_FALSE(pulser.in_red_mode());
+        EXPECT_FALSE(pulser.red_latched());
+    }
+
+    // 9.4 早红防抖锁遭遇持续 None（未见新红线）：>=0.45s 自动解除陈旧锁恢复满拉。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.000, true, true}),
+                  PulseAction::RedGraceHold);
+        EXPECT_TRUE(pulser.red_latched());
+        int holds = 0;
+        for (int i = 1; i <= 25; ++i) {
+            const PulseAction act = pulser.update_tension({LineTensionLevel::None, 1.000 + i * 0.038, true, false});
+            if (act == PulseAction::HoldContinuous) ++holds;
+        }
+        EXPECT_TRUE(holds >= 8);
+        EXPECT_FALSE(pulser.red_latched());
+    }
+}
+
 } // namespace
 
 int main() {

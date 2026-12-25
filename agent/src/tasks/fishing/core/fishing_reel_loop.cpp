@@ -90,6 +90,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
     fishing_core::ReelToastPauseState toast_pause_state{};
     [[maybe_unused]] double reel_cap_ms_sum = 0.0;
     [[maybe_unused]] int reel_frames = 0;
+    [[maybe_unused]] int reel_none_frames = 0;
+    [[maybe_unused]] int reel_release_frames = 0;
+    [[maybe_unused]] int reel_hold_frames = 0;
     [[maybe_unused]] auto reel_outcome_str = [](ReelOutcome oc) noexcept -> const char* {
         switch (oc) {
         case ReelOutcome::Caught: return "caught";
@@ -103,6 +106,11 @@ ReelResult run_reel_loop(TaskContext& ctx,
     auto reel_telem_guard = common::make_scope_guard(
         [&]() {
             [[maybe_unused]] const double total_ms = std::max(0.0, (ctx.clock->now_s() - start_s) * 1000.0);
+            [[maybe_unused]] const int hold_pct =
+                (reel_hold_frames + reel_release_frames > 0)
+                    ? static_cast<int>(std::lround(100.0 * reel_hold_frames /
+                                                   static_cast<double>(reel_hold_frames + reel_release_frames)))
+                    : 100;
             PETIT_DBG_LOG(
                 ctx,
                 "[TELEM][REEL] algo=" + std::string(active_fishing_algo()) +
@@ -112,6 +120,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     " frames=" + std::to_string(reel_frames) +
                     " mode=" + std::string(mode_state.line_pull_confirmed ? "pull" : (mode_state.ordinary_ripple_mode ? "tap" : "init")) +
                     " red_ev=" + std::to_string(res.red_events) +
+                    " y_pre=" + std::to_string(pulser.yellow_preempt_count()) +
+                    " none_f=" + std::to_string(reel_none_frames) +
+                    " rel_f=" + std::to_string(reel_release_frames) +
+                    " hold_pct=" + std::to_string(hold_pct) +
                     " taps=" + std::to_string(res.pulse_taps));
         },
         [&ctx](std::string_view err) {
@@ -480,25 +492,34 @@ ReelResult run_reel_loop(TaskContext& ctx,
             const auto pre_lock = line_lock.region();
             TensionLineHit tension_hit = RedLineDetector::detect_tension(
                 fv, *ctx.mapper, illum, &line_lock, &bg_model, prev_tension_level);
+            bool bg_red_suppressed = false;
             if (tension_hit.is_red_danger() && !bg_ignore_segments.empty()) {
                 for (const auto& bg_seg : bg_ignore_segments) {
                     if (red_lines_compatible(tension_hit.segment, bg_seg, 18.0, 28.0)) {
                         tension_hit = TensionLineHit{};
                         line_lock.reset();
+                        bg_red_suppressed = true;
                         break;
                     }
                 }
             }
+            if (!tension_hit.has_line_evidence() && !bg_red_suppressed) {
+                ++reel_none_frames;
+            }
             prev_tension_level = tension_hit.level;
             const bool is_fish_stalled = progress_tracker.observe(post_cap_s, tension_hit, ctx.mapper->scale());
             const bool was_in_red_mode = pulser.in_red_mode();
-            const TensionStepInput step_in{
-                tension_hit.level,
-                post_cap_s,
-                is_fish_stalled,
-                tension_hit.has_line_evidence(),
-            };
-            const PulseAction act = pulser.update_tension(step_in);
+            // 静态背景红线被白名单抑制时，不可作为「真鱼线失踪」喂入 lost_after_evidence 触发松手；
+            // 若当前本不在红线恢复/早红锁中，直接维持满拉。
+            const PulseAction act =
+                (bg_red_suppressed && !pulser.in_red_mode() && !pulser.red_latched())
+                    ? PulseAction::HoldContinuous
+                    : pulser.update_tension(TensionStepInput{
+                          tension_hit.level,
+                          post_cap_s,
+                          is_fish_stalled,
+                          tension_hit.has_line_evidence(),
+                      });
             const bool has_red_danger = tension_hit.is_red_danger();
             const bool in_true_red_tension =
                 has_red_danger || pulser.red_latched() ||
@@ -519,8 +540,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 fishing_core::emit_reel_metric(ctx, line_lock.region().has_value(), active_px, has_red_danger, fps);
             }
             if (act == PulseAction::HoldContinuous) {
+                ++reel_hold_frames;
                 ensure_hold();
             } else if (act == PulseAction::RedGraceHold) {
+                ++reel_release_frames;
                 // 保持红线抓帧期零按压不变量：仅在当前已按住时于单帧内走完当轮剩余宽限前冲，
                 // 随后立刻抬指并切入红线冷却，杜绝带按压进入下一次抓帧。
                 if (holding) {
@@ -540,6 +563,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     continue;
                 }
             } else if (act == PulseAction::ReleaseAndWait) {
+                ++reel_release_frames;
                 ensure_release();
                 if (pulser.in_red_mode() && pulser.safe_streak() == 0) {
                     const double remain_s = pulser.next_tap_at() - ctx.clock->now_s();
@@ -551,6 +575,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     }
                 }
             } else if (act == PulseAction::PulseTapNow) {
+                ++reel_hold_frames;
                 const double steady_pull_s = pulser.pulse_duration_s();
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
