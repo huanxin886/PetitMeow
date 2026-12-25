@@ -74,8 +74,9 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (now - last_raised_scan_t) >= 18.0 && (deadline - ctx.clock->now_s()) >= 5.0) {
         stick.release_move();
         detail::emit_info(ctx, "浅滩区域卡滞且深海视野不足，切平视视角左右扫海脱困……");
+        const bool require_turn_away = should_require_turn_on_shallow_stall_scan(side);
         const bool raised_ok = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side,
-                                                 coast_track_offset, seg_ai, /*require_turn=*/false,
+                                                 coast_track_offset, seg_ai, require_turn_away,
                                                  /*deep_confirm_min=*/0.025);
         last_raised_scan_t = ctx.clock->now_s();
         last_lost_scan_t = last_raised_scan_t;

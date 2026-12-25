@@ -256,6 +256,12 @@ GuardWalkStatus walk_coastal_guarded(
     const CoastalSegmenterAI* seg_ai = nullptr, bool require_deep_ocean_stop = false, double move_mag = 1.0,
     bool stop_on_inland_terrain = false, bool blind_bridge_terrain_guard = false,
     bool* out_hit_inland_terrain = nullptr);
+// Run 11 实机防回归：沿已知海侧推进却在低海面浅滩卡死（位移归零）时，切平视扫海必须强制转向（require_turn=true），
+// 防止抬头瞥见远处深海即零转身锁定原撞墙侧，白耗 15s 再次撞死在同一乱石死胡同。
+inline bool should_require_turn_on_shallow_stall_scan(OceanSide current_side) noexcept {
+    return current_side != OceanSide::None;
+}
+
 bool scan_360_in_place(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double deadline,
                        bool raised, OceanSide& out_side, double desired_offset_px = 165.0,
                        const CoastalSegmenterAI* seg_ai = nullptr, bool require_turn = false,

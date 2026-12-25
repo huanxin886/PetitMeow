@@ -3899,6 +3899,11 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 1, 10.10, 10.0));
     EXPECT_TRUE(should_trigger_coastal_live_aim_resegment(true, 1, 10.30, 10.0));
     EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 2, 11.0, 10.30));
+
+    // 7. 复现 Run 11 t=61s 浅滩卡滞平视扫海原向复卡：已知海侧卡死时必须强制转向脱困，未知海侧允许原地先锁岸。
+    EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Left));
+    EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Right));
+    EXPECT_FALSE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::None));
 }
 
 int main() {
