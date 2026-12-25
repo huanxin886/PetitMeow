@@ -274,6 +274,13 @@ void test_line_only_hook_skips_full_observe_on_control_frames() {
     CHECK(lo_snap.has_value() && lo_snap->route.status == petit::RouteStatus::Follow,
           "WoodcutHooks::custom_observe_line_only must follow straight white line");
     CHECK(lo_snap->route.station_side == 0, "line_only must not detect chop stations");
+
+    // 切换分割器清空白线场景缓存计数校验（#1584）
+    const auto clears_before = w_hooks.scene_cache_stats().clears;
+    w_hooks.set_line_segmenter(nullptr);
+    w_hooks.set_tile_segmenter(nullptr);
+    CHECK(w_hooks.scene_cache_stats().clears == clears_before + 2,
+          "switching line/tile segmenter must clear woodcut line scene cache");
 }
 
 void test_startup_recenter_near_branch_and_ortho_probe_rollback() {

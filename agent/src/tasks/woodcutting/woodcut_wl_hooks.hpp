@@ -14,6 +14,7 @@
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/woodcutting_tuning_profile.hpp"
+#include "woodcut_frame_cache.hpp"
 #include "woodcut_session_ops.hpp"
 
 namespace petit::nav {
@@ -29,6 +30,14 @@ public:
 
     [[nodiscard]] int done_count() const noexcept { return done_; }
     [[nodiscard]] int server_minute() const noexcept { return ops_.server_minute(); }
+
+    // 切换白线/砍树点分割器时立即清空两层帧场景缓存（#1584）。
+    void set_line_segmenter(const InlandSegmenterAI* inland_ai);
+    void set_tile_segmenter(const ChopTileSegmenterAI* chop_tile_ai);
+    void clear_scene_cache();
+    [[nodiscard]] const WoodcutLineSceneCacheStats& scene_cache_stats() const noexcept {
+        return scene_cache_.stats();
+    }
 
     WhiteLineHookResult on_pitch_locked(VirtualJoystick& joy) override;
     WhiteLineHookResult on_tick_begin() override;
@@ -102,7 +111,8 @@ private:
                                      bool* out_tile_ahead = nullptr,
                                      bool* out_has_opposite_pair = nullptr,
                                      bool* out_has_unmasked_row_cand = nullptr,
-                                     std::optional<ChopTileCandidate>* out_untrusted_ready = nullptr);
+                                     std::optional<ChopTileCandidate>* out_untrusted_ready = nullptr,
+                                     std::vector<ChopTileCandidate>* out_fresh_tiles = nullptr);
 
     std::optional<TrunkCandidate> detect_trunk(const ImageView& frame,
                                                const LineObservation& route,
@@ -169,12 +179,14 @@ private:
     std::optional<ChopTileCandidate> untrusted_ready_;
     bool tile_ahead_ = false;
     bool has_opposite_pair_ = false;
+    bool pending_harvest_blind_canopy_ = false;
     LineObservation pending_harvest_route_{};
     std::string last_fatal_reason_;
 
     // 纯只读兜底配置快照（严禁把 RAII TLS 作用域作为类成员，避免与对象生命周期/移动析构耦合）。
     std::shared_ptr<const WoodcuttingTuningProfile> fallback_profile_;
     perception::FramePerception frame_perception_{};
+    WoodcutLineSceneCache scene_cache_{4};
     ChopTileTrustTracker tile_tracker_{};
     ChopMemoryTracker chop_memory_{};
 };

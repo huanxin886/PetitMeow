@@ -17,6 +17,7 @@ namespace petit {
 
 inline constexpr int kFlowerMaxPlacementSide = 15;
 inline constexpr int kFlowerMaxPreviewRetries = 2;
+inline constexpr int kFlowerMaxTabRetries = 2;
 inline constexpr int kFlowerDragClearancePx = 100;
 inline constexpr int kFlowerDragSide = 60;
 inline constexpr int kFlowerDragTop = 50;

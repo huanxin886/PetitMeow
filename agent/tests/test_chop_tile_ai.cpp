@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../src/tasks/woodcutting/chop_tile_ai.hpp"
+#include "../src/tasks/woodcutting/woodcut_frame_cache.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/resource_resolver.hpp"
@@ -508,6 +509,103 @@ PETIT_TEST(UntrustedReadyTileConfirmDoesNotMutateTrustTracker) {
 
     mem.record(-90.0, -5.0);
     EXPECT_FALSE(confirm_untrusted_ready_tile(west_untrusted, {reseen, static_noise}, mem).has_value());
+}
+
+PETIT_TEST(WoodcutFrameCacheFifoClearAndLineSceneResetPr1584) {
+    using namespace petit;
+    using namespace petit::nav;
+
+    // 1. 全帧 CRC32 内容与上下文匹配（含非连续 stride 视图与单像素修改检测）
+    WoodcutFrameCache<int, int> cache(4);
+    Image full(10, 6, PixelFormat::Gray8, 0);
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 10; ++x) {
+            full.row(y)[x] = static_cast<std::uint8_t>((y * 10 + x) & 0xFF);
+        }
+    }
+    const ImageView sub_view = full.subview(Rect{1, 1, 6, 4}); // stride=10 != width=6
+    Image packed_copy = Image::from_view(sub_view);            // stride=6 == width=6
+    int seq = 0;
+    auto make_val = [&]() { return std::make_shared<int>(++seq); };
+
+    const auto r1 = cache.get_or_compute(sub_view, 1, make_val);
+    EXPECT_EQ(cache.get_or_compute(packed_copy.view(), 1, make_val).get(), r1.get());
+    EXPECT_TRUE(cache.get_or_compute(sub_view, 2, make_val).get() != r1.get());
+
+    // 修改单像素 -> 缓存未命中，重新计算
+    packed_copy.row(2)[3] ^= 1u;
+    EXPECT_TRUE(cache.get_or_compute(packed_copy.view(), 1, make_val).get() != r1.get());
+
+    // 2. FIFO 严格按插入顺序淘汰（命中不提升队首）
+    WoodcutFrameCache<int, int> fifo(2);
+    Image tiny(4, 4, PixelFormat::BGR24, 12);
+    const auto first = fifo.get_or_compute(tiny.view(), 1, make_val);
+    const auto second = fifo.get_or_compute(tiny.view(), 2, make_val);
+    EXPECT_EQ(fifo.get_or_compute(tiny.view(), 1, make_val).get(), first.get());
+    const auto latest = fifo.get_or_compute(tiny.view(), 3, make_val);
+    EXPECT_EQ(fifo.get_or_compute(tiny.view(), 2, make_val).get(), second.get());
+    EXPECT_TRUE(fifo.get_or_compute(tiny.view(), 1, make_val).get() != first.get());
+    fifo.clear();
+    EXPECT_TRUE(fifo.get_or_compute(tiny.view(), 3, make_val).get() != latest.get());
+
+    // 3. compute 执行中途触发 clear() 时，过时结果不得写回清空后的新缓存
+    WoodcutFrameCache<int, int> race_cache(1);
+    const auto stale = race_cache.get_or_compute(tiny.view(), 0, [&]() {
+        race_cache.clear();
+        return make_val();
+    });
+    EXPECT_TRUE(race_cache.get_or_compute(tiny.view(), 0, make_val).get() != stale.get());
+
+    // 4. WoodcutLineSceneCache 两层缓存共享（line_only -> full）与切换/还原分割器强制重建（#1584 + #777）
+    WoodcutLineSceneCache scene(4);
+    Image frame(64, 36, PixelFormat::BGR24, 24);
+    int line_calls = 0;
+    int tile_calls = 0;
+    auto run_line = [&]() {
+        return scene.get_or_compute_line(frame.view(), 64, 36, [&]() {
+            ++line_calls;
+            auto res = std::make_shared<InlandSegResult>();
+            res->white_line_px = 100;
+            return res;
+        });
+    };
+    auto run_tile = [&]() {
+        return scene.get_or_compute_tile(frame.view(), 64, 36, 0.50, 0.25, 0.45, [&]() {
+            ++tile_calls;
+            auto res = std::make_shared<ChopTileSegResult>();
+            res->tile_px = 42;
+            return res;
+        });
+    };
+
+    // line_only 先跑 1 次 line、0 次 tile；同帧升级 full 时 line 命中缓存不重算，tile 只算 1 次
+    const auto l1 = run_line();
+    EXPECT_EQ(line_calls, 1);
+    EXPECT_EQ(tile_calls, 0);
+    const auto l2 = run_line();
+    const auto t1 = run_tile();
+    EXPECT_EQ(l2.get(), l1.get());
+    EXPECT_EQ(line_calls, 1);
+    EXPECT_EQ(tile_calls, 1);
+    EXPECT_EQ(run_tile().get(), t1.get());
+    EXPECT_EQ(tile_calls, 1);
+
+    // 切换 line_segmenter 再还原为原 tag (0)：必须清空缓存并重建同一帧
+    scene.set_line_segmenter_tag(0x1234u);
+    scene.set_line_segmenter_tag(0u);
+    const auto l3 = run_line();
+    EXPECT_TRUE(l3.get() != l1.get());
+    EXPECT_EQ(line_calls, 2);
+
+    // 切换 tile_segmenter 再还原为原 tag (0)：同样清空白线与砖块两层场景缓存
+    scene.set_tile_segmenter_tag(0x5678u);
+    scene.set_tile_segmenter_tag(0u);
+    const auto l4 = run_line();
+    const auto t2 = run_tile();
+    EXPECT_TRUE(l4.get() != l3.get());
+    EXPECT_TRUE(t2.get() != t1.get());
+    EXPECT_EQ(line_calls, 3);
+    EXPECT_EQ(tile_calls, 2);
 }
 
 int main() {

@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -45,6 +46,10 @@ public:
 
     FlowerPlacementResult run(const JsonValue& params);
 
+    // 仅供离线单测校验页签切换等待与重试逻辑（不暴露到公共头文件）。
+    bool load_vision_from_resolver(const ResourceResolver& resolver, double sy = 1.0, double sx = 1.0);
+    Image open_flowers_for_test(Image frame, bool do_reset_heading = false);
+
 private:
     // --- 基础设备原语、菜单导航与主控编排（flower_placement_runner.cpp） ---
     void log(std::string_view msg) const;
@@ -60,7 +65,8 @@ private:
 
     Point wait_camera_icon(std::string_view name, const char* err);
     void reset_heading();
-    std::pair<std::string, Image> current_menu();
+    std::pair<std::string, Image> current_menu(std::span<const std::string_view> expected = {});
+    std::pair<std::string, Image> open_next_tab(const std::string& stage, Image frame);
     Image return_to_items(Image frame);
     Image open_flowers(Image frame, bool do_reset_heading = false);
     void check_bar(const Image& frame) const;

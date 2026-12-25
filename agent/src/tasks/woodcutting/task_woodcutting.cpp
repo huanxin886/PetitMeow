@@ -54,20 +54,27 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         return HarvestOutcome::Fatal;
     };
 
+    const bool blind_canopy_station = pending_harvest_blind_canopy_;
+    pending_harvest_blind_canopy_ = false;
     joy.release_all(TouchReleaseReason::Interact);
     if (!capture_settled(frame, 0.08, /*require_change=*/false)) {
         return fatal("停步后无法获取最新画面");
     }
     // capture_settled 原地覆写 frame：仅在停步复核 observe_internal 作用域内挂载 ScopedFramePerception，
     // 退出后立即解绑并 detach_frame()，防止后续 capture_settled 覆写 frame 时残留悬空视图。
-    const auto check = [&] {
+    LineObservation check = [&] {
         frame_perception_.reset_for_frame(frame.view(), ops_.next_frame_seq());
         perception::onnx::ScopedFramePerception harvest_fp_scope(frame_perception_, /*detach_on_exit=*/true);
         return observe_internal(frame.view(), cur_heading, /*returning=*/false);
     }();
-    // 修复 [H-08]：停步惯性微滑导致 Follow -> End 时，只要复核到有效沙土站点（含双侧对称站点）即视为复核通过。
+    // 修复 [H-08]：停步惯性微滑导致 Follow -> End 时，只要复核到有效沙土站点（含双侧对称站点）即视为复核通过；
+    // 对于已确认的树冠隐匿站点或晚露退步站点，停步复核白线有效但砖面仍被树冠遮挡时保留估算进站位（#762/#777）。
     const bool check_status_ok =
         (check.status == RouteStatus::Follow || check.status == RouteStatus::End);
+    if (check_status_ok && check.station_side == 0 && blind_canopy_station && route.station_side != 0) {
+        check.station_side = route.station_side;
+        check.station = route.station;
+    }
     if (!check_status_ok || check.station_side == 0) {
         petit::detail::emit_info(ctx_, "白线砍树：停步复核未确认沙土站点，按误停跳过继续巡走");
         return HarvestOutcome::SkippedStation;

@@ -27,6 +27,32 @@ using flower_detail::load_npy_gray8;
 using flower_detail::mask_mean_u8;
 using flower_detail::sorted_component_rects;
 
+constexpr Rect kFlowerTabRoi{25, 536, 495 - 25, 610 - 536};
+
+// 菜单下划线与选中圆盘在切换过渡时会淡化，用通道差区分淡黄色与明亮雪地/草地（#1508）。
+Image tab_yellow_mask(const ImageView& area) {
+    if (area.empty() || area.channels() < 3) return {};
+    Image mask(area.width(), area.height(), PixelFormat::Gray8, 0);
+    const int ch = area.channels();
+    for (int y = 0; y < area.height(); ++y) {
+        const std::uint8_t* row = area.row(y);
+        std::uint8_t* dst = mask.row(y);
+        for (int x = 0; x < area.width(); ++x) {
+            const std::uint8_t b = row[x * ch + 0];
+            const std::uint8_t g = row[x * ch + 1];
+            const std::uint8_t r = row[x * ch + 2];
+            if (b >= 50 && b <= 170 &&
+                g >= 170 &&
+                r >= 185 &&
+                (static_cast<int>(g) - static_cast<int>(b)) >= 60 &&
+                r >= g) {
+                dst[x] = 255;
+            }
+        }
+    }
+    return mask;
+}
+
 void compute_tile_feature(const ImageView& tile32, float* out_feat, float& out_energy) {
     // [3:26, 4:28] -> 23 rows x 24 cols x 3 channels = 1656 floats
     float energy = 0.0f;
@@ -193,43 +219,77 @@ std::optional<Point> FlowerVision::button(const ImageView& frame, std::string_vi
     }
 
     Rect r{};
-    if (name == "plant") r = Rect{410, 472, 1100 - 410, 590 - 472};
-    else if (name == "flower") r = Rect{25, 536, 495 - 25, 610 - 536};
-    else if (name == "ten") r = Rect{1070, 75, 1210 - 1070, 200 - 75};
-    else if (name == "selector") r = Rect{1160, 75, 1275 - 1160, 200 - 75};
-    else return std::nullopt;
+    if (name == "plant") {
+        r = Rect{410, 472, 1100 - 410, 590 - 472};
+    } else if (name == "flower") {
+        r = kFlowerTabRoi;
+    } else if (name == "ten") {
+        const int x2 = 1280 - static_cast<int>(std::lround(70.0 * sx_));
+        if (x2 <= 1070) return std::nullopt;
+        r = Rect{1070, 75, x2 - 1070, 200 - 75};
+    } else if (name == "selector") {
+        r = Rect{1160, 75, 1275 - 1160, 200 - 75};
+    } else {
+        return std::nullopt;
+    }
 
     const ImageView roi = frame.subview(r);
     if (roi.empty()) return std::nullopt;
 
-    if (name == "flower") {
-        const Image dark = in_range_bgr(roi, {30, 50, 67}, {75, 92, 112});
-        const Image yellow = in_range_bgr(roi, {50, 190, 215}, {150, 255, 255});
-        for (const auto& box : sorted_component_rects(yellow.view())) {
-            if (static_cast<double>(box.w) >= 39.0 * sx_ && static_cast<double>(box.w) <= 56.0 * sx_ &&
-                static_cast<double>(box.h) >= 39.0 * sy_ && static_cast<double>(box.h) <= 56.0 * sy_) {
-                const ImageView dark_roi = dark.subview(box);
-                if (auto p = match_ui(dark_roi, name)) {
-                    return Point{r.x + box.x + p->x, r.y + box.y + p->y};
+    const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
+    auto p = match_ui(mask.view(), name);
+    if (!p) {
+        // 雪地背景也会落入白字阈值区间，改在高光通道上比对字形对比度，并保留 B>=160 下限以排除金色元素（#1508）。
+        const Image gray = to_gray8(roi);
+        Image highlights(roi.width(), roi.height(), PixelFormat::Gray8, 0);
+        const int ch = roi.channels();
+        for (int y = 0; y < roi.height(); ++y) {
+            const std::uint8_t* src_row = roi.row(y);
+            const std::uint8_t* gray_row = gray.row(y);
+            std::uint8_t* dst_row = highlights.row(y);
+            for (int x = 0; x < roi.width(); ++x) {
+                if (src_row[x * ch] >= 160) {
+                    const int gv = static_cast<int>(gray_row[x]);
+                    dst_row[x] = static_cast<std::uint8_t>(gv > 190 ? (gv - 190) : 0);
                 }
             }
         }
+        p = match_ui(highlights.view(), name);
     }
-
-    const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
-    if (auto p = match_ui(mask.view(), name)) {
+    if (p) {
         return Point{r.x + p->x, r.y + p->y};
     }
     return std::nullopt;
 }
 
 bool FlowerVision::flowers_open(const ImageView& frame) const {
-    const auto pos = button(frame, "flower");
-    if (!pos) return false;
-    const ImageView area = frame.subview(Rect{pos->x - 18, pos->y - 18, 36, 36});
-    if (area.empty()) return false;
-    const Image yellow = in_range_bgr(area, {50, 190, 215}, {150, 255, 255});
-    return mask_mean_u8(yellow.view()) > 95.0;
+    if (!loaded_ || frame.empty() || frame.channels() < 3) return false;
+    // 只有选中状态的花卉栏才是黄底深色花形；暖色地面上的未选中白花仍属于待点击按钮（#1508）。
+    const ImageView roi = frame.subview(kFlowerTabRoi);
+    if (roi.empty()) return false;
+    const Image yellow = tab_yellow_mask(roi);
+    for (const auto& box : sorted_component_rects(yellow.view())) {
+        if (static_cast<double>(box.w) < 39.0 * sx_ || static_cast<double>(box.w) > 56.0 * sx_ ||
+            static_cast<double>(box.h) < 39.0 * sy_ || static_cast<double>(box.h) > 56.0 * sy_) {
+            continue;
+        }
+        if (mask_mean_u8(yellow.subview(box)) <= 95.0) {
+            continue;
+        }
+        const Image gray = to_gray8(roi.subview(box));
+        Image glyph(gray.width(), gray.height(), PixelFormat::Gray8, 0);
+        for (int y = 0; y < gray.height(); ++y) {
+            const std::uint8_t* sr = gray.row(y);
+            std::uint8_t* dr = glyph.row(y);
+            for (int x = 0; x < gray.width(); ++x) {
+                dr[x] = static_cast<std::uint8_t>(255u - sr[x]);
+            }
+        }
+        if (match_ui(glyph.view(), "flower").has_value()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::optional<std::string> FlowerVision::menu_stage(const ImageView& frame) const {
@@ -240,12 +300,13 @@ std::optional<std::string> FlowerVision::menu_stage(const ImageView& frame) cons
     if (y2 <= y1) return std::nullopt;
     const ImageView underline = frame.subview(Rect{plant->x - 13, y1, 26, y2 - y1});
     if (underline.empty()) return std::nullopt;
-    const Image yellow = in_range_bgr(underline, {50, 190, 215}, {150, 255, 255});
-    if (mask_mean_u8(yellow.view()) < 65.0) {
+    if (mask_mean_u8(tab_yellow_mask(underline).view()) < 65.0) {
         return std::string("items");
     }
-    if (!button(frame, "flower")) return std::nullopt;
-    return flowers_open(frame) ? std::string("flowers") : std::string("plants");
+    if (flowers_open(frame)) {
+        return std::string("flowers");
+    }
+    return button(frame, "flower").has_value() ? std::optional<std::string>("plants") : std::nullopt;
 }
 
 bool FlowerVision::selector_open(const ImageView& frame, Point pt) const {

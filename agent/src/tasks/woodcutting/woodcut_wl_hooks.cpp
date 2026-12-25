@@ -36,9 +36,25 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
       step_budget_no_tree_(cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0) {
     tile_tracker_.reset();
     chop_memory_.clear();
+    scene_cache_.set_line_segmenter_tag(reinterpret_cast<std::uintptr_t>(inland_ai_));
+    scene_cache_.set_tile_segmenter_tag(reinterpret_cast<std::uintptr_t>(chop_tile_ai_));
     if (!has_active_woodcutting_profile() && ctx_.resolver != nullptr) {
         fallback_profile_ = load_woodcutting_tuning_profile(ctx_.resolver);
     }
+}
+
+void WoodcutHooks::set_line_segmenter(const InlandSegmenterAI* inland_ai) {
+    inland_ai_ = inland_ai;
+    scene_cache_.set_line_segmenter_tag(reinterpret_cast<std::uintptr_t>(inland_ai_));
+}
+
+void WoodcutHooks::set_tile_segmenter(const ChopTileSegmenterAI* chop_tile_ai) {
+    chop_tile_ai_ = chop_tile_ai;
+    scene_cache_.set_tile_segmenter_tag(reinterpret_cast<std::uintptr_t>(chop_tile_ai_));
+}
+
+void WoodcutHooks::clear_scene_cache() {
+    scene_cache_.clear();
 }
 
 WoodcutHooks::StepStopKind WoodcutHooks::advance_and_check_steps() noexcept {
@@ -140,11 +156,13 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                                                bool* out_tile_ahead,
                                                bool* out_has_opposite_pair,
                                                bool* out_has_unmasked_row_cand,
-                                               std::optional<ChopTileCandidate>* out_untrusted_ready) {
+                                               std::optional<ChopTileCandidate>* out_untrusted_ready,
+                                               std::vector<ChopTileCandidate>* out_fresh_tiles) {
     if (out_tile_ahead != nullptr) *out_tile_ahead = false;
     if (out_has_opposite_pair != nullptr) *out_has_opposite_pair = false;
     if (out_has_unmasked_row_cand != nullptr) *out_has_unmasked_row_cand = false;
     if (out_untrusted_ready != nullptr) out_untrusted_ready->reset();
+    if (out_fresh_tiles != nullptr) out_fresh_tiles->clear();
     // 优先复用外层单帧入口（如 WhiteLineNavigator / on_startup_align / harvest）已绑定的同帧缓存，
     // 消除同帧多角度探测时的重复 reset_for_frame；未绑定时就地兜底绑定以共享 chop_tile_seg + inland_seg 缩放。
     std::optional<perception::onnx::ScopedFramePerception> local_fp_scope;
@@ -154,70 +172,94 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
     }
 
     const int minute = server_minute();
-    std::optional<ChopTileSegResult> tile_seg;
-    // 非找树控制帧（如离开刚砍站点/回线重居中）跳过 chop_tile_seg 推理以降低 CPU 耗时（对齐上游 #777）。
-    if (include_tiles && !returning && chop_tile_ai_ != nullptr && chop_tile_ai_->ready()) {
-        tile_seg = chop_tile_ai_->segment(
+    // 第一层白线分割缓存（#1584 + #777）：同帧 line_only -> full 升级与起步四向探测共享结果，零重复推理。
+    std::shared_ptr<const InlandSegResult> inland_seg;
+    if (inland_ai_ != nullptr) {
+        inland_seg = scene_cache_.get_or_compute_line(
+            frame, frame.width(), frame.height(), [&]() -> std::shared_ptr<const InlandSegResult> {
+                if (auto seg = inland_ai_->segment(frame, frame.width(), frame.height());
+                    seg.has_value() && !seg->white_line_mask.empty()) {
+                    return std::make_shared<InlandSegResult>(std::move(*seg));
+                }
+                return nullptr;
+            });
+    }
+
+    // 第二层砍树点分割缓存（#1584 + #777）：控制帧跳过推理，且当 AI 白线掩膜全空（非白线画面）时跳过推理。
+    const bool has_white_line_for_tiles =
+        (inland_ai_ == nullptr) || (inland_seg != nullptr && inland_seg->white_line_px > 0);
+    std::shared_ptr<const ChopTileSegResult> tile_seg;
+    if (include_tiles && !returning && has_white_line_for_tiles &&
+        chop_tile_ai_ != nullptr && chop_tile_ai_->ready()) {
+        tile_seg = scene_cache_.get_or_compute_tile(
             frame, frame.width(), frame.height(),
             ChopTileSegmenterAI::kDefaultTileThr,
+            ChopTileSegmenterAI::kDefaultGrowThr,
             ChopTileSegmenterAI::kDefaultSoilThr,
-            /*mask_hud_and_player=*/true,
-            ctx_.mapper,
-            ChopTileSegmenterAI::kDefaultGrowThr);
+            [&]() -> std::shared_ptr<const ChopTileSegResult> {
+                if (auto seg = chop_tile_ai_->segment(
+                        frame, frame.width(), frame.height(),
+                        ChopTileSegmenterAI::kDefaultTileThr,
+                        ChopTileSegmenterAI::kDefaultSoilThr,
+                        /*mask_hud_and_player=*/true,
+                        ctx_.mapper,
+                        ChopTileSegmenterAI::kDefaultGrowThr);
+                    seg.has_value() && !seg->tile_mask.empty()) {
+                    return std::make_shared<ChopTileSegResult>(std::move(*seg));
+                }
+                return nullptr;
+            });
     }
-    const bool use_ai_tiles = tile_seg.has_value() && !tile_seg->tile_mask.empty();
+    const bool use_ai_tiles = (tile_seg != nullptr && !tile_seg->tile_mask.empty());
 
     LineObservation obs{};
     bool observed = false;
-    Image ai_wl_mask;
-    if (inland_ai_ != nullptr) {
-        if (auto seg = inland_ai_->segment(frame, frame.width(), frame.height());
-            seg.has_value() && !seg->white_line_mask.empty()) {
-            ai_wl_mask = seg->white_line_mask.clone();
-            obs = observe_route(frame,
-                                *ctx_.mapper,
-                                query_heading,
-                                "white_line",
-                                {},
-                                minute,
-                                cfg_.sunrise,
-                                cfg_.sunset,
-                                /*wood_stations=*/include_tiles && !use_ai_tiles,
-                                returning,
-                                seg->white_line_mask.view(),
-                                seg->water_mask_small.view(),
-                                seg->soil_mask.view(),
-                                /*prefer_neural_white_line=*/true);
-            if (obs.status == RouteStatus::Lost) {
-                const auto fallback_obs = observe_route(frame,
-                                                        *ctx_.mapper,
-                                                        query_heading,
-                                                        "white_line",
-                                                        {},
-                                                        minute,
-                                                        cfg_.sunrise,
-                                                        cfg_.sunset,
-                                                        /*wood_stations=*/include_tiles && !use_ai_tiles,
-                                                        returning,
-                                                        seg->white_line_mask.view(),
-                                                        seg->water_mask_small.view(),
-                                                        seg->soil_mask.view(),
-                                                        /*prefer_neural_white_line=*/false);
-                if (fallback_obs.status == RouteStatus::Follow || fallback_obs.status == RouteStatus::End) {
-                    obs = fallback_obs;
-                }
+    ImageView ai_wl_view{};
+    if (inland_seg != nullptr && !inland_seg->white_line_mask.empty()) {
+        ai_wl_view = inland_seg->white_line_mask.view();
+        obs = observe_route(frame,
+                            *ctx_.mapper,
+                            query_heading,
+                            "white_line",
+                            {},
+                            minute,
+                            cfg_.sunrise,
+                            cfg_.sunset,
+                            /*wood_stations=*/include_tiles && !use_ai_tiles,
+                            returning,
+                            inland_seg->white_line_mask.view(),
+                            inland_seg->water_mask_small.view(),
+                            inland_seg->soil_mask.view(),
+                            /*prefer_neural_white_line=*/true);
+        if (obs.status == RouteStatus::Lost) {
+            const auto fallback_obs = observe_route(frame,
+                                                    *ctx_.mapper,
+                                                    query_heading,
+                                                    "white_line",
+                                                    {},
+                                                    minute,
+                                                    cfg_.sunrise,
+                                                    cfg_.sunset,
+                                                    /*wood_stations=*/include_tiles && !use_ai_tiles,
+                                                    returning,
+                                                    inland_seg->white_line_mask.view(),
+                                                    inland_seg->water_mask_small.view(),
+                                                    inland_seg->soil_mask.view(),
+                                                    /*prefer_neural_white_line=*/false);
+            if (fallback_obs.status == RouteStatus::Follow || fallback_obs.status == RouteStatus::End) {
+                obs = fallback_obs;
             }
-            if (out_recovery_wl != nullptr &&
-                (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End)) {
-                *out_recovery_wl = fuse_inland_white_line_mask(frame,
-                                                               seg->white_line_mask.view(),
-                                                               seg->water_mask_small.view(),
-                                                               ctx_.mapper,
-                                                               /*include_soil_sandwich=*/true,
-                                                               seg->soil_mask.view());
-            }
-            observed = true;
         }
+        if (out_recovery_wl != nullptr &&
+            (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End)) {
+            *out_recovery_wl = fuse_inland_white_line_mask(frame,
+                                                           inland_seg->white_line_mask.view(),
+                                                           inland_seg->water_mask_small.view(),
+                                                           ctx_.mapper,
+                                                           /*include_soil_sandwich=*/true,
+                                                           inland_seg->soil_mask.view());
+        }
+        observed = true;
     }
     if (!observed) {
         obs = observe_route(frame,
@@ -266,6 +308,9 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
         const auto raw_fresh = extract_chop_tile_candidates(
             tile_seg->tile_mask.view(), obs.feet, obs.heading, scale_, /*using_ai=*/true);
         const auto fresh = chop_memory_.absorb_and_filter(raw_fresh, 0.0);
+        if (out_fresh_tiles != nullptr) {
+            *out_fresh_tiles = fresh;
+        }
         auto trusted = tile_tracker_.update_and_filter(
             fresh, 0.0, 0.0, chop_cfg.task_ai_trust_area_px_720);
         auto filter_masked = [&](std::vector<ChopTileCandidate>& list) {
@@ -328,6 +373,16 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                         break;
                     }
                 }
+                if (!*out_tile_ahead) {
+                    // 曾连续看到但当前暂时钻入树冠下、即将到达脚下行的站点也触发慢步减速，防止高速冲过（#777）。
+                    for (const auto& s : tile_tracker_.tracked_tiles()) {
+                        if (s.misses > 0 && s.hits >= chop_cfg.seen_tile_min_hits &&
+                            s.pred_along_720 > ready_along_tol_720 && s.pred_along_720 <= 170.0) {
+                            *out_tile_ahead = true;
+                            break;
+                        }
+                    }
+                }
             }
             if (out_behind_reveal != nullptr) {
                 bool has_behind_cand = false;
@@ -340,7 +395,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                 double behind_px_720 = 0.0;
                 if (has_behind_cand) {
                     Image cv_wl;
-                    ImageView wl_v = ai_wl_mask.view();
+                    ImageView wl_v = ai_wl_view;
                     if (wl_v.empty()) {
                         cv_wl = extract_soil_sandwich_white_line(frame, {}, ctx_.mapper);
                         wl_v = cv_wl.view();
@@ -491,11 +546,22 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
             return {HookDecision::SkipStep, ""};
         }
         if (Image confirm_frame = capture(); !confirm_frame.empty()) {
-            const auto seg = chop_tile_ai_->segment(
+            const auto seg = scene_cache_.get_or_compute_tile(
                 confirm_frame.view(), confirm_frame.width(), confirm_frame.height(),
-                ChopTileSegmenterAI::kDefaultTileThr, ChopTileSegmenterAI::kDefaultSoilThr,
-                /*mask_hud_and_player=*/true, ctx_.mapper, ChopTileSegmenterAI::kDefaultGrowThr);
-            if (seg.has_value() && !seg->tile_mask.empty()) {
+                ChopTileSegmenterAI::kDefaultTileThr,
+                ChopTileSegmenterAI::kDefaultGrowThr,
+                ChopTileSegmenterAI::kDefaultSoilThr,
+                [&]() -> std::shared_ptr<const ChopTileSegResult> {
+                    if (auto r = chop_tile_ai_->segment(
+                            confirm_frame.view(), confirm_frame.width(), confirm_frame.height(),
+                            ChopTileSegmenterAI::kDefaultTileThr, ChopTileSegmenterAI::kDefaultSoilThr,
+                            /*mask_hud_and_player=*/true, ctx_.mapper, ChopTileSegmenterAI::kDefaultGrowThr);
+                        r.has_value() && !r->tile_mask.empty()) {
+                        return std::make_shared<ChopTileSegResult>(std::move(*r));
+                    }
+                    return nullptr;
+                });
+            if (seg != nullptr && !seg->tile_mask.empty()) {
                 const auto confirm_fresh = extract_chop_tile_candidates(
                     seg->tile_mask.view(), route.feet, route.heading, scale_, /*using_ai=*/true);
                 if (const auto confirmed = confirm_untrusted_ready_tile(cand, confirm_fresh, chop_memory_);
@@ -503,6 +569,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
                     frame = std::move(confirm_frame);
                     still_ = 0;
                     low_texture_steps_ = 0;
+                    pending_harvest_blind_canopy_ = false;
                     pending_harvest_route_ = route;
                     pending_harvest_route_.station_side = confirmed->side;
                     pending_harvest_route_.station = confirmed->center;
@@ -520,6 +587,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
         if (hidden.has_value()) {
             still_ = 0;
             low_texture_steps_ = 0;
+            pending_harvest_blind_canopy_ = true;
             pending_harvest_route_ = route;
             pending_harvest_route_.station_side = hidden->side;
             pending_harvest_route_.station = hidden->center;
@@ -551,10 +619,59 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
             // 仅在后退真正执行且未停机时预登记同排对侧完整砖（必须在 shift 之前，以对齐退步前坐标）。
             const bool promoted_behind_twin =
                 promote_behind_reveal_twins(last_fresh_tiles_, behind_reveal_, last_behind_ctx_, tile_tracker_) > 0;
-            chop_memory_.shift(0.0, -expect_back_px);
-            tile_tracker_.shift(0.0, -expect_back_px);
-            leg_pos_px_720_ = std::max(0.0, leg_pos_px_720_ - expect_back_px);
             if (Image settled = capture(); !settled.empty()) {
+                // 先在 settled 帧上读取白线位置与实时砍树砖（结果进入 scene_cache_，后续完整观测零重复推理），
+                // 用实测回退位移与横向漂移精确修正记忆与追踪器，并在砖再次钻回树冠下时按估算坐标进站（#777）。
+                const double expect_dy = behind_reveal_.back_dist_720 - expect_back_px;
+                const auto line_probe = observe_internal(
+                    settled.view(), observed_heading_, /*returning=*/false, nullptr, /*include_tiles=*/false);
+                const bool line_valid =
+                    (line_probe.status == RouteStatus::Follow || line_probe.status == RouteStatus::End);
+                double rail_shift_back = 0.0;
+                if (line_valid && (route.status == RouteStatus::Follow || route.status == RouteStatus::End)) {
+                    rail_shift_back = std::clamp(
+                        static_cast<double>(line_probe.nearest.x - route.nearest.x) / std::max(0.25, scale_),
+                        -150.0, 150.0);
+                }
+
+                double actual_back_px = expect_back_px;
+                if (line_valid && chop_tile_ai_ != nullptr && chop_tile_ai_->ready()) {
+                    const auto settled_tile = scene_cache_.get_or_compute_tile(
+                        settled.view(), settled.width(), settled.height(),
+                        ChopTileSegmenterAI::kDefaultTileThr,
+                        ChopTileSegmenterAI::kDefaultGrowThr,
+                        ChopTileSegmenterAI::kDefaultSoilThr,
+                        [&]() -> std::shared_ptr<const ChopTileSegResult> {
+                            if (auto r = chop_tile_ai_->segment(
+                                    settled.view(), settled.width(), settled.height(),
+                                    ChopTileSegmenterAI::kDefaultTileThr, ChopTileSegmenterAI::kDefaultSoilThr,
+                                    /*mask_hud_and_player=*/true, ctx_.mapper, ChopTileSegmenterAI::kDefaultGrowThr);
+                                r.has_value() && !r->tile_mask.empty()) {
+                                return std::make_shared<ChopTileSegResult>(std::move(*r));
+                            }
+                            return nullptr;
+                        });
+                    if (settled_tile != nullptr && !settled_tile->tile_mask.empty()) {
+                        const auto live_tiles = extract_chop_tile_candidates(
+                            settled_tile->tile_mask.view(), line_probe.feet, line_probe.heading, scale_,
+                            /*using_ai=*/true);
+                        double best_err = 65.0;
+                        for (const auto& t : live_tiles) {
+                            if (t.side != behind_reveal_.side) continue;
+                            const double t_dy = -t.along_720;
+                            const double err = std::abs(t_dy - expect_dy);
+                            if (err <= best_err) {
+                                best_err = err;
+                                actual_back_px = behind_reveal_.back_dist_720 - t_dy;
+                            }
+                        }
+                    }
+                }
+
+                chop_memory_.shift(rail_shift_back, -actual_back_px);
+                tile_tracker_.shift(rail_shift_back, -actual_back_px);
+                leg_pos_px_720_ = std::max(0.0, leg_pos_px_720_ - actual_back_px);
+
                 bool reobs_has_opposite_pair = false;
                 const auto reobs = observe_internal(
                     settled.view(),
@@ -565,16 +682,41 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
                     /*out_behind_reveal=*/nullptr,
                     /*out_tile_ahead=*/nullptr,
                     &reobs_has_opposite_pair);
-                if ((reobs.status == RouteStatus::Follow || reobs.status == RouteStatus::End) &&
-                    reobs.station_side != 0) {
+                if (reobs.status == RouteStatus::Follow || reobs.status == RouteStatus::End) {
+                    if (reobs.station_side != 0) {
+                        frame = std::move(settled);
+                        still_ = 0;
+                        low_texture_steps_ = 0;
+                        has_opposite_pair_ = reobs_has_opposite_pair || promoted_behind_twin;
+                        pending_harvest_blind_canopy_ = false;
+                        pending_harvest_route_ = reobs;
+                        return {HookDecision::PauseAndAct, ""};
+                    }
+                    // 退回脚下行后若目标砖再次钻入密集树冠遮挡，按修正后的估算坐标盲进站补砍（对齐上游 #762/#777）。
+                    const double ux = std::cos(reobs.heading);
+                    const double uy = std::sin(reobs.heading);
+                    const double est_across = behind_reveal_.across_720 + rail_shift_back;
+                    const double est_along = -expect_dy;
+                    const double est_dx = (ux * est_along - uy * est_across) * scale_;
+                    const double est_dy = (uy * est_along + ux * est_across) * scale_;
                     frame = std::move(settled);
                     still_ = 0;
                     low_texture_steps_ = 0;
-                    has_opposite_pair_ = reobs_has_opposite_pair || promoted_behind_twin;
+                    has_opposite_pair_ = promoted_behind_twin;
+                    pending_harvest_blind_canopy_ = true;
                     pending_harvest_route_ = reobs;
+                    pending_harvest_route_.station_side = behind_reveal_.side;
+                    pending_harvest_route_.station = {
+                        static_cast<int>(std::lround(static_cast<double>(reobs.feet.x) + est_dx)),
+                        static_cast<int>(std::lround(static_cast<double>(reobs.feet.y) + est_dy)),
+                    };
                     return {HookDecision::PauseAndAct, ""};
                 }
+                return {HookDecision::SkipStep, ""};
             }
+            chop_memory_.shift(0.0, -expect_back_px);
+            tile_tracker_.shift(0.0, -expect_back_px);
+            leg_pos_px_720_ = std::max(0.0, leg_pos_px_720_ - expect_back_px);
             return {HookDecision::SkipStep, ""};
         }
     }
@@ -582,6 +724,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
     if (route.station_side && !leaving_) {
         still_ = 0;
         low_texture_steps_ = 0;
+        pending_harvest_blind_canopy_ = false;
         pending_harvest_route_ = route;
         return {HookDecision::PauseAndAct, ""};
     }

@@ -10,12 +10,16 @@
 #include <string>
 #include <vector>
 
+#include "petit/coord_mapper.hpp"
 #include "petit/flower_placement.hpp"
 #include "petit/flower_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
+#include "petit/touch_guard.hpp"
+#include "perception/flower/flower_internal.hpp"
+#include "tasks/flower/flower_placement_internal.hpp"
 
 namespace {
 
@@ -365,6 +369,367 @@ void test_checkpoint_resume_and_guardrails() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void draw_filled_ellipse_bgr(petit::Image& img,
+                             petit::Point center,
+                             int rx,
+                             int ry,
+                             std::uint8_t b,
+                             std::uint8_t g,
+                             std::uint8_t r) {
+    if (rx <= 0 || ry <= 0) return;
+    const double inv_rx2 = 1.0 / static_cast<double>(rx * rx);
+    const double inv_ry2 = 1.0 / static_cast<double>(ry * ry);
+    for (int dy = -ry; dy <= ry; ++dy) {
+        const int py = center.y + dy;
+        if (py < 0 || py >= img.height()) continue;
+        for (int dx = -rx; dx <= rx; ++dx) {
+            const int px = center.x + dx;
+            if (px < 0 || px >= img.width()) continue;
+            if (static_cast<double>(dx * dx) * inv_rx2 + static_cast<double>(dy * dy) * inv_ry2 <= 1.0) {
+                img.set_bgr(px, py, b, g, r);
+            }
+        }
+    }
+}
+
+void draw_ui_glyph(petit::Image& frame,
+                   const petit::Image& tpl_gray,
+                   petit::Point center,
+                   std::array<std::uint8_t, 3> ink,
+                   std::optional<std::array<std::uint8_t, 3>> bg = std::nullopt) {
+    const int w = tpl_gray.width();
+    const int h = tpl_gray.height();
+    const int x0 = center.x - w / 2;
+    const int y0 = center.y - h / 2;
+    for (int y = 0; y < h; ++y) {
+        const int py = y0 + y;
+        if (py < 0 || py >= frame.height()) continue;
+        const std::uint8_t* trow = tpl_gray.row(y);
+        for (int x = 0; x < w; ++x) {
+            const int px = x0 + x;
+            if (px < 0 || px >= frame.width()) continue;
+            if (bg.has_value()) {
+                frame.set_bgr(px, py, (*bg)[0], (*bg)[1], (*bg)[2]);
+            }
+            if (trow[x] > 127u) {
+                frame.set_bgr(px, py, ink[0], ink[1], ink[2]);
+            }
+        }
+    }
+}
+
+petit::Image scale_brightness_bgr(const petit::Image& src, double alpha, double beta) {
+    petit::Image out(src.width(), src.height(), petit::PixelFormat::BGR24);
+    for (int y = 0; y < src.height(); ++y) {
+        const std::uint8_t* sr = src.row(y);
+        std::uint8_t* dr = out.row(y);
+        for (int x = 0; x < src.width() * 3; ++x) {
+            const int v = static_cast<int>(std::lround(static_cast<double>(sr[x]) * alpha + beta));
+            dr[x] = static_cast<std::uint8_t>(std::clamp(v, 0, 255));
+        }
+    }
+    return out;
+}
+
+void test_snow_menu_contrast_and_yellow_dark_flower_pr1508() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto ui_dir = res_root / "data" / "flower_ui";
+    const auto tpl_plant = petit::flower_detail::load_npy_gray8(ui_dir / "plant.npy");
+    const auto tpl_flower = petit::flower_detail::load_npy_gray8(ui_dir / "flower.npy");
+    const auto tpl_ten = petit::flower_detail::load_npy_gray8(ui_dir / "ten.npy");
+    const auto tpl_selector = petit::flower_detail::load_npy_gray8(ui_dir / "selector.npy");
+    CHECK(tpl_plant.has_value() && tpl_flower.has_value() && tpl_ten.has_value() && tpl_selector.has_value());
+    if (!tpl_plant || !tpl_flower || !tpl_ten || !tpl_selector) return;
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+
+    // 原生 1280x720 雪地背景：雪地本身与文字都会通过原有白字阈值。
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24);
+    frame.fill_bgr(202, 218, 223);
+    const petit::Point plant{797, 720 - 203};
+    const petit::Point flower{265, 720 - 142};
+    const petit::Point ten{1280 - 110, 131};
+    const petit::Point selector{1280 - 50, 131};
+    const std::array<std::uint8_t, 3> white_ink{217, 250, 255};
+    const std::array<std::uint8_t, 3> dark_ink{50, 71, 90};
+
+    draw_ui_glyph(frame, *tpl_selector, selector, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    CHECK(!vision.menu_stage(frame.view()).has_value());
+    CHECK(!vision.button(frame.view(), "flower").has_value());
+    CHECK(!vision.button(frame.view(), "ten").has_value());
+
+    draw_ui_glyph(frame, *tpl_plant, plant, white_ink);
+    draw_ui_glyph(frame, *tpl_ten, ten, white_ink);
+    const auto p_plant = vision.button(frame.view(), "plant");
+    const auto p_ten = vision.button(frame.view(), "ten");
+    CHECK(p_plant.has_value() && std::abs(p_plant->x - plant.x) <= 1 && std::abs(p_plant->y - plant.y) <= 1);
+    CHECK(p_ten.has_value() && std::abs(p_ten->x - ten.x) <= 1 && std::abs(p_ten->y - ten.y) <= 1);
+    CHECK(vision.menu_stage(frame.view()) == std::optional<std::string>("items"));
+
+    // 植物下划线亮黄 + 左侧其他子分类黄色选中圆盘，但尚未画出花卉按钮 -> 仍不可误判。
+    frame.fill_rect_bgr(petit::Rect{plant.x - 18, plant.y + 15, 36, 6}, 95, 231, 255);
+    draw_filled_ellipse_bgr(frame, petit::Point{63, flower.y}, 24, 24, 95, 231, 255);
+    draw_filled_ellipse_bgr(frame, petit::Point{63, flower.y}, 9, 9, 50, 71, 90);
+    CHECK(!vision.menu_stage(frame.view()).has_value());
+
+    // 画出白色未选中花卉图标 -> 识别为 plants（含淡白雾化画面）。
+    draw_ui_glyph(frame, *tpl_flower, flower, white_ink);
+    const auto p_flower = vision.button(frame.view(), "flower");
+    CHECK(p_flower.has_value() && std::abs(p_flower->x - flower.x) <= 1 && std::abs(p_flower->y - flower.y) <= 1);
+    CHECK(vision.menu_stage(frame.view()) == std::optional<std::string>("plants"));
+    CHECK(vision.menu_stage(scale_brightness_bgr(frame, 0.65, 90.0).view()) == std::optional<std::string>("plants"));
+
+    // 暖色地面落在白花背后：不得误判为花卉栏已选中。
+    draw_filled_ellipse_bgr(frame, flower, 24, 24, 110, 180, 190);
+    draw_ui_glyph(frame, *tpl_flower, flower, white_ink);
+    CHECK(vision.button(frame.view(), "flower").has_value());
+    CHECK(!vision.flowers_open(frame.view()));
+    CHECK(vision.menu_stage(frame.view()) == std::optional<std::string>("plants"));
+
+    // 真正选中花卉栏：黄底圆盘 + 深色花形。
+    draw_filled_ellipse_bgr(frame, flower, 24, 24, 95, 231, 255);
+    draw_ui_glyph(frame, *tpl_flower, flower, dark_ink);
+    CHECK(vision.flowers_open(frame.view()));
+    CHECK(vision.menu_stage(frame.view()) == std::optional<std::string>("flowers"));
+    CHECK(vision.menu_stage(scale_brightness_bgr(frame, 0.65, 90.0).view()) == std::optional<std::string>("flowers"));
+
+    // 收回花卡后的淡入过渡态（褪色黄下划线与褪色黄盘 + 深色花形）仍应判定为 flowers。
+    frame.fill_rect_bgr(petit::Rect{plant.x - 18, plant.y + 15, 36, 6}, 89, 178, 195);
+    draw_filled_ellipse_bgr(frame, flower, 24, 24, 88, 190, 193);
+    draw_ui_glyph(frame, *tpl_flower, flower, std::array<std::uint8_t, 3>{55, 78, 92});
+    CHECK(vision.menu_stage(frame.view()) == std::optional<std::string>("flowers"));
+}
+
+void test_slow_tab_transitions_and_fresh_retry_coordinates_pr1508() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto ui_dir = res_root / "data" / "flower_ui";
+    const auto tpl_plant = petit::flower_detail::load_npy_gray8(ui_dir / "plant.npy");
+    const auto tpl_flower = petit::flower_detail::load_npy_gray8(ui_dir / "flower.npy");
+    const auto tpl_selector = petit::flower_detail::load_npy_gray8(ui_dir / "selector.npy");
+    CHECK(tpl_plant.has_value() && tpl_flower.has_value() && tpl_selector.has_value());
+    if (!tpl_plant || !tpl_flower || !tpl_selector) return;
+
+    const petit::Point plant_a{797, 545};
+    const petit::Point plant_moved{798, 517};
+    const petit::Point flower_pt{265, 578};
+    const petit::Point selector_pt{1230, 131};
+    const std::array<std::uint8_t, 3> white_ink{217, 250, 255};
+    const std::array<std::uint8_t, 3> dark_ink{50, 71, 90};
+
+    auto make_scene = [&](std::string_view kind, petit::Point plant_pos = petit::Point{797, 545}, bool with_flower_btn = true) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24);
+        img.fill_bgr(202, 218, 223);
+        if (kind == "loading") return img;
+        draw_ui_glyph(img, *tpl_selector, selector_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+        draw_ui_glyph(img, *tpl_plant, plant_pos, white_ink);
+        if (kind == "items") return img;
+        img.fill_rect_bgr(petit::Rect{plant_pos.x - 18, plant_pos.y + 15, 36, 6}, 95, 231, 255);
+        if (kind == "plants") {
+            if (with_flower_btn) draw_ui_glyph(img, *tpl_flower, flower_pt, white_ink);
+            return img;
+        }
+        draw_filled_ellipse_bgr(img, flower_pt, 24, 24, 95, 231, 255);
+        draw_ui_glyph(img, *tpl_flower, flower_pt, dark_ink);
+        return img;
+    };
+
+    const petit::Image f_items = make_scene("items", plant_a);
+    const petit::Image f_items_moved = make_scene("items", plant_moved);
+    const petit::Image f_plants = make_scene("plants", plant_moved);
+    const petit::Image f_plants_no_btn = make_scene("plants", plant_moved, false);
+    const petit::Image f_flowers = make_scene("flowers", plant_moved);
+    const petit::Image f_loading = make_scene("loading");
+
+    struct FakeClock final : public petit::IClock {
+        double t = 0.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct RecTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> clicks;
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int = 0, int = 1) override {
+            clicks.push_back({x, y});
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct SeqFrames final : public petit::IFrameSource {
+        explicit SeqFrames(std::vector<petit::Image> s,
+                           int stop_idx = -1,
+                           bool* stop_ptr = nullptr)
+            : seq(std::move(s)), stop_on_idx(stop_idx), stop_flag(stop_ptr) {}
+        std::vector<petit::Image> seq;
+        std::size_t idx = 0;
+        int stop_on_idx = -1;
+        bool* stop_flag = nullptr;
+        petit::Result<petit::Image> capture() override {
+            if (stop_flag != nullptr && stop_on_idx >= 0 && static_cast<int>(idx) == stop_on_idx) {
+                *stop_flag = true;
+            }
+            if (seq.empty()) return petit::Result<petit::Image>::failure("empty");
+            const std::size_t i = std::min(idx, seq.size() - 1);
+            ++idx;
+            return petit::Result<petit::Image>::success(seq[i].clone());
+        }
+    };
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    auto near_pt = [](petit::Point a, petit::Point b) {
+        return std::abs(a.x - b.x) <= 2 && std::abs(a.y - b.y) <= 2;
+    };
+
+    // 1. 慢速切换过渡（点击后出现原页签和空白过渡帧）不得重复点击。
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{f_items, f_items, f_loading, f_plants, f_plants, f_flowers}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        const auto out = runner.open_flowers_for_test(f_items.clone(), false);
+        CHECK(!out.empty());
+        CHECK(touch.clicks.size() == 2u);
+        if (touch.clicks.size() == 2u) {
+            CHECK(near_pt(touch.clicks[0], plant_a));
+            CHECK(near_pt(touch.clicks[1], flower_pt));
+        }
+    }
+
+    // 2. 重试使用最新坐标，且「植物」与「花卉栏」拥有各自独立的 2 次重试预算（各最多点 3 次）。
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{
+            f_items, f_items, f_items,
+            f_items_moved, f_items_moved, f_items_moved, f_items_moved,
+            f_plants, f_plants, f_plants, f_plants, f_plants, f_plants, f_plants,
+            f_flowers,
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        (void)runner.open_flowers_for_test(f_items.clone(), false);
+        CHECK(touch.clicks.size() == 6u);
+        if (touch.clicks.size() == 6u) {
+            CHECK(near_pt(touch.clicks[0], plant_a));
+            CHECK(near_pt(touch.clicks[1], plant_moved));
+            CHECK(near_pt(touch.clicks[2], plant_moved));
+            CHECK(near_pt(touch.clicks[3], flower_pt));
+            CHECK(near_pt(touch.clicks[4], flower_pt));
+            CHECK(near_pt(touch.clicks[5], flower_pt));
+        }
+    }
+
+    // 3. 持续未切换时在失败页签按对应中文提示中止，点击次数为 3。
+    for (const auto& [init_frame, expected_kw, expected_pt] : std::vector<std::tuple<petit::Image, std::string, petit::Point>>{
+             {f_items, "植物", plant_a},
+             {f_plants, "花卉栏", flower_pt},
+         }) {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{std::vector<petit::Image>(12, init_frame)};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        bool threw = false;
+        try {
+            (void)runner.open_flowers_for_test(init_frame.clone(), false);
+        } catch (const petit::flower_place_detail::PlacementFailure& e) {
+            threw = true;
+            CHECK(std::string(e.what()).find(expected_kw) != std::string::npos);
+        }
+        CHECK(threw);
+        CHECK(touch.clicks.size() == 3u);
+        for (const auto& pt : touch.clicks) {
+            CHECK(near_pt(pt, expected_pt));
+        }
+    }
+
+    // 4. 切换后未确认或退回其他分类/丢失按钮：绝不复用旧坐标，仅点 1 次即报错停止。
+    for (const auto& last_frame : {f_loading, f_items, f_plants_no_btn}) {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{f_plants, f_plants, f_plants, last_frame}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        bool threw = false;
+        try {
+            (void)runner.open_flowers_for_test(f_plants.clone(), false);
+        } catch (const petit::flower_place_detail::PlacementFailure&) {
+            threw = true;
+        }
+        CHECK(threw);
+        CHECK(touch.clicks.size() == 1u);
+    }
+
+    // 5. 等待页签切换确认中途被外部停止：立即中止，不再重试第二次点击。
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stopped = false;
+        SeqFrames frames({f_items, f_items, f_items}, 2, &stopped);
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        ctx.is_stopping = [&]() { return stopped; };
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        bool threw_stop = false;
+        try {
+            (void)runner.open_flowers_for_test(f_items.clone(), false);
+        } catch (const petit::flower_place_detail::PlacementStopped&) {
+            threw_stop = true;
+        }
+        CHECK(threw_stop);
+        CHECK(touch.clicks.size() == 1u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -375,6 +740,8 @@ int main() {
     test_inventory_counts_and_targets();
     test_geometry_and_layout();
     test_checkpoint_resume_and_guardrails();
+    test_snow_menu_contrast_and_yellow_dark_flower_pr1508();
+    test_slow_tab_transitions_and_fresh_retry_coordinates_pr1508();
     if (g_failed == 0) {
         std::cout << "[PASS] test_flower_placement\n";
         return 0;

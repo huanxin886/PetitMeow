@@ -2,6 +2,7 @@
 #include "../task_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <exception>
@@ -188,11 +189,37 @@ void FlowerPlacementRunner::reset_heading() {
     click_pt(moon);
 }
 
-std::pair<std::string, Image> FlowerPlacementRunner::current_menu() {
+bool FlowerPlacementRunner::load_vision_from_resolver(const ResourceResolver& resolver,
+                                                      double sy,
+                                                      double sx) {
+    vision_ = FlowerVision(sy, sx);
+    return vision_.load_from_resolver(resolver);
+}
+
+Image FlowerPlacementRunner::open_flowers_for_test(Image frame, bool do_reset_heading) {
+    return open_flowers(std::move(frame), do_reset_heading);
+}
+
+std::pair<std::string, Image> FlowerPlacementRunner::current_menu(
+    std::span<const std::string_view> expected) {
+    static constexpr std::array<std::string_view, 3> kAllStages = {"items", "plants", "flowers"};
+    const std::span<const std::string_view> target_stages =
+        expected.empty() ? std::span<const std::string_view>(kAllStages) : expected;
+    auto in_expected = [&](const std::optional<std::string>& st) -> bool {
+        if (!st) return false;
+        for (std::string_view e : target_stages) {
+            if (*st == e) return true;
+        }
+        return false;
+    };
+    // 慢速切换时菜单仍可能停留在点击前的旧页签；最多再等两拍确认过渡，不立即重复点击（#1508）。
     Image frame = park();
     auto stage = vision_.menu_stage(frame.view());
-    if (!stage) {
-        sleep_s(0.45);
+    for (int i = 0; i < 2; ++i) {
+        if (in_expected(stage)) {
+            break;
+        }
+        sleep_s(0.25);
         frame = capture_norm();
         stage = vision_.menu_stage(frame.view());
     }
@@ -200,6 +227,48 @@ std::pair<std::string, Image> FlowerPlacementRunner::current_menu() {
         throw PlacementFailure("无法确认当前步骤，请展开星球建设的「物品」底栏。");
     }
     return {*stage, std::move(frame)};
+}
+
+std::pair<std::string, Image> FlowerPlacementRunner::open_next_tab(const std::string& stage, Image frame) {
+    static constexpr std::array<std::string_view, 2> kAfterItems = {"plants", "flowers"};
+    static constexpr std::array<std::string_view, 1> kAfterPlants = {"flowers"};
+    const bool from_items = (stage == "items");
+    const std::string_view button = from_items ? "plant" : "flower";
+    const std::string label = from_items ? "「植物」" : "花卉栏";
+    const std::span<const std::string_view> expected =
+        from_items ? std::span<const std::string_view>(kAfterItems)
+                   : std::span<const std::string_view>(kAfterPlants);
+
+    auto in_expected = [&](std::string_view cur) -> bool {
+        for (std::string_view e : expected) {
+            if (cur == e) return true;
+        }
+        return false;
+    };
+
+    log("正在打开" + label + "。");
+    for (int attempt = 0; attempt <= kFlowerMaxTabRetries; ++attempt) {
+        check_stop("已停止打开花卉栏。");
+        // 第二排页签展开后按钮位置会移动，严禁复用前一次识别到的旧坐标（#1508）。
+        const auto point = vision_.button(frame.view(), button);
+        if (!point) {
+            throw PlacementFailure("未识别到" + label + "按钮，请检查游戏界面。");
+        }
+        if (attempt > 0) {
+            log("仍在原分类，正在重试打开" + label + "（" + std::to_string(attempt) + "/" +
+                std::to_string(kFlowerMaxTabRetries) + "）。");
+        }
+        click_pt(*point);
+        auto [current, next_frame] = current_menu(expected);
+        if (in_expected(current)) {
+            return {std::move(current), std::move(next_frame)};
+        }
+        if (current != stage) {
+            break;
+        }
+        frame = std::move(next_frame);
+    }
+    throw PlacementFailure("未能打开" + label + "，请检查游戏界面后重试。");
 }
 
 Image FlowerPlacementRunner::return_to_items(Image frame) {
@@ -231,22 +300,8 @@ Image FlowerPlacementRunner::open_flowers(Image frame, bool do_reset_heading) {
         reset_heading();
     }
     auto [stage, cur] = current_menu();
-    if (stage == "items") {
-        log("已在星球建设，正在打开「植物」。");
-        const auto plant_btn = vision_.button(cur.view(), "plant");
-        if (!plant_btn) throw PlacementFailure("未识别到「植物」页签。");
-        click_pt(*plant_btn);
-        std::tie(stage, cur) = current_menu();
-    }
-    if (stage == "plants") {
-        log("已在「植物」，正在打开花卉栏。");
-        const auto flower_btn = vision_.button(cur.view(), "flower");
-        if (!flower_btn) throw PlacementFailure("未识别到花卉栏按钮。");
-        click_pt(*flower_btn);
-        std::tie(stage, cur) = current_menu();
-    }
-    if (stage != "flowers") {
-        throw PlacementFailure("没有进入花卉栏，请检查游戏界面。");
+    while (stage != "flowers") {
+        std::tie(stage, cur) = open_next_tab(stage, std::move(cur));
     }
     log("已确认花卉栏。");
     return cur;
