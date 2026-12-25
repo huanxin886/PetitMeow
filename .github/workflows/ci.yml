@@ -187,10 +187,22 @@ jobs:
           path: ${{ runner.temp }}/changelog.md
           retention-days: 1
 
+  build-agent:
+    name: 交叉编译共享 Android Agent（arm64-v8a + x86_64）
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true' && (github.event_name == 'push' || inputs.build_apk == true)
+    uses: ./.github/workflows/_build-agent.yml
+    permissions:
+      contents: read
+    with:
+      checkout_ref: ${{ needs.prepare.outputs.head_sha }}
+      abi: all
+      artifact_name: petitmeow-agent-dist-${{ github.run_id }}
+
   build-and-check:
     name: 版本构建与校验（${{ matrix.label }}）
-    needs: prepare
-    if: needs.prepare.outputs.should_build == 'true'
+    needs: [prepare, build-agent]
+    if: ${{ !failure() && !cancelled() && needs.prepare.outputs.should_build == 'true' && (needs.build-agent.result == 'success' || needs.build-agent.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -223,6 +235,7 @@ jobs:
       artifact_retention_days: 30
       version_name: ${{ needs.prepare.outputs.release_version }}
       checkout_ref: ${{ needs.prepare.outputs.head_sha }}
+      prebuilt_agent_artifact: ${{ needs.build-agent.result == 'success' && format('petitmeow-agent-dist-{0}', github.run_id) || '' }}
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
       bundle_models: ${{ matrix.bundle_models }}

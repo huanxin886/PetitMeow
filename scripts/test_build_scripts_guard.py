@@ -821,17 +821,30 @@ class PowerShellGuardrailTests(unittest.TestCase):
         self.assertNotIn("sync_model", mirror_yml)
         self.assertNotIn("model_rid", mirror_yml)
 
-        # 2) _build-and-check.yml 校验与打包必须纳入 -Hotfix 与 -ModelHotfix，单测默认关闭（本地已验，按需手动开启）
-        self.assertIn("build-resource-pack.ps1 -Hotfix -VerifyOnly", build_yml)
-        self.assertIn("build-resource-pack.ps1 -ModelHotfix -VerifyOnly", build_yml)
-        self.assertIn("build-resource-pack.ps1 -Hotfix -OutDir ci-dist", build_yml)
-        self.assertIn("build-resource-pack.ps1 -ModelHotfix -ModelGroup", build_yml)
+        # 2) _build-and-check.yml 校验与打包必须覆盖全套资源/热更/模型包（单进程 -AllReleasePacks 合并冷启），
+        #    补齐 Android 37 / build-tools 36.1.0 SDK 缓存与 ccache，单测默认关闭（本地已验，按需手动开启）
+        agent_yml = (wf_dir / "_build-agent.yml").read_text(encoding="utf-8")
+        pack_ps1 = (SCRIPTS_DIR / "build-resource-pack.ps1").read_text(encoding="utf-8")
+        self.assertIn("build-resource-pack.ps1 -AllReleasePacks -VerifyOnly", build_yml)
+        self.assertIn("build-resource-pack.ps1 -AllReleasePacks -OutDir ci-dist", build_yml)
+        self.assertIn('Invoke-ResourceOrHotfixPack -Mode "hotfix"', pack_ps1)
+        self.assertIn('Invoke-ModelHotfixPack -TargetGroup $grp', pack_ps1)
+        self.assertIn("platforms/android-37.0", build_yml)
+        self.assertIn("build-tools/36.1.0", build_yml)
+        self.assertIn("ccache", build_yml)
+        self.assertIn("prebuilt_agent_artifact:", build_yml)
+        self.assertIn("include-hidden-files: true", agent_yml)
+        self.assertIn("ccache", agent_yml)
+        self.assertIn("-VerifyVariantOnly -ExpectedVariant release", agent_yml)
+        self.assertFalse((wf_dir / "_build-agent.yml").read_bytes().startswith(b"\xef\xbb\xbf"))
         self.assertRegex(build_yml, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*false\b")
 
-        # 3) ci.yml 与 release.yml 发版时默认跳过重复单元测试（仅手动 workflow_dispatch 显式勾选时开启），保留 App 主程序 Mirror酱 分发，且不再透传 sync_model
+        # 3) ci.yml 与 release.yml 共享一次 Android Agent 构建（6->2 遍 NDK），发版默认跳过重复单元测试，保留 App 主程序 Mirror酱 分发，且不再透传 sync_model
         for name, text in (("ci.yml", ci_yml), ("release.yml", release_yml)):
             self.assertRegex(text, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*false\b", msg=name)
             self.assertIn("github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true", text, msg=name)
+            self.assertIn("uses: ./.github/workflows/_build-agent.yml", text, msg=name)
+            self.assertIn("prebuilt_agent_artifact:", text, msg=name)
             self.assertIn("mirrorchyan_release.yml", text, msg=name)
             self.assertNotIn("sync_model", text, msg=name)
 
