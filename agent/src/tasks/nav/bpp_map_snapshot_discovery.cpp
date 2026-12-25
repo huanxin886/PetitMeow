@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -17,6 +18,7 @@
 #include <ios>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <span>
 #include <sstream>
@@ -26,7 +28,13 @@
 #include <utility>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <sys/wait.h>
+#endif
+
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/sha256.hpp"
 
 namespace petit::nav::bpp {
 
@@ -189,12 +197,121 @@ Result<bool> copy_file_shared(const fs::path& src, const fs::path& dst) {
     if (!in.eof() || !out.good()) {
         return Result<bool>::failure("拷贝缓存文件失败: " + src.string());
     }
-    // 快照必须让 app 进程也能读（游戏文件是 rw-rw---- + ext_data_rw 组）。
+    // 快照仅对本应用所有者可读写（0600），绝不放宽为全局可读。
     fs::permissions(dst,
-                    fs::perms::owner_read | fs::perms::owner_write |
-                        fs::perms::group_read | fs::perms::others_read,
+                    fs::perms::owner_read | fs::perms::owner_write,
                     fs::perm_options::replace, ec);
     return Result<bool>::success(true);
+}
+
+bool is_lower_hex_64(std::string_view s) noexcept {
+    if (s.size() != 64u) return false;
+    for (const char ch : s) {
+        const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool constant_time_eq_64(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != 64u || b.size() != 64u) return false;
+    unsigned char diff = 0u;
+    for (std::size_t i = 0; i < 64u; ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0u;
+}
+
+std::string generate_random_uid_salt_hex() {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::random_device rd;
+    std::string salt;
+    salt.reserve(64u);
+    for (int i = 0; i < 32; ++i) {
+        const auto byte = static_cast<std::uint8_t>(rd() & 0xFFu);
+        salt.push_back(kHex[(byte >> 4) & 0x0Fu]);
+        salt.push_back(kHex[byte & 0x0Fu]);
+    }
+    return salt;
+}
+
+void collect_candidate_uids_under(const fs::path& root, std::set<std::string>& out_uids) {
+    if (root.empty()) return;
+    std::error_code ec;
+    if (!fs::is_directory(root, ec) || ec) return;
+
+    auto scan_uid_subdirs = [&](const fs::path& parent) {
+        std::error_code dir_ec;
+        if (!fs::is_directory(parent, dir_ec) || dir_ec) return;
+        for (const auto& entry : fs::directory_iterator(parent, dir_ec)) {
+            if (dir_ec) break;
+            std::error_code entry_ec;
+            if (!entry.is_directory(entry_ec)) continue;
+            std::string uid;
+            if (is_uid_dir_name(entry.path().filename().string(), uid)) {
+                out_uids.insert(std::move(uid));
+            }
+        }
+    };
+
+    scan_uid_subdirs(root / "Navmesh");
+    scan_uid_subdirs(root / "BlockTerrainInfo");
+    scan_uid_subdirs(root);
+
+    ec.clear();
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+        if (ec) break;
+        std::error_code f_ec;
+        if (!entry.is_regular_file(f_ec)) continue;
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("manifest_", 0) != 0 || name.size() <= 14u ||
+            name.substr(name.size() - 4u) != ".txt") {
+            continue;
+        }
+        const std::size_t marker = name.rfind("_Uid_");
+        if (marker == std::string::npos) continue;
+        const std::string uid = sanitize_digits_uid(
+            std::string_view(name).substr(marker + 5u, name.size() - (marker + 5u) - 4u));
+        if (!uid.empty()) {
+            out_uids.insert(uid);
+        }
+    }
+}
+
+std::string resolve_uid_from_salted_hash_file(const fs::path& snapshot_root,
+                                              const fs::path& game_path) {
+    if (snapshot_root.empty()) return {};
+    const fs::path hash_path = snapshot_root / "active_uid_hash.txt";
+    std::error_code ec;
+    if (!fs::is_regular_file(hash_path, ec) || ec) return {};
+    auto bytes = read_file_bytes(hash_path);
+    if (!bytes.ok() || bytes.value.empty() || bytes.value.size() > 512u) return {};
+    std::string_view text(reinterpret_cast<const char*>(bytes.value.data()), bytes.value.size());
+    text = petit::common::trim_ascii_view(text);
+    constexpr std::string_view kPrefix = "salted_sha256_v1:";
+    if (text.size() != kPrefix.size() + 64u + 1u + 64u ||
+        text.rfind(kPrefix, 0) != 0 ||
+        text[kPrefix.size() + 64u] != ':') {
+        return {};
+    }
+    const std::string_view salt = text.substr(kPrefix.size(), 64u);
+    const std::string_view expected_digest = text.substr(kPrefix.size() + 65u, 64u);
+    if (!is_lower_hex_64(salt) || !is_lower_hex_64(expected_digest)) {
+        return {};
+    }
+
+    std::set<std::string> candidates;
+    collect_candidate_uids_under(snapshot_root, candidates);
+    if (!game_path.empty()) {
+        collect_candidate_uids_under(game_path, candidates);
+    }
+    for (const auto& cand : candidates) {
+        const std::string actual = hash_active_account_uid(cand, salt);
+        if (constant_time_eq_64(actual, expected_digest)) {
+            return cand;
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -304,6 +421,39 @@ bool path_overlaps(const fs::path& a, const fs::path& b) {
     return na.rfind(nb, 0) == 0 || nb.rfind(na, 0) == 0;
 }
 
+bool is_valid_android_package_name(std::string_view pkg) noexcept {
+    if (pkg.size() < 3u || pkg.size() > 128u) return false;
+    if (pkg.front() == '.' || pkg.back() == '.') return false;
+    bool has_dot = false;
+    bool prev_dot = false;
+    for (const char ch : pkg) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.';
+        if (!ok) return false;
+        if (ch == '.') {
+            if (prev_dot) return false;
+            has_dot = true;
+            prev_dot = true;
+        } else {
+            prev_dot = false;
+        }
+    }
+    return has_dot;
+}
+
+bool is_sensitive_sdk_prefs_path(const fs::path& path) {
+    if (path.empty()) return false;
+    const std::string low = petit::common::to_lower_ascii(path.generic_string());
+    if (low.find("mihoyo_sdk_preference.xml") != std::string::npos) {
+        return true;
+    }
+    if (low.find("/shared_prefs/") != std::string::npos ||
+        low.rfind("shared_prefs/", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
 std::string shell_quote(std::string_view text) {
     std::string out;
     out.reserve(text.size() + 8);
@@ -329,9 +479,40 @@ Result<bool> run_su_shell(const std::string& command) {
     if (errno != 0) msg += "：" + std::string(std::strerror(errno));
     return Result<bool>::failure(std::move(msg));
 }
+
+Result<std::string> run_su_shell_capture(const std::string& command) {
+    if (command.empty()) {
+        return Result<std::string>::failure("su 读取命令为空");
+    }
+    const std::string full = "su -c " + shell_quote(command) + " 2>/dev/null";
+    errno = 0;
+    std::FILE* pipe = ::popen(full.c_str(), "r");
+    if (pipe == nullptr) {
+        std::string msg = "su 管道启动失败";
+        if (errno != 0) msg += "：" + std::string(std::strerror(errno));
+        return Result<std::string>::failure(std::move(msg));
+    }
+    std::string out;
+    std::array<char, 128> buf{};
+    while (out.size() < 128u) {
+        const std::size_t want = std::min(buf.size(), 128u - out.size());
+        const std::size_t got = std::fread(buf.data(), 1u, want, pipe);
+        if (got == 0u) break;
+        out.append(buf.data(), got);
+    }
+    const int rc = ::pclose(pipe);
+    if (rc != -1 && WIFEXITED(rc) && WEXITSTATUS(rc) == 0) {
+        return Result<std::string>::success(std::move(out));
+    }
+    return Result<std::string>::failure("su 管道提取失败 (rc=" + std::to_string(rc) + ")");
+}
 #else
 Result<bool> run_su_shell(const std::string&) {
     return Result<bool>::failure("宿主机无 Android su 复制通道");
+}
+
+Result<std::string> run_su_shell_capture(const std::string&) {
+    return Result<std::string>::failure("宿主机无 Android su 读取通道");
 }
 #endif
 
@@ -607,19 +788,61 @@ CacheDiscovery discover_cache_snapshots(const MapKey& key,
     return result;
 }
 
+std::string build_privileged_extract_uid_command(std::string_view android_package) {
+    if (!is_valid_android_package_name(android_package)) {
+        return {};
+    }
+    const std::string pkg(android_package);
+    // 严格只读管道：不落盘、不 cp、不 chmod，仅用 POSIX awk 提取 4 个候选键中的 5-16 位纯数字 UID 到 stdout。
+    // 八进制 \076 / \074 对应 '>' / '<'，避免命令字符串出现重定向符，且完全兼容 Android toybox/busybox/nawk。
+    std::ostringstream cmd;
+    cmd << "for P in "
+        << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
+        << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << "; do "
+        << "if [ -f \"$P\" ] && [ ! -L \"$P\" ]; then "
+        << "awk 'BEGIN{k[1]=\"uid_for_jpush\";k[2]=\"last_login_uid\";k[3]=\"current_uid\";k[4]=\"account_uid\"} "
+        << "{for(i=1;i<=4;i++){if(f[i]!=\"\")continue;n=\"name=\\\"\"k[i]\"\\\"\";p=index($0,n);if(p==0)continue;"
+        << "r=substr($0,p+length(n));g=index(r,\"\\076\");if(g==0)continue;r=substr(r,g+1);"
+        << "l=index(r,\"\\074\");if(l<=1)continue;r=substr(r,1,l-1);"
+        << "if(match(r,/[0-9]+/)){u=substr(r,RSTART,RLENGTH);if(length(u)>=5&&length(u)<=16)f[i]=u}}} "
+        << "END{for(i=1;i<=4;i++){if(f[i]!=\"\"){print f[i];exit 0}}exit 1}' \"$P\" && exit 0; "
+        << "fi; done; exit 1";
+    return cmd.str();
+}
+
+std::string build_privileged_copy_file_command(const fs::path& source, const fs::path& destination) {
+    if (source.empty() || destination.empty() ||
+        is_sensitive_sdk_prefs_path(source) || is_sensitive_sdk_prefs_path(destination)) {
+        return {};
+    }
+    std::ostringstream cmd;
+    const fs::path parent = destination.parent_path();
+    if (!parent.empty()) {
+        cmd << "D=" << shell_quote(parent.string()) << "; mkdir -p \"$D\" && ";
+    }
+    cmd << "[ -f " << shell_quote(source.string()) << " ] && [ ! -L " << shell_quote(source.string())
+        << " ] && cp -p " << shell_quote(source.string()) << " " << shell_quote(destination.string());
+    if (!parent.empty()) {
+        cmd << " && O=$(stat -c '%u:%g' \"$D\" 2>/dev/null); "
+            << "[ -n \"$O\" ] && chown \"$O\" " << shell_quote(destination.string()) << " 2>/dev/null";
+    }
+    cmd << " ; chmod 0600 " << shell_quote(destination.string());
+    return cmd.str();
+}
+
 Result<bool> privileged_copy_file(const fs::path& source, const fs::path& destination) {
+    if (is_sensitive_sdk_prefs_path(source) || is_sensitive_sdk_prefs_path(destination)) {
+        return Result<bool>::failure("安全护栏拒绝复制游戏私有 shared_prefs / SDK 偏好设置文件");
+    }
     auto direct = copy_file_shared(source, destination);
     if (direct.ok()) return direct;
 #if defined(__ANDROID__)
     std::error_code ec;
     if (destination.has_parent_path()) fs::create_directories(destination.parent_path(), ec);
-    std::string command;
-    if (ec) {
-        command += "mkdir -p " + shell_quote(destination.parent_path().string()) + " && ";
+    const std::string command = build_privileged_copy_file_command(source, destination);
+    if (command.empty()) {
+        return Result<bool>::failure("特权复制命令构造失败或命中安全拦截");
     }
-    command += "cp -p " + shell_quote(source.string()) + " " +
-               shell_quote(destination.string()) + " && chmod 0644 " +
-               shell_quote(destination.string());
     auto raised = run_su_shell(command);
     if (raised.ok()) {
         if (fs::is_regular_file(destination, ec) && file_size_u64(destination) > 0) {
@@ -633,6 +856,19 @@ Result<bool> privileged_copy_file(const fs::path& source, const fs::path& destin
 #endif
 }
 
+std::string hash_active_account_uid(std::string_view uid, std::string_view salt) {
+    const std::string clean = sanitize_digits_uid(uid);
+    if (clean.empty() || salt.empty()) {
+        return {};
+    }
+    std::string payload;
+    payload.reserve(salt.size() + 1u + clean.size());
+    payload.append(salt);
+    payload.push_back(':');
+    payload.append(clean);
+    return petit::common::sha256_hex_lower(payload);
+}
+
 Result<bool> save_active_account_uid(const fs::path& snapshot_root, std::string_view uid) {
     const std::string clean = sanitize_digits_uid(uid);
     if (clean.empty() || snapshot_root.empty()) {
@@ -640,20 +876,36 @@ Result<bool> save_active_account_uid(const fs::path& snapshot_root, std::string_
     }
     std::error_code ec;
     fs::create_directories(snapshot_root, ec);
+    const std::string salt = generate_random_uid_salt_hex();
+    const std::string digest = hash_active_account_uid(clean, salt);
+    if (digest.empty()) {
+        return Result<bool>::failure("生成活跃账号加盐哈希失败");
+    }
+    const fs::path hash_file = snapshot_root / "active_uid_hash.txt";
     std::string err;
     if (!petit::common::write_file_atomic(
-            snapshot_root / "active_uid.txt",
-            clean + "\n",
+            hash_file,
+            "salted_sha256_v1:" + salt + ":" + digest + "\n",
             petit::common::AtomicWriteMode::Fast,
             &err)) {
         return Result<bool>::failure(err);
     }
+    fs::permissions(hash_file,
+                    fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace, ec);
+    // 清理旧版可能残留的明文 UID 文件与私有 SDK XML 副本，确保快照目录零明文敏感落盘。
+    fs::remove(snapshot_root / "active_uid.txt", ec);
+    fs::remove(snapshot_root / "mihoyo_sdk_preference.xml", ec);
     return Result<bool>::success(true);
 }
 
 std::string resolve_active_account_uid(const fs::path& snapshot_root,
                                        const fs::path& game_path,
                                        std::string_view android_package) {
+    if (!snapshot_root.empty()) {
+        std::error_code rm_ec;
+        fs::remove(snapshot_root / "mihoyo_sdk_preference.xml", rm_ec);
+    }
     auto try_xml_file = [](const fs::path& xml_path) -> std::string {
         if (xml_path.empty()) return {};
         auto bytes = read_file_bytes(xml_path);
@@ -681,7 +933,7 @@ std::string resolve_active_account_uid(const fs::path& snapshot_root,
             xml_candidates.push_back(game_path.parent_path() / "shared_prefs" / "mihoyo_sdk_preference.xml");
         }
     }
-    if (!android_package.empty()) {
+    if (is_valid_android_package_name(android_package)) {
         const std::string pkg(android_package);
         xml_candidates.emplace_back("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
         xml_candidates.emplace_back("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
@@ -694,31 +946,24 @@ std::string resolve_active_account_uid(const fs::path& snapshot_root,
     }
 
 #if defined(__ANDROID__)
-    if (!snapshot_root.empty() && !android_package.empty()) {
-        std::error_code ec;
-        fs::create_directories(snapshot_root, ec);
-        const fs::path synced_xml = snapshot_root / "mihoyo_sdk_preference.xml";
-        const std::string pkg(android_package);
-        std::ostringstream cmd;
-        cmd << "for P in "
-            << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
-            << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << "; do "
-            << "if [ -f \"$P\" ]; then cp -f \"$P\" " << shell_quote(synced_xml.string())
-            << " && chmod 0644 " << shell_quote(synced_xml.string()) << " && exit 0; fi; done; exit 1";
-        if (run_su_shell(cmd.str()).ok()) {
-            if (const std::string u = try_xml_file(synced_xml); !u.empty()) {
-                (void)save_active_account_uid(snapshot_root, u);
-                return u;
+    if (is_valid_android_package_name(android_package)) {
+        const std::string cmd = build_privileged_extract_uid_command(android_package);
+        if (!cmd.empty()) {
+            auto captured = run_su_shell_capture(cmd);
+            if (captured.ok()) {
+                if (const std::string u = sanitize_digits_uid(captured.value); !u.empty()) {
+                    if (!snapshot_root.empty()) {
+                        (void)save_active_account_uid(snapshot_root, u);
+                    }
+                    return u;
+                }
             }
         }
     }
 #endif
 
     if (!snapshot_root.empty()) {
-        if (const std::string u = try_xml_file(snapshot_root / "mihoyo_sdk_preference.xml"); !u.empty()) {
-            return u;
-        }
-        if (const std::string u = try_txt_file(snapshot_root / "active_uid.txt"); !u.empty()) {
+        if (const std::string u = resolve_uid_from_salted_hash_file(snapshot_root, game_path); !u.empty()) {
             return u;
         }
     }

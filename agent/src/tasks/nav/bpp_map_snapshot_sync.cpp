@@ -22,19 +22,25 @@ namespace {
 namespace fs = std::filesystem;
 using namespace detail;
 
-// 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件（并同步 SDK 登录 UID）；
-// cp -p -u 按源 mtime 增量，未更新的文件不会重拷。
+// 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件；
+// 严禁复制游戏私有 mihoyo_sdk_preference.xml 或执行 chmod -R a+rX 放权，
+// cp -p -u 按源 mtime 增量，仅将目标子目录归属对齐到快照目录所有者并收紧为仅所有者可读写。
 [[maybe_unused]] Result<bool> privileged_sync_tree(const fs::path& destination_root,
                                   const MapKey& key,
                                   const fs::path& game_path,
                                   std::string_view android_package,
                                   std::string_view preferred_uid = {}) {
+    if (destination_root.empty()) return Result<bool>::failure("快照目录为空");
+    {
+        std::error_code rm_ec;
+        fs::remove(destination_root / "mihoyo_sdk_preference.xml", rm_ec);
+    }
     std::vector<fs::path> roots;
     if (!game_path.empty()) {
         std::error_code ec;
         roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
     }
-    const std::string pkg(android_package);
+    const std::string pkg = is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
     if (!pkg.empty()) {
         for (const char* base : {"/storage/emulated/0/Android/data/",
                                  "/sdcard/Android/data/",
@@ -45,49 +51,34 @@ using namespace detail;
         roots.emplace_back("/data/data/" + pkg + "/files");
         roots.emplace_back("/data/user/0/" + pkg + "/files");
     }
-    const std::string prefix = key.prefix();
     for (const auto& root : roots) {
-        std::ostringstream cmd;
-        cmd << "D=" << shell_quote(destination_root.string()) << "; S="
-            << shell_quote(root.string()) << "; "
-            << "test -d \"$S/Navmesh\" || exit 3; "
-            << "mkdir -p \"$D/Navmesh\" \"$D/BlockTerrainInfo\" || exit 4; "
-            << "for f in \"$S\"/Navmesh/Uid_*/navmesh_" << prefix << "_*.nav; do "
-            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
-            << "mkdir -p \"$D/Navmesh/$u\" && cp -p -u \"$f\" \"$D/Navmesh/$u/\" || exit 5; "
-            << "done; "
-            << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << prefix << "_*.bin; do "
-            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
-            << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
-            << "done; ";
-        if (!pkg.empty()) {
-            cmd << "for P in "
-                << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
-                << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml")
-                << "; do if [ -f \"$P\" ]; then cp -f \"$P\" \"$D/mihoyo_sdk_preference.xml\"; break; fi; done; ";
-        }
-        cmd << "chmod -R a+rX \"$D\" 2>/dev/null; true";
-        auto res = run_su_shell(cmd.str());
+        const std::string cmd = build_privileged_sync_tree_command(destination_root, root, key);
+        if (cmd.empty()) continue;
+        auto res = run_su_shell(cmd);
         if (!res.ok()) continue;
-        if (finalize_synced_snapshot_manifests(destination_root, root, key, preferred_uid, android_package)) {
+        if (finalize_synced_snapshot_manifests(destination_root, root, key, preferred_uid, pkg)) {
             return Result<bool>::success(true);
         }
     }
     return Result<bool>::failure("root/Shizuku 复制通道不可用（su 失败且进程无 shell 身份）");
 }
 
-// 单次 su 批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID + 活跃账号 XML，避免多次调用 su。
+// 单次 su 批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID，绝不复制敏感 XML 或放权 chmod。
 [[maybe_unused]] Result<bool> privileged_sync_scene_caches(const fs::path& destination_root,
                                           int scene,
                                           const fs::path& game_path,
                                           std::string_view android_package) {
     if (destination_root.empty()) return Result<bool>::failure("快照目录为空");
+    {
+        std::error_code rm_ec;
+        fs::remove(destination_root / "mihoyo_sdk_preference.xml", rm_ec);
+    }
     std::vector<fs::path> roots;
     if (!game_path.empty()) {
         std::error_code ec;
         roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
     }
-    const std::string pkg(android_package);
+    const std::string pkg = is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
     if (!pkg.empty()) {
         for (const char* base : {"/storage/emulated/0/Android/data/",
                                  "/sdcard/Android/data/",
@@ -98,29 +89,10 @@ using namespace detail;
         roots.emplace_back("/data/data/" + pkg + "/files");
         roots.emplace_back("/data/user/0/" + pkg + "/files");
     }
-    const std::string sc_prefix = std::to_string(scene) + "_";
     for (const auto& root : roots) {
-        std::ostringstream cmd;
-        cmd << "D=" << shell_quote(destination_root.string()) << "; S="
-            << shell_quote(root.string()) << "; "
-            << "test -d \"$S/Navmesh\" || exit 3; "
-            << "mkdir -p \"$D/Navmesh\" \"$D/BlockTerrainInfo\" || exit 4; "
-            << "for f in \"$S\"/Navmesh/Uid_*/navmesh_" << sc_prefix << "*.nav; do "
-            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
-            << "mkdir -p \"$D/Navmesh/$u\" && cp -p -u \"$f\" \"$D/Navmesh/$u/\" || exit 5; "
-            << "done; "
-            << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << sc_prefix << "*.bin; do "
-            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
-            << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
-            << "done; ";
-        if (!pkg.empty()) {
-            cmd << "for P in "
-                << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
-                << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml")
-                << "; do if [ -f \"$P\" ]; then cp -f \"$P\" \"$D/mihoyo_sdk_preference.xml\"; break; fi; done; ";
-        }
-        cmd << "chmod -R a+rX \"$D\" 2>/dev/null; true";
-        if (run_su_shell(cmd.str()).ok()) {
+        const std::string cmd = build_privileged_sync_scene_command(destination_root, root, scene);
+        if (cmd.empty()) continue;
+        if (run_su_shell(cmd).ok()) {
             std::error_code ec;
             if (fs::is_directory(destination_root / "Navmesh", ec) &&
                 fs::is_directory(destination_root / "BlockTerrainInfo", ec)) {
@@ -573,6 +545,64 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
 }
 
 } // namespace
+
+std::string build_privileged_sync_tree_command(const fs::path& destination_root,
+                                               const fs::path& source_root,
+                                               const MapKey& key) {
+    if (destination_root.empty() || source_root.empty()) {
+        return {};
+    }
+    const std::string prefix = key.prefix();
+    std::ostringstream cmd;
+    // 仅同步当前 map 的 .nav/.bin 地形缓存；严禁拷贝 mihoyo_sdk_preference.xml 或执行 chmod -R a+rX / 0644。
+    cmd << "D=" << shell_quote(destination_root.string()) << "; S="
+        << shell_quote(source_root.string()) << "; "
+        << "test -d \"$S/Navmesh\" || exit 3; "
+        << "mkdir -p \"$D/Navmesh\" \"$D/BlockTerrainInfo\" || exit 4; "
+        << "for f in \"$S\"/Navmesh/Uid_*/navmesh_" << prefix << "_*.nav; do "
+        << "[ -f \"$f\" ] && [ ! -L \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+        << "mkdir -p \"$D/Navmesh/$u\" && cp -p -u \"$f\" \"$D/Navmesh/$u/\" || exit 5; "
+        << "done; "
+        << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << prefix << "_*.bin; do "
+        << "[ -f \"$f\" ] && [ ! -L \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+        << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
+        << "done; "
+        << "O=$(stat -c '%u:%g' \"$D\" 2>/dev/null); "
+        << "[ -n \"$O\" ] && find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -exec chown \"$O\" {} + 2>/dev/null; "
+        << "find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -type d -exec chmod 0700 {} + 2>/dev/null; "
+        << "find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -type f -exec chmod 0600 {} + 2>/dev/null; "
+        << "true";
+    return cmd.str();
+}
+
+std::string build_privileged_sync_scene_command(const fs::path& destination_root,
+                                                const fs::path& source_root,
+                                                int scene) {
+    if (destination_root.empty() || source_root.empty()) {
+        return {};
+    }
+    const std::string sc_prefix = std::to_string(scene) + "_";
+    std::ostringstream cmd;
+    // 仅批量增量同步指定 scene 下 .nav/.bin 地形缓存；严禁拷贝 mihoyo_sdk_preference.xml 或执行 chmod -R a+rX / 0644。
+    cmd << "D=" << shell_quote(destination_root.string()) << "; S="
+        << shell_quote(source_root.string()) << "; "
+        << "test -d \"$S/Navmesh\" || exit 3; "
+        << "mkdir -p \"$D/Navmesh\" \"$D/BlockTerrainInfo\" || exit 4; "
+        << "for f in \"$S\"/Navmesh/Uid_*/navmesh_" << sc_prefix << "*.nav; do "
+        << "[ -f \"$f\" ] && [ ! -L \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+        << "mkdir -p \"$D/Navmesh/$u\" && cp -p -u \"$f\" \"$D/Navmesh/$u/\" || exit 5; "
+        << "done; "
+        << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << sc_prefix << "*.bin; do "
+        << "[ -f \"$f\" ] && [ ! -L \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+        << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
+        << "done; "
+        << "O=$(stat -c '%u:%g' \"$D\" 2>/dev/null); "
+        << "[ -n \"$O\" ] && find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -exec chown \"$O\" {} + 2>/dev/null; "
+        << "find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -type d -exec chmod 0700 {} + 2>/dev/null; "
+        << "find \"$D/Navmesh\" \"$D/BlockTerrainInfo\" ! -type l -type f -exec chmod 0600 {} + 2>/dev/null; "
+        << "true";
+    return cmd.str();
+}
 
 bool finalize_synced_snapshot_manifests(const fs::path& destination_root,
                                         const fs::path& source_root,

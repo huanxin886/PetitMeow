@@ -153,6 +153,58 @@ class SyncContributorsTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual([i["login"] for i in items], ["user1", "user2"])
 
+    def test_fetch_repo_contributors_rejects_untrusted_link_and_redirects(self) -> None:
+        untrusted_next_urls = [
+            "http://api.github.com/repos/o/r/contributors?page=2",
+            "https://evil.example.com/repos/o/r/contributors?page=2",
+            "https://api.github.com.evil.example/repos/o/r/contributors?page=2",
+            "https://user:pass@api.github.com/repos/o/r/contributors?page=2",
+            "https://api.github.com:8443/repos/o/r/contributors?page=2",
+            "//evil.example.com/repos/o/r/contributors?page=2",
+            r"https://api.github.com\@evil.example.com/repos/o/r/contributors?page=2",
+        ]
+        for bad_url in untrusted_next_urls:
+            calls: list[str] = []
+
+            def fake_http_get(
+                url: str, _headers: dict[str, str], _timeout: int, *, _bad: str = bad_url
+            ) -> tuple[int, dict[str, str], bytes]:
+                calls.append(url)
+                body = json.dumps([{"login": "user1", "type": "User", "contributions": 5}]).encode("utf-8")
+                return 200, {"link": f'<{_bad}>; rel="next"'}, body
+
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ValueError):
+                    mod.fetch_repo_contributors("o/r", token="secret-token", http_get=fake_http_get)
+                # 必须在发起下一页请求前即被拦截，绝不能向不受信任主机发送 Authorization。
+                self.assertEqual(len(calls), 1)
+
+        # 允许同源 https://api.github.com:443/... 与合法重定向，拦截跨主机/降级重定向。
+        self.assertEqual(
+            mod._validate_github_api_url("https://api.github.com:443/repos/o/r/contributors?page=2"),
+            "https://api.github.com:443/repos/o/r/contributors?page=2",
+        )
+        handler = mod._SafeGitHubRedirectHandler()
+        base_req = mod.urllib.request.Request(
+            "https://api.github.com/repos/o/r/contributors?per_page=100",
+            headers={"Authorization": "Bearer secret-token"},
+            method="GET",
+        )
+        ok_redirect = handler.redirect_request(
+            base_req, None, 301, "Moved Permanently", {}, "/repositories/123/contributors?per_page=100"
+        )
+        self.assertIsNotNone(ok_redirect)
+        self.assertEqual(ok_redirect.full_url, "https://api.github.com/repositories/123/contributors?per_page=100")
+
+        for bad_target in (
+            "https://evil.example.com/steal",
+            "http://api.github.com/repos/o/r/contributors",
+            "https://api.github.com.evil.example/repos/o/r/contributors",
+        ):
+            with self.subTest(bad_redirect=bad_target):
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(base_req, None, 302, "Found", {}, bad_target)
+
     def test_sync_idempotency_json_schema_and_markdown_wall(self) -> None:
         # 8 位贡献者确保头像墙拆成 7 + 1 两行（每行 6~8 个头像）
         petitmeow_page = [

@@ -262,13 +262,26 @@ Result<CacheSnapshot> load_synced_snapshot(const std::filesystem::path& destinat
                                            const MapKey& key = {},
                                            std::string_view preferred_uid = {});
 
-// 解析当前游戏内实际登录账号 UID（Android shared_prefs mihoyo_sdk_preference.xml uid_for_jpush / active_uid.txt / OCR 兜底）。
+// 解析当前游戏内实际登录账号 UID（Android 仅在特权 shell 管道内按正则/awk 提取纯数字 UID 经 stdout 返回，
+// 绝不拷贝原始 mihoyo_sdk_preference.xml 或放宽权限；落盘仅保存加盐 SHA-256 哈希）。
 std::string parse_uid_from_sdk_prefs_xml(std::string_view xml_text);
+std::string hash_active_account_uid(std::string_view uid, std::string_view salt);
 std::string resolve_active_account_uid(const std::filesystem::path& snapshot_root = {},
                                        const std::filesystem::path& game_path = {},
                                        std::string_view android_package = "com.miHoYo.Planet");
 Result<bool> save_active_account_uid(const std::filesystem::path& snapshot_root,
                                      std::string_view uid);
+
+// 生成最小权限特权 shell 命令（确定性纯函数，便于离线单测断言零 XML 复制与零放权 chmod）。
+std::string build_privileged_sync_tree_command(const std::filesystem::path& destination_root,
+                                               const std::filesystem::path& source_root,
+                                               const MapKey& key);
+std::string build_privileged_sync_scene_command(const std::filesystem::path& destination_root,
+                                                const std::filesystem::path& source_root,
+                                                int scene);
+std::string build_privileged_extract_uid_command(std::string_view android_package);
+std::string build_privileged_copy_file_command(const std::filesystem::path& source,
+                                               const std::filesystem::path& destination);
 
 // 单次同步并动态枚举指定 scene 下的所有完整地图缓存键（优先当前活跃 UID 与最新修改时间戳）。
 std::vector<MapKey> discover_scene_map_keys(const std::filesystem::path& snapshot_root,

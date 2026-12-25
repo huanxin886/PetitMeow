@@ -33,6 +33,7 @@ SCHEMA_VERSION = 1
 PETITMEOW_REPO = "huanxin886/PetitMeow"
 UPSTREAM_REPO = "architect9331/MaaPetit"
 GITHUB_API_BASE = "https://api.github.com"
+GITHUB_API_HOST = "api.github.com"
 
 AVATAR_WALL_COLUMNS = 7
 AVATAR_FETCH_SIZE = 128
@@ -109,19 +110,62 @@ def avatar_url_with_size(clean_url: str, size: int = AVATAR_FETCH_SIZE) -> str:
     )
 
 
+def _validate_github_api_url(url: str) -> str:
+    """严格校验目标 URL 仅限 https://api.github.com/...，防 Link 或重定向透传 GITHUB_TOKEN。"""
+    candidate = url.strip()
+    if not candidate or any(ch in candidate for ch in ("\r", "\n", "\t", " ", "\\")):
+        raise ValueError(f"Unsafe GitHub API URL rejected: {url!r}")
+    parsed = urllib.parse.urlsplit(candidate)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in GitHub API URL: {url!r}") from exc
+    if (
+        parsed.scheme.lower() != "https"
+        or (parsed.hostname or "").lower() != GITHUB_API_HOST
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or not parsed.path.startswith("/")
+    ):
+        raise ValueError(
+            f"Untrusted GitHub API URL rejected (only https://{GITHUB_API_HOST}/... is allowed): {url!r}"
+        )
+    return candidate
+
+
 def _parse_next_link(link_header: str | None) -> str | None:
     if not link_header:
         return None
     for part in link_header.split(","):
         match = NEXT_LINK_RE.search(part)
         if match:
-            return match.group(1)
+            return _validate_github_api_url(match.group(1))
     return None
 
 
+class _SafeGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """仅允许同源 https://api.github.com/... 重定向，防止跨主机或降级重定向泄露 Authorization。"""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_github_api_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def _default_http_get(url: str, headers: dict[str, str], timeout: int) -> tuple[int, dict[str, str], bytes]:
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    safe_url = _validate_github_api_url(url)
+    req = urllib.request.Request(safe_url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_SafeGitHubRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
         status = getattr(resp, "status", 200)
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
         body = resp.read()
@@ -146,12 +190,15 @@ def fetch_repo_contributors(
         headers["Authorization"] = f"Bearer {token}"
 
     results: list[dict[str, Any]] = []
-    next_url: str | None = f"{GITHUB_API_BASE}/repos/{repo}/contributors?per_page=100&anon=false"
+    next_url: str | None = _validate_github_api_url(
+        f"{GITHUB_API_BASE}/repos/{repo}/contributors?per_page=100&anon=false"
+    )
     page = 1
 
     while next_url:
+        safe_next_url = _validate_github_api_url(next_url)
         try:
-            status, resp_headers, raw_body = getter(next_url, headers, timeout)
+            status, resp_headers, raw_body = getter(safe_next_url, headers, timeout)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
             raise RuntimeError(f"GitHub API error {exc.code} for {repo}: {detail}") from exc

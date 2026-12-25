@@ -538,3 +538,120 @@ PETIT_TEST(BppLoadSyncedSnapshotSupportsPrivilegedNavmeshLayoutAndTerrainSourceJ
     EXPECT_EQ(upd_a.terrain_source, std::string("a_only"));
     EXPECT_FALSE(upd_a.use_game_cache_terrain);
 }
+
+PETIT_TEST(BppPrivilegedCommandsNoXmlCopyNoPermWideningAndSaltedUidHash) {
+    const bpp::MapKey key{2, 10000031};
+    const std::string tree_cmd = bpp::build_privileged_sync_tree_command(
+        "/data/user/0/com.petit/files/cache/bpp_snapshot",
+        "/data/media/0/Android/data/com.miHoYo.Planet/files",
+        key);
+    const std::string scene_cmd = bpp::build_privileged_sync_scene_command(
+        "/data/user/0/com.petit/files/cache/bpp_snapshot",
+        "/data/media/0/Android/data/com.miHoYo.Planet/files",
+        2);
+
+    // 1. 特权同步命令绝不得复制游戏私有 XML 或放宽文件权限（禁止 a+rX / 0644 / o+r / g+r）。
+    for (const std::string& cmd : {tree_cmd, scene_cmd}) {
+        EXPECT_FALSE(cmd.empty());
+        EXPECT_TRUE(cmd.find("Navmesh") != std::string::npos);
+        EXPECT_TRUE(cmd.find("BlockTerrainInfo") != std::string::npos);
+        EXPECT_TRUE(cmd.find("mihoyo_sdk_preference.xml") == std::string::npos);
+        EXPECT_TRUE(cmd.find("shared_prefs") == std::string::npos);
+        EXPECT_TRUE(cmd.find("chmod -R a+rX") == std::string::npos);
+        EXPECT_TRUE(cmd.find("a+r") == std::string::npos);
+        EXPECT_TRUE(cmd.find("0644") == std::string::npos);
+        EXPECT_TRUE(cmd.find("644") == std::string::npos);
+        EXPECT_TRUE(cmd.find("o+r") == std::string::npos);
+        EXPECT_TRUE(cmd.find("g+r") == std::string::npos);
+        EXPECT_TRUE(cmd.find("chown") != std::string::npos);
+        EXPECT_TRUE(cmd.find("chmod 0700") != std::string::npos);
+        EXPECT_TRUE(cmd.find("chmod 0600") != std::string::npos);
+    }
+
+    // 2. 特权 UID 提取命令仅用只读 awk 管道输出纯数字 UID 到 stdout：零 cp / 零 chmod / 零 shell 重定向落盘。
+    const std::string uid_cmd = bpp::build_privileged_extract_uid_command("com.miHoYo.Planet");
+    EXPECT_FALSE(uid_cmd.empty());
+    EXPECT_TRUE(uid_cmd.find("awk '") != std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("uid_for_jpush") != std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("cp ") == std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("cp\t") == std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("mv ") == std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("chmod") == std::string::npos);
+    EXPECT_TRUE(uid_cmd.find("tee ") == std::string::npos);
+    std::string uid_cmd_shell_outer;
+    bool in_single_quote = false;
+    for (const char ch : uid_cmd) {
+        if (ch == '\'') {
+            in_single_quote = !in_single_quote;
+            continue;
+        }
+        if (!in_single_quote) {
+            uid_cmd_shell_outer.push_back(ch);
+        }
+    }
+    EXPECT_FALSE(in_single_quote);
+    EXPECT_TRUE(uid_cmd_shell_outer.find('>') == std::string::npos);
+
+    // 非法包名直接拒绝生成特权命令。
+    EXPECT_TRUE(bpp::build_privileged_extract_uid_command("").empty());
+    EXPECT_TRUE(bpp::build_privileged_extract_uid_command("com.miHoYo.Planet;id").empty());
+    EXPECT_TRUE(bpp::build_privileged_extract_uid_command("../evil.pkg").empty());
+    EXPECT_TRUE(bpp::build_privileged_extract_uid_command("com.bad pkg").empty());
+
+    // 3. 单文件特权复制禁止放权 0644 且硬拦截 shared_prefs / mihoyo_sdk_preference.xml。
+    const std::string copy_nav_cmd = bpp::build_privileged_copy_file_command(
+        "/data/media/0/Android/data/com.miHoYo.Planet/files/Navmesh/Uid_102863335/navmesh_2_10000031_1.nav",
+        "/data/user/0/com.petit/files/cache/bpp_snapshot/Navmesh/Uid_102863335/navmesh_2_10000031_1.nav");
+    EXPECT_FALSE(copy_nav_cmd.empty());
+    EXPECT_TRUE(copy_nav_cmd.find("0644") == std::string::npos);
+    EXPECT_TRUE(copy_nav_cmd.find("a+r") == std::string::npos);
+    EXPECT_TRUE(copy_nav_cmd.find("chmod 0600") != std::string::npos);
+
+    EXPECT_TRUE(bpp::build_privileged_copy_file_command(
+                    "/data/data/com.miHoYo.Planet/shared_prefs/mihoyo_sdk_preference.xml",
+                    "/tmp/out.xml")
+                    .empty());
+    EXPECT_TRUE(bpp::build_privileged_copy_file_command(
+                    "/data/user/0/com.miHoYo.Planet/shared_prefs/other.xml",
+                    "/tmp/out.xml")
+                    .empty());
+
+    // 4. 落盘只保存加盐 SHA-256 哈希，自动清理历史明文/XML 残留，并在多账号快照中通过哈希精准回匹配活跃 UID。
+    BppTempDir tmp("salted_uid");
+    const fs::path snap = tmp.path / "snap";
+    fs::create_directories(snap / "Navmesh" / "Uid_102863335");
+    fs::create_directories(snap / "Navmesh" / "Uid_200000001");
+    {
+        std::ofstream stale_xml(snap / "mihoyo_sdk_preference.xml", std::ios::binary);
+        stale_xml << "<map><string name=\"token\">SECRET_TOKEN</string><string name=\"uid_for_jpush\">200000001</string></map>";
+        std::ofstream stale_txt(snap / "active_uid.txt", std::ios::binary);
+        stale_txt << "200000001\n";
+    }
+    EXPECT_FALSE(bpp::privileged_copy_file(
+                     snap / "mihoyo_sdk_preference.xml",
+                     tmp.path / "leaked.xml")
+                     .ok());
+    EXPECT_FALSE(fs::exists(tmp.path / "leaked.xml"));
+
+    EXPECT_TRUE(bpp::save_active_account_uid(snap, "102863335").ok());
+    EXPECT_FALSE(fs::exists(snap / "mihoyo_sdk_preference.xml"));
+    EXPECT_FALSE(fs::exists(snap / "active_uid.txt"));
+    EXPECT_TRUE(fs::is_regular_file(snap / "active_uid_hash.txt"));
+
+    auto read_all = [](const fs::path& p) {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+    const std::string saved1 = read_all(snap / "active_uid_hash.txt");
+    EXPECT_TRUE(saved1.rfind("salted_sha256_v1:", 0) == 0);
+    EXPECT_TRUE(saved1.find("102863335") == std::string::npos);
+
+    EXPECT_EQ(bpp::resolve_active_account_uid(snap, {}, {}), std::string("102863335"));
+
+    // 再次保存应生成独立随机盐，且仍能唯一匹配同一活跃账号。
+    EXPECT_TRUE(bpp::save_active_account_uid(snap, "102863335").ok());
+    const std::string saved2 = read_all(snap / "active_uid_hash.txt");
+    EXPECT_TRUE(saved2 != saved1);
+    EXPECT_TRUE(saved2.find("102863335") == std::string::npos);
+    EXPECT_EQ(bpp::resolve_active_account_uid(snap, {}, {}), std::string("102863335"));
+}

@@ -67,8 +67,11 @@ std::vector<CacheSnapshot> select_valid_sets_for_uid(const std::vector<std::file
                                                      std::vector<std::string>& rejected,
                                                      bool* out_used_relaxed);
 bool path_overlaps(const std::filesystem::path& a, const std::filesystem::path& b);
+bool is_valid_android_package_name(std::string_view pkg) noexcept;
+bool is_sensitive_sdk_prefs_path(const std::filesystem::path& path);
 std::string shell_quote(std::string_view text);
 Result<bool> run_su_shell(const std::string& command);
+Result<std::string> run_su_shell_capture(const std::string& command);
 std::filesystem::path manifest_path_for(const std::filesystem::path& dest_root,
                                         const MapKey& key,
                                         std::string_view uid);
