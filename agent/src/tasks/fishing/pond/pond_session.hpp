@@ -146,7 +146,8 @@ bool pond_has_single_shore_from_dry_bank(const ImageView& water,
                                          double scale);
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
                     const ImageView& route = {}, double cast_dist_hyst_720 = 0.0,
-                    const PondNavProfile* nav_profile = nullptr);
+                    const PondNavProfile* nav_profile = nullptr,
+                    double min_cast_dist_floor_720 = 0.0);
 std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx, const PondFishingConfig& cfg,
                                                    const ImageView& frame, const detail::PondSceneSegment& scene,
                                                    Point feet, const ImageView& route,
@@ -470,7 +471,8 @@ struct PondPatrolSession {
     PondFlow run_confirmed_fish_cast(PondTickState& ts, PondConfirmedCastCtx& cc);
     PondFlow run_pond_reel_and_post(PondTickState& ts, PondConfirmedCastCtx& cc,
                                     const AimCastOutcome& aim, bool release_verified,
-                                    const FishShadow& tracked, double aim_elapsed_s);
+                                    const FishShadow& tracked, Point initial_locked_pt,
+                                    double aim_elapsed_s);
     PondFlow run_cruise_step(PondTickState& ts);
     void run();
 };

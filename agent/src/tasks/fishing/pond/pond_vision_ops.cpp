@@ -355,7 +355,8 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
                     Point target,
                     const ImageView& route,
                     double cast_dist_hysteresis_720,
-                    const PondNavProfile* nav_profile) {
+                    const PondNavProfile* nav_profile,
+                    double min_cast_dist_floor_720) {
     constexpr Rect kBody720 = {-30, -50, 60, 61};
     const double scale = mapper.scale();
     const int bx = target.x - feet.x;
@@ -367,7 +368,9 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     const auto water = scene.water.mask_small.view();
     // 白线/路基排斥严格绕开 water_mask，绝不因水面白色瞄准圈或白波误遮水中鱼影。
     const bool blocked_by_road = mask_at(route, scene.size, target) && !mask_at(water, scene.size, target);
-    const double base_cast_dist = (nav_profile != nullptr) ? nav_profile->cast_distance_720 : kCastDistance720;
+    const double base_cast_dist = std::max(
+        (nav_profile != nullptr) ? nav_profile->cast_distance_720 : kCastDistance720,
+        min_cast_dist_floor_720);
     const double max_cast_dist_720 = base_cast_dist + std::max(0.0, cast_dist_hysteresis_720);
     if (!pond_scene_water_valid(scene) || !mask_at(scene.hud_valid.view(), scene.size, target) ||
         blocked_by_road) {
@@ -403,8 +406,12 @@ std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx,
     sort_inland_fish_shadows(candidates, feet, cfg.fishing.target_quality, std::max(0.25, ctx.mapper->scale()));
     const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
     const PondNavProfile* nav_p = &pond_prof->pond_nav;
+    const double wl_dist_floor_720 =
+        (cfg.route_material == "white_line")
+            ? std::max(cfg.tuning.wl_max_fish_dist_720, pond_prof->pond_tuning.wl_max_fish_dist_720)
+            : 0.0;
     std::erase_if(candidates, [&](const FishShadow& fish) {
-        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p);
+        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p, wl_dist_floor_720);
     });
     return candidates;
 }
@@ -452,8 +459,12 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
     } else {
         const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
         const PondNavProfile* nav_p = &pond_prof->pond_nav;
+        const double wl_dist_floor_720 =
+            (cfg.route_material == "white_line")
+                ? std::max(cfg.tuning.wl_max_fish_dist_720, pond_prof->pond_tuning.wl_max_fish_dist_720)
+                : 0.0;
         std::erase_if(candidates, [&](const FishShadow& fish) {
-            return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720, nav_p);
+            return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720, nav_p, wl_dist_floor_720);
         });
     }
     return candidates;
@@ -480,8 +491,12 @@ std::vector<FishShadow> pond_fish_fast_water(TaskContext& ctx,
         frame, *ctx.mapper, scene.water, nullptr, nullptr, popts);
     const auto pond_prof = load_fishing_tuning_profile(ctx.resolver);
     const PondNavProfile* nav_p = &pond_prof->pond_nav;
+    const double wl_dist_floor_720 =
+        (cfg.route_material == "white_line")
+            ? std::max(cfg.tuning.wl_max_fish_dist_720, pond_prof->pond_tuning.wl_max_fish_dist_720)
+            : 0.0;
     std::erase_if(candidates, [&](const FishShadow& fish) {
-        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p);
+        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p, wl_dist_floor_720);
     });
     return candidates;
 }

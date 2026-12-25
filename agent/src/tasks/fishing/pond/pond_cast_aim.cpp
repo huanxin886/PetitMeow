@@ -761,7 +761,8 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
         }
     }
 
-    return run_pond_reel_and_post(ts, cc, aim, ac.aim_live.release_verified, ac.tracked, aim_elapsed_s);
+    return run_pond_reel_and_post(ts, cc, aim, ac.aim_live.release_verified, ac.tracked,
+                                  ac.initial_locked_pt, aim_elapsed_s);
 }
 
 } // namespace petit::pond_internal

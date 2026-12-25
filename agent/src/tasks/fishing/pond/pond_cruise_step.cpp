@@ -558,6 +558,14 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 !tuning.running_mode && tuning.water_watch_enabled &&
                 (tuning.water_watch_during_guide_back || !guiding_back) &&
                 !bypass_step_active && !skip_search_once && pond_scene_water_valid(active_scene);
+            // 多核白线巡航切片内每隔 ~75ms 穿插一次 ~20ms 轻量 ONNX fish_det 预刹，
+            // 彻底补齐纯 CV water_watch 对暗夜/逆光/斜角/低对比鱼影的漏检短板。
+            const bool use_onnx_slice_watch = should_use_onnx_pre_seg_fish_check(
+                cfg.route_material == "white_line",
+                cfg.fishing.use_onnx,
+                ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready(),
+                ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel());
+            double last_onnx_slice_watch_s = -1e9;
             while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                 const double left_s = slice_end_s - ctx.clock->now_s();
                 if (left_s <= 0.005) break;
@@ -569,6 +577,19 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 }
                 if (!route_frame_changed(step_frame, watch_cap.value.view())) {
                     continue;
+                }
+                const double slice_now_s = ctx.clock->now_s();
+                if (use_onnx_slice_watch && (slice_now_s - last_onnx_slice_watch_s) >= 0.075) {
+                    last_onnx_slice_watch_s = slice_now_s;
+                    if (onnx_watch_sees_reachable_fish(
+                            watch_cap.value.view(), active_scene, move_step.mask.view(),
+                            move_step.feet, /*chain_relaxed=*/false)) {
+                        release_sprint_hold(TouchReleaseReason::Interact);
+                        clear_motion_anchor();
+                        early_water_fish_braked = true;
+                        PETIT_DBG_LOG(ctx, "[水体连续找鱼] 巡航切片 ONNX 命中可达鱼影，立即松杆刹停");
+                        break;
+                    }
                 }
                 bool watch_ahead_warn = false;
                 if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),

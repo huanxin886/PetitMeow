@@ -13,6 +13,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                                    const AimCastOutcome& aim,
                                                    bool release_verified,
                                                    const FishShadow& tracked,
+                                                   Point initial_locked_pt,
                                                    double aim_elapsed_s) {
     (void)ts;
     (void)aim_elapsed_s;
@@ -182,23 +183,24 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           std::move(passive_visit_poll));
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
+                // 正常上鱼后清空旧跳过区，防止此前单竿失败遗留的禁区圈误杀同池剩余真鱼。
+                fail_skip_zone.clear();
                 pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
                 pond_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
                 emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
             } else if (reel == detail::PondReelOutcome::Miss) {
+                // 严守 Run 78 坐标系隔离不变量：仅使用巡逻视角锚点写入 fail_skip_zone，
+                // 绝不将进瞄缩放偏移后的 aim.final_bobber 写入巡逻跳过区误杀 200px 外相邻真鱼。
+                const Point patrol_skip_pt = resolve_patrol_skip_zone_point(initial_locked_pt, center(tracked));
                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
                 if (escaped > esc_before) {
                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
                                                   "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
                     funnel.record_hooked_lost();
                     emit_fishing_shot(ctx, "pond_escaped", "escaped", nullptr, &shot_throttle);
-                    // 脱钩/断线后将当前贴角/受阻点位加入短时跳过区，避免原地反复对同一条卡位鱼连脱 3 竿浪费 50s+。
                     const double es_now_s = ctx.clock->now_s();
                     const double es_scale = ctx.mapper->scale();
-                    fail_skip_zone.add(center(tracked), tracked.is_gold, es_now_s, es_scale);
-                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
-                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, es_now_s, es_scale);
-                    }
+                    fail_skip_zone.add(patrol_skip_pt, tracked.is_gold, es_now_s, es_scale);
                     detail::emit_info(ctx, "[鱼塘脱钩跳过] 当前鱼影脱钩，已加入跳过区继续沿岸找鱼");
                 } else if (out.reel_timeouts > reel_to_before) {
                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
@@ -210,24 +212,16 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                                   "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                     funnel.record_empty_cast();
                     emit_fishing_shot(ctx, "pond_bite_timeout", "bite_timeout", nullptr, &shot_throttle);
-                    // 等咬超时后将目标鱼影与落漂点加入跳过区，避免原地反复对同一条贴墙/假影死磕。
                     const double bt_now_s = ctx.clock->now_s();
                     const double bt_scale = ctx.mapper->scale();
-                    const Point tracked_pt = center(tracked);
-                    fail_skip_zone.add(tracked_pt, tracked.is_gold, bt_now_s, bt_scale);
-                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
-                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, bt_now_s, bt_scale);
-                    }
+                    fail_skip_zone.add(patrol_skip_pt, tracked.is_gold, bt_now_s, bt_scale);
                     detail::emit_info(ctx, "[鱼塘等咬超时] 鱼影未咬钩，已加入跳过区防原地反复空竿");
                 } else {
                     // 无脱钩/无收线超时而提前收竿（如 7.5s 未闻碰钩声判定未入鱼口），按空竿归类并加入跳过区。
                     funnel.record_empty_cast();
                     const double er_now_s = ctx.clock->now_s();
                     const double er_scale = ctx.mapper->scale();
-                    fail_skip_zone.add(center(tracked), tracked.is_gold, er_now_s, er_scale);
-                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
-                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, er_now_s, er_scale);
-                    }
+                    fail_skip_zone.add(patrol_skip_pt, tracked.is_gold, er_now_s, er_scale);
                 }
             }
             const double pond_cycle_s = std::max(0.0, ctx.clock->now_s() - pond_cast_t0);
@@ -256,7 +250,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 (void)retract_if_line_still_active(ctx, recover.value.view(), 0.15);
             }
             ++consecutive_float_unverified;
-            fail_skip_zone.add(aim.final_bobber, tracked.is_gold, ctx.clock->now_s(), ctx.mapper->scale());
+            const Point unv_skip_pt = resolve_patrol_skip_zone_point(initial_locked_pt, center(tracked));
+            fail_skip_zone.add(unv_skip_pt, tracked.is_gold, ctx.clock->now_s(), ctx.mapper->scale());
             detail::emit_warn(ctx, "抛竿后未确认水中浮漂，已尝试安全收竿（连续 " +
                                        std::to_string(consecutive_float_unverified) + "/" +
                                        std::to_string(kMaxConsecutiveFloatUnverified) + " 次）");
@@ -370,6 +365,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                    !blind_aim_cancel &&
                    pond_scene_water_valid(confirmed_scene)) {
             skip_pitch_for_chain = true;
+            // 单鱼瞄准取消或等咬超时后仍留在同池干燥岸位，立刻保留原地连钓复检通道避免直接走开漏掉同池其余真鱼。
+            chain_fish_ready = true;
         } else if (cfg.route_material == "white_line" &&
                    tuning.post_fish_pitch_passes == 0 &&
                    reel == detail::PondReelOutcome::Caught) {
