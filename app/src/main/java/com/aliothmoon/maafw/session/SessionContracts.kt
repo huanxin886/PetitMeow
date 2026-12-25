@@ -346,7 +346,7 @@ sealed interface SessionIntent {
     /** 二级优化采集开关（「帮助我们优化……」）：受主遥测开关门控，关闭立即停采停传并清理待传队列 */
     data class SetTelemetryAttachScreenshots(val enabled: Boolean) : SessionIntent
 
-    /** 关掉目标应用：先强停它再停虚拟屏；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
+    /** 关掉目标应用：先停虚拟屏再强停它；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
     data object CloseTargetApp : SessionIntent
 
     /** 运行中点过头的那次，不再问 */

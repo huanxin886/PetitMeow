@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Process
 import android.view.Display
 import android.view.Surface
+import androidx.annotation.VisibleForTesting
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
@@ -174,6 +175,7 @@ object VirtualDisplayManager {
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
     private val lastRequestedFlags = AtomicInteger(0)
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
+    private val captureSurface = AtomicReference<Surface?>()
     private val generationTracker = DisplayGenerationTracker()
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
     private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
@@ -181,6 +183,22 @@ object VirtualDisplayManager {
     private val focusBoostEnabled = AtomicBoolean(false)
     private val focusBoostApplied = AtomicBoolean(false)
     private val focusBoostState = AtomicReference("off")
+
+    @VisibleForTesting
+    internal var frameProbe: (VirtualDisplay, Surface, Int, Int) -> Boolean = DisplayFrameProbe::stillComposes
+
+    @VisibleForTesting
+    internal var setupCapturer: (width: Int, height: Int) -> Surface? = NativeBridgeLib::setupNativeCapturer
+
+    @VisibleForTesting
+    internal var releaseCapturer: () -> Unit = NativeBridgeLib::releaseNativeCapturer
+
+    @VisibleForTesting
+    internal var windowManagerProvider: () -> WindowManager = { ServiceManager.getWindowManager() }
+
+    @VisibleForTesting
+    internal var displayManagerProvider: () -> com.aliothmoon.maafw.third.wrappers.DisplayManager =
+        { ServiceManager.getDisplayManager() }
 
     fun setFocusBoostEnabled(enabled: Boolean) {
         val changed = focusBoostEnabled.getAndSet(enabled) != enabled
@@ -295,6 +313,14 @@ object VirtualDisplayManager {
         startInternal(strictMatch = false)
     }
 
+    /** 检测当前复用中的虚拟屏是否仍在向原生采集 Surface 正常合成出帧 */
+    fun stillComposes(): Boolean = synchronized(DisplayLifecycle.lock) {
+        val display = virtualDisplay.get() ?: return false
+        val surface = captureSurface.get() ?: return false
+        val cfg = config.get()
+        frameProbe(display, surface, cfg.width, cfg.height)
+    }
+
     fun setResolution(width: Int, height: Int, dpi: Int = config.get().dpi): Unit = synchronized(DisplayLifecycle.lock) {
         val validation = DisplayResolutionValidator.validate(width, height, dpi)
         if (validation is DisplayResolutionValidationResult.Invalid) {
@@ -331,7 +357,7 @@ object VirtualDisplayManager {
 
     /**
      * 建屏并回读实测确认结果：
-     * - 仅当已有虚拟屏存活、displayId > 0、尺寸/DPI/旋转与请求一致时复用且保持当前 `displayGeneration`；
+     * - 仅当已有虚拟屏存活、displayId > 0、尺寸/DPI/旋转与请求一致且仍在正常合成出帧时复用并保持当前 `displayGeneration`；
      * - 否则先作废旧代次并释放旧引用，再创建新屏、递增 `displayGeneration` 并回读实测参数；
      * - 失败或后台返回非正 displayId 时绝不自动改为主屏。
      */
@@ -340,6 +366,7 @@ object VirtualDisplayManager {
         height: Int,
         dpi: Int,
         strictMatch: Boolean = true,
+        verifyComposing: Boolean = true,
     ): DisplayConfirmationResult = synchronized(DisplayLifecycle.lock) {
         val validation = DisplayResolutionValidator.validate(width, height, dpi)
         if (validation is DisplayResolutionValidationResult.Invalid) {
@@ -368,17 +395,22 @@ object VirtualDisplayManager {
         val targetConfig = DisplayConfig(width, height, dpi)
         if (state.get() == STATE_CAPTURING) {
             val currentVd = virtualDisplay.get()
+            val currentSurface = captureSurface.get()
             val currentId = displayId.get()
             val currentGen = generationTracker.activeGeneration
-            if (currentVd != null && currentId > 0 && currentGen > 0L && config.get() == targetConfig) {
+            if (currentVd != null && currentSurface != null && currentId > 0 && currentGen > 0L && config.get() == targetConfig) {
                 val readback = readbackExistingDisplay(currentVd, currentGen, targetConfig, strictMatch)
                 if (readback != null && readback.ok && readback.rotation == Surface.ROTATION_0) {
-                    val reused = readback.copy(reused = true)
-                    lastConfirmation.set(reused)
-                    return reused
+                    val alive = !verifyComposing || frameProbe(currentVd, currentSurface, targetConfig.width, targetConfig.height)
+                    if (alive) {
+                        val reused = readback.copy(reused = true)
+                        lastConfirmation.set(reused)
+                        return reused
+                    }
+                    Ln.w("VirtualDisplayManager: reused display $currentId (gen=$currentGen) no longer composing, rebuilding")
                 }
             }
-            // 配置、方向或存活不一致：安全释放并重建新代次
+            // 配置、方向、存活或出帧活性不一致：安全释放并重建新代次
             releaseResources()
             state.set(STATE_IDLE)
         }
@@ -630,8 +662,10 @@ object VirtualDisplayManager {
         val cfg = config.get()
         val reservedGen = generationTracker.reserveNext()
         try {
-            val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
+            val surface = setupCapturer(cfg.width, cfg.height)
                 ?: throw IllegalStateException("setupNativeCapturer returned null for ${cfg.width}x${cfg.height}")
+            // 持有 Java 侧采集 Surface 引用，确保异常回滚与 stop/rebuild 时主动 release 防句柄泄漏
+            captureSurface.getAndSet(surface)?.let { old -> runCatching { old.release() } }
             // 在建屏前把新代次写入原生采集缓冲，作废任何历史旧帧
             notifyNativeGeneration(reservedGen)
             val confirmed = createVirtualDisplay(surface, cfg, reservedGen, strictMatch)
@@ -678,8 +712,11 @@ object VirtualDisplayManager {
         restoreMainDisplayFocusIfNeeded()
         generationTracker.deactivate()
         notifyNativeGeneration(0L)
-        virtualDisplay.getAndSet(null)?.release()
-        NativeBridgeLib.releaseNativeCapturer()
+        runCatching { virtualDisplay.getAndSet(null)?.release() }
+            .onFailure { Ln.w("VirtualDisplayManager release virtualDisplay failed: ${it.message}") }
+        runCatching { captureSurface.getAndSet(null)?.release() }
+            .onFailure { Ln.w("VirtualDisplayManager release captureSurface failed: ${it.message}") }
+        releaseCapturer()
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
         lastRequestedFlags.set(0)
@@ -693,8 +730,8 @@ object VirtualDisplayManager {
         generation: Long,
         strictMatch: Boolean,
     ): DisplayConfirmationResult {
-        val wm = ServiceManager.getWindowManager()
-        val dm = ServiceManager.getDisplayManager()
+        val wm = windowManagerProvider()
+        val dm = displayManagerProvider()
         val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
         Ln.i("Physical display rotation: $physicalRotation")
 
@@ -801,7 +838,7 @@ object VirtualDisplayManager {
         }
 
         // 旋转/强制尺寸处理后再回读一次最终实测尺寸与方向
-        val postInfo = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val postInfo = runCatching { displayManagerProvider().getDisplayInfo(vdId) }.getOrNull()
         val finalW = postInfo?.size()?.width()?.takeIf { it > 0 } ?: vd.display.width
         val finalH = postInfo?.size()?.height()?.takeIf { it > 0 } ?: vd.display.height
         val finalDpi = postInfo?.dpi()?.takeIf { it > 0 } ?: initialActualDpi
@@ -833,7 +870,7 @@ object VirtualDisplayManager {
         val d = runCatching { vd.display }.getOrNull() ?: return null
         val vdId = d.displayId
         if (vdId <= Display.DEFAULT_DISPLAY) return null
-        val info = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val info = runCatching { displayManagerProvider().getDisplayInfo(vdId) }.getOrNull()
         val w = info?.size()?.width()?.takeIf { it > 0 } ?: d.width
         val h = info?.size()?.height()?.takeIf { it > 0 } ?: d.height
         val dpi = info?.dpi()?.takeIf { it > 0 } ?: requested.dpi

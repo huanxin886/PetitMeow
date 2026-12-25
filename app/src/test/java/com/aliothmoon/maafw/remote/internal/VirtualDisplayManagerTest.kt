@@ -1,11 +1,22 @@
 package com.aliothmoon.maafw.remote.internal
 
+import android.hardware.display.VirtualDisplay
+import android.view.Display
+import android.view.Surface
+import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.third.DisplayInfo
 import com.aliothmoon.maafw.third.Ln
+import com.aliothmoon.maafw.third.Size
+import com.aliothmoon.maafw.third.wrappers.DisplayManager
+import com.aliothmoon.maafw.third.wrappers.ServiceManager
+import com.aliothmoon.maafw.third.wrappers.WindowManager
 import io.mockk.every
 import io.mockk.just
+import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -342,5 +353,111 @@ class VirtualDisplayManagerTest {
             "vd-ok"
         }
         assertEquals(1, selectedTier)
+    }
+
+    @Test
+    fun `复用虚拟屏停止出帧时自动释放旧屏与采集 Surface 并递增代次重建，正常出帧时原代次复用`() {
+        every { Ln.i(any<String>()) } just runs
+        every { Ln.e(any<String>()) } just runs
+        every { Ln.e(any<String>(), any()) } just runs
+
+        val wm = mockk<WindowManager>(relaxed = true) {
+            every { rotation } returns Surface.ROTATION_0
+        }
+        val surface1 = mockk<Surface>(relaxed = true)
+        val surface2 = mockk<Surface>(relaxed = true)
+        val display1 = mockk<Display>(relaxed = true) {
+            every { displayId } returns 11
+            every { rotation } returns Surface.ROTATION_0
+            every { flags } returns 0
+            every { refreshRate } returns 60f
+        }
+        val display2 = mockk<Display>(relaxed = true) {
+            every { displayId } returns 12
+            every { rotation } returns Surface.ROTATION_0
+            every { flags } returns 0
+            every { refreshRate } returns 60f
+        }
+        val vd1 = mockk<VirtualDisplay>(relaxed = true) {
+            every { display } returns display1
+        }
+        val vd2 = mockk<VirtualDisplay>(relaxed = true) {
+            every { display } returns display2
+        }
+        val dm = mockk<DisplayManager>(relaxed = true) {
+            every { getDisplayRenderFrameRate(any()) } returns 60f
+            every { getDisplayGroupId(any()) } returns 2
+            every { getDisplayInfo(11) } returns DisplayInfo(11, Size(1280, 720), Surface.ROTATION_0, 0, 0, 240, "vd-11")
+            every { getDisplayInfo(12) } returns DisplayInfo(12, Size(1280, 720), Surface.ROTATION_0, 0, 0, 240, "vd-12")
+        }
+        var createSeq = 0
+        var releaseCapturerCalls = 0
+        VirtualDisplayManager.setupCapturer = { _, _ -> if (createSeq == 0) surface1 else surface2 }
+        VirtualDisplayManager.releaseCapturer = { releaseCapturerCalls++ }
+        VirtualDisplayManager.windowManagerProvider = { wm }
+        VirtualDisplayManager.displayManagerProvider = { dm }
+        every {
+            dm.createNewVirtualDisplayWithDiagnostics(any(), 1280, 720, 240, any(), any(), any())
+        } answers {
+            val idx = createSeq++
+            DisplayManager.VirtualDisplayCreationResult(if (idx == 0) vd1 else vd2, "test", 60f, null)
+        }
+
+        var probeAlive = true
+        var probeCalls = 0
+        VirtualDisplayManager.frameProbe = { _, _, _, _ ->
+            probeCalls++
+            probeAlive
+        }
+        try {
+            // 1. 首次建屏
+            val initial = VirtualDisplayManager.ensureConfiguredDisplay(1280, 720, 240, strictMatch = true)
+            assertTrue(initial.ok)
+            assertFalse(initial.reused)
+            assertEquals(11, initial.displayId)
+            assertTrue(initial.displayGeneration > 0L)
+            assertTrue(VirtualDisplayManager.stillComposes())
+            assertEquals(1, probeCalls)
+
+            // 2. 健康复用：几何匹配且仍在合成出帧 -> 保留原 displayId 与原 displayGeneration
+            val reused = VirtualDisplayManager.ensureConfiguredDisplay(1280, 720, 240, strictMatch = true)
+            assertTrue(reused.ok)
+            assertTrue(reused.reused)
+            assertEquals(11, reused.displayId)
+            assertEquals(initial.displayGeneration, reused.displayGeneration)
+            assertEquals(1, createSeq)
+            assertEquals(2, probeCalls)
+
+            // 3. 复用屏停止出帧：自动释放旧 VD 与旧采集 Surface，递增代次重建新屏
+            probeAlive = false
+            assertFalse(VirtualDisplayManager.stillComposes())
+            val rebuilt = VirtualDisplayManager.ensureConfiguredDisplay(1280, 720, 240, strictMatch = true)
+            assertTrue(rebuilt.ok)
+            assertFalse(rebuilt.reused)
+            assertEquals(12, rebuilt.displayId)
+            assertTrue(
+                "rebuilt displayGeneration (${rebuilt.displayGeneration}) must exceed old (${initial.displayGeneration})",
+                rebuilt.displayGeneration > initial.displayGeneration,
+            )
+            assertFalse(VirtualDisplayManager.isGenerationActive(initial.displayGeneration))
+            assertTrue(VirtualDisplayManager.isGenerationActive(rebuilt.displayGeneration))
+            verify(exactly = 1) { vd1.release() }
+            verify(exactly = 1) { surface1.release() }
+            assertEquals(1, releaseCapturerCalls)
+
+            // 4. 停止时释放新 VD 与新采集 Surface
+            VirtualDisplayManager.stop()
+            verify(exactly = 1) { vd2.release() }
+            verify(exactly = 1) { surface2.release() }
+            assertEquals(2, releaseCapturerCalls)
+            assertFalse(VirtualDisplayManager.stillComposes())
+        } finally {
+            VirtualDisplayManager.stop()
+            VirtualDisplayManager.frameProbe = DisplayFrameProbe::stillComposes
+            VirtualDisplayManager.setupCapturer = NativeBridgeLib::setupNativeCapturer
+            VirtualDisplayManager.releaseCapturer = NativeBridgeLib::releaseNativeCapturer
+            VirtualDisplayManager.windowManagerProvider = { ServiceManager.getWindowManager() }
+            VirtualDisplayManager.displayManagerProvider = { ServiceManager.getDisplayManager() }
+        }
     }
 }

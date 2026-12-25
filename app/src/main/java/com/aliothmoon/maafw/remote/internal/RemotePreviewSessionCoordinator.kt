@@ -36,6 +36,7 @@ internal class RemotePreviewSessionCoordinator(
     private val stopRunnerForFailure: (errorCode: String, reason: String) -> Unit,
     private val releaseAutomationTouches: (runId: String?, displayId: Int) -> Boolean,
     private val onAutomationStopRequested: () -> Unit,
+    private val setPreviewSurfaceNative: (Surface?) -> Unit = NativeBridgeLib::setPreviewSurface,
 ) {
     private val tag = RemoteServiceImpl.TAG
     private val keepAliveLock = Any()
@@ -222,7 +223,13 @@ internal class RemotePreviewSessionCoordinator(
     fun setMonitorSurface(surface: Surface?) {
         val attached = surface != null
         Ln.i("$tag: setMonitorSurface($attached)")
-        NativeBridgeLib.setPreviewSurface(surface)
+        try {
+            setPreviewSurfaceNative(surface)
+        } finally {
+            // Binder 反序列化会新建 Surface 代理，native 已由 ANativeWindow_fromSurface 增持引用
+            runCatching { surface?.release() }
+                .onFailure { Ln.w("$tag: release preview surface proxy failed: ${it.message}") }
+        }
         if (attached) {
             val activeVdId: Int?
             synchronized(keepAliveLock) {

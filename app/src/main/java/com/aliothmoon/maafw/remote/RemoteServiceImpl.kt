@@ -314,18 +314,41 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private fun startBackgroundDisplay(): Int {
         val reused = VirtualDisplayManager.getDisplayId()
         val recreateRequested = previewSession.pendingVirtualDisplayRecreate.getAndSet(false)
-        if (reused != DefaultDisplayConfig.DISPLAY_NONE && (recreateRequested || !PowerController.ensureDisplayAwake(reused))) {
-            Ln.w("$TAG: display $reused requires recreate (flagged=$recreateRequested), recreating")
-            stopBackgroundDisplay()
+        var composingVerified = false
+        if (reused != DefaultDisplayConfig.DISPLAY_NONE) {
+            val problem = when {
+                recreateRequested -> "recreate requested"
+                !PowerController.ensureDisplayAwake(reused) -> "asleep"
+                !VirtualDisplayManager.stillComposes() -> "no longer composing"
+                else -> null
+            }
+            if (problem != null) {
+                Ln.w("$TAG: display $reused $problem, recreating")
+                stopBackgroundDisplay()
+            } else {
+                composingVerified = true
+            }
         }
         val cfg = VirtualDisplayManager.getConfig()
-        var confirm = VirtualDisplayManager.ensureConfiguredDisplay(cfg.width, cfg.height, cfg.dpi, strictMatch = true)
+        var confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+            cfg.width,
+            cfg.height,
+            cfg.dpi,
+            strictMatch = true,
+            verifyComposing = !composingVerified,
+        )
         if (!confirm.ok && confirm.failureCode == DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH) {
             Ln.w(
                 "$TAG: strict VD geometry verification failed (${confirm.geometryMismatchReason ?: confirm.failureDetail}), " +
                     "retrying non-strict start so actual display size/rotation remain observable",
             )
-            confirm = VirtualDisplayManager.ensureConfiguredDisplay(cfg.width, cfg.height, cfg.dpi, strictMatch = false)
+            confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+                cfg.width,
+                cfg.height,
+                cfg.dpi,
+                strictMatch = false,
+                verifyComposing = false,
+            )
         }
         if (confirm.geometryMismatchReason != null) {
             Ln.w(

@@ -131,8 +131,8 @@ internal class SessionStartPrecheckHelper(
     }
 
     /**
-     * 先强停看门狗盯着的目标应用，再停虚拟屏：只停屏的话按钮名不副实，应用还在后台活着。
-     * 没有目标包（还没跑过一轮）或强停失败都照样关屏——屏一没，屏上的应用也跟着走
+     * 先停虚拟屏再强停目标应用：存活虚拟屏上强杀唯一 Activity 会触发 Shell Transition 5s 超时，
+     * 阻塞主屏上滑手势；先拆屏直接移除任务区再强停残留进程。
      *
      * 只用现成连接：一颗次级按钮，不值得为它弹授权请求；
      * 收尾卡住时要等到判卡（15s 起），不能占着 intent 循环；连点只跑一次
@@ -144,8 +144,6 @@ internal class SessionStartPrecheckHelper(
 
     private suspend fun closeTargetApp() {
         val service = servicePort.serviceOrNull() ?: return
-        val stopped = servicePort.callWithTimeout(CLOSE_TARGET_TIMEOUT) { it.stopTargetApp() }
-        if (stopped != true) Timber.w("stopTargetApp did not succeed (%s), closing the display anyway", stopped)
         try {
             servicePort.callOrRestart(service, "stopVirtualDisplay", DISPLAY_CALL_TIMEOUT_MS) { it.stopVirtualDisplay() }
         } catch (e: CancellationException) {
@@ -154,6 +152,8 @@ internal class SessionStartPrecheckHelper(
             // 卡死已重启特权进程、进程已死，两种情况屏都随进程没了
             Timber.w(e, "stopVirtualDisplay failed")
         }
+        val stopped = servicePort.callWithTimeout(CLOSE_TARGET_TIMEOUT) { it.stopTargetApp() }
+        if (stopped != true) Timber.w("stopTargetApp did not succeed (%s)", stopped)
     }
 
     suspend fun captureVirtualDisplay() {
