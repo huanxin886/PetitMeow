@@ -34,6 +34,7 @@ object PetitAgentEnv {
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_ORT_CACHE_DIR = "PETIT_ORT_CACHE_DIR"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
+    const val KEY_EXPERIMENTAL_MOBILE_MODELS = "PETIT_EXPERIMENTAL_MOBILE_MODELS"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
     const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
@@ -192,6 +193,7 @@ object PetitAgentEnv {
         foregroundSafeInsets: SafeInsets,
         inferenceThreads: Int? = null,
         inferenceEp: InferenceEp? = null,
+        experimentalMobileModels: Boolean? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
         displayShortSide: Int? = null,
@@ -235,6 +237,9 @@ object PetitAgentEnv {
             }
             if (inferenceEp != null) {
                 put(KEY_INFERENCE_EP, inferenceEp.toSelectable().wire)
+            }
+            if (experimentalMobileModels != null) {
+                put(KEY_EXPERIMENTAL_MOBILE_MODELS, if (experimentalMobileModels) "1" else "0")
             }
             if (modelPrecisions.isNotEmpty()) {
                 for (spec in ModelVariantScanner.MANAGED_MODELS) {

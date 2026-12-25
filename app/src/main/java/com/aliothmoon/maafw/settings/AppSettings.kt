@@ -274,6 +274,14 @@ data class AppSettings(
     @PrefKey(default = "auto")
     val aiInferenceEp: String = "auto",
 
+    /**
+     * 保守并存灰度开关：手机极速模型（`PETIT_EXPERIMENTAL_MOBILE_MODELS`，严格默认关闭）。
+     * 开启后优先使用手游专用轻量模型（优先 NCNN 加速，异常自动回退经典模型）；
+     * 属于本机硬件策略，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val experimentalMobileModels: Boolean = false,
+
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionCoastalSeg: String = "auto",

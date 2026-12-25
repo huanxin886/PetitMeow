@@ -497,6 +497,23 @@ private fun LocalVisionInferenceRows(
         }
     }
 
+    SettingSearchTarget(SettingAnchors.AI_EXPERIMENTAL_MOBILE_MODELS) {
+        MaaSettingSwitchRow(
+            title = stringResource(R.string.settings_ai_experimental_mobile_models_title),
+            description = stringResource(R.string.settings_ai_experimental_mobile_models_desc),
+            checked = inference.experimentalMobileModels,
+            enabled = !locked,
+            onCheckedChange = { enabled ->
+                onSettingsIntent(
+                    SettingsIntent.SetExperimentalMobileModels(
+                        enabled = enabled,
+                        configurationLocked = locked,
+                    ),
+                )
+            },
+        )
+    }
+
     val threadsValue = if (inference.configuredThreads <= 0) {
         stringResource(R.string.settings_ai_threads_auto, inference.maxAllowedThreads)
     } else {

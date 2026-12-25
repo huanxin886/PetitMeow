@@ -83,6 +83,7 @@ data class InferenceSettingsUiState(
     /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
     val inferenceEp: InferenceEp = InferenceEp.AUTO,
+    val experimentalMobileModels: Boolean = false,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
 ) {
@@ -182,6 +183,7 @@ sealed interface SettingsIntent {
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
     data class SetInferenceThreads(val threads: Int, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetInferenceEp(val ep: InferenceEp, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetExperimentalMobileModels(val enabled: Boolean, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetModelPrecision(
         val modelId: String,
         val precision: ModelPrecision,

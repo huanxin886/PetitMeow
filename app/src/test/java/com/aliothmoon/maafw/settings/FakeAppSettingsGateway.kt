@@ -256,6 +256,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         aiInferenceEp.value = ep.toSelectable()
     }
 
+    override val experimentalMobileModels = MutableStateFlow(false)
+
+    override suspend fun setExperimentalMobileModels(enabled: Boolean) {
+        experimentalMobileModels.value = enabled
+    }
+
     override val aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionFishDet = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.AUTO)
@@ -438,6 +444,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         developerModeEnabled.value = false
         aiInferenceThreads.value = 0
         aiInferenceEp.value = InferenceEp.AUTO
+        experimentalMobileModels.value = false
         aiPrecisionCoastalSeg.value = ModelPrecision.AUTO
         aiPrecisionFishDet.value = ModelPrecision.AUTO
         aiPrecisionReticleCls.value = ModelPrecision.AUTO

@@ -341,6 +341,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _aiInferenceEp = MutableStateFlow(InferenceEp.fromWire(defaults.aiInferenceEp))
     override val aiInferenceEp: StateFlow<InferenceEp> = _aiInferenceEp.asStateFlow()
 
+    private val _experimentalMobileModels = MutableStateFlow(defaults.experimentalMobileModels)
+    override val experimentalMobileModels: StateFlow<Boolean> = _experimentalMobileModels.asStateFlow()
+
     private val _aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionCoastalSeg))
     override val aiPrecisionCoastalSeg: StateFlow<ModelPrecision> = _aiPrecisionCoastalSeg.asStateFlow()
 
@@ -563,6 +566,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
         val effectiveEp = InferenceEp.fromWire(s.aiInferenceEp)
         _aiInferenceEp.value = effectiveEp
+        _experimentalMobileModels.value = s.experimentalMobileModels
         val writeBackEp = inferenceEpSelfHealTarget(s.aiInferenceEp)
         if (allowSelfHeal && writeBackEp != null) {
             // 读取旧配置遇 nnapi/xnnpack/ncnn 或非规范值时自动归一化并写回 "auto" / "cpu"，
@@ -922,6 +926,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             prefs[aiInferenceEp] = normalized.wire
         }
         _aiInferenceEp.value = normalized
+    }
+
+    override suspend fun setExperimentalMobileModels(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { prefs ->
+            prefs[experimentalMobileModels] = enabled
+        }
+        // 落盘后立即同步内存快照，确保紧随其后的 startRun 立刻注入最新 PETIT_EXPERIMENTAL_MOBILE_MODELS
+        _experimentalMobileModels.value = enabled
     }
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision): Unit = with(AppSettingsSchema) {

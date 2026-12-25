@@ -151,6 +151,7 @@ val runnerModule = module {
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             inferenceEpProvider = settings.aiInferenceEp::value,
+            experimentalMobileModelsProvider = settings.experimentalMobileModels::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
             onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
@@ -163,6 +164,7 @@ val runnerModule = module {
             saveOnError = settings.saveOnError::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             inferenceEpProvider = settings.aiInferenceEp::value,
+            experimentalMobileModelsProvider = settings.experimentalMobileModels::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
         )

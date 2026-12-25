@@ -77,6 +77,7 @@ object SettingAnchors {
     const val AI_SETTINGS = "ai.entry"
     const val DEVICE_CONFIG_CHECK = "ai.device_config_check"
     const val AI_INFERENCE_EP = "ai.inference_ep"
+    const val AI_EXPERIMENTAL_MOBILE_MODELS = "ai.experimental_mobile_models"
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
     const val EXPERIMENTAL_TASKS = "experimental.tasks"
@@ -250,6 +251,13 @@ object SettingSearchIndex {
             ai,
             SettingAnchors.AI_INFERENCE_EP,
             R.string.settings_ai_ep_desc,
+            R.string.search_keywords_ai_inference,
+        ),
+        entry(
+            R.string.settings_ai_experimental_mobile_models_title,
+            ai,
+            SettingAnchors.AI_EXPERIMENTAL_MOBILE_MODELS,
+            R.string.settings_ai_experimental_mobile_models_desc,
             R.string.search_keywords_ai_inference,
         ),
         entry(
