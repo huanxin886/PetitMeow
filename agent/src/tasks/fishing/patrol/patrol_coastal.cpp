@@ -155,7 +155,7 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
     // 开局先锁定俯视角（5 遍稳定压至顶俯视），随后若非强制 map_patrol 且单帧 ONNX 探针已明确置身开阔海岸，
     // 直接跳过 27s 手机大地图缩放挂载直入纯视觉极速巡海；若位于码头/内陆或未就绪 ONNX，仍完整挂载大地图保底。
     (void)lock_top_down_pitch(ctx, stick, 5);
-    bool skip_startup_map_attach = false;
+    startup_skipped_map_attach = false;
     if (use_map_enabled && cfg.nav_mode != "map_patrol" && ctx.frames != nullptr && seg_ai != nullptr &&
         !ctx.should_stop()) {
         if (auto pcap = ctx.frames->capture(); pcap.ok() && !pcap.value.empty()) {
@@ -164,13 +164,13 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
             const bool land_conflict =
                 startup_onnx_coast_conflicts_with_land(pcap.value.view(), pscene, ctx.mapper);
             if (is_startup_already_open_coast(pscene, ppier, land_conflict)) {
-                skip_startup_map_attach = true;
+                startup_skipped_map_attach = true;
                 detail::emit_info(ctx, "开局视觉探针已确认置身开阔海岸，跳过手机大地图挂载直入纯视觉极速巡海");
             }
         }
     }
     // 纯海岸视觉模式（use_map=false）或已置身开阔海岸时严禁开图，保证零 27s 开局白耗。
-    if (use_map_enabled && !skip_startup_map_attach) {
+    if (use_map_enabled && !startup_skipped_map_attach) {
         (void)nav.try_attach(ctx, "coastal_fishing", nav_opt);
     }
     nav.set_auto_jump_on_prompt(cfg.auto_jump);

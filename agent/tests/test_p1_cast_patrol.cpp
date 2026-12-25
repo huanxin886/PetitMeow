@@ -3880,6 +3880,11 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     petit::CoastalSceneSegment inland = open_coast;
     inland.beach_sand_ratio = 0.02;
     EXPECT_FALSE(is_startup_already_open_coast(inland, clean_pier, /*land_conflict=*/false));
+
+    // 4. 复现 Run 8 首拍二次开图回归：构造函数已跳过开局大地图时，首拍必须同样跳过 ensure_island_map_ready。
+    EXPECT_FALSE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/true, true, true));
+    EXPECT_TRUE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/false, true, true));
+    EXPECT_FALSE(should_run_startup_map_nav_block(true, false, true, true));
 }
 
 int main() {

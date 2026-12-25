@@ -138,6 +138,7 @@ struct CoastalPatrolSession {
     double base_contour_offset = 38.0, coast_track_offset = 38.0;
     petit::coastal::CoastalContourTracker coastal_tracker;
     bool logged_seg_source = false, coast_patrol_use_map_nav = false, auto_map_init_tried = false;
+    bool startup_skipped_map_attach = false;
 
     double last_hb_t = 0.0, last_water_log_t = -1e9, last_call_check_t = -1e9, last_friend_popup_t = -1e9;
     double last_dlg_check_t = -1e9, last_bag_ocr_t = -1e9, last_pitch_t = 0.0, last_lost_scan_t = -1e9, last_raised_scan_t = -1e9;

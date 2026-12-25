@@ -167,7 +167,8 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                 return TickFlow::ContinueTick;
             }
         }
-        if (!arrived_via_nav && use_map_enabled && cfg.effective_map_nav_to_start()) {
+        if (should_run_startup_map_nav_block(
+                arrived_via_nav, startup_skipped_map_attach, use_map_enabled, cfg.effective_map_nav_to_start())) {
             const double rem_s = std::max(0.0, deadline - ctx.clock->now_s());
             const double cfg_timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
             const double coast_timeout_s = std::min(cfg_timeout_s, std::max(1.5, rem_s * 0.85));

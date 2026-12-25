@@ -196,6 +196,12 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
            pier.near_feet_px < 6000;
 }
 
+// 统一门控首拍开局地图挂载块：当构造函数已凭开阔海岸视觉探针跳过大地图时，严禁首拍再次调 ensure_island_map_ready 浪费 28s。
+[[nodiscard]] inline bool should_run_startup_map_nav_block(
+    bool arrived_via_nav, bool startup_skipped_map_attach, bool use_map_enabled, bool map_nav_to_start) noexcept {
+    return !arrived_via_nav && !startup_skipped_map_attach && use_map_enabled && map_nav_to_start;
+}
+
 const FishShadow* find_nearest_fish_shadow(const std::vector<FishShadow>& fishes, double ref_x, double ref_y,
                                            double max_dist_px = 1e18,
                                            std::optional<bool> require_gold = std::nullopt) noexcept;
