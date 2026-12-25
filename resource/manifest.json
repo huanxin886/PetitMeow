@@ -142,10 +142,10 @@
       "path": "resource/model/coastal/reticle_cls_int8.onnx",
       "role": "reticle_classifier_int8",
       "required": false,
-      "size": 71601,
-      "sha256": "9df1ecfc670f15d4a9374717f2714892c814989b447a9044ab7b021e7b08c117",
+      "size": 71311,
+      "sha256": "fe87187e63b103fc291afaf756a7e427f3baa2a361f24ac1925e6afe043648b2",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of reticle_cls.onnx (opset 13, XNNPACK-native)"
+      "source": "static QDQ U8S8 INT8 quantization of reticle_cls.onnx (opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI, PASS 0.9990)"
     },
     {
       "path": "resource/model/coastal/coastal_seg.onnx",
@@ -178,10 +178,10 @@
       "path": "resource/model/inland/inland_seg_v7_int8.onnx",
       "role": "inland_water_line_segmenter_v7_int8",
       "required": false,
-      "size": 2597676,
-      "sha256": "8b90c5aff6fe5801307f72696add88a080fd37e5c63ac0e29e914b8de4a22586",
+      "size": 2977969,
+      "sha256": "8071395ec4f3d4aa92a2338577403c672f8bfaed7dbe4e1640b1e85a00568950",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of inland_seg_v7.onnx PR #1377 (480x288 4-class, opset 13, XNNPACK-native)"
+      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v7.onnx PR #1377 (480x288 4-class, opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI, PASS 0.9879)"
     },
     {
       "path": "resource/model/tree/chop_tile_seg.onnx",
@@ -196,10 +196,10 @@
       "path": "resource/model/tree/chop_tile_seg_int8.onnx",
       "role": "chop_tile_segmenter_int8",
       "required": false,
-      "size": 2977815,
-      "sha256": "707d0dd638f79a5d5a7324e96ed36e6fdcefc9ce6fe2e26b864e409d2c2659a0",
+      "size": 2977301,
+      "sha256": "5ddff51922f6712821f474aeff405241e2d52b5609149dd652309801fc66bb86",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of chop_tile_seg.onnx v2 (shallow-decoder, 480x288 3-class, opset 13, XNNPACK-native)"
+      "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx v2 (shallow-decoder, 480x288 3-class, opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI, PASS 0.9843)"
     },
     {
       "path": "resource/model/tree/chop_viewgen_seg.onnx",
@@ -214,10 +214,10 @@
       "path": "resource/model/tree/chop_viewgen_seg_int8.onnx",
       "role": "chop_viewgen_segmenter_int8",
       "required": false,
-      "size": 2978638,
-      "sha256": "63e596648f62dc8a4056f96acbb62e948ade75ea17081722889b59c2fa716a52",
+      "size": 2978133,
+      "sha256": "25e371b0f615159a179e9039af9705cb420fc18f74500f614ccae75bd8f635c8",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of chop_viewgen_seg.onnx (shallow-decoder, 480x288 5-class, opset 13, XNNPACK-native)"
+      "source": "static QDQ U8S8 INT8 quantization of chop_viewgen_seg.onnx (shallow-decoder, 480x288 5-class, opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI, PASS 0.9800)"
     },
     {
       "path": "resource/model/coastal/beach_seg.onnx",
@@ -232,10 +232,10 @@
       "path": "resource/model/coastal/beach_seg_int8.onnx",
       "role": "beach_shoal_segmenter_int8",
       "required": false,
-      "size": 3417941,
-      "sha256": "8258895ee770e406614ec4c3d46f9e3cd4e60cc5745bb4e00b36e303e1dc8cfb",
+      "size": 3037661,
+      "sha256": "e2b40866c77bf4d9cececa2531f198801a2af52e4004172b0c49ea5d30185041",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of beach_seg.onnx (opset 13, shallow-decoder excluded, zero AVX2 saturation, strict-gate PASS 0.9809)"
+      "source": "static QDQ U8S8 INT8 quantization of beach_seg.onnx (opset 13, percentile, fuse.0/fuse.2/smooth4/smooth8 INT8 = 88.0% MACs, strict-gate PASS 0.9834, 2.07x faster 1T vs shallow-decoder, VPMADDUBSW max overflow 0.026%)"
     },
     {
       "path": "resource/model/detect/beachcombing/beachcombing_det.onnx",
