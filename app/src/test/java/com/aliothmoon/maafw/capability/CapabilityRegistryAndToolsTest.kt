@@ -777,6 +777,59 @@ class CapabilityRegistryAndToolsTest {
     }
 
     @Test
+    fun `read_recent_logs does not duplicate sessionLogStore lines when memory buffer is non-empty`() = runTest {
+        val logDir = tempFolder.newFolder("read_recent_dedup")
+        com.aliothmoon.maafw.constant.AppPaths.setForTest(logDir = logDir)
+        try {
+            val sessionStore = RunSessionLogStore()
+            val writer = sessionStore.open(startedAt = 1_800_000_000_000L, tasks = listOf("PetitFixedFishing"))!!
+            writer.writeChecked(
+                listOf(
+                    com.aliothmoon.maafw.runner.RunSessionRecord.Line(1L, RunLogKind.Info, "cast rod"),
+                    com.aliothmoon.maafw.runner.RunSessionRecord.Line(2L, RunLogKind.Info, "fish hooked"),
+                    com.aliothmoon.maafw.runner.RunSessionRecord.Line(3L, RunLogKind.Info, "reel in"),
+                ),
+            )
+            writer.close()
+            every { platform.sessionLogStore } returns sessionStore
+
+            sampleLogs = listOf(
+                LogLineRecord(1L, RunLogKind.Info, "cast rod"),
+                LogLineRecord(2L, RunLogKind.Info, "fish hooked"),
+                LogLineRecord(3L, RunLogKind.Info, "reel in"),
+            )
+            val ctx = contextWith(setOf(PermissionTier.READ_ONLY))
+            val inMemoryRes = registry.invokeTool(
+                name = "read_recent_logs",
+                args = buildJsonObject { put("source", "all"); put("limit", 30) },
+                allowedTiers = setOf(PermissionTier.READ_ONLY),
+                ctx = ctx,
+            ) as CapabilityResult.Success
+            val inMemoryLines = inMemoryRes.data["lines"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(
+                listOf("[INFO] cast rod", "[INFO] fish hooked", "[INFO] reel in"),
+                inMemoryLines,
+            )
+
+            // 内存缓冲为空时仍应正常回退读取 sessionLogStore 最新会话
+            sampleLogs = emptyList()
+            val fallbackRes = registry.invokeTool(
+                name = "read_recent_logs",
+                args = buildJsonObject { put("source", "all"); put("limit", 30) },
+                allowedTiers = setOf(PermissionTier.READ_ONLY),
+                ctx = ctx,
+            ) as CapabilityResult.Success
+            val fallbackLines = fallbackRes.data["lines"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(
+                listOf("[INFO] cast rod", "[INFO] fish hooked", "[INFO] reel in"),
+                fallbackLines,
+            )
+        } finally {
+            com.aliothmoon.maafw.constant.AppPaths.resetForTest()
+        }
+    }
+
+    @Test
     fun `read_manual resolves zh and en user docs with graceful built-in fallback`() = runTest {
         val tiers = setOf(PermissionTier.READ_ONLY)
         val ctx = contextWith(tiers)

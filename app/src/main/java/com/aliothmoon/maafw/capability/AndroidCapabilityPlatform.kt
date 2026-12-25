@@ -35,9 +35,11 @@ import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.ResolutionPresets
+import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogRecorder
+import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isBusy
@@ -131,6 +133,14 @@ class AndroidCapabilityPlatform(
         return entries.takeLast(limit.coerceIn(0, 500)).map { e ->
             LogLineRecord(atMillis = e.atMillis, kind = e.kind, text = renderUiText(e.text))
         }
+    }
+
+    override suspend fun beginRunLog(plan: RunPlan, executionId: String) {
+        runLogRecorder.begin(plan, executionId)
+    }
+
+    override suspend fun endRunLog(executionId: String, reason: RunEndReason) {
+        runLogRecorder.end(executionId, reason)
     }
 
     override fun currentBackend(): RemoteBackend = appSettings.startupBackend.value
