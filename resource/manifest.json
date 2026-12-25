@@ -232,10 +232,10 @@
       "path": "resource/model/coastal/beach_seg_int8.onnx",
       "role": "beach_shoal_segmenter_int8",
       "required": false,
-      "size": 2553392,
-      "sha256": "3dfe9d6423e409f4e55dbfe49551ac1e42da874967d47eb93c09140d91bd57e5",
+      "size": 3417941,
+      "sha256": "8258895ee770e406614ec4c3d46f9e3cd4e60cc5745bb4e00b36e303e1dc8cfb",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of beach_seg.onnx (opset 13, XNNPACK-native)"
+      "source": "static QDQ S8S8 INT8 quantization of beach_seg.onnx (opset 13, shallow-decoder excluded, zero AVX2 saturation, strict-gate PASS 0.9809)"
     },
     {
       "path": "resource/model/detect/beachcombing/beachcombing_det.onnx",
