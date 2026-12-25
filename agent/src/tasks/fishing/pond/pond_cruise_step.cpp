@@ -289,8 +289,12 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                                 "°，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) +
                                 "，第 " + std::to_string(gate.burst_steps) +
                                 "/2 拍，保水" + (locked_water_side < 0 ? "左侧" : "右侧") + "）");
-                        nav::drag_camera_yaw_calibrated(
-                            stick, turn_deg, 105.0, 1.89,
+                        nav::CalibratedYawConfig pond_yaw_cfg{};
+                        pond_yaw_cfg.deadzone_px = 105.0;
+                        pond_yaw_cfg.px_per_deg = 1.89;
+                        pond_yaw_cfg.inter_seg_wait_s = 0.04;
+                        (void)nav::drag_yaw_calibrated_ex(
+                            stick, turn_deg, pond_yaw_cfg,
                             [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
                             [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
                         apply_camera_yaw_rotation(turn_deg);

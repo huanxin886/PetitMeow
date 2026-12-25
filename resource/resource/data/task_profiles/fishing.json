@@ -72,7 +72,7 @@
     "post_move_lost_recoveries": 6,
     "skip_pitch_after_catch_if_fish": true,
     "post_fish_pitch_passes": 0,
-    "cruise_step_s": 0.16,
+    "cruise_step_s": 0.28,
     "wl_fast_bite_timeout_s": 9.0,
     "wl_knock_silence_s": 5.9,
     "fast_bite": false,

@@ -199,7 +199,7 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_min_fish_cy_720, 220.0));
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_cy_720, 545.0));
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_dist_720, 425.0));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.cruise_step_s, 0.16));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.cruise_step_s, 0.28));
     EXPECT_TRUE(near_eq(prof->pond_tuning.post_reel_wait_s, 0.15));
     EXPECT_TRUE(near_eq(prof->pond_tuning.wl_knock_silence_s, 5.9));
 }

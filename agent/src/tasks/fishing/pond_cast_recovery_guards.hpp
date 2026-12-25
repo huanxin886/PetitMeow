@@ -580,4 +580,29 @@ constexpr double kPondLowTextureDryGroundProgressMad = 2.8;
     return std::isfinite(dry_mad) && dry_mad >= kPondLowTextureDryGroundProgressMad;
 }
 
+// 白线鱼塘 v037/v040 高吞吐运行态默认优化（Shift Left 单一真相源）：
+// 保持 PondHotTuningProfile{} 全局契约供海钓/河钓与通用单测不变，
+// 仅在白线鱼塘运行期对仍等于全局默认值的字段套用经实机验证的高吞吐参数；
+// 任何在 fishing.json / pond_tuning.json / inline_override 中显式定制的字段均严格保留不被覆盖。
+inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
+                                                   bool use_v7_fast_route) noexcept {
+    const PondHotTuningProfile def{};
+    auto upgrade_d = [&](double PondHotTuningProfile::*m, double fast_val) {
+        if (std::abs(hot.*m - def.*m) <= 1e-9) {
+            hot.*m = fast_val;
+        }
+    };
+    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.14);
+    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.95);
+    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
+    upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
+    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 555.0);
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_skip_deg, 26.0);
+    if (use_v7_fast_route && hot.nn_white_line_fast_path == def.nn_white_line_fast_path) {
+        hot.nn_white_line_fast_path = true;
+    }
+}
+
 }  // namespace petit

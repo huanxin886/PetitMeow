@@ -52,7 +52,7 @@ struct PondTuningConfig {
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.16;           // >0 时覆写直道巡航步长（秒；0.16s 实测拐角与直道吞吐最优）
+    double cruise_step_s = 0.28;           // >0 时覆写直道巡航步长（秒；0.28s 配合 75ms 切片 ONNX 找鱼兼顾连续疾跑与极低分段开销）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 9.0;   // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时

@@ -484,6 +484,32 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
           "saw_live=false must still permit <=220px first-frame zoom-shift sync");
 }
 
+void test_white_line_v040_runtime_defaults_and_override_precedence() {
+    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证高吞吐参数。
+    PondHotTuningProfile hot_v7{};
+    apply_white_line_v040_runtime_defaults(hot_v7, /*use_v7_fast_route=*/true);
+    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.14) < 1e-6, "v040 runtime cast_hold must upgrade to 0.14");
+    check(std::abs(hot_v7.first_jump_frac_override - 0.95) < 1e-6, "v040 runtime first_jump must upgrade to 0.95");
+    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.09) < 1e-6, "v040 runtime inflight must upgrade to 0.09");
+    check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must upgrade to 50");
+    check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
+    check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
+    check(std::abs(hot_v7.lower_bank_max_cy_720 - 555.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 555");
+    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 26.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must upgrade to 26");
+    check(hot_v7.nn_white_line_fast_path, "v7 route must enable nn_white_line_fast_path");
+
+    // 2. 非 v7 模型（如 v4/v6/CV）不得启用 nn_white_line_fast_path，且显式自定义字段严禁被覆写。
+    PondHotTuningProfile custom{};
+    custom.cast_hold_before_drag_s = 0.25;
+    custom.solid_zero_nudge_max_dist_720 = 42.0;
+    custom.lower_bank_max_cy_720 = 600.0;
+    apply_white_line_v040_runtime_defaults(custom, /*use_v7_fast_route=*/false);
+    check(std::abs(custom.cast_hold_before_drag_s - 0.25) < 1e-6, "explicit cast_hold override must be preserved");
+    check(std::abs(custom.solid_zero_nudge_max_dist_720 - 42.0) < 1e-6, "explicit zero_nudge override must be preserved");
+    check(std::abs(custom.lower_bank_max_cy_720 - 600.0) < 1e-6, "explicit lower_bank_max_cy override must be preserved");
+    check(!custom.nn_white_line_fast_path, "non-v7 route must keep nn_white_line_fast_path=false");
+}
+
 }  // namespace
 
 int main() {
@@ -491,8 +517,9 @@ int main() {
     test_corner_guard_concave_confirm_and_dead_end_recovery();
     test_same_spot_multi_fish_alt_candidate_guard();
     test_aim_live_attempt_reset_and_alt_retry_guards();
+    test_white_line_v040_runtime_defaults_and_override_precedence();
     if (g_failed == 0) {
-        std::cout << "[PASS] test_pond_r24_opt_part2: 4/4 passed\n";
+        std::cout << "[PASS] test_pond_r24_opt_part2: 5/5 passed\n";
         return 0;
     }
     std::cerr << "[FAIL] test_pond_r24_opt_part2: " << g_failed << " failed\n";

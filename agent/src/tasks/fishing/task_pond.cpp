@@ -403,6 +403,12 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         has_profile_fp = true;
     }
 
+    if (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy)) {
+        const bool use_v7_fast =
+            (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
+        apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
+    }
+
     bool loaded_file = false;
     if (file_exists) {
         constexpr std::size_t kMaxPondTuningFileBytes = 256u * 1024u;
@@ -433,11 +439,14 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         detail::emit_warn(ctx, parse_report.format_clamp_warnings());
     }
 
-    if (ctx.log && (loaded_file || (profile_changed && !force))) {
+    if (ctx.log && (loaded_file || profile_changed)) {
         ctx.log("[POND][HOT_RELOAD] 已热重载调优配置: " +
                 (loaded_file ? tuning_file_path : std::string("task_profiles/fishing.json")) +
                 " (ww=" + std::string(tuning.water_watch_enabled ? "1" : "0") +
                 " slice=" + std::to_string(tuning.water_watch_slice_ms) + "ms" +
+                " cruise=" + std::to_string(static_cast<int>(std::lround(tuning.cruise_step_s * 1000.0))) + "ms" +
+                " hold=" + std::to_string(static_cast<int>(std::lround(hot_tuning.cast_hold_before_drag_s * 1000.0))) + "ms" +
+                " jump=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_frac_override * 100.0))) + "%" +
                 " min_sc=" + std::to_string(static_cast<int>(std::lround(tuning.water_watch_min_score))) +
                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
                 " max_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_cy_720))) +
@@ -446,7 +455,9 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " nn_fast=" + std::string(hot_tuning.nn_white_line_fast_path ? "1" : "0") +
                 " edge_sat=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_edge_saturated_max_dist_720))) +
                 " zero_r=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dist_720))) +
-                " glide=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_glide_guard_s * 1000.0))) + "ms" +
+                " zero_dy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dy_720))) +
+                " turn_skip=" + std::to_string(static_cast<int>(std::lround(hot_tuning.pre_cast_turn_skip_deg))) +
+                " low_cy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.lower_bank_max_cy_720))) +
                 " dx_wl=" + std::to_string(static_cast<int>(std::lround(hot_tuning.side_level_max_dx_wl_720))) + ")");
     }
 }
