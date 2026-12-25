@@ -180,6 +180,16 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                         reliable_still_since = observed_s;
                         release_sprint_hold(TouchReleaseReason::Risk);
                         detail::emit_warn(ctx, "正交绕障侧仍受阻（疑卡石/崖角），反向退离并换向脱困");
+                    } else if (stall_bypass_remaining > 0 && !stall_bypass_narrow_rim) {
+                        // 背水撤离首步仍受阻且尚有剩余步数时，先切纯 180° 反向窄堤撤离用完剩余 1 步，避免 1 步即误停。
+                        stall_bypass_narrow_rim = true;
+                        stall_bypass_wrap_after_backout = false;
+                        stall_bypass_base_angle =
+                            std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi);
+                        reliable_still = 0;
+                        reliable_still_since = observed_s;
+                        release_sprint_hold(TouchReleaseReason::Risk);
+                        detail::emit_warn(ctx, "背水撤离首步仍受阻，切换纯 180° 反向窄堤撤离完成剩余脱困步");
                     } else {
                         stall_bypass_remaining = 0;
                         stall_heal_stage = StallHealStage::Exhausted;

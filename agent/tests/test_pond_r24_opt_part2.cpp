@@ -547,6 +547,16 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
         /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
         /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
     check(std::abs(gb_slice - 0.26) < 1e-6, "guiding_back must preserve guide_back_slice_s");
+
+    // 5. 窄堤背水撤离候选角排序：away_water 与 180°/±135° 后撤必须排在 ±35° 前向轻偏之前
+    const auto back_cands = build_pond_backout_candidates(/*last_move_angle=*/-1.57, /*away_water=*/0.80, /*pref_nudge=*/1.0);
+    check(std::abs(back_cands[0] - 0.80) < 1e-6, "backout candidate #0 must prioritize away_water");
+    const double rev_diff = std::abs(std::remainder(back_cands[1] - (-1.57), 2.0 * std::numbers::pi));
+    check(rev_diff > 3.0, "backout candidate #1 must be pure 180-deg reverse");
+    const double rear_diag_diff = std::abs(std::remainder(back_cands[2] - (-1.57), 2.0 * std::numbers::pi));
+    check(rear_diag_diff > 2.2, "backout candidate #2 must be rear diagonal (~135 deg), not +35 deg forward");
+    const double last_fwd_diff = std::abs(std::remainder(back_cands[6] - (-1.57), 2.0 * std::numbers::pi));
+    check(last_fwd_diff < 0.70, "+/-35 deg forward nudge must stay at tail fallback slots");
 }
 
 }  // namespace

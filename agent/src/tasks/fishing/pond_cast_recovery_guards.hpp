@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <numbers>
@@ -652,6 +653,27 @@ inline constexpr double kPondObstacleBypassStepSliceS = 0.28;
         return gentle_slice_s;
     }
     return (cruise_step_s > 0.0) ? cruise_step_s : sprint_dur_s;
+}
+
+// 窄堤双侧邻水撤离候选角排序（Shift Left 纯函数）：
+// 先尝试真正远离水体/远离受阻角方向（away_water、180° 纯反向、±135° 后侧斜撤），
+// 最后才尝试 ±35° 轻偏前向角，杜绝顶死 90° 窄堤石角时候选 #0 继续斜顶同一石坎致 1 步即 Exhausted 误停。
+[[nodiscard]] inline std::array<double, 8> build_pond_backout_candidates(
+    double last_move_angle,
+    double away_water,
+    double pref_nudge) noexcept {
+    const double sign = (pref_nudge < 0.0) ? -1.0 : 1.0;
+    constexpr double kTwoPi = 2.0 * std::numbers::pi;
+    return {
+        away_water,
+        std::remainder(last_move_angle + std::numbers::pi, kTwoPi),
+        std::remainder(last_move_angle + sign * 2.35, kTwoPi),
+        std::remainder(last_move_angle - sign * 2.35, kTwoPi),
+        std::remainder(away_water + 0.55, kTwoPi),
+        std::remainder(away_water - 0.55, kTwoPi),
+        std::remainder(last_move_angle + sign * 0.61, kTwoPi),
+        std::remainder(last_move_angle - sign * 0.61, kTwoPi),
+    };
 }
 
 }  // namespace petit

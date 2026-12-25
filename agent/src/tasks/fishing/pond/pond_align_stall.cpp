@@ -405,15 +405,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                                           ? std::atan2(feet_y_720 - wc->y, feet_x_720 - wc->x)
                                           : std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi);
             const double pref_nudge = (locked_water_side != 0) ? static_cast<double>(locked_water_side) : 1.0;
-            const double back_candidates[7] = {
-                std::remainder(last_move_angle + pref_nudge * 0.61, 2.0 * std::numbers::pi),
-                std::remainder(last_move_angle - pref_nudge * 0.61, 2.0 * std::numbers::pi),
-                away_water,
-                std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi),
-                std::remainder(away_water + 0.55, 2.0 * std::numbers::pi),
-                std::remainder(away_water - 0.55, 2.0 * std::numbers::pi),
-                std::remainder(last_move_angle + 2.35, 2.0 * std::numbers::pi),
-            };
+            const auto back_candidates = build_pond_backout_candidates(last_move_angle, away_water, pref_nudge);
             for (const double cand : back_candidates) {
                 if (!ray_hits_water(scene_water_view, geometry, cur_feet, cand, cur_scale, false)) {
                     backout_ang = cand;
@@ -477,6 +469,11 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
             chosen_ang = pick_dry_bypass_angle(
                 scene_water_view, geometry, cur_feet, orig_forward_ang,
                 stall_bypass_side, /*final_wrap_step=*/true, cur_scale);
+            if (!chosen_ang.has_value() &&
+                (stall_bypass_narrow_rim ||
+                 !ray_hits_water(scene_water_view, geometry, cur_feet, stall_bypass_base_angle, cur_scale, false))) {
+                chosen_ang = stall_bypass_base_angle;
+            }
         } else if (step_mode == PondBypassStepMode::BackoutDirect &&
                    (stall_bypass_narrow_rim ||
                     !ray_hits_water(scene_water_view, geometry, cur_feet, stall_bypass_base_angle, cur_scale, false))) {
