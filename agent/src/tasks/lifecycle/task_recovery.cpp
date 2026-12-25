@@ -185,12 +185,8 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
                     for (const auto& h : hits) {
                         if (!h.text.empty()) texts.push_back(h.text);
                     }
-                    // 注意：不得复用含「消耗」子串的通用付费禁词表，避免误杀背包合法页签「消耗品」；
-                    // 此处仅排除付费确认与退出游戏对话框关键词，右上角 × 为纯关闭退出操作。
-                    static const std::vector<std::string_view> kPanelForbid = {
-                        "购买", "续费", "充值", "退出游戏", "确定退出", "¥", "￥", "开通", "订阅",
-                    };
-                    if (contains_any_keyword(texts, kPanelForbid)) {
+                    // 复用 ui_lexicon 面板关闭禁词表（已排除「消耗」避免误杀「消耗品」，并涵盖退游与账号登出/注销词）。
+                    if (lexicon.has_panel_close_forbid(texts)) {
                         return false;
                     }
                     return detail::find_ocr_any(hits, {"背包", "消耗品", "装备", "图鉴", "仓库",
@@ -359,6 +355,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                                        " iter=" + std::to_string(iter));
                 res.was_blocked = false;
                 res.recovered = false;
+                res.unsafe_blocked = true;
                 break;
             }
         }
@@ -474,6 +471,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             if (evaluate_modal_safety_before_click(ctx, fv, stick, modal_hits) != ModalSafetyVerdict::Safe) {
                 res.was_blocked = false;
                 res.recovered = false;
+                res.unsafe_blocked = true;
                 break;
             }
             std::optional<OcrHit> cancel_hit;
@@ -494,6 +492,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             if (saw_game_exit) {
                 res.was_blocked = false;
                 res.recovered = false;
+                res.unsafe_blocked = true;
                 break;
             }
             if (cancel_hit.has_value() && !cancel_hit->box.empty()) {
@@ -646,10 +645,20 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             ov_opts.check_friend_summary = true;
             const auto ov_v = bundle.overlay().evaluate_overlay(
                 bundle.fp(), bundle.sctx(), rec_policy, ctx.clock->now_s(), ov_opts);
+            if (ov_v.detected() && !ov_v.safe_to_act) {
+                res.recovered = false;
+                res.unsafe_blocked = true;
+                break;
+            }
             if (ov_v.detected() && ov_v.safe_to_act) {
                 const auto ov_h = bundle.overlay().handle_overlay(
                     bundle.sctx(), bundle.fp(), ov_v, rec_policy);
-                if (ov_h.handled && !ov_h.blocked_unsafe && (ov_h.cleared || ctx.should_stop())) {
+                if (ov_h.blocked_unsafe) {
+                    res.recovered = false;
+                    res.unsafe_blocked = true;
+                    break;
+                }
+                if (ov_h.handled && (ov_h.cleared || ctx.should_stop())) {
                     absent_streak = 0;
                     ++res.actions_taken;
                     continue;

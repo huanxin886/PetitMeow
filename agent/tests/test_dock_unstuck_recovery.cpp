@@ -15,6 +15,7 @@
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "../src/tasks/lifecycle/recovery_modal_safety.hpp"
 
 namespace {
 
@@ -859,4 +860,84 @@ PETIT_TEST(DockTopHomeReturnTemplateDetectsBrightAndRejectsDimmed) {
     petit::Image empty_sky(1280, 720, 3);
     empty_sky.fill_bgr(215, 175, 120);
     EXPECT_FALSE(petit::find_top_home_return_template(empty_sky.view(), mapper, tpl.view(), 1.0).has_value());
+}
+
+PETIT_TEST(DockUnstuckHomeConfirmModalSafetyGuardBlocksLogoutAndPayment) {
+    // 1. P1-26：账户登出/注销/切换账号词均被认定为系统退出按钮与危险选项，绝不被 is_explicit_exit_text 误判为可点击取消按钮。
+    for (const char* kw : {"退出账号", "退出登录", "登出", "注销", "切换账号", "退出游戏"}) {
+        EXPECT_TRUE(petit::detail::recovery::is_game_exit_button_text(kw));
+        EXPECT_FALSE(petit::detail::recovery::is_explicit_exit_text(kw));
+        EXPECT_TRUE(petit::detail::recovery::is_danger_choice_text(kw));
+    }
+    EXPECT_TRUE(petit::detail::recovery::is_explicit_exit_text("取消"));
+    EXPECT_TRUE(petit::detail::recovery::is_explicit_exit_text("再见"));
+
+    // 2. P1-25：点击好友星球顶栏「回家」后若弹出「确认退出登录」或「立即支付 ¥68」确认框，
+    //    confirm_home_modal 接入 evaluate_modal_safety_before_click 必须零点击「确认」并中止。
+    auto run_blocked_confirm_case = [](const char* danger_text) {
+        bool clicked_top_home = false;
+        int confirm_clicks = 0;
+        bool stop_flag = false;
+
+        DockFakeClock clk;
+        DockMockTouch tb;
+        tb.on_click = [&](int x, int y) {
+            if (!clicked_top_home && std::abs(x - 728) <= 50 && std::abs(y - 48) <= 45) {
+                clicked_top_home = true;
+            } else if (clicked_top_home && std::abs(x - 768) <= 80 && std::abs(y - 456) <= 45) {
+                ++confirm_clicks;
+            }
+        };
+
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        DockScriptFrames frames{[&](int) -> petit::Image {
+            if (!clicked_top_home) {
+                return make_friend_planet_hud_frame(/*with_home_door=*/true);
+            }
+            petit::Image dlg(1280, 720, 3);
+            dlg.fill_bgr(25, 25, 25);
+            dlg.fill_rect_bgr({352, 158, 576, 354}, 212, 234, 236);
+            return dlg;
+        }};
+        DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            std::vector<petit::OcrHit> out;
+            auto add = [&](const char* txt, int x, int y) {
+                if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 36, y - 14, 72, 28}, 0.99});
+            };
+            if (!clicked_top_home) {
+                add("回家", 728, 48);
+                add("活动中心", 880, 48);
+            } else {
+                add(danger_text, 640, 290);
+                add("确认", 768, 456);
+            }
+            return out;
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+        ctx.request_task_stop = [&]() { stop_flag = true; };
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_visit_unstuck = true;
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+
+        const auto res = petit::try_unstuck_recovery(ctx, &stick, nullptr, cfg, st);
+        EXPECT_TRUE(res.attempted);
+        EXPECT_FALSE(res.recovered);
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_TRUE(stop_flag);
+    };
+
+    run_blocked_confirm_case("是否确认退出登录");
+    run_blocked_confirm_case("立即支付 ¥68");
 }

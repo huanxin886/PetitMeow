@@ -71,21 +71,30 @@ std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView
 }
 
 struct StartBroadcastGuard {
+    static constexpr int kMaxDialogueRecoveryRounds = 4;
+
     services::DialogueService dlg_svc{};
     std::uint64_t frame_seq = 0;
     bool tripped = false;
     bool reward_guard_tripped = false;
+    int dialogue_recovery_rounds = 0;
+    bool dialogue_guard_tripped = false;
 };
 
 // 进服完成前的遮挡/播报/对话守卫：
 // 若当前帧仍存在「每日星光播报」播报文本/暗色框、奶油对话气泡、选项胶囊或安全奖励弹窗，
-// 立刻点击推进/关闭并返回 true，阻止 Step 1/3 带着弹窗提前误判 ReadyHud。
+// 立刻点击推进/关闭并返回 true，阻止 Step 1/3 带着弹窗提前误判 ReadyHud；
+// 若命中风控/付费/退出禁词或安全熔断，显式通过 out_unsafe_blocked 透传，严禁调用方累加 hud_streak。
 bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                      const ImageView& fv,
                                      StartGameResult& res,
                                      double& last_action_at,
                                      StartBroadcastGuard& bcast_guard,
-                                     std::optional<bool> known_idle_hud = std::nullopt) {
+                                     std::optional<bool> known_idle_hud = std::nullopt,
+                                     bool* out_unsafe_blocked = nullptr) {
+    if (out_unsafe_blocked != nullptr) {
+        *out_unsafe_blocked = false;
+    }
     if (!ctx.mapper || !ctx.touch || !ctx.clock || fv.empty() || ctx.should_stop()) {
         return false;
     }
@@ -181,34 +190,95 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         }
     }
 
-    // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，预算 15s 一次点完多段台词）。
+    // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，跨轮总次数硬封顶防死循环）。
     if (ctx.should_stop()) return false;
     if (has_dialogue) {
-        const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
-        if (rec.was_blocked) {
-            res.last_stage = StartGameStage::PostEntryPopup;
-            res.popups_dismissed += std::max(1, rec.actions_taken);
-            last_action_at = ctx.clock->now_s();
-            return true;
+        if (!bcast_guard.dialogue_guard_tripped) {
+            if (bcast_guard.dialogue_recovery_rounds >= StartBroadcastGuard::kMaxDialogueRecoveryRounds) {
+                bcast_guard.dialogue_guard_tripped = true;
+                detail::emit_warn(ctx, "进服对话自愈跨轮累计已达上限（" +
+                                           std::to_string(StartBroadcastGuard::kMaxDialogueRecoveryRounds) +
+                                           " 轮），停止重复尝试");
+            } else {
+                ++bcast_guard.dialogue_recovery_rounds;
+                const auto rec =
+                    recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
+                if (rec.unsafe_blocked) {
+                    bcast_guard.reward_guard_tripped = true;
+                    if (out_unsafe_blocked != nullptr) {
+                        *out_unsafe_blocked = true;
+                    }
+                    detail::emit_warn(ctx, "进服对话自愈命中风控/支付/退出安全护栏，已阻断主世界就绪判定");
+                    return false;
+                }
+                if (rec.was_blocked) {
+                    if (bcast_guard.dialogue_recovery_rounds >= StartBroadcastGuard::kMaxDialogueRecoveryRounds) {
+                        bcast_guard.dialogue_guard_tripped = true;
+                        detail::emit_warn(ctx, "进服对话自愈已达跨轮总上限（" +
+                                                   std::to_string(StartBroadcastGuard::kMaxDialogueRecoveryRounds) +
+                                                   " 轮），后续不再重复触发");
+                    }
+                    res.last_stage = StartGameStage::PostEntryPopup;
+                    res.popups_dismissed += std::max(1, rec.actions_taken);
+                    last_action_at = ctx.clock->now_s();
+                    return true;
+                }
+            }
         }
     }
 
-    // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费禁词；一旦后置守卫命中风险或超限，锁存停止自动重击）。
-    if (ctx.should_stop() || bcast_guard.reward_guard_tripped) return false;
-    std::string overlay_kind;
-    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
-        res.last_stage = StartGameStage::PostEntryPopup;
-        ++res.popups_dismissed;
-        detail::emit_info(ctx, overlay_kind == "monthly_card"
-                                   ? ("检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
-                                      std::to_string(res.popups_dismissed) + " 个）")
-                                   : ("关闭进游奖励/播报弹窗（累计 " +
-                                      std::to_string(res.popups_dismissed) + " 个）"));
-        if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.35);
+    // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费/退出禁词；命中风险或超限时锁存并透传 unsafe_blocked 阻断 hud_streak）。
+    if (ctx.should_stop()) return false;
+    if (!bcast_guard.reward_guard_tripped) {
+        std::string overlay_kind;
+        if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
+            res.last_stage = StartGameStage::PostEntryPopup;
+            ++res.popups_dismissed;
+            detail::emit_info(ctx, overlay_kind == "monthly_card"
+                                       ? ("检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                                          std::to_string(res.popups_dismissed) + " 个）")
+                                       : ("关闭进游奖励/播报弹窗（累计 " +
+                                          std::to_string(res.popups_dismissed) + " 个）"));
+            if (!ctx.should_stop()) {
+                ctx.clock->sleep_s(0.35);
+            }
+            last_action_at = ctx.clock->now_s();
+            return true;
         }
-        last_action_at = ctx.clock->now_s();
-        return true;
+        if (bcast_guard.reward_guard_tripped) {
+            if (out_unsafe_blocked != nullptr) {
+                *out_unsafe_blocked = true;
+            }
+            return false;
+        }
+    }
+    if (ctx.ocr != nullptr) {
+        services::OverlayEvalOptions unsafe_opts{};
+        unsafe_opts.check_network_modal = false;
+        unsafe_opts.check_incoming_call = false;
+        services::GuardPolicy unsafe_policy = services::GuardPolicy::standard();
+        unsafe_policy.release_joystick_before_act = false;
+        services::OverlayGuard unsafe_ovl{};
+        const services::OverlayVerdict uv =
+            unsafe_ovl.evaluate_overlay(fp, sctx, unsafe_policy, ctx.clock->now_s(), unsafe_opts);
+        if (uv.detected() && !uv.safe_to_act) {
+            bcast_guard.reward_guard_tripped = true;
+            if (out_unsafe_blocked != nullptr) {
+                *out_unsafe_blocked = true;
+            }
+            return false;
+        }
+        const auto& lexicon = perception::default_ui_lexicon();
+        const auto center_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_dialog"));
+        const auto center_texts = perception::extract_ocr_texts(center_hits);
+        if (!center_texts.empty() &&
+            (lexicon.has_exit_forbid(center_texts) || lexicon.has_payment_or_forbid_risk(center_texts))) {
+            bcast_guard.reward_guard_tripped = true;
+            if (out_unsafe_blocked != nullptr) {
+                *out_unsafe_blocked = true;
+            }
+            return false;
+        }
     }
 
     return false;
@@ -789,13 +859,21 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             return res;
         }
         if (hud_reason.has_value()) {
-            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            bool unsafe_blocked = false;
+            const bool dismissed = try_dismiss_start_world_blocker(
+                ctx, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
             if (dismissed) {
                 hud_streak = 0;
                 PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
+                continue;
+            }
+            if (unsafe_blocked) {
+                hud_streak = 0;
+                PETIT_DBG_LOG(ctx, "[START_GAME] unsafe_world_blocker reset_hud_streak");
+                ctx.clock->sleep_s(poll_s);
                 continue;
             }
             ++hud_streak;
@@ -946,14 +1024,21 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             if (abort_if_stopped()) {
                 return res;
             }
-            const bool dismissed =
-                try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard, /*known_idle_hud=*/true);
+            bool unsafe_blocked = false;
+            const bool dismissed = try_dismiss_start_world_blocker(
+                ctx, fv, res, last_action_at, bcast_guard, /*known_idle_hud=*/true, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
             if (dismissed) {
                 hud_streak = 0;
                 PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
+                continue;
+            }
+            if (unsafe_blocked) {
+                hud_streak = 0;
+                PETIT_DBG_LOG(ctx, "[START_GAME] unsafe_world_blocker reset_hud_streak");
+                ctx.clock->sleep_s(poll_s);
                 continue;
             }
             ++hud_streak;
@@ -1056,12 +1141,19 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         // 7. 进服后弹窗/游戏内公告/种星月卡每日福利/每日星光播报清理：
         //    即使启动任务时游戏已停留在「每日主播/鹊可」播报页（未经历点击开始/进入），也立即清理对话与播报遮挡。
         if (!is_blank_splash && now - last_action_at >= 0.35) {
-            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            bool unsafe_blocked = false;
+            const bool dismissed = try_dismiss_start_world_blocker(
+                ctx, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
             if (dismissed) {
                 hud_streak = 0;
+                continue;
+            }
+            if (unsafe_blocked) {
+                hud_streak = 0;
+                ctx.clock->sleep_s(poll_s);
                 continue;
             }
         }
@@ -1196,26 +1288,26 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         return res;
                     }
                 }
-            }
-            if (check_popups && !is_blank_splash && ctx.vision) {
-                if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
-                    if (abort_if_stopped()) {
-                        return res;
-                    }
-                    res.last_stage = StartGameStage::PostEntryPopup;
-                    if (ctx.touch->click(cx->x, cx->y)) {
-                        ++res.popups_dismissed;
-                        detail::emit_info(ctx, "点击关闭 X 清理进游弹窗（累计 " +
-                                                   std::to_string(res.popups_dismissed) + " 个）");
+                if (check_popups && !is_blank_splash && ctx.vision) {
+                    if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
                         if (abort_if_stopped()) {
                             return res;
                         }
-                        ctx.clock->sleep_s(0.8);
-                        last_action_at = ctx.clock->now_s();
-                    } else if (abort_if_stopped()) {
-                        return res;
+                        res.last_stage = StartGameStage::PostEntryPopup;
+                        if (ctx.touch->click(cx->x, cx->y)) {
+                            ++res.popups_dismissed;
+                            detail::emit_info(ctx, "点击关闭 X 清理进游弹窗（累计 " +
+                                                       std::to_string(res.popups_dismissed) + " 个）");
+                            if (abort_if_stopped()) {
+                                return res;
+                            }
+                            ctx.clock->sleep_s(0.8);
+                            last_action_at = ctx.clock->now_s();
+                        } else if (abort_if_stopped()) {
+                            return res;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
         }

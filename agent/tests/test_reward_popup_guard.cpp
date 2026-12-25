@@ -916,6 +916,179 @@ PETIT_TEST(DailyCardMixedWithBattlePassPayForbidIsHardBlocked) {
     EXPECT_EQ(backend.clicks.size(), 1u);
 }
 
+// 包 6 P1-24 回归：
+// 1) 付费/退出禁词弹窗即使右上角存在可匹配关闭 X，绝不可绕过安全护栏点击关闭 X；
+// 2) 右上角 HUD 透出但中央仍覆盖不安全弹窗时，unsafe_blocked 必须阻断 hud_streak 累加；
+// 3) 不可清除的纯视觉奶油气泡触发对话恢复必须受跨轮总上限熔断，绝不无限重击。
+PETIT_TEST(StartGameForbidPopupBlocksCloseXAndUnsafeBlockerPreventsHudStreak) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 构造一个 24x24 清晰可匹配的关闭 X 模板并印在 close_x ROI 内 (1210, 36)。
+    petit::Image x_tpl(24, 24, 3);
+    x_tpl.fill_bgr(35, 35, 40);
+    for (int i = 4; i < 20; ++i) {
+        x_tpl.set_bgr(i, i, 245, 245, 245);
+        x_tpl.set_bgr(i, 23 - i, 245, 245, 245);
+        if (i + 1 < 20) {
+            x_tpl.set_bgr(i + 1, i, 245, 245, 245);
+            x_tpl.set_bgr(i + 1, 23 - i, 245, 245, 245);
+        }
+    }
+    petit::VisionBundle vision{};
+    vision.claim.set_close_x(x_tpl);
+
+    auto make_frame_with_close_x = [&]() {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(85, 95, 110);
+        for (int y = 0; y < x_tpl.height(); ++y) {
+            for (int x = 0; x < x_tpl.width(); ++x) {
+                const std::uint8_t* p = x_tpl.ptr(x, y);
+                img.set_bgr(1200 + x, 36 + y, p[0], p[1], p[2]);
+            }
+        }
+        return img;
+    };
+    const petit::Image close_x_frame = make_frame_with_close_x();
+    EXPECT_TRUE(vision.claim.find_close_x(close_x_frame.view(), mapper, 0.80).has_value());
+
+    // 场景 1：点击进入游戏后弹出「确认退出登录 / 立即充值」弹窗且右上角有真实关闭 X -> 除首帧「进入游戏」外零点击关闭 X。
+    {
+        MockClock clock;
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        bool entered = false;
+
+        struct EnterThenForbidFrames final : public petit::IFrameSource {
+            const petit::Image& img;
+            explicit EnterThenForbidFrames(const petit::Image& f) : img(f) {}
+            petit::Result<petit::Image> capture() override {
+                return petit::Result<petit::Image>::success(img.clone());
+            }
+        } frames(close_x_frame);
+
+        struct EnterOcr final : public petit::IOcrProvider {
+            const petit::CoordMapper& m;
+            const MockTouch& tb;
+            bool& entered;
+            EnterOcr(const petit::CoordMapper& mapper_, const MockTouch& touch_be, bool& ent)
+                : m(mapper_), tb(touch_be), entered(ent) {}
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (!entered && !tb.clicks.empty()) {
+                    entered = true;
+                }
+                if (!entered && intersects(roi, m.roi("title_btn"))) {
+                    return {{"进入游戏", {580, 560, 120, 36}, 0.99}};
+                }
+                if (entered && (intersects(roi, m.roi("blocking_modal")) || intersects(roi, m.roi("center_dialog")))) {
+                    return {{"确认退出登录", {520, 320, 200, 34}, 0.99}};
+                }
+                return {};
+            }
+        } ocr(mapper, backend, entered);
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 12.0;
+        cfg.poll_interval_s = 1.0;
+        cfg.hud_confirm_frames = 2;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.enter_clicks, 1);
+        // 仅允许点击 1 次「进入游戏」，绝不允许点击右上角关闭 X 或任何其他点。
+        EXPECT_EQ(backend.clicks.size(), 1u);
+    }
+
+    // 场景 2：右上角主世界 HUD 透出但中央覆盖「确认退出登录」弹窗 -> unsafe_blocked 阻断 hud_streak，绝不误判进服成功。
+    {
+        MockClock clock;
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptFrames frames(30);
+        ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (intersects(roi, mapper.roi("top_right_hud"))) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            if (intersects(roi, mapper.roi("center_dialog")) || intersects(roi, mapper.roi("blocking_modal"))) {
+                return {{"确认退出登录", {520, 320, 200, 34}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 10.0;
+        cfg.poll_interval_s = 1.0;
+        cfg.hud_confirm_frames = 2;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_FALSE(res.hud_confirmed);
+        EXPECT_EQ(backend.clicks.size(), 0u);
+    }
+
+    // 场景 3：不可清除的纯视觉奶油气泡（无主世界 HUD，走 Step 7）-> 对话恢复跨轮总上限熔断（最多 4 轮 × 3 次 = 12 次），绝不无限重击。
+    {
+        MockClock clock;
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        petit::Image cream_frame(1280, 720, 3);
+        cream_frame.fill_bgr(75, 115, 80);
+        const petit::Rect bi = mapper.bottom_anchored_roi("bubble_interior");
+        cream_frame.fill_rect_bgr(bi, 212, 234, 236);
+        cream_frame.fill_rect_bgr({bi.x + 20, bi.y + 20, 180, 14}, 52, 52, 52);
+
+        struct StaticCreamFrames final : public petit::IFrameSource {
+            const petit::Image& img;
+            explicit StaticCreamFrames(const petit::Image& f) : img(f) {}
+            petit::Result<petit::Image> capture() override {
+                return petit::Result<petit::Image>::success(img.clone());
+            }
+        } frames(cream_frame);
+
+        ScriptOcr ocr([](int, const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 60.0;
+        cfg.poll_interval_s = 0.5;
+        cfg.hud_confirm_frames = 2;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        const petit::Point adv_pt = mapper.point("dialogue_continue");
+        int dialogue_clicks = 0;
+        for (const auto& pt : backend.clicks) {
+            if (std::abs(pt.x - adv_pt.x) <= 20 && std::abs(pt.y - adv_pt.y) <= 20) {
+                ++dialogue_clicks;
+            }
+        }
+        // 单轮纯视觉奶油气泡最多点击 3 次 × 跨轮上限 4 轮 = 严格等于 12 次，后续不再重复触发。
+        EXPECT_EQ(dialogue_clicks, 12);
+    }
+}
+
 } // namespace
 
 int main() {

@@ -465,6 +465,12 @@ void test_ui_lexicon_builtin_and_battle_pass() {
     expect_true(!lex.is_safe_monthly_card_overlay({"种星月卡每日福利", "直购特惠"}),
                 "monthly card blocked by newly synced 直购 keyword");
     expect_true(lex.has_exit_forbid({"确定退出游戏"}), "exit forbid detected");
+    for (const char* kw : {"退出账号", "退出登录", "登出", "注销", "切换账号"}) {
+        const std::vector<std::string> sample{kw};
+        expect_true(lex.has_exit_forbid(sample), "exit forbid covers account logout keyword");
+        expect_true(lex.has_payment_or_forbid_risk(sample), "overlay forbid covers account logout keyword");
+        expect_true(lex.has_panel_close_forbid(sample), "panel close forbid covers account logout keyword");
+    }
 
     expect_true(lex.is_friend_summary({"好友互动总结", "难忘的互动记录"}), "friend summary matched");
     expect_true(lex.is_incoming_call({"友邻来电"}), "incoming call matched");

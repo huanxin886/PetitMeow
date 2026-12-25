@@ -33,7 +33,10 @@ std::string compact_ws(std::string_view sv) {
 
 bool is_game_exit_button_text(std::string_view raw) {
     const std::string c = compact_ws(raw);
-    return c.find("退出游戏") != std::string::npos || c.find("关闭游戏") != std::string::npos;
+    static constexpr std::array<std::string_view, 7> kSystemExitKeywords = {
+        "退出游戏", "关闭游戏", "退出账号", "退出登录", "登出", "注销", "切换账号",
+    };
+    return common::contains_any(c, kSystemExitKeywords);
 }
 
 ModalSafetyVerdict evaluate_modal_safety_before_click(TaskContext& ctx,
@@ -98,7 +101,7 @@ bool is_map_track_cancel_text(std::string_view compact) {
 
 bool is_explicit_exit_text(std::string_view raw) {
     const std::string c = compact_ws(raw);
-    if (c.empty() || is_map_track_cancel_text(c)) {
+    if (c.empty() || is_map_track_cancel_text(c) || is_game_exit_button_text(c)) {
         return false;
     }
     static constexpr std::array<std::string_view, 25> kExitKeywords = {
@@ -121,9 +124,13 @@ bool is_danger_choice_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
+    if (is_game_exit_button_text(c)) {
+        return true;
+    }
     const auto& lexicon = perception::default_ui_lexicon();
     if (lexicon.contains_any(c, perception::LexiconCategory::TopRightHud) ||
-        lexicon.contains_any(c, perception::LexiconCategory::BlockingOverlayForbid)) {
+        lexicon.contains_any(c, perception::LexiconCategory::BlockingOverlayForbid) ||
+        lexicon.contains_any(c, perception::LexiconCategory::BlockingExitForbid)) {
         return true;
     }
     static constexpr std::string_view kExtraDangerKeywords[] = {

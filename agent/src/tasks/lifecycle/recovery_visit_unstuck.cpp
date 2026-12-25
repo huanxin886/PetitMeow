@@ -528,18 +528,28 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                     ctx.clock->sleep_s(0.45);
                     if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
                         const ImageView cfv = cc.value.view();
-                        if (auto ok_hit = detail::find_ocr_roi(ctx, cfv, modal_ok_roi, {"确认", "确定"});
-                            ok_hit.has_value()) {
-                            const Point cpt = ok_hit->box.center();
-                            return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
+                        const auto ok_hits = detail::ocr_roi(ctx, cfv, modal_ok_roi);
+                        auto ok_hit = detail::find_ocr_any(ok_hits, {"确认", "确定"});
+                        std::vector<OcrHit> full_hits;
+                        if (!ok_hit.has_value()) {
+                            full_hits = detail::ocr_roi(ctx, cfv, modal_full_roi);
+                            ok_hit = detail::find_ocr_any(full_hits, {"确认", "确定"});
                         }
-                        if (auto ok_hit = detail::find_ocr_roi(ctx, cfv, modal_full_roi, {"确认", "确定"});
-                            ok_hit.has_value()) {
-                            const Point cpt = ok_hit->box.center();
-                            return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
-                        }
-                        if (is_text_input_modal_open(cfv, *ctx.mapper)) {
-                            const Point cpt = detail::map_pt_720(*ctx.mapper, 768.0, 456.0);
+                        const bool has_visual_modal =
+                            !ok_hit.has_value() && is_text_input_modal_open(cfv, *ctx.mapper);
+                        if (ok_hit.has_value() || has_visual_modal) {
+                            // 点击回家确认按钮前必须经统一模态安全门核验，防止误点风控/支付/退游/登出确认框。
+                            std::vector<OcrHit> safety_extra = ok_hits;
+                            safety_extra.insert(safety_extra.end(), full_hits.begin(), full_hits.end());
+                            if (evaluate_modal_safety_before_click(ctx, cfv, stick, safety_extra) !=
+                                ModalSafetyVerdict::Safe) {
+                                detail::emit_warn(
+                                    ctx, "回家确认弹窗安全复核未通过（疑似风控/支付/退出或缺少 OCR），已零点击中止");
+                                return false;
+                            }
+                            const Point cpt = ok_hit.has_value()
+                                                  ? ok_hit->box.center()
+                                                  : detail::map_pt_720(*ctx.mapper, 768.0, 456.0);
                             return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
                         }
                     }

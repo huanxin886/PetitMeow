@@ -32,6 +32,7 @@ struct DialogueRecoveryResult {
     bool recovered = true;       // 未阻塞时为 true；阻塞时表示是否成功退出恢复正常态
     int actions_taken = 0;       // 恢复过程中实际发出的点击次数
     bool relocked_pitch = false; // 退出对话后是否重新压回顶部俯视角
+    bool unsafe_blocked = false; // 是否因风控/支付/退出禁词或无法核验模态框安全性而被安全护栏阻断
 };
 
 // 检测暖米白居中模态弹窗（文本输入弹窗 / 确认弹窗），排除全屏纯白/浅灰底色误报。

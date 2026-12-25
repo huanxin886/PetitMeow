@@ -145,17 +145,20 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
     static constexpr std::array<std::string_view, 1> kBlankClosePrompt = {
         "点击空白处关闭",
     };
-    static constexpr std::array<std::string_view, 20> kBlockingOverlayForbid = {
+    static constexpr std::array<std::string_view, 25> kBlockingOverlayForbid = {
         "购买", "续费", "充值", "支付", "付款", "消耗", "前往",
-        "退出游戏", "确定退出", "¥", "￥", "$", "开通", "订阅", "商城",
+        "退出游戏", "确定退出", "退出账号", "退出登录", "登出", "注销", "切换账号",
+        "¥", "￥", "$", "开通", "订阅", "商城",
         "付费", "直购", "rmb", "usd", "cny",
     };
-    static constexpr std::array<std::string_view, 5> kBlockingExitForbid = {
+    static constexpr std::array<std::string_view, 10> kBlockingExitForbid = {
         "退出游戏", "确定退出", "确认退出游戏", "是否退出游戏", "是否确认退出",
+        "退出账号", "退出登录", "登出", "注销", "切换账号",
     };
     // 不得包含「消耗」子串，避免误杀背包合法页签「消耗品」。
-    static constexpr std::array<std::string_view, 11> kPanelCloseForbid = {
-        "购买", "续费", "充值", "支付", "付款", "退出游戏", "确定退出",
+    static constexpr std::array<std::string_view, 16> kPanelCloseForbid = {
+        "购买", "续费", "充值", "支付", "付款",
+        "退出游戏", "确定退出", "退出账号", "退出登录", "登出", "注销", "切换账号",
         "¥", "￥", "开通", "订阅",
     };
 

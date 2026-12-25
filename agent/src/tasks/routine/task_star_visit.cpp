@@ -56,17 +56,48 @@ std::string mask_star_code(std::string_view normalized_code) {
 
 namespace {
 
+bool contains_any_ascii_ci(std::string_view text, const std::vector<std::string>& keywords) {
+    if (text.empty() || keywords.empty()) return false;
+    const std::string lower_text = common::to_lower_ascii(text);
+    for (const auto& kw : keywords) {
+        if (kw.empty()) continue;
+        const std::string lower_kw = common::to_lower_ascii(kw);
+        if (lower_text.find(lower_kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<OcrHit> find_ocr_roi_ci(TaskContext& ctx,
+                                      const ImageView& frame,
+                                      const Rect& roi,
+                                      const std::vector<std::string>& keywords) {
+    if (keywords.empty()) return std::nullopt;
+    const auto hits = detail::ocr_roi(ctx, frame, roi);
+    for (const auto& kw : keywords) {
+        if (kw.empty()) continue;
+        const std::string lower_kw = common::to_lower_ascii(kw);
+        for (const auto& h : hits) {
+            if (common::to_lower_ascii(h.text).find(lower_kw) != std::string::npos) {
+                return h;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 StarVisitStatus classify_star_visit_notice_with(std::string_view ocr_text,
                                                 const std::vector<std::string>& already_kws,
                                                 const std::vector<std::string>& offline_kws,
                                                 const std::vector<std::string>& visited_kws) {
-    if (common::contains_any(ocr_text, already_kws)) {
+    if (contains_any_ascii_ci(ocr_text, already_kws)) {
         return StarVisitStatus::AlreadyOnTarget;
     }
-    if (common::contains_any(ocr_text, offline_kws)) {
+    if (contains_any_ascii_ci(ocr_text, offline_kws)) {
         return StarVisitStatus::HostOfflineOrFull;
     }
-    if (common::contains_any(ocr_text, visited_kws)) {
+    if (contains_any_ascii_ci(ocr_text, visited_kws)) {
         return StarVisitStatus::Visited;
     }
     return StarVisitStatus::Failed;
@@ -132,29 +163,50 @@ StarVisitResult run_star_code_visit(TaskContext& ctx, const StarVisitConfig& cfg
     notice_kws.insert(notice_kws.end(), visited_kws.begin(), visited_kws.end());
     notice_kws.insert(notice_kws.end(), offline_kws.begin(), offline_kws.end());
 
-    if (auto hit = routine::find_ocr_roi_vec(ctx, cap.value.view(), notice_roi, notice_kws); hit.has_value()) {
-        const auto st = classify_star_visit_notice_with(hit->text, already_kws, offline_kws, visited_kws);
-        res.status = st;
-        res.ok = (st == StarVisitStatus::AlreadyOnTarget || st == StarVisitStatus::Visited);
-        res.message = "星码拜访[" + res.masked_code + "]状态判定：" + hit->text;
-        detail::emit_info(ctx, res.message);
+    auto evaluate_notice_frame = [&](const ImageView& fv) -> bool {
+        if (auto hit = find_ocr_roi_ci(ctx, fv, notice_roi, notice_kws); hit.has_value()) {
+            const auto st = classify_star_visit_notice_with(hit->text, already_kws, offline_kws, visited_kws);
+            res.status = st;
+            res.ok = (st == StarVisitStatus::AlreadyOnTarget || st == StarVisitStatus::Visited);
+            res.message = "星码拜访[" + res.masked_code + "]状态判定：" + hit->text;
+            detail::emit_info(ctx, res.message);
+            return true;
+        }
+        return false;
+    };
+
+    if (evaluate_notice_frame(cap.value.view())) {
         return res;
     }
 
-    // 点击星图/拜访入口（标准 1280x720 顶栏星图位）并等待界面响应，支持跳过动画。
+    // 若当前处于星海飞行动画并支持跳过，点击跳过后重新截屏核验是否真实到达目标星球。
     if (cfg.skip_animation) {
         const Rect skip_roi = sec.read_mapped_rect720(*ctx.mapper, "skip_roi", 1080, 20, 180, 90);
-        if (auto skip_hit = detail::find_ocr_roi(ctx, cap.value.view(), skip_roi, {"跳过", "Skip"});
+        static const std::vector<std::string> kSkipKws = {"跳过", "Skip"};
+        if (auto skip_hit = find_ocr_roi_ci(ctx, cap.value.view(), skip_roi, kSkipKws);
             skip_hit.has_value()) {
             (void)ctx.touch->click(skip_hit->box.center().x, skip_hit->box.center().y);
             ctx.clock->sleep_s(0.4);
+            if (ctx.should_stop()) {
+                res.ok = false;
+                res.status = StarVisitStatus::Stopped;
+                res.message = "已手动停止";
+                return res;
+            }
+            if (auto after_cap = ctx.frames->capture(); after_cap.ok() && !after_cap.value.empty()) {
+                if (evaluate_notice_frame(after_cap.value.view())) {
+                    return res;
+                }
+            }
         }
     }
 
-    res.ok = true;
-    res.status = StarVisitStatus::Visited;
-    res.message = "星码拜访[" + res.masked_code + "]独立入口已完成状态核验";
-    detail::emit_info(ctx, res.message);
+    // 独立入口未接入完整星码输入与跳转流程且当前画面无真实到达证据，绝不伪造 Visited 成功。
+    res.ok = false;
+    res.status = StarVisitStatus::Failed;
+    res.message = "星码拜访[" + res.masked_code +
+                  "]未检测到已到达或拜访状态提示（独立入口尚未执行星码输入跳转，拒绝无证据假报成功）";
+    detail::emit_warn(ctx, res.message);
     return res;
 }
 

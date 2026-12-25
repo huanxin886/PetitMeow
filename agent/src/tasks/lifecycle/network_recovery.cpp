@@ -95,12 +95,16 @@ constexpr std::array<std::string_view, 3> kLeftExitButtonKeywords = {
     "离开",
 };
 
-// 硬阻断词表 2：纯退出游戏确认弹窗词。
-constexpr std::array<std::string_view, 4> kPureExitModalKeywords = {
+// 硬阻断词表 2：纯退出游戏与退出/注销账号确认弹窗词。
+constexpr std::array<std::string_view, 8> kPureExitModalKeywords = {
     "确定退出游戏",
     "确认退出游戏",
     "是否退出游戏",
     "是否确认退出",
+    "退出账号",
+    "退出登录",
+    "登出",
+    "注销",
 };
 
 // 硬阻断词表 3：人工登录 / 扫码 / 密码 / 验证码 / 异地顶号 / 账号风控词。
