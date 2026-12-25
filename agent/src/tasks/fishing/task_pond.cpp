@@ -407,6 +407,7 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         const bool use_v7_fast =
             (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
         apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
+        next.fast_bite = true;
     }
 
     bool loaded_file = false;

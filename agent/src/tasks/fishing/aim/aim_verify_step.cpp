@@ -413,6 +413,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                     (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
                                     (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin)))
                                 : ((rbh.ai_confidence >= 0.80 && zero_nudge_check_d <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
+                                   should_fast_release_ultra_solid_zero_nudge(
+                                       rbh.ai_confidence, zero_nudge_check_d, nearby_dy_720, hot.solid_zero_nudge_max_dist_720) ||
                                    (rbh.ai_confidence >= 0.65 && zero_nudge_check_d <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
                 const bool solid_core_ready =
@@ -786,7 +788,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 break;
             }
             if (v037_occluded_reject_streak >= 2) {
-                v037_verify_cooldown_frames = 3;
+                v037_verify_cooldown_frames = 1;
             }
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;

@@ -861,4 +861,24 @@ inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
     return retry;
 }
 
+// 起手零点红球拉杆入水挽救半径（720p）：按鱼影距脚距离自适应给足 115..170px（原固定 68px 刚越死区易卡死石坎）。
+[[nodiscard]] inline double compute_knob_red_rescue_radius_720(double dist_to_fish_720) noexcept {
+    if (!std::isfinite(dist_to_fish_720) || dist_to_fish_720 <= 0.0) {
+        return 120.0;
+    }
+    return std::clamp(dist_to_fish_720 * 0.55, 115.0, 170.0);
+}
+
+// 超高置信（>=0.95）实线零微调放行守卫：实线已稳亮在鱼身核心（<=max_dist_720）且纵向偏差 <=42px 时直接进入 2 帧确认，
+// 避免因 dy=33..42px 被强制微调推离鱼心而消耗 1.3s 复核并超时取消（Run 127 r=151）。
+[[nodiscard]] inline bool should_fast_release_ultra_solid_zero_nudge(
+    double ai_confidence,
+    double check_dist_720,
+    double abs_dy_720,
+    double max_dist_720) noexcept {
+    return ai_confidence >= 0.95 &&
+           check_dist_720 <= max_dist_720 &&
+           abs_dy_720 <= 42.0;
+}
+
 } // namespace petit

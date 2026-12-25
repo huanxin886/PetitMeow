@@ -476,7 +476,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
                         confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
                         confirmed_scene.size, ctx.mapper->scale(), water_norm,
-                        /*trigger_px_720=*/42.0, /*target_px_720=*/24.0);
+                        /*trigger_px_720=*/85.0, /*target_px_720=*/24.0);
                     if (shore_plan.needs_step) {
                         const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
                         if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {
@@ -502,14 +502,14 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
                 if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
-                    if (stick.step_move(heading, 0.75, 0.52, /*release_after=*/true)) {
+                    if (stick.step_move(heading, 0.75, 0.38, /*release_after=*/true)) {
                         last_move_angle = heading;
                         recovery_walked_this_tick = true;
                     }
                     red_retry_protect_ticks = 0;
                     detail::emit_info(ctx, is_corner_red
-                                               ? "白线砖角处红球早停，沿巡逻方向前推 520ms@0.75 绕角继续巡逻"
-                                               : "白线直岸红球早停，沿巡逻方向前推 520ms@0.75 绕离石埂");
+                                               ? "白线砖角处红球早停，沿巡逻方向前推 380ms@0.75 绕角继续巡逻"
+                                               : "白线直岸红球早停，沿巡逻方向前推 380ms@0.75 绕离石埂");
                 } else if (!aim.cast_released && stepped_to_shore_retry) {
                     recovery_walked_this_tick = true;
                 }

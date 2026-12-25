@@ -84,11 +84,11 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
             vx /= vn;
             vy /= vn;
         }
-        constexpr double kKnobRedRescueR720 = 68.0;
+        const double rescue_r_720 = compute_knob_red_rescue_radius_720(vn / std::max(0.25, s));
         const int ax = std::clamp(
-            static_cast<int>(std::lround(cast_pt.x + vx * kKnobRedRescueR720 * s)), drag_x0, drag_x1);
+            static_cast<int>(std::lround(cast_pt.x + vx * rescue_r_720 * s)), drag_x0, drag_x1);
         const int ay = std::clamp(
-            static_cast<int>(std::lround(cast_pt.y + vy * kKnobRedRescueR720 * s)), drag_y0, drag_y1);
+            static_cast<int>(std::lround(cast_pt.y + vy * rescue_r_720 * s)), drag_y0, drag_y1);
         const bool moved = move_stick_with_3step_ramp(ax, ay, 0.012);
         knob_red_rescue_tried = true;
         knob_red_rescue_started_s = ctx.clock->now_s();

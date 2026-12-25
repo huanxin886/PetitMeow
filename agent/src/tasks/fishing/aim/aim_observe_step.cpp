@@ -655,13 +655,13 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                        static_cast<double>(bh.center.y) - pred_now_y) / s;
         const int empty_abort_ticks =
             (d_abort_720 > 120.0) ? 3
-            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 7
-            : 5;
+            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 5
+            : 4;
         const double empty_abort_min_s =
             (d_abort_720 > 120.0) ? 0.40
-            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 1.25
-            : (v037_occluded_sweep_steps >= 4) ? 0.90
-            : 0.95;
+            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 0.90
+            : (v037_occluded_sweep_steps >= 4) ? 0.75
+            : 0.70;
         const double empty_abort_base_t = (first_reticle_seen_t >= 0.0) ? first_reticle_seen_t : started;
         const bool first_jump_glide_active_now = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
             /*fast_jump_done=*/fast_jump_done,
