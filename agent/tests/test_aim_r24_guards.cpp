@@ -4,6 +4,7 @@
 #include <iostream>
 #include <vector>
 
+#include "petit/cast_calibration.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/fishing_tuning_profile.hpp"
 #include "tasks/fishing/aim/aim_r24_guards.hpp"
@@ -375,6 +376,154 @@ PETIT_TEST(Redline_Run78_EstimateAimCameraFeet_AndCastCancelCoordDefault) {
             R"({"points":{"cast_cancel":{"anchor":"bottom_right","dx":-150,"dy":-340}}})").ok());
         EXPECT_EQ(m720.point("cast_cancel"), (Point{1130, 380}));
     }
+}
+
+PETIT_TEST(PR1532_RangeReturnTolerance5px_OvershootGain_AndTimeoutRetryRetarget) {
+    // 1. 放宽回距容差至 5px（4px 量化残余直接接受，5.1px 拒绝）
+    EXPECT_NEAR(kCastCalibRangeReturnTolerancePx720, 5.0, 1e-6);
+    EXPECT_TRUE(is_within_range_return_tolerance_720(0.0));
+    EXPECT_TRUE(is_within_range_return_tolerance_720(4.0));
+    EXPECT_TRUE(is_within_range_return_tolerance_720(5.0));
+    EXPECT_FALSE(is_within_range_return_tolerance_720(5.1));
+    EXPECT_FALSE(is_within_range_return_tolerance_720(-0.1));
+
+    // 2. 过冲增益校正：
+    // (a) 误差缩小且增益明显失配 (>1.35x) -> 接受实测增益
+    const auto r_closer = update_range_return_gain_720(
+        /*current_gain=*/2.0, /*sent_720=*/20.0, /*observed_720=*/80.0,
+        /*prev_err_720=*/100.0, /*new_err_720=*/20.0);
+    EXPECT_TRUE(r_closer.updated);
+    EXPECT_NEAR(r_closer.next_gain, 4.0, 1e-4);
+
+    // (b) 跨目标过冲且误差未缩小 (|new_err| >= |prev_err|)：实测位移可能被远边界裁剪，按 1.35x 额外阻尼上调
+    const auto r_cross = update_range_return_gain_720(
+        /*current_gain=*/1.5, /*sent_720=*/20.0, /*observed_720=*/60.0,
+        /*prev_err_720=*/30.0, /*new_err_720=*/-30.0);
+    EXPECT_TRUE(r_cross.updated);
+    EXPECT_TRUE(r_cross.measured_gain.has_value());
+    EXPECT_NEAR(*r_cross.measured_gain, 3.0, 1e-4);
+    EXPECT_NEAR(r_cross.next_gain, 3.0 * kCastCalibReturnGainAdjustRatio, 1e-4);
+
+    // (c) 偏差在 1.35 带宽内或反向位移或误差放大且未跨目标 -> 不更新
+    EXPECT_FALSE(update_range_return_gain_720(2.0, 20.0, 44.0, 60.0, 16.0).updated);
+    EXPECT_FALSE(update_range_return_gain_720(2.0, 20.0, -40.0, 60.0, 100.0).updated);
+    EXPECT_FALSE(update_range_return_gain_720(2.0, 20.0, 80.0, 40.0, 60.0).updated);
+
+    // 3. direct_confidence 在大样本量下严格钳位在 [0, 2]，防越界
+    CastAdaptiveCalibrator cal;
+    cal.reset_for_test(2.5, 2.5, 999);
+    EXPECT_EQ(cal.direct_confidence(120.0, 80.0), 2);
+    EXPECT_NEAR(cal.direct_fraction(120.0, 80.0), 1.0, 1e-6);
+
+    // 4. 同鱼瞄准超时单次重试与重目标至最近观测位置
+    aim_internal::LastAimDiagSnapshot diag{};
+    diag.invoked = true;
+    diag.status = AimCastStatus::Cancelled;
+    diag.timed_out = true;
+    diag.final_fish = Point{930, 280};
+    EXPECT_TRUE(should_retry_river_aim_timeout(true, false, diag));
+    EXPECT_FALSE(should_retry_river_aim_timeout(true, true, diag));
+    auto early_diag = diag;
+    early_diag.early_stopped = true;
+    EXPECT_FALSE(should_retry_river_aim_timeout(true, false, early_diag));
+
+    FishShadow orig{};
+    orig.cx = 850;
+    orig.cy = 450;
+    orig.is_gold = true;
+    const FishShadow retargeted = build_timeout_retry_target(orig, diag);
+    EXPECT_EQ(retargeted.cx, 930);
+    EXPECT_EQ(retargeted.cy, 280);
+    EXPECT_TRUE(retargeted.is_gold);
+}
+
+PETIT_TEST(PR1533_AimEarlyStopGuard_StaleTarget_Stagnation_ClampAndMicroProbeGate) {
+    // 1. 过期目标 >4.0s 触发 target_lost，但六向微扫期间豁免由微扫自闭环
+    {
+        AimEarlyStopGuard g;
+        EXPECT_EQ(g.observe(1u, false, false, true, 0.0, 15.0, 4.0), AimEarlyStopReason::None);
+        EXPECT_EQ(g.observe(1u, false, false, true, 0.0, 15.0, 4.01), AimEarlyStopReason::TargetLost);
+        EXPECT_EQ(g.observe(1u, false, /*in_micro_probe=*/true, true, 0.0, 15.0, 10.0), AimEarlyStopReason::None);
+    }
+
+    // 2. 偏移停滞需要 >40px 连续 4.5s 无 >=10px 进展才触发 out_of_range
+    {
+        AimEarlyStopGuard g;
+        g.stale_abort_age_s = 0.0;
+        EXPECT_EQ(g.observe(1u, false, false, false, 0.0, 100.0, 0.0), AimEarlyStopReason::None);
+        EXPECT_EQ(g.observe(1u, false, false, false, 0.0, 95.0, 4.49), AimEarlyStopReason::None);
+        EXPECT_EQ(g.observe(1u, false, false, false, 0.0, 95.0, 4.51), AimEarlyStopReason::OutOfRange);
+
+        // 拉近 >=10px 重置计时
+        AimEarlyStopGuard g_prog;
+        g_prog.stale_abort_age_s = 0.0;
+        EXPECT_EQ(g_prog.observe(1u, false, false, false, 0.0, 100.0, 0.0), AimEarlyStopReason::None);
+        EXPECT_EQ(g_prog.observe(1u, false, false, false, 0.0, 75.0, 2.0), AimEarlyStopReason::None);
+        EXPECT_EQ(g_prog.observe(1u, false, false, false, 0.0, 75.0, 6.49), AimEarlyStopReason::None);
+        EXPECT_EQ(g_prog.observe(1u, false, false, false, 0.0, 75.0, 6.51), AimEarlyStopReason::OutOfRange);
+
+        // <=40px 不触发停滞早停
+        AimEarlyStopGuard g_close;
+        g_close.stale_abort_age_s = 0.0;
+        EXPECT_EQ(g_close.observe(1u, false, false, false, 0.0, 30.0, 0.0), AimEarlyStopReason::None);
+        EXPECT_EQ(g_close.observe(1u, false, false, false, 0.0, 30.0, 10.0), AimEarlyStopReason::None);
+    }
+
+    // 3. 同一目标两次分离的限幅超时事件触发 out_of_range；换目标或命中 Hit 清零
+    {
+        AimEarlyStopGuard g;
+        EXPECT_EQ(g.note_clamp_timeout(1u), AimEarlyStopReason::None);
+        EXPECT_EQ(g.note_clamp_timeout(1u), AimEarlyStopReason::OutOfRange);
+        // 切换 target_id 清零计数
+        EXPECT_EQ(g.note_clamp_timeout(2u), AimEarlyStopReason::None);
+
+        AimEarlyStopGuard g_hit;
+        EXPECT_EQ(g_hit.note_clamp_timeout(1u), AimEarlyStopReason::None);
+        EXPECT_EQ(g_hit.observe(1u, /*reticle_is_hit=*/true, false, true, 0.0, 10.0, 0.5),
+                  AimEarlyStopReason::None);
+        EXPECT_EQ(g_hit.note_clamp_timeout(1u), AimEarlyStopReason::None);
+    }
+
+    // 4. 过期目标放行微扫门禁，新鲜目标维持自适应等待门禁
+    EXPECT_TRUE(is_target_stale_for_micro_probe(2.5));
+    EXPECT_FALSE(is_target_stale_for_micro_probe(2.49));
+    EXPECT_FALSE(should_suppress_micro_probe_for_adaptive_lead(/*target_stale=*/true, false, true));
+    EXPECT_TRUE(should_suppress_micro_probe_for_adaptive_lead(/*target_stale=*/false, false, true));
+}
+
+PETIT_TEST(PR1534_RiverPatrolStallGuard_RepeatedFailuresAndIdleEscape) {
+    // 1. 连续 2 次无进展失败触发 8s 探索窗口并装备 force_direct_cast（窗口结束后持续生效直到真实进展清零）
+    RiverPatrolStallGuard g;
+    g.note_progress(100.0);
+    EXPECT_FALSE(g.force_direct_cast(100.0));
+    EXPECT_FALSE(g.note_failure(101.0));
+    EXPECT_FALSE(g.force_direct_cast(101.0));
+    EXPECT_TRUE(g.note_failure(105.0));
+    EXPECT_TRUE(g.exploring(110.0));
+    EXPECT_NEAR(g.skip_until(110.0), 113.0, 1e-6);
+    EXPECT_FALSE(g.exploring(113.5));
+    EXPECT_TRUE(g.force_direct_cast(113.5));
+    g.note_progress(114.0);
+    EXPECT_FALSE(g.force_direct_cast(114.0));
+    EXPECT_FALSE(g.exploring(114.0));
+
+    // 2. 超过 60s 无抛竿进展同样触发直接抛竿逃生，真实进展后重置计时
+    RiverPatrolStallGuard g_idle;
+    g_idle.note_progress(100.0);
+    EXPECT_FALSE(g_idle.force_direct_cast(159.9));
+    EXPECT_TRUE(g_idle.force_direct_cast(160.0));
+    g_idle.note_progress(161.0);
+    EXPECT_FALSE(g_idle.force_direct_cast(220.9));
+    EXPECT_TRUE(g_idle.force_direct_cast(221.0));
+
+    // 3. no_cast_escape_s == 0 时仅关闭超时逃生，仍响应连续失败
+    RiverPatrolStallGuard g_dis;
+    g_dis.no_cast_escape_s = 0.0;
+    g_dis.note_progress(100.0);
+    EXPECT_FALSE(g_dis.force_direct_cast(1000.0));
+    (void)g_dis.note_failure(1001.0);
+    (void)g_dis.note_failure(1002.0);
+    EXPECT_TRUE(g_dis.force_direct_cast());
 }
 
 } // namespace

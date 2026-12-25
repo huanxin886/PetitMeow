@@ -628,6 +628,7 @@ void AimSession::apply_relocated_fish(AimTickState& ts,
             tracker.observe(rnow, static_cast<double>(rel.cx), static_cast<double>(rel.cy), s);
         } else {
             tracker.reset(rnow, static_cast<double>(rel.cx), static_cast<double>(rel.cy), s);
+            ++aim_target_id;
         }
         (void)kalman_tracker.update(rnow, {rel}, s);
         const auto [pfx, pfy] = tracker.predict_position(rnow, s);
@@ -658,6 +659,8 @@ void AimSession::apply_relocated_fish(AimTickState& ts,
     }
     res.final_fish = Point{rel.cx, rel.cy};
     origin_guard.try_follow(res.final_fish, s);
+    stale_micro_probe_active = false;
+    stale_micro_probe_steps = 0;
     fish_miss_ticks = 0;
     last_sync_saw_fish = true;
     ever_saw_real_fish = true;
@@ -669,6 +672,26 @@ AimCastOutcome AimSession::run() {
     auto trial_guard = common::make_scope_guard(
         [&]() {
             finalize_trial(false, "uncommitted");
+            LastAimDiagSnapshot snap{};
+            snap.invoked = true;
+            snap.status = res.status;
+            snap.early_stopped = early_stopped;
+            snap.dashed_aborted = dashed_cancel_abort || res.dashed_aborted;
+            snap.cast_released = res.cast_released;
+            snap.final_fish = res.final_fish;
+            snap.timed_out = loop_timed_out && !res.cast_released && !res.clamped &&
+                             !res.cast_rejected && !snap.early_stopped && !snap.dashed_aborted &&
+                             res.status == AimCastStatus::Cancelled;
+            if (!early_stop_reason.empty()) {
+                snap.cancel_reason = early_stop_reason;
+            } else if (snap.timed_out) {
+                snap.cancel_reason = "timeout";
+            } else if (res.clamped || res.status == AimCastStatus::Clamped) {
+                snap.cancel_reason = "out_of_range";
+            } else if (snap.dashed_aborted) {
+                snap.cancel_reason = "dashed_abort";
+            }
+            record_last_aim_diag_snapshot(snap);
             const double total_ms = std::max(0.0, (ctx.clock->now_s() - telem.aim_started_s) * 1000.0);
             if (auto* f = active_fishing_funnel()) {
                 f->record_stage_ms(FunnelStage::Aim, total_ms);
@@ -753,21 +776,26 @@ AimCastOutcome AimSession::run() {
     }
     res.final_fish = target_xy;
 
+    bool exited_by_break = false;
     while ((ctx.clock->now_s() - started) < timeout_s && !ctx.should_stop()) {
         AimTickState ts{};
         const AimFlow obs_flow = run_observe_and_sync_step(ts);
         if (obs_flow == AimFlow::ReturnOutcome) return res;
-        if (obs_flow == AimFlow::BreakLoop) break;
+        if (obs_flow == AimFlow::BreakLoop) { exited_by_break = true; break; }
         if (obs_flow == AimFlow::ContinueTick) continue;
 
         const AimFlow ver_flow = run_hit_verify_step(ts);
         if (ver_flow == AimFlow::ReturnOutcome) return res;
-        if (ver_flow == AimFlow::BreakLoop) break;
+        if (ver_flow == AimFlow::BreakLoop) { exited_by_break = true; break; }
         if (ver_flow == AimFlow::ContinueTick) continue;
 
         const AimFlow st_flow = run_steer_step(ts);
         if (st_flow == AimFlow::ReturnOutcome) return res;
-        if (st_flow == AimFlow::BreakLoop) break;
+        if (st_flow == AimFlow::BreakLoop) { exited_by_break = true; break; }
+    }
+    if (!exited_by_break && !ctx.should_stop() && !capture_aborted &&
+        (ctx.clock->now_s() - started) >= timeout_s) {
+        loop_timed_out = true;
     }
 
     if (finalize_exit_release_or_cancel()) {

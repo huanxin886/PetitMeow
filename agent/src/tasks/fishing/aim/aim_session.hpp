@@ -423,7 +423,14 @@ struct AimSession {
     FishTrajectoryTracker tracker;
     FishShadowTracker kalman_tracker;
     AimOriginAnchorGuard origin_guard;
+    AimEarlyStopGuard early_stop_guard;
     LocalFishZnccTracker zncc_tracker;
+    std::uint64_t aim_target_id = 1u;
+    bool stale_micro_probe_active = false;
+    int stale_micro_probe_steps = 0;
+    bool early_stopped = false;
+    std::string early_stop_reason;
+    bool loop_timed_out = false;
 
     AimSession(TaskContext& ctx_in, Point target_xy_in, double fallback_hold_s_in, double timeout_s_in,
                bool strict_hit_in, bool guard_competitor_in, const ImageView& canal_mask_small_in,

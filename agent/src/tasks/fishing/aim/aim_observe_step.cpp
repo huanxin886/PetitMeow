@@ -597,16 +597,22 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                 }
                 res.final_fish = Point{matched_fish.cx, matched_fish.cy};
                 if (was_first_live_snap) {
+                    ++aim_target_id;
                     origin_guard.reset(res.final_fish);
                     if (!res.initial_fish.has_value() && std::hypot(stick_x, stick_y) < 1.0 &&
                         res.final_fish.x > 0 && res.final_fish.y > 0) {
                         res.initial_fish = res.final_fish;
                     }
                 } else {
+                    if (obs_jump > 72.0 * s) {
+                        ++aim_target_id;
+                    }
                     origin_guard.try_follow(res.final_fish, s);
                 }
                 (void)zncc_tracker.capture(fv, Point{matched_fish.cx, matched_fish.cy}, s, now);
             }
+            stale_micro_probe_active = false;
+            stale_micro_probe_steps = 0;
             fish_miss_ticks = 0;
             last_sync_saw_fish = true;
             ever_saw_real_fish = true;
@@ -691,11 +697,14 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ts.fish_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
     const double pre_d_body_720 = std::hypot(static_cast<double>(bh.center.x) - cur_fx,
                                              static_cast<double>(bh.center.y) - cur_fy) / s;
+    const bool target_stale_for_lead =
+        has_live_fish_fn && is_target_stale_for_micro_probe(now - last_real_fish_obs_t);
     const bool outer_valid_lead =
-        (prof.strategy == CastStrategy::V040Adaptive)
-            ? (prof.predictive_lead && pre_d_body_720 > 50.0 &&
-               tracker.observation_count() >= 3 && ts.fish_sp_720 >= 22.0 && ts.fish_sp_720 <= 120.0)
-            : (prof.predictive_lead && (ts.fish_sp_720 <= 145.0));
+        !target_stale_for_lead &&
+        ((prof.strategy == CastStrategy::V040Adaptive)
+             ? (prof.predictive_lead && pre_d_body_720 > 50.0 &&
+                tracker.observation_count() >= 3 && ts.fish_sp_720 >= 22.0 && ts.fish_sp_720 <= 120.0)
+             : (prof.predictive_lead && (ts.fish_sp_720 <= 145.0)));
     ts.intercept_reticle_speed_720 = prof.fast_damped_first_jump ? 460.0 : 260.0;
     const auto [raw_aim_x, raw_aim_y] = outer_valid_lead
         ? tracker.predict_intercept(now, bh.center, s, ts.intercept_reticle_speed_720)
@@ -722,6 +731,31 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         (bh.ai_label == ReticleClass::Solid) ? std::max(ts.p_solid_now, bh.ai_confidence) : ts.p_solid_now;
     last_d_body_720 = ts.d_body_720;
     ts.reticle_solid_verified = is_verified_solid_reticle(bh, ts.d_body_720);
+    if (bh.state == BobberState::Hit) {
+        stale_micro_probe_active = false;
+    }
+
+    // #1533 瞄准停滞提前止损守卫：过期目标 (>4.0s 未重检) 与持续偏离无进展 (>40px 连续 4.5s 未拉近 >=10px) 提前撤竿。
+    const AimEarlyStopReason early_reason = early_stop_guard.observe(
+        aim_target_id,
+        bh.state == BobberState::Hit,
+        stale_micro_probe_active,
+        has_live_fish_fn,
+        last_real_fish_obs_t,
+        ts.d_body_720,
+        now);
+    if (early_reason != AimEarlyStopReason::None) {
+        early_stopped = true;
+        early_stop_reason = aim_early_stop_reason_str(early_reason);
+        if (early_reason == AimEarlyStopReason::OutOfRange) {
+            res.clamped = true;
+        }
+        detail::emit_info(ctx, std::string("提前结束瞄准：") + early_stop_reason +
+                                   "（dist=" + std::to_string(static_cast<int>(std::lround(ts.d_body_720))) +
+                                   "px age=" + std::to_string(static_cast<int>(std::lround(std::max(0.0, now - last_real_fish_obs_t) * 1000.0))) +
+                                   "ms）");
+        return AimFlow::BreakLoop;
+    }
 
     // 4.0 全时段自适应虚线防死磕门禁：
     // 仅在已完成实时平移锁鱼 (ever_saw_real_fish)、渡过首跳落地稳定期且紧贴真实鱼心 (<=28px) 持续 6 帧或累计 8 帧时撤竿。

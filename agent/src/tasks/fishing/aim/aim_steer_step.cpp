@@ -480,12 +480,15 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
     const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
     const bool near_miss = (bh.state == BobberState::Miss) && (dist <= near_miss_max_dist);
     near_miss_streak = near_miss ? (near_miss_streak + 1) : 0;
+    const bool target_stale_for_probe =
+        has_live_fish_fn && !prof.fast_damped_first_jump &&
+        is_target_stale_for_micro_probe(now - last_real_fish_obs_t);
     const int v037_sweep_min_streak =
         (prof.strategy == CastStrategy::V040Adaptive) ? 3 : ((dist <= 14.0) ? 3 : 2);
     const bool v037_occluded_sweep_ready =
         prof.fast_damped_first_jump && near_miss && (near_miss_streak >= v037_sweep_min_streak) &&
         (prof.strategy != CastStrategy::V040Adaptive || v037_occluded_sweep_steps < 2);
-    if (near_miss && dist <= 12.0 && !v037_occluded_sweep_ready &&
+    if (!target_stale_for_probe && near_miss && dist <= 12.0 && !v037_occluded_sweep_ready &&
         (!prof.verify_fish_before_release || near_miss_streak < 3)) {
         last_sent_dx = 0.0;
         last_sent_dy = 0.0;
@@ -493,7 +496,26 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         return AimFlow::ContinueTick;
     }
     bool used_probing_sweep = false;
-    if (v037_occluded_sweep_ready) {
+    if (target_stale_for_probe && near_miss) {
+        // #1533：目标速度样本过期后不抑制微扫，沿最近位置执行有界六方向微扫；扫完仍未转实线即提前取消。
+        if (stale_micro_probe_steps >= kAimStaleMicroProbeMaxSteps) {
+            early_stopped = true;
+            early_stop_reason = "target_lost";
+            detail::emit_info(ctx, "提前结束瞄准：target_lost（过期目标六向微扫未触发实线）");
+            return AimFlow::BreakLoop;
+        }
+        constexpr std::array<std::pair<double, double>, 6> kStaleHexMicroSweep = {{
+            {6.0, 0.0}, {3.0, 5.2}, {-3.0, 5.2},
+            {-6.0, 0.0}, {-3.0, -5.2}, {3.0, -5.2},
+        }};
+        const auto [ox, oy] = kStaleHexMicroSweep[
+            static_cast<std::size_t>(stale_micro_probe_steps) % kStaleHexMicroSweep.size()];
+        ex += ox;
+        ey += oy;
+        stale_micro_probe_active = true;
+        ++stale_micro_probe_steps;
+        used_probing_sweep = true;
+    } else if (v037_occluded_sweep_ready) {
         if (prof.strategy == CastStrategy::V040Adaptive) {
             const double sw = std::min(eff_v037_micro_sweep_step_720, 8.0);
             const double oy = (v037_occluded_sweep_steps == 0) ? -sw : sw;
@@ -597,7 +619,13 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
             (first_jump_still_gliding || std::hypot(ex, ey) <= 18.0 || last_bobber_step_720 > 16.0 ||
              (!stuck_at_edge && !in_flight_moves.empty()));
         if (!v037_still_gliding) {
-            if (++edge_clamp_streak >= 2) {
+            const bool new_clamp_event = (edge_clamp_streak == 0);
+            ++edge_clamp_streak;
+            if (edge_clamp_streak >= 2 ||
+                (new_clamp_event &&
+                 early_stop_guard.note_clamp_timeout(aim_target_id) == AimEarlyStopReason::OutOfRange)) {
+                early_stopped = true;
+                early_stop_reason = "out_of_range";
                 res.clamped = true;
                 return AimFlow::BreakLoop;
             }

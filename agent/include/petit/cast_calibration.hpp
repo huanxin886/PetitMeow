@@ -27,6 +27,40 @@ inline constexpr std::size_t kCastCalibWindowSize = 5;
 inline constexpr double kCastCalibMaxStepRatio = 0.08;
 inline constexpr int kCastCalibSchemaVersion = 1;
 
+// #1532 回锚收敛容差与过冲增益校正参数：
+// 准星像素量化存在数像素抖动，将回距容差从 3px 放宽到 5px 避免 4px 残余误判失败；
+// 过冲越过目标且未缩小误差时按 1.35x 阻尼校正增益，防止反复跨目标震荡。
+inline constexpr double kCastCalibRangeReturnTolerancePx720 = 5.0;
+inline constexpr double kCastCalibReturnGainAdjustRatio = 1.35;
+inline constexpr double kCastCalibReturnMinTravelPx720 = 10.0;
+inline constexpr double kCastCalibReturnMinObservedPx720 = 5.0;
+
+[[nodiscard]] inline bool is_within_range_return_tolerance_720(
+    double dist_720,
+    double tolerance_px_720 = kCastCalibRangeReturnTolerancePx720) noexcept {
+    return std::isfinite(dist_720) && dist_720 >= 0.0 &&
+           std::isfinite(tolerance_px_720) && tolerance_px_720 >= 0.0 &&
+           dist_720 <= tolerance_px_720;
+}
+
+struct ReturnGainUpdateResult {
+    double next_gain = 0.0;
+    std::optional<double> measured_gain;
+    bool updated = false;
+};
+
+// #1532 标定回锚/过冲单步增益更新（移动端正向增益 k = observed_720 / sent_720）：
+// - 误差缩小或跨目标过冲（prev_err * new_err < 0）均允许校正明显失配（超出 [1/1.35, 1.35]）的增益；
+// - 过冲且误差未缩小时可能被远边界裁剪低估了实测位移，按 1.35 倍步进上调（受限于 max_gain），防止持续跨锚震荡。
+[[nodiscard]] ReturnGainUpdateResult update_range_return_gain_720(
+    double current_gain,
+    double sent_720,
+    double observed_720,
+    double prev_err_720,
+    double new_err_720,
+    double min_gain = kCastCalibMobileMinGain,
+    double max_gain = kCastCalibMobileMaxGain) noexcept;
+
 // 持久化隔离键：不同抛竿策略、画面分辨率与物理显示规格（短边/DPI）互不串扰。
 struct CastCalibrationKey {
     std::string strategy;

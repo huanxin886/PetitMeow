@@ -879,9 +879,59 @@ int CastAdaptiveCalibrator::direct_confidence(double ex_720, double ey_720) cons
     const double ax = std::isfinite(ex_720) ? std::abs(ex_720) : 0.0;
     const double ay = std::isfinite(ey_720) ? std::abs(ey_720) : 0.0;
     const double significant = std::max(6.0, 0.2 * std::max(ax, ay));
-    const int cx = (ax >= significant) ? std::min(2, samples_x_) : 2;
-    const int cy = (ay >= significant) ? std::min(2, samples_y_) : 2;
-    return std::min(cx, cy);
+    const int cx = (ax >= significant) ? std::clamp(samples_x_, 0, 2) : 2;
+    const int cy = (ay >= significant) ? std::clamp(samples_y_, 0, 2) : 2;
+    return std::clamp(std::min(cx, cy), 0, 2);
+}
+
+ReturnGainUpdateResult update_range_return_gain_720(double current_gain,
+                                                    double sent_720,
+                                                    double observed_720,
+                                                    double prev_err_720,
+                                                    double new_err_720,
+                                                    double min_gain,
+                                                    double max_gain) noexcept {
+    ReturnGainUpdateResult out{};
+    out.next_gain = current_gain;
+    if (!std::isfinite(current_gain) || current_gain <= 1e-6 ||
+        !std::isfinite(sent_720) || !std::isfinite(observed_720) ||
+        !std::isfinite(prev_err_720) || !std::isfinite(new_err_720) ||
+        !std::isfinite(min_gain) || !std::isfinite(max_gain) || min_gain > max_gain) {
+        return out;
+    }
+    const bool closer = std::abs(new_err_720) < std::abs(prev_err_720);
+    const bool crossed = (prev_err_720 * new_err_720) < 0.0;
+    if (!closer && !crossed) {
+        return out;
+    }
+    if (sent_720 == 0.0 || observed_720 == 0.0 || (sent_720 * observed_720) <= 0.0) {
+        return out;
+    }
+    const double expected_travel = std::abs(sent_720) * current_gain;
+    if (expected_travel < kCastCalibReturnMinTravelPx720 ||
+        std::abs(observed_720) < kCastCalibReturnMinObservedPx720) {
+        return out;
+    }
+    const double measured = std::abs(observed_720) / std::abs(sent_720);
+    if (!std::isfinite(measured) || measured <= 1e-6) {
+        return out;
+    }
+    const double ratio = measured / current_gain;
+    if (ratio >= (1.0 / kCastCalibReturnGainAdjustRatio) && ratio <= kCastCalibReturnGainAdjustRatio) {
+        return out;
+    }
+    double bounded = std::clamp(measured, min_gain, max_gain);
+    // 跨过目标且误差未缩小：远边界裁剪可能低估实测位移（从而低估正向增益 k），再上调一档步进阻尼。
+    if (crossed && !closer && bounded > current_gain) {
+        bounded = std::min(max_gain, bounded * kCastCalibReturnGainAdjustRatio);
+    }
+    if (std::abs(bounded - current_gain) <= 1e-6) {
+        return out;
+    }
+    out.next_gain = round4(bounded);
+    out.measured_gain = round4(measured);
+    out.updated = true;
+    return out;
 }
 
 double CastAdaptiveCalibrator::direct_fraction(double ex_720, double ey_720) const noexcept {

@@ -1,4 +1,5 @@
 #include "patrol_internal.hpp"
+#include "../aim/aim_r24_guards.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,9 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     };
     double last_pitch_t = start_t;
     double last_motion_t = start_t;
+    double skip_fish_until = 0.0;
+    RiverPatrolStallGuard stall_guard{};
+    stall_guard.note_progress(start_t);
     Image prev_frame;
     NavMotionTracker nav_trk;
     nav_trk.init(nav, start_t);
@@ -285,19 +289,24 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
         if (rv.river_ratio >= 0.025) {
             lost_streak = 0;
             if (side == OceanSide::None) side = detect_ocean_side(rv.mask_small.view());
+            if (stall_guard.exploring(now)) {
+                // #1534：连续目标尝试失败未产生抛竿时短暂走离原地探索新视野，避免反复锁定同一不可达鱼。
+                skip_fish_until = std::max(skip_fish_until, stall_guard.skip_until(now));
+            }
+            const bool can_scan_fish = !out_of_zone && (now >= skip_fish_until);
             const FishDetectorOnnx* river_fish_ai =
                 (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                     ? &ctx.coastal_ai->fish
                     : nullptr;
-            auto search_timing = !out_of_zone ? route_metrics.measure(RoutePhase::FishSearch) : RouteMetrics::Span{};
+            auto search_timing = can_scan_fish ? route_metrics.measure(RoutePhase::FishSearch) : RouteMetrics::Span{};
             const double river_det_t0 = ctx.clock->now_s();
-            const auto fishes = !out_of_zone
+            const auto fishes = can_scan_fish
                                     ? detect_river_fish_shadows(fv, *ctx.mapper, &rv,
                                                                 ctx.fish_detector, cfg.use_onnx,
                                                                 cfg.target_quality, river_fish_ai)
                                     : std::vector<FishShadow>{};
             const double river_det_s = std::max(0.0, ctx.clock->now_s() - river_det_t0);
-            if (!out_of_zone) funnel.record_stage_s(FunnelStage::Recognition, river_det_s);
+            if (can_scan_fish) funnel.record_stage_s(FunnelStage::Recognition, river_det_s);
             search_timing.finish();
             if (!fishes.empty()) {
                 const auto matched_fish = detail::update_river_fish_confirm_streak(
@@ -328,18 +337,33 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                                      ctx.fish_detector, cfg.use_onnx, cfg.target_quality,
                                                      river_fish_ai);
                 };
+                // #1534 (a7d38362) & #1532 (2e2856a8)：移除抛竿前多轮居中转镜等待，避免拖慢锁定与丢鱼。
                 double river_aim_cam_dx = 0.0;
-                double river_aligned_deg = 9999.0;
-                center_camera_on_fish(ctx, stick, river_target, reacquire_fn, river_aim_cam_dx,
-                                      /*max_total_cam_dx=*/460.0, /*max_iters=*/3, cfg.cast_strategy,
-                                      std::nullopt, &river_aligned_deg);
-                const std::optional<double> river_body_heading =
-                    (river_aligned_deg < 9000.0) ? std::optional<double>(river_aligned_deg) : std::nullopt;
+                const std::optional<double> river_body_heading = std::nullopt;
                 auto river_water_mask_fn = [&](const ImageView& rf) -> Image {
                     return segment_river_water(rf, ref_ptr).mask_small;
                 };
-                approach_fish_in_topdown_view(ctx, stick, river_target, reacquire_fn, river_water_mask_fn,
-                                              /*trigger_dist_720=*/195.0, /*ideal_dist_720=*/168.0, /*max_steps=*/5);
+                const bool direct_escape = stall_guard.force_direct_cast(ctx.clock->now_s());
+                if (direct_escape) {
+                    detail::emit_info(ctx, "河流连续靠岸或定位未取得进展，本竿跳过靠岸，在当前站位直接瞄准抛竿");
+                } else {
+                    const auto ap = approach_fish_in_topdown_view(
+                        ctx, stick, river_target, reacquire_fn, river_water_mask_fn,
+                        /*trigger_dist_720=*/195.0, /*ideal_dist_720=*/168.0, /*max_steps=*/5, &river_aim_cam_dx);
+                    if (!ap.reacquired && ap.steps_taken > 0) {
+                        const double now_ap_fail = ctx.clock->now_s();
+                        if (stall_guard.note_failure(now_ap_fail)) {
+                            skip_fish_until = std::max(skip_fish_until, stall_guard.skip_until(now_ap_fail));
+                        }
+                        detail::emit_info(ctx, "河岸靠鱼后目标鱼影消失，跳过无效瞄准并计入零抛竿逃生守卫");
+                        if (!ctx.should_stop() && std::abs(river_aim_cam_dx) >= 15.0) {
+                            (void)stick.drag_camera(-river_aim_cam_dx, 0.0, 6, 0.022, /*resume_move=*/false);
+                        }
+                        prev_frame = {};
+                        nav_trk.reset(ctx.clock->now_s());
+                        continue;
+                    }
+                }
                 const int est_river_dist = static_cast<int>(std::lround(
                     estimate_topdown_fish_dist_720(*ctx.mapper, {river_target.cx, river_target.cy})));
                 detail::emit_info(ctx, "两帧确认 " + std::to_string(fishes.size()) + " 条河鱼影，俯视估距 " +
@@ -348,18 +372,54 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                            std::to_string(river_target.cy) + ")……");
                 const double river_cycle_t0 = ctx.clock->now_s();
                 const int r_casts_before = res.casts_attempted;
+                const int r_catches_before = res.total_catches;
                 const int r_esc_before = session_stats.escaped;
                 const int r_bite_to_before = session_stats.bite_timeouts;
                 const int r_reel_to_before = session_stats.reel_timeouts;
-                const auto f_res = [&]() {
-                    PETIT_OP_SPAN(common::OpCategory::Action, "fish_attempt");
-                    return attempt_fish_with_stamina_retry(
-                        ctx, stick, cfg, illum, res, guard_state.last_call_check_t, river_target,
-                        /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
-                        /*cancel_down=*/false, side, reacquire_fn,
-                        /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
-                        {}, {}, river_water_mask_fn, &session_stats, river_body_heading);
-                }();
+                bool timeout_retry_used = false;
+                bool any_aim_invoked = false;
+                FishAttemptResult f_res = FishAttemptResult::Missed;
+                for (;;) {
+                    aim_internal::reset_last_aim_diag_snapshot();
+                    f_res = [&]() {
+                        PETIT_OP_SPAN(common::OpCategory::Action, "fish_attempt");
+                        return attempt_fish_with_stamina_retry(
+                            ctx, stick, cfg, illum, res, guard_state.last_call_check_t, river_target,
+                            /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
+                            /*cancel_down=*/false, side, reacquire_fn,
+                            /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
+                            {}, {}, river_water_mask_fn, &session_stats, river_body_heading);
+                    }();
+                    const auto last_aim = aim_internal::get_last_aim_diag_snapshot();
+                    if (last_aim.invoked) {
+                        any_aim_invoked = true;
+                    }
+                    // #1532 (2e2856a8 + 59fc2a70)：首次纯瞄准超时后优先用最近一次瞄准目标中心重锁同一鱼影再试一次。
+                    if (f_res == FishAttemptResult::Missed &&
+                        res.casts_attempted == r_casts_before &&
+                        should_retry_river_aim_timeout(/*is_missed_no_cast=*/true, timeout_retry_used, last_aim) &&
+                        !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                        timeout_retry_used = true;
+                        const FishShadow retry_seed = build_timeout_retry_target(river_target, last_aim);
+                        detail::emit_info(ctx, "河钓鱼影瞄准超时（timeout），按最近目标位 (" +
+                                                   std::to_string(retry_seed.cx) + "," +
+                                                   std::to_string(retry_seed.cy) + ") 重新确认同一鱼影后再试一次");
+                        const auto refreshed = reacquire_nearby_fish(
+                            ctx, retry_seed, reacquire_fn, nullptr, kReacquireFishRadiusPx720,
+                            /*max_frames=*/3, /*interval_s=*/0.15);
+                        if (refreshed.has_value()) {
+                            river_target = refreshed->fish;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                const double now_attempt_done = ctx.clock->now_s();
+                if (res.casts_attempted > r_casts_before || res.total_catches > r_catches_before || any_aim_invoked) {
+                    stall_guard.note_progress(now_attempt_done);
+                } else if (stall_guard.note_failure(now_attempt_done)) {
+                    skip_fish_until = std::max(skip_fish_until, stall_guard.skip_until(now_attempt_done));
+                }
                 record_patrol_fish_cycle_metrics(
                     ctx, funnel, "river", f_res, std::max(0, res.casts_attempted - r_casts_before),
                     std::max(0, session_stats.escaped - r_esc_before) +
@@ -419,6 +479,12 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 prev_frame = {};
                 nav_trk.reset(ctx.clock->now_s());
                 continue;
+            }
+            if (can_scan_fish && fish_confirm_streak > 0) {
+                // 两帧确认中途失鱼：记录失败以配合零抛竿逃生守卫。
+                if (stall_guard.note_failure(now)) {
+                    skip_fish_until = std::max(skip_fish_until, stall_guard.skip_until(now));
+                }
             }
             clear_river_fish_confirm();
 

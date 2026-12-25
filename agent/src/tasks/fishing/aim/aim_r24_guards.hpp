@@ -2,11 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <deque>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/image.hpp"
+#include "petit/tasks_v2.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -581,6 +585,272 @@ struct FirstJumpGlideGuardInput {
            settle_waits_used < 4 &&
            verify_pass < (verify_max_passes - 1) &&
            remain_s > 0.20;
+}
+
+// ---- #1533 内河瞄准停滞提前止损与过期目标有界微扫 ----
+
+inline constexpr double kAimStaleTargetAbortAgeS = 4.0;
+inline constexpr double kAimStaleTargetMicroProbeAgeS = 2.5;
+inline constexpr double kAimOffsetStagnationLimitS = 4.5;
+inline constexpr double kAimOffsetStagnationMinPx720 = 40.0;
+inline constexpr double kAimOffsetStagnationProgressPx720 = 10.0;
+inline constexpr int kAimClampTimeoutEventLimit = 2;
+inline constexpr int kAimStaleMicroProbeMaxSteps = 6;
+
+enum class AimEarlyStopReason {
+    None = 0,
+    TargetLost,
+    OutOfRange,
+};
+
+[[nodiscard]] inline constexpr const char* aim_early_stop_reason_str(AimEarlyStopReason r) noexcept {
+    switch (r) {
+    case AimEarlyStopReason::None: return "";
+    case AimEarlyStopReason::TargetLost: return "target_lost";
+    case AimEarlyStopReason::OutOfRange: return "out_of_range";
+    }
+    return "";
+}
+
+[[nodiscard]] inline bool is_target_stale_for_micro_probe(
+    double target_age_s,
+    double stale_threshold_s = kAimStaleTargetMicroProbeAgeS) noexcept {
+    return std::isfinite(target_age_s) && target_age_s >= stale_threshold_s;
+}
+
+// #1533 过期目标放行有界六向微扫：
+// 速度样本过期后不再因自适应提前量/速度等待抑制微扫，而是直接对最近位置做有界六向微扫；
+// 新鲜目标仍保持原有提前量与速度等待门控。
+[[nodiscard]] inline bool should_suppress_micro_probe_for_adaptive_lead(
+    bool target_stale,
+    bool adaptive_lead_active,
+    bool speed_wait_blocked) noexcept {
+    return (adaptive_lead_active || speed_wait_blocked) && !target_stale;
+}
+
+// #1533 瞄准停滞提前止损守卫（基于有限收敛证据提前撤竿，绝不干扰实线命中与六向微扫自闭环）：
+// 1) 目标超过 stale_abort_age_s (4.0s) 未重新检出 -> TargetLost；
+// 2) 落点距目标 > 40px 且连续 4.5s 未拉近 >= 10px -> OutOfRange；
+// 3) 同一目标累计 2 次独立限幅超时事件（且中间无 Hit 复位）-> OutOfRange。
+class AimEarlyStopGuard {
+public:
+    double stale_abort_age_s = kAimStaleTargetAbortAgeS;
+    double stagnation_limit_s = kAimOffsetStagnationLimitS;
+    double stagnation_min_px = kAimOffsetStagnationMinPx720;
+    double stagnation_progress_px = kAimOffsetStagnationProgressPx720;
+    int clamp_event_limit = kAimClampTimeoutEventLimit;
+
+    void reset() noexcept {
+        has_target_ = false;
+        target_id_ = 0u;
+        reset_progress();
+        clamp_timeout_events_ = 0;
+    }
+
+    [[nodiscard]] AimEarlyStopReason observe(std::uint64_t target_id,
+                                             bool reticle_is_hit,
+                                             bool in_micro_probe,
+                                             bool track_stale_age,
+                                             double target_last_seen_s,
+                                             double offset_720,
+                                             double now_s) noexcept {
+        bind_target(target_id);
+        if (reticle_is_hit) {
+            reset_progress();
+            clamp_timeout_events_ = 0;
+            return AimEarlyStopReason::None;
+        }
+        if (in_micro_probe) {
+            // 有界六向微扫拥有独立自退出闭环，期间不计入偏移停滞。
+            reset_progress();
+            return AimEarlyStopReason::None;
+        }
+        if (track_stale_age && stale_abort_age_s > 0.0 &&
+            std::isfinite(now_s) && std::isfinite(target_last_seen_s) &&
+            (now_s - target_last_seen_s) > stale_abort_age_s) {
+            return AimEarlyStopReason::TargetLost;
+        }
+        if (!std::isfinite(offset_720) || offset_720 <= stagnation_min_px) {
+            reset_progress();
+            return AimEarlyStopReason::None;
+        }
+        if (!has_stagnation_anchor_ || offset_720 <= (stagnation_anchor_px_ - stagnation_progress_px)) {
+            has_stagnation_anchor_ = true;
+            stagnation_anchor_px_ = offset_720;
+            stagnation_anchor_at_s_ = now_s;
+            return AimEarlyStopReason::None;
+        }
+        if (std::isfinite(now_s) && (now_s - stagnation_anchor_at_s_) >= stagnation_limit_s) {
+            return AimEarlyStopReason::OutOfRange;
+        }
+        return AimEarlyStopReason::None;
+    }
+
+    [[nodiscard]] AimEarlyStopReason note_clamp_timeout(std::uint64_t target_id) noexcept {
+        bind_target(target_id);
+        ++clamp_timeout_events_;
+        if (clamp_timeout_events_ >= std::max(1, clamp_event_limit)) {
+            return AimEarlyStopReason::OutOfRange;
+        }
+        return AimEarlyStopReason::None;
+    }
+
+    [[nodiscard]] int clamp_timeout_events() const noexcept { return clamp_timeout_events_; }
+
+private:
+    void reset_progress() noexcept {
+        has_stagnation_anchor_ = false;
+        stagnation_anchor_px_ = 0.0;
+        stagnation_anchor_at_s_ = 0.0;
+    }
+
+    void bind_target(std::uint64_t target_id) noexcept {
+        if (has_target_ && target_id_ == target_id) {
+            return;
+        }
+        has_target_ = true;
+        target_id_ = target_id;
+        reset_progress();
+        clamp_timeout_events_ = 0;
+    }
+
+    bool has_target_ = false;
+    std::uint64_t target_id_ = 0u;
+    bool has_stagnation_anchor_ = false;
+    double stagnation_anchor_px_ = 0.0;
+    double stagnation_anchor_at_s_ = 0.0;
+    int clamp_timeout_events_ = 0;
+};
+
+// ---- #1534 内河零抛竿停滞逃生守卫（对齐上游 PatrolStallGuard） ----
+
+// 连续 trigger_failures (2) 次目标尝试未产生抛竿/瞄准进展，或超过 no_cast_escape_s (60s) 无抛竿进展时：
+// - 连续失败触发 explore_s (8s) 脱离原地行走探索窗口，避免死磕同一不可达鱼；
+// - 同时装备 force_direct_cast：下一条确认鱼跳过靠岸在当前站位直接瞄准抛竿；
+// - 任何真实抛竿或瞄准尝试均调用 note_progress 重置逃生状态，绝不永久关闭靠岸。
+class RiverPatrolStallGuard {
+public:
+    int trigger_failures = 2;
+    double fail_window_s = 20.0;
+    double explore_s = 8.0;
+    double no_cast_escape_s = 60.0;
+
+    bool note_failure(double now_s) {
+        const double win = std::max(0.0, fail_window_s);
+        const double cutoff = now_s - win;
+        while (!failures_.empty() && failures_.front() < cutoff) {
+            failures_.pop_front();
+        }
+        failures_.push_back(now_s);
+        if (static_cast<int>(failures_.size()) >= std::max(1, trigger_failures)) {
+            failures_.clear();
+            explore_until_s_ = std::max(explore_until_s_, now_s + std::max(0.0, explore_s));
+            force_direct_ = true;
+        }
+        return now_s < explore_until_s_;
+    }
+
+    void note_progress(double now_s) noexcept {
+        failures_.clear();
+        explore_until_s_ = 0.0;
+        force_direct_ = false;
+        progress_at_s_ = now_s;
+        has_progress_ = true;
+    }
+
+    [[nodiscard]] bool exploring(double now_s) const noexcept {
+        return now_s < explore_until_s_;
+    }
+
+    [[nodiscard]] double skip_until(double now_s) const noexcept {
+        return (now_s < explore_until_s_) ? explore_until_s_ : 0.0;
+    }
+
+    [[nodiscard]] bool force_direct_cast(std::optional<double> now_s = std::nullopt) const noexcept {
+        if (force_direct_) {
+            return true;
+        }
+        if (!now_s.has_value() || !has_progress_ || no_cast_escape_s <= 0.0) {
+            return false;
+        }
+        return (*now_s - progress_at_s_) >= no_cast_escape_s;
+    }
+
+    void reset() noexcept {
+        failures_.clear();
+        explore_until_s_ = 0.0;
+        force_direct_ = false;
+        progress_at_s_ = 0.0;
+        has_progress_ = false;
+    }
+
+private:
+    std::deque<double> failures_;
+    double explore_until_s_ = 0.0;
+    bool force_direct_ = false;
+    double progress_at_s_ = 0.0;
+    bool has_progress_ = false;
+};
+
+// ---- #1532 同鱼瞄准超时单次重试与重目标诊断快照 ----
+
+namespace aim_internal {
+
+struct LastAimDiagSnapshot {
+    bool invoked = false;
+    AimCastStatus status = AimCastStatus::Cancelled;
+    bool timed_out = false;
+    bool early_stopped = false;
+    bool dashed_aborted = false;
+    bool cast_released = false;
+    Point final_fish{};
+    std::string cancel_reason;
+};
+
+inline LastAimDiagSnapshot& last_aim_diag_storage() noexcept {
+    thread_local LastAimDiagSnapshot snap{};
+    return snap;
+}
+
+inline void reset_last_aim_diag_snapshot() noexcept {
+    last_aim_diag_storage() = LastAimDiagSnapshot{};
+}
+
+inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
+    last_aim_diag_storage() = snap;
+}
+
+[[nodiscard]] inline LastAimDiagSnapshot get_last_aim_diag_snapshot() {
+    return last_aim_diag_storage();
+}
+
+} // namespace aim_internal
+
+// #1532：仅当首次瞄准因纯超时取消（未放竿、非提前止损、非虚线误报）时允许对同一鱼影重锁重试一次。
+[[nodiscard]] inline bool should_retry_river_aim_timeout(
+    bool is_missed_no_cast,
+    bool timeout_retry_used,
+    const aim_internal::LastAimDiagSnapshot& diag) noexcept {
+    return is_missed_no_cast &&
+           !timeout_retry_used &&
+           diag.invoked &&
+           diag.timed_out &&
+           !diag.cast_released &&
+           !diag.early_stopped &&
+           !diag.dashed_aborted &&
+           diag.status == AimCastStatus::Cancelled;
+}
+
+// #1532 (59fc2a70)：超时重试优先采用最近一次瞄准观测到的最新目标位置（final_fish），避免沿用旧坐标失锁。
+[[nodiscard]] inline FishShadow build_timeout_retry_target(
+    const FishShadow& cur_target,
+    const aim_internal::LastAimDiagSnapshot& diag) noexcept {
+    FishShadow retry = cur_target;
+    if (diag.final_fish.x > 0 && diag.final_fish.y > 0) {
+        retry.cx = diag.final_fish.x;
+        retry.cy = diag.final_fish.y;
+    }
+    return retry;
 }
 
 } // namespace petit

@@ -11,6 +11,7 @@
 
 #include "aim_r24_test_support.hpp"
 #include "petit/illuminant.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "tasks/fishing/aim/aim_r24_guards.hpp"
 #include "tasks/fishing/core/fishing_core.hpp"
 
@@ -1282,6 +1283,402 @@ PETIT_TEST(Run100_DynamicCoreRelease_BlocksBelowDyOver24AndTriggersSecondNudge) 
     EXPECT_TRUE(ar.cast_released);
     EXPECT_TRUE(ar.hit_fish);
     EXPECT_TRUE((ar.final_bobber.y - ar.final_fish.y) <= 24);
+}
+
+PETIT_TEST(PR1533_E2E_StaleTargetEarlyStopsBeforeTimeoutAndMicroProbesNearPoint) {
+    BobberHookResetGuard hook_guard;
+
+    // Case A: 过期目标（鱼影不再重检）且浮标持续响应移动（非限幅锁死）：
+    // IndependentReticle 8s 超时下须在 ~4.0s 触发 #1533 提前止损 target_lost，不空耗满 8s。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        int tick_a = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                // 浮标围绕目标左右对称 ±35px 摆动（moved=70px>=7px 防 motion_clamp，stick_x 保持在中心附近不触屏缘，
+                // 且 offset=35px<=40px 不触发偏移停滞），精确验证 #1533 4.0s 过期目标 target_lost 提前止损。
+                const int jitter_x = ((tick_a++ % 2) == 0) ? 35 : -35;
+                return make_miss_ai_bobber(Point{560 + jitter_x, 340});
+            });
+        auto empty_fish = [](const ImageView&) -> std::vector<FishShadow> { return {}; };
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.10);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        aim_internal::reset_last_aim_diag_snapshot();
+        const double t0 = clock.now_s();
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{560, 340}, 0.20, /*timeout_s=*/8.0, true, false, OceanSide::None, false, {},
+            empty_fish, std::nullopt, CastStrategy::IndependentReticle);
+        const double elapsed = clock.now_s() - t0;
+        const auto diag = aim_internal::get_last_aim_diag_snapshot();
+
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_TRUE(elapsed >= 3.8 && elapsed < 6.5);
+        EXPECT_TRUE(diag.invoked);
+        EXPECT_TRUE(diag.early_stopped);
+        EXPECT_FALSE(diag.timed_out);
+        EXPECT_EQ(diag.cancel_reason, std::string("target_lost"));
+    }
+
+    // Case B: 过期目标落点就在旧坐标附近 (<=12px)：>=2.5s 后启动有界六向微扫（发出 >=6 次扫动），
+    // 未转实线即提前取消为 target_lost，不再在 dist<=12px 处原地空等到 8s 超时。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point cast_c = mapper.cast_stick_center();
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                int bx = 600;
+                int by = 320;
+                for (auto it = touch.events.rbegin(); it != touch.events.rend(); ++it) {
+                    if (it->contact == 0 && it->op == "move") {
+                        bx = 600 + std::clamp(it->x - cast_c.x, -10, 10);
+                        by = 320 + std::clamp(it->y - cast_c.y, -10, 10);
+                        break;
+                    }
+                }
+                return make_miss_ai_bobber(Point{bx, by});
+            });
+        auto empty_fish = [](const ImageView&) -> std::vector<FishShadow> { return {}; };
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.10);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        aim_internal::reset_last_aim_diag_snapshot();
+        const double t0 = clock.now_s();
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{600, 320}, 0.20, /*timeout_s=*/8.0, true, false, OceanSide::None, false, {},
+            empty_fish, std::nullopt, CastStrategy::IndependentReticle);
+        const double elapsed = clock.now_s() - t0;
+        const auto diag = aim_internal::get_last_aim_diag_snapshot();
+
+        int aim_moves = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "move") {
+                ++aim_moves;
+            }
+        }
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_TRUE(elapsed < 6.0);
+        EXPECT_TRUE(aim_moves >= 6);
+        EXPECT_TRUE(diag.early_stopped);
+        EXPECT_EQ(diag.cancel_reason, std::string("target_lost"));
+    }
+
+    // Case C: 鱼影持续新鲜可见，但落点距目标始终停滞在 >40px（55px 左右往复无 >=10px 收敛）：
+    // 8s 超时下须在 ~4.5s 触发 #1533 偏移停滞提前止损 out_of_range（clamped=true），不空耗满 8s。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        int tick_c = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                const int dx = ((tick_c++ % 2) == 0) ? 55 : -55;
+                return make_miss_ai_bobber(Point{560 + dx, 340});
+            });
+        auto fresh_fish = [](const ImageView&) -> std::vector<FishShadow> {
+            FishShadow f{};
+            f.cx = 560;
+            f.cy = 340;
+            f.score = 80.0;
+            return {f};
+        };
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.10);
+            Image img(1280, 720, 3);
+            img.fill_bgr(155, 110, 40);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        aim_internal::reset_last_aim_diag_snapshot();
+        const double t0 = clock.now_s();
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{560, 340}, 0.20, /*timeout_s=*/8.0, true, false, OceanSide::None, false, {},
+            fresh_fish, std::nullopt, CastStrategy::IndependentReticle);
+        const double elapsed = clock.now_s() - t0;
+        const auto diag = aim_internal::get_last_aim_diag_snapshot();
+
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.clamped);
+        EXPECT_TRUE(elapsed >= 4.2 && elapsed < 6.8);
+        EXPECT_TRUE(diag.early_stopped);
+        EXPECT_EQ(diag.cancel_reason, std::string("out_of_range"));
+    }
+}
+
+namespace {
+
+class DynamicFishYoloEngine final : public IFishInferenceEngine {
+public:
+    std::function<std::vector<FishDetection>()> provider;
+
+    bool is_loaded() const override { return true; }
+    Result<RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
+        const auto boxes = provider ? provider() : std::vector<FishDetection>{};
+        RawYoloTensor t{};
+        t.dim0 = 1;
+        t.dim1 = 6;
+        t.dim2 = static_cast<int>(boxes.size());
+        t.data.assign(static_cast<std::size_t>(t.dim1 * std::max(1, t.dim2)), 0.0f);
+        // 1280x720 -> 640x640 letterbox: scale = 0.5, pad_x = 0, pad_y = 140
+        const double scale = static_cast<double>(input_w) / 1280.0;
+        const double pad_y = (static_cast<double>(input_h) - 720.0 * scale) * 0.5;
+        for (int i = 0; i < t.dim2; ++i) {
+            const auto& b = boxes[static_cast<std::size_t>(i)];
+            const float cx = static_cast<float>((b.x1 + b.x2) * 0.5 * scale);
+            const float cy = static_cast<float>((b.y1 + b.y2) * 0.5 * scale + pad_y);
+            const float bw = static_cast<float>((b.x2 - b.x1) * scale);
+            const float bh = static_cast<float>((b.y2 - b.y1) * scale);
+            t.data[static_cast<std::size_t>(0 * t.dim2 + i)] = cx;
+            t.data[static_cast<std::size_t>(1 * t.dim2 + i)] = cy;
+            t.data[static_cast<std::size_t>(2 * t.dim2 + i)] = bw;
+            t.data[static_cast<std::size_t>(3 * t.dim2 + i)] = bh;
+            t.data[static_cast<std::size_t>(4 * t.dim2 + i)] = static_cast<float>(b.score);
+            t.data[static_cast<std::size_t>(5 * t.dim2 + i)] = 0.0f;
+        }
+        return Result<RawYoloTensor>::success(std::move(t));
+    }
+};
+
+Image make_river_scene_frame() {
+    Image img(1280, 720, 3);
+    img.fill_bgr(55, 168, 72);
+    // 右侧河水区，保证 segment_river_water 检出河面且不触发海岸沙地误拒
+    img.fill_rect_bgr({520, 120, 560, 360}, 100, 150, 65);
+    return img;
+}
+
+} // namespace
+
+PETIT_TEST(PR1532_1534_E2E_RiverTimeoutRetryRetargetsAndDropsPreAimRecenter) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates(make_minimal_miss_tpl(), make_minimal_miss_tpl());
+
+    auto engine = std::make_shared<DynamicFishYoloEngine>();
+    FishDetector fish_det(engine);
+
+    // 鱼影位于右侧河面 (760, 260)，距脚下 <= 195px（无需靠岸步进）；
+    // 第一次瞄准期间保持 Miss（位置微移至 (790, 255)）直至纯超时取消，
+    // 随后 #1532 重目标单次重试命中 Hit 并进入抛竿，且全程抛竿前无多余水平转镜居中。
+    int cast_downs = 0;
+    int pre_first_cast_horiz_cam_drags = 0;
+    bool first_aim_started = false;
+    Point active_fish{760, 260};
+
+    engine->provider = [&]() -> std::vector<FishDetection> {
+        if (cast_downs == 1) {
+            active_fish = Point{790, 255};
+        }
+        return {{active_fish.x - 24.0, active_fish.y - 16.0,
+                 active_fish.x + 24.0, active_fish.y + 16.0, 0.95, 0}};
+    };
+
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            // 统计接触点 0（抛竿按钮）按下次数
+            int downs = 0;
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "down") ++downs;
+            }
+            if (!first_aim_started && downs >= 1) {
+                first_aim_started = true;
+                // 检查首竿按下前是否出现大角度水平转镜（contact 1 dx >= 40px；pitch 锁俯视仅为 dy）
+                int c1_down_x = 0;
+                bool c1_down = false;
+                for (const auto& ev : touch.events) {
+                    if (ev.contact == 0 && ev.op == "down") break;
+                    if (ev.contact == 1 && ev.op == "down") {
+                        c1_down = true;
+                        c1_down_x = ev.x;
+                    } else if (ev.contact == 1 && ev.op == "move" && c1_down) {
+                        if (std::abs(ev.x - c1_down_x) >= 40) {
+                            ++pre_first_cast_horiz_cam_drags;
+                            c1_down = false;
+                        }
+                    } else if (ev.contact == 1 && ev.op == "up") {
+                        c1_down = false;
+                    }
+                }
+            }
+            cast_downs = downs;
+            if (downs <= 1) {
+                // 首竿维持距鱼 35px 的 Miss（>28px 避免 v040 虚线早退，<=40px 避免偏移停滞早退），干净触发纯超时。
+                return make_miss_ai_bobber(Point{active_fish.x - 35, active_fish.y});
+            }
+            // 第 2 竿（超时单次重试）立刻实线命中
+            return make_solid_ai_bobber(active_fish, 0.97);
+        });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.08);
+        return make_river_scene_frame();
+    });
+    LambdaHudProbe hud([&]() { return true; });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+    ctx.fish_detector = &fish_det;
+    ctx.hud_probe = &hud;
+
+    PatrolFishingConfig rcfg = PatrolFishingConfig::from_json(
+        R"({"max_catches":1,"patrol_minutes":0.18,"use_onnx":true,"use_map":false,"use_cached_map":false,"auto_eat":false})");
+    rcfg.bite_timeout_s = 0.25;
+    rcfg.cast_strategy = CastStrategy::V040Adaptive;
+
+    const auto rres = run_river_fishing(ctx, rcfg);
+    EXPECT_TRUE(rres.ok);
+    EXPECT_EQ(pre_first_cast_horiz_cam_drags, 0); // #1534 drop pre-aim recenter
+    EXPECT_TRUE(cast_downs >= 2);                 // #1532 首次纯超时后同鱼单次重试
+    EXPECT_TRUE(rres.casts_attempted >= 1);       // 重试命中后真实完成抛竿
+}
+
+PETIT_TEST(PR1534_E2E_RiverZeroCastEscapeSkipsApproachAfterRepeatedApproachLoss) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates(make_minimal_miss_tpl(), make_minimal_miss_tpl());
+
+    auto engine = std::make_shared<DynamicFishYoloEngine>();
+    FishDetector fish_det(engine);
+
+    // 远距河鱼 (760, 150) 距脚下 ~295px (>195px 触发靠岸)：
+    // 前两次在巡逻两帧确认时可见，一旦进入靠岸走步（左摇杆有步进且尚未开始任何抛竿）就模拟消失导致 approach 失目标；
+    // 连续两次靠岸失目标触发 #1534 8s 探索 + force_direct_cast，第 3 次确认跳过靠岸直接原位瞄准并完成抛竿！
+    int left_walk_downs_during_approach = 0;
+    int confirm_cycles = 0;
+    int visible_streak = 0;
+    bool in_approach_hide = false;
+    bool saw_escape_log = false;
+
+    const Point far_fish{760, 150};
+    engine->provider = [&]() -> std::vector<FishDetection> {
+        if (confirm_cycles < 2 && in_approach_hide) {
+            return {};
+        }
+        ++visible_streak;
+        if (confirm_cycles < 2 && visible_streak >= 2) {
+            // 两帧确认后进入靠岸期立即隐藏鱼影，触发 approach_fish_in_topdown_view 丢鱼
+            in_approach_hide = true;
+        }
+        return {{far_fish.x - 24.0, far_fish.y - 16.0,
+                 far_fish.x + 24.0, far_fish.y + 16.0, 0.95, 0}};
+    };
+
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_solid_ai_bobber(far_fish, 0.97);
+        });
+
+    LambdaFrames frames([&](int idx) {
+        clock.sleep_s(0.10);
+        // 角色站立在南侧草岸 (640,420)，北侧河面位于 y∈[90,260]；交替草地明暗提供真实地面光流，
+        // 允许 approach 真正完成步进并检测鱼影消失。
+        Image img(1280, 720, 3);
+        if ((idx % 2) == 0) {
+            img.fill_bgr(55, 168, 72);
+        } else {
+            img.fill_bgr(43, 150, 60);
+        }
+        img.fill_rect_bgr({480, 90, 620, 170}, 100, 150, 65);
+        return img;
+    });
+    LambdaHudProbe hud([&]() { return true; });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+    ctx.fish_detector = &fish_det;
+    ctx.hud_probe = &hud;
+    ctx.log = [&](std::string_view line) {
+        if (line.find("河岸靠鱼后目标鱼影消失") != std::string_view::npos) {
+            ++confirm_cycles;
+            visible_streak = 0;
+            in_approach_hide = false;
+            ++left_walk_downs_during_approach;
+        }
+        if (line.find("本竿跳过靠岸，在当前站位直接瞄准抛竿") != std::string_view::npos) {
+            saw_escape_log = true;
+        }
+    };
+
+    PatrolFishingConfig rcfg = PatrolFishingConfig::from_json(
+        R"({"max_catches":1,"patrol_minutes":0.45,"use_onnx":true,"use_map":false,"use_cached_map":false,"auto_eat":false})");
+    rcfg.bite_timeout_s = 0.25;
+    rcfg.cast_strategy = CastStrategy::V040Adaptive;
+
+    const auto rres = run_river_fishing(ctx, rcfg);
+    EXPECT_TRUE(rres.ok);
+    EXPECT_EQ(left_walk_downs_during_approach, 2);
+    EXPECT_TRUE(saw_escape_log);
+    EXPECT_TRUE(rres.casts_attempted >= 1);
 }
 
 } // namespace
