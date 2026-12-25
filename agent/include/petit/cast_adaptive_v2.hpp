@@ -356,6 +356,16 @@ bool should_skip_confirm_stamina_ocr(bool food_vision_ready,
                                      bool stamina_healthy,
                                      bool rod_active) noexcept;
 
+// 瞄准阶段 center_toast 胶囊触发同步 OCR 门控：
+// 体力健康且抛竿圈可见或首 2 帧淡入未见圈时，屏蔽浅滩白浪/水面反光误触中心白胶囊，
+// 仅在体力异常、红圈、见圈后骤失或连续 >=2 帧无圈时放行 pill 触发 OCR。
+bool should_trigger_aim_toast_pill_ocr(bool has_toast_pill,
+                                       bool reticle_visible,
+                                       bool reticle_is_red,
+                                       bool stamina_healthy,
+                                       bool reticle_ever_seen,
+                                       int none_streak) noexcept;
+
 // 瞄准循环体力 OCR 门控（#983：flick_cast 引入 reticle_ever_seen + food_vision 门控）。
 bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 bool reticle_ever_seen,

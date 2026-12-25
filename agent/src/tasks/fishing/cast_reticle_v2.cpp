@@ -406,6 +406,24 @@ bool should_skip_confirm_stamina_ocr(bool food_vision_ready,
     return stamina_healthy || rod_active;
 }
 
+bool should_trigger_aim_toast_pill_ocr(bool has_toast_pill,
+                                       bool reticle_visible,
+                                       bool reticle_is_red,
+                                       bool stamina_healthy,
+                                       bool reticle_ever_seen,
+                                       int none_streak) noexcept {
+    if (!has_toast_pill) {
+        return false;
+    }
+    if (!stamina_healthy || reticle_is_red) {
+        return true;
+    }
+    if (reticle_visible) {
+        return false;
+    }
+    return reticle_ever_seen || none_streak >= 2;
+}
+
 bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 bool reticle_ever_seen,
                                 bool food_vision_ready,

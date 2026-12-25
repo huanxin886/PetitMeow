@@ -205,6 +205,23 @@ void test_pr896_pr905_pr983_pr793() {
           "v037 runs OCR when stamina unhealthy");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::CenterRecheck, true, true, true, false, true, 2, 0, 1.0),
           "non-flick keeps OCR check");
+    // Wave 10 / Shared 4.0 aim toast-pill Frame-1 fade-in guard
+    check(!petit::should_trigger_aim_toast_pill_ocr(false, false, false, false, false, 5),
+          "no toast pill never triggers pill OCR");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, true, false, true, true, 0),
+          "visible healthy reticle suppresses white-ring toast pill false positive");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 0),
+          "frame-1 fade-in with healthy stamina suppresses splash toast pill false positive");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 1),
+          "frame-2 fade-in with healthy stamina suppresses splash toast pill false positive");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 2),
+          "missing reticle for >=2 prior frames allows toast pill OCR fallback");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, true, 0),
+          "sudden reticle loss after seen allows toast pill OCR immediately");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, true, true, true, 0),
+          "red reticle always allows toast pill OCR");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, true, false, false, true, 0),
+          "unhealthy stamina always allows toast pill OCR");
     check(std::abs(petit::resolve_recenter_min_offset_720(petit::CastStrategy::FlickCast, 0) - 23.0) < 1e-6,
           "flick_cast 1st recenter 23px");
     check(std::abs(petit::resolve_recenter_min_offset_720(petit::CastStrategy::FlickCast, 1) - 25.0) < 1e-6,
