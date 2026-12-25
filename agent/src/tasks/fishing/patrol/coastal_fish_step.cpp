@@ -337,8 +337,10 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                ? rsc.raw_deep_mask_small
                                : rsc.ocean.mask_small;
                 };
-                const double kApproachTriggerDist720 = cast_prof.approach_trigger_dist_720;
-                const double kApproachIdealDist720 = cast_prof.approach_ideal_dist_720;
+                // 海岸开阔滩面（区别于近水石坎池塘）：Run 1 实测 287~322px 远鱼未先贴岸会直接触发右下红球双拒或
+                // 追鱼超时取消；对海岸巡逻将靠岸触发门限收紧至 <=265px（理想距 <=220px），配合 mag=0.98 一步贴岸再抛。
+                const double kApproachTriggerDist720 = std::min(cast_prof.approach_trigger_dist_720, 265.0);
+                const double kApproachIdealDist720 = std::min(cast_prof.approach_ideal_dist_720, 220.0);
                 const double kRejectDist720 = cast_prof.reject_dist_720;
                 const ImageView* approach_seed_frame =
                     (std::abs(pre_aim_cam_dx) < 1.0 && !fv.empty()) ? &fv : nullptr;
