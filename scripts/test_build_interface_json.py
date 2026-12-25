@@ -407,7 +407,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
     def test_disk_file_matches_compiler_byte_for_byte(self) -> None:
         self.assertFalse(self.disk_bytes.startswith(b"\xef\xbb\xbf"), "resource/interface.json 严禁含 UTF-8 BOM")
         self.assertTrue(self.rendered.endswith("\n"), "resource/interface.json 必须保留尾部换行")
-        self.assertEqual(self.disk_bytes, self.rendered.encode("utf-8"))
+        # 兼容 Windows worktree core.autocrlf=true 检出的 CRLF，仍严格校验零 BOM 与零内容/空白漂移
+        self.assertEqual(self.disk_bytes.replace(b"\r\n", b"\n"), self.rendered.encode("utf-8"))
         self.assertEqual(compiler.main(["--check"]), 0)
 
     def test_immutable_metadata_manifest_and_presets_alignment(self) -> None:
