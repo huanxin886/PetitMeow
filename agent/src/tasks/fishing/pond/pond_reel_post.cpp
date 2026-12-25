@@ -100,7 +100,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 } else {
                     non_idle_confirm_polls = 0;
                 }
-                if (since_cast_s >= 0.30 && non_idle_confirm_polls >= 2) {
+                if (since_cast_s >= 0.22 && non_idle_confirm_polls >= 2) {
                     real_float = aim.final_bobber;
                     detail::emit_info(ctx, "抛竿后非空闲 HUD 快速确认落水（non_idle=" +
                                                std::to_string(non_idle_confirm_polls) +

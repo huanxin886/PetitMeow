@@ -31,6 +31,24 @@ public:
     void drain();
     [[nodiscard]] std::size_t pending_count() const;
 
+    // Shift-Left RAII 守卫：紧随栈上结果对象（如 PatrolFishingResult / FixedFishingResult）声明，
+    // 保证无论正常返回、提前错误退出或异常展开，都在结果对象析构前强制 drain() 排空全部后台结算回调，
+    // 从结构上消除回调捕获裸指针悬空导致的 SIGSEGV。
+    class ScopedDrain {
+    public:
+        explicit ScopedDrain(AsyncCatchSettler* settler) noexcept : settler_(settler) {}
+        ~ScopedDrain() {
+            if (settler_ != nullptr) {
+                settler_->drain();
+            }
+        }
+        ScopedDrain(const ScopedDrain&) = delete;
+        ScopedDrain& operator=(const ScopedDrain&) = delete;
+
+    private:
+        AsyncCatchSettler* settler_ = nullptr;
+    };
+
     Impl* impl() noexcept { return impl_.get(); }
 
 private:

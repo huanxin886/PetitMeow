@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 
+#include "petit/async_catch_settler.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/start_point_navigator.hpp"
 #include "petit/pond.hpp"
@@ -905,6 +906,7 @@ namespace petit {
 
 PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg) {
     PatrolFishingResult res{};
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;
         res.message = "缺少必要依赖";

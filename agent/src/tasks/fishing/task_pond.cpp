@@ -1,5 +1,7 @@
 #include "pond/pond_session.hpp"
 
+#include "petit/async_catch_settler.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -732,6 +734,10 @@ void PondPatrolSession::run() {
     }
 
     stick.release_all();
+    // 在格式化最终鱼获汇总与结束指标前强制排空异步结算队列，保证末条鱼名写入 out.harvest_counts 且不残留悬空回调。
+    if (ctx.async_catch_settler != nullptr) {
+        ctx.async_catch_settler->drain();
+    }
     if (frames.failed()) {
         fail("pond_capture_unverified", "画面无法核验或显示区域发生变化，本轮已停止");
     } else if (frames.externally_stopped() && !pond_network_fatal) {
@@ -780,6 +786,7 @@ namespace petit {
 
 PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& cfg) {
     PatrolFishingResult out;
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     auto fail = [&](std::string code, std::string message) {
         out.ok = false;
         out.error_code = std::move(code);

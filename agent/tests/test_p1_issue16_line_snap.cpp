@@ -1879,6 +1879,61 @@ PETIT_TEST(RadiantScreenshotNormalFishEarlyExitsAndAsyncCatchSettlerDrainsCleanl
         EXPECT_EQ(count_fish_catch_metrics(logs), 1);
         EXPECT_TRUE(logs_contain(logs, "巡逻上鱼：小丑鱼"));
     }
+
+    // 14c: Shift-Left RAII ScopedDrain 在栈上结果对象析构前（含提前错误返回路径）强制排空，杜绝悬空指针 SIGSEGV 且不丢末条鱼名
+    {
+        std::vector<std::string> logs;
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"获得了罗非鱼 +1", {20, 10, 140, 24}, 0.98}};
+        });
+        petit::AsyncCatchSettler settler(&ocr, [&](std::string_view line) {
+            logs.emplace_back(line);
+        });
+
+        auto run_early_exit = [&]() -> petit::PatrolFishingResult {
+            petit::PatrolFishingResult out{};
+            petit::AsyncCatchSettler::ScopedDrain guard(&settler);
+            out.total_catches = 1;
+
+            petit::ReelResult rr{};
+            rr.outcome = petit::ReelOutcome::Caught;
+            rr.saw_toast_visual_pop_in = true;
+            rr.end_frame = make_base_frame(1280, 720, true);
+
+            petit::fishing_core::AsyncCatchJob job{};
+            job.rr = std::move(rr);
+            job.settle_opts.ocr_catch_name = true;
+            job.settle_opts.allow_visual_toast_fallback = true;
+            job.mapper = mapper;
+            job.ocr_catch_name = true;
+            job.task = "PetitInlandLakeFishing";
+            job.mode = "pond";
+            job.session_id = "test_async_scoped_drain";
+            job.log_prefix = "巡逻上鱼：";
+            job.log_suffix = "｜累计上鱼 1";
+            job.casts = 1;
+            job.catches = 1;
+            petit::PatrolFishingResult* out_ptr = &out;
+            job.on_main_thread_apply = [out_ptr](const petit::detail::SettleReelResult& s,
+                                                 const std::optional<std::string>& name) {
+                if (s.outcome == petit::detail::SettledReelOutcome::Caught && name.has_value()) {
+                    ++out_ptr->harvest_counts[*name];
+                }
+            };
+            petit::fishing_core::submit_async_catch_job(settler, std::move(job));
+            // 模拟 eat_food_not_configured 提前返回：不手动调用 drain()，全靠 ScopedDrain 先于 out 析构排空
+            out.ok = false;
+            out.error_code = "eat_food_not_configured";
+            return out;
+        };
+
+        const auto res = run_early_exit();
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.total_catches, 1);
+        EXPECT_EQ(res.harvest_counts.count("罗非鱼"), 1u);
+        EXPECT_EQ(res.harvest_counts.at("罗非鱼"), 1);
+        EXPECT_EQ(settler.pending_count(), 0u);
+    }
 }
 
 int main() {

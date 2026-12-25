@@ -20,6 +20,7 @@ namespace petit {
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg) {
     FixedFishingResult res{};
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
         ctx.mapper == nullptr || ctx.bite == nullptr) {
         res.reason = FishingStopReason::CaptureFailed;
