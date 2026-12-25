@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.privileged.ShizukuReadiness
 import com.aliothmoon.maafw.privileged.SystemPermissionState
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ResolutionPreset
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunPlanResult
@@ -36,6 +37,7 @@ internal data class SettingsSnapshot(
     val saveOnError: Boolean = true,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     val quick: QuickSnapshot = QuickSnapshot(),
+    val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
 )
 
 /** 快捷面板「自动设置」那几项；同样只为压元数 */
@@ -108,6 +110,9 @@ internal class SessionStateAssembler {
             ::QuickSnapshot,
         ),
     ) { snapshot, quick -> snapshot.copy(quick = quick) }
+        .combine(appSettings.runDurationLimitMinutes) { snapshot, minutes ->
+            snapshot.copy(runDurationLimitMinutes = minutes)
+        }
 
     fun buildUiState(
         project: ProjectState,
@@ -131,6 +136,7 @@ internal class SessionStateAssembler {
             blackScreensaverAutoEnabled = settings.quick.blackScreensaverAutoEnabled,
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
+            globalRunDurationLimitMinutes = settings.runDurationLimitMinutes,
             telemetryEnabled = false,
             telemetryAttachScreenshots = false,
             resolutionPreset = settings.resolutionPreset,

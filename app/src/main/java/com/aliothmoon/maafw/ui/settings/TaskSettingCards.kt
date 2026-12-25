@@ -82,7 +82,12 @@ internal fun TaskSettingsGroup(
         TaskSettingCards(state, onIntent)
         ResourceOptionCard(state, onIntent)
         ControllerOptionCard(state, onIntent)
-        RunDurationRow(settingsState, onSettingsIntent)
+        RunDurationRow(
+            state = settingsState,
+            onSettingsIntent = onSettingsIntent,
+            activeConfigLimitMinutes = state.activeConfiguration?.runDurationLimitMinutes,
+            running = state.configurationLocked,
+        )
         QueueResilienceRow(settingsState, onSettingsIntent)
     }
 }

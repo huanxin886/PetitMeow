@@ -42,6 +42,7 @@ import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.StubRunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerScenario
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import io.mockk.Runs
 import io.mockk.every
@@ -273,13 +274,13 @@ class SessionViewModelDeviceConfigWarningTest {
             val settings = FakeAppSettingsGateway()
             val (vm, runner) = buildVm(reportProvider = { unusable }, settings = settings)
 
-            vm.onIntent(SessionIntent.Start(surface = TaskSurface.Overlay, startFromInstanceId = "t1"))
+            vm.onIntent(SessionIntent.Start(surface = TaskSurface.Overlay, range = TaskRange.From("t1")))
 
             val warning = vm.uiState.value.pendingDeviceConfigWarning
             assertNotNull(warning)
             assertEquals(DeviceConfigTier.UNUSABLE, warning!!.report.tier)
             assertEquals(TaskSurface.Overlay, warning.surface)
-            assertEquals("t1", warning.startFromInstanceId)
+            assertEquals(TaskRange.From("t1"), warning.range)
             assertEquals(RunnerPhase.Idle, runner.state.value.phase)
 
             // 点取消关闭警告后不启动任务，也不持久化永不提示

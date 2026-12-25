@@ -5,6 +5,7 @@ import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
 import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import io.github.huanxin886.petitmeow.core.pi.ConfigDualCorruptionException
 import io.github.huanxin886.petitmeow.core.pi.ConfigMirrorWriteException
 import io.github.huanxin886.petitmeow.core.pi.MirrorRecoveryResult
@@ -131,8 +132,17 @@ object UserConfigurationSerializer : Serializer<UserConfiguration> {
             // 版本号不匹配时抛 CorruptionException，由恢复逻辑尝试从 `.bak` 镜像还原，不直接清零
             throw CorruptionException("Unsupported UserConfiguration schemaVersion=${envelope.schemaVersion}")
         }
-        return envelope.config.withSecretsOpened(OptionSecretCipher::open)
+        return envelope.config
+            .withSecretsOpened(OptionSecretCipher::open)
+            .withNormalizedDurationLimits()
     }
+
+    private fun UserConfiguration.withNormalizedDurationLimits(): UserConfiguration = copy(
+        configurations = configurations.map { config ->
+            val clamped = RunDurationLimit.normalizeOrNull(config.runDurationLimitMinutes)
+            if (clamped == config.runDurationLimitMinutes) config else config.copy(runDurationLimitMinutes = clamped)
+        },
+    )
 
     fun encodeEnvelopeText(t: UserConfiguration): String =
         json.encodeToString(

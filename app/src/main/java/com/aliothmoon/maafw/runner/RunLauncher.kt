@@ -199,6 +199,7 @@ class RunLauncher(
      * @param steps 非 null 时把每个挂载物的落点抄一份给调用方，用于记账
      * @param signals 用户的打断面；只有会等待的挂载物（倒计时）读它
      * @param progress 挂载物的进度上报口；调用方决定往哪显示
+     * @param range 非 null 时这一轮只跑配置里的一段任务，见 [TaskRange]
      */
     suspend fun launch(
         trigger: RunTrigger,
@@ -209,12 +210,11 @@ class RunLauncher(
         steps: RunStepSink? = null,
         signals: RunSignals = RunSignals(),
         progress: RunProgress = RunProgress { _, _ -> },
-        startFromInstanceId: String? = null,
-        onlyInstanceId: String? = null,
+        range: TaskRange? = null,
     ): RunLaunchResult {
         waiting.incrementAndGet()
         val result = try {
-            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, startFromInstanceId, onlyInstanceId)
+            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, range)
         } finally {
             waiting.decrementAndGet()
         }
@@ -230,8 +230,7 @@ class RunLauncher(
         steps: RunStepSink?,
         signals: RunSignals,
         progress: RunProgress,
-        startFromInstanceId: String?,
-        onlyInstanceId: String?,
+        range: TaskRange?,
     ): RunLaunchResult {
         if (whenBusy is WhenBusy.Queue) {
             var held = false
@@ -262,13 +261,13 @@ class RunLauncher(
             val targetId = configurationId ?: rawConfig.activeConfigurationId
             val targetTasks = targetId?.let { id ->
                 val allTasks = rawConfig.configuration(id)?.tasks.orEmpty()
-                when {
-                    onlyInstanceId != null -> allTasks.filter { it.instanceId == onlyInstanceId }
-                    startFromInstanceId == null -> allTasks
-                    else -> allTasks.dropWhile { it.instanceId != startFromInstanceId }
+                when (range) {
+                    null -> allTasks
+                    is TaskRange.From -> allTasks.dropWhile { it.instanceId != range.instanceId }
+                    is TaskRange.Only -> allTasks.filter { it.instanceId == range.instanceId }
                 }
             }.orEmpty()
-            val hasEnabledRedeemTask = targetTasks.any { (onlyInstanceId != null || it.enabled) && it.taskName == REDEEM_TASK_NAME }
+            val hasEnabledRedeemTask = targetTasks.any { (range is TaskRange.Only || it.enabled) && it.taskName == REDEEM_TASK_NAME }
             val injectionProvider = redeemCodeInjection
             val redeemInjection = if (hasEnabledRedeemTask && injectionProvider != null) {
                 try {
@@ -324,10 +323,9 @@ class RunLauncher(
                 configurationId,
                 clientVersion = BuildConfig.VERSION_NAME,
                 clientLanguage = AppLocales.currentProjectTag(),
-                startFromInstanceId = startFromInstanceId,
+                range = range,
                 basePipelineNodes = basePipelineNodes,
                 redeemInjection = redeemInjection,
-                onlyInstanceId = onlyInstanceId,
                 albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
                 continueOnFailure = resilienceCfg.continueOnFailure,
                 maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,

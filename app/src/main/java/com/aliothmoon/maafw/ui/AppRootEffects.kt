@@ -33,6 +33,7 @@ import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.SystemPermissionRequester
 import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ExactAlarmSettings
 import com.aliothmoon.maafw.schedule.ScheduleEffect
@@ -290,7 +291,7 @@ internal fun launchIslandMapTask(
                 if (targetInstanceId != null) {
                     navController.popBackStack(Routes.ISLAND_MAP_EDITOR, inclusive = true)
                     pagerState.animateScrollToPage(TopDestination.Tasks.ordinal)
-                    viewModel.onIntent(SessionIntent.Start(startFromInstanceId = targetInstanceId))
+                    viewModel.onIntent(SessionIntent.Start(range = TaskRange.From(targetInstanceId)))
                 }
             }
         }

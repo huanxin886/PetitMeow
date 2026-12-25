@@ -63,6 +63,7 @@ import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.StubRunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerScenario
 import com.aliothmoon.maafw.runner.isBusy
@@ -91,6 +92,7 @@ import kotlin.io.path.createTempDirectory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -604,6 +606,36 @@ class SessionViewModelTest {
         advanceUntilIdle()
         assertNull("两项都已确认，不该再弹第三项", vm.pendingConfirm.value)
         assertTrue(runner.state.value.phase.isBusy)
+    }
+
+    /** 点过头重发的那一轮仍只跑原来那一段，不变成整份 */
+    @Test
+    fun `confirmed start keeps the task range`() = runTest(mainDispatcher) {
+        val runner = StubRunnerPort(
+            scope = backgroundScope,
+            scenario = StubRunnerScenario(prepareDelayMillis = 60_000, taskDelayMillis = 60_000),
+        )
+        val store = readyStore(
+            tasks = listOf(
+                ConfiguredTask("启动游戏", instanceId = "t1"),
+                ConfiguredTask("启动游戏", instanceId = "t2"),
+            ),
+        )
+        val (vm, _, _) = createVm(store = store, runner = runner, hazards = DisplayHazards(smartResolution = true))
+        advanceUntilIdle()
+
+        vm.onIntent(SessionIntent.Start(range = TaskRange.Only("t2")))
+        advanceUntilIdle()
+        val confirm = vm.pendingConfirm.value
+        assertNotNull(confirm)
+        assertEquals(TaskRange.Only("t2"), confirm!!.range)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        vm.consumeConfirm()
+
+        vm.onIntent(SessionIntent.Start(acknowledged = confirm.acknowledged, range = confirm.range))
+        advanceUntilIdle()
+        assertTrue(runner.state.value.phase.isBusy)
+        assertEquals(1, runner.state.value.activeExecution?.totalTaskCount)
     }
 
     /** 悬浮窗里弹不了框：提醒照跑，不问 */

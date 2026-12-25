@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.HotfixUpdateCandidate
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.CdkVerification
@@ -100,7 +101,7 @@ data class UpdatePanelState(
     val mirrorchyanAvailable: Boolean = false,
     val mirrorchyanCdk: String = "",
     val autoCheckUpdate: Boolean = false,
-    val autoDownloadUpdate: Boolean = false,
+    val autoDownloadPolicy: AutoDownloadPolicy = AutoDownloadPolicy.OFF,
     val checking: Boolean = false,
     val checkResult: UpdateCheckResult? = null,
     /**
@@ -167,7 +168,7 @@ sealed interface SettingsIntent {
     /** 进设置页时验一次已填的 CDK */
     data object VerifyCdk : SettingsIntent
     data class SetAutoCheckUpdate(val enabled: Boolean) : SettingsIntent
-    data class SetAutoDownloadUpdate(val enabled: Boolean) : SettingsIntent
+    data class SetAutoDownloadPolicy(val policy: AutoDownloadPolicy) : SettingsIntent
     data class SetAutoFetchAnnouncements(val enabled: Boolean) : SettingsIntent
     data class SetPipOnHome(val enabled: Boolean) : SettingsIntent
     data class SetVirtualDisplayBackend(val backend: VirtualDisplayBackend) : SettingsIntent

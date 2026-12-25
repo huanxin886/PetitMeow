@@ -23,6 +23,7 @@ import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.theme.UiScale
 import com.aliothmoon.maafw.update.AndroidAbi
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateService
 import com.aliothmoon.maafw.update.UpdateSource
@@ -116,7 +117,7 @@ class ResetAllDefaultsUseCaseTest {
                 customThemeConfig.value = CustomThemeConfig(accentHex = "#FF00AA")
                 uiScale.value = 105
                 autoCheckUpdate.value = true
-                autoDownloadUpdate.value = true
+                autoDownloadPolicy.value = AutoDownloadPolicy.ALWAYS
                 updateChannel.value = UpdateChannel.BETA
                 updateSource.value = UpdateSource.MIRRORCHYAN
                 mirrorchyanCdk.value = "paid-cdk-keep"
@@ -198,7 +199,7 @@ class ResetAllDefaultsUseCaseTest {
             assertEquals(CustomThemeConfig.Default, settings.customThemeConfig.value)
             assertEquals(UiScale.AUTO, settings.uiScale.value)
             assertFalse(settings.autoCheckUpdate.value)
-            assertFalse(settings.autoDownloadUpdate.value)
+            assertEquals(AutoDownloadPolicy.OFF, settings.autoDownloadPolicy.value)
             assertEquals(UpdateChannel.STABLE, settings.updateChannel.value)
             assertEquals(UpdateSource.GITHUB, settings.updateSource.value)
             assertEquals("paid-cdk-keep", settings.mirrorchyanCdk.value)

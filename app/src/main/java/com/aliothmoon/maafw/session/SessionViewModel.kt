@@ -502,6 +502,7 @@ class SessionViewModel(
             is SessionIntent.SelectConfiguration,
             is SessionIntent.DuplicateConfiguration,
             is SessionIntent.RenameConfiguration,
+            is SessionIntent.UpdateConfiguration,
             is SessionIntent.DeleteConfiguration,
             is SessionIntent.ConfirmAddTasks,
             is SessionIntent.RemoveTask,

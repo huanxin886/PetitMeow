@@ -20,6 +20,7 @@ import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.CustomThemeConfig
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.theme.UiScale
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateSource
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,10 +36,10 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         autoCheckUpdate.value = enabled
     }
 
-    override val autoDownloadUpdate = MutableStateFlow(false)
+    override val autoDownloadPolicy = MutableStateFlow(AutoDownloadPolicy.OFF)
 
-    override suspend fun setAutoDownloadUpdate(enabled: Boolean) {
-        autoDownloadUpdate.value = enabled
+    override suspend fun setAutoDownloadPolicy(policy: AutoDownloadPolicy) {
+        autoDownloadPolicy.value = policy
     }
 
     override val runMode = MutableStateFlow(RunMode.BACKGROUND)
@@ -389,7 +390,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun resetAllDefaults() {
         resetAllDefaultsCalls++
         autoCheckUpdate.value = false
-        autoDownloadUpdate.value = false
+        autoDownloadPolicy.value = AutoDownloadPolicy.OFF
         runMode.value = RunMode.BACKGROUND
         overlayControlMode.value = OverlayControlMode.FLOAT_BALL
         screenSaverEnabled.value = false

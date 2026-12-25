@@ -35,8 +35,10 @@ import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.PatrolRunSummary
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerState
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 
 /** 跨页工作会话聚合态；Activity 作用域单实例，UI 只读 */
@@ -87,6 +89,8 @@ data class SessionUiState(
     /** 全局的跑完关目标应用；与 ScheduleStrategy 上的同名选项并存，本项优先 */
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
+    /** 全局单轮运行时长上限默认值，供编辑配置页首次开启单独限时时起步 */
+    val globalRunDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
     val resolutionPreset: ResolutionPreset = ResolutionPresets.default,
     /**
      * 预览画面的尺寸：后台模式是虚拟屏尺寸（ResolutionPreset 或已同步的虚拟屏实测尺寸），
@@ -202,7 +206,7 @@ data class ForegroundSwitchDialogState(
 data class PendingScreenCaptureStart(
     val requestId: Long,
     val acknowledged: Set<ConfirmToken> = emptySet(),
-    val startFromInstanceId: String? = null,
+    val range: TaskRange? = null,
     val bypassDeviceConfigWarning: Boolean = true,
 )
 
@@ -211,7 +215,7 @@ data class DeviceConfigWarningUiState(
     val report: DeviceConfigReport,
     val surface: TaskSurface,
     val acknowledged: Set<ConfirmToken> = emptySet(),
-    val startFromInstanceId: String? = null,
+    val range: TaskRange? = null,
 )
 
 sealed interface SessionIntent {
@@ -229,6 +233,12 @@ sealed interface SessionIntent {
     data class SelectConfiguration(val id: RunConfigurationId) : SessionIntent
     data class DuplicateConfiguration(val id: RunConfigurationId, val name: String) : SessionIntent
     data class RenameConfiguration(val id: RunConfigurationId, val name: String) : SessionIntent
+    /** 编辑配置名称与单配置运行时长上限（null 表示跟随全局） */
+    data class UpdateConfiguration(
+        val id: RunConfigurationId,
+        val name: String,
+        val runDurationLimitMinutes: Int?,
+    ) : SessionIntent
     data class DeleteConfiguration(val id: RunConfigurationId) : SessionIntent
 
     /** 每个名称追加独立 ConfiguredTask 实例（可重复 taskName） */
@@ -398,12 +408,12 @@ sealed interface SessionIntent {
      *
      * [surface] 区分入口：应用内前台走权限预检/挂控制层/按需迁回主屏闭环，悬浮窗直接放行。定时不走这条 Intent。
      * [acknowledged] 是用户在 [SessionEffect.ConfirmStart] 上点过头的项，原样带回来重发。
-     * [startFromInstanceId] 是「从此处运行」的起点，只影响这一轮
+     * [range] 是「从此处运行」「仅运行此任务」要跑的那一段，只影响这一轮
      */
     data class Start(
         val surface: TaskSurface = TaskSurface.InApp,
         val acknowledged: Set<ConfirmToken> = emptySet(),
-        val startFromInstanceId: String? = null,
+        val range: TaskRange? = null,
         val bypassDeviceConfigWarning: Boolean = false,
     ) : SessionIntent
     /** 用户在启动前本机配置风险提示中点击「仍然启动」，按需持久化「永不提示」并放行续跑 */
@@ -474,8 +484,8 @@ sealed interface SessionEffect {
     data class ConfirmStart(
         val prompt: UiText,
         val acknowledged: Set<ConfirmToken>,
-        /** 点头后原样带回 [SessionIntent.Start]，否则从此处运行的那一轮重发成整份 */
-        val startFromInstanceId: String? = null,
+        /** 点头后原样带回 [SessionIntent.Start]，否则只跑一段的那一轮重发成整份 */
+        val range: TaskRange? = null,
     ) : SessionEffect
 
     /** 手动发起被受理：从 [surface] 那一侧切到日志，人就在跟前；定时触发不切 */

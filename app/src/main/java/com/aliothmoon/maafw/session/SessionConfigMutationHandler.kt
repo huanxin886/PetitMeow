@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.DisplayResolutionConfigState
 import com.aliothmoon.maafw.runner.DisplayResolutionResolver
 import com.aliothmoon.maafw.runner.ResolutionPresets
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,13 @@ internal class SessionConfigMutationHandler(
 
             is SessionIntent.RenameConfiguration ->
                 mutateConfiguration(intent.id) { it.copy(name = intent.name) }
+
+            is SessionIntent.UpdateConfiguration -> {
+                val limit = RunDurationLimit.normalizeOrNull(intent.runDurationLimitMinutes)
+                mutateConfiguration(intent.id) {
+                    it.copy(name = intent.name, runDurationLimitMinutes = limit)
+                }
+            }
 
             is SessionIntent.DeleteConfiguration -> {
                 configurationStore.update { config ->

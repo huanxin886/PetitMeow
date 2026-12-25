@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.ThemeMode
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.newTaskInstanceId
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -118,6 +119,7 @@ internal object ConfigBackupCodec {
                 tasks = configuration.tasks.map { task ->
                     task.copy(instanceId = instanceIds.claim(task.instanceId, ::newTaskInstanceId))
                 },
+                runDurationLimitMinutes = RunDurationLimit.normalizeOrNull(configuration.runDurationLimitMinutes),
             )
         }
         val restored = current.copy(

@@ -63,6 +63,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.RunnerPhase
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.PendingScreenCaptureStart
 import com.aliothmoon.maafw.session.SessionIntent
@@ -105,12 +106,12 @@ internal fun RunnerToggleButton(
             RemoteAccessCoordinator.refresh()
             onIntent(SessionIntent.RefreshPermissions)
             Toast.makeText(context, R.string.accessibility_capture_granted, Toast.LENGTH_SHORT).show()
-            // 拿到 MediaProjection 授权后无缝续跑刚才的「开始任务 / 从此处运行」请求
+            // 拿到 MediaProjection 授权后无缝续跑刚才的「开始任务 / 从此处运行 / 仅运行此任务」请求
             onIntent(
                 SessionIntent.Start(
                     surface = TaskSurface.InApp,
                     acknowledged = pending?.acknowledged.orEmpty(),
-                    startFromInstanceId = pending?.startFromInstanceId,
+                    range = pending?.range,
                     bypassDeviceConfigWarning = pending?.bypassDeviceConfigWarning ?: true,
                 ),
             )
@@ -476,11 +477,17 @@ private val PendingScreenCaptureStartSaver: Saver<PendingScreenCaptureStart?, An
         if (pending == null) {
             emptyList<Any?>()
         } else {
+            val rangeKind = when (pending.range) {
+                is TaskRange.From -> "from"
+                is TaskRange.Only -> "only"
+                null -> null
+            }
             listOf(
                 pending.requestId,
                 pending.acknowledged.map { it.value },
-                pending.startFromInstanceId,
+                pending.range?.instanceId,
                 pending.bypassDeviceConfigWarning,
+                rangeKind,
             )
         }
     },
@@ -491,12 +498,21 @@ private val PendingScreenCaptureStartSaver: Saver<PendingScreenCaptureStart?, An
             val requestId = saved[0] as? Long ?: return@listSaver null
             val ackRaw = saved[1] as? List<*> ?: emptyList<Any?>()
             val acknowledged = ackRaw.mapNotNull { (it as? String)?.let(::ConfirmToken) }.toSet()
-            val startFromInstanceId = saved[2] as? String
+            val instanceId = saved[2] as? String
             val bypass = saved[3] as? Boolean ?: true
+            val rangeKind = saved.getOrNull(4) as? String
+            val range = if (instanceId != null) {
+                when (rangeKind) {
+                    "only" -> TaskRange.Only(instanceId)
+                    else -> TaskRange.From(instanceId)
+                }
+            } else {
+                null
+            }
             PendingScreenCaptureStart(
                 requestId = requestId,
                 acknowledged = acknowledged,
-                startFromInstanceId = startFromInstanceId,
+                range = range,
                 bypassDeviceConfigWarning = bypass,
             )
         }

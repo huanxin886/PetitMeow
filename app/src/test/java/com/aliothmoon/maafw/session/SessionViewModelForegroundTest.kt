@@ -51,6 +51,7 @@ import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerScenario
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import io.mockk.Runs
@@ -321,7 +322,7 @@ class SessionViewModelForegroundTest {
             advanceUntilIdle()
 
             // 1. 缺悬浮窗权限先引导授权
-            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, startFromInstanceId = "t1"))
+            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, range = TaskRange.From("t1")))
             advanceUntilIdle()
             assertTrue(SessionEffect.RequestSystemPermission(SystemPermission.Overlay) in effects)
             assertEquals(RunnerPhase.Idle, runner.state.value.phase)
@@ -329,11 +330,11 @@ class SessionViewModelForegroundTest {
             // 2. 有悬浮窗但缺 MediaProjection 录屏授权：下发录屏授权续跑请求
             effects.clear()
             permissions.systemPermissions.value = SystemPermissionState(overlay = true)
-            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, startFromInstanceId = "t1"))
+            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, range = TaskRange.From("t1")))
             advanceUntilIdle()
             val pending = vm.uiState.value.pendingScreenCaptureStart
             assertNotNull(pending)
-            assertEquals("t1", pending?.startFromInstanceId)
+            assertEquals(TaskRange.From("t1"), pending?.range)
             assertEquals(RunnerPhase.Idle, runner.state.value.phase)
 
             vm.onIntent(SessionIntent.ConsumeScreenCaptureStart(pending!!.requestId))
@@ -343,7 +344,7 @@ class SessionViewModelForegroundTest {
             // 3. 录屏授权就绪后一键拉起控制层并直接起跑，不再触发 runner_foreground_blocked
             effects.clear()
             permissions.state.value = permissions.state.value.copy(accessibilityGranted = true)
-            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, startFromInstanceId = "t1"))
+            vm.onIntent(SessionIntent.Start(surface = TaskSurface.InApp, range = TaskRange.From("t1")))
             advanceUntilIdle()
             assertTrue(effects.any { it is SessionEffect.ShowOverlay })
             assertTrue(

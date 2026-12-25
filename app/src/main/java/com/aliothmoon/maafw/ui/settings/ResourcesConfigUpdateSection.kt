@@ -41,13 +41,16 @@ import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
 import com.aliothmoon.maafw.ui.components.MaaExpandableSettingRow
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
+import com.aliothmoon.maafw.ui.components.MaaSettingRow
 import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsDividedColumn
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
+import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.cardRowClickable
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
 import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -81,8 +84,9 @@ internal fun ResourcesConfigUpdateSection(
     val updateSettingsEnabled = !update.downloading
     val autoUpdateSummary = when {
         !update.autoCheckUpdate -> stringResource(R.string.settings_app_auto_update_manual)
-        update.autoDownloadUpdate -> stringResource(R.string.settings_app_auto_update_download)
-        else -> stringResource(R.string.settings_app_auto_update_check)
+        update.autoDownloadPolicy == AutoDownloadPolicy.OFF -> stringResource(R.string.settings_app_auto_update_check)
+        update.autoDownloadPolicy == AutoDownloadPolicy.WIFI_ONLY -> stringResource(R.string.settings_auto_download_wifi_only)
+        else -> stringResource(R.string.settings_app_auto_update_download)
     }
 
     var autoUpdateExpanded by rememberSaveable { mutableStateOf(false) }
@@ -136,13 +140,19 @@ internal fun ResourcesConfigUpdateSection(
                     )
                 }
                 SettingSearchTarget(SettingAnchors.AUTO_DOWNLOAD_UPDATE) {
-                    MaaSettingSwitchRow(
+                    MaaSettingRow(
                         title = stringResource(R.string.settings_update_auto_download),
+                        description = stringResource(R.string.settings_update_auto_download_desc),
                         icon = MaaIcons.Download,
-                        info = stringResource(R.string.settings_update_auto_download_desc),
-                        checked = update.autoDownloadUpdate,
                         enabled = update.autoCheckUpdate && updateSettingsEnabled,
-                        onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoDownloadUpdate(it)) },
+                        footer = {
+                            MaaSingleChoiceFlow(
+                                options = AutoDownloadPolicy.entries.map { it to stringResource(it.labelRes) },
+                                selected = update.autoDownloadPolicy,
+                                enabled = update.autoCheckUpdate && updateSettingsEnabled,
+                                onSelect = { onSettingsIntent(SettingsIntent.SetAutoDownloadPolicy(it)) },
+                            )
+                        },
                     )
                 }
             }

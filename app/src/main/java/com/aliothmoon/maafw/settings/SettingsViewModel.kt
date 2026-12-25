@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScannedModelVariants
 import com.aliothmoon.maafw.update.AndroidAbi
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.HotfixUpdateService
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.TransferRateMeter
@@ -77,6 +78,7 @@ class SettingsViewModel(
     private val updateService: UpdateService,
     private val updateDownloader: OkHttpUpdateDownloader,
     private val apkInstaller: SystemApkInstaller,
+    private val isUnmeteredNetwork: () -> Boolean = { true },
     private val currentVersion: String = BuildConfig.VERSION_NAME,
     /** 按安装包自己的 ABI 更新，不按设备：装 universal 的不会被换成单 ABI 包 */
     private val abi: AndroidAbi = AndroidAbi.fromPackageAbi(BuildConfig.MAFW_PACKAGE_ABI),
@@ -248,8 +250,8 @@ class SettingsViewModel(
             mirrorchyanCdk = cdk,
             autoCheckUpdate = autoCheck,
         )
-    }.combine(appSettings.autoDownloadUpdate) { base, autoDownload ->
-        base.copy(autoDownloadUpdate = autoDownload)
+    }.combine(appSettings.autoDownloadPolicy) { base, policy ->
+        base.copy(autoDownloadPolicy = policy)
     }.combine(projectRepository.state) { base, projectState ->
         val metadata = (projectState as? ProjectState.Ready)?.definition?.metadata
         base.copy(
@@ -386,9 +388,9 @@ class SettingsViewModel(
                 appSettings.setAutoCheckUpdate(intent.enabled)
             }
 
-            is SettingsIntent.SetAutoDownloadUpdate -> viewModelScope.launch {
+            is SettingsIntent.SetAutoDownloadPolicy -> viewModelScope.launch {
                 if (updateSettingsLocked()) return@launch
-                appSettings.setAutoDownloadUpdate(intent.enabled)
+                appSettings.setAutoDownloadPolicy(intent.policy)
             }
 
             is SettingsIntent.SetAutoFetchAnnouncements -> viewModelScope.launch {
@@ -652,7 +654,8 @@ class SettingsViewModel(
             githubRepository = metadata.githubRepository,
         )
         updateOperation.update { it.copy(checking = false, checkResult = result) }
-        if (appSettings.autoDownloadUpdate.value) {
+        val policy = appSettings.autoDownloadPolicy.value
+        if (policy.allowsAutoDownload(isUnmeteredNetwork)) {
             downloadUpdate()
         } else {
             updateOperation.update { it.copy(updatePrompt = available) }

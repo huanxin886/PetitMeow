@@ -31,6 +31,8 @@ data class RunPlan(
     val spanId: String? = null,
     /** 来源内置预设 ID（仅匹配 `interface.json` `preset[].name`，严禁透传自定义中文方案名）。 */
     val presetName: String? = null,
+    /** 本轮所跑配置单独设置的运行时长上限（分钟）；Start 时冻结，null 表示跟随全局 */
+    val runDurationLimitMinutes: Int? = null,
 )
 
 data class SkippedTask(val label: String, val reason: UiText)

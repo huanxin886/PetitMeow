@@ -1155,7 +1155,7 @@ class RunLauncherTest {
             )
             val calls = AtomicInteger(0)
 
-            // (a) 从 PetitRedeemCodes 之后的任务起跑（startFromInstanceId = "t-after"）：严禁触发兑换码同步/注入
+            // (a) 从 PetitRedeemCodes 之后的任务起跑（TaskRange.From("t-after")）：严禁触发兑换码同步/注入
             val runnerSkip = fastStub(backgroundScope)
             val launcherSkip = launcher(
                 scope = backgroundScope,
@@ -1169,7 +1169,7 @@ class RunLauncherTest {
             )
             assertEquals(
                 RunLaunchResult.Started,
-                launcherSkip.launch(RunTrigger.Manual, startFromInstanceId = "t-after"),
+                launcherSkip.launch(RunTrigger.Manual, range = TaskRange.From("t-after")),
             )
             assertEquals(0, calls.get())
 

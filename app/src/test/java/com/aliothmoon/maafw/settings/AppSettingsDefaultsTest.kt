@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.settings
 
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.UpdateSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,7 +13,7 @@ class AppSettingsDefaultsTest {
         val defaults = AppSettings()
         assertEquals("GITHUB", defaults.updateSource)
         assertEquals("false", defaults.autoCheckUpdate)
-        assertEquals("false", defaults.autoDownloadUpdate)
+        assertEquals("OFF", defaults.autoDownloadUpdate)
         assertEquals("false", defaults.telemetryEnabled)
         assertEquals("false", defaults.telemetryAttachScreenshots)
         assertEquals("true", defaults.volumeKeyEmergencyStop)
@@ -50,7 +51,7 @@ class AppSettingsDefaultsTest {
         assertEquals(UpdateSource.GITHUB, panel.updateSource)
         assertFalse(panel.mirrorchyanAvailable)
         assertFalse(panel.autoCheckUpdate)
-        assertFalse(panel.autoDownloadUpdate)
+        assertEquals(AutoDownloadPolicy.OFF, panel.autoDownloadPolicy)
     }
 
     @Test

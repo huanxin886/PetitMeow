@@ -36,6 +36,7 @@ import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunTrigger
 import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.ui.i18n.diagnosticsSummaryUiText
@@ -379,7 +380,7 @@ internal class SessionStartPrecheckHelper(
             start(
                 surface = intent.surface,
                 acknowledged = intent.acknowledged,
-                startFromInstanceId = intent.startFromInstanceId,
+                range = intent.range,
                 bypassDeviceConfigWarning = intent.bypassDeviceConfigWarning,
             )
         }
@@ -395,7 +396,7 @@ internal class SessionStartPrecheckHelper(
             SessionIntent.Start(
                 surface = pending.surface,
                 acknowledged = pending.acknowledged,
-                startFromInstanceId = pending.startFromInstanceId,
+                range = pending.range,
                 bypassDeviceConfigWarning = true,
             ),
         )
@@ -414,7 +415,7 @@ internal class SessionStartPrecheckHelper(
     private suspend fun start(
         surface: TaskSurface,
         acknowledged: Set<ConfirmToken>,
-        startFromInstanceId: String?,
+        range: TaskRange?,
         bypassDeviceConfigWarning: Boolean = false,
     ) {
         // 启动前硬件与运行环境风险拦截：仅对手动 UI 入口生效（天然豁免定时调度与本地 MCP）；
@@ -437,7 +438,7 @@ internal class SessionStartPrecheckHelper(
                     report = report,
                     surface = surface,
                     acknowledged = acknowledged,
-                    startFromInstanceId = startFromInstanceId,
+                    range = range,
                 )
                 return
             }
@@ -463,7 +464,7 @@ internal class SessionStartPrecheckHelper(
                         _pendingScreenCaptureStart.value = PendingScreenCaptureStart(
                             requestId = screenCaptureRequestSeq.incrementAndGet(),
                             acknowledged = acknowledged,
-                            startFromInstanceId = startFromInstanceId,
+                            range = range,
                             bypassDeviceConfigWarning = true,
                         )
                         emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_screen_capture_required)))
@@ -489,7 +490,7 @@ internal class SessionStartPrecheckHelper(
             TaskSurface.InApp -> RunTrigger.Manual
             TaskSurface.Overlay -> RunTrigger.Overlay
         }
-        when (val result = runLauncher.launch(trigger, acknowledged, startFromInstanceId = startFromInstanceId)) {
+        when (val result = runLauncher.launch(trigger, acknowledged, range = range)) {
             RunLaunchResult.Started -> emitEffect(SessionEffect.ShowRunLog(surface))
 
             // 手动发起不传 requestId、不排队，这两条到不了
@@ -526,7 +527,7 @@ internal class SessionStartPrecheckHelper(
                 emitEffect(SessionEffect.ShowMessage(result.reason))
 
             is RunLaunchResult.NeedsConfirmation ->
-                emitEffect(SessionEffect.ConfirmStart(result.prompt, acknowledged + result.token, startFromInstanceId))
+                emitEffect(SessionEffect.ConfirmStart(result.prompt, acknowledged + result.token, range))
         }
     }
 

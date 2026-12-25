@@ -233,7 +233,7 @@
     <string name="settings_update_no_downloadable_apk">所选更新源没有可下载的安装包</string>
     <string name="settings_update_auto_check">启动时自动检查更新</string>
     <string name="settings_update_auto_download">自动下载更新</string>
-    <string name="settings_update_auto_download_desc">启动检查发现新版本时自动下载并打开安装器</string>
+    <string name="settings_update_auto_download_desc">检测到更新后按网络策略自动下载，不满足条件时改为弹窗确认</string>
     <string name="dialog_update_found_title">发现新版本</string>
     <string name="dialog_update_error_title">检查更新失败</string>
     <string name="dialog_update_failed_title">更新失败</string>
@@ -245,7 +245,7 @@
     <string name="update_fail_missing_configuration">更新源缺少配置</string>
     <string name="update_fail_network">网络错误</string>
     <string name="update_fail_http">服务端错误</string>
-    <string name="update_fail_rate_limited">请求过于频繁，已被限流</string>
+    <string name="update_fail_rate_limited">GitHub API 请求过于频繁已被限流，请稍后重试、切换更新源或手动下载</string>
     <string name="update_fail_cdk_expired">CDK 已过期</string>
     <string name="update_fail_cdk_invalid">CDK 不正确</string>
     <string name="update_fail_cdk_quota_exhausted">CDK 今日下载次数已达上限</string>
@@ -4134,4 +4134,15 @@
     <string name="settings_virtual_display_backend_vdm">VDM（实验性）</string>
     <string name="search_keywords_virtual_display_backend">虚拟屏 vdm legacy 显示组 独立屏</string>
     <string name="run_log_virtual_display_group0">当前虚拟屏未能获得独立显示组（落入主屏组 0）：熄屏或锁屏时任务会暂停，运行期间请保持屏幕常亮或使用硬件熄屏</string>
+
+    <!-- Wave 3C/3D/3E: Schedule, Update, Notify & UX -->
+    <string name="tasks_run_only_this">仅运行此任务</string>
+    <string name="config_edit_title">编辑配置</string>
+    <string name="config_run_duration_limit">单独设置运行时长上限</string>
+    <string name="config_run_duration_limit_hint">未开启时跟随全局「单轮超时后自动停止」；开启后不论全局开关，均按此时长计时</string>
+    <string name="settings_duration_limit_config_override">当前配置单独设置为 %1$d 分钟，不受此处设置影响</string>
+    <string name="settings_auto_download_off">关闭</string>
+    <string name="settings_auto_download_wifi_only">仅 Wi-Fi</string>
+    <string name="settings_auto_download_always">始终</string>
+    <string name="search_keywords_auto_download_update">Wi-Fi wifi 无线 流量 移动网络 计费</string>
 </resources>

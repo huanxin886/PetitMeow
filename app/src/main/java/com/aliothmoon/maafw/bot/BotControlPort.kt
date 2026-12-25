@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunTrigger
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.WhenBusy
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import kotlinx.coroutines.flow.firstOrNull
@@ -485,7 +486,7 @@ class DefaultBotControlPort(
                 trigger = RunTrigger.Overlay,
                 configurationId = target.id,
                 whenBusy = WhenBusy.Reject,
-                onlyInstanceId = targetTask.instanceId,
+                range = TaskRange.Only(targetTask.instanceId),
             )
             mapLaunchResult(launchResult) {
                 lastLaunchedConfigId = target.id.value

@@ -217,7 +217,7 @@
     <string name="settings_update_no_downloadable_apk">所選更新源沒有可下載的安裝包</string>
     <string name="settings_update_auto_check">啟動時自動檢查更新</string>
     <string name="settings_update_auto_download">自動下載更新</string>
-    <string name="settings_update_auto_download_desc">啟動檢查发現新版本時自動下載并打開安裝器</string>
+    <string name="settings_update_auto_download_desc">偵測到更新後依網路策略自動下載，不滿足條件時改為彈窗確認</string>
     <string name="dialog_update_found_title">发現新版本</string>
     <string name="dialog_update_error_title">檢查更新失敗</string>
     <string name="dialog_update_failed_title">更新失敗</string>
@@ -229,7 +229,7 @@
     <string name="update_fail_missing_configuration">更新源缺少配置</string>
     <string name="update_fail_network">網路錯誤</string>
     <string name="update_fail_http">服務端錯誤</string>
-    <string name="update_fail_rate_limited">請求過于頻繁，已被限流</string>
+    <string name="update_fail_rate_limited">GitHub API 請求過於頻繁已被限流，請稍後重試、切換更新源或手動下載</string>
     <string name="update_fail_cdk_expired">CDK 已過期</string>
     <string name="update_fail_cdk_invalid">CDK 不正確</string>
     <string name="update_fail_cdk_quota_exhausted">CDK 今日下載次數已達上限</string>
@@ -4113,4 +4113,15 @@
     <string name="settings_virtual_display_backend_vdm">VDM（實驗性）</string>
     <string name="search_keywords_virtual_display_backend">虛擬螢幕 vdm legacy 顯示群組 獨立螢幕</string>
     <string name="run_log_virtual_display_group0">目前虛擬螢幕未能取得獨立顯示群組（落入主螢幕組 0）：熄屏或鎖屏時任務會暫停，執行期間請保持螢幕常亮或使用硬體熄屏</string>
+
+    <!-- Wave 3C/3D/3E: Schedule, Update, Notify & UX -->
+    <string name="tasks_run_only_this">僅執行此任務</string>
+    <string name="config_edit_title">編輯配置</string>
+    <string name="config_run_duration_limit">單獨設定執行時長上限</string>
+    <string name="config_run_duration_limit_hint">未開啟時跟隨全域「單輪逾時後自動停止」；開啟後不論全域開關，均按此時長計時</string>
+    <string name="settings_duration_limit_config_override">目前配置單獨設定為 %1$d 分鐘，不受此處設定影響</string>
+    <string name="settings_auto_download_off">關閉</string>
+    <string name="settings_auto_download_wifi_only">僅 Wi-Fi</string>
+    <string name="settings_auto_download_always">始終</string>
+    <string name="search_keywords_auto_download_update">Wi-Fi wifi 無線 流量 行動網路 計費</string>
 </resources>

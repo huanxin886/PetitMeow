@@ -28,14 +28,20 @@ private val MINUTE_INPUT_MAX_LENGTH = RunDurationLimit.MAX_MINUTES.toString().le
 internal fun RunDurationRow(
     state: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
+    activeConfigLimitMinutes: Int? = null,
+    running: Boolean = false,
 ) {
     val saved = state.runDurationLimitMinutes
     // 失焦才钳位提交：逐键钳位会让人刚敲下「8」就被改成别的数。以已存值为 key，读盘晚到也能同步进来
     var draft by remember(saved) { mutableStateOf(saved.toString()) }
+    val overrideMinutes = activeConfigLimitMinutes?.takeUnless { running }
 
     SettingSearchTarget(SettingAnchors.DURATION_LIMIT) {
         MaaSettingSwitchRow(
             title = stringResource(R.string.settings_duration_limit_enabled),
+            description = overrideMinutes?.let {
+                stringResource(R.string.settings_duration_limit_config_override, it)
+            },
             icon = MaaIcons.Timer,
             info = stringResource(
                 R.string.settings_duration_limit_hint,

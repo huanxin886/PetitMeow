@@ -240,7 +240,7 @@
     <string name="settings_update_no_downloadable_apk">The selected update source has no downloadable APK</string>
     <string name="settings_update_auto_check">Check for updates on launch</string>
     <string name="settings_update_auto_download">Auto-download updates</string>
-    <string name="settings_update_auto_download_desc">When a new version is found on launch, download it and open the installer automatically</string>
+    <string name="settings_update_auto_download_desc">Automatically download detected updates based on network policy; prompts for confirmation otherwise</string>
     <string name="dialog_update_found_title">Update available</string>
     <string name="dialog_update_error_title">Update check failed</string>
     <string name="dialog_update_failed_title">Update failed</string>
@@ -252,7 +252,7 @@
     <string name="update_fail_missing_configuration">Update source is not configured</string>
     <string name="update_fail_network">Network error</string>
     <string name="update_fail_http">Server error</string>
-    <string name="update_fail_rate_limited">Rate limited; too many requests</string>
+    <string name="update_fail_rate_limited">GitHub API rate limit reached. Try again later, switch update source, or download manually</string>
     <string name="update_fail_cdk_expired">CDK has expired</string>
     <string name="update_fail_cdk_invalid">Invalid CDK</string>
     <string name="update_fail_cdk_quota_exhausted">CDK daily download limit reached</string>
@@ -4148,4 +4148,15 @@
     <string name="settings_virtual_display_backend_vdm">VDM (experimental)</string>
     <string name="search_keywords_virtual_display_backend">virtual display vdm legacy display group</string>
     <string name="run_log_virtual_display_group0">The virtual display could not obtain an independent display group (landed in main group 0): tasks will pause while the screen is off or locked. Keep the screen awake or use hardware screen-off during runs</string>
+
+    <!-- Wave 3C/3D/3E: Schedule, Update, Notify & UX -->
+    <string name="tasks_run_only_this">Run only this</string>
+    <string name="config_edit_title">Edit configuration</string>
+    <string name="config_run_duration_limit">Own run duration limit</string>
+    <string name="config_run_duration_limit_hint">When off, follows the global “Stop automatically after timeout” setting. When on, this limit applies regardless of the global switch.</string>
+    <string name="settings_duration_limit_config_override">Current configuration uses its own limit: %1$d min, unaffected by this setting</string>
+    <string name="settings_auto_download_off">Off</string>
+    <string name="settings_auto_download_wifi_only">Wi-Fi only</string>
+    <string name="settings_auto_download_always">Always</string>
+    <string name="search_keywords_auto_download_update">Wi-Fi wifi cellular mobile data metered network</string>
 </resources>

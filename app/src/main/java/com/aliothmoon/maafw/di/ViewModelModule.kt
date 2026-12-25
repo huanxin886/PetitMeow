@@ -22,6 +22,7 @@ import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.settings.ResetAllDefaultsUseCase
 import com.aliothmoon.maafw.settings.SettingsViewModel
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
+import com.aliothmoon.maafw.update.isActiveNetworkUnmetered
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
 import com.aliothmoon.maafw.wallpaper.WallpaperViewModel
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +96,7 @@ val viewModelModule = module {
             updateService = get(),
             updateDownloader = get(),
             apkInstaller = get(),
+            isUnmeteredNetwork = { isActiveNetworkUnmetered(androidContext()) },
             modelVariantsScanner = {
                 val piRoot = runCatching { piInstaller.installedDir() }.getOrNull()
                 if (piRoot != null) ModelVariantScanner.scanAll(piRoot) else emptyList()
