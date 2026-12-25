@@ -249,7 +249,141 @@ std::map<std::string, int> consume_unlock_ingredients(
     return totals;
 }
 
-// ---- Cooking_Plan JSON / OCR 解析与多菜执行状态机 ----
+// ---- Cooking_Plan JSON / 兼容紧凑串 / OCR 解析与多菜执行状态机 ----
+
+namespace {
+
+bool parse_plan_entry_object(const JsonValue& item,
+                             CookingPlanEntry& e,
+                             std::string& error_out) {
+    if (!item.is_object()) return false;
+    if (const auto* id = item.find("recipe_id"); id && id->is_string()) e.recipe_id = id->as_string();
+    if (e.recipe_id.empty()) {
+        if (const auto* id2 = item.find("recipeId"); id2 && id2->is_string()) e.recipe_id = id2->as_string();
+    }
+    if (const auto* nm = item.find("recipe_name"); nm && nm->is_string()) e.recipe_name = nm->as_string();
+    if (e.recipe_name.empty()) {
+        if (const auto* nm2 = item.find("recipeName"); nm2 && nm2->is_string()) e.recipe_name = nm2->as_string();
+    }
+    if (e.recipe_name.empty()) {
+        if (const auto* nm3 = item.find("name"); nm3 && nm3->is_string()) e.recipe_name = nm3->as_string();
+    }
+    if (e.recipe_name.empty()) {
+        if (const auto* nm4 = item.find("recipe"); nm4 && nm4->is_string()) e.recipe_name = nm4->as_string();
+    }
+    if (e.recipe_id.empty()) e.recipe_id = e.recipe_name;
+    if (e.recipe_name.empty()) e.recipe_name = e.recipe_id;
+
+    if (const auto* ap = item.find("appliance"); ap && ap->is_string()) e.appliance = ap->as_string();
+    if (const auto* cat = item.find("category"); cat && cat->is_string()) e.category = cat->as_string();
+
+    bool count_specified = false;
+    int raw_count = 0;
+    auto read_count_field = [&](std::string_view key) {
+        if (count_specified) return;
+        if (const auto* v = item.find(key); v != nullptr) {
+            if (v->is_number()) {
+                raw_count = static_cast<int>(v->as_int(0));
+                count_specified = true;
+            } else if (v->is_string()) {
+                const std::string low = common::to_lower_ascii(common::trim_ascii(v->as_string()));
+                if (low == "inf" || low == "unlimited" || low == "∞") {
+                    raw_count = kCookUnlimitedPortions;
+                    count_specified = true;
+                }
+            }
+        }
+    };
+    read_count_field("target_count");
+    read_count_field("portions");
+    read_count_field("rounds");
+    read_count_field("count");
+
+    if (!count_specified) {
+        raw_count = 1;
+    }
+    if (raw_count == kCookUnlimitedPortions) {
+        e.unlimited = true;
+        e.target_count = kCookMaxPortions;
+    } else if (raw_count < kCookUnlimitedPortions) {
+        error_out = "negative portion count for " + e.recipe_name;
+        return false;
+    } else {
+        e.target_count = std::min(raw_count, kCookMaxPortions);
+    }
+
+    if (const auto* m = item.find("mastered"); m && m->is_bool()) e.mastered = m->as_bool(false);
+    if (const auto* uf = item.find("unlock_first"); uf && uf->is_bool()) e.unlock_first = uf->as_bool(false);
+    if (!e.unlock_first) {
+        if (const auto* uf2 = item.find("unlockFirst"); uf2 && uf2->is_bool()) e.unlock_first = uf2->as_bool(false);
+    }
+    if (!e.unlock_first) {
+        if (const auto* ul = item.find("unlock"); ul && ul->is_bool()) e.unlock_first = ul->as_bool(false);
+    }
+    if (const auto* ings = item.find("ingredients"); ings && ings->is_array()) {
+        for (const auto& ing : ings->as_array()) {
+            if (!ing.is_object()) continue;
+            PlanIngredientReq req{};
+            if (const auto* iname = ing.find("name"); iname) req.name = iname->as_string();
+            if (const auto* icnt = ing.find("count"); icnt) req.count = static_cast<int>(icnt->as_int(1));
+            if (!req.name.empty() && req.count > 0) {
+                e.ingredients.push_back(std::move(req));
+            }
+        }
+    }
+    const JsonValue* mats = item.find("slot_materials");
+    if (!mats) mats = item.find("slotMaterials");
+    if (!mats) mats = item.find("materials");
+    if (mats && mats->is_array()) {
+        for (const auto& slot_val : mats->as_array()) {
+            std::vector<std::string> refs;
+            if (slot_val.is_string() && !slot_val.as_string().empty()) {
+                refs.push_back(slot_val.as_string());
+            } else if (slot_val.is_array()) {
+                for (const auto& rv : slot_val.as_array()) {
+                    if (rv.is_string() && !rv.as_string().empty()) {
+                        refs.push_back(rv.as_string());
+                    }
+                }
+            }
+            e.slot_materials.push_back(std::move(refs));
+        }
+    }
+    const JsonValue* fp = item.find("follow_previous");
+    if (!fp) fp = item.find("followPrevious");
+    if (fp && fp->is_array()) {
+        for (const auto& idx_val : fp->as_array()) {
+            if (idx_val.is_number()) {
+                const int idx = idx_val.as_int(-1);
+                if (idx >= 0) e.follow_previous.push_back(idx);
+            }
+        }
+    }
+    return true;
+}
+
+bool parse_reserve_keep_value(const JsonValue& sv, int& out_cnt) {
+    if (sv.is_number()) {
+        const int cnt = static_cast<int>(sv.as_int(-2));
+        if (cnt == kCookKeepAll) {
+            out_cnt = kCookKeepAll;
+            return true;
+        }
+        if (cnt < 0) return false;
+        out_cnt = cnt;
+        return true;
+    }
+    if (sv.is_string()) {
+        const std::string low = common::to_lower_ascii(common::trim_ascii(sv.as_string()));
+        if (low == "inf" || low == "all" || low == "∞") {
+            out_cnt = kCookKeepAll;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
     CookingPlanSpec spec{};
@@ -262,106 +396,217 @@ Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
         return Result<CookingPlanSpec>::failure("cooking plan json parse error: " + parsed.error);
     }
     const JsonValue& root = parsed.value;
-    if (root.is_object()) {
-        if (const auto* fb = root.find("fallback_to_selected"); fb && fb->is_bool()) {
-            spec.fallback_to_selected = fb->as_bool(true);
-        }
-        if (const auto* ex = root.find("explore_unmastered"); ex && ex->is_bool()) {
-            spec.explore_unmastered = ex->as_bool(false);
-        }
-        if (const auto* em = root.find("explore"); em && em->is_bool()) {
-            spec.explore_mode = em->as_bool(false);
-        }
-        if (const auto* ms = root.find("max_stars"); ms && ms->is_number()) {
-            spec.max_stars = std::clamp(static_cast<int>(ms->as_int(3)), 1, 3);
-        }
-        if (const auto* res = root.find("reserves"); res && res->is_object()) {
-            for (const auto& [mat_id, val] : res->as_object()) {
-                IngredientReserve r{};
-                if (val.is_number()) {
-                    const int t = static_cast<int>(val.as_int(-1));
-                    if (t < 0) {
-                        return Result<CookingPlanSpec>::failure("invalid negative reserve for " + mat_id);
-                    }
-                    r.total = t;
-                } else if (val.is_object()) {
-                    if (const auto* st = val.find("stars"); st && st->is_array()) {
-                        std::vector<int> allowed_stars;
-                        for (const auto& sv : st->as_array()) {
-                            const int s = static_cast<int>(sv.as_int(-1));
-                            if (s < 1 || s > 3) {
-                                return Result<CookingPlanSpec>::failure("invalid reserve star level for " + mat_id);
-                            }
-                            allowed_stars.push_back(s);
-                        }
-                        if (allowed_stars.empty()) {
-                            return Result<CookingPlanSpec>::failure("empty reserve star range for " + mat_id);
-                        }
-                        r.stars = std::move(allowed_stars);
-                    }
-                    if (const auto* kp = val.find("keep"); kp && kp->is_object()) {
-                        for (const auto& [sk, sv] : kp->as_object()) {
-                            if (sk.size() != 1 || sk[0] < '0' || sk[0] > '3') {
-                                return Result<CookingPlanSpec>::failure("invalid reserve keep key for " + mat_id);
-                            }
-                            const int cnt = static_cast<int>(sv.as_int(-1));
-                            if (cnt < 0) {
-                                return Result<CookingPlanSpec>::failure("invalid negative reserve keep for " + mat_id);
-                            }
-                            r.keep[static_cast<std::size_t>(sk[0] - '0')] = cnt;
-                        }
-                    }
-                } else {
-                    return Result<CookingPlanSpec>::failure("invalid reserve entry for " + mat_id);
-                }
-                spec.reserves[mat_id] = std::move(r);
+    if (root.is_array()) {
+        for (const auto& item : root.as_array()) {
+            if (!item.is_object()) continue;
+            CookingPlanEntry e{};
+            std::string err;
+            if (!parse_plan_entry_object(item, e, err)) {
+                return Result<CookingPlanSpec>::failure(err.empty() ? "invalid cooking plan entry" : err);
+            }
+            if (!e.recipe_name.empty() && (e.unlimited || e.target_count > 0)) {
+                spec.entries.push_back(std::move(e));
             }
         }
-        const JsonValue* arr = root.find("entries");
-        if (!arr) arr = root.find("recipes");
-        if (arr && arr->is_array()) {
-            for (const auto& item : arr->as_array()) {
-                if (!item.is_object()) continue;
-                CookingPlanEntry e{};
-                if (const auto* id = item.find("recipe_id"); id) e.recipe_id = id->as_string();
-                if (const auto* nm = item.find("recipe_name"); nm) e.recipe_name = nm->as_string();
-                if (const auto* ap = item.find("appliance"); ap) e.appliance = ap->as_string();
-                if (const auto* cat = item.find("category"); cat) e.category = cat->as_string();
-                if (e.recipe_name.empty()) {
-                    if (const auto* nm2 = item.find("name"); nm2) e.recipe_name = nm2->as_string();
+        return Result<CookingPlanSpec>::success(std::move(spec));
+    }
+    if (!root.is_object()) {
+        return Result<CookingPlanSpec>::failure("cooking plan json root must be object or array");
+    }
+
+    if (const auto* fb = root.find("fallback_to_selected"); fb && fb->is_bool()) {
+        spec.fallback_to_selected = fb->as_bool(true);
+        spec.has_fallback_to_selected = true;
+    } else if (const auto* fb2 = root.find("fallbackToSelected"); fb2 && fb2->is_bool()) {
+        spec.fallback_to_selected = fb2->as_bool(true);
+        spec.has_fallback_to_selected = true;
+    }
+    if (const auto* ex = root.find("explore_unmastered"); ex && ex->is_bool()) {
+        spec.explore_unmastered = ex->as_bool(false);
+        spec.has_explore_unmastered = true;
+    } else if (const auto* ex2 = root.find("exploreUnmastered"); ex2 && ex2->is_bool()) {
+        spec.explore_unmastered = ex2->as_bool(false);
+        spec.has_explore_unmastered = true;
+    }
+    if (const auto* em = root.find("explore"); em && em->is_bool()) {
+        spec.explore_mode = em->as_bool(false);
+    }
+    if (const auto* cg = root.find("crab_guard_enabled"); cg && cg->is_bool()) {
+        spec.crab_guard_enabled = cg->as_bool(true);
+    } else if (const auto* cg2 = root.find("crabGuardEnabled"); cg2 && cg2->is_bool()) {
+        spec.crab_guard_enabled = cg2->as_bool(true);
+    }
+    if (const auto* ms = root.find("max_stars"); ms && ms->is_number()) {
+        spec.max_stars = std::clamp(static_cast<int>(ms->as_int(3)), 1, 3);
+    } else if (const auto* ms2 = root.find("maxStars"); ms2 && ms2->is_number()) {
+        spec.max_stars = std::clamp(static_cast<int>(ms2->as_int(3)), 1, 3);
+    }
+    if (const auto* res = root.find("reserves"); res && res->is_object()) {
+        for (const auto& [mat_id, val] : res->as_object()) {
+            IngredientReserve r{};
+            if (val.is_number()) {
+                const int t = static_cast<int>(val.as_int(-1));
+                if (t < 0) {
+                    return Result<CookingPlanSpec>::failure("invalid negative reserve for " + mat_id);
                 }
-                if (e.recipe_id.empty()) e.recipe_id = e.recipe_name;
-                if (const auto* tc = item.find("target_count"); tc) e.target_count = static_cast<int>(tc->as_int(0));
-                if (e.target_count == 0) {
-                    if (const auto* pt = item.find("portions"); pt) e.target_count = static_cast<int>(pt->as_int(0));
-                }
-                if (e.target_count == 0) {
-                    if (const auto* c2 = item.find("count"); c2) e.target_count = static_cast<int>(c2->as_int(0));
-                }
-                if (e.target_count < 0) {
-                    return Result<CookingPlanSpec>::failure("negative portion count for " + e.recipe_name);
-                }
-                e.target_count = std::min(e.target_count, kCookMaxPortions);
-                if (const auto* m = item.find("mastered"); m && m->is_bool()) e.mastered = m->as_bool(false);
-                if (const auto* uf = item.find("unlock_first"); uf && uf->is_bool()) e.unlock_first = uf->as_bool(false);
-                if (!e.unlock_first) {
-                    if (const auto* ul = item.find("unlock"); ul && ul->is_bool()) e.unlock_first = ul->as_bool(false);
-                }
-                if (const auto* ings = item.find("ingredients"); ings && ings->is_array()) {
-                    for (const auto& ing : ings->as_array()) {
-                        if (!ing.is_object()) continue;
-                        PlanIngredientReq req{};
-                        if (const auto* iname = ing.find("name"); iname) req.name = iname->as_string();
-                        if (const auto* icnt = ing.find("count"); icnt) req.count = static_cast<int>(icnt->as_int(1));
-                        if (!req.name.empty() && req.count > 0) {
-                            e.ingredients.push_back(std::move(req));
+                r.total = t;
+            } else if (val.is_object()) {
+                if (const auto* st = val.find("stars"); st && st->is_array()) {
+                    std::vector<int> allowed_stars;
+                    for (const auto& sv : st->as_array()) {
+                        const int s = static_cast<int>(sv.as_int(-1));
+                        if (s < 1 || s > 3) {
+                            return Result<CookingPlanSpec>::failure("invalid reserve star level for " + mat_id);
                         }
+                        allowed_stars.push_back(s);
+                    }
+                    if (allowed_stars.empty()) {
+                        return Result<CookingPlanSpec>::failure("empty reserve star range for " + mat_id);
+                    }
+                    r.stars = std::move(allowed_stars);
+                }
+                if (const auto* kp = val.find("keep"); kp && kp->is_object()) {
+                    for (const auto& [sk, sv] : kp->as_object()) {
+                        if (sk.size() != 1 || sk[0] < '0' || sk[0] > '3') {
+                            return Result<CookingPlanSpec>::failure("invalid reserve keep key for " + mat_id);
+                        }
+                        int cnt = 0;
+                        if (!parse_reserve_keep_value(sv, cnt)) {
+                            return Result<CookingPlanSpec>::failure("invalid negative reserve keep for " + mat_id);
+                        }
+                        r.keep[static_cast<std::size_t>(sk[0] - '0')] = cnt;
                     }
                 }
-                if (!e.recipe_name.empty() && e.target_count > 0) {
-                    spec.entries.push_back(std::move(e));
+            } else {
+                return Result<CookingPlanSpec>::failure("invalid reserve entry for " + mat_id);
+            }
+            spec.reserves[mat_id] = std::move(r);
+        }
+    }
+    const JsonValue* groups = root.find("ingredient_groups");
+    if (!groups) groups = root.find("ingredientGroups");
+    if (groups && groups->is_array()) {
+        for (const auto& g : groups->as_array()) {
+            if (!g.is_object()) continue;
+            IngredientGroupDef def{};
+            if (const auto* gid = g.find("id"); gid && gid->is_string()) def.id = gid->as_string();
+            if (const auto* gname = g.find("name"); gname && gname->is_string()) def.name = gname->as_string();
+            if (def.id.empty()) continue;
+            if (const auto* items = g.find("items"); items && items->is_array()) {
+                for (const auto& iv : items->as_array()) {
+                    if (iv.is_string() && !iv.as_string().empty()) {
+                        def.items.push_back(IngredientGroupMember{iv.as_string(), std::nullopt});
+                    } else if (iv.is_object()) {
+                        const auto* mid = iv.find("id");
+                        if (!mid || !mid->is_string() || mid->as_string().empty()) continue;
+                        std::optional<int> ms_val;
+                        const JsonValue* msv = iv.find("max_stars");
+                        if (!msv) msv = iv.find("maxStars");
+                        if (msv && msv->is_number()) {
+                            const int s = msv->as_int(0);
+                            if (s >= 1 && s <= 3) ms_val = s;
+                        }
+                        def.items.push_back(IngredientGroupMember{mid->as_string(), ms_val});
+                    }
                 }
             }
+            spec.ingredient_groups[def.id] = std::move(def);
+        }
+    }
+    const JsonValue* arr = root.find("entries");
+    if (!arr) arr = root.find("recipes");
+    if (arr && arr->is_array()) {
+        for (const auto& item : arr->as_array()) {
+            if (!item.is_object()) continue;
+            CookingPlanEntry e{};
+            std::string err;
+            if (!parse_plan_entry_object(item, e, err)) {
+                return Result<CookingPlanSpec>::failure(err.empty() ? "invalid cooking plan entry" : err);
+            }
+            if (!e.recipe_name.empty() && (e.unlimited || e.target_count > 0)) {
+                spec.entries.push_back(std::move(e));
+            }
+        }
+    }
+    return Result<CookingPlanSpec>::success(std::move(spec));
+}
+
+Result<CookingPlanSpec> parse_cooking_plan(std::string_view raw_plan) {
+    const std::string trimmed = common::trim_ascii(raw_plan);
+    if (trimmed.empty()) {
+        return Result<CookingPlanSpec>::success(CookingPlanSpec{});
+    }
+    // 标准 JSON 真源（对象或数组）：遇到非法 JSON 严格 fail-closed，不静默降级为紧凑串。
+    if (trimmed.front() == '{' || trimmed.front() == '[') {
+        return parse_cooking_plan_json(trimmed);
+    }
+
+    // 向后兼容旧版紧凑格式：`pot:和煦花果茶:3,oven:麦烘蛋糕:2`
+    CookingPlanSpec spec{};
+    std::size_t pos = 0;
+    while (pos < trimmed.size()) {
+        std::size_t end = trimmed.find_first_of(",;\n", pos);
+        if (end == std::string::npos) end = trimmed.size();
+        const std::string token = common::trim_ascii(std::string_view(trimmed).substr(pos, end - pos));
+        pos = (end < trimmed.size()) ? (end + 1) : trimmed.size();
+        if (token.empty()) continue;
+
+        std::vector<std::string> segs;
+        std::size_t s_pos = 0;
+        while (s_pos <= token.size()) {
+            const std::size_t colon = token.find(':', s_pos);
+            if (colon == std::string::npos) {
+                segs.push_back(common::trim_ascii(std::string_view(token).substr(s_pos)));
+                break;
+            }
+            segs.push_back(common::trim_ascii(std::string_view(token).substr(s_pos, colon - s_pos)));
+            s_pos = colon + 1;
+        }
+
+        auto parse_pos_int = [](const std::string& s, int& out) -> bool {
+            if (s.empty()) return false;
+            int v = 0;
+            for (unsigned char ch : s) {
+                if (!std::isdigit(ch)) return false;
+                v = v * 10 + (ch - '0');
+                if (v > kCookMaxPortions) v = kCookMaxPortions;
+            }
+            out = v;
+            return true;
+        };
+
+        CookingPlanEntry entry{};
+        if (segs.size() == 1) {
+            entry.recipe_id = segs[0];
+            entry.recipe_name = segs[0];
+            entry.appliance = "any";
+            entry.target_count = 1;
+        } else if (segs.size() == 2) {
+            int parsed_rounds = 0;
+            if (parse_pos_int(segs[1], parsed_rounds)) {
+                entry.recipe_id = segs[0];
+                entry.recipe_name = segs[0];
+                entry.appliance = "any";
+                entry.target_count = std::clamp(parsed_rounds, 1, kCookMaxPortions);
+            } else {
+                entry.appliance = segs[0];
+                entry.recipe_id = segs[1];
+                entry.recipe_name = segs[1];
+                entry.target_count = 1;
+            }
+        } else {
+            entry.appliance = segs[0];
+            entry.recipe_id = segs[1];
+            entry.recipe_name = segs[1];
+            int parsed_rounds = 1;
+            if (parse_pos_int(segs[2], parsed_rounds)) {
+                entry.target_count = std::clamp(parsed_rounds, 1, kCookMaxPortions);
+            } else {
+                entry.target_count = 1;
+            }
+        }
+        if (!entry.recipe_name.empty()) {
+            spec.entries.push_back(std::move(entry));
         }
     }
     return Result<CookingPlanSpec>::success(std::move(spec));
@@ -482,12 +727,19 @@ CookingInventorySnapshot recognize_inventory_and_proficiency(TaskContext& ctx,
 std::optional<CookingPlanStepChoice> select_next_planned_recipe(
     const CookingPlanSpec& spec,
     const CookingInventorySnapshot& inventory,
-    const std::map<std::string, int>& cooked_counts) {
+    const std::map<std::string, int>& cooked_counts,
+    const std::set<std::string>& skipped_recipes) {
+    auto remaining_for = [&](const CookingPlanEntry& e) -> int {
+        if (skipped_recipes.count(e.recipe_id) > 0) return 0;
+        const int done = cooked_counts.count(e.recipe_id) ? cooked_counts.at(e.recipe_id) : 0;
+        const int target = e.unlimited ? kCookMaxPortions : e.target_count;
+        return target - done;
+    };
+
     // 1. 若开启 explore_unmastered，优先挑选计划中未熟练且库存足够的菜谱。
     if (spec.explore_unmastered) {
         for (const auto& e : spec.entries) {
-            const int done = cooked_counts.count(e.recipe_id) ? cooked_counts.at(e.recipe_id) : 0;
-            const int rem = e.target_count - done;
+            const int rem = remaining_for(e);
             if (rem <= 0) continue;
             const bool unmastered = !e.mastered ||
                 std::find(inventory.unmastered_recipes.begin(),
@@ -503,8 +755,7 @@ std::optional<CookingPlanStepChoice> select_next_planned_recipe(
 
     // 2. 按计划顺序挑选下一道尚未完成且库存充足的菜谱。
     for (const auto& e : spec.entries) {
-        const int done = cooked_counts.count(e.recipe_id) ? cooked_counts.at(e.recipe_id) : 0;
-        const int rem = e.target_count - done;
+        const int rem = remaining_for(e);
         if (rem <= 0) continue;
         if (!has_enough_ingredients(e, inventory)) continue;
         const int batch = max_batches_for_entry(e, inventory, rem);
@@ -531,6 +782,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
     }
 
     std::map<std::string, int> cooked_counts;
+    std::set<std::string> skipped_recipes;
     int guard_loops = 0;
     int consecutive_quality_blocks = 0;
     constexpr int kMaxPlanLoops = 32;
@@ -544,7 +796,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             return out;
         }
         const CookingInventorySnapshot inv = recognize_inventory_and_proficiency(ctx, frame.value.view());
-        const auto choice = select_next_planned_recipe(spec, inv, cooked_counts);
+        const auto choice = select_next_planned_recipe(spec, inv, cooked_counts, skipped_recipes);
         if (!choice.has_value()) {
             if (out.recipes_attempted == 0 && spec.fallback_to_selected) {
                 detail::emit_warn(ctx, "烹饪计划未匹配到可执行菜谱，回退至当前选中菜谱。");
@@ -586,12 +838,34 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             ctx.clock->sleep_s(0.35);
         }
 
+        // P1-01：计划步进显式设定 max_rounds 并清空 recipe，防止被 base_cfg 覆盖或重复切菜。
         AutoCookTaskConfig step_cfg = base_cfg;
-        step_cfg.max_dishes = choice->batch_count;
+        step_cfg.use_custom_rounds = false;
+        step_cfg.max_rounds = choice->batch_count;
+        step_cfg.has_explicit_max_rounds = true;
+        step_cfg.recipe.clear();
+
         const AutoCookTaskResult step_res = run_auto_cook_task(ctx, step_cfg, vision_override);
         ++out.recipes_attempted;
-        out.dishes_completed += step_res.dishes_completed;
-        cooked_counts[choice->recipe_id] += std::max(1, step_res.dishes_completed);
+
+        // 仅按真实产出累加 cooked_counts 与消耗账本，绝不以 std::max(1, ...) 假记完成。
+        const int actual_dishes = std::max(0, step_res.dishes_completed);
+        if (actual_dishes > 0) {
+            out.dishes_completed += actual_dishes;
+            cooked_counts[choice->recipe_id] += actual_dishes;
+            out.cooked_counts[choice->recipe_id] += actual_dishes;
+            for (const auto& entry : spec.entries) {
+                if (entry.recipe_id == choice->recipe_id) {
+                    for (const auto& req : entry.ingredients) {
+                        if (!req.name.empty() && req.count > 0) {
+                            out.consumed_ingredients[req.name] += req.count * actual_dishes;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
         const CookPlanOutcome outcome = classify_cook_stop_reason(step_res.stop_reason);
         if (outcome == CookPlanOutcome::Unknown) {
             out.ok = false;
@@ -600,6 +874,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             return out;
         }
         if (is_quality_cap_stop(step_res.stop_reason)) {
+            skipped_recipes.insert(choice->recipe_id);
             if (++consecutive_quality_blocks >= kCookQualityBlockLimit) {
                 out.ok = true;
                 out.stop_reason = step_res.stop_reason;
@@ -609,16 +884,121 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             continue;
         }
         consecutive_quality_blocks = 0;
+
+        if (ctx.should_stop() || step_res.stop_reason == "manual_stop") {
+            out.ok = step_res.ok;
+            out.stop_reason = "manual_stop";
+            out.message = step_res.message.empty() ? "烹饪计划已手动停止" : step_res.message;
+            return out;
+        }
+        if (actual_dishes == 0) {
+            out.ok = false;
+            out.stop_reason = step_res.stop_reason.empty() ? "zero_dishes_completed" : step_res.stop_reason;
+            out.message = step_res.message.empty()
+                              ? ("菜谱「" + choice->recipe_name + "」0 产出，中止烹饪计划")
+                              : step_res.message;
+            return out;
+        }
         if (!step_res.ok && outcome == CookPlanOutcome::Failed) {
             out.ok = false;
             out.stop_reason = step_res.stop_reason;
             out.message = step_res.message;
             return out;
         }
+        if (step_res.stop_reason == "backpack_full" ||
+            step_res.stop_reason == "daily_proficiency_full") {
+            out.ok = step_res.ok;
+            out.stop_reason = step_res.stop_reason;
+            out.message = step_res.message;
+            return out;
+        }
+        if (step_res.stop_reason == "ingredients_exhausted") {
+            skipped_recipes.insert(choice->recipe_id);
+        }
     }
 
     out.stop_reason = ctx.should_stop() ? "manual_stop" : "plan_completed";
     out.message = "烹饪计划执行结束";
+    return out;
+}
+
+AutoCookingActionResult run_auto_cooking_action(TaskContext& ctx,
+                                                std::string_view action_param_json,
+                                                const MobileCookingVision* vision_override) {
+    const AutoCookTaskConfig base_cfg = AutoCookTaskConfig::from_json(action_param_json);
+
+    std::string raw_plan;
+    std::optional<bool> pi_fallback;
+    std::optional<bool> pi_explore_unmastered;
+    std::optional<bool> pi_crab_guard;
+    if (!action_param_json.empty()) {
+        if (auto parsed = parse_json(action_param_json); parsed.ok() && parsed.value.is_object()) {
+            const auto& obj = parsed.value;
+            if (const auto* plan_val = obj.find("cooking_plan"); plan_val != nullptr) {
+                if (plan_val->is_string()) {
+                    raw_plan = common::trim_ascii(plan_val->as_string());
+                } else if (plan_val->is_object() || plan_val->is_array()) {
+                    raw_plan = plan_val->dump();
+                }
+            }
+            if (const auto* fb = obj.find("plan_fallback_to_selected"); fb && fb->is_bool()) {
+                pi_fallback = fb->as_bool();
+            }
+            if (const auto* ex = obj.find("explore_unmastered"); ex && ex->is_bool()) {
+                pi_explore_unmastered = ex->as_bool();
+            }
+            if (const auto* cg = obj.find("crab_guard_enabled"); cg && cg->is_bool()) {
+                pi_crab_guard = cg->as_bool();
+            }
+        }
+    }
+
+    if (raw_plan.empty()) {
+        const AutoCookTaskResult r = run_auto_cook_task(ctx, base_cfg, vision_override);
+        AutoCookingActionResult out{};
+        out.ok = r.ok;
+        out.used_plan_runner = false;
+        out.rounds_completed = r.rounds_completed;
+        out.dishes_completed = r.dishes_completed;
+        out.stop_reason = r.stop_reason;
+        out.message = r.message;
+        return out;
+    }
+
+    auto plan_res = parse_cooking_plan(raw_plan);
+    if (!plan_res.ok()) {
+        AutoCookingActionResult out{};
+        out.ok = false;
+        out.used_plan_runner = true;
+        out.stop_reason = "invalid_cooking_plan";
+        out.message = "烹饪计划解析失败：" + plan_res.error;
+        detail::emit_err(ctx, out.message);
+        return out;
+    }
+
+    CookingPlanSpec spec = std::move(plan_res.value);
+    if (!spec.has_fallback_to_selected && pi_fallback.has_value()) {
+        spec.fallback_to_selected = *pi_fallback;
+    }
+    if (!spec.has_explore_unmastered && pi_explore_unmastered.has_value()) {
+        spec.explore_unmastered = *pi_explore_unmastered;
+    }
+    if (pi_crab_guard.has_value()) {
+        spec.crab_guard_enabled = *pi_crab_guard;
+    }
+
+    const CookingPlanRunResult pr = run_cooking_plan(ctx, spec, base_cfg, vision_override);
+    AutoCookingActionResult out{};
+    out.ok = pr.ok;
+    out.used_plan_runner = true;
+    out.used_fallback = pr.used_fallback;
+    out.recipes_attempted = pr.recipes_attempted;
+    out.rounds_completed = pr.dishes_completed;
+    out.dishes_completed = pr.dishes_completed;
+    out.cooked_counts = pr.cooked_counts;
+    out.consumed_ingredients = pr.consumed_ingredients;
+    out.stop_reason = pr.stop_reason;
+    out.message = pr.message;
     return out;
 }
 

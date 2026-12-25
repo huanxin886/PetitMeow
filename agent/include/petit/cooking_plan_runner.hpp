@@ -17,7 +17,13 @@ namespace petit {
 
 constexpr int kCookMaxBatch = 5;
 constexpr int kCookMaxPortions = 999;
+constexpr int kCookUnlimitedPortions = -1; // #1494: -1 表示 ∞ 用完为止，0 表示跳过
+constexpr int kCookKeepAll = -1;           // #1494: 保留数量 -1 表示 ∞ 全部保留该星级
 constexpr int kCookQualityBlockLimit = 3;
+constexpr double kCrabRimShareMin = 0.68;  // #1601: 螃蟹螯/腿遮挡外圈残余底色占比下限
+constexpr int kInventoryConflictEnoughNamed = 6; // #1601: 滑块已校准时单格读错容忍所需的最小已识别数
+inline constexpr std::string_view kCookAllFishReserveKey = "all_fish";
+inline constexpr std::string_view kCookGroupRefPrefix = "group:";
 
 // ---- #954 / #1225 料理库存扫描与行级缺漏诊断 ----
 
@@ -91,19 +97,103 @@ RecipeScanChanges compute_recipe_scan_changes(
     const std::vector<RecipeTabReading>& readings,
     const std::map<std::string, std::vector<std::string>>& categories);
 
-// ---- #955 按星级保留数量与食材预算计算 ----
+// ---- #955 / #1494 按星级保留数量、所有鱼类逐星保留与食材预算计算 ----
 
 struct IngredientReserve {
-    std::array<int, 4> keep{0, 0, 0, 0}; // 0=无星级, 1..3=对应星级
+    std::array<int, 4> keep{0, 0, 0, 0}; // 0=无星级, 1..3=对应星级；kCookKeepAll(-1) 表示该星级全部保留
     std::optional<std::vector<int>> stars; // 指定允许使用的星级集合；nullopt 则沿用任务上限
     int total = 0; // 兼容旧格式：全星级合计保留数量
 
     bool by_star() const;
     bool empty() const;
+    bool is_keep_all(int star_level) const;
     bool allows(int star_level, int max_stars = 3) const;
     int kept(int star_level) const;
     std::string describe() const;
 };
+
+// #1494：合并单种鱼类与 all_fish 的逐星保留规则（任一为 kCookKeepAll 即全部保留，否则取较大值）。
+IngredientReserve merge_fish_reserve(const IngredientReserve& own,
+                                     const IngredientReserve& all_fish,
+                                     bool is_fish);
+
+// ---- #1446 食材分组与多选槽位展开 ----
+
+struct IngredientGroupMember {
+    std::string material_id;
+    std::optional<int> max_stars; // 可选单成员星级上限 [1..3]
+};
+
+struct IngredientGroupDef {
+    std::string id;
+    std::string name;
+    std::vector<IngredientGroupMember> items;
+};
+
+// 按顺序展开槽位中的单品 ID 与 `group:<id>` 引用，去重并保留紧束星级上限。
+std::vector<IngredientGroupMember> expand_slot_materials(
+    const std::vector<std::string>& slot_refs,
+    const std::map<std::string, IngredientGroupDef>& custom_groups,
+    const std::map<std::string, std::vector<std::string>>& preset_tag_members);
+
+// ---- #1601 螃蟹防误烧护栏与库存扫描抗遮挡判定 ----
+
+bool is_crab_material_token(std::string_view token_or_name);
+
+// 螃蟹防误烧与厨具槽位准入校验：榨汁机永禁鱼/肉/蟹/非贝类海鲜；
+// 开启 crab_guard_enabled 时，泛用槽位（未显式指定 crab）禁止自动选用螃蟹防止误烧。
+bool is_ingredient_allowed_for_slot(std::string_view token_or_name,
+                                    std::string_view appliance,
+                                    bool is_generic_slot,
+                                    bool slot_explicitly_accepts_crab = false,
+                                    bool crab_guard_enabled = true);
+
+struct CrabOccludedDiscMetrics {
+    double rim_share = 0.0;
+    double outside_share = 0.0;
+};
+
+// #1601：螃蟹/寄居蟹螯腿切断圆圈时，按圆环残余底色占比与外缘干净度补找格子。
+bool is_crab_occluded_disc_present(const CrabOccludedDiscMetrics& metrics,
+                                   double min_rim_share = kCrabRimShareMin,
+                                   double max_outside_share = 0.15);
+
+enum class QuantityDigitCheck {
+    HasDigit,
+    NoDigit,
+    Uncertain,
+};
+
+// #1601：区分真实数字墨迹与鱼尾/蟹钳残留的 1..4 像素深色噪点。
+QuantityDigitCheck classify_quantity_digit_ink(int dark_ink_px, int panel_px, int disc_px);
+
+// #1601：滑块已校准且仅单格矛盾、已有足够多已识别格时容忍该格记为未知而非中断整次扫描。
+bool can_tolerate_single_scan_conflict(bool slider_calibrated,
+                                       int conflict_count,
+                                       int matching_named_stacks);
+
+// ---- #1492 / #1516 分星级库存增量盘点合并与烹后扣减写回 ----
+
+struct StarredInventoryRecord {
+    std::map<std::string, std::vector<int>> items; // 长度 3=[1★,2★,3★]，长度 1=[无星级]
+    std::map<std::string, std::set<int>> unread_levels; // 未盘点星级集合，与确认零库存区分
+    bool partial_coverage = true;
+};
+
+// 仅刷新本次选料盘点读到的星级，不覆盖未读星级，明确区分未读库存与确认零库存。
+bool merge_inventory_levels(StarredInventoryRecord& record,
+                            const std::map<std::string, std::map<int, int>>& readings,
+                            std::string* error_out = nullptr);
+
+// 判断某食材的指定星级（0=无星级, 1..3=对应星级）是否已经核实（非 unread）。
+bool is_inventory_level_verified(const StarredInventoryRecord& record,
+                                 const std::string& material_id,
+                                 int star_level);
+
+// 按实际成菜消耗扣减分星级库存（下限夹紧至 0，未建档/未读星级跳过不制造负库存），返回各食材总扣减数。
+std::map<std::string, int> consume_starred_inventory(
+    StarredInventoryRecord& record,
+    const std::map<std::string, std::map<int, int>>& used);
 
 struct IngredientStackSpec {
     int stars = 0;
@@ -175,19 +265,26 @@ struct CookingPlanEntry {
     std::string recipe_name;
     std::string appliance;
     std::string category; // #1264: "free" 表示自由烹饪专属什锦菜（无菜谱列表、无批量条）
-    int target_count = 0; // 0 表示不限/跳过
+    int target_count = 0; // 0 表示跳过，>0 表示目标轮数/份数，unlimited=true 时做到材料用完
+    bool unlimited = false; // #1494: portions/rounds == -1 表示 ∞ 用完为止
     bool mastered = false;
     bool unlock_first = false;
     std::vector<PlanIngredientReq> ingredients;
+    std::vector<std::vector<std::string>> slot_materials; // #1408/#1446 每槽位候选食材 ID 或 group:<id>
+    std::vector<int> follow_previous; // #1494 持续跟随前一相同候选槽位的槽位索引
 };
 
 struct CookingPlanSpec {
     std::vector<CookingPlanEntry> entries;
     std::map<std::string, IngredientReserve> reserves;
+    std::map<std::string, IngredientGroupDef> ingredient_groups;
     int max_stars = 3;
     bool explore_mode = false; // #1233: 自动探索模式（仅此模式执行探索）
     bool fallback_to_selected = true;
     bool explore_unmastered = false;
+    bool crab_guard_enabled = true; // #1601: 螃蟹防误烧护栏（默认开启）
+    bool has_fallback_to_selected = false;
+    bool has_explore_unmastered = false;
 };
 
 // ---- #1264 / #1233 自由烹饪混合菜与批量食谱自动探索 ----
@@ -258,12 +355,30 @@ struct CookingPlanRunResult {
     bool used_fallback = false;
     int recipes_attempted = 0;
     int dishes_completed = 0;
+    std::map<std::string, int> cooked_counts;
+    std::map<std::string, int> consumed_ingredients;
     std::string stop_reason;
     std::string message;
 };
 
-// 解析 Cooking_Plan JSON 字符串（空串返回空计划）。
+struct AutoCookingActionResult {
+    bool ok = true;
+    bool used_plan_runner = false;
+    bool used_fallback = false;
+    int recipes_attempted = 0;
+    int rounds_completed = 0;
+    int dishes_completed = 0;
+    std::map<std::string, int> cooked_counts;
+    std::map<std::string, int> consumed_ingredients;
+    std::string stop_reason;
+    std::string message;
+};
+
+// 解析 Cooking_Plan JSON 字符串（支持对象或数组及 Kotlin/C++ 双向字段别名；空串返回空计划）。
 Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text);
+
+// 统一解析 Cooking_Plan：优先严格 JSON（以 '{' 或 '[' 开头时 fail-closed），同时向后兼容旧 `pot:id:rounds` 紧凑串。
+Result<CookingPlanSpec> parse_cooking_plan(std::string_view raw_plan);
 
 // 从 OCR 文本行解析食材库存数量（支持 "番茄 x12" / "番茄 12" / "12/99" 等常见格式）。
 std::map<std::string, int> parse_inventory_counts_from_texts(const std::vector<std::string>& lines);
@@ -277,16 +392,22 @@ void parse_proficiency_from_texts(const std::vector<std::string>& lines,
 CookingInventorySnapshot recognize_inventory_and_proficiency(TaskContext& ctx,
                                                            const ImageView& frame_bgr);
 
-// 根据计划、库存与已完成计数，挑选下一道可执行菜谱。
+// 根据计划、库存、已完成计数与已跳过菜谱集合，挑选下一道可执行菜谱。
 std::optional<CookingPlanStepChoice> select_next_planned_recipe(
     const CookingPlanSpec& spec,
     const CookingInventorySnapshot& inventory,
-    const std::map<std::string, int>& cooked_counts);
+    const std::map<std::string, int>& cooked_counts,
+    const std::set<std::string>& skipped_recipes = {});
 
 // 执行多菜谱烹饪计划；识别/切菜失败时按 fallback_to_selected 决定是否回退到当前选中菜谱。
 CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                                       const CookingPlanSpec& spec,
                                       const AutoCookTaskConfig& base_cfg,
                                       const MobileCookingVision* vision_override = nullptr);
+
+// PetitAutoCooking 统一路由入口（P1-01）：检测到非空 cooking_plan 时路由至 run_cooking_plan，否则直调 run_auto_cook_task。
+AutoCookingActionResult run_auto_cooking_action(TaskContext& ctx,
+                                                std::string_view action_param_json,
+                                                const MobileCookingVision* vision_override = nullptr);
 
 } // namespace petit

@@ -1,11 +1,15 @@
 #include "petit/cooking_plan_runner.hpp"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 
@@ -195,12 +199,12 @@ RecipeScanChanges compute_recipe_scan_changes(
     return out;
 }
 
-// ---- #955 按星级保留数量与食材预算计算 ----
+// ---- #955 / #1494 按星级保留数量、所有鱼类逐星保留与食材预算计算 ----
 
 bool IngredientReserve::by_star() const {
     if (stars.has_value()) return true;
     for (int v : keep) {
-        if (v > 0) return true;
+        if (v > 0 || v == kCookKeepAll) return true;
     }
     return false;
 }
@@ -209,12 +213,23 @@ bool IngredientReserve::empty() const {
     return !by_star() && total <= 0;
 }
 
+bool IngredientReserve::is_keep_all(int star_level) const {
+    if (star_level >= 0 && star_level < static_cast<int>(keep.size())) {
+        return keep[static_cast<std::size_t>(star_level)] == kCookKeepAll;
+    }
+    return false;
+}
+
 bool IngredientReserve::allows(int star_level, int max_stars) const {
+    if (is_keep_all(star_level)) {
+        return false;
+    }
     if (!by_star()) {
         return star_level <= max_stars;
     }
     if (star_level == 0) {
-        const bool any_star_keep = keep[1] > 0 || keep[2] > 0 || keep[3] > 0;
+        const bool any_star_keep =
+            keep[1] != 0 || keep[2] != 0 || keep[3] != 0;
         return !stars.has_value() && !any_star_keep;
     }
     if (stars.has_value()) {
@@ -225,7 +240,9 @@ bool IngredientReserve::allows(int star_level, int max_stars) const {
 
 int IngredientReserve::kept(int star_level) const {
     if (star_level >= 0 && star_level < static_cast<int>(keep.size())) {
-        return std::max(0, keep[static_cast<std::size_t>(star_level)]);
+        const int v = keep[static_cast<std::size_t>(star_level)];
+        if (v == kCookKeepAll) return kCookKeepAll;
+        return std::max(0, v);
     }
     return 0;
 }
@@ -244,12 +261,14 @@ std::string IngredientReserve::describe() const {
     }
     std::string kept_part;
     for (int s = 0; s < 4; ++s) {
-        if (keep[static_cast<std::size_t>(s)] <= 0) continue;
+        const int v = keep[static_cast<std::size_t>(s)];
+        if (v == 0) continue;
         if (!kept_part.empty()) kept_part += "、";
+        const std::string qty_desc = (v == kCookKeepAll) ? std::string("全部保留") : ("留 " + std::to_string(v) + " 个");
         if (s > 0) {
-            kept_part += std::to_string(s) + "★ 留 " + std::to_string(keep[static_cast<std::size_t>(s)]) + " 个";
+            kept_part += std::to_string(s) + "★ " + qty_desc;
         } else {
-            kept_part += "留 " + std::to_string(keep[static_cast<std::size_t>(s)]) + " 个";
+            kept_part += qty_desc;
         }
     }
     if (!kept_part.empty()) {
@@ -257,6 +276,227 @@ std::string IngredientReserve::describe() const {
         out += kept_part;
     }
     return out;
+}
+
+IngredientReserve merge_fish_reserve(const IngredientReserve& own,
+                                     const IngredientReserve& all_fish,
+                                     bool is_fish) {
+    if (!is_fish || all_fish.empty()) {
+        return own;
+    }
+    IngredientReserve merged = own;
+    if (!merged.stars.has_value() && all_fish.stars.has_value()) {
+        merged.stars = all_fish.stars;
+    }
+    for (std::size_t s = 0; s < merged.keep.size(); ++s) {
+        const int own_v = own.keep[s];
+        const int shared_v = all_fish.keep[s];
+        if (own_v == kCookKeepAll || shared_v == kCookKeepAll) {
+            merged.keep[s] = kCookKeepAll;
+        } else {
+            merged.keep[s] = std::max(std::max(0, own_v), std::max(0, shared_v));
+        }
+    }
+    if (!merged.by_star()) {
+        merged.total = std::max(std::max(0, own.total), std::max(0, all_fish.total));
+    }
+    return merged;
+}
+
+std::vector<IngredientGroupMember> expand_slot_materials(
+    const std::vector<std::string>& slot_refs,
+    const std::map<std::string, IngredientGroupDef>& custom_groups,
+    const std::map<std::string, std::vector<std::string>>& preset_tag_members) {
+    std::vector<IngredientGroupMember> out;
+    std::map<std::string, std::size_t> index_by_id;
+
+    auto append_member = [&](const std::string& raw_id, std::optional<int> max_stars) {
+        const std::string id = common::trim_ascii(raw_id);
+        if (id.empty()) return;
+        std::optional<int> safe_stars;
+        if (max_stars.has_value() && *max_stars >= 1 && *max_stars <= 3) {
+            safe_stars = *max_stars;
+        }
+        const auto it = index_by_id.find(id);
+        if (it == index_by_id.end()) {
+            index_by_id[id] = out.size();
+            out.push_back(IngredientGroupMember{id, safe_stars});
+        } else if (safe_stars.has_value()) {
+            auto& existing = out[it->second].max_stars;
+            existing = existing.has_value() ? std::min(*existing, *safe_stars) : safe_stars;
+        }
+    };
+
+    for (const auto& raw_ref : slot_refs) {
+        const std::string ref = common::trim_ascii(raw_ref);
+        if (ref.empty()) continue;
+        if (ref.rfind(kCookGroupRefPrefix, 0) == 0) {
+            const std::string gid = ref.substr(kCookGroupRefPrefix.size());
+            if (const auto cit = custom_groups.find(gid); cit != custom_groups.end()) {
+                for (const auto& member : cit->second.items) {
+                    append_member(member.material_id, member.max_stars);
+                }
+            } else if (const auto pit = preset_tag_members.find(gid); pit != preset_tag_members.end()) {
+                for (const auto& mat_id : pit->second) {
+                    append_member(mat_id, std::nullopt);
+                }
+            }
+        } else {
+            append_member(ref, std::nullopt);
+        }
+    }
+    return out;
+}
+
+bool is_crab_material_token(std::string_view token_or_name) {
+    const std::string trimmed = common::trim_ascii(token_or_name);
+    if (trimmed.empty()) return false;
+    const std::string lower = common::to_lower_ascii(trimmed);
+    if (lower == "crab" || lower == "hermit_crab" || lower.find("crab") != std::string::npos) {
+        return true;
+    }
+    if (trimmed.find("蟹") != std::string::npos) {
+        return true;
+    }
+    // 对齐上游 material_prices.json 全部 24 种蟹类 / 寄居蟹物品 ID
+    static constexpr std::array<std::string_view, 24> kCrabIds = {
+        "43001", "43007", "43020", "43026", "43035", "43036",
+        "43037", "43041", "43052", "43060", "43064", "43065",
+        "43069", "43072", "43077", "43079", "43090", "43091",
+        "43095", "43113", "43116", "43117", "43121", "43133",
+    };
+    return std::find(kCrabIds.begin(), kCrabIds.end(), trimmed) != kCrabIds.end();
+}
+
+bool is_ingredient_allowed_for_slot(std::string_view token_or_name,
+                                    std::string_view appliance,
+                                    bool is_generic_slot,
+                                    bool slot_explicitly_accepts_crab,
+                                    bool crab_guard_enabled) {
+    if (!is_ingredient_allowed_for_appliance(token_or_name, appliance)) {
+        return false;
+    }
+    if (is_crab_material_token(token_or_name)) {
+        if (appliance == "juicer") {
+            return false;
+        }
+        if (crab_guard_enabled && is_generic_slot && !slot_explicitly_accepts_crab) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_crab_occluded_disc_present(const CrabOccludedDiscMetrics& metrics,
+                                   double min_rim_share,
+                                   double max_outside_share) {
+    return metrics.rim_share >= min_rim_share && metrics.outside_share <= max_outside_share;
+}
+
+QuantityDigitCheck classify_quantity_digit_ink(int dark_ink_px, int panel_px, int disc_px) {
+    if (dark_ink_px >= 5) {
+        return QuantityDigitCheck::HasDigit;
+    }
+    // #1601：1..4 个深色点可能是蟹钳或鱼尾尖，当底板与圆盘外缘都清晰可见时按无数字（1 个）处理。
+    const int need_panel = (dark_ink_px > 0) ? 80 : 20;
+    const int need_disc = (dark_ink_px > 0) ? 50 : 15;
+    if (panel_px >= need_panel && disc_px >= need_disc) {
+        return QuantityDigitCheck::NoDigit;
+    }
+    return QuantityDigitCheck::Uncertain;
+}
+
+bool can_tolerate_single_scan_conflict(bool slider_calibrated,
+                                       int conflict_count,
+                                       int matching_named_stacks) {
+    return slider_calibrated && conflict_count == 1 &&
+           matching_named_stacks >= kInventoryConflictEnoughNamed;
+}
+
+bool merge_inventory_levels(StarredInventoryRecord& record,
+                            const std::map<std::string, std::map<int, int>>& readings,
+                            std::string* error_out) {
+    if (readings.empty()) return true;
+    for (const auto& [material_id, levels] : readings) {
+        if (material_id.empty() || levels.empty()) {
+            if (error_out) *error_out = "invalid empty material or levels";
+            return false;
+        }
+        const bool unstarred = levels.count(0) > 0;
+        const std::size_t expected_size = unstarred ? 1u : 3u;
+        for (const auto& [lvl, cnt] : levels) {
+            if (cnt < 0 || (unstarred ? (lvl != 0) : (lvl < 1 || lvl > 3))) {
+                if (error_out) *error_out = "invalid star level or negative count for " + material_id;
+                return false;
+            }
+        }
+        auto it = record.items.find(material_id);
+        if (it != record.items.end() && it->second.size() != expected_size) {
+            if (error_out) *error_out = "star schema mismatch for " + material_id;
+            return false;
+        }
+        std::set<int> missing = record.unread_levels[material_id];
+        if (it == record.items.end()) {
+            it = record.items.emplace(material_id, std::vector<int>(expected_size, 0)).first;
+            if (record.partial_coverage) {
+                if (unstarred) {
+                    missing.insert(0);
+                } else {
+                    missing.insert({1, 2, 3});
+                }
+            }
+        }
+        for (const auto& [lvl, cnt] : levels) {
+            const std::size_t idx = unstarred ? 0u : static_cast<std::size_t>(lvl - 1);
+            it->second[idx] = cnt;
+            missing.erase(lvl);
+        }
+        if (missing.empty()) {
+            record.unread_levels.erase(material_id);
+        } else {
+            record.unread_levels[material_id] = std::move(missing);
+        }
+    }
+    return true;
+}
+
+bool is_inventory_level_verified(const StarredInventoryRecord& record,
+                                 const std::string& material_id,
+                                 int star_level) {
+    const auto it = record.items.find(material_id);
+    if (it == record.items.end()) {
+        return !record.partial_coverage;
+    }
+    const auto uit = record.unread_levels.find(material_id);
+    if (uit != record.unread_levels.end() && uit->second.count(star_level) > 0) {
+        return false;
+    }
+    return true;
+}
+
+std::map<std::string, int> consume_starred_inventory(
+    StarredInventoryRecord& record,
+    const std::map<std::string, std::map<int, int>>& used) {
+    std::map<std::string, int> deducted;
+    for (const auto& [material_id, levels] : used) {
+        auto it = record.items.find(material_id);
+        if (it == record.items.end()) continue;
+        const bool unstarred = (it->second.size() == 1u);
+        for (const auto& [lvl, units] : levels) {
+            if (units <= 0) continue;
+            if (!is_inventory_level_verified(record, material_id, lvl)) continue;
+            if (unstarred && lvl != 0) continue;
+            if (!unstarred && (lvl < 1 || lvl > 3)) continue;
+            const std::size_t idx = unstarred ? 0u : static_cast<std::size_t>(lvl - 1);
+            const int before = it->second[idx];
+            const int take = std::min(before, units);
+            it->second[idx] = std::max(0, before - units);
+            if (take > 0) {
+                deducted[material_id] += take;
+            }
+        }
+    }
+    return deducted;
 }
 
 std::string IngredientPoolBudget::describe() const {

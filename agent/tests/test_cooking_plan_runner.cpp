@@ -1,13 +1,125 @@
 #include "petit/cooking_plan_runner.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/touch_guard.hpp"
 #include "test_framework.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace {
+
+std::filesystem::path locate_resource_dir() {
+    if (const char* env = std::getenv("PETIT_REPO_RESOURCE_DIR"); env != nullptr && env[0] != '\0') {
+        const std::filesystem::path p(env);
+        if (std::filesystem::is_directory(p)) return p;
+    }
+    for (const char* rel : {"resource/resource", "../resource/resource", "../../resource/resource"}) {
+        const std::filesystem::path p(rel);
+        if (std::filesystem::is_directory(p)) return p;
+    }
+    return std::filesystem::path("resource/resource");
+}
+
+void blit_bgr_image(petit::Image& dst, const petit::Image& src, int dst_x, int dst_y) {
+    for (int y = 0; y < src.height(); ++y) {
+        const int dy = dst_y + y;
+        if (dy < 0 || dy >= dst.height()) continue;
+        for (int x = 0; x < src.width(); ++x) {
+            const int dx = dst_x + x;
+            if (dx < 0 || dx >= dst.width()) continue;
+            const std::uint8_t* sp = src.ptr(x, y);
+            if (src.channels() == 4) {
+                if (sp[3] == 0) continue;
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() >= 3) {
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() == 1) {
+                dst.set_bgr(dx, dy, sp[0], sp[0], sp[0]);
+            }
+        }
+    }
+}
+
+void draw_white_cook_slot(petit::Image& img, double cx, double cy) {
+    const int rad = 44;
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    for (int dy = -rad; dy <= rad; ++dy) {
+        const int y = icy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -rad; dx <= rad; ++dx) {
+            const int x = icx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+            if (dist >= 37.0 && dist <= 42.0) {
+                img.set_bgr(x, y, 245, 248, 250);
+            } else if (dist < 37.0) {
+                img.set_bgr(x, y, 210, 224, 228);
+            }
+        }
+    }
+}
+
+struct PlanFakeClock final : petit::IClock {
+    double now = 0.0;
+    double now_s() const override { return now; }
+    void sleep_s(double s) override {
+        if (s > 0.0) now += s;
+    }
+};
+
+struct PlanFakeTouch final : petit::ITouchBackend {
+    std::vector<petit::Point> clicks;
+    int start_btn_clicks = 0;
+    petit::Rect start_btn_box{};
+    std::function<void()> on_start_click;
+
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int x, int y, int, int) override {
+        clicks.push_back({x, y});
+        if (start_btn_box.w > 0 &&
+            x >= start_btn_box.x && x <= start_btn_box.x + start_btn_box.w &&
+            y >= start_btn_box.y && y <= start_btn_box.y + start_btn_box.h) {
+            ++start_btn_clicks;
+            if (on_start_click) on_start_click();
+        }
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+struct PlanFakeScreen final : petit::IFrameSource {
+    petit::Image menu_frame;
+    petit::Image cooking_frame;
+    int cooking_frames_left = 0;
+    petit::Result<petit::Image> capture() override {
+        if (cooking_frames_left > 0) {
+            --cooking_frames_left;
+            return petit::Result<petit::Image>::success(cooking_frame.clone());
+        }
+        return petit::Result<petit::Image>::success(menu_frame.clone());
+    }
+};
+
+struct PlanFakeOcr final : petit::IOcrProvider {
+    std::vector<petit::OcrHit> list_boxes;
+    std::vector<petit::OcrHit> stock_boxes;
+    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+        if (roi.x > 600) return stock_boxes;
+        return list_boxes;
+    }
+};
 
 PETIT_TEST(ParseCookingPlanAndInventory) {
     const std::string json = R"({
@@ -352,6 +464,249 @@ PETIT_TEST(FreeCookUnlockDeductsInventory) {
     EXPECT_TRUE(d3.empty());
     EXPECT_TRUE(summary.empty());
     EXPECT_EQ(untouched.ingredient_counts.at("苹果"), 4);
+}
+
+PETIT_TEST(P101_KotlinCppJsonContractAndLegacyCompat) {
+    // 1. 标准 Kotlin 序列化 JSON（含蛇形/驼峰别名、reserves all_fish、ingredient_groups、crab_guard、unlimited=-1）
+    const std::string kotlin_json = R"({
+        "version": 1,
+        "max_stars": 3,
+        "crab_guard_enabled": true,
+        "reserves": {
+            "all_fish": {"keep": {"1": 0, "2": 2, "3": -1}},
+            "41002": {"keep": {"1": 3, "2": 1, "3": 0}}
+        },
+        "ingredient_groups": [
+            {"id": "u-cheapfish", "name": "便宜鱼", "items": [{"id": "41002", "max_stars": 2}, {"id": "41003"}]}
+        ],
+        "entries": [
+            {
+                "recipe_id": "和煦花果茶",
+                "recipe_name": "和煦花果茶",
+                "appliance": "pot",
+                "target_count": 3,
+                "rounds": 3,
+                "slot_materials": [["group:u-cheapfish"], ["30161"]],
+                "follow_previous": [1]
+            },
+            {
+                "recipeId": "麦烘蛋糕",
+                "appliance": "oven",
+                "portions": -1
+            }
+        ]
+    })";
+    const auto parsed = petit::parse_cooking_plan(kotlin_json);
+    EXPECT_TRUE(parsed.ok());
+    EXPECT_EQ(parsed.value.entries.size(), std::size_t{2});
+    EXPECT_EQ(parsed.value.entries[0].recipe_id, std::string("和煦花果茶"));
+    EXPECT_EQ(parsed.value.entries[0].target_count, 3);
+    EXPECT_EQ(parsed.value.entries[0].slot_materials.size(), std::size_t{2});
+    EXPECT_EQ(parsed.value.entries[0].follow_previous, std::vector<int>({1}));
+    EXPECT_TRUE(parsed.value.entries[1].unlimited);
+    EXPECT_EQ(parsed.value.entries[1].recipe_name, std::string("麦烘蛋糕"));
+    EXPECT_TRUE(parsed.value.crab_guard_enabled);
+    EXPECT_TRUE(parsed.value.reserves.at("all_fish").is_keep_all(3));
+    EXPECT_EQ(parsed.value.reserves.at("all_fish").kept(2), 2);
+    EXPECT_EQ(parsed.value.ingredient_groups.size(), std::size_t{1});
+
+    // 2. 向后兼容旧 `pot:id:rounds` 紧凑串
+    const auto legacy = petit::parse_cooking_plan("pot:和煦花果茶:3,oven:麦烘蛋糕:2");
+    EXPECT_TRUE(legacy.ok());
+    EXPECT_EQ(legacy.value.entries.size(), std::size_t{2});
+    EXPECT_EQ(legacy.value.entries[0].appliance, std::string("pot"));
+    EXPECT_EQ(legacy.value.entries[0].recipe_name, std::string("和煦花果茶"));
+    EXPECT_EQ(legacy.value.entries[0].target_count, 3);
+    EXPECT_EQ(legacy.value.entries[1].appliance, std::string("oven"));
+    EXPECT_EQ(legacy.value.entries[1].target_count, 2);
+
+    // 3. 畸形 JSON 必须 fail-closed，绝不降级成紧凑串
+    const auto malformed = petit::parse_cooking_plan("{broken json");
+    EXPECT_FALSE(malformed.ok());
+}
+
+PETIT_TEST(P101_ActionRoutingAndZeroOutputAndMaxRoundsStop) {
+    // 1. 路由验证：非空 cooking_plan 必须路由到 run_cooking_plan；空 cooking_plan 直调 run_auto_cook_task
+    PlanFakeClock clock;
+    PlanFakeTouch touch_backend;
+    petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    PlanFakeScreen screen;
+    screen.menu_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 25);
+    screen.cooking_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 25);
+    PlanFakeOcr ocr;
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &screen;
+    ctx.touch = &touch_guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.ocr = &ocr;
+
+    // 1a. 非空合法计划 + plan_fallback_to_selected=false，但菜谱不在列表中 -> 命中 run_cooking_plan 返回 recipe_not_found
+    const std::string route_param = R"({
+        "cooking_plan": "{\"version\":1,\"entries\":[{\"recipe_id\":\"番茄炒蛋\",\"recipe_name\":\"番茄炒蛋\",\"appliance\":\"pot\",\"target_count\":2}]}",
+        "plan_fallback_to_selected": false
+    })";
+    const auto routed = petit::run_auto_cooking_action(ctx, route_param);
+    EXPECT_TRUE(routed.used_plan_runner);
+    EXPECT_FALSE(routed.ok);
+    EXPECT_EQ(routed.stop_reason, std::string("recipe_not_found"));
+
+    // 1b. 非法 JSON 计划 -> fail-closed
+    const auto bad_route = petit::run_auto_cooking_action(ctx, R"({"cooking_plan": "{invalid"})");
+    EXPECT_TRUE(bad_route.used_plan_runner);
+    EXPECT_FALSE(bad_route.ok);
+    EXPECT_EQ(bad_route.stop_reason, std::string("invalid_cooking_plan"));
+
+    // 1c. 空 cooking_plan -> 直调 run_auto_cook_task（未注入模板时返回 missing_templates）
+    const auto empty_route = petit::run_auto_cooking_action(ctx, R"({"cooking_plan": ""})");
+    EXPECT_FALSE(empty_route.used_plan_runner);
+    EXPECT_FALSE(empty_route.ok);
+    EXPECT_EQ(empty_route.stop_reason, std::string("missing_templates"));
+
+    // 2. 0 产出绝不递增 cooked_counts，并记失败中止
+    ocr.list_boxes = {petit::OcrHit{"番茄炒蛋", petit::Rect{100, 180, 120, 30}, 0.98}};
+    petit::CookingPlanSpec zero_spec{};
+    zero_spec.fallback_to_selected = false;
+    zero_spec.entries.push_back(petit::CookingPlanEntry{
+        "tomato_egg", "番茄炒蛋", "pot", "simple", 3, false, true, false, {{"番茄", 2}}, {}, {}
+    });
+    petit::AutoCookTaskConfig zero_cfg{};
+    zero_cfg.settle_s = 0.0;
+    zero_cfg.double_check_s = 0.0;
+    zero_cfg.poll_s = 0.01;
+    // 无模板的 vision 会令 run_auto_cook_task 返回 0 产出 (missing_templates)
+    petit::MobileCookingVision empty_vision{};
+    const auto zero_res = petit::run_cooking_plan(ctx, zero_spec, zero_cfg, &empty_vision);
+    EXPECT_FALSE(zero_res.ok);
+    EXPECT_EQ(zero_res.recipes_attempted, 1);
+    EXPECT_EQ(zero_res.dishes_completed, 0);
+    EXPECT_TRUE(zero_res.cooked_counts.empty());
+    EXPECT_TRUE(zero_res.consumed_ingredients.empty());
+    EXPECT_EQ(zero_res.stop_reason, std::string("missing_templates"));
+
+    // 3. 完整端到端 max_rounds 停机 + 清空 base_cfg.recipe + 覆盖 use_custom_rounds 校验
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+    petit::MobileCookingVision real_vision{};
+    const auto loaded = real_vision.load_from_resolver(resolver);
+    EXPECT_TRUE(loaded.ok());
+    EXPECT_TRUE(real_vision.auto_cook_ready());
+
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(start_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    EXPECT_TRUE(start_img.ok());
+
+    petit::Image menu(1280, 720, petit::PixelFormat::BGR24, 28);
+    const int btn_x = 1052;
+    const int btn_y = 632;
+    blit_bgr_image(menu, start_img.value, btn_x, btn_y);
+    draw_white_cook_slot(menu, 1194.5, 316.5);
+    draw_white_cook_slot(menu, 1194.5, 423.5);
+
+    screen.menu_frame = menu;
+    screen.cooking_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 18); // 离开烹饪主界面模拟烹饪动画
+    touch_backend.clicks.clear();
+    touch_backend.start_btn_clicks = 0;
+    touch_backend.start_btn_box = petit::Rect{btn_x, btn_y, start_img.value.width(), start_img.value.height()};
+    touch_backend.on_start_click = [&]() { screen.cooking_frames_left = 2; };
+
+    petit::AutoCookTaskConfig base_cfg{};
+    base_cfg.auto_max_batch = false;
+    base_cfg.use_custom_rounds = true;  // 故意开启，验证 step_cfg.use_custom_rounds=false 覆盖
+    base_cfg.custom_rounds = 50;
+    base_cfg.max_rounds = 99;
+    base_cfg.recipe = "绝不应该被重选的旧菜"; // 故意设置，验证 step_cfg.recipe.clear()
+    base_cfg.settle_s = 0.0;
+    base_cfg.double_check_s = 0.0;
+    base_cfg.poll_s = 0.01;
+    base_cfg.stage2_poll_s = 0.01;
+    base_cfg.start_wait_s = 0.5;
+    base_cfg.post_click_timeout_s = 2.0;
+    base_cfg.round_clear_timeout_s = 5.0;
+
+    petit::CookingPlanSpec two_round_spec{};
+    two_round_spec.fallback_to_selected = false;
+    two_round_spec.entries.push_back(petit::CookingPlanEntry{
+        "tomato_egg", "番茄炒蛋", "pot", "simple", 2, false, true, false, {{"番茄", 2}}, {}, {}
+    });
+
+    const auto plan_res = petit::run_cooking_plan(ctx, two_round_spec, base_cfg, &real_vision);
+    EXPECT_TRUE(plan_res.ok);
+    EXPECT_EQ(plan_res.stop_reason, std::string("plan_completed"));
+    EXPECT_EQ(plan_res.recipes_attempted, 1);
+    EXPECT_EQ(plan_res.dishes_completed, 2);
+    EXPECT_EQ(touch_backend.start_btn_clicks, 2);
+    EXPECT_EQ(plan_res.cooked_counts.at("tomato_egg"), 2);
+    EXPECT_EQ(plan_res.consumed_ingredients.at("番茄"), 4);
+}
+
+PETIT_TEST(Wave4B_FishReservesGroupsCrabGuardAndStarredWriteback) {
+    // 1. #1494 多鱼分星级保留策略（all_fish 3★=-1 全部保留，2★留 3；单鱼 1★留 2，2★留 1 -> 合并后 1★留 2、2★留 3、3★禁用）
+    petit::IngredientReserve own{};
+    own.keep = {0, 2, 1, 0};
+    petit::IngredientReserve all_fish{};
+    all_fish.keep = {0, 0, 3, petit::kCookKeepAll};
+
+    const auto fish_merged = petit::merge_fish_reserve(own, all_fish, true);
+    EXPECT_TRUE(fish_merged.is_keep_all(3));
+    EXPECT_FALSE(fish_merged.allows(3, 3));
+    EXPECT_EQ(fish_merged.kept(2), 3);
+    EXPECT_EQ(fish_merged.kept(1), 2);
+
+    const auto non_fish_merged = petit::merge_fish_reserve(own, all_fish, false);
+    EXPECT_FALSE(non_fish_merged.is_keep_all(3));
+    EXPECT_EQ(non_fish_merged.kept(2), 1);
+
+    const auto budget = petit::evaluate_ingredient_stock(
+        {{1, 0, 5}, {2, 0, 4}, {3, 0, 20}}, 1, 3, fish_merged);
+    EXPECT_TRUE(budget.problem.empty());
+    EXPECT_EQ(budget.usable, 4); // 1★: 5-2=3, 2★: 4-3=1, 3★: excluded => 4
+
+    // 2. #1446 食材分组展开与去重（保留紧束 max_stars）
+    std::map<std::string, petit::IngredientGroupDef> custom_groups;
+    custom_groups["u-fish"] = {"u-fish", "便宜鱼", {{"41002", 2}, {"41003", std::nullopt}}};
+    std::map<std::string, std::vector<std::string>> presets;
+    presets["freshwater_fish"] = {"41002", "41004"};
+    const auto expanded = petit::expand_slot_materials(
+        {"group:u-fish", "group:freshwater_fish", "41005"}, custom_groups, presets);
+    EXPECT_EQ(expanded.size(), std::size_t{4});
+    EXPECT_EQ(expanded[0].material_id, std::string("41002"));
+    EXPECT_TRUE(expanded[0].max_stars.has_value() && *expanded[0].max_stars == 2);
+    EXPECT_EQ(expanded[2].material_id, std::string("41004"));
+    EXPECT_EQ(expanded[3].material_id, std::string("41005"));
+
+    // 3. #1601 螃蟹防误烧护栏与库存扫描抗遮挡
+    EXPECT_TRUE(petit::is_crab_material_token("crab"));
+    EXPECT_TRUE(petit::is_crab_material_token("梭子蟹"));
+    EXPECT_TRUE(petit::is_crab_material_token("43065"));
+    EXPECT_FALSE(petit::is_crab_material_token("草鱼"));
+    // 泛用槽位开启护栏 -> 拦截螃蟹；显式蟹槽 -> 放行；榨汁机 -> 永禁
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_slot("梭子蟹", "pot", true, false, true));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_slot("梭子蟹", "pot", true, true, true));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_slot("梭子蟹", "pot", true, false, false));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_slot("梭子蟹", "juicer", true, true, false));
+    EXPECT_TRUE(petit::is_crab_occluded_disc_present({0.78, 0.05}));
+    EXPECT_FALSE(petit::is_crab_occluded_disc_present({0.55, 0.05}));
+    EXPECT_TRUE(petit::classify_quantity_digit_ink(3, 90, 60) == petit::QuantityDigitCheck::NoDigit);
+    EXPECT_TRUE(petit::classify_quantity_digit_ink(3, 30, 20) == petit::QuantityDigitCheck::Uncertain);
+    EXPECT_TRUE(petit::classify_quantity_digit_ink(6, 10, 10) == petit::QuantityDigitCheck::HasDigit);
+    EXPECT_TRUE(petit::can_tolerate_single_scan_conflict(true, 1, 6));
+    EXPECT_FALSE(petit::can_tolerate_single_scan_conflict(true, 2, 6));
+
+    // 4. #1492 / #1516 增量星级盘点与烹后库存扣减写回
+    petit::StarredInventoryRecord rec{};
+    rec.partial_coverage = true;
+    std::string err;
+    EXPECT_TRUE(petit::merge_inventory_levels(rec, {{"41002", {{1, 5}, {2, 0}}}}, &err));
+    EXPECT_TRUE(petit::is_inventory_level_verified(rec, "41002", 1));
+    EXPECT_TRUE(petit::is_inventory_level_verified(rec, "41002", 2));
+    EXPECT_FALSE(petit::is_inventory_level_verified(rec, "41002", 3)); // 3★ 未盘点 != 确认 0
+    const auto deducted = petit::consume_starred_inventory(rec, {{"41002", {{1, 2}, {3, 4}}}});
+    EXPECT_EQ(deducted.at("41002"), 2); // 仅扣减已核实的 1★，未读的 3★ 不扣减
+    EXPECT_EQ(rec.items.at("41002")[0], 3);
+    EXPECT_EQ(rec.items.at("41002")[2], 0);
 }
 
 } // namespace
