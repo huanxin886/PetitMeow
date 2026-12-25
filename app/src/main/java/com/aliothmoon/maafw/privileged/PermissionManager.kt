@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.runner.XiaomiAdbInput
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.util.ColorOsPermissionMonitor
 import com.aliothmoon.maafw.util.AbiCompatibility
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -422,6 +423,7 @@ class PermissionManager internal constructor(
      * 用特权身份给自己授权，返回特权进程报回的已授位；特权进程不在线返回 null。
      */
     private suspend fun grantViaPrivileged(requested: Int): Int? {
+        logColorOsPermissionMonitorStatus()
         val granted = withContext(MaaDispatchers.IO) {
             runCatching {
                 servicePort.serviceOrNull()?.grantPermissions(
@@ -440,6 +442,27 @@ class PermissionManager internal constructor(
         }
         refresh()
         return granted
+    }
+
+    /** ColorOS 权限监控开启时会拦截 shell 授权限与 AppOps，代授前仅记本地英文诊断日志便于排查 */
+    private suspend fun logColorOsPermissionMonitorStatus() {
+        val monitor = ColorOsPermissionMonitorProbe.detect(
+            backend = accessPort.state.value.configuredBackend,
+        )
+        if (monitor.source == ColorOsPermissionMonitor.Source.NON_COLOROS) return
+        if (monitor.isRestricted) {
+            Timber.w(
+                "ColorOS permission monitor is enabled; shell permission grant and AppOps may be blocked (source=%s, prop=%s)",
+                monitor.source,
+                monitor.rawProp,
+            )
+        } else {
+            Timber.i(
+                "ColorOS permission monitor check passed (source=%s, prop=%s)",
+                monitor.source,
+                monitor.rawProp,
+            )
+        }
     }
 
     override suspend fun requestRemoteAccess(): Boolean {

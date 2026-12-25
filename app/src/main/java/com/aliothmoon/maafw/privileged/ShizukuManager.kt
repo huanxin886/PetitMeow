@@ -24,6 +24,7 @@ object ShizukuManager : RemoteAccessPermissionBackend {
         fun pingBinder(): Boolean
         fun getUid(): Int
         fun checkSelfPermission(): Int
+        fun checkRemotePermission(permission: String): Int = PackageManager.PERMISSION_GRANTED
         fun isPreV11(): Boolean
         fun requestPermission(requestCode: Int)
         fun addRequestPermissionResultListener(listener: Shizuku.OnRequestPermissionResultListener)
@@ -40,6 +41,7 @@ object ShizukuManager : RemoteAccessPermissionBackend {
         override fun pingBinder(): Boolean = Shizuku.pingBinder()
         override fun getUid(): Int = Shizuku.getUid()
         override fun checkSelfPermission(): Int = Shizuku.checkSelfPermission()
+        override fun checkRemotePermission(permission: String): Int = Shizuku.checkRemotePermission(permission)
         override fun isPreV11(): Boolean = Shizuku.isPreV11()
         override fun requestPermission(requestCode: Int) = Shizuku.requestPermission(requestCode)
         override fun addRequestPermissionResultListener(listener: Shizuku.OnRequestPermissionResultListener) =
@@ -116,6 +118,20 @@ object ShizukuManager : RemoteAccessPermissionBackend {
         } catch (e: Exception) {
             Timber.w(e, "Shizuku.getUid failed")
             null
+        }
+    }
+
+    /** ColorOS 等 ROM 开启权限监控时会拦截 shell 的 GRANT_RUNTIME_PERMISSIONS；Root 或异常按未受限处理 */
+    fun isGrantRuntimePermissionsDenied(): Boolean {
+        if (!isGranted()) return false
+        val uid = serverUid() ?: return false
+        if (uid == 0) return false
+        return try {
+            bridge.checkRemotePermission("android.permission.GRANT_RUNTIME_PERMISSIONS") ==
+                PackageManager.PERMISSION_DENIED
+        } catch (e: Exception) {
+            Timber.w(e, "Shizuku.checkRemotePermission failed")
+            false
         }
     }
 

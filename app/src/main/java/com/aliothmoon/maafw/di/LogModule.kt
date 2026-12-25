@@ -76,7 +76,13 @@ val logModule = module {
             appSessionId = ServiceBootLogger.appSessionId,
         )
     }
-    single { ProcessExitRecorder(androidContext(), get<PrivilegedServicePort>()) }
+    single {
+        ProcessExitRecorder(
+            context = androidContext(),
+            servicePort = get<PrivilegedServicePort>(),
+            crashDir = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
+        )
+    }
     single {
         ProcessForensics(
             servicePort = get(),
