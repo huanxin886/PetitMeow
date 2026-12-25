@@ -174,6 +174,7 @@ class FloatingMinimapController(
 
     private val _state = MutableStateFlow(FloatingMinimapState())
     private val panoCacheTracker = PanoCacheTracker(maxSidePx = FLOATING_PANO_MAX_SIDE_PX)
+    private var resolveJob: Job? = null
     private var pollJob: Job? = null
     private var screenStateReceiver: BroadcastReceiver? = null
     private var loadGeneration = 0L
@@ -183,11 +184,13 @@ class FloatingMinimapController(
 
     /**
      * 安全开启浮窗小地图。不满足虚拟屏隔离条件或缺少悬浮窗权限时立即关闭残留窗口并返回 `false`。
+     * 未显式指定合法 [islandId] 时改为后台 IO 协程扫描岛屿目录，避免主线程同步解析全部岛屿 JSON。
      */
     fun show(
         islandId: String?,
         backendMode: String,
         activeVirtualDisplayId: Int,
+        onNoCachedIsland: () -> Unit = {},
     ): Boolean {
         if (!canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)) {
             Timber.w(
@@ -203,14 +206,36 @@ class FloatingMinimapController(
             dismiss()
             return false
         }
-        val targetId = islandId?.takeIf { IslandMapRepository.isSafeIslandId(it) }
-            ?: repository.listIslands().firstOrNull()?.islandId
-        if (targetId == null) {
-            Timber.w("Refusing floating minimap: no cached island available")
-            dismiss()
-            return false
+        resolveJob?.cancel()
+        resolveJob = null
+        val explicitId = islandId?.takeIf { IslandMapRepository.isSafeIslandId(it) }
+        if (explicitId != null) {
+            presentIsland(explicitId)
+            return true
         }
 
+        val capturedGen = ++loadGeneration
+        resolveJob = scope.launch {
+            val targetId = withContext(Dispatchers.IO) {
+                repository.listIslands().firstOrNull()?.islandId
+            }
+            if (capturedGen != loadGeneration) return@launch
+            if (!canEnableFloatingMinimap(backendMode, activeVirtualDisplayId) || !Settings.canDrawOverlays(context)) {
+                dismiss()
+                return@launch
+            }
+            if (targetId == null) {
+                Timber.w("Refusing floating minimap: no cached island available")
+                dismiss()
+                onNoCachedIsland()
+                return@launch
+            }
+            presentIsland(targetId)
+        }
+        return true
+    }
+
+    private fun presentIsland(targetId: String) {
         loadGeneration++
         panoCacheTracker.reset()
         watermarkReady = false
@@ -232,18 +257,23 @@ class FloatingMinimapController(
         _isShowing.value = true
         loadIslandAsync(targetId)
         startPolling()
-        return true
     }
 
     fun show(
         islandId: String?,
         backend: RemoteBackend,
         activeVirtualDisplayId: Int,
-    ): Boolean = show(islandId, PetitAgentEnv.backendModeValue(backend), activeVirtualDisplayId)
+        onNoCachedIsland: () -> Unit = {},
+    ): Boolean = show(
+        islandId = islandId,
+        backendMode = PetitAgentEnv.backendModeValue(backend),
+        activeVirtualDisplayId = activeVirtualDisplayId,
+        onNoCachedIsland = onNoCachedIsland,
+    )
 
     /** 后端或虚拟屏状态变化时调用；一旦不再满足隔离条件立即强制撤窗。 */
     fun enforceIsolation(backendMode: String, activeVirtualDisplayId: Int) {
-        if (_isShowing.value && !canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)) {
+        if ((_isShowing.value || resolveJob?.isActive == true) && !canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)) {
             Timber.i("Dismissing floating minimap due to backend/display isolation change")
             dismiss()
         }
@@ -251,6 +281,8 @@ class FloatingMinimapController(
 
     /** 关闭并卸载小地图相关浮窗（不影响 [OverlayController] 的其他标签）。 */
     fun dismiss() {
+        resolveJob?.cancel()
+        resolveJob = null
         stopPolling()
         unregisterScreenStateReceiver()
         loadGeneration++

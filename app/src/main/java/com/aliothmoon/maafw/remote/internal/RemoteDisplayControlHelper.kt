@@ -143,6 +143,9 @@ internal object RemoteDisplayControlHelper {
             runCatching { MaafwLogRetention.prune(shellLogDir, piLogs) }
                 .onSuccess { if (it > 0) Ln.i("$TAG: pruned $it old maafw log backups") }
                 .onFailure { Ln.w("$TAG: prune maafw log backups failed: ${it.message}") }
+            runCatching { MaafwLogRetention.pruneOnErrorScreenshots(shellLogDir, piLogs) }
+                .onSuccess { if (it > 0) Ln.i("$TAG: pruned $it old on_error screenshots") }
+                .onFailure { Ln.w("$TAG: prune on_error screenshots failed: ${it.message}") }
         }.apply { name = "maafw-log-prune"; isDaemon = true }.start()
     }
 

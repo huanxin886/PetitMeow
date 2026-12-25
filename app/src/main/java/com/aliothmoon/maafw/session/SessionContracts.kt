@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.session
 
 import android.view.Surface
+import androidx.compose.runtime.Immutable
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.R
@@ -42,6 +43,7 @@ import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 
 /** 跨页工作会话聚合态；Activity 作用域单实例，UI 只读 */
+@Immutable
 data class SessionUiState(
     val projectState: ProjectState = ProjectState.Loading,
     /** PI 解包，排在 projectState 之前：解包不完成就没有 PI 可加载 */

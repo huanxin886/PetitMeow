@@ -53,6 +53,7 @@ fun WallpaperHost(
     image: ImageBitmap?,
     settings: WallpaperSettings,
     parallax: () -> Float,
+    suppressBaseBackdrop: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val base = MaterialTheme.colorScheme
@@ -73,7 +74,9 @@ fun WallpaperHost(
     // 半透明卡片底下的投影会从卡面透出来一团灰，有背景时一律压平，靠描边分层
     val style = MaaTheme.style.let { if (image != null) it.copy(cardElevation = 0.dp) else it }
     Box(Modifier.fillMaxSize()) {
-        backdrop?.invoke()
+        if (!suppressBaseBackdrop) {
+            backdrop?.invoke()
+        }
         CompositionLocalProvider(
             LocalWallpaperBackdrop provides backdrop,
             LocalMaaStyleTokens provides style,

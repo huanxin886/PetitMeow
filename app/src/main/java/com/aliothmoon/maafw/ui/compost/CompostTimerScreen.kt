@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 配肥箱倒计时独立路由常量（解耦主壳导航，便于协调者无冲突挂接）。 */
 object CompostTimerRoutes {
@@ -113,7 +116,10 @@ fun CompostTimerScreen(
             val baseDir = AppPaths.storageLayoutOrNull()?.externalRoot
                 ?: context.getExternalFilesDir(null)
                 ?: context.filesDir
-            CompostTimerStore(File(baseDir, CompostTimerStore.DIR_NAME))
+            CompostTimerStore(
+                storageDir = File(baseDir, CompostTimerStore.DIR_NAME),
+                deferInitialLoad = true,
+            )
         }
     }
     val resolvedNotifier = remember(notifier, context) {
@@ -131,6 +137,14 @@ fun CompostTimerScreen(
             }
         },
     )
+    LaunchedEffect(resolvedStore, vm) {
+        if (!resolvedStore.isLoaded) {
+            withContext(Dispatchers.IO) {
+                resolvedStore.ensureLoaded()
+            }
+            vm.checkDueSlots()
+        }
+    }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }

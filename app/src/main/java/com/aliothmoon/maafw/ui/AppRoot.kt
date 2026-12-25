@@ -419,8 +419,22 @@ fun AppRoot(
                         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
                     },
             ) {
-                // 主 tab 与二级页面共用一张背景；弹窗另开窗口，在这层之外，配色仍是不透明的
-                WallpaperHost(image = wallpaperImage, settings = wallpaperSettings, parallax = wallpaperParallax) {
+                // 主 tab 与二级页面共用一张背景；二级页完全覆盖后延迟隐藏底层主 tab 背景，避免双层全屏 GPU blur 叠加
+                var suppressBaseBackdrop by remember { mutableStateOf(false) }
+                LaunchedEffect(onSubPage) {
+                    if (onSubPage) {
+                        delay(280L)
+                        suppressBaseBackdrop = true
+                    } else {
+                        suppressBaseBackdrop = false
+                    }
+                }
+                WallpaperHost(
+                    image = wallpaperImage,
+                    settings = wallpaperSettings,
+                    parallax = wallpaperParallax,
+                    suppressBaseBackdrop = suppressBaseBackdrop,
+                ) {
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
                         containerColor = MaterialTheme.colorScheme.background,
@@ -431,15 +445,10 @@ fun AppRoot(
                             )
                         },
                     ) { padding ->
-                        // 首帧保持 1 不拖慢冷启动；350ms 后常驻全部 4 个主 tab，消除跨页（如首页↔设置）切页现组合掉帧
-                        var beyondPageCount by remember { mutableIntStateOf(1) }
-                        LaunchedEffect(Unit) {
-                            delay(350L)
-                            beyondPageCount = (TopDestination.entries.size - 1).coerceAtLeast(1)
-                        }
+                        // 仅预缓存 1 个相邻主 tab，避免 4 个重型主页常驻内存并随全局状态同步重组掉帧
                         HorizontalPager(
                             state = pagerState,
-                            beyondViewportPageCount = beyondPageCount,
+                            beyondViewportPageCount = 1,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding)

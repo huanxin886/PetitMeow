@@ -218,4 +218,40 @@ class CompostTimerStoreAndViewModelTest {
         assertEquals(1, vm.clearAllReady())
         assertTrue(vm.uiState.value.activeSlots.isEmpty())
     }
+
+    @Test
+    fun deferInitialLoadSkipsConstructorDiskReadAndProtectsPersistedSlotsOnEarlyWrite() {
+        val dir = tempDir("compost_deferred_load")
+        val nowMs = 1_800_000_000_000L
+        val seed = CompostTimerStore(storageDir = dir, clock = { nowMs })
+        val firstBatch = seed.startSlotBatch(slotIndex = 1, bags = 50, label = "Seed Bin", nowMs = nowMs)!!
+
+        // 1. deferInitialLoad = true：构造阶段不读盘，isLoaded = false，claimDueSlots 不触发主线程同步 I/O
+        val deferred = CompostTimerStore(storageDir = dir, clock = { nowMs }, deferInitialLoad = true)
+        assertFalse(deferred.isLoaded)
+        assertTrue(deferred.snapshot().activeSlots.isEmpty())
+        assertTrue(deferred.claimDueSlots(firstBatch.dueAtMs + 60_000L).isEmpty())
+        assertFalse(deferred.isLoaded)
+
+        // 2. 显式 ensureLoaded() 后完整恢复磁盘状态
+        deferred.ensureLoaded()
+        assertTrue(deferred.isLoaded)
+        assertEquals(firstBatch.id, deferred.snapshot().slotByIndex(1)?.id)
+        assertEquals("Seed Bin", deferred.snapshot().slotByIndex(1)?.label)
+
+        // 3. 若异步首载尚未完成前用户就触发写操作，先自动补读磁盘再写入，绝不覆写丢弃既有槽位
+        val earlyWriter = CompostTimerStore(storageDir = dir, clock = { nowMs + 1_000L }, deferInitialLoad = true)
+        assertFalse(earlyWriter.isLoaded)
+        val secondBatch = earlyWriter.startSlotBatch(
+            slotIndex = 2,
+            bags = 10,
+            label = "Second Bin",
+            nowMs = nowMs + 1_000L,
+        )
+        assertNotNull(secondBatch)
+        assertTrue(earlyWriter.isLoaded)
+        assertEquals(2, earlyWriter.snapshot().activeSlots.size)
+        assertEquals(firstBatch.id, earlyWriter.snapshot().slotByIndex(1)?.id)
+        assertEquals(secondBatch!!.id, earlyWriter.snapshot().slotByIndex(2)?.id)
+    }
 }

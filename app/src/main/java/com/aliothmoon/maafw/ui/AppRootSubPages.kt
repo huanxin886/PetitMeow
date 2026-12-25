@@ -277,7 +277,7 @@ internal fun NavGraphBuilder.registerAppSubPages(
         val app = LocalContext.current.applicationContext as? MaaFwApp
         RecipeWorkbenchScreen(
             onBack = { navController.popBackStack() },
-            backpackStore = app?.getOrCreateCookingBackpackStore(),
+            backpackStore = app?.getOrCreateCookingBackpackStore(deferInitialLoad = true),
         )
     }
     subPage(Routes.COMPOST_TIMER) {
