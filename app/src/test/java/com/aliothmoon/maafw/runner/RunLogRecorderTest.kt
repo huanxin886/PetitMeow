@@ -737,6 +737,50 @@ class RunLogRecorderTest {
         }
     }
 
+    @Test
+    fun `event-driven disk flush does zero work when idle, coalesces normal lines at 350ms, and flushes errors immediately`() =
+        runTest(dispatcher) {
+            val runner = RecordingEventRunnerPort()
+            val recorder = recorder(runner)
+
+            recorder.begin(planOf("钓鱼"), ID)
+            // 1. 无新日志推进 60s：仅含 Header，零额外落盘
+            testScheduler.advanceTimeBy(60_000L)
+            testScheduler.runCurrent()
+            assertEquals(1, sessionRecords().size)
+            assertTrue(sessionRecords().single() is RunSessionRecord.Header)
+
+            // 2. 常规日志在 350ms 合并窗内暂不刷盘，满 350ms 后一次性批量刷盘
+            runner.emit(RunnerEvent.Log("info-1"))
+            runner.emit(RunnerEvent.Log("info-2"))
+            runner.emit(RunnerEvent.Log("info-3"))
+            testScheduler.advanceTimeBy(200L)
+            testScheduler.runCurrent()
+            assertEquals(emptyList<String>(), sessionRecords().lineTexts())
+
+            testScheduler.advanceTimeBy(RunLogRecorder.DISK_FLUSH_INTERVAL_MS - 200L)
+            testScheduler.runCurrent()
+            assertEquals(listOf("info-1", "info-2", "info-3"), sessionRecords().lineTexts())
+
+            // 3. 错误行立即打断合并窗刷盘，绝不等 350ms
+            runner.emit(RunnerEvent.Log("info-before-error"))
+            recorder.error(ID, UiText.Verbatim("fatal-error-now"))
+            testScheduler.runCurrent()
+            assertEquals(
+                listOf("info-1", "info-2", "info-3", "info-before-error", "fatal-error-now"),
+                sessionRecords().lineTexts(),
+            )
+
+            // 4. 停止时立即补刷余量与 Footer
+            runner.emit(RunnerEvent.Log("tail-before-end"))
+            recorder.finish(runner)
+            assertEquals(
+                listOf("info-1", "info-2", "info-3", "info-before-error", "fatal-error-now", "tail-before-end"),
+                sessionRecords().lineTexts(),
+            )
+            assertTrue(sessionRecords().last() is RunSessionRecord.Footer)
+        }
+
     private fun planOf(vararg taskNames: String) = RunPlan(
         projectName = "demo",
         projectVersion = "1",

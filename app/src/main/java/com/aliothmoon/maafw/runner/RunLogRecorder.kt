@@ -121,6 +121,10 @@ class RunLogRecorder(
         initialTraceContext: TraceContext,
     ) {
         val pending = ConcurrentLinkedQueue<RunSessionRecord.Line>()
+        /** 信号驱动落盘通道：无新日志时彻底挂起零定时唤醒 */
+        val diskDirty = Channel<Unit>(Channel.CONFLATED)
+        /** 错误行即时刷盘通道：立即打断 350ms 合并窗，防止异常崩溃丢尾日志 */
+        val urgentFlush = Channel<Unit>(Channel.CONFLATED)
         val drained = CompletableDeferred<Unit>()
         var flushLoop: Job? = null
         @Volatile
@@ -290,9 +294,17 @@ class RunLogRecorder(
         )
 
         if (writer == null) return
+        // 事件驱动合并落盘：无新日志永久挂起零唤醒；常规日志合并 350ms 批量刷盘；错误行立即打断合并窗刷盘
         session.flushLoop = scope.launch(MaaDispatchers.IO) {
             while (isActive) {
-                delay(FLUSH_INTERVAL_MS)
+                session.diskDirty.receive()
+                if (session.urgentFlush.tryReceive().isFailure) {
+                    withTimeoutOrNull(DISK_FLUSH_INTERVAL_MS) {
+                        session.urgentFlush.receive()
+                    }
+                }
+                // 吞掉合并窗内叠加的脏信号，避免紧接着空跑一轮
+                session.diskDirty.tryReceive()
                 flushPending(session)
             }
         }
@@ -342,6 +354,8 @@ class RunLogRecorder(
 
         sessions.remove(executionId)
         session.flushLoop?.cancel()
+        session.diskDirty.close()
+        session.urgentFlush.close()
         val writer = session.writer ?: return
         runCatching {
             fileLock.withLock {
@@ -1039,6 +1053,10 @@ class RunLogRecorder(
                 opStage = metadata.opStage ?: ctx.opStage,
             ),
         )
+        if (entry.kind == RunLogKind.Error) {
+            session.urgentFlush.trySend(Unit)
+        }
+        session.diskDirty.trySend(Unit)
     }
 
     private fun markLocalStorageDegraded(reason: String) {
@@ -1119,9 +1137,12 @@ class RunLogRecorder(
     private fun formatWallTime(epochMs: Long): String =
         OffsetDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault()).toString()
 
-    private companion object {
-        /** 与 MaaMeow 的 `LOG_FLUSH_INTERVAL_MS` 同值：够把一串突发攒成一次写 */
+    internal companion object {
+        /** UI 列表合并发布节拍（仍由 uiDirty 信号驱动，保持界面流畅） */
         const val FLUSH_INTERVAL_MS = 75L
+
+        /** 磁盘落盘事件合并窗口（250-500ms 区间取 350ms，减少刷盘唤醒；错误与停机立即刷盘） */
+        const val DISK_FLUSH_INTERVAL_MS = 350L
 
         /** 要盖过 focus `{image}` 取帧的 3s 超时：marker 排在那条 focus 后面 */
         const val DRAIN_TIMEOUT_MS = 5_000L

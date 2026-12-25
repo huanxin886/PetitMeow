@@ -26,8 +26,9 @@ object StaleFrameGuard {
 
     private const val TICK_MS = 500L
 
-    /** pidof 要 fork 一个进程，而静止界面会一直停在「帧停了、屏上有任务」这一支上 */
-    private const val LIVENESS_INTERVAL_MS = 1_000L
+    /** 进程探活指数退避区间：首检与死亡复核保持 1s 快速响应，静止存活期逐步退避至 15s 降杂波 */
+    internal const val LIVENESS_INITIAL_INTERVAL_MS = 1_000L
+    internal const val LIVENESS_MAX_INTERVAL_MS = 15_000L
 
     /** 实测退场动画的帧在强杀返回后 250ms 内还会来 */
     private const val SETTLE_QUIET_MS = 500L
@@ -42,7 +43,11 @@ object StaleFrameGuard {
     )
 
     private var job: Job? = null
-    private var livenessCheckedMs = 0L
+    private val livenessBackoff = LivenessProbeBackoff(
+        initialIntervalMs = LIVENESS_INITIAL_INTERVAL_MS,
+        maxIntervalMs = LIVENESS_MAX_INTERVAL_MS,
+    )
+    private var lastObservedFrameCount = -1L
     // 单调会话令牌：防止旧协程异步取消的 finally 覆写新会话的 guardActive 或写入过期裁决
     private val activeSessionSeq = AtomicLong(0L)
     private val lastAppLaunchElapsedMs = AtomicLong(0L)
@@ -147,7 +152,8 @@ object StaleFrameGuard {
             val detector = StaleFrameDetector()
             val triage = FrameHealthTriage(policy)
             val silentTouchDetector = SilentTouchLossDetector()
-            livenessCheckedMs = 0L
+            livenessBackoff.reset()
+            lastObservedFrameCount = -1L
             try {
                 while (isActive && activeSessionSeq.get() == sessionToken && checkRunActiveGuarded(isRunActive)) {
                     delay(TICK_MS)
@@ -242,6 +248,11 @@ object StaleFrameGuard {
 
         val metrics = readNativeHealthMetrics()
         val frameCount = metrics.producedFrameSeq
+        // 画面恢复推进时重置探活退避，保证下次真正停帧时仍能 1s 内快速首检
+        if (frameCount != lastObservedFrameCount) {
+            lastObservedFrameCount = frameCount
+            livenessBackoff.reset()
+        }
 
         // 1. 保留既有残影清理：游戏运行出帧期间不发任何 binder 进程探测
         if (detector.onTick(frameCount) { observe(displayId) } && NativeBridgeLib.blankFrame(frameCount)) {
@@ -364,9 +375,10 @@ object StaleFrameGuard {
 
     private fun observeProcessAlive(packageName: String): Boolean? {
         val now = SystemClock.elapsedRealtime()
-        if (now - livenessCheckedMs < LIVENESS_INTERVAL_MS) return null
-        livenessCheckedMs = now
-        return ProcessLiveness.probe(packageName) != ProcessLiveness.DEAD
+        if (!livenessBackoff.shouldProbe(now, packageName)) return null
+        val alive = ProcessLiveness.probe(packageName) != ProcessLiveness.DEAD
+        livenessBackoff.recordResult(now, packageName, alive)
+        return alive
     }
 
     /** 一轮开始时屏上已经空着就直接换：上一轮收尾后退出的应用，轮询要 1.5s 才认得出来 */
@@ -440,5 +452,50 @@ object StaleFrameGuard {
             return null
         }
         return false
+    }
+}
+
+/**
+ * 停帧进程探活指数退避状态机（纯 JVM 可测）：
+ * - 首检、切包、帧号恢复推进或检测到进程死亡时立即回到 [initialIntervalMs]（1s），不拖慢崩溃置黑；
+ * - 静止界面连续探测进程仍存活时按 1s -> 2s -> 4s -> 8s -> 15s 退避，大幅压低后台探活频率。
+ */
+internal class LivenessProbeBackoff(
+    private val initialIntervalMs: Long = StaleFrameGuard.LIVENESS_INITIAL_INTERVAL_MS,
+    private val maxIntervalMs: Long = StaleFrameGuard.LIVENESS_MAX_INTERVAL_MS,
+) {
+    private var lastCheckedMs: Long = 0L
+    private var hasChecked: Boolean = false
+    private var currentIntervalMs: Long = initialIntervalMs.coerceAtLeast(1L)
+    private var lastPackage: String? = null
+
+    fun currentIntervalMs(): Long = currentIntervalMs
+
+    fun reset() {
+        lastCheckedMs = 0L
+        hasChecked = false
+        currentIntervalMs = initialIntervalMs.coerceAtLeast(1L)
+        lastPackage = null
+    }
+
+    fun shouldProbe(nowMs: Long, packageName: String): Boolean {
+        if (!hasChecked || packageName != lastPackage) {
+            currentIntervalMs = initialIntervalMs.coerceAtLeast(1L)
+            return true
+        }
+        return (nowMs - lastCheckedMs) >= currentIntervalMs
+    }
+
+    fun recordResult(nowMs: Long, packageName: String, alive: Boolean) {
+        lastCheckedMs = nowMs
+        hasChecked = true
+        lastPackage = packageName
+        val floor = initialIntervalMs.coerceAtLeast(1L)
+        val ceil = maxIntervalMs.coerceAtLeast(floor)
+        currentIntervalMs = if (alive) {
+            (currentIntervalMs * 2L).coerceAtMost(ceil)
+        } else {
+            floor
+        }
     }
 }

@@ -13,19 +13,25 @@ enum class ProcessLiveness {
     companion object {
 
         /**
-         * 两路都说没有才算死。会 fork 一个 pidof，调用方自己限频
-         *
-         * pidof 只认与包名同名的进程，Activity 跑在 `包名:xxx` 或自定义进程名里时会把活着的应用报成死的，
-         * 所以它说死了还要过一遍进程表
+         * 优先走零 fork 的 ActivityManager 进程表判活；仅当目标不在可见进程表或进程表受限时，
+         * 才回退到 `pidof` 复核（防止别名子进程误报与权限受限误判）。
+         * 两路判活真值表与历史版本完全等价，但在应用正常存活时彻底消除 1Hz `fork pidof` 杂波。
          */
-        fun probe(packageName: String): ProcessLiveness {
-            val byPidof = pidof(packageName)
-            if (byPidof == ALIVE) return ALIVE
-            return when (listedInProcessTable(packageName)) {
-                true -> ALIVE
-                false -> byPidof
-                null -> UNKNOWN
-            }
+        fun probe(packageName: String): ProcessLiveness =
+            probe(
+                packageName = packageName,
+                checkProcessTable = ::listedInProcessTable,
+                checkPidof = ::pidof,
+            )
+
+        internal fun probe(
+            packageName: String,
+            checkProcessTable: (String) -> Boolean?,
+            checkPidof: (String) -> ProcessLiveness,
+        ): ProcessLiveness = when (checkProcessTable(packageName)) {
+            true -> ALIVE
+            false -> checkPidof(packageName)
+            null -> if (checkPidof(packageName) == ALIVE) ALIVE else UNKNOWN
         }
 
         /**
