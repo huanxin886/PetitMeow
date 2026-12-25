@@ -178,7 +178,8 @@ class SessionViewModelDeviceConfigWarningTest {
         val permissions = FakePermissionGateway()
         val runner = StubRunnerPort(
             scope = backgroundScope,
-            scenario = StubRunnerScenario(prepareDelayMillis = 60_000, taskDelayMillis = 60_000),
+            // 保持短于 RunLauncher.SETTLE_TIMEOUT_MS (60s)，避免与收尾超时在同一虚拟刻度竞态
+            scenario = StubRunnerScenario(prepareDelayMillis = 10_000, taskDelayMillis = 10_000),
         )
         val launcher = RunLauncher(
             projectRepository = project,
@@ -196,6 +197,7 @@ class SessionViewModelDeviceConfigWarningTest {
             scope = backgroundScope,
             journal = DiscardingRunJournal,
             renderText = { it.toString() },
+            releaseDispatcher = mainDispatcher,
         )
         val focusDispatcher = FocusDispatcher(
             projectRepository = project,

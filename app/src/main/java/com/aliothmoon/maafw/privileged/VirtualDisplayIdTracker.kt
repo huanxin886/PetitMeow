@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.privileged
 import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -55,6 +56,13 @@ class VirtualDisplayIdTracker(
     @Volatile
     private var job: Job? = null
 
+    private data class TrackerKey(
+        val continuousPolling: Boolean,
+        val backend: RemoteBackend,
+        val svcState: PrivilegedServiceState,
+        val phase: RunnerPhase?,
+    )
+
     /** 幂等启动单一轮询协调协程。 */
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -64,9 +72,15 @@ class VirtualDisplayIdTracker(
                 startupBackend,
                 servicePort.serviceState,
                 runnerPort.state.map { it.phase }.distinctUntilChanged(),
-            ) { continuousPolling, backend, svcState, _ ->
-                Triple(continuousPolling, backend, svcState)
-            }.distinctUntilChanged().collectLatest { (continuousPolling, backend, svcState) ->
+            ) { continuousPolling, backend, svcState, phase ->
+                // 持续轮询期忽略 phase 抖动防止打断周期采样；无持续轮询方时保留 phase 以在任务启停时单次同步
+                TrackerKey(
+                    continuousPolling = continuousPolling,
+                    backend = backend,
+                    svcState = svcState,
+                    phase = if (continuousPolling) null else phase,
+                )
+            }.distinctUntilChanged().collectLatest { (continuousPolling, backend, svcState, _) ->
                 if (backend == RemoteBackend.ACCESSIBILITY || svcState != PrivilegedServiceState.Connected) {
                     _activeDisplayId.value = DefaultDisplayConfig.DISPLAY_NONE
                     return@collectLatest

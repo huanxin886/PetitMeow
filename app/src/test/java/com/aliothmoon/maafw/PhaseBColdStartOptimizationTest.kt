@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.privileged.ServiceConnectResult
 import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
 import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
+import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunnerState
 import com.aliothmoon.maafw.runner.RunPlan
@@ -182,8 +183,9 @@ class PhaseBColdStartOptimizationTest {
                 block: (RemoteService) -> R,
             ): R = block(service)
         }
+        val runnerStateFlow = MutableStateFlow(RunnerState())
         val runnerPort = object : RunnerPort {
-            override val state: StateFlow<RunnerState> = MutableStateFlow(RunnerState())
+            override val state: StateFlow<RunnerState> = runnerStateFlow
             override val events: Flow<RunnerEventEnvelope> = emptyFlow()
             override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult =
                 RunnerCommandResult.Accepted
@@ -213,6 +215,17 @@ class PhaseBColdStartOptimizationTest {
         advanceTimeBy(5_000L)
         runCurrent()
         assertEquals("无轮询观察方时不得持续空转 AIDL", callsAfterInitialSync, aidlCalls.get())
+
+        // 无观察方时任务阶段变化（如 Idle -> Running）应精准触发恰好 1 次单次同步以刷新最新虚拟屏 ID
+        returnedDisplayId.set(77)
+        runnerStateFlow.value = RunnerState(phase = RunnerPhase.Running)
+        runCurrent()
+        assertEquals("任务阶段变更应同步最新虚拟屏 ID", 77, tracker.activeDisplayId.value)
+        assertEquals("单次同步不应触发多于 1 次 AIDL 调用", callsAfterInitialSync + 1, aidlCalls.get())
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals("阶段单次同步后仍不得空转轮询", callsAfterInitialSync + 1, aidlCalls.get())
+        returnedDisplayId.set(42)
 
         // 两个观察方同时登记：全进程仍只跑 1 条 1000ms 轮询协程，不会翻倍
         tracker.setPollingRequired(VirtualDisplayIdTracker.OWNER_APP_ROOT, true)
@@ -268,6 +281,76 @@ class PhaseBColdStartOptimizationTest {
             Dispatchers.resetMain()
             rootDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `IslandMapViewModel ensureLoaded with preferredIslandId survives immediate follow-up ensureLoaded`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val rootDir = createTempDirectory("island-preferred-test").toFile()
+        try {
+            val repo = IslandMapRepository(piRootProvider = { rootDir })
+            val dirA = checkNotNull(repo.islandDirOrNull("island_a")).apply { mkdirs() }
+            val dirB = checkNotNull(repo.islandDirOrNull("island_b")).apply { mkdirs() }
+            File(dirA, IslandMapRepository.FILE_PANO_META)
+                .writeText("""{"island_id":"island_a","display_name":"Island A","updated_at":200}""")
+            File(dirB, IslandMapRepository.FILE_PANO_META)
+                .writeText("""{"island_id":"island_b","display_name":"Island B","updated_at":100}""")
+
+            val vm = IslandMapViewModel(
+                repository = repo,
+                ioDispatcher = dispatcher,
+                autoLoadOnInit = false,
+            )
+            // 模拟浮窗展开非首岛：首次带 preferredIslandId 进入后，重组消费 pendingId 紧接无参 ensureLoaded
+            vm.ensureLoaded(projectReady = true, preferredIslandId = "island_b")
+            vm.ensureLoaded(projectReady = true)
+            advanceUntilIdle()
+
+            assertEquals("必须保留目标岛而非回退首岛", "island_b", vm.uiState.value.selectedIslandId)
+            assertEquals(2, vm.uiState.value.islands.size)
+        } finally {
+            Dispatchers.resetMain()
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `AppSettingsManager retries wakeCredential decryption after transient Keystore failure`() = runTest {
+        val shouldFail = AtomicInteger(1)
+        val decryptCalls = AtomicInteger(0)
+        val fakeBackend = object : CredentialCipherBackend {
+            override fun encrypt(plaintext: String): String = "cipher:$plaintext"
+            override fun decrypt(ciphertext: String): String {
+                decryptCalls.incrementAndGet()
+                if (shouldFail.get() > 0) {
+                    throw IllegalStateException("transient keystore failure")
+                }
+                return ciphertext.removePrefix("cipher:")
+            }
+        }
+        val cipher = CredentialCipher(fakeBackend)
+        val encPin = cipher.encrypt("9527")
+        val mockContext = mockk<Context>(relaxed = true)
+        val settingsFlow = MutableSharedFlow<AppSettings>(replay = 1)
+        val manager = AppSettingsManager(
+            context = mockContext,
+            credentialCipher = cipher,
+            scope = backgroundScope,
+            settingsFlowOverride = settingsFlow,
+        )
+        val snapshot = AppSettings(wakeCredential = encPin)
+
+        // 首次遇到瞬态 Keystore 异常：回退空串，但不得永久锁死 cachedWakeCiphertext
+        manager.applySnapshotToFlows(snapshot, allowSelfHeal = false)
+        assertEquals("", manager.wakeCredential.value)
+        assertEquals(1, decryptCalls.get())
+
+        // Keystore 恢复后，下一次快照应自动重试解密并恢复明文
+        shouldFail.set(0)
+        manager.applySnapshotToFlows(snapshot.copy(debugMode = "true"), allowSelfHeal = false)
+        assertEquals("9527", manager.wakeCredential.value)
+        assertEquals(2, decryptCalls.get())
     }
 
     @Test

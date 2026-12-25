@@ -405,15 +405,25 @@ jobs:
           $agentAbi = if ($env:RELEASE_ABI -match ',') { 'all' } else { $env:RELEASE_ABI.Trim() }
           & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi $agentAbi
 
+      - name: 规范化 Android ccache ABI 缓存键标签
+        id: ccache_abi
+        if: inputs.build_apk && inputs.prebuilt_agent_artifact == ''
+        env:
+          RELEASE_ABI: ${{ inputs.release_abi }}
+        run: |
+          safe_abi="${RELEASE_ABI//,/-}"
+          safe_abi="${safe_abi// /}"
+          echo "abi_key=${safe_abi}" >> "${GITHUB_OUTPUT}"
+
       - name: 缓存 Android C++ ccache（独立构包模式）
         if: inputs.build_apk && inputs.prebuilt_agent_artifact == ''
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/ccache-android
-          key: ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
+          key: ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ steps.ccache_abi.outputs.abi_key }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
-            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-
-            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ steps.ccache_abi.outputs.abi_key }}-${{ hashFiles('agent/CMakeLists.txt') }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ steps.ccache_abi.outputs.abi_key }}-
             ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-
 
       - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐（独立构包模式）

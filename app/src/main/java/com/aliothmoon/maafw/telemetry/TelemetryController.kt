@@ -31,8 +31,10 @@ import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.NoOpSpan
 import io.sentry.protocol.SentryId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -303,29 +306,14 @@ class TelemetryController internal constructor(
 
     internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
 
+    /** 首次策略评估并执行完 [apply] 后置位，供惰性 [TelemetryHook] 等待首轮 `active` 状态就绪。 */
+    private val initialPolicyApplied = CompletableDeferred<Unit>()
+
     /** 幂等启动遥测与离线运行报告收集；允许冷启按需或在首次任务派发前安全重复调用。 */
     fun setup() {
         if (!setupStarted.compareAndSet(false, true)) return
-        scope.launch {
-            combine(
-                projectState,
-                settings.loaded,
-                settings.telemetryEnabled,
-                settings.updateChannel,
-                attachScreenshotsFlow,
-            ) { project, loaded, enabled, channel, attachScreenshots ->
-                TelemetryPolicy.resolveActive(
-                    project = project,
-                    settingsLoaded = loaded,
-                    enabled = enabled,
-                    channel = channel,
-                    buildProjectVersion = buildProjectVersion,
-                    attachScreenshots = attachScreenshots,
-                    trustedDomains = trustedDomains,
-                )
-            }.distinctUntilChanged().collect(::apply)
-        }
-        scope.launch {
+        // 使用 UNDISPATCHED 在 setup() 返回前同步挂上事件流与权威快照订阅，消除 replay=0 SharedFlow 首帧事件丢失窗口
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             runnerEvents.collect { envelope ->
                 var reportToPersist: RunDiagnosticReport? = null
                 var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
@@ -362,7 +350,7 @@ class TelemetryController internal constructor(
             }
         }
         authoritativeSnapshotFlow?.let { snapshotFlow ->
-            scope.launch {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 snapshotFlow.collect { snapshot ->
                     val reconciled = synchronized(lock) {
                         reportFinalizer.reconcileCachedFinishedReportLocked(snapshot)
@@ -370,6 +358,39 @@ class TelemetryController internal constructor(
                     reconciled?.let { reportFinalizer.persistLocalReportAsync(it) }
                 }
             }
+        }
+        scope.launch {
+            combine(
+                projectState,
+                settings.loaded,
+                settings.telemetryEnabled,
+                settings.updateChannel,
+                attachScreenshotsFlow,
+            ) { project, loaded, enabled, channel, attachScreenshots ->
+                TelemetryPolicy.resolveActive(
+                    project = project,
+                    settingsLoaded = loaded,
+                    enabled = enabled,
+                    channel = channel,
+                    buildProjectVersion = buildProjectVersion,
+                    attachScreenshots = attachScreenshots,
+                    trustedDomains = trustedDomains,
+                )
+            }.distinctUntilChanged().collect { policy ->
+                try {
+                    apply(policy)
+                } finally {
+                    initialPolicyApplied.complete(Unit)
+                }
+            }
+        }
+    }
+
+    /** 等待首次遥测策略评估完成（带短超时兜底），防止惰性 `setup()` 后首轮 `begin()` 误读到未就绪的 `active == null`。 */
+    suspend fun awaitPolicyReady(timeoutMs: Long = 500L) {
+        if (initialPolicyApplied.isCompleted) return
+        withTimeoutOrNull(timeoutMs) {
+            initialPolicyApplied.await()
         }
     }
 

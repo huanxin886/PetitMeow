@@ -302,7 +302,10 @@ internal fun NavGraphBuilder.registerAppSubPages(
         val pendingIslandId = pendingExpandMapIslandId()
         LaunchedEffect(islandMapViewModel, isProjectReady, pendingIslandId) {
             if (!pendingIslandId.isNullOrBlank()) {
-                islandMapViewModel.selectIsland(pendingIslandId)
+                islandMapViewModel.ensureLoaded(
+                    projectReady = isProjectReady,
+                    preferredIslandId = pendingIslandId,
+                )
                 onConsumePendingExpandMapIslandId()
             } else {
                 islandMapViewModel.ensureLoaded(projectReady = isProjectReady)

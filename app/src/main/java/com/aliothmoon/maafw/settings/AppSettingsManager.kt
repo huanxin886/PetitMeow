@@ -598,7 +598,10 @@ class AppSettingsManager internal constructor(
                 }
                 val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
                 _wakeCredential.value = resolvedWakePlain
-                cachedWakeCiphertext = s.wakeCredential
+                // 仅在密文清空或解密成功时更新缓存键；瞬态 Keystore 失败时不锁死旧密文，便于后续快照恢复重试
+                if (s.wakeCredential.isEmpty() || wakeResult != null) {
+                    cachedWakeCiphertext = s.wakeCredential
+                }
                 if (allowSelfHeal && wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
                     val encryptedWake = runCatching {
                         encryptWakeCredential(resolvedWakePlain, credentialCipher)

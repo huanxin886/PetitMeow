@@ -27,6 +27,7 @@ class TelemetryHook(
     override suspend fun engage(ctx: RunContext): EngageResult {
         val controller = controllerProvider()
         controller.setup()
+        controller.awaitPolicyReady()
         controller.begin(ctx.executionId, ctx.plan)
         return EngageResult.Engaged { controller.forget(ctx.executionId) }
     }

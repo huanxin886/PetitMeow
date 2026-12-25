@@ -138,11 +138,25 @@ class IslandMapViewModel(
 
     /**
      * 幂等按需加载岛屿缓存列表，供延迟下沉到地图/快捷工具页的宿主调用：
-     * - 首次进入时触发单次加载；
-     * - 若首次加载时尚未完成 PI 解包导致列表为空，待 `projectReady == true` 后补刷一次；
-     * - 已就绪且已加载过时绝不重复刷盘解码全景图。
+     * - 携带有效 [preferredIslandId] 时，首次进入直接连同列表与目标岛一次加载（置位 `hasLoadedOnce`），
+     *   避免消费挂起 ID 后的重组被随后的无参 `ensureLoaded` 取消并回落首岛；
+     * - 已载入列表后携带 [preferredIslandId] 时直接切换至目标岛，不重复扫描磁盘目录；
+     * - 无指定目标时仅首次进入加载一次，若首次加载时 PI 尚未解包导致列表为空，待 `projectReady == true` 后补刷一次。
      */
-    fun ensureLoaded(projectReady: Boolean = true) {
+    fun ensureLoaded(projectReady: Boolean = true, preferredIslandId: String? = null) {
+        val targetId = preferredIslandId?.takeIf { it.isNotBlank() && IslandMapRepository.isSafeIslandId(it) }
+        if (targetId != null) {
+            if (!hasLoadedOnce || _uiState.value.islands.isEmpty()) {
+                loadedWithProjectReady = loadedWithProjectReady || projectReady
+                refreshIslands(preferredIslandId = targetId)
+            } else {
+                if (projectReady && !loadedWithProjectReady) {
+                    loadedWithProjectReady = true
+                }
+                selectIsland(targetId)
+            }
+            return
+        }
         if (!hasLoadedOnce) {
             loadedWithProjectReady = projectReady
             refreshIslands()

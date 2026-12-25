@@ -39,9 +39,8 @@ object RemoteBootTrace {
     @Volatile
     private var maxBytesLimit: Long = MAX_BYTES
 
-    private val defaultTraceFile: File? by lazy {
-        resolveDefaultTraceFile(runCatching { Environment.getExternalStorageDirectory() }.getOrNull())
-    }
+    @Volatile
+    private var cachedDefaultTraceFile: File? = null
 
     /**
      * 仅在外部存储根路径有效时构造默认落盘文件；JVM 单测环境下
@@ -56,7 +55,17 @@ object RemoteBootTrace {
         )
     }
 
-    private fun activeTraceFile(): File? = traceFileOverride ?: defaultTraceFile
+    private fun activeTraceFile(): File? {
+        traceFileOverride?.let { return it }
+        cachedDefaultTraceFile?.let { return it }
+        val resolved = resolveDefaultTraceFile(
+            runCatching { Environment.getExternalStorageDirectory() }.getOrNull(),
+        )
+        if (resolved != null) {
+            cachedDefaultTraceFile = resolved
+        }
+        return resolved
+    }
 
     internal fun configureForTest(traceFile: File?, maxBytes: Long = MAX_BYTES) {
         synchronized(lock) {

@@ -168,8 +168,10 @@ class AgentRuntimeConventionPlugin : Plugin<Project> {
                         tasks.register<WriteAgentIndexTask>("write${variantName}AgentIndex") {
                             group = "build"
                             description = "Hash the packed agent bundle for ${variant.name}"
-                            dependsOn(packBundles)
-                            bundleZip.set(packBundles.flatMap { it.archiveFile })
+                            if (hasRuntimes) {
+                                verifyMarker.set(verifyTask.flatMap { it.markerFile })
+                            }
+                            bundleZip.from(packBundles.flatMap { it.archiveFile })
                             outputDir.set(layout.buildDirectory.dir("generated/agentIndex/${variant.name}"))
                         }
                     } else {
@@ -184,7 +186,7 @@ class AgentRuntimeConventionPlugin : Plugin<Project> {
                         }
                         this.descriptorDir.set(writeAgentDescriptor.flatMap { it.outputDir })
                         if (packBundles != null && writeIndex != null) {
-                            bundleZip.set(packBundles.flatMap { it.archiveFile })
+                            bundleZip.from(packBundles.flatMap { it.archiveFile })
                             indexDir.set(writeIndex.flatMap { it.outputDir })
                         }
                     }
@@ -371,7 +373,13 @@ abstract class WriteAgentIndexTask : DefaultTask() {
     @get:Optional
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val bundleZip: RegularFileProperty
+    abstract val verifyMarker: RegularFileProperty
+
+    // 刻意用 InputFiles 而非 InputFile：空 bundle 源触发 NO-SOURCE 时不会产出 zip，
+    // 使用文件集合可避免在 VerifyAgentRuntimesTask 给出明确缺文件诊断前提前触发 Gradle 输入校验报错。
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val bundleZip: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -381,8 +389,7 @@ abstract class WriteAgentIndexTask : DefaultTask() {
         val dir = outputDir.get().asFile
         dir.deleteRecursively()
         dir.mkdirs()
-        val archive = bundleZip.orNull?.asFile ?: return
-        if (!archive.isFile) return
+        val archive = bundleZip.files.firstOrNull { it.isFile } ?: return
         val digest = MessageDigest.getInstance("SHA-256")
         archive.inputStream().use { stream ->
             val buffer = ByteArray(64 * 1024)
@@ -412,10 +419,9 @@ abstract class SyncAgentAssetsTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val descriptorDir: DirectoryProperty
 
-    @get:Optional
-    @get:InputFile
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val bundleZip: RegularFileProperty
+    abstract val bundleZip: ConfigurableFileCollection
 
     @get:Optional
     @get:InputDirectory
@@ -428,7 +434,7 @@ abstract class SyncAgentAssetsTask : DefaultTask() {
     @TaskAction
     fun sync() {
         val descriptor = descriptorDir.get().asFile
-        val bundle = bundleZip.orNull?.asFile?.takeIf { it.isFile }
+        val bundle = bundleZip.files.firstOrNull { it.isFile }
         val index = indexDir.orNull?.asFile?.takeIf { it.isDirectory }
         fs.sync {
             into(outputDir)

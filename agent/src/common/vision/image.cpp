@@ -404,11 +404,13 @@ Image& Image::operator=(const Image& other) {
     if (this == &other) {
         return *this;
     }
+    // 先拷贝至局部缓冲再归还旧池槽，保证极端 OOM 抛 std::bad_alloc 时维持强异常安全。
+    std::vector<std::uint8_t> copied = other.data_;
     release_to_pool();
     width_ = other.width_;
     height_ = other.height_;
     channels_ = other.channels_;
-    data_ = other.data_;
+    data_ = std::move(copied);
     return *this;
 }
 
