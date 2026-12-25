@@ -735,7 +735,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
     const double aim_t0 = ctx.clock->now_s();
     const double aim_default_s = (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle)
                                      ? kIndependentAimWindowDefaultS
-                                     : (cfg.route_material == "white_line" ? 2.6 : 5.5);
+                                     : (cfg.route_material == "white_line" ? 2.2 : 5.5);
     double aim_budget_s = 0.0;
     auto aim = invoke_pond_aim_attempt(ac, aim_default_s, aim_budget_s, /*pass_player_feet=*/true);
 

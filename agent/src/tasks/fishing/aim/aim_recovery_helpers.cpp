@@ -268,7 +268,8 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
     //    若已落水则严禁二次重按，立即退出并单次干净收竿止损。
     if (!v037_origin_bobber.has_value() && !prev_bobber.has_value()) {
         const double zero_elapsed = now - started;
-        if (!zero_detect_nudged && none_streak >= 3 && std::hypot(stick_x, stick_y) < 1.0) {
+        if (!zero_detect_nudged && none_streak >= 3 && zero_elapsed >= 0.32 &&
+            std::hypot(stick_x, stick_y) < 1.0) {
             const Point anchor = player_feet.value_or(
                 Point{fv.width() / 2, static_cast<int>(std::lround(fv.height() * 0.54))});
             double vx = static_cast<double>(target_xy.x - anchor.x);
@@ -329,7 +330,12 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
         return AimFlow::BreakLoop;
     }
 
-    ctx.clock->sleep_s(0.06);
+    // 起手尚未见到抛竿圈时按 36ms 单帧节拍（~30 FPS）紧跟首帧显形，避免固定 sleep(60ms) 叠加 37ms 识别拖成 100ms/拍平白晚捕获 ~100ms。
+    if (!reticle_ever_seen) {
+        pace_aim_tick(ts.iter_start_t, 0.036);
+    } else {
+        ctx.clock->sleep_s(0.045);
+    }
     return AimFlow::ContinueTick;
 }
 

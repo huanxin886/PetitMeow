@@ -502,14 +502,14 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
                 if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
-                    if (stick.step_move(heading, 0.75, 0.38, /*release_after=*/true)) {
+                    if (stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
                         last_move_angle = heading;
                         recovery_walked_this_tick = true;
                     }
                     red_retry_protect_ticks = 0;
                     detail::emit_info(ctx, is_corner_red
-                                               ? "白线砖角处红球早停，沿巡逻方向前推 380ms@0.75 绕角继续巡逻"
-                                               : "白线直岸红球早停，沿巡逻方向前推 380ms@0.75 绕离石埂");
+                                               ? "白线砖角处红球早停，沿巡逻方向前推 500ms@0.78 绕角继续巡逻"
+                                               : "白线直岸红球早停，沿巡逻方向前推 500ms@0.78 绕离石埂");
                 } else if (!aim.cast_released && stepped_to_shore_retry) {
                     recovery_walked_this_tick = true;
                 }

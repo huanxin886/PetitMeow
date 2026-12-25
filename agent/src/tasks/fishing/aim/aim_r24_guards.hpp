@@ -861,12 +861,10 @@ inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
     return retry;
 }
 
-// 起手零点红球拉杆入水挽救半径（720p）：按鱼影距脚距离自适应给足 115..170px（原固定 68px 刚越死区易卡死石坎）。
-[[nodiscard]] inline double compute_knob_red_rescue_radius_720(double dist_to_fish_720) noexcept {
-    if (!std::isfinite(dist_to_fish_720) || dist_to_fish_720 <= 0.0) {
-        return 120.0;
-    }
-    return std::clamp(dist_to_fish_720 * 0.55, 115.0, 170.0);
+// 起手零点红球拉杆入水挽救半径（720p）：Run 127/128 实机对照验证固定 68px 可越死区脱红救回 33%，
+// 拉大至 115..170px 会拖入外圈红球区导致 red_px 飙升 561->903 (0/6 挽救)，严守 68px 最优包络。
+[[nodiscard]] inline double compute_knob_red_rescue_radius_720(double /*dist_to_fish_720*/) noexcept {
+    return 68.0;
 }
 
 // 超高置信（>=0.95）实线零微调放行守卫：实线已稳亮在鱼身核心（<=max_dist_720）且纵向偏差 <=42px 时直接进入 2 帧确认，

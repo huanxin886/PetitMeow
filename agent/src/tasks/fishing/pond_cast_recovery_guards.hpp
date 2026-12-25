@@ -604,6 +604,9 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_large_dur_s, 0.115);
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_settle_s, 0.020);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
     upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);

@@ -536,10 +536,9 @@ PETIT_TEST(Run122_ZeroNudgeLeadCheck_IgnoresPseudoSpeedYoloJitter) {
 }
 
 PETIT_TEST(Run127_KnobRedRescueRadius_AndUltraSolidZeroNudgeRelease) {
-    EXPECT_NEAR(compute_knob_red_rescue_radius_720(0.0), 120.0, 1e-6);
-    EXPECT_NEAR(compute_knob_red_rescue_radius_720(150.0), 115.0, 1e-6);
-    EXPECT_NEAR(compute_knob_red_rescue_radius_720(240.0), 132.0, 1e-6);
-    EXPECT_NEAR(compute_knob_red_rescue_radius_720(360.0), 170.0, 1e-6);
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(0.0), 68.0, 1e-6);
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(240.0), 68.0, 1e-6);
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(360.0), 68.0, 1e-6);
 
     EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.98, 47.0, 39.0, 50.0));
     EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.95, 50.0, 42.0, 50.0));
