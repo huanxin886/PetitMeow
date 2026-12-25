@@ -1042,4 +1042,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_pond_r24_opt_part2 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
     # Wave 4A 双排六池自动巡回钓鱼与一键校准（标定表加载校验、路径安全、视觉算子、状态机与停步取消响应）离线单测
     petit_add_host_test(test_six_pond_fishing INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 30)
+    # BPP 张力控线增强（帧间色相滞回、_redLatched 防抖锁、第2+轮 YellowPreempt 预泄压与普通鱼连点不变量）离线单测
+    petit_add_host_test(test_reel_tension_bpp COST 25)
 endif()

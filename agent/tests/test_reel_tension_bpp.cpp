@@ -1,0 +1,825 @@
+#include "test_framework.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "petit/coord_mapper.hpp"
+#include "petit/fishing_tuning_profile.hpp"
+#include "petit/illuminant.hpp"
+#include "petit/image.hpp"
+#include "petit/redline_detector.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/tasks.hpp"
+
+namespace {
+
+using namespace petit;
+
+void draw_line_bgr(Image& img,
+                   int x0,
+                   int y0,
+                   int x1,
+                   int y1,
+                   std::uint8_t b,
+                   std::uint8_t g,
+                   std::uint8_t r,
+                   int half_thick = 1) {
+    const int steps = std::max(1, static_cast<int>(std::ceil(std::hypot(x1 - x0, y1 - y0) * 2.0)));
+    for (int i = 0; i <= steps; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(steps);
+        const int cx = static_cast<int>(std::lround(x0 + (x1 - x0) * t));
+        const int cy = static_cast<int>(std::lround(y0 + (y1 - y0) * t));
+        for (int dy = -half_thick; dy <= half_thick; ++dy) {
+            const int py = cy + dy;
+            if (py < 0 || py >= img.height()) continue;
+            std::uint8_t* row = img.row(py);
+            for (int dx = -half_thick; dx <= half_thick; ++dx) {
+                const int px = cx + dx;
+                if (px < 0 || px >= img.width()) continue;
+                row[px * 3 + 0] = b;
+                row[px * 3 + 1] = g;
+                row[px * 3 + 2] = r;
+            }
+        }
+    }
+}
+
+void draw_filled_circle(Image& img,
+                        int cx,
+                        int cy,
+                        int radius,
+                        std::uint8_t b,
+                        std::uint8_t g,
+                        std::uint8_t r) {
+    const int r2 = radius * radius;
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const int x = cx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            if (dx * dx + dy * dy <= r2) {
+                img.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+}
+
+void draw_white_reel_spool(Image& img) {
+    draw_filled_circle(img, 1135, 545, 36, 240, 245, 245);
+}
+
+void draw_yellow_ripple_button(Image& img) {
+    for (int y = 470; y <= 615; ++y) {
+        for (int x = 1060; x <= 1210; ++x) {
+            const int dx = x - 1136;
+            const int dy = y - 546;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 >= 56 * 56 && d2 <= 74 * 74) {
+                img.set_bgr(x, y, 50, 215, 250);
+            }
+        }
+    }
+}
+
+struct TouchEvent {
+    double ts = 0.0;
+    std::string op;
+    int contact = 0;
+};
+
+class FakeClock final : public IClock {
+public:
+    double t = 50.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+class RecordingTouch final : public ITouchBackend {
+public:
+    FakeClock* clock = nullptr;
+    bool held = false;
+    std::vector<TouchEvent> events;
+
+    bool touch_down(int contact, int, int, int) override {
+        if (contact == 0) held = true;
+        events.push_back({clock ? clock->now_s() : 0.0, "down", contact});
+        return true;
+    }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int contact) override {
+        if (contact == 0) held = false;
+        events.push_back({clock ? clock->now_s() : 0.0, "up", contact});
+        return true;
+    }
+    bool click(int, int, int contact, int) override {
+        events.push_back({clock ? clock->now_s() : 0.0, "click", contact});
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class LambdaHudProbe final : public IHudProbe {
+public:
+    explicit LambdaHudProbe(std::function<bool()> fn) : fn_(std::move(fn)) {}
+    bool is_idle_hud(const ImageView&, const CoordMapper&) override { return fn_ ? fn_() : false; }
+    bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return true; }
+
+private:
+    std::function<bool()> fn_;
+};
+
+class LambdaFrames final : public IFrameSource {
+public:
+    explicit LambdaFrames(std::function<Image(int)> fn) : fn_(std::move(fn)) {}
+    Result<Image> capture() override { return Result<Image>::success(fn_(count_++)); }
+    int count() const { return count_; }
+
+private:
+    std::function<Image(int)> fn_;
+    int count_ = 0;
+};
+
+// 1. 纯通道颜色分类与帧间色相滞回矩阵校验（对照 FishingTensionDetector.cs:74-77, 278-280）。
+PETIT_TEST(TensionColorClassificationAndHysteresisMatrix) {
+    // 原始分类：白/浅绿安全、纯黄/暖黄警告、琥珀过渡（原始仍为黄）、退色粉红（原始为白）、纯红/柔红危险。
+    EXPECT_EQ(classify_line_tension_raw(255.0, 255.0, 255.0), LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(classify_line_tension_raw(190.0, 230.0, 160.0), LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(classify_line_tension_raw(255.0, 255.0, 0.0), LineTensionLevel::YellowCaution);
+    EXPECT_EQ(classify_line_tension_raw(250.0, 210.0, 60.0), LineTensionLevel::YellowCaution);
+    EXPECT_EQ(classify_line_tension_raw(255.0, 165.0, 100.0), LineTensionLevel::YellowCaution); // R-G=90, G-B=65
+    EXPECT_EQ(classify_line_tension_raw(240.0, 195.0, 210.0), LineTensionLevel::WhiteSafe);     // R-G=45, G-B=-15
+    EXPECT_EQ(classify_line_tension_raw(235.0, 20.0, 20.0), LineTensionLevel::RedDanger);
+    EXPECT_EQ(classify_line_tension_raw(215.0, 150.0, 160.0), LineTensionLevel::RedDanger);     // R-G=65, G-B=-10
+    EXPECT_EQ(classify_line_tension_raw(120.0, 120.0, 120.0), LineTensionLevel::None);
+
+    // Yellow -> Red 提前触发：琥珀帧 (R-G=90 >= 85) 在无状态/前白下仍为黄，前黄下立即晋升红。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 90.0, 65.0, LineTensionLevel::None),
+              LineTensionLevel::YellowCaution);
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 90.0, 65.0, LineTensionLevel::WhiteSafe),
+              LineTensionLevel::YellowCaution);
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 90.0, 65.0, LineTensionLevel::YellowCaution),
+              LineTensionLevel::RedDanger);
+    // 边界检查：R-G=84 < 85 即使前黄也不误升红。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 84.0, 65.0, LineTensionLevel::YellowCaution),
+              LineTensionLevel::YellowCaution);
+
+    // Red -> Red 抗抖动维持：持续琥珀 (R-G=90) 与退色粉红 (R-G=45 >= 40 && G-B=-15 < 0) 均维持 Red。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 90.0, 65.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::RedDanger);
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::WhiteSafe, 45.0, -15.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::RedDanger);
+    // 真正回落至纯白或回冷纯黄时必须干净退出 Red。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::WhiteSafe, 0.0, 0.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::YellowCaution, 40.0, 130.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::YellowCaution);
+    // 退色但 G-B >= 0 且 R-G=45 < 85 不维持红。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::WhiteSafe, 45.0, 5.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::WhiteSafe);
+    // None 绝不被滞回凭空捏造为红线。
+    EXPECT_EQ(apply_tension_hysteresis(LineTensionLevel::None, 120.0, -10.0, LineTensionLevel::RedDanger),
+              LineTensionLevel::None);
+}
+
+// 2. 端到端图像管线帧间滞回、无状态向后兼容、清零不串轮与全 ROI 红线安全网校验
+//   （对照 AutoFishingReelingVideoTest.FadingRedAndAmberUsePreviousVerifiedColor）。
+PETIT_TEST(DetectorInterFrameHysteresisImagePipelineAndResetNoLeak) {
+    CoordMapper mapper(1280, 720);
+    IlluminantEstimate normal{};
+    normal.cast = IlluminantCast::Neutral;
+    normal.is_strong_sunset = false;
+
+    auto make_line_scene = [](std::uint8_t b, std::uint8_t g, std::uint8_t r,
+                              int x0 = 420, int y0 = 210, int x1 = 920, int y1 = 420) {
+        Image img(1280, 720, 3);
+        img.fill_bgr(95, 85, 55);
+        draw_line_bgr(img, x0, y0, x1, y1, b, g, r, /*half_thick=*/1);
+        return img;
+    };
+
+    const Image yellow_img = make_line_scene(0, 255, 255);
+    const Image amber_img = make_line_scene(100, 165, 255); // R-G=90, G-B=65
+    const Image pink_img = make_line_scene(210, 195, 240);  // R-G=45, G-B=-15
+    const Image white_img = make_line_scene(255, 255, 255);
+
+    // 2.1 无状态默认调用（向后兼容）：琥珀仍判 Yellow、粉红仍判 White，均不误报红线。
+    const auto stateless_amber = RedLineDetector::detect_tension(amber_img.view(), mapper, normal);
+    EXPECT_EQ(stateless_amber.raw_level, LineTensionLevel::YellowCaution);
+    EXPECT_EQ(stateless_amber.level, LineTensionLevel::YellowCaution);
+    EXPECT_FALSE(stateless_amber.promoted_by_hysteresis);
+    EXPECT_FALSE(RedLineDetector::detect(amber_img.view(), mapper, normal).has_value());
+
+    const auto stateless_pink = RedLineDetector::detect_tension(pink_img.view(), mapper, normal);
+    EXPECT_EQ(stateless_pink.raw_level, LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(stateless_pink.level, LineTensionLevel::WhiteSafe);
+    EXPECT_FALSE(RedLineDetector::detect(pink_img.view(), mapper, normal).has_value());
+
+    // 2.2 带 RoundLineLock 连续帧状态传递：Yellow -> Amber(晋升 Red) -> Amber(稳态保持 Red) -> Pink(维持 Red) -> White。
+    RoundLineLock lock(mapper.roi("red_line"), mapper.scale());
+    const auto f1 = RedLineDetector::detect_tension(yellow_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(f1.raw_level, LineTensionLevel::YellowCaution);
+    EXPECT_EQ(f1.level, LineTensionLevel::YellowCaution);
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::YellowCaution);
+
+    const auto f2 = RedLineDetector::detect_tension(amber_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(f2.raw_level, LineTensionLevel::YellowCaution);
+    EXPECT_EQ(f2.level, LineTensionLevel::RedDanger);
+    EXPECT_TRUE(f2.promoted_by_hysteresis);
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::RedDanger);
+
+    const auto f3 = RedLineDetector::detect_tension(amber_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(f3.level, LineTensionLevel::RedDanger);
+    EXPECT_TRUE(f3.promoted_by_hysteresis);
+    EXPECT_TRUE(f3.from_lock_region);
+
+    const auto f4 = RedLineDetector::detect_tension(pink_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(f4.raw_level, LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(f4.level, LineTensionLevel::RedDanger);
+    EXPECT_TRUE(f4.promoted_by_hysteresis);
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::RedDanger);
+
+    const auto f5 = RedLineDetector::detect_tension(white_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(f5.level, LineTensionLevel::WhiteSafe);
+    EXPECT_FALSE(f5.promoted_by_hysteresis);
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::WhiteSafe);
+
+    // 2.3 清零不串轮：结束在 RedDanger 后执行 lock.reset()，下一轮新帧的琥珀/粉红绝不继承上一轮红态。
+    const auto f_back_red = RedLineDetector::detect_tension(
+        make_line_scene(20, 20, 240).view(), mapper, normal, &lock);
+    EXPECT_EQ(f_back_red.level, LineTensionLevel::RedDanger);
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::RedDanger);
+    lock.reset();
+    EXPECT_EQ(lock.last_level(), LineTensionLevel::None);
+    EXPECT_FALSE(lock.region().has_value());
+
+    const auto fresh_pink = RedLineDetector::detect_tension(pink_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(fresh_pink.level, LineTensionLevel::WhiteSafe);
+    EXPECT_FALSE(fresh_pink.promoted_by_hysteresis);
+    lock.reset();
+    const auto fresh_amber = RedLineDetector::detect_tension(amber_img.view(), mapper, normal, &lock);
+    EXPECT_EQ(fresh_amber.level, LineTensionLevel::YellowCaution);
+    EXPECT_FALSE(fresh_amber.promoted_by_hysteresis);
+
+    // 2.4 锁定白线时仍由全 ROI 严格红线安全网兜底：左侧锁定静态白线，右侧出现真实红线必须立即检出 RedDanger。
+    RoundLineLock white_lock(mapper.roi("red_line"), mapper.scale());
+    const Image left_white = make_line_scene(250, 250, 250, 220, 200, 360, 380);
+    EXPECT_EQ(RedLineDetector::detect_tension(left_white.view(), mapper, normal, &white_lock).level,
+              LineTensionLevel::WhiteSafe);
+    EXPECT_EQ(RedLineDetector::detect_tension(left_white.view(), mapper, normal, &white_lock).level,
+              LineTensionLevel::WhiteSafe);
+    EXPECT_TRUE(white_lock.region().has_value());
+
+    Image white_and_far_red = left_white.clone();
+    draw_line_bgr(white_and_far_red, 820, 210, 960, 420, 20, 20, 245, 1);
+    const auto caught_red = RedLineDetector::detect_tension(white_and_far_red.view(), mapper, normal, &white_lock);
+    EXPECT_EQ(caught_red.level, LineTensionLevel::RedDanger);
+    EXPECT_TRUE(caught_red.from_strict_red);
+
+    // 2.5 竖直黄线与水平白线均能通过 1D 双向 Top-Hat 准确检出。
+    const Image vert_yellow = make_line_scene(0, 255, 255, 640, 170, 640, 430);
+    EXPECT_EQ(RedLineDetector::detect_tension(vert_yellow.view(), mapper, normal).level,
+              LineTensionLevel::YellowCaution);
+    const Image horiz_white = make_line_scene(245, 248, 250, 360, 310, 760, 310);
+    EXPECT_EQ(RedLineDetector::detect_tension(horiz_white.view(), mapper, normal).level,
+              LineTensionLevel::WhiteSafe);
+}
+
+// 3. _redLatched 早红防抖锁：单帧颜色跌落或水花瞬态失线绝不误重置红线宽限，必须连续 >=2 帧安全态才解锁
+//   （对照 AutoFishingReelingVideoTest.EarlyRedGraceCannotRestartAfterAOneFrameDropout）。
+PETIT_TEST(RedLatchedNeverResetsGraceOnSingleDropoutOrTransientLoss) {
+    const BackendCapability cap = capability_for_backend(BackendMode::Shizuku);
+    ReelTensionConfig tcfg{}; // 第1轮停滞红线宽限 60ms，第2+轮 20ms，失线松手 80ms
+
+    // 3.1 单帧 WhiteSafe 跌落绝不重置 red_since，回到红线时直接跨越宽限进入恢复态。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.000, true, true}),
+                  PulseAction::HoldContinuous);
+        EXPECT_FALSE(pulser.red_latched());
+
+        // t=0.020 初见红线：立即置位 red_latched，处于第 1 轮 60ms 宽限窗内 -> RedGraceHold。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 0.020, true, true}),
+                  PulseAction::RedGraceHold);
+        EXPECT_TRUE(pulser.red_latched());
+        EXPECT_TRUE(pulser.should_be_released_for_capture());
+        EXPECT_FALSE(pulser.in_red_mode());
+
+        // t=0.050 单帧跌落为 WhiteSafe（safe_streak=1 < 2）：锁不解除、必须松手、严禁重置宽限计时。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.050, true, true}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.red_latched());
+        EXPECT_FALSE(pulser.in_red_mode());
+        EXPECT_EQ(pulser.safe_streak(), 1);
+
+        // t=0.085 红线复现：距 0.020 已过 65ms >= 60ms -> 立即切入 in_red_mode（绝未重置宽限！）。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 0.085, true, true}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.in_red_mode());
+        EXPECT_TRUE(pulser.red_latched());
+        EXPECT_EQ(pulser.red_event_count(), 1);
+
+        // 到达脉冲点按窗口（0.085 + 0.060 = 0.145s）-> PulseTapNow。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 0.150, true, true}),
+                  PulseAction::PulseTapNow);
+        pulser.mark_pulse_finished(0.305);
+
+        // 恢复期中穿插失线与黄线：任何中断均清零 safe_streak，必须连续 2 帧有证据 WhiteSafe 才解锁。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.360, false, true}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.in_red_mode());
+        EXPECT_EQ(pulser.safe_streak(), 1);
+
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::None, 0.380, false, false}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.in_red_mode());
+        EXPECT_TRUE(pulser.red_latched());
+        EXPECT_EQ(pulser.safe_streak(), 0);
+
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 0.400, false, true}),
+                  PulseAction::PulseTapNow); // 0.400 >= 0.305 + 0.045，恢复期黄线继续点放
+        pulser.mark_pulse_finished(0.555);
+        EXPECT_TRUE(pulser.in_red_mode());
+        EXPECT_EQ(pulser.safe_streak(), 0);
+
+        // 连续 2 帧 WhiteSafe：第 1 帧仍锁，第 2 帧解锁并进入第 2 轮！
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.610, false, true}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.in_red_mode());
+        EXPECT_TRUE(pulser.red_latched());
+        EXPECT_EQ(pulser.round_count(), 1);
+
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.640, false, true}),
+                  PulseAction::HoldContinuous);
+        EXPECT_FALSE(pulser.in_red_mode());
+        EXPECT_FALSE(pulser.red_latched());
+        EXPECT_EQ(pulser.round_count(), 2);
+    }
+
+    // 3.2 早红宽限内遭遇瞬态失线（水花遮挡 None）同样绝不重置宽限计时，并立即松手。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.000, true, true}),
+                  PulseAction::RedGraceHold);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::None, 1.030, true, false}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.red_latched());
+        // t=1.065（距 1.000 已过 65ms >= 60ms）-> 直接入恢复态。
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.065, true, true}),
+                  PulseAction::ReleaseAndWait);
+        EXPECT_TRUE(pulser.in_red_mode());
+    }
+
+    // 3.3 非红态安全失线保护（对照 IFishingTensionAlgorithm.cs:54-65）：
+    //     已见线后单帧 <80ms 失线容忍，连续 2 帧失线或失线 >=80ms 立即松手保护。
+    {
+        RedLinePulser pulser(cap, 2, 0.35, tcfg);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.000, false, true}),
+                  PulseAction::HoldContinuous);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::None, 0.030, true, false}),
+                  PulseAction::HoldContinuous); // 单帧短缺 <80ms
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::None, 0.060, true, false}),
+                  PulseAction::ReleaseAndWait); // 连续 2 帧失线 -> 安全松手
+
+        pulser.reset();
+        EXPECT_EQ(pulser.round_count(), 1);
+        EXPECT_FALSE(pulser.red_latched());
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 0.000, false, true}),
+                  PulseAction::HoldContinuous);
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::None, 0.085, true, false}),
+                  PulseAction::ReleaseAndWait); // 单帧但失线超 80ms -> 安全松手
+    }
+}
+
+// 4. YellowPreempt 第 1 轮 vs 第 2+ 轮持续黄线预泄压与轮次收紧红线容忍窗口
+//   （对照 YellowPreemptAlgorithm.cs:11-94）。
+PETIT_TEST(YellowPreemptRound1VsRound2PlusAndTightenedGrace) {
+    const BackendCapability cap = capability_for_backend(BackendMode::Shizuku);
+    ReelTensionConfig tcfg{};
+    RedLinePulser pulser(cap, 2, 0.35, tcfg);
+
+    // ---- 第 1 轮 ----
+    EXPECT_EQ(pulser.round_count(), 1);
+    EXPECT_NEAR(pulser.effective_red_grace_s(true), 0.060, 1e-9);
+    EXPECT_NEAR(pulser.effective_red_grace_s(false), 0.220, 1e-9);
+    EXPECT_NEAR(pulser.pulse_duration_s(), cap.red_tap_pulse_s, 1e-9);
+
+    // 第 1 轮持续黄线停滞 500ms (>= 280ms) 绝不提前预泄压，保持全速拉线。
+    for (int ms = 0; ms <= 500; ms += 50) {
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, ms / 1000.0, /*stalled=*/true, true}),
+                  PulseAction::HoldContinuous);
+    }
+    EXPECT_EQ(pulser.yellow_preempt_count(), 0);
+    EXPECT_FALSE(pulser.in_red_mode());
+
+    // 第 1 轮鱼靠近时红线宽限可达 220ms：+180ms 仍在 RedGraceHold，+220ms 切入恢复态。
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.000, /*stalled=*/false, true}),
+              PulseAction::RedGraceHold);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.180, /*stalled=*/false, true}),
+              PulseAction::RedGraceHold);
+    EXPECT_FALSE(pulser.in_red_mode());
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.220, /*stalled=*/false, true}),
+              PulseAction::ReleaseAndWait);
+    EXPECT_TRUE(pulser.in_red_mode());
+
+    // 连续 2 帧 WhiteSafe 结束第 1 轮 -> 推进至第 2 轮！
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 1.300, false, true}),
+              PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 1.340, false, true}),
+              PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.round_count(), 2);
+
+    // ---- 第 2 轮 ----
+    // 轮次收紧：红线宽限从 60..220ms 收紧至 20..65ms，脉冲时长按 0.85 收紧。
+    EXPECT_NEAR(pulser.effective_red_grace_s(true), 0.020, 1e-9);
+    EXPECT_NEAR(pulser.effective_red_grace_s(false), 0.065, 1e-9);
+    EXPECT_TRUE(pulser.pulse_duration_s() < cap.red_tap_pulse_s);
+
+    // 第 2 轮鱼持续有效靠近（is_fish_stalled=false）时，持续黄线 450ms 不打断拉线。
+    for (int ms = 2000; ms <= 2450; ms += 50) {
+        EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, ms / 1000.0, /*stalled=*/false, true}),
+                  PulseAction::HoldContinuous);
+    }
+    EXPECT_EQ(pulser.yellow_preempt_count(), 0);
+
+    // 重回安全态清零黄线计时后，再进入第 2 轮停滞黄线：250ms 仍拉，280ms 精准触发预泄压松手！
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 2.500, false, true}),
+              PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 3.000, /*stalled=*/true, true}),
+              PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 3.250, /*stalled=*/true, true}),
+              PulseAction::HoldContinuous);
+    EXPECT_FALSE(pulser.yellow_preempt_active());
+
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 3.280, /*stalled=*/true, true}),
+              PulseAction::ReleaseAndWait);
+    EXPECT_TRUE(pulser.in_red_mode());
+    EXPECT_TRUE(pulser.yellow_preempt_active());
+    EXPECT_EQ(pulser.yellow_preempt_count(), 1);
+
+    // 预泄压冷却 red_release_s (45ms) 后进入高频点按泄压。
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 3.330, /*stalled=*/true, true}),
+              PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(3.462);
+
+    // 连续 2 帧 WhiteSafe 退出预泄压 -> 推进至第 3 轮！
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 3.510, false, true}),
+              PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::WhiteSafe, 3.550, false, true}),
+              PulseAction::HoldContinuous);
+    EXPECT_FALSE(pulser.yellow_preempt_active());
+    EXPECT_EQ(pulser.round_count(), 3);
+
+    // 第 3 轮红线停滞宽限严格收紧为 20ms（+15ms RedGraceHold，+20ms 入恢复态）。
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 4.000, /*stalled=*/true, true}),
+              PulseAction::RedGraceHold);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 4.015, /*stalled=*/true, true}),
+              PulseAction::RedGraceHold);
+    EXPECT_FALSE(pulser.in_red_mode());
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 4.020, /*stalled=*/true, true}),
+              PulseAction::ReleaseAndWait);
+    EXPECT_TRUE(pulser.in_red_mode());
+}
+
+// 5. 鱼线靠近进展追踪器：区分靠近/停滞并拒绝异常跳变与失线。
+PETIT_TEST(LineProgressTrackerDetectsApproachStallAndRejectsJumps) {
+    ReelLineProgressTracker tracker(12.0);
+    auto make_hit = [](double len) {
+        TensionLineHit h{};
+        h.level = LineTensionLevel::YellowCaution;
+        h.raw_level = LineTensionLevel::YellowCaution;
+        h.length = len;
+        return h;
+    };
+
+    // 停滞（长度恒定 260px）：返回 is_stalled=true。
+    EXPECT_TRUE(tracker.observe(0.00, make_hit(260.0), 1.0));
+    EXPECT_TRUE(tracker.observe(0.06, make_hit(260.0), 1.0));
+    EXPECT_TRUE(tracker.observe(0.14, make_hit(260.0), 1.0));
+    EXPECT_TRUE(tracker.has_motion_evidence());
+    EXPECT_TRUE(tracker.is_stalled());
+
+    // 明显拉近（长度每 0.05s 缩短 6px -> 120 px/s >> 12 px/s）：返回 is_stalled=false。
+    tracker.reset();
+    EXPECT_TRUE(tracker.observe(1.00, make_hit(300.0), 1.0));
+    EXPECT_TRUE(tracker.observe(1.05, make_hit(294.0), 1.0));
+    EXPECT_FALSE(tracker.observe(1.12, make_hit(285.0), 1.0));
+    EXPECT_TRUE(tracker.has_motion_evidence());
+    EXPECT_FALSE(tracker.is_stalled());
+    EXPECT_TRUE(tracker.approach_vel_720() > 100.0);
+
+    // 异常端点大跳变 (>90px) 或失线 -> 立即清空历史并保守回退 is_stalled=true。
+    EXPECT_TRUE(tracker.observe(1.16, make_hit(140.0), 1.0));
+    EXPECT_FALSE(tracker.has_motion_evidence());
+    EXPECT_TRUE(tracker.is_stalled());
+
+    EXPECT_TRUE(tracker.observe(1.20, TensionLineHit{}, 1.0));
+    EXPECT_FALSE(tracker.has_motion_evidence());
+    EXPECT_TRUE(tracker.is_stalled());
+}
+
+// 6. fishing.json 统一热配置解析与越界安全钳制（不引入平行配置）。
+PETIT_TEST(ReelTuningProfileParsesAndClampsNewTensionFields) {
+    // 6.1 仓库默认 fishing.json 与 ReelTuningProfile C++ 默认值 1:1 对齐。
+    if (const char* env_res = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_res && *env_res) {
+        ResourceResolver resolver{std::filesystem::path(env_res), std::filesystem::path{}};
+        const auto loaded = load_fishing_tuning_profile(&resolver);
+        const ReelTuningProfile def{};
+        EXPECT_NEAR(loaded->reel.round1_red_min_grace_s, def.round1_red_min_grace_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.round1_red_max_grace_s, def.round1_red_max_grace_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.late_red_min_grace_s, def.late_red_min_grace_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.late_red_max_grace_s, def.late_red_max_grace_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.yellow_preempt_s, def.yellow_preempt_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.missing_line_release_s, def.missing_line_release_s, 1e-9);
+        EXPECT_NEAR(loaded->reel.approach_min_vel_720, def.approach_min_vel_720, 1e-9);
+        EXPECT_NEAR(loaded->reel.late_pulse_tap_scale, def.late_pulse_tap_scale, 1e-9);
+    }
+
+    // 6.2 越界与 max < min 倒挂配置必须安全钳制且保持 max >= min 不变量。
+    const common::TaskProfile bad_prof = common::TaskProfile::from_json_layers({R"({
+        "reel": {
+            "round1_red_min_grace_s": 0.90,
+            "round1_red_max_grace_s": 0.05,
+            "late_red_min_grace_s": 0.80,
+            "late_red_max_grace_s": 0.01,
+            "yellow_preempt_s": 0.01,
+            "missing_line_release_s": 9.0,
+            "approach_min_vel_720": -10.0,
+            "late_pulse_tap_scale": 0.10
+        }
+    })"});
+    const FishingTuningProfile parsed = FishingTuningProfile::from_task_profile(bad_prof);
+    EXPECT_NEAR(parsed.reel.round1_red_min_grace_s, 0.25, 1e-9);
+    EXPECT_NEAR(parsed.reel.round1_red_max_grace_s, 0.25, 1e-9);
+    EXPECT_NEAR(parsed.reel.late_red_min_grace_s, 0.15, 1e-9);
+    EXPECT_NEAR(parsed.reel.late_red_max_grace_s, 0.15, 1e-9);
+    EXPECT_NEAR(parsed.reel.yellow_preempt_s, 0.08, 1e-9);
+    EXPECT_NEAR(parsed.reel.missing_line_release_s, 0.40, 1e-9);
+    EXPECT_NEAR(parsed.reel.approach_min_vel_720, 2.0, 1e-9);
+    EXPECT_NEAR(parsed.reel.late_pulse_tap_scale, 0.50, 1e-9);
+}
+
+// 7. run_reel_loop 端到端闭环：
+//    - Subcase A: 第 1 轮 Yellow->Amber 滞回升红 + 粉红维持 -> 双白切第 2 轮 -> 第 2 轮停滞黄线预泄压点放（全程抓帧不按压）
+//    - Subcase B: 重入 run_reel_loop 状态彻底清零（第 1 轮红线结束，第 2 轮纯琥珀绝不误触红线）
+//    - Subcase C: ordinary_ripple_mode 普通鱼零 OCR 极速连点 100% 不受张力检测影响
+PETIT_TEST(RunReelLoopEndToEnd_HysteresisYellowPreemptNoCrossRoundLeakAndOrdinaryUnaffected) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(95, 85, 55);
+
+    // ---- Subcase A: 第 1 轮滞回升红 -> 双白进第 2 轮 -> 第 2 轮纯停滞黄线触发预泄压 ----
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        bool saw_first_red_capture = false;
+        bool red_capture_held_violation = false;
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 3.25; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.015);
+            Image img = calm.clone();
+            const double dt = clock.now_s() - t0;
+            if (dt < 3.25) {
+                draw_white_reel_spool(img);
+            }
+            if (dt < 1.15) {
+                // 起竿保护期：白线
+                draw_line_bgr(img, 420, 210, 920, 420, 250, 250, 250, 1);
+            } else if (dt < 1.24) {
+                // 第 1 轮先见黄线（建立 prev=Yellow）
+                draw_line_bgr(img, 420, 210, 920, 420, 0, 255, 255, 1);
+            } else if (dt < 1.42) {
+                // 琥珀过渡帧：依靠帧间色相滞回提前升为 RedDanger！
+                if (!saw_first_red_capture) {
+                    saw_first_red_capture = true;
+                } else if (touch.held) {
+                    red_capture_held_violation = true;
+                }
+                draw_line_bgr(img, 420, 210, 920, 420, 100, 165, 255, 1);
+            } else if (dt < 1.56) {
+                // 退色粉红：依靠 Red->Red 滞回维持 RedDanger！
+                if (saw_first_red_capture && touch.held) {
+                    red_capture_held_violation = true;
+                }
+                draw_line_bgr(img, 420, 210, 920, 420, 210, 195, 240, 1);
+            } else if (dt < 1.85) {
+                // 连续多帧白线安全态：解锁并推进至第 2 轮！
+                draw_line_bgr(img, 420, 210, 920, 420, 255, 255, 255, 1);
+            } else if (dt < 2.85) {
+                // 第 2 轮持续停滞纯黄线（1.0s，绝无红线！）：>=280ms 后必须主动触发 YellowPreempt 点放泄压。
+                draw_line_bgr(img, 420, 210, 920, 420, 0, 255, 255, 1);
+            } else if (dt < 3.25) {
+                // 收尾连续白线安全态
+                draw_line_bgr(img, 420, 210, 920, 420, 255, 255, 255, 1);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 10.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        // 第 1 轮必须由 Yellow->Amber 滞回触发红线事件，且第 2 轮纯黄线停滞期间完成多次预泄压点放（不新增红线事件）。
+        EXPECT_EQ(rr.red_events, 1);
+        EXPECT_TRUE(rr.pulse_taps >= 3);
+        EXPECT_FALSE(rr.ended_near_red_tension);
+        EXPECT_TRUE(saw_first_red_capture);
+        EXPECT_FALSE(red_capture_held_violation);
+        // 核验第 2 轮纯黄线窗口（1.85..2.85s）确实发生了释放与点按。
+        int ups_in_yellow_window = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up" && (ev.ts - t0) >= 2.05 && (ev.ts - t0) <= 2.90) {
+                ++ups_in_yellow_window;
+            }
+        }
+        EXPECT_TRUE(ups_in_yellow_window >= 2);
+    }
+
+    // ---- Subcase B: 重入 run_reel_loop 状态彻底清零（不跨轮残留红态） ----
+    {
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        // 轮 A：在红线态结束
+        {
+            FakeClock clock;
+            RecordingTouch touch;
+            touch.clock = &clock;
+            TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+            const double t0 = clock.now_s();
+            LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 1.55; });
+            LambdaFrames frames([&](int) {
+                clock.sleep_s(0.025);
+                Image img = calm.clone();
+                const double dt = clock.now_s() - t0;
+                if (dt < 1.55) {
+                    draw_white_reel_spool(img);
+                    if (dt >= 1.15) {
+                        draw_line_bgr(img, 420, 210, 920, 420, 20, 20, 245, 1);
+                    }
+                }
+                return img;
+            });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.bite = &bite;
+            ctx.vision = &vb;
+            FixedFishingConfig cfg{};
+            cfg.cast_strategy = CastStrategy::V040Adaptive;
+            cfg.gentle_redline = true;
+            cfg.reel_timeout_s = 10.0;
+            cfg.idle_confirm_min_s = 0.80;
+            cfg.ocr_catch_name = false;
+            const ReelResult rr_a = run_reel_loop(ctx, cfg, illum, calm.view());
+            EXPECT_EQ(rr_a.outcome, ReelOutcome::Caught);
+            EXPECT_TRUE(rr_a.red_events >= 1);
+        }
+
+        // 轮 B：全新重入 run_reel_loop，起竿后只有纯琥珀线（无前黄/前红），第 1 轮应零红线、零误点放！
+        {
+            FakeClock clock;
+            RecordingTouch touch;
+            touch.clock = &clock;
+            TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+            const double t0 = clock.now_s();
+            LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 1.65; });
+            LambdaFrames frames([&](int) {
+                clock.sleep_s(0.025);
+                Image img = calm.clone();
+                const double dt = clock.now_s() - t0;
+                if (dt < 1.65) {
+                    draw_white_reel_spool(img);
+                    // 起竿保护期后直接喂白线 + 1 帧琥珀（原始黄），因无跨轮红态残留绝不误升红。
+                    if (dt >= 1.15 && dt < 1.35) {
+                        draw_line_bgr(img, 420, 210, 920, 420, 250, 250, 250, 1);
+                    } else if (dt >= 1.35 && dt < 1.42) {
+                        draw_line_bgr(img, 420, 210, 920, 420, 100, 165, 255, 1);
+                    } else {
+                        draw_line_bgr(img, 420, 210, 920, 420, 250, 250, 250, 1);
+                    }
+                }
+                return img;
+            });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.bite = &bite;
+            ctx.vision = &vb;
+            FixedFishingConfig cfg{};
+            cfg.cast_strategy = CastStrategy::V040Adaptive;
+            cfg.gentle_redline = true;
+            cfg.reel_timeout_s = 10.0;
+            cfg.idle_confirm_min_s = 0.80;
+            cfg.ocr_catch_name = false;
+            const ReelResult rr_b = run_reel_loop(ctx, cfg, illum, calm.view());
+            EXPECT_EQ(rr_b.outcome, ReelOutcome::Caught);
+            EXPECT_EQ(rr_b.red_events, 0);
+            EXPECT_EQ(rr_b.pulse_taps, 0);
+        }
+    }
+
+    // ---- Subcase C: ordinary_ripple_mode 普通鱼零 OCR 极速连点 100% 不受影响 ----
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 1.50; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.015);
+            Image img = calm.clone();
+            const double dt = clock.now_s() - t0;
+            if (dt < 1.50) {
+                draw_yellow_ripple_button(img);
+                // 即使水面存在红/黄线干扰，普通鱼连点模式也必须在优先级 2.5 直接短路，零红线事件且高频连点不降速！
+                draw_line_bgr(img, 420, 210, 920, 420, 20, 20, 245, 1);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 8.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_EQ(rr.red_events, 0);
+        EXPECT_TRUE(rr.pulse_taps >= 10);
+        EXPECT_FALSE(rr.ended_near_red_tension);
+        EXPECT_FALSE(touch.held);
+    }
+}
+
+} // namespace
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+            std::cout << "[PASS] " << tc.name << "\n";
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "[test_reel_tension_bpp] passed=" << passed << " failed=" << failed << "\n";
+    return failed == 0 ? 0 : 1;
+}
