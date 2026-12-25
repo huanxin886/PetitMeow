@@ -654,13 +654,12 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     EXPECT_TRUE(s4.loaded_from_opt_cache());
     EXPECT_EQ(s4.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache));
 
-    // 8 个 S8S8 *_int8.onnx 均须保留 s8s8 标记并通过探针，且多核 Auto 下 auto_budget_aware 自动选用 S8S8（fish_det_int8 保持 640x384 #1339 INT8）。
+    // 其余 7 个 S8S8 *_int8.onnx 保留 s8s8 标记并通过探针；beachcombing_det_crop_int8 已切换为双端验证的 CPU/MLAS U8S8 方案（fish_det_int8 保持 640x384 #1339 INT8）。
     const std::vector<fs::path> all_s8s8 = {
         repo_res / "model/coastal/coastal_seg_int8.onnx",
         repo_res / "model/coastal/beach_seg_int8.onnx",
         repo_res / "model/coastal/reticle_cls_int8.onnx",
         repo_res / "model/detect/beachcombing/beachcombing_det_int8.onnx",
-        repo_res / "model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
         repo_res / "model/inland/inland_seg_v7_int8.onnx",
         repo_res / "model/tree/chop_tile_seg_int8.onnx",
         repo_res / "model/tree/chop_viewgen_seg_int8.onnx",
@@ -671,6 +670,16 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
             EXPECT_EQ(d.quant_scheme, std::string("s8s8"));
             EXPECT_FALSE(d.has_fp16_activation_cast);
             EXPECT_TRUE(should_use_xnnpack_for_model(mp, &reason));
+        }
+    }
+    {
+        const fs::path crop_u8s8 = repo_res / "model/detect/beachcombing/beachcombing_det_crop_int8.onnx";
+        if (fs::is_regular_file(crop_u8s8)) {
+            const OnnxModelDescriptor d = inspect_onnx_model_descriptor(crop_u8s8);
+            EXPECT_EQ(d.quant_scheme, std::string("u8s8"));
+            EXPECT_FALSE(d.has_fp16_activation_cast);
+            EXPECT_FALSE(should_use_xnnpack_for_model(crop_u8s8, &reason));
+            EXPECT_EQ(reason, std::string("quant_scheme=u8s8"));
         }
     }
     {

@@ -268,10 +268,10 @@
       "path": "resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
       "role": "beachcombing_crop_detector_int8",
       "required": false,
-      "size": 3891275,
-      "sha256": "d9625c3bbf512504f7c86b1b0e87f8c6af9421b0e48387eb8284897266c72ad3",
+      "size": 3831579,
+      "sha256": "551caf8d9d1f79433e0c735e070135edbeb7f7c7bd911d5083375af9585f7983",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ S8S8 INT8 quantization of beachcombing_det_crop.onnx (opset 13, XNNPACK-native)"
+      "source": "static QDQ U8S8 INT8 quantization of beachcombing_det_crop.onnx (opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI)"
     }
   ]
 }
