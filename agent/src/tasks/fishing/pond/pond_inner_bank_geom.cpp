@@ -255,8 +255,78 @@ BankPosition compute_safe_stride(const std::vector<Point>& path_720,
 
 using namespace inner_bank_detail;
 
+int initial_bank_inward(const ImageView& water_mask) noexcept {
+    if (water_mask.empty() || water_mask.channels() != 1) return 0;
+    Image resized;
+    ImageView small = water_mask;
+    if (water_mask.width() != kGridW || water_mask.height() != kGridH) {
+        resized = resize(water_mask, kGridW, kGridH, InterpMode::Nearest);
+        small = resized.view();
+    }
+    int left_cnt = 0;
+    int right_cnt = 0;
+    for (int y = 71; y < 150; ++y) {
+        const std::uint8_t* row = small.row(y);
+        for (int x = 67; x < 156; ++x) {
+            if (row[x] != 0) ++left_cnt;
+        }
+        for (int x = 164; x < 253; ++x) {
+            if (row[x] != 0) ++right_cnt;
+        }
+    }
+    const int mx = std::max(left_cnt, right_cnt);
+    if (mx < 400 || static_cast<double>(std::abs(left_cnt - right_cnt)) < 0.15 * static_cast<double>(mx)) {
+        return 0;
+    }
+    return (left_cnt > right_cnt) ? 1 : -1;
+}
+
+bool is_inner_bank_feet_under_water(const ImageView& water_mask) noexcept {
+    if (water_mask.empty() || water_mask.channels() != 1) return false;
+    const int w = water_mask.width();
+    const int h = water_mask.height();
+    if (w <= 0 || h <= 0) return false;
+    const int y0 = std::clamp(static_cast<int>(std::lround(424.0 * static_cast<double>(h) / 720.0)), 0, h);
+    const int y1 = std::clamp(static_cast<int>(std::lround(464.0 * static_cast<double>(h) / 720.0)), 0, h);
+    const int x0 = std::clamp(static_cast<int>(std::lround(624.0 * static_cast<double>(w) / 1280.0)), 0, w);
+    const int x1 = std::clamp(static_cast<int>(std::lround(656.0 * static_cast<double>(w) / 1280.0)), 0, w);
+    if (y0 >= y1 || x0 >= x1) return false;
+    int nz = 0;
+    const int total = (y1 - y0) * (x1 - x0);
+    for (int y = y0; y < y1; ++y) {
+        const std::uint8_t* row = water_mask.row(y);
+        for (int x = x0; x < x1; ++x) {
+            if (row[x] != 0) ++nz;
+        }
+    }
+    return static_cast<double>(nz) >= 0.9 * static_cast<double>(total);
+}
+
+bool is_inner_bank_island_side_dry(const ImageView& water_mask, int inward) noexcept {
+    if (water_mask.empty() || water_mask.channels() != 1 || (inward != 1 && inward != -1)) {
+        return false;
+    }
+    const int w = water_mask.width();
+    const int h = water_mask.height();
+    if (w <= 0 || h <= 0) return false;
+    const int y0 = std::clamp(static_cast<int>(std::lround(424.0 * static_cast<double>(h) / 720.0)), 0, h);
+    const int y1 = std::clamp(static_cast<int>(std::lround(472.0 * static_cast<double>(h) / 720.0)), 0, h);
+    const int x0 = std::clamp(static_cast<int>(std::lround(672.0 * static_cast<double>(w) / 1280.0)), 0, w);
+    const int x1 = std::clamp(static_cast<int>(std::lround(736.0 * static_cast<double>(w) / 1280.0)), 0, w);
+    if (y0 >= y1 || x0 >= x1) return false;
+    for (int y = y0; y < y1; ++y) {
+        const std::uint8_t* row = water_mask.row(y);
+        for (int x = x0; x < x1; ++x) {
+            const int sx = (inward > 0) ? x : (w - 1 - x);
+            if (row[sx] != 0) return false;
+        }
+    }
+    return true;
+}
+
 std::optional<InnerBankGeometry> InnerBankGeometry::build(const ImageView& water_mask,
-                                                          int preferred_inward) {
+                                                          int preferred_inward,
+                                                          bool focus_side) {
     if (water_mask.empty() || water_mask.channels() != 1) return std::nullopt;
     Image small = (water_mask.width() == kGridW && water_mask.height() == kGridH)
                       ? Image::from_view(water_mask)
@@ -281,29 +351,31 @@ std::optional<InnerBankGeometry> InnerBankGeometry::build(const ImageView& water
     for (int y = 149; y < kGridH; ++y) std::fill(small.row(y), small.row(y) + 60, std::uint8_t{0});
     for (int y = 134; y < kGridH; ++y) std::fill(small.row(y) + 276, small.row(y) + kGridW, std::uint8_t{0});
 
-    int inward = preferred_inward;
+    const int inward =
+        (preferred_inward == 1 || preferred_inward == -1) ? preferred_inward : initial_bank_inward(small.view());
     if (inward == 0) {
-        int left_cnt = 0;
-        int right_cnt = 0;
-        for (int y = 71; y < 150; ++y) {
-            const std::uint8_t* row = small.row(y);
-            for (int x = 67; x < 156; ++x) {
-                if (row[x] != 0) ++left_cnt;
-            }
-            for (int x = 164; x < 253; ++x) {
-                if (row[x] != 0) ++right_cnt;
-            }
-        }
-        const int mx = std::max(left_cnt, right_cnt);
-        if (mx < 400 || std::abs(left_cnt - right_cnt) < static_cast<int>(std::lround(0.15 * mx))) {
-            return std::nullopt;
-        }
-        inward = (left_cnt > right_cnt) ? 1 : -1;
+        return std::nullopt;
     }
 
     Image oriented = (inward > 0) ? small.clone() : flip_horizontal(small.view());
     std::vector<InnerCompStat> stats;
     const std::vector<int> labels = connected_components_with_stats(oriented.view(), stats);
+
+    std::vector<std::uint8_t> keep(stats.size(), 0);
+    for (std::size_t i = 1; i < stats.size(); ++i) {
+        if (stats[i].area >= 180) {
+            keep[i] = 1;
+        }
+    }
+    if (focus_side) {
+        // 仅在连续反向震荡恢复期忽略完全位于岛侧（x >= kInnerBankCenterX）的孤立水斑/树影，
+        // 原始水面 raw_water 保持不变以维持跨水安全校验。
+        for (std::size_t i = 1; i < stats.size(); ++i) {
+            if (keep[i] != 0 && stats[i].min_x >= kInnerBankCenterX) {
+                keep[i] = 0;
+            }
+        }
+    }
 
     Image steering(kGridW, kGridH, 1);
     int kept_px = 0;
@@ -312,7 +384,7 @@ std::optional<InnerBankGeometry> InnerBankGeometry::build(const ImageView& water
         const std::size_t off = static_cast<std::size_t>(y) * kGridW;
         for (int x = 0; x < kGridW; ++x) {
             const int lbl = labels[off + x];
-            if (lbl > 0 && stats[static_cast<std::size_t>(lbl)].area >= 180) {
+            if (lbl > 0 && keep[static_cast<std::size_t>(lbl)] != 0) {
                 srow[x] = 255;
                 ++kept_px;
             } else {
@@ -323,7 +395,7 @@ std::optional<InnerBankGeometry> InnerBankGeometry::build(const ImageView& water
     if (kept_px < 950) return std::nullopt;
 
     apply_inner_bank_envelope(steering);
-    const auto div = find_divider(labels, stats);
+    const auto div = find_divider(labels, stats, keep);
     if (div.has_value() && (div->bottom >= 96 || (div->bottom - div->top) > 64)) {
         div->bridge(steering);
     }

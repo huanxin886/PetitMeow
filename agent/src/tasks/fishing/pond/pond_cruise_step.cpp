@@ -116,7 +116,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     LineObservation move_step = step;
     // 水体侧几何不变量校验：连续 2 帧判错且距上次翻转 >=2.5s 才放行 180° 翻转，消除单帧噪声连环振荡。
     bool water_side_flip_pending = false;
-    if (cfg.route_material == "white_line" && !guiding_back && !bypass_step_active &&
+    if (!inner_bank_enabled && cfg.route_material == "white_line" && !guiding_back && !bypass_step_active &&
         move_step.status == RouteStatus::Follow && locked_water_side != 0 && !safe_water.empty()) {
         const double step_feet_x_720 = static_cast<double>(move_step.feet.x) / std::max(0.25, cur_scale);
         const double step_feet_y_720 = static_cast<double>(move_step.feet.y) / std::max(0.25, cur_scale);
@@ -174,9 +174,24 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     //   持续按住 contact 0 平滑更新角度与幅值，彻底消除逐帧 release_all + sleep_s(0.10) 的 ~571ms 抬指空窗；
     // - enable_sprint 仅控制是否在直道外圈稳态下通过副指 contact 2 点按 sprint_button；
     // - 单指无障碍后端继续降级至 route_step。
+    // #1655 分段环塘内岸原地转向与树影震荡守卫：大偏角 (>34°) 或背对岸线回正时停步转向，
+    // 统一纳入 InnerBankTurnGuard 计数，避免弯道前移踏入塘间岔路或在镜头仰起/树影干扰下无限原地摆头。
+    if (inner_bank_enabled && cfg.auto_lock_pitch && !guiding_back && !bypass_step_active &&
+        move_step.status == RouteStatus::Follow) {
+        constexpr double kRadToDeg = 180.0 / std::numbers::pi;
+        const double ib_bearing_deg =
+            petit::common::wrap_rad_pi(move_step.angle - kHeadingForward) * kRadToDeg;
+        const bool ib_realigning = after.value.empty() && last_inner_bank_plan.realigning;
+        if (std::abs(ib_bearing_deg) > kInnerBankStandPivotBearingDeg || ib_realigning) {
+            const double raw_dx_720 = compute_inner_bank_pivot_dx_720(
+                ib_bearing_deg, nav_profile.top_down_deg_per_px_720);
+            inner_bank_turns.last_pivot_dx_720 = raw_dx_720;
+            return execute_inner_bank_turn(raw_dx_720, /*is_missing=*/false);
+        }
+    }
     // 单镜头控制器 · 严禁边跑边转 + 正常巡逻纯前向摇杆 + 拐角停步单次校准转镜到位。
     bool upcoming_corner = false;
-    if (cfg.auto_lock_pitch && cfg.route_material == "white_line" &&
+    if (!inner_bank_enabled && cfg.auto_lock_pitch && cfg.route_material == "white_line" &&
         !guiding_back && !bypass_step_active && move_step.status == RouteStatus::Follow &&
         locked_water_side != 0) {
         constexpr double kRadToDeg = 180.0 / std::numbers::pi;
@@ -609,6 +624,10 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     last_seen_straight = step_was_straight;
     if (patrol_jump.enabled && patrol_jump.consumed && step_was_straight && ahead_fish_slowdown_ticks == 0) {
         patrol_jump.mark_straight_advance(step_done_s);
+    }
+    if (inner_bank_enabled && !guiding_back && !bypass_step_active &&
+        move_step.status == RouteStatus::Follow) {
+        inner_bank_turns.record_forward_step();
     }
     if (!guiding_back && !bypass_step_active && move_step.status == RouteStatus::Follow) {
         ++running_mode_lap_move_steps;

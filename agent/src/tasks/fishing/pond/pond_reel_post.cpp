@@ -348,6 +348,10 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         release_sprint_hold(TouchReleaseReason::Interact);
         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
         clear_stale_turn_state();
+        if (inner_bank_enabled) {
+            inner_bank_turns.reset();
+            inner_bank_snow_rechecks = 0;
+        }
         bool skip_pitch_for_chain = false;
         // 未进入钓获过场（瞄准取消/等咬超时收竿/体力补食）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
         // 但若非体力耗尽且全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
@@ -439,6 +443,10 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         }
     } else {
         clear_stale_turn_state();
+        if (inner_bank_enabled) {
+            inner_bank_turns.reset();
+            inner_bank_snow_rechecks = 0;
+        }
         clear_motion_anchor();
         if (reel == detail::PondReelOutcome::Caught) {
             reset_stall_heal();

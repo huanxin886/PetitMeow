@@ -42,7 +42,8 @@ Image fill_convex_polygon_mask(int w, int h, const std::vector<Point>& hull);
 Image flip_horizontal(const ImageView& src);
 std::vector<std::vector<Point>> trace_binary_contours(const ImageView& binary);
 std::optional<InnerBankDivider> find_divider(const std::vector<int>& labels,
-                                             const std::vector<InnerCompStat>& stats);
+                                             const std::vector<InnerCompStat>& stats,
+                                             const std::vector<std::uint8_t>& keep);
 
 bool fish_matches_quality(const FishShadow& f, std::string_view quality) noexcept;
 double fish_dist_720(const FishShadow& f, double scale) noexcept;

@@ -44,7 +44,8 @@ double InnerBankRoute::backstep_seconds(const FishShadow& fish,
 
 InnerBankPlan InnerBankRoute::plan(const ImageView& water_mask,
                                    const CoordMapper& mapper,
-                                   double current_heading) {
+                                   double current_heading,
+                                   bool focus_side) {
     InnerBankPlan out;
     out.observation.status = RouteStatus::Lost;
     out.observation.heading = current_heading;
@@ -56,7 +57,7 @@ InnerBankPlan InnerBankRoute::plan(const ImageView& water_mask,
         out.fallback_reason = "water_mask_missing";
         return out;
     }
-    auto bank = InnerBankGeometry::build(water_mask, inward);
+    auto bank = InnerBankGeometry::build(water_mask, inward, focus_side);
     if (!bank) {
         out.fallback_reason = "inner_bank_geometry_unavailable";
         return out;
@@ -182,6 +183,154 @@ InnerBankPlan InnerBankRoute::plan(const ImageView& water_mask,
         static_cast<int>(std::lround(seed_720.y * s)),
     };
     return out;
+}
+
+double compute_inner_bank_pivot_dx_720(double bearing_deg, double deg_per_px_720) noexcept {
+    if (!std::isfinite(bearing_deg)) return 0.0;
+    const double dpp = (std::isfinite(deg_per_px_720) && deg_per_px_720 >= 0.05) ? deg_per_px_720 : 0.48;
+    return std::clamp(bearing_deg / dpp, -240.0, 240.0);
+}
+
+void InnerBankTurnGuard::reset() noexcept {
+    turns = 0;
+    walk_streak = 0;
+    last_dx_720 = 0.0;
+    reversals = 0;
+    missing_search_step = 0;
+    last_pivot_dx_720.reset();
+}
+
+void InnerBankTurnGuard::reset_search() noexcept {
+    missing_search_step = 0;
+    last_pivot_dx_720.reset();
+}
+
+double InnerBankTurnGuard::next_missing_search_dx_720(int inward, double deg_per_px_720) noexcept {
+    if (missing_search_step == 0 && last_pivot_dx_720.has_value()) {
+        const double peek = std::clamp(-std::round(*last_pivot_dx_720 * 0.5),
+                                       -static_cast<double>(kInnerBankLockedSweepMaxDx720),
+                                       static_cast<double>(kInnerBankLockedSweepMaxDx720));
+        ++missing_search_step;
+        return peek;
+    }
+    static constexpr std::array<int, 8> kSectorSteps = {1, 1, -2, -1, 2, 1, -2, -1};
+    const int idx = std::min(missing_search_step, static_cast<int>(kSectorSteps.size()) - 1);
+    const double dpp = (std::isfinite(deg_per_px_720) && deg_per_px_720 >= 0.05) ? deg_per_px_720 : 0.48;
+    const double base_step = std::clamp(std::round(18.0 / dpp), 140.0, 240.0);
+    double peek = static_cast<double>(kSectorSteps[static_cast<std::size_t>(idx)]) * base_step;
+    if (inward > 0) {
+        peek = -peek;
+    }
+    ++missing_search_step;
+    return peek;
+}
+
+InnerBankTurnDecision InnerBankTurnGuard::record_turn(double raw_dx_720,
+                                                      int inward,
+                                                      bool after_pause) noexcept {
+    InnerBankTurnDecision dec{};
+    ++turns;
+    if (turns > kInnerBankRepitchTurns + kInnerBankMaxNonProgressSearchTicks) {
+        dec.action = InnerBankTurnAction::BankLost;
+        return dec;
+    }
+    const bool was_locked = side_locked();
+    if (inward != 0 && !was_locked) {
+        // 仅统计原地连续大幅反向转动，排除正常过弯与暂停后转向。
+        const double turn =
+            (std::abs(raw_dx_720) >= static_cast<double>(kInnerBankLargeTurnDx720)) ? raw_dx_720 : 0.0;
+        if (walk_streak == 0 && !after_pause && (turn * last_dx_720) < 0.0) {
+            ++reversals;
+        } else {
+            reversals = 0;
+        }
+        last_dx_720 = turn;
+        dec.newly_locked = (!was_locked && side_locked());
+    }
+    walk_streak = 0;
+    if (turns == kInnerBankRepitchTurns) {
+        last_pivot_dx_720.reset();
+        missing_search_step = 0;
+        dec.action = InnerBankTurnAction::Repitch;
+        return dec;
+    }
+    double eff_dx = raw_dx_720;
+    if (side_locked() && inward != 0 && (static_cast<double>(inward) * eff_dx) > 0.0) {
+        // 锁侧恢复期屏蔽向岛侧的反向摆头，改为朝原水侧小幅回看后再重规划。
+        eff_dx = -static_cast<double>(inward) *
+                 std::min(std::abs(eff_dx), static_cast<double>(kInnerBankLockedSweepMaxDx720));
+        dec.clamped_to_water_side = true;
+    }
+    dec.action = InnerBankTurnAction::Turn;
+    dec.effective_dx_720 = eff_dx;
+    return dec;
+}
+
+void InnerBankTurnGuard::record_forward_step() noexcept {
+    if (turns > 0) {
+        ++walk_streak;
+        if (walk_streak >= kInnerBankResumeSteps) {
+            reset();
+        }
+    }
+}
+
+InnerBankSnowRecheckResult recheck_inner_bank_snow_shore(
+    const ImageView& frame,
+    int expected_inward,
+    const CoordMapper& mapper,
+    double current_heading,
+    const InnerBankVerifierWaterFn& verifier_water_fn) {
+    InnerBankSnowRecheckResult res{};
+    if (frame.empty() || (expected_inward != 1 && expected_inward != -1)) {
+        return res;
+    }
+    Image verifier_mask;
+    if (verifier_water_fn) {
+        auto opt = verifier_water_fn(frame);
+        if (!opt.has_value() || opt->empty() || opt->channels() != 1) {
+            return res;
+        }
+        verifier_mask = std::move(*opt);
+    } else {
+        const RiverSegmentResult cv_water = segment_river_water(frame);
+        if (cv_water.mask_small.empty() || cv_water.mask_small.channels() != 1) {
+            return res;
+        }
+        verifier_mask = cv_water.mask_small.clone();
+    }
+    const int w = verifier_mask.width();
+    const int h = verifier_mask.height();
+    if (w <= 0 || h <= 0) {
+        return res;
+    }
+    int nz = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = verifier_mask.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (row[x] != 0) ++nz;
+        }
+    }
+    const double water_px_720 =
+        static_cast<double>(nz) * (1280.0 * 720.0) / (static_cast<double>(w) * static_cast<double>(h));
+    if (water_px_720 < static_cast<double>(kInnerBankSnowVerifierMinWaterPx720)) {
+        return res;
+    }
+    if (!is_inner_bank_island_side_dry(verifier_mask.view(), expected_inward)) {
+        return res;
+    }
+    // 使用无预置方向的全新 InnerBankRoute 独立复核：既确认同一水岸方向，也杜绝篡改主巡逻方向或诱发跨岔路。
+    InnerBankRoute probe{};
+    InnerBankPlan plan = probe.plan(verifier_mask.view(), mapper, current_heading, /*focus_side=*/false);
+    if (plan.observation.status != RouteStatus::Follow ||
+        probe.inward != expected_inward ||
+        plan.dist_to_line_px_720 > kInnerBankSnowRecheckMaxDistPx720 ||
+        plan.reach_px_720 < kInnerBankSnowRecheckMinReachPx720) {
+        return res;
+    }
+    res.plan = std::move(plan);
+    res.verified = true;
+    return res;
 }
 
 std::vector<FishShadow> order_fish_along_inner_bank(const std::vector<FishShadow>& candidates,

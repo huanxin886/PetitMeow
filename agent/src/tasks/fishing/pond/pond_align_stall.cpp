@@ -51,7 +51,8 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     const double cur_feet_y_720 = static_cast<double>(cur_feet.y) / std::max(0.25, cur_scale);
     // 开局首次见到水体时，按水体位于视角左半屏（-1）还是右半屏（+1）永久锁定固定保水侧，
     // 后续全程保持水体在视角同一侧，并以此唯一确定沿线巡逻方向。
-    if (locked_water_side == 0 && cfg.route_material == "white_line" && !scene_water_view.empty()) {
+    if (!inner_bank_enabled && locked_water_side == 0 && cfg.route_material == "white_line" &&
+        !scene_water_view.empty()) {
         const int init_side = detect_initial_pond_water_side_720(
             scene_water_view, geometry, cur_scale, cur_feet_x_720, cur_feet_y_720);
         if (init_side != 0) {
@@ -66,6 +67,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     const bool can_search_missing_water =
         (inland_ai != nullptr) && need_water_cam_realign && (locked_water_side != 0 || !moved);
     const bool want_water_cam_align =
+        !inner_bank_enabled &&
         cfg.auto_lock_pitch && cfg.fishing.use_onnx &&
         (!scene_water_view.empty() || can_search_missing_water) &&
         !need_stall_reseat && !need_stall_bypass_plan &&
@@ -223,7 +225,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
         cfg.route_material == "white_line" && !scene_water_view.empty() &&
         !heading_preserves_water_side(
             scene_water_view, geometry, cur_feet, route.heading, locked_water_side, cur_scale);
-    if (!moved && (route.status != RouteStatus::Follow || startup_side_mismatch) &&
+    if (!inner_bank_enabled && !moved && (route.status != RouteStatus::Follow || startup_side_mismatch) &&
         cfg.route_material == "white_line") {
         const double side_d = (locked_water_side != 0) ? static_cast<double>(locked_water_side) : 1.0;
         const double kStartupHeadings[6] = {
@@ -243,7 +245,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                               pick.preserved_water_side ? "开局按固定水体侧自动确定脚下白线巡逻方向"
                                                         : "开局自动对齐脚下白线方向，开始沿线巡逻");
         }
-    } else if (moved && (fishing_last_tick || just_water_cam_aligned) &&
+    } else if (!inner_bank_enabled && moved && (fishing_last_tick || just_water_cam_aligned) &&
                cfg.route_material == "white_line") {
         const double resume_fwd_err_deg =
             (route.status == RouteStatus::Follow)

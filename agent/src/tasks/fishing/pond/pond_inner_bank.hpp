@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -33,6 +34,28 @@ inline constexpr double kInnerBankReadyMaxDistPx720 = 315.0;
 inline constexpr double kInnerBankLowerReadyMaxDistPx720 = 345.0;
 inline constexpr double kInnerBankWalkPxPerSec = 270.0;
 
+// 上游 #1655 分段环塘内岸雪景复核、镜头仰起恢复与树影连续反向锁侧常数：
+inline constexpr int kInnerBankRepitchTurns = 6;
+inline constexpr int kInnerBankResumeSteps = 3;
+inline constexpr int kInnerBankLockReversals = 5;
+inline constexpr int kInnerBankLargeTurnDx720 = 90;
+inline constexpr int kInnerBankMaxNonProgressSearchTicks = 16;
+inline constexpr int kInnerBankLockedSweepMaxDx720 = 140;
+inline constexpr int kInnerBankMaxSnowRechecks = 12;
+inline constexpr double kInnerBankStandPivotBearingDeg = 34.0;
+inline constexpr double kInnerBankSnowRecheckMaxDistPx720 = 96.0;
+inline constexpr double kInnerBankSnowRecheckMinReachPx720 = 138.0;
+inline constexpr int kInnerBankSnowVerifierMinWaterPx720 = 2000;
+
+// 仅在近处水域明显偏向一侧时推断环塘方向（+1: 水在左/顺时针, -1: 水在右/逆时针, 0: 不明确）。
+int initial_bank_inward(const ImageView& water_mask) noexcept;
+
+// 判断角色脚下小矩形区（720p: [424:464, 624:656]，1/4 尺度: [106:116, 156:164]）是否 >=90% 被识别为水面。
+bool is_inner_bank_feet_under_water(const ImageView& water_mask) noexcept;
+
+// 判断对应岛侧（内陆侧）脚旁干地区（720p 镜像后 [424:472, 672:736]）是否完全无水像素。
+bool is_inner_bank_island_side_dry(const ImageView& water_mask, int inward) noexcept;
+
 // 2D 凸包（Andrew 单调链，输入/输出为整数格点，逆时针有序且无重复端点）。
 std::vector<Point> convex_hull_2d(std::vector<Point> pts);
 
@@ -60,8 +83,11 @@ struct InnerBankGeometry {
     Image steering;     // 320x180 导航副本（已做凸包凹岸修整与塘间岔路桥接）
     std::optional<InnerBankDivider> divider;
 
-    // 从任意尺寸水掩膜构建有向内岸几何；preferred_inward==0 时自动探测水体所在侧。
-    static std::optional<InnerBankGeometry> build(const ImageView& water_mask, int preferred_inward = 0);
+    // 从任意尺寸水掩膜构建有向内岸几何；preferred_inward==0 时自动探测水体所在侧；
+    // focus_side==true 时（仅连续反向震荡恢复期）忽略完全位于岛侧的孤立水斑，且不改动原始水面。
+    static std::optional<InnerBankGeometry> build(const ImageView& water_mask,
+                                                  int preferred_inward = 0,
+                                                  bool focus_side = false);
 
     // 沿原巡逻方向追踪最近可达干燥等距轮廓（返回 320x180 镜像坐标点序列）。
     std::vector<Point> trace(double origin_y_small, double clearance_px_720) const;
@@ -129,8 +155,62 @@ public:
 
     InnerBankPlan plan(const ImageView& water_mask,
                        const CoordMapper& mapper,
-                       double current_heading);
+                       double current_heading,
+                       bool focus_side = false);
 };
+
+enum class InnerBankTurnAction {
+    Turn,
+    Repitch,
+    BankLost,
+};
+
+struct InnerBankTurnDecision {
+    InnerBankTurnAction action = InnerBankTurnAction::Turn;
+    double effective_dx_720 = 0.0;
+    bool newly_locked = false;
+    bool clamped_to_water_side = false;
+};
+
+// 计算内岸原地转向对应的 720p 水平滑镜增量（右转为正，钳位 [-240, 240]）。
+double compute_inner_bank_pivot_dx_720(double bearing_deg, double deg_per_px_720 = 0.48) noexcept;
+
+// #1655 内岸转向、压低镜头恢复与树影连续反向锁侧守卫：
+// 1) 合并统计找岸与原地转向次数，第 6 次触发完整俯视角压低（Repitch），超 22 次触发 BankLost；
+// 2) 未前进时连续 5 次原地大幅反向（|dx| >= 90px）锁向原水侧，拦截向岛侧转向并收紧回看步幅 <=140px；
+// 3) 连续前进 3 步或钓鱼后恢复俯视角时清零全部计数并解除侧锁，保持原环塘方向 inward 不变。
+struct InnerBankTurnGuard {
+    int turns = 0;
+    int walk_streak = 0;
+    double last_dx_720 = 0.0;
+    int reversals = 0;
+    int missing_search_step = 0;
+    std::optional<double> last_pivot_dx_720;
+
+    bool side_locked() const noexcept { return reversals >= kInnerBankLockReversals; }
+    void reset() noexcept;
+    void reset_search() noexcept;
+    double next_missing_search_dx_720(int inward, double deg_per_px_720 = 0.48) noexcept;
+    InnerBankTurnDecision record_turn(double raw_dx_720, int inward, bool after_pause) noexcept;
+    void record_forward_step() noexcept;
+};
+
+using InnerBankVerifierWaterFn = std::function<std::optional<Image>(const ImageView& frame)>;
+
+struct InnerBankSnowRecheckResult {
+    InnerBankPlan plan{};
+    bool verified = false;
+};
+
+// #1655 雪地树影遮脚独立同侧内岸复核：
+// 仅当主分割将脚下识别为水面并丢岸时调用；未注入自定义水掩膜复核器时默认回退独立 CV segment_river_water。
+// 复核结果仅可用于转向续行，严禁覆盖原始水掩膜或用于选鱼/抛竿。
+InnerBankSnowRecheckResult recheck_inner_bank_snow_shore(
+    const ImageView& frame,
+    int expected_inward,
+    const CoordMapper& mapper,
+    double current_heading,
+    const InnerBankVerifierWaterFn& verifier_water_fn = {});
 
 // 沿岸靠岸走位结果（用于垂直岸线抛竿对位及身后回扫）。
 struct BankPosition {

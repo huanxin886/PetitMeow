@@ -275,6 +275,10 @@ struct PondPatrolSession {
     std::string active_line_model, last_water_edge_fallback_reason;
     const InlandSegmenterAI* inland_ai = nullptr;
     InnerBankRoute inner_bank_route{};
+    InnerBankPlan last_inner_bank_plan{};
+    InnerBankTurnGuard inner_bank_turns{};
+    int inner_bank_snow_rechecks = 0;
+    InnerBankVerifierWaterFn inner_bank_snow_verifier{};
     int last_inner_bank_rejoin_dx_720 = 0;
     PondCastGateStats cast_gate_stats{};
     PondFailSkipZone fail_skip_zone{};
@@ -441,6 +445,7 @@ struct PondPatrolSession {
     int handle_net_boundary(const ImageView& frame, bool require_visual_hint);
     bool poll_visit_request_passive(const ImageView& fv);
     bool execute_patrol_jump_step();
+    PondFlow execute_inner_bank_turn(double raw_dx_720, bool is_missing);
     void emit_startup_route_diag(const detail::PondSceneSegment& scene, std::string_view status_name);
 
     PondFlow run_preamble_and_watchdog(PondTickState& ts);

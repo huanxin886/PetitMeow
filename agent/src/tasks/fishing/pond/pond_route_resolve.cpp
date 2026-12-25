@@ -23,6 +23,37 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
     ts.pre_turn_scanned_fish.reset();
     ts.vertex_deferred_this_tick = false;
 
+    // #1655 巡逻中分段环塘内岸雪地树影复核：仅在 v7 把脚下误判为水面且丢失内岸时启用，
+    // 复核结果仅用于转向续行（skip_search_once=true），绝不参与选鱼/抛竿，并限制连续复核次数上限。
+    if (inner_bank_enabled && active_line_model == "v7") {
+        if (route.status == RouteStatus::Follow) {
+            inner_bank_snow_rechecks = 0;
+            inner_bank_turns.reset_search();
+        } else if (inner_bank_route.inward != 0 &&
+                   last_inner_bank_rejoin_dx_720 == 0 &&
+                   inner_bank_snow_rechecks < kInnerBankMaxSnowRechecks &&
+                   !scene_water_view.empty() &&
+                   is_inner_bank_feet_under_water(scene_water_view) &&
+                   !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            release_sprint_hold(TouchReleaseReason::NormalHold);
+            ++inner_bank_snow_rechecks;
+            const auto verified = recheck_inner_bank_snow_shore(
+                frame, inner_bank_route.inward, *ctx.mapper, heading, inner_bank_snow_verifier);
+            if (ctx.should_stop() || elapsed(ctx, deadline)) {
+                return PondFlow::BreakLoop;
+            }
+            if (verified.verified) {
+                if (inner_bank_snow_rechecks == 1) {
+                    detail::emit_info(ctx, "脚下疑似被识别为水面，已独立复核同侧内岸，继续巡逻。");
+                }
+                route = verified.plan.observation;
+                last_inner_bank_plan = verified.plan;
+                last_inner_bank_rejoin_dx_720 = 0;
+                skip_search_once = true;
+            }
+        }
+    }
+
     if (!bypass_step_active && route.status == RouteStatus::Follow) {
         dead_end_ticks = 0;
         canopy_missing_ticks = 0;
@@ -130,7 +161,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
             follow_progress_after_gb = 0.0;
         }
 
-        if (cfg.route_material == "white_line" &&
+        if (!inner_bank_enabled && cfg.route_material == "white_line" &&
             (!scene.white_line_mask.empty() || !scene.soil_mask.empty())) {
             if (ts.frame_cv_wl_cache.empty()) {
                 ts.frame_cv_wl_cache = nav::fuse_all_day_white_line_mask(
@@ -145,13 +176,14 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         ImageView reacquire_mask = precomputed_wl.view();
 
         Image cv_reacquire_wl;
-        if (cfg.route_material == "white_line" && reacquire_mask.empty()) {
+        if (!inner_bank_enabled && cfg.route_material == "white_line" && reacquire_mask.empty()) {
             cv_reacquire_wl = nav::extract_adaptive_white_line_ridge(frame, scene_water_view, ctx.mapper);
             reacquire_mask = cv_reacquire_wl.view();
         }
 
         // 前方直臂优先 + 拐角顶点防倒退、防震荡冷却与先扫鱼影暂缓转镜（抽至 pond_watch_reuse.cpp）。
-        if (try_resolve_wl_corner_vertex(ts, reacquire_mask) == PondFlow::ContinueTick) {
+        if (!inner_bank_enabled &&
+            try_resolve_wl_corner_vertex(ts, reacquire_mask) == PondFlow::ContinueTick) {
             return PondFlow::ContinueTick;
         }
 
@@ -163,7 +195,8 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
             turn_hint_sign = 0;
         }
-        if (moved && route.status != RouteStatus::Follow && cfg.route_material == "white_line" &&
+        if (!inner_bank_enabled && moved && route.status != RouteStatus::Follow &&
+            cfg.route_material == "white_line" &&
             reacquire_steps < nav_profile.max_offtrack_reacquire_steps &&
             !reacquire_mask.empty()) {
             if (const auto reacquire = check_offtrack_reacquire(
@@ -205,7 +238,8 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
 
         // P0-2 树冠短遮挡前向防落水短惯性前冲（对齐上游 missing_ticks <= 6）：
         // 仅在稳定跟线后突发 Lost、未停滞、未发生同位拉锯、无模糊遮挡、全图仍具白线/耕土上下文且前方无水时启用。
-        if (!guiding_back && cfg.route_material == "white_line" && route.status == RouteStatus::Lost &&
+        if (!inner_bank_enabled && !guiding_back && cfg.route_material == "white_line" &&
+            route.status == RouteStatus::Lost &&
             (stable_follow_ticks >= 2 || canopy_missing_ticks > 0) &&
             canopy_missing_ticks < kMaxCanopyInertiaTicks &&
             reliable_still == 0 && same_spot_ping_pong == 0 &&
@@ -234,7 +268,8 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         }
 
         // 上游 PR #517：抛竿退岸或真正远离白线（>110px）时才触发安全回线引导，严禁在拐角近线处往回倒退。
-        if (!guiding_back && !canopy_coasting && guide_back_steps < nav_profile.max_guide_back_steps &&
+        if (!inner_bank_enabled && !guiding_back && !canopy_coasting &&
+            guide_back_steps < nav_profile.max_guide_back_steps &&
             same_spot_ping_pong < 2 &&
             (route.status == RouteStatus::Lost ||
              (route.status == RouteStatus::End && (!moved || fishing_last_tick || guide_back_steps > 0)))) {
@@ -365,7 +400,7 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
 
         // 浓密树冠遮挡白线桥接：已建立巡逻且 ONNX 水面清晰可见，但白线被树冠完全盖住时，
         // 临时借用贴岸水缘寻路（water_edge，上限 12 步且严格防涉水）顺岸穿过树荫并自动重接白线。
-        if (!guiding_back && !canopy_coasting && moved && scene.from_onnx &&
+        if (!inner_bank_enabled && !guiding_back && !canopy_coasting && moved && scene.from_onnx &&
             !scene_water_view.empty() && cfg.route_material == "white_line" &&
             (route.status == RouteStatus::Lost || route.status == RouteStatus::End) &&
             water_edge_bridge_steps < 12) {
@@ -413,6 +448,11 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
                          " 次岔路恢复未返回主岸，已安全停机");
                 return PondFlow::BreakLoop;
             }
+        }
+        if (inner_bank_enabled && moved && inner_bank_route.inward != 0 && cfg.auto_lock_pitch) {
+            const double search_dx_720 = inner_bank_turns.next_missing_search_dx_720(
+                inner_bank_route.inward, nav_profile.top_down_deg_per_px_720);
+            return execute_inner_bank_turn(search_dx_720, /*is_missing=*/true);
         }
         if (route.status == RouteStatus::End) {
             route_lost_frames = 0;

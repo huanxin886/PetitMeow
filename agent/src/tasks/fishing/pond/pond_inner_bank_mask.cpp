@@ -329,11 +329,13 @@ std::vector<std::vector<Point>> trace_binary_contours(const ImageView& binary) {
 }
 
 std::optional<InnerBankDivider> find_divider(const std::vector<int>& labels,
-                                             const std::vector<InnerCompStat>& stats) {
+                                             const std::vector<InnerCompStat>& stats,
+                                             const std::vector<std::uint8_t>& keep) {
     std::vector<int> pools;
     for (std::size_t i = 1; i < stats.size(); ++i) {
+        if (i >= keep.size() || keep[i] == 0) continue;
         const auto& st = stats[i];
-        if (st.min_x <= 205 && st.max_x + 1 >= 86 && st.width() >= 24 && st.height() >= 8 && st.area >= 180) {
+        if (st.min_x <= 205 && st.max_x + 1 >= 86 && st.width() >= 24 && st.height() >= 8) {
             pools.push_back(st.label);
         }
     }

@@ -408,10 +408,14 @@ bool PondPatrolSession::reacquire_fish_after_align(PondAimAttemptCtx& ac,
         auto post_scene = segment_frame(post_fv);
         // 预对准后重检仅用于刷新画面/水掩膜与路由观察，不污染内岸巡逻状态机。
         const auto saved_inner_route = inner_bank_route;
+        const auto saved_inner_plan = last_inner_bank_plan;
         const int saved_rejoin_dx = last_inner_bank_rejoin_dx_720;
+        const bool saved_skip_search = skip_search_once;
         auto post_route = observe_pond_route(post_fv, heading, post_scene);
         inner_bank_route = saved_inner_route;
+        last_inner_bank_plan = saved_inner_plan;
         last_inner_bank_rejoin_dx_720 = saved_rejoin_dx;
+        skip_search_once = saved_skip_search;
         const bool post_direct = (post_route.status == RouteStatus::Follow);
         const bool post_usable = post_direct || pond_scene_water_valid(post_scene);
         if (!post_usable) return false;

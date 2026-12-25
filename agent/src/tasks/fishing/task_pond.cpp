@@ -193,8 +193,27 @@ LineObservation PondPatrolSession::observe_pond_route(const ImageView& fv,
     last_inner_bank_rejoin_dx_720 = 0;
     if (inner_bank_enabled) {
         const ImageView wa_edge = pond_scene_water_valid(sc) ? sc.water.mask_small.view() : ImageView{};
-        auto ib = inner_bank_route.plan(wa_edge, *ctx.mapper, cur_heading);
+        auto ib = inner_bank_route.plan(
+            wa_edge, *ctx.mapper, cur_heading, inner_bank_turns.side_locked());
+        if (!moved && ib.observation.status != RouteStatus::Follow &&
+            inner_bank_route.inward == 0 && active_line_model == "v7" &&
+            !wa_edge.empty() && is_inner_bank_feet_under_water(wa_edge) &&
+            !ctx.should_stop()) {
+            // #1655 开局脚下疑似雪地树影被误判为水面：必须由独立复核确认同侧干地与近岸方向后才锁存 inward。
+            const int cand_inward = initial_bank_inward(wa_edge);
+            if (cand_inward != 0) {
+                const auto verified = recheck_inner_bank_snow_shore(
+                    fv, cand_inward, *ctx.mapper, cur_heading, inner_bank_snow_verifier);
+                if (verified.verified) {
+                    inner_bank_route.inward = cand_inward;
+                    ib = verified.plan;
+                    skip_search_once = true;
+                    detail::emit_info(ctx, "启动时脚下疑似被识别为水面，已独立复核同侧内岸。");
+                }
+            }
+        }
         last_inner_bank_rejoin_dx_720 = ib.rejoin_dx_720;
+        last_inner_bank_plan = ib;
         if (inner_bank_route.inward != 0) {
             locked_water_side = (inner_bank_route.inward > 0) ? -1 : 1;
         }
@@ -543,6 +562,10 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
             ++patrol_jump_gen;
             patrol_jump.interrupt();
         }
+        if (inner_bank_enabled) {
+            inner_bank_turns.reset();
+            inner_bank_snow_rechecks = 0;
+        }
         ui_blocked_frames = 0;
         route_lost_frames = 0;
         dead_end_ticks = 0;
@@ -585,6 +608,48 @@ bool PondPatrolSession::execute_patrol_jump_step() {
     clear_motion_anchor();
     last_seen_straight = false;
     return true;
+}
+
+PondFlow PondPatrolSession::execute_inner_bank_turn(double raw_dx_720, bool is_missing) {
+    release_sprint_hold(TouchReleaseReason::Interact);
+    const double now_s = ctx.clock->now_s();
+    const bool after_pause =
+        !moved || ((last_patrol_step_s > -1e8) && ((now_s - last_patrol_step_s) > 3.0));
+    const InnerBankTurnDecision dec =
+        inner_bank_turns.record_turn(raw_dx_720, inner_bank_route.inward, after_pause);
+    if (dec.newly_locked && inner_bank_route.inward != 0) {
+        detail::emit_info(
+            ctx,
+            std::string("沿内岸连续反向转动，暂时固定向") +
+                (inner_bank_route.inward > 0 ? "左" : "右") + "侧找岸。");
+    }
+    if (dec.action == InnerBankTurnAction::BankLost) {
+        emit_stuck_shot(ctx, "pond_inner_bank_lost", "turn_budget_exhausted", nullptr, &shot_throttle);
+        fail("pond_inner_bank_lost", "分段环塘内岸连续转向未重新找到岸线，已安全停机");
+        return PondFlow::BreakLoop;
+    }
+    if (dec.action == InnerBankTurnAction::Repitch) {
+        clear_stale_turn_state();
+        route_lost_frames = 0;
+        dead_end_ticks = 0;
+        detail::emit_info(ctx, "沿内岸连续转向仍未前进，重新压低镜头寻找岸线。");
+        if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            (void)lock_top_down_pitch(ctx, stick, nav_profile.startup_pitch_passes);
+        }
+        clear_motion_anchor();
+        return PondFlow::ContinueTick;
+    }
+    if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+        (void)stick.drag_camera(dec.effective_dx_720, 0.0, 6, 0.014, /*resume_move=*/false);
+        apply_camera_yaw_rotation(dec.effective_dx_720 * nav_profile.top_down_deg_per_px_720);
+        if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+            ctx.clock->sleep_s(is_missing ? 0.07 : 0.055);
+        }
+    }
+    route_lost_frames = 0;
+    dead_end_ticks = 0;
+    clear_motion_anchor();
+    return PondFlow::ContinueTick;
 }
 
 void PondPatrolSession::emit_startup_route_diag(const detail::PondSceneSegment& scene, std::string_view status_name) {
