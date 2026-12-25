@@ -941,3 +941,118 @@ PETIT_TEST(DockUnstuckHomeConfirmModalSafetyGuardBlocksLogoutAndPayment) {
     run_blocked_confirm_case("是否确认退出登录");
     run_blocked_confirm_case("立即支付 ¥68");
 }
+
+PETIT_TEST(DockExitClearsWoodenRampAndRewindsBestBridgeHeading) {
+    // 验证两项 Wave 2 出港修复：
+    // 1) 三面环海码头边缘（180° 后仍见 30% 海面，+45° 降至最低 20% 陆桥角，再 +45° 升回 55% 海面）
+    //    不再盲目固定 3×45° 停在过转角，而是自动回正到最优陆桥朝向；
+    // 2) Step 7 侧转 90° 后若脚下仍在木坡道（pier>=12%），必须先迈离木坡至干沙滩，否则严禁虚报 reached_coast=true。
+    DockFakeClock clk;
+    DockMockTouch tb;
+    int off_ramp_moves = 0;
+    bool turned_parallel = false;
+    bool cleared_ramp = false;
+    bool saw_rewind_bridge = false;
+    double cam_yaw_step1 = 0.0;
+    double cam_yaw_post_buf = 0.0;
+    int move_count = 0;
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (d.contact == petit::VirtualJoystick::kMoveContact) {
+            ++move_count;
+            if (turned_parallel) {
+                ++off_ramp_moves;
+                cleared_ramp = true;
+            }
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
+            const double dx = static_cast<double>(d.x1 - d.x0);
+            if (move_count == 0) {
+                cam_yaw_step1 += dx;
+                if (dx < -40.0) {
+                    saw_rewind_bridge = true;
+                }
+            } else if (move_count >= 5) {
+                cam_yaw_post_buf += dx;
+                // Step 5 (180° ≈ 837px) 后进入 Step 7 (+90° ≈ 418px -> 累计 > 1050px) 才切入木坡交棒测试帧。
+                if (cam_yaw_post_buf >= 1050.0 && !turned_parallel) {
+                    turned_parallel = true;
+                }
+            }
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    auto make_wooden_ramp_left_sea = []() -> petit::Image {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(185, 218, 228); // 浅白干沙滩 (V=228, S=48)，不混入木板色域
+        img.fill_rect_bgr({20, 80, 560, 580}, 195, 125, 18); // 左侧真实深海
+        // 紧邻左侧海面 (x=580) 的木码头坡道（350x380，覆盖脚下与近脚区，约 13% 全屏、~28% 陆地 < 45% 上限）
+        img.fill_rect_bgr({550, 220, 350, 380}, 52, 96, 152);
+        return img;
+    };
+    const auto ramp_probe =
+        petit::segment_coastal_scene(make_wooden_ramp_left_sea().view(), nullptr, &mapper, /*allow_onnx=*/false);
+    EXPECT_TRUE(ramp_probe.pier_ratio >= 0.12);
+
+    bool in_step5_or_later = false;
+    int step1_probes = 0;
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (move_count == 0) {
+            const int idx = step1_probes++;
+            if (idx == 0) {
+                return make_ocean_ahead_frame(0.60); // 初始面向大海
+            }
+            if (idx == 1) {
+                return make_ocean_ahead_frame(0.55); // 180° 后仍是大海
+            }
+            if (idx == 2) {
+                return make_ocean_ahead_frame(0.50); // +45° 仍是大海
+            }
+            if (idx == 3) {
+                // +90° (fix=2) 对准陆桥方向（海面最低 30% 但 >=24% 不触发早停），
+                // 验证扫描 5 步后按最短角 (2-5)*45° = -135° 反向回正到此最佳角。
+                petit::Image best = make_ocean_ahead_frame(0.30);
+                best.fill_rect_bgr({500, 380, 280, 220}, 40, 169, 63); // 远方绿树陆地
+                return best;
+            }
+            return make_ocean_ahead_frame(0.58); // 后续角度全是大海
+        }
+        if (turned_parallel) {
+            // 侧转 90° 后首帧站在木坡道上；迈离木坡 1 步后切为干净左海沙滩帧
+            return cleared_ramp ? make_ocean_side_frame(/*right_side=*/false) : make_wooden_ramp_left_sea();
+        }
+        if (in_step5_or_later) {
+            return make_ocean_ahead_frame(0.50); // Step 5/6 面向大海直抵海岸
+        }
+        return make_sand_frame(move_count * 40);
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view msg) {
+        if (msg.find("已走出码头桥并留足沙滩缓冲") != std::string_view::npos) {
+            in_step5_or_later = true;
+            cam_yaw_post_buf = 0.0;
+        }
+    };
+
+    petit::DockExitToCoastConfig dcfg{};
+    dcfg.align_camera_behind_spawn = true;
+    dcfg.force_turn_180_to_bridge = true;
+    dcfg.lateral_stall_mad = 4.5;
+    const auto r = petit::navigate_out_of_dock_to_coast(ctx, stick, dcfg);
+
+    EXPECT_TRUE(r.completed);
+    EXPECT_TRUE(saw_rewind_bridge);
+    EXPECT_TRUE(off_ramp_moves >= 1);
+    EXPECT_TRUE(r.reached_coast);
+    EXPECT_FALSE(r.final_pier_detected);
+    EXPECT_EQ(r.final_side, petit::OceanSide::Left);
+    EXPECT_EQ(guard.active_count(), 0);
+}

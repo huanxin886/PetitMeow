@@ -83,7 +83,8 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                      "% pier=" + std::to_string(static_cast<int>(scene.pier_ratio * 100.0)) +
                      "% under=" + std::to_string(startup_pier.under_feet_px) +
                      " near=" + std::to_string(startup_pier.near_feet_px) +
-                     " grass=" + std::to_string(static_cast<int>(scene.inland_grass_ratio * 100.0)) + "%");
+                     " grass=" + std::to_string(static_cast<int>(scene.inland_grass_ratio * 100.0)) +
+                     "% snow=" + std::to_string(static_cast<int>(scene.inland_snow_ratio * 100.0)) + "%");
         const bool startup_dock_facing_bridge =
             scene.ocean.ocean_ratio < 0.14 &&
             scene.raw_deep_ocean_ratio < 0.11 &&
@@ -109,7 +110,8 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
             if (ctx.should_stop()) {
                 return TickFlow::BreakLoop;
             }
-            if (dock_res.final_side != OceanSide::None) {
+            if (dock_res.final_side != OceanSide::None &&
+                (dock_res.reached_coast || !dock_res.final_pier_detected)) {
                 side = dock_res.final_side;
                 last_known_side = side;
                 coast_patrol_use_map_nav = false;
