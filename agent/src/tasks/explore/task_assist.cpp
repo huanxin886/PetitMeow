@@ -9,9 +9,11 @@
 #include <optional>
 #include <string>
 
+#include "petit/common/input/input_guards.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/explore_auto_sprint.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
@@ -63,6 +65,11 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_dialogue", cfg.enable_dialogue);
     gb("enable_auto_eat", cfg.enable_auto_eat);
     gb("enable_auto_reel", cfg.enable_auto_reel);
+    if (const auto* v = o.find("auto_reel_use_knock_audio"); v && v->is_bool()) {
+        cfg.auto_reel_use_knock_audio = v->as_bool();
+    } else if (const auto* v2 = o.find("use_knock_audio"); v2 && v2->is_bool()) {
+        cfg.auto_reel_use_knock_audio = v2->as_bool();
+    }
     gb("enable_pickup", cfg.enable_pickup);
     gb("enable_auto_jump", cfg.enable_auto_jump);
     gb("enable_auto_sprint", cfg.enable_auto_sprint);
@@ -163,6 +170,25 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     Image reel_calm_baseline;
     double reel_calm_baseline_t = -1e9;
     common::ThrottleTimer reel_portrait_log_timer(10.0);
+    bool reel_was_portrait = false;
+
+    const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+    const BiteDetectThresholds reel_base_thr = fishing_prof->bite_detect.thresholds;
+    IKnockGate* reel_knock_gate =
+        (cfg.enable_auto_reel && cfg.auto_reel_use_knock_audio) ? ctx.knock_gate : nullptr;
+    bool reel_knock_was_available = false;
+    bool reel_knock_failure_logged = false;
+    int reel_knock_logged_count = 0;
+    auto rearm_reel_knock_gate = [&](double now_s) {
+        if (reel_knock_gate != nullptr) {
+            reel_knock_gate->arm(now_s);
+            reel_knock_logged_count = 0;
+        }
+    };
+    if (reel_knock_gate != nullptr) {
+        rearm_reel_knock_gate(start_t);
+        reel_knock_was_available = reel_knock_gate->available(start_t);
+    }
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
     RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
     RhythmAudioRuntime rhythm_audio;
@@ -220,6 +246,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         } else if (net_rc > 0) {
             reel_calm_baseline = {};
             reel_calm_baseline_t = -1e9;
+            rearm_reel_knock_gate(ctx.clock->now_s());
             reset_jump_prompt_missing_streak();
             continue;
         }
@@ -280,6 +307,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 reel_calm_baseline = {};
                 reel_calm_baseline_t = -1e9;
                 last_rhythm_t = ctx.clock->now_s();
+                rearm_reel_knock_gate(last_rhythm_t);
                 reset_jump_prompt_missing_streak();
                 continue;
             }
@@ -350,7 +378,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 res.food_bag_circuit_broken = true;
             } else if ((eat_svc.toast_latch().consumed() || now >= eat_svc.cooldown_until_s()) &&
                        !is_map_overlay_frame(fv) &&
-                       !(ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value())) {
+                       !(fv.width() >= fv.height() && ctx.bite != nullptr &&
+                         ctx.bite->detect(fv, *ctx.mapper).has_value())) {
                 const services::GuardPolicy eat_policy = services::GuardPolicy::standard();
                 const auto verdict = bundle.evaluate_stamina_synced(eat_policy, now);
                 if (verdict.should_execute()) {
@@ -382,6 +411,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (eat_ran_this_tick) {
             reel_calm_baseline = {};
             reel_calm_baseline_t = -1e9;
+            rearm_reel_knock_gate(ctx.clock->now_s());
             if (const auto ca = capture_tracker.capture(ctx, cap, cap_err);
                 ca != detail::TransientCaptureAction::Ok) {
                 if (ca == detail::TransientCaptureAction::Retry) continue;
@@ -407,22 +437,77 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             return hud_idle_val;
         };
 
-        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护，纯黄钩气泡图标主检测）。
+        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护，黄钩气泡图标 + 可选碰钩声双通道融合；严禁静默自动收竿）。
         assist_fish_active = false;
-        if (cfg.enable_auto_reel && ctx.bite && !in_eat_guard && (now - last_fish_t) >= 0.80) {
+        if (cfg.enable_auto_reel && (ctx.bite != nullptr || reel_knock_gate != nullptr) &&
+            !in_eat_guard && (now - last_fish_t) >= 0.80) {
             if (fv.height() > fv.width()) {
                 // 前台竖屏画面门控：停留在 App 竖屏页时跳过自动收线判定与触控注入，清空冷静基线并 10s 限流提示。
                 reel_calm_baseline = {};
                 reel_calm_baseline_t = -1e9;
+                reel_was_portrait = true;
                 if (reel_portrait_log_timer.try_acquire(now)) {
                     detail::emit_warn(ctx, "当前为竖屏画面，等待切回横屏游戏后再自动收线");
                 }
             } else {
+                if (reel_was_portrait) {
+                    reel_was_portrait = false;
+                    rearm_reel_knock_gate(now);
+                }
                 const bool safety_refine = (((ticks - 1) % 6) == 0);
-                const bool bite_by_icon =
-                    ctx.bite->ready() && ctx.bite->detect(fv, *ctx.mapper).has_value() && !get_hud_idle();
-                if (bite_by_icon) {
-                    PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=1");
+                const bool map_overlay = is_map_overlay_frame(fv);
+                bool bite_by_audio_raw = false;
+                if (reel_knock_gate != nullptr) {
+                    if (reel_knock_gate->available(now)) {
+                        reel_knock_was_available = true;
+                        bite_by_audio_raw = reel_knock_gate->bite_detected();
+                        const int k_cnt = reel_knock_gate->knocks();
+                        if (k_cnt > reel_knock_logged_count) {
+                            reel_knock_logged_count = k_cnt;
+                            detail::emit_info(ctx, "检测到碰钩声（第 " + std::to_string(k_cnt) + " 次），继续监听咬钩");
+                        }
+                        // 常驻探索辅助严禁因 7.5s 无碰钩声自动点击收竿。
+                    } else if (reel_knock_was_available && !reel_knock_failure_logged) {
+                        reel_knock_failure_logged = true;
+                        detail::emit_info(ctx, "碰钩声监听在探索辅助中失效，降级为纯视觉监听咬钩");
+                    }
+                }
+
+                BiteDetectThresholds eff_thr = reel_base_thr;
+                if (bite_by_audio_raw && eff_thr.audio_relax_margin > 0.0) {
+                    eff_thr.cc_threshold = std::max(0.50, eff_thr.cc_threshold - eff_thr.audio_relax_margin);
+                    eff_thr.sq_threshold = std::max(0.45, eff_thr.sq_threshold - eff_thr.audio_relax_margin);
+                }
+                const bool icon_hit = !map_overlay && ctx.bite != nullptr && ctx.bite->ready() &&
+                                      ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &eff_thr).has_value();
+
+                bool trigger_bite = false;
+                bool trigger_audio_icon = false;
+                bool trigger_audio_fallback = false;
+                if (icon_hit && !get_hud_idle()) {
+                    trigger_bite = true;
+                    trigger_audio_icon = bite_by_audio_raw;
+                } else if (bite_by_audio_raw && !map_overlay && ctx.hud_probe != nullptr && !get_hud_idle()) {
+                    trigger_bite = true;
+                    trigger_audio_fallback = true;
+                } else if (bite_by_audio_raw && (map_overlay || (ctx.hud_probe != nullptr && get_hud_idle()))) {
+                    // 空闲 HUD 或大地图遮挡下拦截杂音并立即重上膛，防止后续抛竿被旧锁存误触。
+                    rearm_reel_knock_gate(now);
+                }
+
+                if (trigger_bite) {
+                    auto rearm_after_reel = common::make_scope_guard([&]() {
+                        rearm_reel_knock_gate(ctx.clock->now_s());
+                    });
+                    PETIT_DBG_LOG(ctx, "[ASSIST] reel_trigger icon=" + std::string(icon_hit ? "1" : "0") +
+                                           " audio=" + std::string(bite_by_audio_raw ? "1" : "0"));
+                    if (trigger_audio_icon) {
+                        detail::emit_info(ctx, "碰钩声音+黄钩图标命中咬钩！开始自动收线控线……");
+                    } else if (trigger_audio_fallback) {
+                        detail::emit_info(ctx, "碰钩声音命中咬钩（视觉兜底）！开始自动收线控线……");
+                    } else {
+                        detail::emit_info(ctx, "黄钩图标命中咬钩！开始自动收线控线……");
+                    }
                     FixedFishingConfig fcfg{};
                     const auto rr = run_reel_loop(ctx, fcfg, illum, reel_calm_baseline.view());
                     reel_calm_baseline = {};
@@ -448,7 +533,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 }
                 if (safety_refine && ctx.hud_probe != nullptr) (void)get_hud_idle();
                 assist_fish_active = (ctx.hud_probe != nullptr) ? !assist_last_hud_idle : true;
-                if (!is_map_overlay_frame(fv) &&
+                if (!map_overlay &&
                     (reel_calm_baseline.empty() || (now - reel_calm_baseline_t) >= 0.35)) {
                     reel_calm_baseline = cap.value.clone();
                     reel_calm_baseline_t = now;

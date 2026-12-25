@@ -18,6 +18,7 @@ struct BiteHit {
     double scale = 1.0;
     bool from_dim_mode = false;
     bool from_pyramid = false;
+    bool from_morph_fallback = false;
 };
 
 // 诊断统计：供性能监控与单测验证「亮金铺屏绝不触发全分辨率全图回退」。
@@ -25,6 +26,7 @@ struct BiteDetectStats {
     bool used_dim_mode = false;
     bool used_pyramid_fallback = false;
     bool used_full_frame_full_res = false;
+    bool used_morph_fallback = false;
     int candidate_boxes = 0;
     int coarse_peaks = 0;
     int searched_area_px = 0;

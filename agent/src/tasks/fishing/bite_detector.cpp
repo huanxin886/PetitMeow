@@ -29,6 +29,21 @@ inline bool is_dim_bite_gold_bgr(int b, int g, int r) noexcept {
     return r >= 142 && g >= 105 && (r - b) >= 44 && (g - b) >= 20 && (r - g) <= 72 && (g - r) <= 20;
 }
 
+// 水花/反光轻度冲淡后的浅黄气泡包络判据（用于边缘水花形态二次校验，排除中性灰白与青绿水面）。
+inline bool is_glare_washed_gold_bgr(int b, int g, int r) noexcept {
+    return r >= 205 && g >= 180 && (r - b) >= 34 && (g - b) >= 20 && (r - g) <= 55 && (g - r) <= 18;
+}
+
+// 水花/镜面强反光遮挡像素判据（纯白/亮青白水花；淡黄气泡 B≈104 远低于 205 不会被误标为水花）。
+inline bool is_water_splash_glare_bgr(int b, int g, int r) noexcept {
+    const int pmin = std::min({b, g, r});
+    const int pmax = std::max({b, g, r});
+    if (pmin >= 205 && (pmax - pmin) <= 45) {
+        return true;
+    }
+    return b >= 210 && g >= 215 && r >= 200 && (b - r) >= -15 && (pmax - pmin) <= 60;
+}
+
 // 气泡内部深棕鱼钩像素判据（实测鱼钩 RGB=(109,88,59)，R-B=+50、R-G=+21；
 // 即使 0.55x 暗夜仍有 R-B=+28、R-G=+12；严格排除任务方向信标 beacon_bullseye 的中性炭灰圆心 RGB=(71,69,64)，R-B=5..7）。
 inline bool is_dark_hook_core_bgr(int b, int g, int r) noexcept {
@@ -167,6 +182,186 @@ bool has_dark_hook_interior_structure(const ImageView& crop, int x0, int y0, int
     return true;
 }
 
+// 边缘水花/反光下近阈值候选形态 + 抗水花掩膜相关性二次校验（仅处理单个紧凑模板块 ~26x34，耗时 <20us）：
+// 1. 对齐水滴包络 + 暖棕钩核比例约束（warm_hook ∈ [0.08, 0.58]，gold >= 0.36，中段紧凑填充 >= 0.65）；
+// 2. 严格拦截任务信标（中性炭灰占比 <= 8% 且暖棕钩核远超炭灰）与纯亮沙/水光（无暖棕钩核）；
+// 3. 若存在局部亮白水花遮挡，仅在未遮挡像素上计算三通道 CCoeffNormed 恢复鱼钩轮廓匹配，严防虫/钳图标误报；
+// 4. 若无明显水花（如泛白反光或音频放宽近阈值），要求更高模板底分及与模板暖棕鱼钩核的空间重叠。
+bool verify_hook_morphology_and_glare_cc(const ImageView& patch,
+                                         const ImageView& tpl_bgr,
+                                         bool from_dim,
+                                         double raw_cc,
+                                         double raw_sq,
+                                         const BiteDetectThresholds& thr,
+                                         double& out_effective_cc) noexcept {
+    const int w = patch.width();
+    const int h = patch.height();
+    if (w < 8 || h < 8 || tpl_bgr.width() != w || tpl_bgr.height() != h ||
+        patch.channels() < 3 || tpl_bgr.channels() < 3) {
+        return false;
+    }
+
+    const int sc = patch.channels();
+    const int tc = tpl_bgr.channels();
+    const int total_px = w * h;
+    const int mid_y0 = (h * 18) / 100;
+    const int mid_y1 = std::max(mid_y0 + 1, (h * 78) / 100);
+
+    int unmasked_px = 0;
+    int splash_px = 0;
+    int warm_hook_px = 0;
+    int gold_px = 0;
+    int charcoal_px = 0;
+    int mid_total_px = 0;
+    int mid_fg_px = 0;
+    int tpl_hook_unmasked_px = 0;
+    int patch_hook_unmasked_px = 0;
+    int hook_overlap_px = 0;
+
+    std::uint64_t sum_p[3] = {0, 0, 0};
+    std::uint64_t sum_t[3] = {0, 0, 0};
+    std::uint64_t sq_p[3] = {0, 0, 0};
+    std::uint64_t sq_t[3] = {0, 0, 0};
+    std::uint64_t dot[3] = {0, 0, 0};
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* prow = patch.row(y);
+        const std::uint8_t* trow = tpl_bgr.row(y);
+        const bool in_mid = (y >= mid_y0 && y < mid_y1);
+        for (int x = 0; x < w; ++x) {
+            const int pb = prow[x * sc + 0];
+            const int pg = prow[x * sc + 1];
+            const int pr = prow[x * sc + 2];
+            const int tb = trow[x * tc + 0];
+            const int tg = trow[x * tc + 1];
+            const int tr = trow[x * tc + 2];
+
+            const bool is_splash = is_water_splash_glare_bgr(pb, pg, pr);
+            const bool is_warm = !is_splash && is_dark_hook_core_bgr(pb, pg, pr);
+            const bool is_gold = !is_splash && !is_warm &&
+                                 (is_bright_bite_gold_bgr(pb, pg, pr) ||
+                                  (from_dim && is_dim_bite_gold_bgr(pb, pg, pr)) ||
+                                  is_glare_washed_gold_bgr(pb, pg, pr));
+            const bool is_charcoal = !is_splash && !is_warm && !is_gold && is_neutral_charcoal_bgr(pb, pg, pr);
+
+            if (in_mid) {
+                ++mid_total_px;
+                if (is_splash || is_warm || is_gold) {
+                    ++mid_fg_px;
+                }
+            }
+            if (is_charcoal) {
+                ++charcoal_px;
+            }
+            if (is_splash) {
+                ++splash_px;
+                continue;
+            }
+
+            ++unmasked_px;
+            if (is_warm) {
+                ++warm_hook_px;
+                ++patch_hook_unmasked_px;
+            }
+            if (is_gold) {
+                ++gold_px;
+            }
+            const bool tpl_is_warm = is_dark_hook_core_bgr(tb, tg, tr);
+            if (tpl_is_warm) {
+                ++tpl_hook_unmasked_px;
+                if (is_warm) {
+                    ++hook_overlap_px;
+                }
+            }
+
+            const std::uint64_t p_vals[3] = {
+                static_cast<std::uint64_t>(pb),
+                static_cast<std::uint64_t>(pg),
+                static_cast<std::uint64_t>(pr),
+            };
+            const std::uint64_t t_vals[3] = {
+                static_cast<std::uint64_t>(tb),
+                static_cast<std::uint64_t>(tg),
+                static_cast<std::uint64_t>(tr),
+            };
+            for (int c = 0; c < 3; ++c) {
+                sum_p[c] += p_vals[c];
+                sum_t[c] += t_vals[c];
+                sq_p[c] += p_vals[c] * p_vals[c];
+                sq_t[c] += t_vals[c] * t_vals[c];
+                dot[c] += p_vals[c] * t_vals[c];
+            }
+        }
+    }
+
+    // 1. 至少 58% 图标区域未被白水花淹没，拒绝大面积反光误判。
+    if (unmasked_px * 100 < total_px * 58) {
+        return false;
+    }
+    // 2. 严格排斥任务方向信标（中性炭灰圆心）。
+    if (charcoal_px * 100 > total_px * 8 || warm_hook_px < charcoal_px * 2 + 4) {
+        return false;
+    }
+    // 3. 暖棕钩核与亮黄包络比例约束（同步排除纯亮沙与暗石块）。
+    const double inv_unmasked = 1.0 / static_cast<double>(unmasked_px);
+    const double warm_ratio = static_cast<double>(warm_hook_px) * inv_unmasked;
+    const double gold_ratio = static_cast<double>(gold_px) * inv_unmasked;
+    if (warm_ratio < 0.08 || warm_ratio > 0.58) {
+        return false;
+    }
+    if (gold_ratio < 0.36 || (warm_ratio + gold_ratio) < 0.60) {
+        return false;
+    }
+    // 4. 水滴/气泡中段紧凑包络填充校验（排除细碎条状沙砾反光）。
+    if (mid_total_px <= 0 || static_cast<double>(mid_fg_px) / static_cast<double>(mid_total_px) < 0.65) {
+        return false;
+    }
+
+    // 5. 未遮挡区三通道 CCoeffNormed 轮廓保真度。
+    double cov = 0.0;
+    double var_p = 0.0;
+    double var_t = 0.0;
+    for (int c = 0; c < 3; ++c) {
+        const double sp = static_cast<double>(sum_p[c]);
+        const double st = static_cast<double>(sum_t[c]);
+        cov += static_cast<double>(dot[c]) - (sp * st) * inv_unmasked;
+        var_p += std::max(0.0, static_cast<double>(sq_p[c]) - (sp * sp) * inv_unmasked);
+        var_t += std::max(0.0, static_cast<double>(sq_t[c]) - (st * st) * inv_unmasked);
+    }
+    if (var_p <= 1e-6 || var_t <= 1e-6) {
+        return false;
+    }
+    const double masked_cc = cov / std::sqrt(var_p * var_t);
+
+    // 6. 存在明显水花遮挡 (>=5%) 时以掩膜相关性恢复鱼钩轮廓；无局部水花时收紧原底分并校验暖棕鱼钩核重叠。
+    if (splash_px * 100 >= total_px * 5) {
+        const double min_masked_cc = std::max(0.76, thr.cc_threshold - 0.02);
+        if (masked_cc < min_masked_cc) {
+            return false;
+        }
+        if (tpl_hook_unmasked_px >= 8 &&
+            (hook_overlap_px * 100 < tpl_hook_unmasked_px * 45 ||
+             hook_overlap_px * 100 < patch_hook_unmasked_px * 38)) {
+            return false;
+        }
+        out_effective_cc = std::max(raw_cc, masked_cc);
+        return true;
+    }
+
+    const double min_haze_cc = std::max(0.62, thr.cc_threshold - 0.08);
+    const double min_haze_sq = std::max(0.52, thr.sq_threshold - 0.10);
+    if (raw_cc < min_haze_cc || raw_sq < min_haze_sq) {
+        return false;
+    }
+    if (tpl_hook_unmasked_px < 8 ||
+        hook_overlap_px * 100 < tpl_hook_unmasked_px * 48 ||
+        hook_overlap_px * 100 < patch_hook_unmasked_px * 40) {
+        return false;
+    }
+    out_effective_cc = raw_cc;
+    return true;
+}
+
 } // namespace
 
 bool BiteDetector::set_template(const Image& template_bgr, double ui_scale) {
@@ -238,6 +433,8 @@ std::optional<BiteHit> BiteDetector::match_in_crop(const ImageView& crop,
     }
     const double strong_cc = std::max(0.88, thr.cc_threshold + 0.08);
     const double strong_sq = std::max(0.82, thr.sq_threshold + 0.08);
+    const double near_cc_floor = std::max(0.54, thr.cc_threshold - 0.20);
+    const double near_sq_floor = std::max(0.45, thr.sq_threshold - 0.22);
     for (const auto& item : templates_full_) {
         const int tw = item.bgr.width();
         const int th = item.bgr.height();
@@ -245,27 +442,42 @@ std::optional<BiteHit> BiteDetector::match_in_crop(const ImageView& crop,
             continue;
         }
         const MatchResult cc = match_template_best(crop, item.bgr.view(), MatchMethod::CCoeffNormed);
-        if (!cc.valid || cc.score < thr.cc_threshold) {
+        if (!cc.valid || cc.score < near_cc_floor) {
             continue;
         }
         const ImageView patch = crop.subview({cc.location.x, cc.location.y, tw, th});
         const double sq = match_patch_score(patch, item.bgr.view(), MatchMethod::OneMinusSqDiffNormed);
-        if (sq < thr.sq_threshold) {
+        if (sq < near_sq_floor) {
             continue;
         }
+
+        const bool primary_hit = (cc.score >= thr.cc_threshold && sq >= thr.sq_threshold);
+        double eff_cc = cc.score;
+        bool morph_hit = false;
+        if (!primary_hit) {
+            morph_hit = verify_hook_morphology_and_glare_cc(
+                patch, item.bgr.view(), from_dim, cc.score, sq, thr, eff_cc);
+            if (!morph_hit) {
+                continue;
+            }
+        }
+
         BiteHit candidate;
         candidate.box = {offset_x + cc.location.x, offset_y + cc.location.y, tw, th};
-        candidate.cc_score = cc.score;
+        candidate.cc_score = eff_cc;
         candidate.sq_score = sq;
         candidate.scale = item.scale;
         candidate.from_dim_mode = from_dim;
         candidate.from_pyramid = from_pyramid;
-        if (!current_best.has_value() ||
-            std::tie(candidate.cc_score, candidate.sq_score) >
-                std::tie(current_best->cc_score, current_best->sq_score)) {
+        candidate.from_morph_fallback = morph_hit;
+
+        auto rank = [](const BiteHit& h) {
+            return std::make_tuple(!h.from_morph_fallback, h.cc_score, h.sq_score);
+        };
+        if (!current_best.has_value() || rank(candidate) > rank(*current_best)) {
             current_best = candidate;
         }
-        if (candidate.cc_score >= strong_cc && candidate.sq_score >= strong_sq) {
+        if (primary_hit && candidate.cc_score >= strong_cc && candidate.sq_score >= strong_sq) {
             break;
         }
     }
@@ -487,10 +699,12 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
             stats.searched_area_px += sub.area();
             best = match_in_crop(crop.subview(sub), search_roi.x + cb.x0, search_roi.y + cb.y0,
                                  std::move(best), /*from_dim=*/false, /*from_pyramid=*/true, thr);
-            if (best.has_value() && best->cc_score >= std::max(0.88, thr.cc_threshold + 0.08)) {
+            if (best.has_value() && !best->from_morph_fallback &&
+                best->cc_score >= std::max(0.88, thr.cc_threshold + 0.08)) {
                 break;
             }
         }
+        stats.used_morph_fallback = best.has_value() && best->from_morph_fallback;
         commit_stats();
         return best;
     }
@@ -529,7 +743,7 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
             continue;
         }
         const double aspect = static_cast<double>(bw) / std::max(1.0, static_cast<double>(bh));
-        if (aspect < 0.42 || aspect > 1.85) {
+        if (aspect < 0.38 || aspect > 2.05) {
             continue;
         }
         if (override_search_roi == nullptr &&
@@ -560,11 +774,13 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
         stats.searched_area_px += sub.area();
         best = match_in_crop(crop.subview(sub), search_roi.x + cb.x0, search_roi.y + cb.y0,
                              std::move(best), dim_only_mode, /*from_pyramid=*/false, thr);
-        if (best.has_value() && best->cc_score >= std::max(0.88, thr.cc_threshold + 0.08)) {
+        if (best.has_value() && !best->from_morph_fallback &&
+            best->cc_score >= std::max(0.88, thr.cc_threshold + 0.08)) {
             break;
         }
     }
 
+    stats.used_morph_fallback = best.has_value() && best->from_morph_fallback;
     commit_stats();
     return best;
 }

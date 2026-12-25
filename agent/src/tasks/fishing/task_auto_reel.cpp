@@ -5,7 +5,9 @@
 #include <optional>
 #include <string>
 
+#include "petit/common/input/input_guards.hpp"
 #include "petit/common/runtime/timing.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit {
@@ -31,6 +33,7 @@ AutoReelConfig AutoReelConfig::from_json(std::string_view json_text) {
         cfg.radiant_screenshot.mask_uid = v->as_bool();
     }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
+    if (const auto* v = obj.find("use_knock_audio"); v && v->is_bool()) cfg.use_knock_audio = v->as_bool();
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
         cfg.reel_timeout_s = std::clamp(v->as_double(60.0), 15.0, 120.0);
     }
@@ -67,6 +70,24 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     Image calm_button_baseline;
     double calm_baseline_t = -1e9;
     common::ThrottleTimer portrait_log_timer(10.0);
+    bool was_portrait = false;
+
+    const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
+    const BiteDetectThresholds base_thr = fishing_prof->bite_detect.thresholds;
+    IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
+    bool knock_was_available = false;
+    bool knock_failure_logged = false;
+    int knock_logged_count = 0;
+    auto rearm_knock_gate = [&](double now_s) {
+        if (knock_gate != nullptr) {
+            knock_gate->arm(now_s);
+            knock_logged_count = 0;
+        }
+    };
+    if (knock_gate != nullptr) {
+        rearm_knock_gate(start_t);
+        knock_was_available = knock_gate->available(start_t);
+    }
 
     while (!ctx.should_stop()) {
         const int cur_frame_idx = poll_idx++;
@@ -102,19 +123,79 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         if (fv.height() > fv.width()) {
             calm_button_baseline = {};
             calm_baseline_t = -1e9;
+            was_portrait = true;
             if (portrait_log_timer.try_acquire(iter_start_s)) {
                 detail::emit_warn(ctx, "当前为竖屏画面，等待切回横屏游戏后再自动收线");
             }
             detail::sleep_until_deadline(ctx.clock, next_tick_s);
             continue;
         }
+        if (was_portrait) {
+            was_portrait = false;
+            rearm_knock_gate(ctx.clock->now_s());
+        }
+
+        const double now_t = ctx.clock->now_s();
+        bool bite_by_audio_raw = false;
+        if (knock_gate != nullptr) {
+            if (knock_gate->available(now_t)) {
+                knock_was_available = true;
+                bite_by_audio_raw = knock_gate->bite_detected();
+                const int k_cnt = knock_gate->knocks();
+                if (k_cnt > knock_logged_count) {
+                    knock_logged_count = k_cnt;
+                    detail::emit_info(ctx, "检测到碰钩声（第 " + std::to_string(k_cnt) + " 次），继续监听咬钩");
+                }
+                // 手动抛竿模式严禁因 7.5s 无碰钩声自动点击收竿（玩家可能发呆或暂未抛竿）。
+            } else if (knock_was_available && !knock_failure_logged) {
+                knock_failure_logged = true;
+                detail::emit_info(ctx, "碰钩声监听在等待中失效，降级为纯视觉监听咬钩");
+            }
+        }
+
         // 咬钩检测优先于补食，避免鱼已上钩时强行点食物槽既吞食又错过提竿。
-        const fishing_core::BiteFrameEval ev = fishing_core::evaluate_bite_frame(ctx, fv);
-        if (ev.got_bite()) {
+        const bool map_overlay = is_map_overlay_frame(fv);
+        BiteDetectThresholds eff_thr = base_thr;
+        if (bite_by_audio_raw && eff_thr.audio_relax_margin > 0.0) {
+            eff_thr.cc_threshold = std::max(0.50, eff_thr.cc_threshold - eff_thr.audio_relax_margin);
+            eff_thr.sq_threshold = std::max(0.45, eff_thr.sq_threshold - eff_thr.audio_relax_margin);
+        }
+        const fishing_core::BiteFrameEval ev =
+            fishing_core::evaluate_bite_frame(ctx, fv, std::nullopt, &eff_thr);
+        bool trigger_bite = false;
+        bool trigger_audio_icon = false;
+        bool trigger_audio_fallback = false;
+        if (ev.bite_by_icon) {
+            trigger_bite = true;
+            trigger_audio_icon = bite_by_audio_raw;
+        } else if (bite_by_audio_raw && !map_overlay && ctx.hud_probe != nullptr) {
+            const bool idle_now = ev.idle_checked ? ev.idle_now : fishing_core::is_idle_hud(ctx, fv);
+            const bool in_dialogue = fishing_core::is_non_choice_dialogue(ctx.dialogue, fv, *ctx.mapper);
+            if (!idle_now && !in_dialogue) {
+                trigger_bite = true;
+                trigger_audio_fallback = true;
+            } else if (idle_now) {
+                // 空闲 HUD 下的大世界杂音必须严格拦截并立即重上膛，防止后续抛竿被陈旧音频锁存误触。
+                rearm_knock_gate(now_t);
+            }
+        } else if (bite_by_audio_raw && map_overlay) {
+            rearm_knock_gate(now_t);
+        }
+
+        if (trigger_bite) {
+            auto rearm_after_reel = common::make_scope_guard([&]() {
+                rearm_knock_gate(ctx.clock->now_s());
+            });
             ++res.casts_attempted;
             last_activity = ctx.clock->now_s();
             last_hb = last_activity;
-            detail::emit_info(ctx, "黄钩图标命中咬钩！开始自动收线控线……");
+            if (trigger_audio_icon) {
+                detail::emit_info(ctx, "碰钩声音+黄钩图标命中咬钩！开始自动收线控线……");
+            } else if (trigger_audio_fallback) {
+                detail::emit_info(ctx, "碰钩声音命中咬钩（视觉兜底）！开始自动收线控线……");
+            } else {
+                detail::emit_info(ctx, "黄钩图标命中咬钩！开始自动收线控线……");
+            }
             FixedFishingConfig fcfg{};
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
@@ -197,6 +278,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 if (!pre_blocked) {
                     calm_button_baseline = {};
                     calm_baseline_t = -1e9;
+                    rearm_knock_gate(ctx.clock->now_s());
                     if (er.outcome == EatOutcome::Stopped) {
                         res.reason = FishingStopReason::Stopped;
                         res.message = er.message;

@@ -440,6 +440,7 @@ struct AutoReelConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     double reel_timeout_s = 60.0; // [15.0, 120.0] 咬钩后拉鱼收线超时
     double max_idle_s = 0.0; // 单测可用，0=无上限
 
@@ -1005,6 +1006,7 @@ struct ExplorationAssistConfig {
     bool enable_dialogue = true;
     bool enable_auto_eat = true;
     bool enable_auto_reel = true;
+    bool auto_reel_use_knock_audio = true; // 自动收线接入碰钩声双通道融合（严禁静默自动收竿）
     bool enable_pickup = true;
     bool enable_auto_jump = true;
     bool enable_auto_sprint = false; // 默认关闭（#146 自动疾跑，需与虚拟摇杆外圈协同）
