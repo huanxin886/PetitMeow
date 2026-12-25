@@ -114,14 +114,32 @@ void test_sliding_window_stall_guard_night_and_day() {
 
     // 1. 夜晚持续移动不应误报受阻
     CHECK(guard.update(f0.view(), 0.0, 1.0) == petit::nav::StallCheckResult::Ok, "t=0 anchor");
+    CHECK(!guard.last_window_completed() && !guard.last_window_progressed(), "t=0 anchor is not a completed window");
+    CHECK(guard.update(f0.view(), 0.5, 1.0) == petit::nav::StallCheckResult::Ok, "t=0.5 before min_window_s");
+    CHECK(!guard.last_window_completed() && !guard.last_window_progressed(), "t=0.5 incomplete window");
     CHECK(guard.update(f_moved.view(), 1.6, 1.0) == petit::nav::StallCheckResult::Ok, "night moving should stay Ok");
+    CHECK(guard.last_window_completed() && guard.last_window_progressed(), "moving window confirms real progress");
 
-    // 2. 真静止超过 stall_confirm_s 先触发 NeedRecovery，再触发 ConfirmedStalled
+    // 2. 真静止超过 stall_confirm_s 先触发 NeedRecovery，再触发 ConfirmedStalled；
+    //    同拍二次调用 (elapsed_s=0) 绝不可标记为 completed/progressed（防 P1-29 误清 Exhausted）。
     guard.reset();
+    CHECK(guard.recovery_attempts() == 0, "F02a reset clears recovery_attempts_ to 0");
     CHECK(guard.update(f0.view(), 10.0, 1.0) == petit::nav::StallCheckResult::Ok, "reset anchor");
     CHECK(guard.update(f0.view(), 11.6, 1.0) == petit::nav::StallCheckResult::Ok, "before confirm");
+    CHECK(guard.last_window_completed() && !guard.last_window_progressed(), "stalled window does not confirm progress");
     CHECK(guard.update(f0.view(), 12.2, 1.0) == petit::nav::StallCheckResult::NeedRecovery, "first stall triggers recovery");
+    CHECK(guard.recovery_attempts() == 1, "NeedRecovery increments recovery_attempts_");
+    CHECK(guard.update(f0.view(), 12.2, 1.0) == petit::nav::StallCheckResult::Ok, "same-tick re-entry returns Ok");
+    CHECK(!guard.last_window_completed() && !guard.last_window_progressed(),
+          "P1-29 same-tick re-entry (elapsed_s=0) must NOT report completed progress");
     CHECK(guard.update(f0.view(), 14.5, 1.0) == petit::nav::StallCheckResult::ConfirmedStalled, "second stall confirms");
+
+    // 3. F02a 回归：reset() 必须同步清零 recovery_attempts_，后续新一轮静止可重新获得 NeedRecovery 机会。
+    guard.reset();
+    CHECK(guard.recovery_attempts() == 0, "F02a reset after ConfirmedStalled resets recovery_attempts_");
+    CHECK(guard.update(f0.view(), 20.0, 1.0) == petit::nav::StallCheckResult::Ok, "post-reset anchor");
+    CHECK(guard.update(f0.view(), 22.2, 1.0) == petit::nav::StallCheckResult::NeedRecovery,
+          "F02a fresh stall after reset triggers NeedRecovery before ConfirmedStalled");
 }
 
 void test_state5_dead_end_blocks_opposite_pingpong_turn() {

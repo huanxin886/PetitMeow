@@ -13,8 +13,10 @@
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "tasks/fishing/pond/pond_inner_bank.hpp"
 #include "tasks/fishing/pond/pond_patrol_jump.hpp"
 #include "tasks/fishing/pond_cast_audit.hpp"
+#include "tasks/fishing/pond_stall_watchdog.hpp"
 
 using namespace petit;
 
@@ -464,6 +466,105 @@ void test_pr1518_visit_request_detection_whitelist_and_guard() {
           "#1518 cleared state after popup disappears");
 }
 
+void test_p1_30_watchdog_motion_clearing_and_f05_gold_priority() {
+    // 1. P1-30 (F03)：冻帧 / 低纹理 VO / 无锚帧 / 非 Progress 样本均返回 0 位移，绝不复用旧步位移刷新 85s 看门狗。
+    check(pond_watchdog_motion_px_from_sample(true, true, false, true, 9.0, 12.0) == 15.0,
+          "P1-30 valid progress sample preserves hypot displacement");
+    check(pond_watchdog_motion_px_from_sample(false, true, false, true, 9.0, 12.0) == 0.0,
+          "P1-30 empty before_step anchor zeroes watchdog motion");
+    check(pond_watchdog_motion_px_from_sample(true, false, false, true, 9.0, 12.0) == 0.0,
+          "P1-30 frozen frame zeroes watchdog motion");
+    check(pond_watchdog_motion_px_from_sample(true, true, true, true, 9.0, 12.0) == 0.0,
+          "P1-30 low_texture_vo zeroes watchdog motion");
+    check(pond_watchdog_motion_px_from_sample(true, true, false, false, 9.0, 12.0) == 0.0,
+          "P1-30 non-progress sample zeroes watchdog motion");
+    check(pond_watchdog_motion_px_from_sample(true, true, false, true, std::nan(""), 5.0) == 0.0,
+          "P1-30 NaN motion sample zeroes watchdog motion");
+
+    PondStallWatchdog wd{};
+    wd.init(0.0, 0, 0);
+    // t=5s 有真实位移刷新进度，随后 85s 持续冻帧/低纹理/无锚帧，必须在 t=90s 触发 LongStallRescue。
+    check(wd.observe(5.0, pond_watchdog_motion_px_from_sample(true, true, false, true, 10.0, 0.0),
+                     0, 0, false, false) == PondWatchdogAction::None,
+          "P1-30 moving frame at t=5 refreshes watchdog progress");
+    check(wd.observe(45.0, pond_watchdog_motion_px_from_sample(true, true, true, false, 10.0, 0.0),
+                     0, 0, false, false) == PondWatchdogAction::None,
+          "P1-30 low_texture_vo at t=45 does not refresh progress");
+    check(wd.observe(89.0, pond_watchdog_motion_px_from_sample(false, false, false, false, 10.0, 0.0),
+                     0, 0, false, false) == PondWatchdogAction::None,
+          "P1-30 empty anchor at t=89 still below 85s threshold");
+    check(wd.observe(90.0, pond_watchdog_motion_px_from_sample(true, false, false, false, 10.0, 0.0),
+                     0, 0, false, false) == PondWatchdogAction::LongStallRescue,
+          "P1-30 frozen/low-texture stall triggers 85s LongStallRescue at t=90");
+
+    // 2. ★F05：共享谓词 is_gold_priority_quality / is_gold_only_quality 语义精准区分。
+    check(is_gold_priority_quality("gold_priority"), "F05 recognizes gold_priority");
+    check(is_gold_priority_quality("gold_first"), "F05 recognizes gold_first");
+    check(is_gold_priority_quality("gold"), "F05 recognizes gold");
+    check(is_gold_priority_quality("gold_only"), "F05 recognizes gold_only as priority");
+    check(is_gold_priority_quality("golden"), "F05 recognizes golden as priority");
+    check(!is_gold_priority_quality("all"), "F05 all is not gold priority");
+    check(!is_gold_priority_quality(""), "F05 empty is not gold priority");
+
+    check(is_gold_only_quality("gold_only"), "F05 gold_only is gold-only");
+    check(is_gold_only_quality("golden"), "F05 golden is gold-only");
+    check(!is_gold_only_quality("gold_priority"), "F05 gold_priority is NOT gold-only");
+    check(!is_gold_only_quality("gold_first"), "F05 gold_first is NOT gold-only");
+    check(!is_gold_only_quality("gold"), "F05 gold is NOT gold-only");
+    check(!is_gold_only_quality("all"), "F05 all is NOT gold-only");
+
+    // 3. ★F05：select_pond_local_sync_fish_idx 对官方正式值 "gold_priority" 正确护金且允许非金追踪。
+    const Point tracked_pt{500, 320};
+    const Point feet_pt{640, 460};
+    const std::vector<PondLocalSyncCandidate> gold_vs_normal = {
+        {Point{505, 320}, false, true},
+        {Point{540, 320}, true, true},
+    };
+    const auto gp_gold = select_pond_local_sync_fish_idx(
+        gold_vs_normal, tracked_pt, /*tracked_is_gold=*/true, feet_pt, 1.0,
+        /*saw_live_fish=*/true, 250.0, "gold_priority");
+    check(gp_gold.has_value() && *gp_gold == 1u,
+          "F05 gold_priority tracking gold must pick gold over closer normal fish");
+
+    const std::vector<PondLocalSyncCandidate> normal_only = {{Point{505, 320}, false, true}};
+    check(!select_pond_local_sync_fish_idx(
+               normal_only, tracked_pt, /*tracked_is_gold=*/true, feet_pt, 1.0,
+               /*saw_live_fish=*/true, 250.0, "gold_priority")
+               .has_value(),
+          "F05 gold_priority tracking gold must NOT downgrade to normal fish");
+    const auto gp_normal = select_pond_local_sync_fish_idx(
+        normal_only, tracked_pt, /*tracked_is_gold=*/false, feet_pt, 1.0,
+        /*saw_live_fish=*/true, 250.0, "gold_priority");
+    check(gp_normal.has_value() && *gp_normal == 0u,
+          "F05 gold_priority tracking normal fish must still allow normal fish");
+    check(!select_pond_local_sync_fish_idx(
+               normal_only, tracked_pt, /*tracked_is_gold=*/false, feet_pt, 1.0,
+               /*saw_live_fish=*/true, 250.0, "gold_only")
+               .has_value(),
+          "F05 gold_only must reject normal fish even when tracked_is_gold=false");
+
+    // 4. ★F05：inner_bank 排序对 gold_priority 与 gold_first 均置金鱼优先。
+    Image water_mask(128, 72, 1, 0);
+    for (int y = 10; y < 60; ++y) {
+        std::uint8_t* row = water_mask.row(y);
+        for (int x = 10; x < 60; ++x) row[x] = 255;
+    }
+    FishShadow normal_fish{};
+    normal_fish.cx = 400;
+    normal_fish.cy = 320;
+    normal_fish.is_gold = false;
+    FishShadow gold_fish{};
+    gold_fish.cx = 360;
+    gold_fish.cy = 240;
+    gold_fish.is_gold = true;
+    const auto ord_gp = order_fish_along_inner_bank(
+        {normal_fish, gold_fish}, water_mask.view(), Size{1280, 720}, -1, "gold_priority", 1.0);
+    check(ord_gp.size() == 2 && ord_gp.front().is_gold, "F05 inner_bank gold_priority places gold first");
+    const auto ord_gf = order_fish_along_inner_bank(
+        {normal_fish, gold_fish}, water_mask.view(), Size{1280, 720}, -1, "gold_first", 1.0);
+    check(ord_gf.size() == 2 && ord_gf.front().is_gold, "F05 inner_bank gold_first places gold first");
+}
+
 } // namespace
 
 int main() {
@@ -475,8 +576,9 @@ int main() {
     test_clamp_large_turn_water_normal();
     test_pr1630_patrol_jump_state_and_touch_guard();
     test_pr1518_visit_request_detection_whitelist_and_guard();
+    test_p1_30_watchdog_motion_clearing_and_f05_gold_priority();
     if (g_failed == 0) {
-        std::cout << "[test_pond_p1_fixes] ALL PASSED (8/8)\n";
+        std::cout << "[test_pond_p1_fixes] ALL PASSED (9/9)\n";
         return 0;
     }
     std::cerr << "[test_pond_p1_fixes] FAILED count=" << g_failed << "\n";

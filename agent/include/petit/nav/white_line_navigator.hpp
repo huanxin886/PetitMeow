@@ -103,6 +103,10 @@ public:
                             double* out_disp_px = nullptr);
 
     int recovery_attempts() const noexcept { return recovery_attempts_; }
+    // 最近一次 update() 是否完成了至少一个 min_window_s 有效滑窗评估。
+    bool last_window_completed() const noexcept { return last_window_completed_; }
+    // 最近一次 update() 是否在完成有效滑窗后确认了真实推进（VO 位移或低纹理地面变化达标）。
+    bool last_window_progressed() const noexcept { return last_window_progressed_; }
 
 private:
     StallGuardConfig cfg_{};
@@ -111,6 +115,8 @@ private:
     double stalled_since_s_ = 0.0;
     bool has_anchor_ = false;
     bool in_stall_ = false;
+    bool last_window_completed_ = false;
+    bool last_window_progressed_ = false;
     int recovery_attempts_ = 0;
 };
 

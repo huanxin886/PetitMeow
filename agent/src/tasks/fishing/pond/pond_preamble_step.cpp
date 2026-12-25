@@ -63,9 +63,14 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
 
     ts.pending_low_texture_verify = false;
     bool& pending_low_texture_verify = ts.pending_low_texture_verify;
-    if (!before_step.empty()) {
+    double tick_motion_px = 0.0;
+    if (before_step.empty()) {
+        // 无运动锚帧时清零旧步位移，防止看门狗复用上一拍位移导致 85s 卡死检测永不触发。
+        last_motion_sample = {};
+    } else {
         const auto motion = route_motion_detail(before_step.view(), frame, before_step_water_mask.view());
         if (!motion.frame_changed) {
+            last_motion_sample = {};
             release_sprint_hold(TouchReleaseReason::StaleFrame);
             reliable_still = 0;
             if (++unchanged_moves >= nav_profile.max_lost_frames) {
@@ -83,17 +88,30 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         const double anchor_elapsed_s =
             (before_step_s > -1e8) ? std::max(0.0, observed_s - before_step_s) : 0.35;
         if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
-            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性，避免 3 帧直接误熔断 ([H-05])。
+            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性，避免 3 帧直接误熔断 ([H-05])；
+            // 同时清零旧步位移，防止低纹理卡死期间旧位移反复刷新 85s 看门狗。
+            last_motion_sample = {};
             reliable_still = 0;
             pending_low_texture_verify = true;
             if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.55) {
                 clear_motion_anchor();
             }
         } else if (motion.status == RouteMotionStatus::NoProgress) {
+            // 同拍仅调用一次全时段滑窗守卫并缓存结果与窗口推进证据，杜绝同拍二次调用 elapsed_s=0 误清 Exhausted。
+            nav::StallCheckResult stall_rc = nav::StallCheckResult::ConfirmedStalled;
+            bool stall_guard_confirmed_progress = false;
             if (cfg.route_material == "white_line") {
-                (void)pond_all_day_stall_guard.update(frame, observed_s, ctx.mapper->scale());
+                stall_rc = pond_all_day_stall_guard.update(frame, observed_s, ctx.mapper->scale());
+                stall_guard_confirmed_progress =
+                    (stall_rc == nav::StallCheckResult::Ok) &&
+                    pond_all_day_stall_guard.last_window_completed() &&
+                    pond_all_day_stall_guard.last_window_progressed();
             }
             last_motion_sample = motion;
+            const double no_progress_vo_norm = std::hypot(motion.vo_dx_px, motion.vo_dy_px);
+            tick_motion_px = pond_watchdog_motion_px_from_sample(
+                /*has_anchor=*/true, motion.frame_changed, motion.low_texture_vo,
+                /*is_progress=*/false, motion.vo_dx_px, motion.vo_dy_px);
             stick.set_sprinting_state(false);
             low_texture_steps = 0;
             stall_progress_confirm = 0;
@@ -103,9 +121,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                     stall_episode_since = observed_s;
                 }
             }
-            // 保留 before_step 锚帧跨 2 拍累积微小位移，避免慢走/过弯单拍 <1.2px 被每拍清零误判停滞。
+            // 保留 before_step 锚帧跨 2 拍累积微小位移，避免慢走/过弯单拍 <1.2px 被每拍清零误判停滞；
+            // 仅轮换短周期锚帧，不重置长周期全时段滑窗守卫以便完成有效滑窗评估。
             if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.35) {
-                clear_motion_anchor();
+                clear_motion_anchor(/*reset_stall_guard=*/false);
             }
             const double stage_elapsed = observed_s - reliable_still_since;
             const double min_stage_s =
@@ -150,10 +169,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             }
             if (stall_heal_stage == StallHealStage::Exhausted &&
                 (reliable_still >= 2 || (observed_s - stall_episode_since) >= 2.5)) {
-                // 全时段滑窗受阻复核：在黄昏/夜晚低对比度下以光照不变归一化灰度 VO 二次确认，杜绝误报停机。
+                // 全时段滑窗受阻复核：复用本拍唯一一次 update() 结果，仅当完成有效窗口且确认真实推进返回 Ok 时才解除 Exhausted。
                 if (cfg.route_material == "white_line" &&
-                    pond_all_day_stall_guard.update(frame, observed_s, ctx.mapper->scale()) ==
-                        nav::StallCheckResult::Ok) {
+                    stall_rc == nav::StallCheckResult::Ok &&
+                    stall_guard_confirmed_progress) {
                     reliable_still = 0;
                     reset_stall_heal();
                     clear_motion_anchor();
@@ -162,7 +181,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                 stall_watchdog.mark_exhausted_stop();
                 release_sprint_hold(TouchReleaseReason::Risk);
                 const int elapsed_ms = static_cast<int>(std::lround((observed_s - stall_episode_since) * 1000.0));
-                const double vo_norm = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
+                const double vo_norm = no_progress_vo_norm;
                 fail("pond_movement_stalled",
                      "连续沿线移动未能造成有效位移，已完成摇杆重按(" + std::to_string(stall_reseat_count) +
                          "次)与无水侧正交绕障(" + std::to_string(stall_bypass_steps_total) +
@@ -173,6 +192,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         } else {
             last_motion_sample = motion;
             const double vo_norm_px = std::hypot(motion.vo_dx_px, motion.vo_dy_px);
+            tick_motion_px = pond_watchdog_motion_px_from_sample(
+                /*has_anchor=*/true, motion.frame_changed, motion.low_texture_vo,
+                motion.status == RouteMotionStatus::Progress, motion.vo_dx_px, motion.vo_dy_px);
             const double vo_norm_720 = vo_norm_px / std::max(0.25, ctx.mapper->scale());
             const bool real_step = reseat_guard.observe_moved(vo_norm_720);
             const bool npc_micro_jitter =
@@ -205,11 +227,11 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
 
     // 上游 #727 运动感知 85s 真卡顿看门狗：保持初始锁定的保水侧（左/右）不变，确保脱困后继续按同一侧保水与同向环塘。
     const double wd_now = ctx.clock->now_s();
-    const double wd_motion_px = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
+    const double wd_motion_px = tick_motion_px;
     const bool short_heal_active =
         (stall_heal_stage != StallHealStage::None) || need_stall_reseat || need_stall_bypass_plan;
     if (stall_watchdog.observe(wd_now, wd_motion_px, funnel.casts(), out.total_catches,
-                               cfg.fishing.target_quality == "gold_only", short_heal_active) ==
+                               is_gold_only_quality(cfg.fishing.target_quality), short_heal_active) ==
         PondWatchdogAction::LongStallRescue) {
         const int idle_s = static_cast<int>(std::lround(stall_watchdog.idle_seconds(wd_now)));
         stall_watchdog.mark_rescue_executed(wd_now);

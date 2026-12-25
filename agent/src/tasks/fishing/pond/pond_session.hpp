@@ -389,7 +389,7 @@ struct PondPatrolSession {
                                        double cur_heading,
                                        const detail::PondSceneSegment& sc,
                                        Image* cv_fused_cache = nullptr);
-    void clear_motion_anchor();
+    void clear_motion_anchor(bool reset_stall_guard = true);
     void set_motion_anchor(const ImageView& img, const ImageView& water_m, double now_s, double move_ang);
     void maybe_hot_reload_tuning(bool force);
     void cache_water_scene(const detail::PondSceneSegment& src_scene, const ImageView& route_m);

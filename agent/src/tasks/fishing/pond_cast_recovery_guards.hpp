@@ -12,6 +12,16 @@
 
 namespace petit {
 
+// 仅钓金鱼品质谓词：严格过滤非金鱼（区分「仅金」与「金优先」语义）。
+[[nodiscard]] inline bool is_gold_only_quality(std::string_view q) noexcept {
+    return q == "gold_only" || q == "golden";
+}
+
+// 金鱼优先品质谓词：统一识别界面正式键 "gold_priority"、兼容别名 "gold_first"/"gold" 与仅金键 "gold_only"/"golden"。
+[[nodiscard]] inline bool is_gold_priority_quality(std::string_view q) noexcept {
+    return q == "gold_priority" || q == "gold_first" || q == "gold" || is_gold_only_quality(q);
+}
+
 // Shift Left 多鱼同屏原地换鱼筛选判据：
 // 当某条鱼因虚线/红球/限幅取消时，允许原地切换到同屏另一条明显不同的合法可达鱼影，
 // 避免在多鱼水域因单鱼失败直接迈步走人、忽略其余可钓鱼影。
@@ -437,8 +447,8 @@ struct PondLocalSyncCandidate {
     double wl_min_fish_cy_720,
     std::string_view target_quality) noexcept {
     const double s = std::max(0.25, scale);
-    const bool gold_only = (target_quality == "gold_only" || target_quality == "golden");
-    const bool gold_first = (target_quality == "gold_first");
+    const bool gold_only = is_gold_only_quality(target_quality);
+    const bool gold_priority = is_gold_priority_quality(target_quality);
     const double max_anchor_d =
         (saw_live_fish ? kAimR24RelocateGuardFarNeighbor720 : 220.0) * s;
     const double tracked_feet_d = std::hypot(
@@ -475,7 +485,7 @@ struct PondLocalSyncCandidate {
     if (auto same_q = find_best(/*require_same_gold=*/true); same_q.has_value()) {
         return same_q;
     }
-    if (gold_only || (gold_first && tracked_is_gold)) {
+    if (gold_only || (gold_priority && tracked_is_gold)) {
         return std::nullopt;
     }
     return find_best(/*require_same_gold=*/false);

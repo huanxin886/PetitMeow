@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -10,11 +11,14 @@
 #include "petit/beach_vision.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
 #include "petit/water_vision.hpp"
 
 namespace fs = std::filesystem;
@@ -747,4 +751,134 @@ PETIT_TEST(BeachPopupVisualCueRequiresReadonlyOcrConfirmationAndThrottles1631) {
     EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, unsafe_ocr, std::string_view("功能引导按钮")));
     const auto r4 = guard.evaluate(blank.view(), mapper, 12.0, unsafe_ocr, std::string_view("功能引导按钮"));
     EXPECT_TRUE(r4.blocked);
+}
+
+PETIT_TEST(CoastalPickupWhiteLineRejectsEmptyTagsPierNpcAndNeverClicksOriginT07d) {
+    struct FakeClock final : public petit::IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+    struct RecordingTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> clicks;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            clicks.push_back({x, y});
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct WhiteLinePickupFrames final : public petit::IFrameSource {
+        petit::Image tpl;
+        int idx = 0;
+        explicit WhiteLinePickupFrames(petit::Image t) : tpl(std::move(t)) {}
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3);
+            // 逐帧滚动棋盘格草地纹理，确保滑窗 VO 识别为正常推进而不触发受阻跳脱。
+            const int shift_y = idx * 16;
+            for (int y = 0; y < img.height(); ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = 0; x < img.width(); ++x) {
+                    const int tex = (((x / 32) + ((y + shift_y) / 32)) % 2 == 0) ? 14 : -14;
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(55 + tex);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(168 + tex);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(72 + tex);
+                }
+            }
+            // 竖直白线 (x=640, y=140..560) + 暗棕路缘，供 WhiteLineNavigator 稳定跟线推进。
+            img.fill_rect_bgr({628, 140, 24, 420}, 70, 82, 98);
+            img.fill_rect_bgr({636, 140, 8, 420}, 238, 240, 242);
+            // 在 pickup_prompt ROI (650,240,500,320) 内绘入高区分度拾取模板于 (800, 380)。
+            for (int y = 0; y < tpl.height(); ++y) {
+                for (int x = 0; x < tpl.width(); ++x) {
+                    const std::uint8_t* sp = tpl.ptr(x, y);
+                    std::uint8_t* dp = img.ptr(800 + x, 380 + y);
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                }
+            }
+            ++idx;
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+    struct RoundOcr final : public petit::IOcrProvider {
+        petit::CoordMapper* mapper = nullptr;
+        std::atomic<bool>* stop_flag = nullptr;
+        int round = 0;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (roi == mapper->roi("item_tag")) {
+                ++round;
+                if (round == 1) {
+                    // 第 1 轮：tags.empty() —— 严禁盲点 (0,0) 或伪造拾取成功。
+                    return {};
+                }
+                if (round == 2) {
+                    // 第 2 轮：含码头 NPC（即使同帧混入碎贝壳）—— 必须排斥并拒点。
+                    return {
+                        {"碎贝壳", {640, 400, 70, 28}, 0.99},
+                        {"艾莎莎尼", {680, 390, 90, 28}, 0.99},
+                    };
+                }
+                if (round == 3) {
+                    // 第 3 轮：纯碎贝壳 —— 必须点击真实胶囊中心 (810, 390) 而非 (0,0)。
+                    return {{"碎贝壳", {640, 400, 70, 28}, 0.99}};
+                }
+                stop_flag->store(true);
+                return {};
+            }
+            return {};
+        }
+    };
+
+    // 构造 20x20 高对比度模拟拾取模板。
+    petit::Image pickup_tpl(20, 20, 3);
+    pickup_tpl.fill_bgr(43, 47, 54);
+    pickup_tpl.fill_rect_bgr({3, 3, 14, 4}, 240, 240, 240);
+    pickup_tpl.fill_rect_bgr({3, 12, 6, 5}, 240, 240, 240);
+    pickup_tpl.fill_rect_bgr({12, 10, 5, 7}, 240, 240, 240);
+
+    FakeClock clk;
+    RecordingTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.pickup.set_pickup_template(pickup_tpl);
+    WhiteLinePickupFrames frames(pickup_tpl);
+    std::atomic<bool> stop_flag{false};
+    RoundOcr ocr{};
+    ocr.mapper = &mapper;
+    ocr.stop_flag = &stop_flag;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    ctx.is_stopping = [&]() { return stop_flag.load(); };
+
+    petit::CoastalPickupConfig cfg{};
+    cfg.nav_mode = "white_line";
+    cfg.patrol_mode = "loop";
+    cfg.patrol_minutes = 0.5;
+    cfg.filter_mode = "shell_coral";
+    cfg.block_snowball = true;
+    cfg.enable_tongs = false;
+    cfg.map_nav_to_start = false;
+    cfg.init_start_point = false;
+
+    const auto res = petit::run_coastal_pickup(ctx, cfg);
+    EXPECT_TRUE(ocr.round >= 3);
+    EXPECT_EQ(res.pier_npc_avoided, 1);
+    EXPECT_EQ(res.items_picked, 1);
+    EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
+    // 绝不点击 (0,0)，必须落在模板真实点击中心 (810, 390) 附近。
+    EXPECT_TRUE(touch_be.clicks[0].x >= 795 && touch_be.clicks[0].x <= 825);
+    EXPECT_TRUE(touch_be.clicks[0].y >= 375 && touch_be.clicks[0].y <= 405);
 }

@@ -208,17 +208,14 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         if (inner_bank_enabled && inner_bank_route.inward != 0 && pond_scene_water_valid(scene) &&
             candidates.size() > 1) {
             const std::string bank_q =
-                (cfg.fishing.target_quality == "gold_first" || cfg.fishing.target_quality == "gold")
-                    ? "gold_priority"
+                is_gold_priority_quality(cfg.fishing.target_quality)
+                    ? (is_gold_only_quality(cfg.fishing.target_quality) ? "gold_only" : "gold_priority")
                     : cfg.fishing.target_quality;
             candidates = order_fish_along_inner_bank(
                 candidates, scene.water.mask_small.view(), geometry,
                 inner_bank_route.inward, bank_q, ctx.mapper->scale());
         } else if (tuning.prefer_closest_fish && candidates.size() > 1) {
-            const bool gold_priority =
-                (cfg.fishing.target_quality == "gold_first" ||
-                 cfg.fishing.target_quality == "gold_only" ||
-                 cfg.fishing.target_quality == "gold");
+            const bool gold_priority = is_gold_priority_quality(cfg.fishing.target_quality);
             std::stable_sort(candidates.begin(), candidates.end(), [&](const FishShadow& a, const FishShadow& b) {
                 if (gold_priority && a.is_gold != b.is_gold) return a.is_gold;
                 const Point pa = center(a);

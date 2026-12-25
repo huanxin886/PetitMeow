@@ -34,6 +34,16 @@ struct PondStallWatchdogStats {
     std::string format_summary_cn() const;
 };
 
+// 从本拍运动观测提取看门狗有效地面位移（px）：
+// 仅在存在运动锚帧、画面确有刷新、非低纹理未知 VO 且本拍确认推进时返回有效位移，
+// 防止冻帧、低纹理或空锚场景复用旧步位移导致 85s 防卡看门狗永不触发。
+[[nodiscard]] double pond_watchdog_motion_px_from_sample(bool has_anchor,
+                                                         bool frame_changed,
+                                                         bool low_texture_vo,
+                                                         bool is_progress,
+                                                         double vo_dx_px,
+                                                         double vo_dy_px) noexcept;
+
 // 统一鱼塘真卡顿看门狗：
 // 协调短周期物理停滞自愈（reseat -> 正交绕障）与长周期运动感知 85s 脱困（仅唯一状态机，杜绝双看门狗互抢）。
 class PondStallWatchdog {

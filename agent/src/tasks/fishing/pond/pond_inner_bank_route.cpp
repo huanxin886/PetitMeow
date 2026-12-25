@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "petit/pond.hpp"
+#include "../pond_cast_recovery_guards.hpp"
 
 namespace petit {
 
@@ -341,7 +342,7 @@ std::vector<FishShadow> order_fish_along_inner_bank(const std::vector<FishShadow
                                                     double scale) {
     if (candidates.size() < 2) return candidates;
     const auto lane = build_bank_lane(water_mask, inward_sign);
-    const bool gold_first = (quality == "gold_priority");
+    const bool gold_first = is_gold_priority_quality(quality);
     const double inv_s = 1.0 / std::max(0.25, scale);
 
     struct Keyed {

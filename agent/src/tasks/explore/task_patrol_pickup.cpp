@@ -453,6 +453,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (!ctx.should_stop() && ctx.vision && ctx.vision->pickup.has_template()) {
                     if (auto pick = ctx.vision->pickup.detect(fv, *ctx.mapper); pick.has_value()) {
                         auto tags = detail::ocr_roi(ctx, fv, ctx.mapper->roi("item_tag"));
+                        const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("pickup_prompt"));
+                        tags.insert(tags.end(), prompt_hits.begin(), prompt_hits.end());
+                        bool saw_pier_npc = false;
                         bool is_snow = false;
                         std::optional<OcrHit> target_tag;
                         for (const auto& h : tags) {
@@ -461,17 +464,38 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                 continue;
                             }
                             const auto kind = classify_coastal_item(h.text, cfg.block_snowball);
-                            if (coastal_item_matches_filter(kind, cfg.filter_mode)) {
-                                target_tag = h;
+                            if (kind == CoastalItemKind::PierNpc) {
+                                saw_pier_npc = true;
                                 break;
                             }
+                            if (!target_tag.has_value() &&
+                                coastal_item_matches_filter(kind, cfg.filter_mode)) {
+                                target_tag = h;
+                            }
                         }
-                        if (is_snow && !target_tag.has_value()) {
+                        if (saw_pier_npc) {
+                            ++res.pier_npc_avoided;
+                            detail::emit_warn(ctx, "白线赶海检测到码头 NPC，拒绝点击交互按钮避免误出海");
+                        } else if (is_snow && !target_tag.has_value()) {
                             ++res.snowballs_blocked;
-                        } else if (target_tag.has_value() || tags.empty()) {
-                            (void)detail::click_hit_or(ctx, target_tag, ctx.mapper->point("pickup_button"));
-                            ++res.items_picked;
-                            ctx.clock->sleep_s(0.30);
+                        } else if (target_tag.has_value()) {
+                            // 严禁传入未注册槽位 "pickup_button"（静默回退 (0,0) 误点左上角）；
+                            // 仅在 OCR 明确命中合法目标时点击真实交互胶囊/标签中心，兜底须经 has_point("interact_button") 校验。
+                            std::optional<Point> click_pt;
+                            if (pick->click_pt.x > 0 && pick->click_pt.y > 0) {
+                                click_pt = pick->click_pt;
+                            } else if (!pick->pill_box.empty()) {
+                                click_pt = pick->pill_box.center();
+                            } else if (!target_tag->box.empty()) {
+                                click_pt = target_tag->box.center();
+                            } else if (ctx.mapper->has_point("interact_button")) {
+                                click_pt = ctx.mapper->point("interact_button");
+                            }
+                            if (click_pt.has_value() && ctx.touch &&
+                                ctx.touch->click(click_pt->x, click_pt->y)) {
+                                ++res.items_picked;
+                                ctx.clock->sleep_s(0.30);
+                            }
                         }
                     }
                 }

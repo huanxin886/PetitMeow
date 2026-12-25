@@ -469,12 +469,17 @@ void SlidingWindowStallGuard::reset() noexcept {
     stalled_since_s_ = 0.0;
     has_anchor_ = false;
     in_stall_ = false;
+    last_window_completed_ = false;
+    last_window_progressed_ = false;
+    recovery_attempts_ = 0;
 }
 
 StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
                                                  double now_s,
                                                  double scale,
                                                  double* out_disp_px) {
+    last_window_completed_ = false;
+    last_window_progressed_ = false;
     if (out_disp_px != nullptr) *out_disp_px = -1.0;
     if (bgr_frame.empty()) return StallCheckResult::Ok;
     Image cur_luma = normalize_luma_for_motion(bgr_frame);
@@ -491,6 +496,8 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
     if (elapsed_s < cfg_.min_window_s) {
         return StallCheckResult::Ok;
     }
+
+    last_window_completed_ = true;
 
     // 先计算地面 ROI 帧差 MAD：画面几乎完全静止时直接判 0 位移（避免周期性花丛产生相位混叠假位移）
     const int w = cur_luma.width();
@@ -509,9 +516,11 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
         if (!vo.valid || vo.match_failed || vo.inlier_cells < std::max(1, vo.required_inlier_cells)) {
             // 低纹理草地 VO 无法匹配时，若地面 ROI 确有明显变化则判定仍在推进
             if (mad >= 2.5) {
+                if (out_disp_px != nullptr) *out_disp_px = cfg_.min_disp_px_720;
                 anchor_luma_ = std::move(cur_luma);
                 anchor_time_s_ = now_s;
                 in_stall_ = false;
+                last_window_progressed_ = true;
                 recovery_attempts_ = 0;
                 return StallCheckResult::Ok;
             }
@@ -527,6 +536,7 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
         anchor_luma_ = std::move(cur_luma);
         anchor_time_s_ = now_s;
         in_stall_ = false;
+        last_window_progressed_ = true;
         recovery_attempts_ = 0;
         return StallCheckResult::Ok;
     }

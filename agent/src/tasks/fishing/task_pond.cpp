@@ -331,13 +331,16 @@ LineObservation PondPatrolSession::observe_pond_route(const ImageView& fv,
     return obs;
 }
 
-void PondPatrolSession::clear_motion_anchor() {
+void PondPatrolSession::clear_motion_anchor(bool reset_stall_guard) {
     before_step = {};
     before_step_water_mask = {};
     before_step_s = -1e9;
     before_step_ticks = 0;
     before_step_move_angle = heading;
-    pond_all_day_stall_guard.mark_non_cruise_event();
+    last_motion_sample = {};
+    if (reset_stall_guard) {
+        pond_all_day_stall_guard.mark_non_cruise_event();
+    }
 }
 
 void PondPatrolSession::set_motion_anchor(const ImageView& img, const ImageView& water_m,

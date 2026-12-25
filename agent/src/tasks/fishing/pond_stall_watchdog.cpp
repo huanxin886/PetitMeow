@@ -1,8 +1,25 @@
 #include "pond_stall_watchdog.hpp"
 
+#include <cmath>
 #include <sstream>
 
 namespace petit {
+
+double pond_watchdog_motion_px_from_sample(bool has_anchor,
+                                           bool frame_changed,
+                                           bool low_texture_vo,
+                                           bool is_progress,
+                                           double vo_dx_px,
+                                           double vo_dy_px) noexcept {
+    if (!has_anchor || !frame_changed || low_texture_vo || !is_progress) {
+        return 0.0;
+    }
+    if (!std::isfinite(vo_dx_px) || !std::isfinite(vo_dy_px)) {
+        return 0.0;
+    }
+    const double disp = std::hypot(vo_dx_px, vo_dy_px);
+    return (std::isfinite(disp) && disp > 0.0) ? disp : 0.0;
+}
 
 std::string PondStallWatchdogStats::format_summary_cn() const {
     if (short_reseat_count == 0 && short_bypass_steps == 0 && long_rescue_count == 0) {
@@ -40,7 +57,7 @@ PondWatchdogAction PondStallWatchdog::observe(double now_s,
         init(now_s, casts, catches);
     }
 
-    const bool moving = ground_motion_px >= cfg_.min_motion_px;
+    const bool moving = std::isfinite(ground_motion_px) && (ground_motion_px >= cfg_.min_motion_px);
     const bool counters_changed = (casts != last_casts_) || (catches != last_catches_);
     if (moving || counters_changed) {
         last_progress_s_ = now_s;

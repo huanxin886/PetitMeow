@@ -302,10 +302,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             if (alt_eligible.empty()) {
                 break;
             }
-            const bool alt_gold_prio =
-                (cfg.fishing.target_quality == "gold_first" ||
-                 cfg.fishing.target_quality == "gold_only" ||
-                 cfg.fishing.target_quality == "gold");
+            const bool alt_gold_prio = is_gold_priority_quality(cfg.fishing.target_quality);
             std::stable_sort(alt_eligible.begin(), alt_eligible.end(),
                              [&](const FishShadow& a, const FishShadow& b) {
                                  if (alt_gold_prio && a.is_gold != b.is_gold) return a.is_gold;

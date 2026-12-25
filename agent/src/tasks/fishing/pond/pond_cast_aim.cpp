@@ -78,7 +78,7 @@ std::vector<FishShadow> PondPatrolSession::detect_live_aim_fish(PondAimAttemptCt
                 double best_alt_d = (ac.aim_live.saw_live_fish ? 75.0 : 240.0) * live_scale;
                 const double tracked_feet_d = distance(center(ac.tracked), confirmed_route.feet);
                 for (const auto& f : fresh_fish) {
-                    if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+                    if (is_gold_only_quality(cfg.fishing.target_quality) && !f.is_gold) continue;
                     if (ac.aim_live.saw_live_fish &&
                         !wl_fish_reachable_effective(
                             f, confirmed_route.feet, live_scale, sc, live_route_mask)) {
@@ -224,7 +224,7 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
         const FishShadow* hit_any = nullptr;
         double best_bob_d = auth_tol;
         for (const auto& f : fresh_fish) {
-            if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+            if (is_gold_only_quality(cfg.fishing.target_quality) && !f.is_gold) continue;
             const double d = distance(center(f), bobber);
             if (d <= best_bob_d) {
                 best_bob_d = d;
@@ -256,7 +256,7 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
         // 遮挡放行容差收紧至 125/115px；严禁在已切入缩放瞄准态后回退比对巡逻视角 initial_locked_pt（Run 78 坐标系隔离）。
         const double occluded_tol =
             cfg.fishing.use_onnx
-                ? ((cfg.fishing.target_quality == "gold_only" ? 115.0 : 125.0) * ctx.mapper->scale())
+                ? ((is_gold_only_quality(cfg.fishing.target_quality) ? 115.0 : 125.0) * ctx.mapper->scale())
                 : auth_tol;
         ac.aim_live.release_verified = frame_ok && fresh_enough && bob_d <= occluded_tol;
     }
@@ -351,14 +351,12 @@ bool PondPatrolSession::reacquire_fish_after_align(PondAimAttemptCtx& ac,
         }
         const double sw_now_s = ctx.clock->now_s();
         fail_skip_zone.prune(sw_now_s);
-        const bool sw_gold_prio =
-            (cfg.fishing.target_quality == "gold_first" ||
-             cfg.fishing.target_quality == "gold_only" ||
-             cfg.fishing.target_quality == "gold");
+        const bool sw_gold_prio = is_gold_priority_quality(cfg.fishing.target_quality);
+        const bool sw_gold_only = is_gold_only_quality(cfg.fishing.target_quality);
         const FishShadow* switched = nullptr;
         double best_feet_d = 1e18;
         for (const auto& f : post_fish) {
-            if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+            if (sw_gold_only && !f.is_gold) continue;
             if (cfg.route_material == "white_line" && !f.is_gold &&
                 fish_score_pct(f) < tuning.confirm_min_score) {
                 continue;
