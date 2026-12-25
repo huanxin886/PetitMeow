@@ -8,6 +8,8 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.ShellDirs
+import com.aliothmoon.maafw.remote.recovery.RecoveryPaths
+import com.aliothmoon.maafw.remote.recovery.RecoveryRunner
 import com.aliothmoon.maafw.root.BootstrapRegistry
 import com.aliothmoon.maafw.root.ProcessExit
 import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
@@ -43,6 +45,7 @@ abstract class ProcessServiceConnectorBackend(
 ) : RemoteServiceConnectorBackend {
 
     protected open val spawnTimeoutMs: Long = 15_000L
+    protected open val enableCrashRecovery: Boolean = false
 
     /** 同名残留的退出宽限：比服务退出期限长，正在收尾的旧进程不误杀 */
     protected open val residualGraceMs: Long = ProcessExit.DEADLINE_MS + 1_000L
@@ -160,12 +163,26 @@ abstract class ProcessServiceConnectorBackend(
             append(" --class=").append(shellQuote(serviceClass.name))
             append(" --uid=").append(appUid)
             append(" --log-file=").append(shellQuote(logFile.absolutePath))
+            if (enableCrashRecovery) {
+                val userId = userIdOf(appUid)
+                val journalFile = RecoveryPaths.journalFile(userId, appContext.packageName)
+                val socketName = RecoveryPaths.leaseSocketName(userId, appContext.packageName)
+                append(" --recovery-file=").append(shellQuote(journalFile.absolutePath))
+                append(" --recovery-class=").append(shellQuote(RecoveryRunner::class.java.name))
+                append(" --recovery-socket=").append(shellQuote(socketName))
+            }
             if (preserveRoot) {
                 append(" --preserve-root")
             }
             if (BuildConfig.DEBUG) {
                 append(" --debug-name=").append(shellQuote(processName))
             }
+        }
+        val recoveryRepair = if (enableCrashRecovery) {
+            val recoveryDir = RecoveryPaths.recoveryDir(appContext.packageName).absolutePath
+            "${shellOwnershipRepairCommand(recoveryDir)}; "
+        } else {
+            ""
         }
         // ShellDirs 由多进程或跨版本共用，仍每次检查修回 uid 2000；
         // 普通模式（降权到 uid 2000）的外部私有目录遗留 uid 0 属主已移至 [repairExternalFilesIfNeeded] 一次性缓存；
@@ -181,6 +198,7 @@ abstract class ProcessServiceConnectorBackend(
         return "${shellOwnershipRepairCommand(ShellDirs.AGENT_ROOT.absolutePath)}; " +
             "${shellOwnershipRepairCommand(ShellDirs.PI_MIRROR_ROOT.absolutePath)}; " +
             "${shellOwnershipRepairCommand(ShellDirs.LOG_FALLBACK_ROOT.absolutePath)}; " +
+            recoveryRepair +
             preserveRootExternalRepair +
             spawner.wrapCommand(launcher.absolutePath, invocation, preserveRoot)
     }

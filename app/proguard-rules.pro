@@ -37,6 +37,9 @@
 # app_process --starter-class / --class 按名字加载；Shizuku 那条走 ComponentName
 -keep class com.aliothmoon.maafw.remote.RemoteServiceImpl { *; }
 -keep class com.aliothmoon.maafw.remote.LogcatCaptureServiceImpl { *; }
+-keep class com.aliothmoon.maafw.remote.recovery.RecoveryRunner {
+    public static void main(java.lang.String[]);
+}
 -keep class com.aliothmoon.maafw.root.** { *; }
 # 动态代理（Proxy.newProxyInstance 绑定 ITaskStackListener / ITaskFpsCallback）
 -keep class com.aliothmoon.maafw.remote.internal.DisplayPinEnforcer** { *; }

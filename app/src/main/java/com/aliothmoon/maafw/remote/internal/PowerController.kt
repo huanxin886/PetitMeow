@@ -6,6 +6,7 @@ import android.view.Display
 import androidx.annotation.VisibleForTesting
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
+import com.aliothmoon.maafw.remote.recovery.RecoveryJournalStore
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.DisplayControl
 import com.aliothmoon.maafw.third.wrappers.DisplayManager
@@ -44,8 +45,8 @@ object PowerController {
         val checkSystemAwake: Boolean,
     )
 
-    // 不落盘：落盘的标记会被被杀的进程留下，下一个进程 destroy 时把用户自己关的屏强行点亮。
-    // 进程被杀后面板由用户唤醒时系统恢复；所有写状态与硬件下发由 displayPowerLock 串行化防止状态反相。
+    // 崩溃由 RecoveryJournalStore 恢复，跨重启或休眠交由系统；
+    // 所有写状态与硬件下发由 displayPowerLock 串行化防止状态反相。
     private val displayPowerLock = Any()
     private val poweredOff = AtomicBoolean(false)
 
@@ -173,13 +174,19 @@ object PowerController {
 
     private fun setDisplayPowerLocked(on: Boolean): Boolean {
         if (!on) {
-            // 关屏失败也保留恢复标记：多物理屏场景可能已关掉其中一块
+            // 关屏失败也保留恢复标记：多物理屏场景可能已关掉其中一块；落盘失败仅告警不阻断
             poweredOff.set(true)
+            if (!RecoveryJournalStore.setPanelOff(true)) {
+                Ln.w("$TAG: failed to persist panelOff=true to recovery journal")
+            }
             return setDisplayPowerInternal(false)
         }
         val restored = setDisplayPowerInternal(true)
         if (restored) {
             poweredOff.set(false)
+            if (!RecoveryJournalStore.setPanelOff(false)) {
+                Ln.w("$TAG: failed to clear panelOff in recovery journal")
+            }
             nudgeBacklightIfNeeded()
         }
         return restored
@@ -485,23 +492,28 @@ object PowerController {
         return woke
     }
 
+    fun restorePanelIfAwake(): Boolean = synchronized(displayPowerLock) {
+        if (!systemAwake()) {
+            // 系统已休眠就别点亮：用户关了屏走开，进程这时退出不该把屏点亮；下次唤醒由系统恢复面板
+            Ln.i("$TAG: System asleep, leave display power to the system")
+            poweredOff.set(false)
+            if (!RecoveryJournalStore.setPanelOff(false)) {
+                Ln.w("$TAG: failed to clear panelOff in recovery journal")
+            }
+            return true
+        }
+        Ln.i("$TAG: Emergency recovering screen power...")
+        setDisplayPowerLocked(true)
+    }
+
     fun destroy() {
         stopUserActivityKeepAlive()
         setPrimaryScreenKeepOn(false)
-        synchronized(displayPowerLock) {
-            if (poweredOff.get()) {
-                // 系统已休眠就别点亮：用户关了屏走开，进程这时退出不该把屏点亮；下次唤醒由系统恢复面板
-                if (!systemAwake()) {
-                    Ln.i("$TAG: System asleep, leave display power to the system")
-                    poweredOff.set(false)
-                    return
-                }
-                Ln.i("$TAG: Emergency recovering screen power...")
-                runCatching {
-                    setDisplayPowerLocked(true)
-                }.onFailure {
-                    Ln.e("$TAG: Failed to recover screen power: ${it.message}")
-                }
+        if (poweredOff.get() || RecoveryJournalStore.snapshot()?.panelOff == true) {
+            runCatching {
+                restorePanelIfAwake()
+            }.onFailure {
+                Ln.e("$TAG: Failed to recover screen power: ${it.message}")
             }
         }
     }

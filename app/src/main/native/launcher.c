@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -19,6 +20,8 @@
 
 static const char *kAppProcessPath = "/system/bin/app_process";
 static const uid_t kShellUid = 2000;
+static const unsigned int kSigtermGraceSec = 7;
+static const unsigned int kRecoveryTimeoutSec = 5;
 
 static const gid_t kRequiredShellGids[] = {
         2000, /* shell           */
@@ -58,9 +61,44 @@ typedef struct {
     const char *service_class;
     const char *debug_name;
     const char *log_file;
+    const char *recovery_file;
+    const char *recovery_class;
+    const char *recovery_socket;
     int uid;
     bool preserve_root;
 } LauncherArgs;
+
+static volatile sig_atomic_t g_sigterm = 0;
+static volatile sig_atomic_t g_sigalrm = 0;
+
+static void on_sigterm(int sig) {
+    (void) sig;
+    g_sigterm = 1;
+}
+
+static void on_sigalrm(int sig) {
+    (void) sig;
+    g_sigalrm = 1;
+}
+
+static void install_signal_handlers(void) {
+    struct sigaction sa_term;
+    memset(&sa_term, 0, sizeof(sa_term));
+    sa_term.sa_handler = on_sigterm;
+    sigemptyset(&sa_term.sa_mask);
+    sigaction(SIGTERM, &sa_term, NULL);
+
+    struct sigaction sa_alrm;
+    memset(&sa_alrm, 0, sizeof(sa_alrm));
+    sa_alrm.sa_handler = on_sigalrm;
+    sigemptyset(&sa_alrm.sa_mask);
+    sigaction(SIGALRM, &sa_alrm, NULL);
+}
+
+static void reset_signal_handlers(void) {
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGALRM, SIG_DFL);
+}
 
 /* ── 文件日志 ── */
 
@@ -115,6 +153,9 @@ static bool parse_args(int argc, char **argv, LauncherArgs *out) {
         else if (starts_with(argv[i], "--class="))     out->service_class = argv[i] + 8;
         else if (starts_with(argv[i], "--debug-name=")) out->debug_name   = argv[i] + 13;
         else if (starts_with(argv[i], "--log-file="))  out->log_file      = argv[i] + 11;
+        else if (starts_with(argv[i], "--recovery-file=")) out->recovery_file = argv[i] + 16;
+        else if (starts_with(argv[i], "--recovery-class=")) out->recovery_class = argv[i] + 17;
+        else if (starts_with(argv[i], "--recovery-socket=")) out->recovery_socket = argv[i] + 18;
         else if (strcmp(argv[i], "--preserve-root") == 0) out->preserve_root = true;
         else if (starts_with(argv[i], "--uid=")) {
             if (!parse_int(argv[i] + 6, &out->uid)) {
@@ -140,6 +181,18 @@ static char *format_arg(const char *prefix, const char *value) {
     char *out = (char *) malloc(size);
     if (out == NULL) { LOGE("malloc failed: %s", strerror(errno)); return NULL; }
     snprintf(out, size, "%s%s", prefix, value);
+    return out;
+}
+
+static char *format_recovery_name(const char *process_name) {
+    static const char *kSuffix = "_recovery";
+    size_t size = strlen(process_name) + strlen(kSuffix) + 1;
+    char *out = (char *) malloc(size);
+    if (out == NULL) {
+        LOGE("malloc failed: %s", strerror(errno));
+        return NULL;
+    }
+    snprintf(out, size, "%s%s", process_name, kSuffix);
     return out;
 }
 
@@ -237,6 +290,64 @@ static void exec_app_process(const LauncherArgs *args) {
     exit(1);
 }
 
+static void exec_recovery_runner(const LauncherArgs *args, pid_t dead_pid) {
+    char pid_text[32];
+    snprintf(pid_text, sizeof(pid_text), "%d", (int) dead_pid);
+
+    char *recovery_name = format_recovery_name(args->process_name);
+    char *nice_name_arg = recovery_name ? format_arg("--nice-name=", recovery_name) : NULL;
+    char *file_arg = format_arg("--file=", args->recovery_file);
+    char *socket_arg = format_arg("--socket=", args->recovery_socket);
+    char *pid_arg = format_arg("--dead-pid=", pid_text);
+    free(recovery_name);
+
+    if (!nice_name_arg || !file_arg || !socket_arg || !pid_arg) {
+        free(nice_name_arg);
+        free(file_arg);
+        free(socket_arg);
+        free(pid_arg);
+        _exit(1);
+    }
+
+    if (setenv("CLASSPATH", args->apk_path, 1) != 0) {
+        LOGFE("recovery setenv(CLASSPATH) failed: %s", strerror(errno));
+        _exit(1);
+    }
+
+    char *exec_args[8];
+    size_t index = 0;
+    exec_args[index++] = (char *) kAppProcessPath;
+    exec_args[index++] = (char *) "/system/bin";
+    exec_args[index++] = nice_name_arg;
+    exec_args[index++] = (char *) args->recovery_class;
+    exec_args[index++] = file_arg;
+    exec_args[index++] = socket_arg;
+    exec_args[index++] = pid_arg;
+    exec_args[index] = NULL;
+
+    sanitize_linker_env();
+
+    if (g_log_fd >= 0) {
+        if (g_log_fd == STDERR_FILENO) {
+            int fd_flags = fcntl(STDERR_FILENO, F_GETFD);
+            if (fd_flags >= 0) {
+                fcntl(STDERR_FILENO, F_SETFD, fd_flags & ~FD_CLOEXEC);
+            }
+        } else {
+            dup2(g_log_fd, STDERR_FILENO);
+            close(g_log_fd);
+            g_log_fd = -1;
+        }
+    }
+
+    execv(kAppProcessPath, exec_args);
+    LOGE("recovery execv(%s) failed: %s", kAppProcessPath, strerror(errno));
+    _exit(1);
+}
+
+static void demote_to_shell(void);
+static void run_recovery_if_needed(const LauncherArgs *args, pid_t dead_pid);
+
 /* 为降权后的 shell 子进程补齐补充组；若个别内核/容器拒绝某组，逐项过滤保住其余兼容组 */
 static void apply_shell_groups(void) {
     static const size_t kGidCount =
@@ -299,15 +410,11 @@ int main(int argc, char **argv) {
 
     LOGFI("launcher start: apk=%s uid=%d", args.apk_path, args.uid);
     log_mount_ns();
+    install_signal_handlers();
 
-    /* 已是 shell 身份（Shizuku adb 模式）：无需降权，直接 exec 不 fork，
-       调用方追踪到的就是服务进程本身，探活与退出码不隔一层 */
-    if (getuid() == kShellUid) {
-        LOGFI("already shell uid, exec app_process directly");
-        exec_app_process(&args);
-        return 1;
-    }
-
+    /* 始终 fork：Shizuku newProcess 在 App 死亡时会对其追踪的进程发 SIGTERM，
+       ART 收到信号直接退出不跑 shutdown hook；让 launcher 承受信号，
+       服务子进程靠 binder 死亡回调自行清理，异常暴毙留有恢复日志时再由 launcher 拉一次性回收 */
     pid_t child = fork();
     if (child < 0) {
         LOGFE("fork failed: %s", strerror(errno));
@@ -315,33 +422,43 @@ int main(int argc, char **argv) {
     }
 
     if (child == 0) {
+        reset_signal_handlers();
         if (args.preserve_root && getuid() == 0) {
             LOGFI("preserve-root enabled, keeping uid=0 — exec app_process");
-            exec_app_process(&args);
-            _exit(1);
+        } else {
+            demote_to_shell();
         }
-
-        /* 两种后端默认一律降到 shell：root 身份的注入、建屏与 shell 走的是两套权限，留 root 只会让两边行为分叉 */
-        apply_shell_groups();
-
-        if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
-            LOGFE("setresgid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
-            _exit(1);
-        }
-        LOGFI("setresgid(%u): ok", (unsigned) kShellUid);
-
-        if (setresuid(kShellUid, kShellUid, kShellUid) != 0) {
-            LOGFE("setresuid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
-            _exit(1);
-        }
-        LOGFI("setresuid(%u): ok — exec app_process", (unsigned) kShellUid);
-
         exec_app_process(&args);
         _exit(1);
     }
 
     int status = 0;
-    waitpid(child, &status, 0);
+    bool grace_started = false;
+    while (true) {
+        pid_t ret = waitpid(child, &status, 0);
+        if (ret == child) break;
+        if (ret < 0 && errno == EINTR) {
+            if (g_sigalrm) {
+                LOGFW("child pid=%d did not exit within %us SIGTERM grace, sending SIGKILL",
+                      (int) child, kSigtermGraceSec);
+                kill(child, SIGKILL);
+                g_sigalrm = 0;
+                continue;
+            }
+            if (g_sigterm && !grace_started) {
+                grace_started = true;
+                g_sigterm = 0;
+                LOGFI("SIGTERM received, waiting up to %us for child exit", kSigtermGraceSec);
+                alarm(kSigtermGraceSec);
+            }
+            continue;
+        }
+        LOGFE("waitpid(child) failed: %s", strerror(errno));
+        return 1;
+    }
+    alarm(0);
+
+    run_recovery_if_needed(&args, child);
 
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         LOGFI("child exited cleanly");
@@ -350,4 +467,141 @@ int main(int argc, char **argv) {
 
     LOGFE("child exited with status=%d", status);
     return 1;
+}
+
+static void demote_to_shell(void) {
+    /* 已是 shell 身份（Shizuku adb 模式）：非 root 下 setgroups 会 EPERM，跳过降权 */
+    if (getuid() == kShellUid) {
+        LOGFI("already shell uid, skip demotion");
+        return;
+    }
+
+    /* 两种后端默认一律降到 shell：root 身份的注入、建屏与 shell 走的是两套权限，留 root 只会让两边行为分叉 */
+    apply_shell_groups();
+
+    if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
+        LOGFE("setresgid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
+        _exit(1);
+    }
+    LOGFI("setresgid(%u): ok", (unsigned) kShellUid);
+
+    if (setresuid(kShellUid, kShellUid, kShellUid) != 0) {
+        LOGFE("setresuid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
+        _exit(1);
+    }
+    if (getuid() != kShellUid || geteuid() != kShellUid) {
+        LOGFE("uid assertion failed after demotion: uid=%u euid=%u",
+              (unsigned) getuid(), (unsigned) geteuid());
+        _exit(2);
+    }
+    LOGFI("setresuid(%u): ok — exec app_process", (unsigned) kShellUid);
+}
+
+/* 日志属于刚退出子进程或无主残余才拉回收，启动即败快速跳过 */
+static bool journal_matches_dead_pid(const char *path, pid_t dead_pid) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char buf[4096];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        return false;
+    }
+    buf[n] = '\0';
+    /* 超 4KB 保守放行 */
+    if ((size_t) n >= sizeof(buf) - 1) {
+        return true;
+    }
+
+    const char *needle = "\"ownerPid\":";
+    const char *pos = strstr(buf, needle);
+    if (pos == NULL) {
+        return true;
+    }
+    pos += strlen(needle);
+    while (*pos == ' ' || *pos == '\t') pos++;
+    char *end = NULL;
+    long owner = strtol(pos, &end, 10);
+    if (end == pos) {
+        return true;
+    }
+    return owner == 0 || owner == (long) dead_pid;
+}
+
+static void run_recovery_if_needed(const LauncherArgs *args, pid_t dead_pid) {
+    if (args->recovery_file == NULL
+        || args->recovery_class == NULL
+        || args->recovery_socket == NULL) {
+        return;
+    }
+    if (access(args->recovery_file, F_OK) != 0) {
+        return;
+    }
+    if (!journal_matches_dead_pid(args->recovery_file, dead_pid)) {
+        LOGFI("recovery journal belongs to another owner, skip for dead pid=%d", (int) dead_pid);
+        return;
+    }
+
+    LOGFI("dirty recovery journal detected (%s), spawning one-shot recovery for dead pid=%d",
+          args->recovery_file, (int) dead_pid);
+
+    pid_t recovery_pid = fork();
+    if (recovery_pid < 0) {
+        LOGFE("recovery fork failed: %s", strerror(errno));
+        return;
+    }
+    if (recovery_pid == 0) {
+        reset_signal_handlers();
+        if (args->preserve_root && getuid() == 0) {
+            LOGFI("preserve-root enabled, keeping uid=0 for recovery runner");
+        } else {
+            demote_to_shell();
+        }
+        exec_recovery_runner(args, dead_pid);
+        _exit(1);
+    }
+
+    g_sigalrm = 0;
+    alarm(kRecoveryTimeoutSec);
+    int rstatus = 0;
+    bool reaped = false;
+    while (true) {
+        pid_t ret = waitpid(recovery_pid, &rstatus, 0);
+        if (ret == recovery_pid) {
+            reaped = true;
+            break;
+        }
+        if (ret < 0 && errno == EINTR) {
+            if (g_sigalrm) {
+                LOGFW("recovery pid=%d timed out after %us, sending SIGKILL",
+                      (int) recovery_pid, kRecoveryTimeoutSec);
+                kill(recovery_pid, SIGKILL);
+                while (true) {
+                    pid_t kret = waitpid(recovery_pid, &rstatus, 0);
+                    if (kret == recovery_pid) {
+                        reaped = true;
+                        break;
+                    }
+                    if (kret < 0 && errno == EINTR) continue;
+                    break;
+                }
+                break;
+            }
+            /* 回收窗口内忽略重复 SIGTERM */
+            continue;
+        }
+        LOGFW("waitpid(recovery) failed: %s", strerror(errno));
+        break;
+    }
+    alarm(0);
+
+    if (reaped && WIFEXITED(rstatus) && WEXITSTATUS(rstatus) == 0) {
+        LOGFI("one-shot recovery completed cleanly");
+    } else if (reaped) {
+        LOGFW("one-shot recovery exited with status=%d", rstatus);
+    } else {
+        LOGFW("one-shot recovery exit status unknown (waitpid did not reap)");
+    }
 }

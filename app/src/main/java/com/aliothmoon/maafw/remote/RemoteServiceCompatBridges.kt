@@ -87,6 +87,7 @@ internal fun executeRemoteDestroyCleanup(
     stopVirtualDisplay: () -> Unit,
     shutdownPreview: () -> Unit,
     destroyRunner: () -> Unit,
+    runUnderRecoveryLease: (() -> Unit) -> Unit = { it() },
     onStepError: (step: String, error: Throwable) -> Unit = { name, err ->
         Ln.e("${RemoteServiceImpl.TAG}: cleanup $name failed: ${err.message}")
     },
@@ -106,6 +107,7 @@ internal fun executeRemoteDestroyCleanup(
     stopVirtualDisplay = stopVirtualDisplay,
     shutdownPreview = shutdownPreview,
     destroyRunner = destroyRunner,
+    runUnderRecoveryLease = runUnderRecoveryLease,
     onStepError = onStepError,
 )
 

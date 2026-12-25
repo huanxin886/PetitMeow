@@ -45,7 +45,9 @@ import com.aliothmoon.maafw.remote.internal.TouchDisableModeGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
+import com.aliothmoon.maafw.remote.recovery.RecoveryCoordinator
 import com.aliothmoon.maafw.root.ProcessExit
+import com.aliothmoon.maafw.root.RootUserService
 import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
 import com.aliothmoon.maafw.runner.RunErrorCode
@@ -122,9 +124,17 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" },
         )
         startHeartbeatWatchdog()
-        Thread { runCatching(XmsfFirewall::ensureRestored) }.apply { name = "xmsf-boot-restore" }.start()
+        // 后台先完成恢复日志领养并兜底恢复上一实例残留的 xmsf 断网规则；构造函数不能阻塞
+        Thread {
+            runCatching { ensureRecoveryReady() }
+                .onFailure { Ln.w("$TAG: recovery session boot init failed: ${it.message}") }
+            runCatching(XmsfFirewall::ensureRestored)
+        }.apply { name = "xmsf-boot-restore" }.start()
         RemoteBootTrace.mark("CTOR_DONE")
     }
+
+    private fun ensureRecoveryReady(): Boolean =
+        RecoveryCoordinator.ensureSessionReady(userId = RootUserService.callerUserId())
 
     // ── 进程生命周期、看门狗与基础状态 ──
 
@@ -145,11 +155,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 stopGameFps = GameFpsMonitor::stop,
                 destroyScreenSize = ScreenManager::destroy,
                 destroyPower = PowerController::destroy,
-                restoreXmsf = XmsfFirewall::restoreIfNeeded,
+                restoreXmsf = { XmsfFirewall.restoreIfNeeded() },
                 stopPrimaryDisplay = PrimaryDisplayManager::stop,
                 stopVirtualDisplay = BackgroundDisplay::stop,
                 shutdownPreview = previewSession::shutdownPreview,
                 destroyRunner = { if (runnerDelegate.isInitialized()) runner.destroy() },
+                runUnderRecoveryLease = RecoveryCoordinator::runEmergencyCleanupUnderLease,
             )
         }
     }
@@ -230,8 +241,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         false
     }
 
-    override fun setPackageNetworkingEnabled(packageName: String?, enabled: Boolean): Boolean =
-        !packageName.isNullOrBlank() && XmsfFirewall.setNetworkingEnabled(packageName, enabled)
+    override fun setPackageNetworkingEnabled(packageName: String?, enabled: Boolean): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        val ready = ensureRecoveryReady()
+        if (!enabled && !ready) return false
+        return XmsfFirewall.setNetworkingEnabled(packageName, enabled)
+    }
 
     override fun stopTargetApp(): Boolean {
         val target = AppWatchdog.targetPackage ?: run {
@@ -252,6 +267,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // ── 初始化与系统诊断 ──
 
     override fun setup(piRoot: String?, logDir: String?, isDebug: Boolean): Boolean {
+        ensureRecoveryReady()
         lastSetupDiagnosisJson = ""
         val piDebugDir = piRoot?.takeIf { it.isNotBlank() }?.let { File(it, AppFiles.DEBUG_DIR).absolutePath }
         val report = runCatching {
@@ -476,12 +492,24 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setForceFullscreenOnVirtualDisplay(enabled: Boolean) { ActivityUtils.forceFullscreenOnVirtualDisplay = enabled }
-    override fun setDisplayPower(on: Boolean) { PowerController.setDisplayPower(on) }
-    override fun setDisplayPowerSync(on: Boolean): Boolean = PowerController.setDisplayPower(on)
+
+    override fun setDisplayPower(on: Boolean) {
+        val ready = ensureRecoveryReady()
+        if (!on && !ready) return
+        PowerController.setDisplayPower(on)
+    }
+
+    override fun setDisplayPowerSync(on: Boolean): Boolean {
+        val ready = ensureRecoveryReady()
+        if (!on && !ready) return false
+        return PowerController.setDisplayPower(on)
+    }
+
     override fun getLastWakeTrace(sinceElapsedMs: Long): String = WakeUnlockController.lastTrace(sinceElapsedMs)
     override fun getVisiblePackages(displayId: Int): List<String>? = ActivityUtils.visiblePackages(displayId)
 
     override fun setForcedDisplaySize(width: Int, height: Int): Boolean {
+        if (!ensureRecoveryReady()) return false
         Ln.i("$TAG: setForcedDisplaySize(${width}x$height)")
         return runCatching { ScreenManager.setForcedDisplaySize(width, height) }
             .onFailure { Ln.e("$TAG: setForcedDisplaySize failed: ${it.message}") }
@@ -489,6 +517,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun clearForcedDisplaySize(): Boolean {
+        ensureRecoveryReady()
         Ln.i("$TAG: clearForcedDisplaySize")
         return runCatching { ScreenManager.clearForcedDisplaySize() }
             .onFailure { Ln.e("$TAG: clearForcedDisplaySize failed: ${it.message}") }
@@ -819,10 +848,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(true) }
         step("cancel touches") { cancelTouches() }
         step("game fps") { GameFpsMonitor.stop() }
-        step("screen size") { ScreenManager.destroy() }
-        step("power") { PowerController.destroy() }
+        RecoveryCoordinator.runEmergencyCleanupUnderLease {
+            step("screen size") { ScreenManager.destroy() }
+            step("power") { PowerController.destroy() }
+            step("xmsf") { XmsfFirewall.restoreIfNeeded() }
+        }
         step("touch disable mode") { TouchDisableModeGuard.restoreIfNeeded() }
-        step("xmsf") { XmsfFirewall.restoreIfNeeded() }
         step("primary display") { PrimaryDisplayManager.stop() }
         step("virtual display") { BackgroundDisplay.stop() }
         step("preview") { previewSession.shutdownPreview() }

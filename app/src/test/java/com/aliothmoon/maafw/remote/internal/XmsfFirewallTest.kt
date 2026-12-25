@@ -21,6 +21,8 @@ class XmsfFirewallTest {
         private val store = XmsfFirewall.FileOwnershipStore(flagFile)
         val binderCalls = mutableListOf<Boolean>()
         val cmdCalls = mutableListOf<Boolean>()
+        var journalCutFlag: Boolean = false
+        val journalTransitions = mutableListOf<Boolean>()
 
         override fun currentState(): String? = state
         override fun resolveUid(): Int? = uid
@@ -46,6 +48,11 @@ class XmsfFirewallTest {
         override fun readOwnershipFlag(): Set<XmsfFirewall.Backend>? = store.read()
         override fun writeOwnershipFlag(backends: Set<XmsfFirewall.Backend>) = store.write(backends)
         override fun clearOwnershipFlag() = store.clear()
+        override fun isJournalXmsfCut(): Boolean = journalCutFlag
+        override fun setJournalXmsfCut(cut: Boolean) {
+            journalCutFlag = cut
+            journalTransitions += cut
+        }
         override fun sdkInt(): Int = 35
         override fun logD(msg: String) = Unit
         override fun logI(msg: String) = Unit
@@ -180,5 +187,31 @@ class XmsfFirewallTest {
 
         assertFalse(XmsfFirewall.applyFirewallRule(proxy, uid = 10123, deny = true))
         assertTrue("歧义 2-arg int 重载不得被调用", proxy.intRuleCalls.isEmpty())
+    }
+
+    @Test
+    fun recoveryJournalSyncsOwnedCutAndPreservesPreExistingUserDeny() {
+        // 用户原有断网策略：不写入 journal xmsfCut
+        val preDeniedFlag = tempFlagFile()
+        val preDeniedOps = FakeOps(preDeniedFlag, state = XmsfFirewall.STATE_DENY)
+        val preDeniedController = XmsfFirewall.Controller(preDeniedOps)
+        assertTrue(preDeniedController.setNetworkingEnabled(XmsfFirewall.XMSF_PACKAGE, enabled = false))
+        assertFalse(preDeniedOps.journalCutFlag)
+        assertTrue(preDeniedOps.journalTransitions.isEmpty())
+
+        // 本应用接管断网：写入 xmsfCut=true；即使旧归属标志缺失，RecoveryJournal 触发的恢复也能完整恢复并清标
+        val ownedFlag = tempFlagFile()
+        val ownedOps = FakeOps(ownedFlag, state = XmsfFirewall.STATE_ALLOW)
+        val ownedController = XmsfFirewall.Controller(ownedOps)
+        assertTrue(ownedController.setNetworkingEnabled(XmsfFirewall.XMSF_PACKAGE, enabled = false))
+        assertTrue(ownedOps.journalCutFlag)
+        ownedFlag.delete()
+
+        val recoveryOps = FakeOps(ownedFlag, state = XmsfFirewall.STATE_DENY)
+        recoveryOps.journalCutFlag = true
+        val recoveryController = XmsfFirewall.Controller(recoveryOps)
+        assertTrue(recoveryController.restoreForRecoveryJournal())
+        assertEquals(XmsfFirewall.STATE_ALLOW, recoveryOps.state)
+        assertFalse(recoveryOps.journalCutFlag)
     }
 }

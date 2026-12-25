@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.os.IBinder
 import com.aliothmoon.maafw.constant.ShellDirs
+import com.aliothmoon.maafw.remote.recovery.RecoveryJournalStore
 import com.aliothmoon.maafw.third.Command
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
@@ -47,6 +48,8 @@ object XmsfFirewall {
         fun readOwnershipFlag(): Set<Backend>?
         fun writeOwnershipFlag(backends: Set<Backend>)
         fun clearOwnershipFlag()
+        fun isJournalXmsfCut(): Boolean = false
+        fun setJournalXmsfCut(cut: Boolean) = Unit
         fun sdkInt(): Int = Build.VERSION.SDK_INT
         fun logD(msg: String) = Ln.d(msg)
         fun logI(msg: String) = Ln.i(msg)
@@ -86,6 +89,9 @@ object XmsfFirewall {
         @Synchronized
         fun restoreIfNeeded(): Boolean = restoreInternal(fullIfOwned = false)
 
+        @Synchronized
+        fun restoreForRecoveryJournal(): Boolean = restoreInternal(fullIfOwned = true, forceOwned = true)
+
         private fun cut(): Boolean {
             if (!bootChecked) {
                 ensureRestored()
@@ -106,12 +112,14 @@ object XmsfFirewall {
                     STATE_DENY -> {
                         ownedCut = true
                         applied += orphaned.ifEmpty { Backend.entries }
+                        ops.setJournalXmsfCut(true)
                         ops.logI("$TAG: adopted pending xmsf cut via=$applied")
                         return true
                     }
 
                     STATE_ALLOW -> {
                         ops.clearOwnershipFlag()
+                        ops.setJournalXmsfCut(false)
                         applied.clear()
                         ownedCut = false
                         bootChecked = true
@@ -139,9 +147,10 @@ object XmsfFirewall {
             }
 
             val uid = ops.resolveUid() ?: return false
-            // 先落持久化归属标志再下发规则，确保写入途中进程异常退出后下次启动可识别归属并清理
+            // 先落持久化归属标志与恢复日志再下发规则，确保写入途中进程异常退出后下次启动或回收器可识别归属并清理
             ownedCut = true
             ops.writeOwnershipFlag(emptySet())
+            ops.setJournalXmsfCut(true)
 
             var ok = false
             if (ops.binderApply(uid, deny = true)) {
@@ -163,6 +172,7 @@ object XmsfFirewall {
                 if (applied.isEmpty() && ops.currentState() == STATE_ALLOW) {
                     ownedCut = false
                     ops.clearOwnershipFlag()
+                    ops.setJournalXmsfCut(false)
                 } else {
                     restoreInternal(fullIfOwned = applied.isEmpty())
                 }
@@ -171,9 +181,9 @@ object XmsfFirewall {
             return ok
         }
 
-        private fun restoreInternal(fullIfOwned: Boolean): Boolean {
+        private fun restoreInternal(fullIfOwned: Boolean, forceOwned: Boolean = false): Boolean {
             val persisted = ops.readOwnershipFlag()
-            val hasOwnership = ownedCut || applied.isNotEmpty() || persisted != null
+            val hasOwnership = forceOwned || ownedCut || applied.isNotEmpty() || persisted != null || ops.isJournalXmsfCut()
             if (!hasOwnership) {
                 ops.logD("$TAG: nothing owned to restore")
                 return true
@@ -204,6 +214,7 @@ object XmsfFirewall {
                 applied.clear()
                 ownedCut = false
                 ops.clearOwnershipFlag()
+                ops.setJournalXmsfCut(false)
                 bootChecked = true
             } else {
                 ownedCut = true
@@ -265,6 +276,12 @@ object XmsfFirewall {
             override fun readOwnershipFlag(): Set<Backend>? = ownershipStore.read()
             override fun writeOwnershipFlag(backends: Set<Backend>) = ownershipStore.write(backends)
             override fun clearOwnershipFlag() = ownershipStore.clear()
+            override fun isJournalXmsfCut(): Boolean = RecoveryJournalStore.snapshot()?.xmsfCut == true
+            override fun setJournalXmsfCut(cut: Boolean) {
+                if (!RecoveryJournalStore.setXmsfCut(cut)) {
+                    Ln.w("$TAG: failed to persist xmsfCut=$cut to recovery journal")
+                }
+            }
         }
     )
 
@@ -275,9 +292,10 @@ object XmsfFirewall {
         controller.ensureRestored()
     }
 
-    fun restoreIfNeeded() {
-        controller.restoreIfNeeded()
-    }
+    fun restoreIfNeeded(): Boolean = controller.restoreIfNeeded()
+
+    /** 供 RecoveryExecutor 在已确认 journal.xmsfCut == true 时执行归属恢复 */
+    internal fun restoreForRecoveryJournal(): Boolean = controller.restoreForRecoveryJournal()
 
     /** allow / deny / null(查询不可用) */
     private fun queryCurrentState(): String? = runCatching {

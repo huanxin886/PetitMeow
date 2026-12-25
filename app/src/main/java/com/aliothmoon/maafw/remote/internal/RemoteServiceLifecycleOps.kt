@@ -107,6 +107,7 @@ internal fun executeRemoteDestroyCleanup(
     stopVirtualDisplay: () -> Unit,
     shutdownPreview: () -> Unit,
     destroyRunner: () -> Unit,
+    runUnderRecoveryLease: (() -> Unit) -> Unit = { it() },
     onStepError: (step: String, error: Throwable) -> Unit = { name, err ->
         Ln.e("${RemoteServiceImpl.TAG}: cleanup $name failed: ${err.message}")
     },
@@ -123,9 +124,11 @@ internal fun executeRemoteDestroyCleanup(
     runStep("touch callback", clearTouchCallback)
     runStep("text sink", clearTextSink)
     runStep("game fps", stopGameFps)
-    runStep("screen size", destroyScreenSize)
-    runStep("power", destroyPower)
-    runStep("xmsf", restoreXmsf)
+    runUnderRecoveryLease {
+        runStep("screen size", destroyScreenSize)
+        runStep("power", destroyPower)
+        runStep("xmsf", restoreXmsf)
+    }
     runStep("primary display", stopPrimaryDisplay)
     runStep("virtual display", stopVirtualDisplay)
     runStep("preview", shutdownPreview)
