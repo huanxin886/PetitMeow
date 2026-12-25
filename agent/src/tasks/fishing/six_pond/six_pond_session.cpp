@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "petit/cast_adaptive_v2.hpp"
+#include "petit/cast_calibration.hpp"
 #include "petit/common/runtime/op_span.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/uid_mask.hpp"
@@ -405,6 +406,10 @@ void save_masked_debug_bmp(TaskContext& ctx,
     std::error_code ec;
     std::filesystem::create_directories(candidate.parent_path(), ec);
     if (ec) {
+        return;
+    }
+    // 建目录后复检路径安全并拒绝符号链接/reparse point，防范 TOCTOU 替换。
+    if (!is_safe_profile_write_path(ctx.debug_root, candidate) || is_reparse_or_symlink_path(candidate)) {
         return;
     }
     Image masked = Image::from_view(frame_bgr);
@@ -990,13 +995,21 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         }
         if (transit_hook) {
             std::string fatal_err;
-            const bool consumed = transit_hook(cap.raw.view(), cap.norm_720.view(), elapsed, *yaw, start_s, fatal_err);
+            const TransitHookOutcome hook_res =
+                transit_hook(cap.raw.view(), cap.norm_720.view(), elapsed, *yaw, start_s, fatal_err);
             if (!fatal_err.empty()) {
                 out.fatal = true;
                 out.error = std::move(fatal_err);
                 break;
             }
-            if (consumed) {
+            if (hook_res == TransitHookOutcome::AbortLeg) {
+                out.stopped = ctx_.should_stop();
+                if (!out.stopped) {
+                    out.error = "途中进食后姿态/HUD 复核未通过，转入有界恢复";
+                }
+                break;
+            }
+            if (hook_res == TransitHookOutcome::Resumed) {
                 hits = 0;
                 continue;
             }
@@ -1397,30 +1410,31 @@ private:
     }
 
     // 换边长跨途中提前检查低体力（连续 2 次读到低体力/归零信号才松杆补食，补食后双帧空闲+航向复核再续行）。
-    bool handle_crossing_travel_food(const ImageView& raw_frame,
-                                     const ImageView& norm_720,
-                                     double elapsed_s,
-                                     double yaw_deg,
-                                     double& io_start_s,
-                                     std::string& out_fatal_err) {
+    internal::SixPondNavigator::TransitHookOutcome handle_crossing_travel_food(const ImageView& raw_frame,
+                                                                               const ImageView& norm_720,
+                                                                               double elapsed_s,
+                                                                               double yaw_deg,
+                                                                               double& io_start_s,
+                                                                               std::string& out_fatal_err) {
+        using Outcome = internal::SixPondNavigator::TransitHookOutcome;
         if (cfg_.route_only || !cfg_.auto_eat || !cfg_.travel_food || ctx_.food == nullptr || ctx_.mapper == nullptr) {
-            return false;
+            return Outcome::Ignored;
         }
         if (elapsed_s < 0.06 || elapsed_s >= 1.25 || std::abs(yaw_deg) > 1.3) {
-            return false;
+            return Outcome::Ignored;
         }
         if (ctx_.food->bag_backoff().paused()) {
-            return false;
+            return Outcome::Ignored;
         }
         const FoodStatus fs = ctx_.food->inspect(raw_frame, *ctx_.mapper);
         const bool need_food = fs.hud_visible && (fs.hunger_zero || fs.low_stamina_toast);
         if (!need_food) {
             travel_low_stamina_streak_ = 0;
-            return false;
+            return Outcome::Ignored;
         }
         // 需要两帧不同画面的连续低体力读数才中断奔跑进食
         if (++travel_low_stamina_streak_ < 2) {
-            return false;
+            return Outcome::Ignored;
         }
         travel_low_stamina_streak_ = 0;
         const double meal_t0 = ctx_.clock->now_s();
@@ -1436,14 +1450,14 @@ private:
         out_.travel_eat_attempts += added;
 
         if (ctx_.should_stop() || er.outcome == EatOutcome::Stopped) {
-            return true;
+            return Outcome::AbortLeg;
         }
         if (er.outcome == EatOutcome::NoFoodConfigured || er.outcome == EatOutcome::CircuitBroken) {
             out_fatal_err = er.message.empty() ? "途中进食失败（无食物或触发熔断）" : er.message;
-            return true;
+            return Outcome::AbortLeg;
         }
 
-        // 进食后校验连续两帧空闲 HUD 与航向角 <= 5° 再恢复奔跑
+        // 进食后校验连续两帧空闲 HUD 与航向角 <= 5° 再恢复奔跑；未通过时中止本段并交外层有界恢复，绝不盲跑。
         bool resumed_ok = false;
         for (int k = 0; k < 2; ++k) {
             if (!internal::sleep_checked(ctx_, 0.12, deadline_s_)) break;
@@ -1460,12 +1474,15 @@ private:
         meter_.record_meal(added, resumed_ok);
         const double paused_s = std::max(0.0, ctx_.clock->now_s() - meal_t0);
         io_start_s += paused_s;
-        if (resumed_ok) {
-            (void)nav_.keep_moving_forward();
-            nav_.log_debug("meal_resume paused=" + format_fixed(paused_s, 2) + "s");
-        }
         (void)norm_720;
-        return true;
+        if (!resumed_ok) {
+            nav_.stop_moving(TouchReleaseReason::Risk);
+            nav_.log_debug("meal_resume_failed paused=" + format_fixed(paused_s, 2) + "s");
+            return Outcome::AbortLeg;
+        }
+        (void)nav_.keep_moving_forward();
+        nav_.log_debug("meal_resume paused=" + format_fixed(paused_s, 2) + "s");
+        return Outcome::Resumed;
     }
 
     // 观测当前池的可抛鱼影（复用本仓 inland_seg_v7 + detect_inland_pond_fish_shadows + 分池几何边界过滤）。

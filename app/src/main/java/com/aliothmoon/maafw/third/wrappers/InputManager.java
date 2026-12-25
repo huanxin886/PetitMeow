@@ -75,16 +75,32 @@ public final class InputManager {
     }
 
     public boolean injectInputEvent(InputEvent inputEvent, int mode) {
+        return injectInputEvent(inputEvent, mode, true);
+    }
+
+    /**
+     * Android 14+ InputVerifier 内部自愈 CANCEL 探针专用发送入口：
+     * 不递增全局丢弃/异常统计，也不改写最近失败归因，避免污染业务触控诊断与回退门限。
+     */
+    public boolean injectInputEventWithoutTelemetry(InputEvent inputEvent, int mode) {
+        return injectInputEvent(inputEvent, mode, false);
+    }
+
+    public boolean injectInputEvent(InputEvent inputEvent, int mode, boolean recordTelemetry) {
         if (manager == null) {
-            recordFailure(InjectionFailureKind.REFLECTION_ERROR, FAILURE_NULL_MANAGER);
-            Ln.e("InputManager service is null");
+            if (recordTelemetry) {
+                recordFailure(InjectionFailureKind.REFLECTION_ERROR, FAILURE_NULL_MANAGER);
+                Ln.e("InputManager service is null");
+            }
             return false;
         }
         try {
-            return invokeInject(manager, getInjectInputEventMethod(), inputEvent, mode);
+            return invokeInject(manager, getInjectInputEventMethod(), inputEvent, mode, recordTelemetry);
         } catch (NoSuchMethodException e) {
-            recordFailure(InjectionFailureKind.REFLECTION_ERROR, "NO_SUCH_METHOD:injectInputEvent");
-            Ln.e("Could not resolve InputManager.injectInputEvent", e);
+            if (recordTelemetry) {
+                recordFailure(InjectionFailureKind.REFLECTION_ERROR, "NO_SUCH_METHOD:injectInputEvent");
+                Ln.e("Could not resolve InputManager.injectInputEvent", e);
+            }
             return false;
         }
     }
@@ -93,18 +109,29 @@ public final class InputManager {
      * 执行反射注入并维护结构化失败计数与归因，严禁静默吞掉 INJECT_EVENTS SecurityException。
      */
     boolean invokeInject(Object target, Method method, InputEvent inputEvent, int mode) {
+        return invokeInject(target, method, inputEvent, mode, true);
+    }
+
+    boolean invokeInject(Object target, Method method, InputEvent inputEvent, int mode, boolean recordTelemetry) {
         try {
             Object raw = method.invoke(target, inputEvent, mode);
             if (Boolean.TRUE.equals(raw)) {
-                consecutiveFailureCount.set(0);
-                lastFailureKind.set(InjectionFailureKind.NONE);
-                lastFailureReason.set(null);
+                if (recordTelemetry) {
+                    consecutiveFailureCount.set(0);
+                    lastFailureKind.set(InjectionFailureKind.NONE);
+                    lastFailureReason.set(null);
+                }
                 return true;
             }
-            injectDropCount.incrementAndGet();
-            recordFailure(InjectionFailureKind.DISPATCHER_DROPPED, "DISPATCHER_DROPPED");
+            if (recordTelemetry) {
+                injectDropCount.incrementAndGet();
+                recordFailure(InjectionFailureKind.DISPATCHER_DROPPED, "DISPATCHER_DROPPED");
+            }
             return false;
         } catch (ReflectiveOperationException e) {
+            if (!recordTelemetry) {
+                return false;
+            }
             if (e instanceof InvocationTargetException) {
                 Throwable cause = e.getCause();
                 if (cause instanceof SecurityException) {

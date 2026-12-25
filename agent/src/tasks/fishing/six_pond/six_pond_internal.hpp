@@ -134,13 +134,19 @@ public:
     bool keep_moving_forward(const ImageView* frame_for_sprint = nullptr);
     void stop_moving(TouchReleaseReason reason = TouchReleaseReason::NormalHold) noexcept;
 
+    enum class TransitHookOutcome {
+        Ignored,
+        Resumed,
+        AbortLeg,
+    };
+
     // 执行单段右转 90° 并前进至 dest 站，直到连续 2 帧确认到岸（支持途中纠偏与回调挂钩如长边提前进食）。
-    using TransitHookFn = std::function<bool(const ImageView& raw_frame,
-                                             const ImageView& norm_720,
-                                             double elapsed_s,
-                                             double yaw_deg,
-                                             double& io_start_s,
-                                             std::string& out_fatal_err)>;
+    using TransitHookFn = std::function<TransitHookOutcome(const ImageView& raw_frame,
+                                                           const ImageView& norm_720,
+                                                           double elapsed_s,
+                                                           double yaw_deg,
+                                                           double& io_start_s,
+                                                           std::string& out_fatal_err)>;
     struct AdvanceOutcome {
         bool ok = false;
         bool stopped = false;

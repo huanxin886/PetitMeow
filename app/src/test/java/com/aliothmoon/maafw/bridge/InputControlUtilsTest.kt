@@ -505,7 +505,13 @@ class InputControlUtilsTest {
             val mode = secondArg<Int>()
             recorded += Triple(ev.actionMasked, ev.flags, mode)
             call++
-            call != 1 // 首次 DOWN 因卡死指针返回 false，随后 CANCEL 与重试 DOWN 均成功
+            call != 1 // 首次 DOWN 因卡死指针返回 false，随后重试 DOWN 成功
+        }
+        every { inputManager.injectInputEventWithoutTelemetry(any(), any()) } answers {
+            val ev = firstArg<MotionEvent>()
+            val mode = secondArg<Int>()
+            recorded += Triple(ev.actionMasked, ev.flags, mode)
+            true
         }
         every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
         every { inputManager.lastFailureReason } returns InputManager.FAILURE_DISPATCHER_DROPPED
@@ -534,6 +540,7 @@ class InputControlUtilsTest {
         InputControlUtils.sdkIntProvider = InputControlUtils.SdkIntProvider { 34 }
         InputControlUtils.stuckPointerQuery = InputControlUtils.StuckPointerQuery { emptyList() }
         every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.injectInputEventWithoutTelemetry(any(), any()) } returns false
         every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
         every { inputManager.lastFailureReason } returns InputManager.FAILURE_DISPATCHER_DROPPED
 

@@ -395,7 +395,10 @@ public final class InputControlUtils {
             }
             long start = SystemClock.elapsedRealtimeNanos();
             InputManager mgr = getManager();
-            if (mgr.injectInputEvent(event, mode)) {
+            boolean delivered = isInternalRecovery
+                    ? mgr.injectInputEventWithoutTelemetry(event, mode)
+                    : mgr.injectInputEvent(event, mode);
+            if (delivered) {
                 if (!isInternalRecovery) {
                     consecutiveDirectFailures.set(0);
                     lastDirectFailureWasSecurityException.set(false);
@@ -410,11 +413,18 @@ public final class InputControlUtils {
                 return TouchResult.DELIVERED;
             }
             long injectNanos = SystemClock.elapsedRealtimeNanos() - start;
+            boolean displayPresent = isDisplayPresent(displayId);
+            if (isInternalRecovery) {
+                TouchResult probeResult = displayPresent ? TouchResult.DROPPED : TouchResult.FAILED;
+                LAST_INJECT_FAILURE_REASON.set(
+                        displayPresent ? InputManager.FAILURE_DISPATCHER_DROPPED : "DISPLAY_NOT_PRESENT");
+                LAST_INJECT_DISPATCHER_DROPPED.set(displayPresent);
+                return probeResult;
+            }
             InputManager.InjectionFailureKind failureKind = mgr.getLastFailureKind();
             String managerReason = mgr.getLastFailureReason();
             boolean isSecurityException = failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION;
             boolean isDispatcherDrop = failureKind == InputManager.InjectionFailureKind.DISPATCHER_DROPPED;
-            boolean displayPresent = isDisplayPresent(displayId);
             TouchResult result = displayPresent ? TouchResult.DROPPED : TouchResult.FAILED;
             String effectiveReason = (managerReason != null && !managerReason.isEmpty())
                     ? managerReason
@@ -423,20 +433,18 @@ public final class InputControlUtils {
                             : (displayPresent ? InputManager.FAILURE_DISPATCHER_DROPPED : "DISPLAY_NOT_PRESENT"));
             LAST_INJECT_FAILURE_REASON.set(effectiveReason);
             LAST_INJECT_DISPATCHER_DROPPED.set(isDispatcherDrop && displayPresent);
-            if (!isInternalRecovery) {
-                if (isSecurityException) {
-                    directSecurityExceptionCount.incrementAndGet();
-                } else if (result == TouchResult.DROPPED) {
-                    directDropCount.incrementAndGet();
-                }
-                int consecutive = consecutiveDirectFailures.incrementAndGet();
-                lastDirectFailureWasSecurityException.set(isSecurityException);
-                lastRejectionReason.set(effectiveReason);
-                // 敏感输入期由 TouchInjectionSession 节流汇总日志，避免逐笔失败暴露解锁步数
-                if (!isSensitiveInput()) {
-                    logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_INJECT, injectNanos, result,
-                            failureKind, effectiveReason, consecutive);
-                }
+            if (isSecurityException) {
+                directSecurityExceptionCount.incrementAndGet();
+            } else if (result == TouchResult.DROPPED) {
+                directDropCount.incrementAndGet();
+            }
+            int consecutive = consecutiveDirectFailures.incrementAndGet();
+            lastDirectFailureWasSecurityException.set(isSecurityException);
+            lastRejectionReason.set(effectiveReason);
+            // 敏感输入期由 TouchInjectionSession 节流汇总日志，避免逐笔失败暴露解锁步数
+            if (!isSensitiveInput()) {
+                logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_INJECT, injectNanos, result,
+                        failureKind, effectiveReason, consecutive);
             }
             return result;
         } finally {

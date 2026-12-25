@@ -101,4 +101,35 @@ class InputManagerDiagnosticsTest {
         assertEquals(1L, wrapper.injectDropCount)
         assertEquals(1L, wrapper.securityExceptionCount)
     }
+
+    @Test
+    fun `invokeInject with recordTelemetry false isolates internal recovery drops and exceptions`() {
+        val event = mockk<InputEvent>(relaxed = true)
+
+        fakeTarget.mode = "drop"
+        assertFalse(
+            wrapper.invokeInject(
+                fakeTarget,
+                injectMethod,
+                event,
+                InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,
+                false,
+            ),
+        )
+        fakeTarget.mode = "other_sec"
+        assertFalse(
+            wrapper.invokeInject(
+                fakeTarget,
+                injectMethod,
+                event,
+                InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,
+                false,
+            ),
+        )
+        assertEquals(InputManager.InjectionFailureKind.NONE, wrapper.lastFailureKind)
+        assertNull(wrapper.lastFailureReason)
+        assertEquals(0, wrapper.consecutiveFailureCount)
+        assertEquals(0L, wrapper.injectDropCount)
+        assertEquals(0L, wrapper.securityExceptionCount)
+    }
 }

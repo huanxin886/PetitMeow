@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/cast_calibration.hpp"
 #include "petit/common/input/input_guards.hpp"
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/math/stats.hpp"
@@ -137,13 +138,11 @@ bool path_contains_forbidden_chars(const std::filesystem::path& p) {
     return false;
 }
 
-// 逐级检查目标路径（从 allowed_root 开始沿相对分量向下）是否存在任何符号链接节点，防止 symlink 写入逃逸。
+// 逐级检查目标路径（从 allowed_root 开始沿相对分量向下）是否存在任何符号链接或 Windows NTFS reparse point/junction。
 bool has_any_symlink_in_chain(const std::filesystem::path& root,
                               const std::filesystem::path& target,
                               std::string* reason_out) {
-    std::error_code ec;
-    const auto root_st = std::filesystem::symlink_status(root, ec);
-    if (!ec && std::filesystem::is_symlink(root_st)) {
+    if (is_reparse_or_symlink_path(root)) {
         if (reason_out != nullptr) *reason_out = "allowed_root_is_symlink";
         return true;
     }
@@ -159,9 +158,7 @@ bool has_any_symlink_in_chain(const std::filesystem::path& root,
             return true;
         }
         cur /= part;
-        ec.clear();
-        const auto st = std::filesystem::symlink_status(cur, ec);
-        if (!ec && std::filesystem::is_symlink(st)) {
+        if (is_reparse_or_symlink_path(cur)) {
             if (reason_out != nullptr) *reason_out = "symlink_component_detected";
             return true;
         }
@@ -874,7 +871,7 @@ Result<SixPondFlickSeed> SixPondCalibrationStore::load_seed(int pool_number) con
     }
     std::error_code ec;
     const auto st = std::filesystem::symlink_status(*resolved, ec);
-    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(*resolved, ec)) {
+    if (ec || is_reparse_or_symlink_path(*resolved) || !std::filesystem::is_regular_file(*resolved, ec)) {
         return Result<SixPondFlickSeed>::failure("六池标定表路径非法或为符号链接：" + rel);
     }
     std::ifstream ifs(*resolved, std::ios::binary);
@@ -927,7 +924,7 @@ std::optional<SixPondDeviceProfile> SixPondCalibrationStore::load_profile(int wi
     for (const auto& p : candidates) {
         std::error_code ec;
         const auto st = std::filesystem::symlink_status(p, ec);
-        if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(p, ec)) {
+        if (ec || is_reparse_or_symlink_path(p) || !std::filesystem::is_regular_file(p, ec)) {
             continue;
         }
         std::ifstream ifs(p, std::ios::binary);
@@ -1298,7 +1295,7 @@ public:
         }
 
         out_.ok = true;
-        out_.message = "双排六池校准已完成，下次巡回自动生效";
+        out_.message = "双排六池校准已完成（转向灵敏度将于下次巡回生效，分池系数已保存）";
         return true;
     }
 
@@ -1535,7 +1532,8 @@ private:
             return Result<std::pair<double, double>>::failure("手动停止");
         }
 
-        auto move_cast_finger = [&](int dx_units, int dy_units) -> bool {
+        auto move_cast_finger = [&](int dx_units, int dy_units, bool* out_clamped = nullptr) -> bool {
+            if (out_clamped != nullptr) *out_clamped = false;
             if (exceeds_calibration_step_limit(dx_units, dy_units)) {
                 return false;
             }
@@ -1545,17 +1543,25 @@ private:
             const double target_fy = finger_y + static_cast<double>(dy_units) * scale_px;
             double ox = target_fx - static_cast<double>(cast_pt.x);
             double oy = target_fy - static_cast<double>(cast_pt.y);
+            bool clamped = false;
             const double r = std::hypot(ox, oy);
             if (r > max_stick_r_px && r > 1e-6) {
                 ox *= (max_stick_r_px / r);
                 oy *= (max_stick_r_px / r);
+                clamped = true;
             }
-            const double dst_x = std::clamp(static_cast<double>(cast_pt.x) + ox,
+            const double raw_dst_x = static_cast<double>(cast_pt.x) + ox;
+            const double raw_dst_y = static_cast<double>(cast_pt.y) + oy;
+            const double dst_x = std::clamp(raw_dst_x,
                                             static_cast<double>(safe_rect.x + 8),
                                             static_cast<double>(safe_rect.right() - 8));
-            const double dst_y = std::clamp(static_cast<double>(cast_pt.y) + oy,
+            const double dst_y = std::clamp(raw_dst_y,
                                             static_cast<double>(safe_rect.y + 8),
                                             static_cast<double>(safe_rect.bottom() - 8));
+            if (std::abs(dst_x - raw_dst_x) > 1e-3 || std::abs(dst_y - raw_dst_y) > 1e-3) {
+                clamped = true;
+            }
+            if (out_clamped != nullptr) *out_clamped = clamped;
             const int steps = std::max(2, static_cast<int>(std::ceil(
                                               std::hypot(dst_x - finger_x, dst_y - finger_y) / (28.0 * ui_scale))));
             for (int s = 1; s <= steps; ++s) {
@@ -1791,7 +1797,8 @@ private:
                 }
             }
 
-            if (!move_cast_finger(sent.dx, sent.dy)) {
+            bool finger_clamped = false;
+            if (!move_cast_finger(sent.dx, sent.dy, &finger_clamped)) {
                 return Result<std::pair<double, double>>::failure("发送校准拖拽指令失败");
             }
             auto next = wait_stable_white_ring(/*initial=*/false);
@@ -1802,6 +1809,14 @@ private:
                 if (!(next.red_only && previous_check.has_value() && previous_check->step == step - 1)) {
                     previous_check.reset();
                 }
+                weak = true;
+                ++rebased;
+                cur = std::move(next);
+                continue;
+            }
+            // 手指被抛竿圆盘上限或安全边界钳位时，实际发送位移小于 sent.dx/dy，跳过拟合采样避免拉偏倍率。
+            if (finger_clamped) {
+                previous_check.reset();
                 weak = true;
                 ++rebased;
                 cur = std::move(next);
