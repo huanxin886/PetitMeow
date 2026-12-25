@@ -127,6 +127,7 @@ add_library(petit_common STATIC
     src/common/runtime/resource_resolver.cpp
     src/common/runtime/task_profile.cpp
     src/common/runtime/frame_stamp.cpp
+    src/common/runtime/cpu_affinity.cpp
     src/common/runtime/model_metrics.cpp
     src/common/runtime/op_tracer.cpp
     src/common/runtime/op_span.cpp
@@ -1079,4 +1080,6 @@ if (PETIT_BUILD_TESTS)
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 20
     )
+    # L3-3 ARM64 异构多簇中核能效亲和性纯 L0 隔离离线单测（仅链接 petit_common）
+    petit_add_host_test(test_cpu_affinity LIBS petit_common COST 15)
 endif()

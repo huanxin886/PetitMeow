@@ -15,6 +15,7 @@
 #include "ort_cache.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/cpu_affinity.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 
@@ -781,6 +782,9 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
             }
 
             SessionGuard new_session(api);
+            // 创建 ORT 会话期间绑定中核亲和性：Linux/Android 上 ORT 新建的 intra-op 线程池 worker 会继承
+            // 父线程亲和掩码，从源头避开 Prime 超大核 Turbo 功耗飙升与 A520 小核拖尾；析构自动还原调用线程。
+            const ScopedCpuAffinity session_create_affinity;
 #ifdef _WIN32
             const std::wstring wpath = src_path.wstring();
             const bool created = consume_status(
@@ -1050,6 +1054,8 @@ Result<void> OrtSession::run_float_into_result(const char* input_name,
         const bool is_cold_run = !impl_->has_run_once;
         impl_->has_run_once = true;
         {
+            // 推理期将当前调用线程也收窄至中核能效集群，退出推理作用域即刻恢复原掩码，零副作用。
+            const ScopedCpuAffinity infer_affinity;
             common::ScopedOpSpan op_span(common::OpCategory::Inference, op_tracer_model_tag);
             op_span.set_inference_meta(ep_tag, is_cold_run);
             const auto t0 = std::chrono::steady_clock::now();
