@@ -465,11 +465,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] 目标文件不存在: {args.out}", file=sys.stderr)
             return 1
         existing_bytes = args.out.read_bytes()
+        if existing_bytes.startswith(b"\xef\xbb\xbf"):
+            print(f"[FAIL] {args.out} 严禁包含 UTF-8 BOM。", file=sys.stderr)
+            return 1
+        # Windows worktree 在 core.autocrlf=true 下可能检出 CRLF；校验前统一归一换行，仍严格拦截 BOM 与任何内容/空白漂移
+        normalized_bytes = existing_bytes.replace(b"\r\n", b"\n")
         expected_bytes = rendered.encode("utf-8")
-        if existing_bytes != expected_bytes:
+        if normalized_bytes != expected_bytes:
             print(
                 f"[FAIL] {args.out} 与 {args.src} 编译结果存在漂移 "
-                f"(磁盘 {len(existing_bytes)}B vs 编译 {len(expected_bytes)}B)，"
+                f"(磁盘 {len(normalized_bytes)}B vs 编译 {len(expected_bytes)}B)，"
                 "请运行 python scripts/build_interface_json.py 重新生成。",
                 file=sys.stderr,
             )

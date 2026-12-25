@@ -67,6 +67,10 @@ on:
         description: 可选检出 ref/SHA（为空时使用触发事件的默认 ref）
         type: string
         default: ''
+      prebuilt_agent_artifact:
+        description: 可选预编译 agent-dist Artifact 名称（非空时直接复用共享 .so，避免多 ABI 矩阵重复编译 NDK）
+        type: string
+        default: ''
     secrets:
       ANDROID_KEYSTORE_BASE64:
         description: Release 签名 keystore 的 Base64 内容（可选）
@@ -170,11 +174,7 @@ jobs:
       - name: 校验资源包清单、外链白名单与三副本许可一致性
         shell: pwsh
         run: |
-          & ./scripts/build-resource-pack.ps1 -VerifyOnly
-          & ./scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
-          & ./scripts/build-resource-pack.ps1 -Hotfix -VerifyOnly
-          & ./scripts/build-resource-pack.ps1 -ModelHotfix -VerifyOnly
-          & ./scripts/build-resource-pack.ps1 -ModelsFp32 -VerifyOnly
+          & ./scripts/build-resource-pack.ps1 -AllReleasePacks -VerifyOnly
 
       - name: 运行 CI 版本、MCP 代理、MaaFramework 部署与视觉基准辅助脚本单测
         if: inputs.run_unit_tests
@@ -185,7 +185,17 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev ccache
+
+      - name: 缓存 Host C++ ccache
+        if: inputs.run_unit_tests
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache-host
+          key: ccache-host-unit-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-host-unit-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-
+            ccache-host-unit-${{ runner.os }}-
 
       - name: 缓存 Python ONNX Runtime pip 包
         if: inputs.run_unit_tests
@@ -206,14 +216,24 @@ jobs:
       - name: 编译 C++20 宿主机核心库并运行 ctest
         if: inputs.run_unit_tests
         shell: pwsh
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-host
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPRESS: '1'
         run: |
+          ccache -z
           & ./scripts/build-agent.ps1 -HostOnly
+          ccache -s
 
   host-sanitizers:
     name: Host C++20 ASan + UBSan 门禁
     if: inputs.run_sanitizers
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache-host-asan
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESS: '1'
     steps:
       - name: 检出仓库
         uses: actions/checkout@v6
@@ -229,7 +249,16 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev ccache
+
+      - name: 缓存 Host ASan/UBSan ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-host-asan-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-host-asan-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-
+            ccache-host-asan-${{ runner.os }}-
 
       - name: 缓存 Python ONNX Runtime pip 包
         uses: actions/cache@v5
@@ -248,7 +277,9 @@ jobs:
       - name: 运行 Host C++20 ASan + UBSan 全量 ctest
         shell: pwsh
         run: |
+          ccache -z
           & ./scripts/build-agent.ps1 -HostOnly -Sanitizers -BuildType RelWithDebInfo
+          ccache -s
 
   android-build-and-test:
     name: Android Agent 交叉编译与打包
@@ -284,11 +315,17 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: 安装 ninja、unzip 与 patch
+      - name: 安装 ninja、unzip、patch 与 ccache
+        env:
+          NEED_CCACHE: ${{ inputs.build_apk && inputs.prebuilt_agent_artifact == '' }}
         run: |
           set -euo pipefail
+          pkgs=(ninja-build unzip patch)
+          if [[ "${NEED_CCACHE}" == "true" ]]; then
+            pkgs+=(ccache)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build unzip patch
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
 
       - name: 配置预装 Android SDK 与 sdkmanager
         run: |
@@ -305,29 +342,38 @@ jobs:
           echo "${sdk_root}/platform-tools" >> "${GITHUB_PATH}"
           echo "[OK] ANDROID_HOME=${sdk_root} (sdkmanager $(${sdk_bin}/sdkmanager --version))"
 
-      - name: 缓存 Android NDK 与 CMake
+      - name: 缓存 Android SDK（platform 37 / build-tools 36.1.0 / CMake / NDK）
         uses: actions/cache@v5
         with:
           path: |
-            ${{ env.ANDROID_HOME }}/ndk/${{ inputs.ndk_version }}
+            ${{ env.ANDROID_HOME }}/platforms/android-37.0
+            ${{ env.ANDROID_HOME }}/build-tools/36.1.0
             ${{ env.ANDROID_HOME }}/cmake/3.22.1
-          key: android-ndk-${{ runner.os }}-${{ inputs.ndk_version }}-cmake-3.22.1
+            ${{ env.ANDROID_HOME }}/ndk/${{ inputs.ndk_version }}
+            ${{ env.ANDROID_HOME }}/licenses
+          key: android-sdk-${{ runner.os }}-p37.0-bt36.1.0-cmake3.22.1-ndk${{ inputs.ndk_version }}-v1
 
-      - name: 安装 compileSdk 37、CMake 3.22.1 与 NDK 29
+      - name: 按需安装 compileSdk 37、build-tools 36.1.0、CMake 3.22.1 与 NDK 29
         env:
           NDK_VERSION: ${{ inputs.ndk_version }}
         run: |
           set -euo pipefail
+          missing=()
+          [[ -d "${ANDROID_HOME}/platforms/android-37.0" ]] || missing+=("platforms;android-37.0")
+          [[ -d "${ANDROID_HOME}/build-tools/36.1.0" ]] || missing+=("build-tools;36.1.0")
+          [[ -d "${ANDROID_HOME}/cmake/3.22.1" ]] || missing+=("cmake;3.22.1")
+          [[ -d "${ANDROID_HOME}/ndk/${NDK_VERSION}" ]] || missing+=("ndk;${NDK_VERSION}")
+          if (( ${#missing[@]} == 0 )); then
+            echo "[OK] Android SDK 缓存全命中，跳过 sdkmanager 安装。"
+            exit 0
+          fi
           set +o pipefail
           yes | sdkmanager --licenses >/dev/null || true
           set -o pipefail
-          sdkmanager --sdk_root="${ANDROID_HOME}" --install \
-            "platforms;android-37.0" \
-            "build-tools;36.1.0" \
-            "cmake;3.22.1" \
-            "ndk;${NDK_VERSION}"
+          sdkmanager --sdk_root="${ANDROID_HOME}" --install "${missing[@]}"
 
       - name: 缓存 MaaFramework Android 预编译包
+        if: inputs.build_apk
         uses: actions/cache@v5
         with:
           path: .maa-cache/MAA-android-*-${{ inputs.maa_version }}.zip
@@ -335,24 +381,59 @@ jobs:
           key: maafw-${{ inputs.maa_version }}
 
       - name: 准备 MaaFramework Android 动态库
+        if: inputs.build_apk
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MAA_VERSION: ${{ inputs.maa_version }}
         run: |
           set -euo pipefail
-          # 铺满 aarch64 与 x86_64：下一步的 agent 交叉编译按 ABI 各拿一份 libMaaAgentServer.so
           python3 scripts/setup_maa_framework.py --tag "${MAA_VERSION}" --abi all
 
-      - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐
+      - name: 下载预编译共享 agent-dist（免重复 NDK 编译）
+        if: inputs.build_apk && inputs.prebuilt_agent_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.prebuilt_agent_artifact }}
+          path: agent-dist
+
+      - name: 校验预编译 agent-dist 变体与 SHA-256 清单
+        if: inputs.build_apk && inputs.prebuilt_agent_artifact != ''
+        shell: pwsh
+        env:
+          RELEASE_ABI: ${{ inputs.release_abi }}
+        run: |
+          $agentAbi = if ($env:RELEASE_ABI -match ',') { 'all' } else { $env:RELEASE_ABI.Trim() }
+          & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi $agentAbi
+
+      - name: 缓存 Android C++ ccache（独立构包模式）
+        if: inputs.build_apk && inputs.prebuilt_agent_artifact == ''
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache-android
+          key: ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.release_abi }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-
+
+      - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐（独立构包模式）
+        if: inputs.build_apk && inputs.prebuilt_agent_artifact == ''
         shell: pwsh
         env:
           MAA_VERSION: ${{ inputs.maa_version }}
           NDK_VERSION: ${{ inputs.ndk_version }}
+          RELEASE_ABI: ${{ inputs.release_abi }}
+          CCACHE_DIR: ${{ runner.temp }}/ccache-android
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPRESS: '1'
         run: |
+          ccache -z
           $ndkDir = Join-Path $env:ANDROID_HOME "ndk" $env:NDK_VERSION
-          # -Abi all：每个 APK 都要自带自己的 libpetit_agent.so，缺了在设备上 prepare() 直接失败
-          & ./scripts/build-agent.ps1 -AndroidOnly -Abi all -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
-          & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi all
+          # 按当前腿目标 ABI 精准编译：单 ABI 试构建只编所需 ABI，避免白编未打包架构
+          $agentAbi = if ($env:RELEASE_ABI -match ',') { 'all' } else { $env:RELEASE_ABI.Trim() }
+          & ./scripts/build-agent.ps1 -AndroidOnly -Abi $agentAbi -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
+          & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi $agentAbi
+          ccache -s
 
       - name: 配置 Gradle 与构建缓存
         uses: gradle/actions/setup-gradle@v5
@@ -651,14 +732,8 @@ jobs:
               echo "::error::已配置 vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS 启用正式验签，但缺少 secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY，拒绝产出无签名热更包。"
               exit 1
             fi
-            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -OutDir ci-dist
-            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -OutDir ci-dist
-            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -Hotfix -OutDir ci-dist
-            # 按 4 个功能域生成分组模型热更包，最后生成覆盖全部现役模型的 all 清单与兜底包
-            for grp in fishing woodcutting explore ocr all; do
-              pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelHotfix -ModelGroup "${grp}" -OutDir ci-dist
-            done
-            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelsFp32 -OutDir ci-dist
+            # 单进程批量产出全套发布资源包（标准版、精简版、热更包、4 分组+全量模型热更包、FP32 扩展包），复用文件哈希缓存
+            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -AllReleasePacks -OutDir ci-dist
           fi
 
           # SHA256SUMS.txt 不在这里生成：多 ABI 是多个并行 job，各写一份只会在合并时互相覆盖

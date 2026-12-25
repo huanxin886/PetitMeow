@@ -136,6 +136,7 @@ private val NO_PROFILE = BuildProfile(
 )
 
 private const val DEFAULT_PROFILE_FILE = "petitmeow.pi-profile.yaml"
+private const val BUILD_PROFILE_CACHE_KEY = "maafw.buildProfile"
 
 /**
  * Resolve the effective profile path: explicit `pi.profile` / `PI_PROFILE` first,
@@ -143,7 +144,9 @@ private const val DEFAULT_PROFILE_FILE = "petitmeow.pi-profile.yaml"
  */
 internal fun Project.resolveProfilePath(): String? {
     pathSetting("pi.profile", "PI_PROFILE")?.let { return it }
-    return DEFAULT_PROFILE_FILE.takeIf { rootProject.file(it).isFile }
+    val defaultFile = rootProject.layout.projectDirectory.file(DEFAULT_PROFILE_FILE)
+    // 通过 Provider API 探测默认配方是否存在，确保配方文件增删都能正确触发配置缓存失效
+    return DEFAULT_PROFILE_FILE.takeIf { providers.fileContents(defaultFile).asText.orNull != null }
 }
 
 /**
@@ -152,16 +155,28 @@ internal fun Project.resolveProfilePath(): String? {
  * Relative paths inside a profile resolve against the profile's own directory.
  */
 internal fun Project.buildProfile(): BuildProfile {
-    val profilePath = resolveProfilePath() ?: return NO_PROFILE
+    val extras = rootProject.extensions.extraProperties
+    (extras.properties[BUILD_PROFILE_CACHE_KEY] as? BuildProfile)?.let { return it }
+
+    val profilePath = resolveProfilePath() ?: return NO_PROFILE.also {
+        extras.set(BUILD_PROFILE_CACHE_KEY, it)
+    }
     val file = rootProject.file(profilePath)
-    require(file.isFile) { "pi.profile points at a missing file: ${file.absolutePath}" }
-    return runCatching { file.readProfile() }
+    val regularFile = rootProject.objects.fileProperty().fileValue(file).get()
+    val yamlText = providers.fileContents(regularFile).asText.orNull
+        ?: throw IllegalArgumentException("pi.profile points at a missing file: ${file.absolutePath}")
+    val envLookup: (String) -> String? = { name -> providers.environmentVariable(name).orNull }
+    val parsed = runCatching { parseBuildProfile(yamlText, file.parentFile, envLookup) }
         .getOrElse { throw IllegalStateException("invalid profile ${file.absolutePath}: ${it.message}", it) }
+    extras.set(BUILD_PROFILE_CACHE_KEY, parsed)
+    return parsed
 }
 
-private fun File.readProfile(): BuildProfile = parseBuildProfile(readText(), parentFile)
-
-internal fun parseBuildProfile(yamlText: String, base: File): BuildProfile {
+internal fun parseBuildProfile(
+    yamlText: String,
+    base: File,
+    envLookup: (String) -> String? = System::getenv,
+): BuildProfile {
     val loaded = Load(LoadSettings.builder().build()).loadFromString(yamlText)
     val root = loaded as? Map<*, *>
         ?: throw IllegalStateException("the top level of a profile must be a mapping")
@@ -171,8 +186,8 @@ internal fun parseBuildProfile(yamlText: String, base: File): BuildProfile {
     val logs = root.child("logs")
     val display = root.child("display")
 
-    val agentSourceDir = agent?.text("sourceDir")?.let { base.resolvePath(it).absolutePath }
-    val agentRuntimes = agent?.children("runtimes")?.map { it.toAgentRuntime() }.orEmpty()
+    val agentSourceDir = agent?.text("sourceDir", envLookup)?.let { base.resolvePath(it).absolutePath }
+    val agentRuntimes = agent?.children("runtimes")?.map { it.toAgentRuntime(envLookup) }.orEmpty()
     // One without the other never produces a launchable agent, and both halves fail far from here:
     // a missing descriptor only surfaces when a run reaches prepare(), a missing dist at exec time
     require(agentSourceDir == null || agentRuntimes.isNotEmpty()) {
@@ -183,46 +198,46 @@ internal fun parseBuildProfile(yamlText: String, base: File): BuildProfile {
     }
 
     return BuildProfile(
-        assetsDir = root.text("assets")?.let { base.resolvePath(it).absolutePath },
-        piInclude = root.textList("include") ?: DEFAULT_PI_INCLUDE,
-        piExclude = root.textList("exclude").orEmpty(),
+        assetsDir = root.text("assets", envLookup)?.let { base.resolvePath(it).absolutePath },
+        piInclude = root.textList("include", envLookup) ?: DEFAULT_PI_INCLUDE,
+        piExclude = root.textList("exclude", envLookup).orEmpty(),
         agentSourceDir = agentSourceDir,
-        agentAbi = agent?.textList("abi") ?: listOf("*"),
+        agentAbi = agent?.textList("abi", envLookup) ?: listOf("*"),
         agentRuntimes = agentRuntimes,
-        appId = app?.text("id"),
-        applicationId = app?.text("applicationId"),
-        appLabel = app?.text("label"),
-        appIcon = app?.text("icon")?.let { base.resolvePath(it) },
-        mirrorchyanRid = update?.text("mirrorchyanRid")?.requireMirrorchyanRid(),
-        piLogInclude = logs?.textList("include")?.map { it.requireLogPattern() } ?: DEFAULT_PI_LOG_INCLUDE,
-        resolutionPresets = display?.resolutionPresets().orEmpty(),
-        foregroundAllowed = display?.foregroundAllowed() ?: true,
-        inferenceBackend = root.inferenceBackend(),
+        appId = app?.text("id", envLookup),
+        applicationId = app?.text("applicationId", envLookup),
+        appLabel = app?.text("label", envLookup),
+        appIcon = app?.text("icon", envLookup)?.let { base.resolvePath(it) },
+        mirrorchyanRid = update?.text("mirrorchyanRid", envLookup)?.requireMirrorchyanRid(),
+        piLogInclude = logs?.textList("include", envLookup)?.map { it.requireLogPattern() } ?: DEFAULT_PI_LOG_INCLUDE,
+        resolutionPresets = display?.resolutionPresets(envLookup).orEmpty(),
+        foregroundAllowed = display?.foregroundAllowed(envLookup) ?: true,
+        inferenceBackend = root.inferenceBackend(envLookup),
     )
 }
 
-private fun Map<*, *>.inferenceBackend(): String {
+private fun Map<*, *>.inferenceBackend(envLookup: (String) -> String?): String {
     if (keys.none { it == "inference" }) return INFERENCE_BACKEND_ONNX
-    val raw = text("inference")
+    val raw = text("inference", envLookup)
     require(raw != null && raw in INFERENCE_BACKENDS) {
         "inference must be one of $INFERENCE_BACKENDS, got ${raw ?: "nothing"}"
     }
     return raw
 }
 
-private fun Map<*, *>.foregroundAllowed(): Boolean? {
+private fun Map<*, *>.foregroundAllowed(envLookup: (String) -> String?): Boolean? {
     if (keys.none { it == "foreground" }) return null
-    val raw = text("foreground")
+    val raw = text("foreground", envLookup)
     return requireNotNull(raw?.toBooleanStrictOrNull()) { "display.foreground must be true or false, got ${raw ?: "nothing"}" }
 }
 
 /** Written but empty is a mistake, not a request for the defaults: leaving the key out already means that */
-private fun Map<*, *>.resolutionPresets(): List<ResolutionPresetSpec>? {
+private fun Map<*, *>.resolutionPresets(envLookup: (String) -> String?): List<ResolutionPresetSpec>? {
     if (keys.none { it == "presets" }) return null
     val entries = requireNotNull(children("presets")?.takeIf { it.isNotEmpty() }) {
         "display.presets must be a non-empty list of presets, leave it out to use the built-in ones"
     }
-    val presets = entries.map { it.toResolutionPreset() }
+    val presets = entries.map { it.toResolutionPreset(envLookup) }
     // Size and density together are what the app persists as the selection, so two equal entries could never be told apart
     val duplicate = presets.groupBy { Triple(it.width, it.height, it.dpi) }.values.firstOrNull { it.size > 1 }
     require(duplicate == null) {
@@ -231,16 +246,16 @@ private fun Map<*, *>.resolutionPresets(): List<ResolutionPresetSpec>? {
     return presets
 }
 
-private fun Map<*, *>.toResolutionPreset(): ResolutionPresetSpec {
-    fun int(key: String): Int = requireNotNull(text(key)?.toIntOrNull()?.takeIf { it > 0 }) {
-        "display.presets[].$key must be a positive integer, got ${text(key) ?: "nothing"}"
+private fun Map<*, *>.toResolutionPreset(envLookup: (String) -> String?): ResolutionPresetSpec {
+    fun int(key: String): Int = requireNotNull(text(key, envLookup)?.toIntOrNull()?.takeIf { it > 0 }) {
+        "display.presets[].$key must be a positive integer, got ${text(key, envLookup) ?: "nothing"}"
     }
     val width = int("width")
     val height = int("height")
     val dpi = int("dpi")
     require(width > height) { "display.presets[] must be landscape, got ${width}x$height" }
     require(dpi in PRESET_DPI_RANGE) { "display.presets[].dpi must be within $PRESET_DPI_RANGE, got $dpi" }
-    val label = text("label") ?: "${height}P"
+    val label = text("label", envLookup) ?: "${height}P"
     // The label is one field of a pipe separated BuildConfig string literal
     require(label.none { it == '"' || it == '|' || it.code == 92 || it.isISOControl() }) {
         "display.presets[].label must not contain quotes, pipes, backslashes or control characters: $label"
@@ -248,23 +263,23 @@ private fun Map<*, *>.toResolutionPreset(): ResolutionPresetSpec {
     return ResolutionPresetSpec(label, width, height, dpi)
 }
 
-private fun Map<*, *>.toAgentRuntime(): AgentRuntime {
-    val location = text("location")
+private fun Map<*, *>.toAgentRuntime(envLookup: (String) -> String?): AgentRuntime {
+    val location = text("location", envLookup)
     require(location in AGENT_LOCATIONS) {
         "agent.runtimes[].location must be one of $AGENT_LOCATIONS, got ${location ?: "nothing"}"
     }
-    val executable = requireNotNull(text("executable")) { "agent.runtimes[].executable is required" }
+    val executable = requireNotNull(text("executable", envLookup)) { "agent.runtimes[].executable is required" }
     require(location != AGENT_LOCATION_NATIVE_LIBS || NATIVE_LIB_NAME.matches(executable)) {
         "agent.runtimes[].executable of a nativeLibs entry must be a lib*.so file name without a directory, got $executable"
     }
     return AgentRuntime(
         location = location!!,
         executable = executable,
-        args = textList("args").orEmpty(),
+        args = textList("args", envLookup).orEmpty(),
         env = child("env")?.entries
-            ?.associate { (key, value) -> key.toString() to value.scalar().orEmpty() }
+            ?.associate { (key, value) -> key.toString() to value.scalar(envLookup).orEmpty() }
             .orEmpty(),
-        name = text("name"),
+        name = text("name", envLookup),
     )
 }
 
@@ -297,15 +312,16 @@ private fun File.resolvePath(path: String): File =
  * YAML hands back Int, Boolean and friends for unquoted scalars; a profile only ever wants text out
  * of them, so anything that is not a collection is read as its literal form
  */
-private fun Any?.scalar(): String? = when (this) {
+private fun Any?.scalar(envLookup: (String) -> String?): String? = when (this) {
     null, is Map<*, *>, is List<*> -> null
-    else -> toString().expandEnv()
+    else -> toString().expandEnv(envLookup)
 }
 
-private fun Map<*, *>.text(key: String): String? = this[key].scalar()?.takeIf { it.isNotBlank() }
+private fun Map<*, *>.text(key: String, envLookup: (String) -> String?): String? =
+    this[key].scalar(envLookup)?.takeIf { it.isNotBlank() }
 
-private fun Map<*, *>.textList(key: String): List<String>? =
-    (this[key] as? List<*>)?.mapNotNull { it.scalar() }?.filter { it.isNotBlank() }
+private fun Map<*, *>.textList(key: String, envLookup: (String) -> String?): List<String>? =
+    (this[key] as? List<*>)?.mapNotNull { it.scalar(envLookup) }?.filter { it.isNotBlank() }
 
 /** It ends up in a BuildConfig string literal, where a quote breaks the generated source instead */
 private fun String.requireMirrorchyanRid(): String {
@@ -348,9 +364,9 @@ private val ENV_PLACEHOLDER = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))
  * An unset ${NAME} without a :-fallback fails the build rather than expanding to nothing: a package
  * name or label with a hole in it installs and ships just fine, which is how it goes unnoticed
  */
-private fun String.expandEnv(): String = ENV_PLACEHOLDER.replace(this) { match ->
+private fun String.expandEnv(envLookup: (String) -> String?): String = ENV_PLACEHOLDER.replace(this) { match ->
     val name = match.groupValues[1]
-    System.getenv(name)?.takeIf { it.isNotEmpty() }
+    envLookup(name)?.takeIf { it.isNotEmpty() }
         ?: match.groups[2]?.value
         ?: throw IllegalStateException("\${$name} is referenced but that environment variable is not set")
 }

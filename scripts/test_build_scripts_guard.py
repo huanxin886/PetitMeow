@@ -18,6 +18,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from test_build_interface_json import TestBuildInterfaceJson  # noqa: E402, F401
 from test_eval_ocr_quant import EvalOcrQuantTests  # noqa: E402, F401
 from test_sanitizer_gate import HostSanitizerGateTests  # noqa: E402, F401
 from test_sign_manifest import SignManifestAndWorkflowGuardTests  # noqa: E402, F401
@@ -200,7 +201,7 @@ class ScriptHygieneStaticTests(unittest.TestCase):
         # 实仓端到端校验（三轨齐全时必须 0 错误通过）
         ok_repo, repo_errs, repo_summary = mod.run_pipeline_graph_check(REPO_ROOT)
         self.assertTrue(ok_repo, msg=f"Live repo pipeline graph check failed: {repo_errs}")
-        self.assertIn("actions=48/48", repo_summary)
+        self.assertIn("actions=50/50", repo_summary)
         self.assertIn("recos=3/3", repo_summary)
 
         def _write_json(path: Path, obj: object) -> None:
@@ -446,11 +447,52 @@ class ScriptHygieneStaticTests(unittest.TestCase):
                 self.assertEqual(meta["hotfix_version"], "0.3.11-beta.1+hf.test")
                 self.assertGreaterEqual(int(meta["min_agent_abi_rev"]), 2026122208)
                 self.assertGreater(len(meta["files"]), 100)
-                # 抽验 3 个条目的字节大小与 SHA-256 精确一致
+                # 抽验 3 个条目的字节大小与 SHA-256 精确一致（包含 compact 后的 interface.json）
                 for entry in meta["files"][:3]:
                     raw = zf.read(entry["path"])
                     self.assertEqual(len(raw), entry["size"])
                     self.assertEqual(hashlib.sha256(raw).hexdigest(), entry["sha256"])
+
+                # 打包态 interface.json 必须为 compact UTF-8（显著瘦身、保留中文、语义一致且不改仓库源文件）
+                src_iface_bytes = (REPO_ROOT / "resource" / "interface.json").read_bytes()
+                packed_iface_bytes = zf.read("interface.json")
+                self.assertIn(b"\n", src_iface_bytes)
+                self.assertNotIn(b"\n", packed_iface_bytes)
+                self.assertLess(len(packed_iface_bytes), int(len(src_iface_bytes) * 0.75))
+                self.assertIn("星布喵", packed_iface_bytes.decode("utf-8"))
+                self.assertEqual(
+                    json.loads(src_iface_bytes.decode("utf-8")),
+                    json.loads(packed_iface_bytes.decode("utf-8")),
+                )
+
+    def test_build_resource_pack_all_release_packs_verify_only(self) -> None:
+        if not PWSH_BIN:
+            self.skipTest("pwsh not available")
+        proc = subprocess.run(
+            [
+                PWSH_BIN,
+                "-NoProfile",
+                "-File",
+                str(SCRIPTS_DIR / "build-resource-pack.ps1"),
+                "-AllReleasePacks",
+                "-VerifyOnly",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        for marker in (
+            "标准主力版",
+            "精简无模型版",
+            "轻量热更补丁包",
+            "模型热更包[all]",
+            "FP32高精度扩展包",
+        ):
+            self.assertIn(marker, proc.stdout, msg=f"Missing verification mode {marker} in output:\n{proc.stdout}")
 
     def test_build_resource_pack_model_hotfix_single_and_batch_pack(self) -> None:
         if not PWSH_BIN:
@@ -549,6 +591,21 @@ class PowerShellGuardrailTests(unittest.TestCase):
         proc = self._run_pwsh(["-File", str(SCRIPTS_DIR / "fast-build.ps1"), "-VerifyConfigOnly"])
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
         self.assertIn("io.github.huanxin886.petitmeow", proc.stdout)
+        self.assertIn("abi=arm64-v8a", proc.stdout)
+        self.assertIn("debugAbiProp=arm64-v8a", proc.stdout)
+
+        proc_x64 = self._run_pwsh(["-File", str(SCRIPTS_DIR / "fast-build.ps1"), "-VerifyConfigOnly", "-Abi", "x86_64"])
+        self.assertEqual(proc_x64.returncode, 0, msg=proc_x64.stderr + proc_x64.stdout)
+        self.assertIn("abi=x86_64", proc_x64.stdout)
+        self.assertIn("debugAbiProp=x86_64", proc_x64.stdout)
+
+        proc_all = self._run_pwsh(["-File", str(SCRIPTS_DIR / "fast-build.ps1"), "-VerifyConfigOnly", "-Abi", "all"])
+        self.assertEqual(proc_all.returncode, 0, msg=proc_all.stderr + proc_all.stdout)
+        self.assertIn("abi=all", proc_all.stdout)
+        self.assertIn("debugAbiProp=arm64-v8a,x86_64", proc_all.stdout)
+
+        proc_bad = self._run_pwsh(["-File", str(SCRIPTS_DIR / "fast-build.ps1"), "-VerifyConfigOnly", "-Abi", "armeabi-v7a"])
+        self.assertNotEqual(proc_bad.returncode, 0)
 
     def test_build_agent_variant_verification_blocks_mixing_and_tampering(self) -> None:
         build_agent = str(SCRIPTS_DIR / "build-agent.ps1")
@@ -764,17 +821,30 @@ class PowerShellGuardrailTests(unittest.TestCase):
         self.assertNotIn("sync_model", mirror_yml)
         self.assertNotIn("model_rid", mirror_yml)
 
-        # 2) _build-and-check.yml 校验与打包必须纳入 -Hotfix 与 -ModelHotfix，单测默认关闭（本地已验，按需手动开启）
-        self.assertIn("build-resource-pack.ps1 -Hotfix -VerifyOnly", build_yml)
-        self.assertIn("build-resource-pack.ps1 -ModelHotfix -VerifyOnly", build_yml)
-        self.assertIn("build-resource-pack.ps1 -Hotfix -OutDir ci-dist", build_yml)
-        self.assertIn("build-resource-pack.ps1 -ModelHotfix -ModelGroup", build_yml)
+        # 2) _build-and-check.yml 校验与打包必须覆盖全套资源/热更/模型包（单进程 -AllReleasePacks 合并冷启），
+        #    补齐 Android 37 / build-tools 36.1.0 SDK 缓存与 ccache，单测默认关闭（本地已验，按需手动开启）
+        agent_yml = (wf_dir / "_build-agent.yml").read_text(encoding="utf-8")
+        pack_ps1 = (SCRIPTS_DIR / "build-resource-pack.ps1").read_text(encoding="utf-8")
+        self.assertIn("build-resource-pack.ps1 -AllReleasePacks -VerifyOnly", build_yml)
+        self.assertIn("build-resource-pack.ps1 -AllReleasePacks -OutDir ci-dist", build_yml)
+        self.assertIn('Invoke-ResourceOrHotfixPack -Mode "hotfix"', pack_ps1)
+        self.assertIn('Invoke-ModelHotfixPack -TargetGroup $grp', pack_ps1)
+        self.assertIn("platforms/android-37.0", build_yml)
+        self.assertIn("build-tools/36.1.0", build_yml)
+        self.assertIn("ccache", build_yml)
+        self.assertIn("prebuilt_agent_artifact:", build_yml)
+        self.assertIn("include-hidden-files: true", agent_yml)
+        self.assertIn("ccache", agent_yml)
+        self.assertIn("-VerifyVariantOnly -ExpectedVariant release", agent_yml)
+        self.assertFalse((wf_dir / "_build-agent.yml").read_bytes().startswith(b"\xef\xbb\xbf"))
         self.assertRegex(build_yml, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*false\b")
 
-        # 3) ci.yml 与 release.yml 发版时默认跳过重复单元测试（仅手动 workflow_dispatch 显式勾选时开启），保留 App 主程序 Mirror酱 分发，且不再透传 sync_model
+        # 3) ci.yml 与 release.yml 共享一次 Android Agent 构建（6->2 遍 NDK），发版默认跳过重复单元测试，保留 App 主程序 Mirror酱 分发，且不再透传 sync_model
         for name, text in (("ci.yml", ci_yml), ("release.yml", release_yml)):
             self.assertRegex(text, r"run_unit_tests:\r?\n(?:[ \t]+.*\r?\n){1,4}[ \t]+default:\s*false\b", msg=name)
             self.assertIn("github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true", text, msg=name)
+            self.assertIn("uses: ./.github/workflows/_build-agent.yml", text, msg=name)
+            self.assertIn("prebuilt_agent_artifact:", text, msg=name)
             self.assertIn("mirrorchyan_release.yml", text, msg=name)
             self.assertNotIn("sync_model", text, msg=name)
 

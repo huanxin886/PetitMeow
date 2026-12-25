@@ -1,0 +1,140 @@
+name: Reusable Android Agent Build
+
+on:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: 可选检出 ref/SHA（为空时使用触发事件的默认 ref）
+        type: string
+        default: ''
+      maa_version:
+        description: MaaFramework Android 预编译版本 tag
+        type: string
+        default: v6.0.0
+      ndk_version:
+        description: Android NDK 版本（要求 NDK 29+ 以保证 16KB 页对齐）
+        type: string
+        default: '29.0.13599879'
+      abi:
+        description: 目标构建 ABI（arm64-v8a / x86_64 / all）
+        type: string
+        default: all
+      artifact_name:
+        description: 上传 agent-dist 产物 Artifact 名称
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-agent:
+    name: 编译 Android Agent（${{ inputs.abi }}）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache-android
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESS: '1'
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref }}
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 安装 ninja、unzip、patch 与 ccache
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build unzip patch ccache
+
+      - name: 配置预装 Android SDK 与 sdkmanager
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin="${sdk_root}/cmdline-tools/latest/bin"
+          if [[ ! -x "${sdk_bin}/sdkmanager" ]]; then
+            echo "::error::未找到预装 sdkmanager: ${sdk_bin}/sdkmanager"
+            exit 1
+          fi
+          echo "ANDROID_HOME=${sdk_root}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${sdk_root}" >> "${GITHUB_ENV}"
+          echo "${sdk_bin}" >> "${GITHUB_PATH}"
+          echo "[OK] ANDROID_HOME=${sdk_root} (sdkmanager $(${sdk_bin}/sdkmanager --version))"
+
+      - name: 缓存 Android NDK 与 CMake
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+            ${{ env.ANDROID_HOME }}/ndk/${{ inputs.ndk_version }}
+            ${{ env.ANDROID_HOME }}/licenses
+          key: android-ndk-${{ runner.os }}-cmake3.22.1-ndk${{ inputs.ndk_version }}-v1
+
+      - name: 按需安装 CMake 3.22.1 与 NDK 29
+        env:
+          NDK_VERSION: ${{ inputs.ndk_version }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -d "${ANDROID_HOME}/cmake/3.22.1" ]] || missing+=("cmake;3.22.1")
+          [[ -d "${ANDROID_HOME}/ndk/${NDK_VERSION}" ]] || missing+=("ndk;${NDK_VERSION}")
+          if (( ${#missing[@]} == 0 )); then
+            echo "[OK] Android NDK/CMake 缓存命中，跳过 sdkmanager 安装。"
+            exit 0
+          fi
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          set -o pipefail
+          sdkmanager --sdk_root="${ANDROID_HOME}" --install "${missing[@]}"
+
+      - name: 缓存 Android C++ ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.abi }}-${{ hashFiles('agent/CMakeLists.txt') }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-${{ inputs.abi }}-
+            ccache-android-${{ runner.os }}-${{ inputs.ndk_version }}-
+
+      - name: 缓存 MaaFramework Android 预编译包
+        uses: actions/cache@v5
+        with:
+          path: .maa-cache/MAA-android-*-${{ inputs.maa_version }}.zip
+          key: maafw-${{ inputs.maa_version }}
+
+      - name: 准备 MaaFramework Android 动态库
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAA_VERSION: ${{ inputs.maa_version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/setup_maa_framework.py --tag "${MAA_VERSION}" --abi all
+
+      - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐与变体清单
+        shell: pwsh
+        env:
+          MAA_VERSION: ${{ inputs.maa_version }}
+          NDK_VERSION: ${{ inputs.ndk_version }}
+          TARGET_ABI: ${{ inputs.abi }}
+        run: |
+          ccache -z
+          $ndkDir = Join-Path $env:ANDROID_HOME "ndk" $env:NDK_VERSION
+          & ./scripts/build-agent.ps1 -AndroidOnly -Abi $env:TARGET_ABI -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
+          & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi $env:TARGET_ABI
+          ccache -s
+
+      - name: 上传共享 agent-dist 产物（含隐藏变体清单）
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: agent-dist/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error

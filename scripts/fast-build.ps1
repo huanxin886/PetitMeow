@@ -1,14 +1,16 @@
 #Requires -Version 7.0
 <#
-快速迭代通道：编译 agent .so（arm64-v8a + x86_64）+ debug APK，跳过全部测试，一条命令出可装机产物。
+快速迭代通道：编译 agent .so（默认 arm64-v8a 单 ABI，可选 x86_64 / all）+ debug APK，跳过全部测试，一条命令出可装机产物。
 
 用途：改一个常量/阈值就想装机看效果时用它，几十秒到一分钟级。
 推送前必须跑一次完整验证（scripts/build-agent.ps1 不带 -SkipTests 的 ctest + gradle test）。
 
 用法：
-  pwsh -NoProfile -File scripts\fast-build.ps1             # 只编 .so + APK（两个 ABI 都编，否则包不完整）
-  pwsh -NoProfile -File scripts\fast-build.ps1 -Install    # 编完直接静默装到设备
-  pwsh -NoProfile -File scripts\fast-build.ps1 -HostOnly   # 只验宿主机能编过，不碰 NDK
+  pwsh -NoProfile -File scripts\fast-build.ps1                   # 默认单 ABI（arm64-v8a）极速编 .so + Debug APK
+  pwsh -NoProfile -File scripts\fast-build.ps1 -Abi x86_64       # 模拟器单 ABI 快速迭代
+  pwsh -NoProfile -File scripts\fast-build.ps1 -Abi all          # 双 ABI 通用 Debug 包
+  pwsh -NoProfile -File scripts\fast-build.ps1 -Install          # 编完直接静默装到设备
+  pwsh -NoProfile -File scripts\fast-build.ps1 -HostOnly         # 只验宿主机能编过，不碰 NDK
 
 不做的事：不跑 ctest、不跑 gradle test、不打 release、不推 tag。
 #>
@@ -16,6 +18,8 @@ param(
     [switch]$Install,
     [switch]$HostOnly,
     [switch]$VerifyConfigOnly,
+    [ValidateSet("arm64-v8a", "x86_64", "all")]
+    [string]$Abi = "arm64-v8a",
     [string]$ApplicationId = "",
     [int]$McpPort = 18421,
     [string]$GradleBin = "",
@@ -176,7 +180,8 @@ function Assert-McpPortOwnership {
 
 if ($VerifyConfigOnly) {
     $meta = Resolve-PetitBuildMetadata -Root $RepoRoot -OverrideApplicationId $ApplicationId
-    Write-Host ("[fast] 配置校验通过: appId={0} source={1} apk={2} mcpPort={3}" -f $meta.ApplicationId, $meta.Source, $meta.ApkPath, $McpPort)
+    $debugAbiProp = if ($Abi -eq "all") { "arm64-v8a,x86_64" } else { $Abi }
+    Write-Host ("[fast] 配置校验通过: appId={0} source={1} abi={2} debugAbiProp={3} apk={4} mcpPort={5}" -f $meta.ApplicationId, $meta.Source, $Abi, $debugAbiProp, $meta.ApkPath, $McpPort)
     exit 0
 }
 
@@ -187,16 +192,16 @@ if ($HostOnly) {
     & pwsh -NoProfile -File $agentBuild -HostOnly -SkipTests -DebugPackage
     if ($LASTEXITCODE -ne 0) { throw "宿主机编译失败。" }
 } else {
-    Write-Host "[fast] 交叉编译 debug agent .so（arm64-v8a + x86_64，启用 PETIT_DEBUG_LOG，不跑 ctest）..."
-    # 两 ABI 都要有：profile 的 agent.abi 两个都列，缺一个打包阶段就会失败；fast-build 仅用于 assembleDebug，开启 -DebugPackage
-    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -DebugPackage -Abi all
+    $debugAbiProp = if ($Abi -eq "all") { "arm64-v8a,x86_64" } else { $Abi }
+    Write-Host "[fast] 交叉编译 debug agent .so（abi=$Abi，启用 PETIT_DEBUG_LOG，不跑 ctest）..."
+    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -DebugPackage -Abi $Abi
     if ($LASTEXITCODE -ne 0) { throw "agent 交叉编译失败。" }
 
-    # 打包前强制复核活动槽位变体标记，确保 arm64-v8a 与 x86_64 均为 debug 变体且无跨变体残留
-    & pwsh -NoProfile -File $agentBuild -VerifyVariantOnly -ExpectedVariant debug -Abi all
+    # 打包前强制复核活动槽位变体标记，阻断 debug/release 跨变体残留混包
+    & pwsh -NoProfile -File $agentBuild -VerifyVariantOnly -ExpectedVariant debug -Abi $Abi
     if ($LASTEXITCODE -ne 0) { throw "agent-dist 变体一致性校验失败。" }
 
-    Write-Host "[fast] 打包 debug APK..."
+    Write-Host "[fast] 打包 debug APK（build.debugAbi=$debugAbiProp）..."
     $resolvedGradle = Resolve-PetitGradleBin -Root $RepoRoot -ExplicitGradle $GradleBin
     Push-Location $RepoRoot
     try {
@@ -205,7 +210,7 @@ if ($HostOnly) {
         if (Test-Path $mirrorInit) {
             $gradleArgs += @("--init-script", $mirrorInit)
         }
-        $gradleArgs += ":app:assembleDebug"
+        $gradleArgs += @(":app:assembleDebug", "-Pbuild.debugAbi=$debugAbiProp")
         & $resolvedGradle @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Gradle 打包失败。" }
     } finally {

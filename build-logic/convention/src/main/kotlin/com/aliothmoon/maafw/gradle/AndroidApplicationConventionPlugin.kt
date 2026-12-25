@@ -3,9 +3,20 @@ package com.aliothmoon.maafw.gradle
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import com.android.build.api.variant.BuiltArtifactsLoader
+import org.gradle.api.DefaultTask
 import org.gradle.api.Plugin
 import org.gradle.api.Project
-import org.gradle.api.tasks.Copy
+import org.gradle.api.Task
+import org.gradle.api.file.Directory
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.getByType
 import org.gradle.kotlin.dsl.register
@@ -30,24 +41,34 @@ internal const val BENCHMARK_APP_ID_SUFFIX = ".benchmark"
 private val AGENT_ABI_REV_REGEX = Regex("""PETIT_ABI_LAYOUT_REV=(\d+)""")
 
 /**
- * 从 `agent/CMakeLists.txt` 解析唯一的 `PETIT_ABI_LAYOUT_REV` 注入 BuildConfig，供 H1 轻量热更新包校验
- * `min_agent_abi_rev` 兼容性。若 `CMakeLists.txt` 存在但出现多个冲突值则立即阻断构建。
+ * 从 `agent/CMakeLists.txt` 文本解析唯一的 `PETIT_ABI_LAYOUT_REV` 注入 BuildConfig，供 H1 轻量热更新包校验
+ * `min_agent_abi_rev` 兼容性。若文件存在但出现缺失或多个冲突值则立即阻断构建。
  */
-internal fun resolveAgentAbiLayoutRev(cmakeListsFile: File): Long {
-    if (!cmakeListsFile.isFile) return 0L
-    val content = cmakeListsFile.readText(Charsets.UTF_8)
+internal fun resolveAgentAbiLayoutRevFromContent(content: String?, sourceLabel: String): Long {
+    if (content == null) return 0L
     val values = AGENT_ABI_REV_REGEX.findAll(content).map { it.groupValues[1] }.toSet()
     if (values.isEmpty()) {
-        throw org.gradle.api.GradleException("Missing PETIT_ABI_LAYOUT_REV definition in ${cmakeListsFile.absolutePath}")
+        throw org.gradle.api.GradleException("Missing PETIT_ABI_LAYOUT_REV definition in $sourceLabel")
     }
     if (values.size > 1) {
-        throw org.gradle.api.GradleException("Inconsistent PETIT_ABI_LAYOUT_REV values in ${cmakeListsFile.absolutePath}: $values")
+        throw org.gradle.api.GradleException("Inconsistent PETIT_ABI_LAYOUT_REV values in $sourceLabel: $values")
     }
     return values.single().toLong()
 }
 
+internal fun resolveAgentAbiLayoutRev(cmakeListsFile: File): Long {
+    if (!cmakeListsFile.isFile) return 0L
+    return resolveAgentAbiLayoutRevFromContent(
+        cmakeListsFile.readText(Charsets.UTF_8),
+        cmakeListsFile.absolutePath,
+    )
+}
+
 /** What the app's updater matches release assets against, see AndroidAbi.fromPackageAbi */
 internal const val UNIVERSAL_PACKAGE_ABI = "universal"
+
+/** 外壳实际打进 APK 的语言资源集合（含简体、繁体与英文），裁掉三方依赖带入的其余语言资源 */
+internal val SHIPPED_LOCALE_FILTERS = listOf("zh", "zh-rCN", "zh-rTW", "en")
 
 /** One ABI names its own package; several make a universal one */
 internal fun packageAbi(abis: List<String>): String = abis.singleOrNull() ?: UNIVERSAL_PACKAGE_ABI
@@ -112,10 +133,15 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 )
                 buildConfigField("boolean", "MAFW_FOREGROUND_ALLOWED", profile.foregroundAllowed.toString())
                 buildConfigField("String", "MAFW_INFERENCE_BACKEND", "\"${profile.inferenceBackend}\"")
+                val agentCmakeFile = rootProject.layout.projectDirectory.file("agent/CMakeLists.txt")
+                val agentAbiLayoutRev = resolveAgentAbiLayoutRevFromContent(
+                    content = providers.fileContents(agentCmakeFile).asText.orNull,
+                    sourceLabel = agentCmakeFile.asFile.absolutePath,
+                )
                 buildConfigField(
                     "long",
                     "PETIT_AGENT_ABI_LAYOUT_REV",
-                    "${resolveAgentAbiLayoutRev(rootProject.file("agent/CMakeLists.txt"))}L",
+                    "${agentAbiLayoutRev}L",
                 )
 
                 // Placeholders rather than resValue: with no profile the value stays a resource
@@ -130,8 +156,8 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             }
 
             android.androidResources {
-                // 外壳仅支持中英双语（对齐 locales_config.xml / AppLocales.kt），裁掉依赖带入的多余语言资源
-                localeFilters += listOf("zh", "zh-rCN", "en")
+                // 外壳支持简中、繁中与英文（对齐 values-zh-rTW/strings.xml），裁掉依赖带入的多余语言资源
+                localeFilters += SHIPPED_LOCALE_FILTERS
             }
 
             android.packaging {
@@ -229,12 +255,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     val apkLoader = variant.artifacts.getBuiltArtifactsLoader()
                     val assembleName = "assemble$variantName"
                     tasks.matching { it.name == assembleName }.configureEach {
-                        doLast {
-                            apkLoader.load(apkDir.get())?.elements?.forEach { apk ->
-                                val file = File(apk.outputFile)
-                                logger.lifecycle("APK ${file.name}  ${file.length().toSizeText()}  ${file.absolutePath}")
-                            }
-                        }
+                        attachApkSizeLogger(this, apkDir, apkLoader)
                     }
                 }
             }
@@ -315,76 +336,104 @@ private fun String.requireFullApplicationId(): String {
     return this
 }
 
+/** 独立挂载 APK 体积日志，确保 doLast 不捕获 [Project] 或插件实例以兼容配置缓存。 */
+private fun attachApkSizeLogger(
+    task: Task,
+    apkDir: Provider<Directory>,
+    apkLoader: BuiltArtifactsLoader,
+) {
+    task.doLast {
+        apkLoader.load(apkDir.get())?.elements?.forEach { apk ->
+            val file = File(apk.outputFile)
+            logger.lifecycle("APK ${file.name}  ${file.length().toSizeText()}  ${file.absolutePath}")
+        }
+    }
+}
+
+/**
+ * 将 profile 启动图标与启动页覆盖资源生成至独立输出目录，通过 AGP `addGeneratedSourceDirectory` 挂载，
+ * 避免配置期目录创建与 `doLast` 捕获 [Project]。
+ */
+abstract class GenerateProfileResTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val iconFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val icon = iconFile.get().asFile
+        val extension = icon.extension.lowercase()
+        val root = outputDir.get().asFile
+        root.deleteRecursively()
+
+        val iconDst = File(root, "mipmap-xxxhdpi/$PROFILE_ICON_NAME.$extension")
+        iconDst.parentFile.mkdirs()
+        icon.copyTo(iconDst, overwrite = true)
+
+        // SplashScreen always circle-masks the icon. Inset so the full bitmap sits
+        // inside that circle; transparent pixels then show colorBackground, not black
+        val splashIconXml = File(root, "drawable/ic_profile_splash.xml")
+        splashIconXml.parentFile.mkdirs()
+        splashIconXml.writeText(
+            """
+            <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+                <item
+                    android:bottom="48dp"
+                    android:left="48dp"
+                    android:right="48dp"
+                    android:top="48dp">
+                    <bitmap
+                        android:gravity="fill"
+                        android:src="@mipmap/$PROFILE_ICON_NAME" />
+                </item>
+            </layer-list>
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+
+        val splashThemeXml = File(root, "values/profile_splash.xml")
+        splashThemeXml.parentFile.mkdirs()
+        splashThemeXml.writeText(
+            """
+            <resources>
+                <style name="Theme.MaaFwApp.Starting" parent="Theme.SplashScreen">
+                    <item name="windowSplashScreenBackground">?android:attr/colorBackground</item>
+                    <item name="windowSplashScreenAnimatedIcon">@drawable/ic_profile_splash</item>
+                    <item name="postSplashScreenTheme">@style/Theme.MaaFwApp</item>
+                </style>
+            </resources>
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
 /**
  * Drops the profile icon into a generated res tree as a single xxxhdpi bitmap
  * One density only, so launchers on API 26+ show the bitmap unmasked instead of an adaptive icon;
  * shipping a full adaptive set would mean the profile carrying foreground, background and densities
  */
-private fun Project.configureProfileIcon(icon: java.io.File) {
-    require(icon.isFile) { "app.icon points at a missing file: ${icon.absolutePath}" }
+private fun Project.configureProfileIcon(icon: File) {
     val extension = icon.extension.lowercase()
     require(extension in ICON_EXTENSIONS) {
         "app.icon must be one of $ICON_EXTENSIONS, got .$extension (${icon.absolutePath})"
     }
 
-    val profileResDir = layout.buildDirectory.dir("generated/profileRes")
-    val syncProfileIcon = tasks.register<Copy>("syncProfileIcon") {
-        group = "build"
-        description = "Copy the profile launcher icon into the generated resources"
-        from(icon) { rename { "$PROFILE_ICON_NAME.$extension" } }
-        into(profileResDir.map { it.dir("mipmap-xxxhdpi") })
-    }
-    val writeProfileSplash = tasks.register("writeProfileSplash") {
-        group = "build"
-        description = "Override the splash theme so it uses the profile icon"
-        val themeOut = profileResDir.map { it.file("values/profile_splash.xml") }
-        val iconOut = profileResDir.map { it.file("drawable/ic_profile_splash.xml") }
-        outputs.files(themeOut, iconOut)
-        doLast {
-            // SplashScreen always circle-masks the icon. Inset so the full bitmap sits
-            // inside that circle; transparent pixels then show colorBackground, not black
-            iconOut.get().asFile.apply {
-                parentFile.mkdirs()
-                writeText(
-                    """
-                    <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-                        <item
-                            android:bottom="48dp"
-                            android:left="48dp"
-                            android:right="48dp"
-                            android:top="48dp">
-                            <bitmap
-                                android:gravity="fill"
-                                android:src="@mipmap/$PROFILE_ICON_NAME" />
-                        </item>
-                    </layer-list>
-                    """.trimIndent() + "\n",
-                )
-            }
-            themeOut.get().asFile.apply {
-                parentFile.mkdirs()
-                writeText(
-                    """
-                    <resources>
-                        <style name="Theme.MaaFwApp.Starting" parent="Theme.SplashScreen">
-                            <item name="windowSplashScreenBackground">?android:attr/colorBackground</item>
-                            <item name="windowSplashScreenAnimatedIcon">@drawable/ic_profile_splash</item>
-                            <item name="postSplashScreenTheme">@style/Theme.MaaFwApp</item>
-                        </style>
-                    </resources>
-                    """.trimIndent() + "\n",
-                )
-            }
-        }
-    }
-
-    tasks.named("preBuild") {
-        dependsOn(syncProfileIcon, writeProfileSplash)
-    }
-
     extensions.configure<ApplicationAndroidComponentsExtension> {
         onVariants { variant ->
-            variant.sources.res?.addStaticSourceDirectory(profileResDir.get().asFile.absolutePath)
+            val variantName = variant.name.replaceFirstChar { it.uppercase() }
+            val generateRes = tasks.register<GenerateProfileResTask>("generate${variantName}ProfileRes") {
+                group = "build"
+                description = "Generate profile launcher icon and splash theme override for ${variant.name}"
+                iconFile.set(icon)
+            }
+            variant.sources.res?.addGeneratedSourceDirectory(
+                generateRes,
+                GenerateProfileResTask::outputDir,
+            )
         }
     }
 }
