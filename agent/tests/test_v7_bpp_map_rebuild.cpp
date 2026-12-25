@@ -605,7 +605,8 @@ PETIT_TEST(BppPrivilegedCommandsNoXmlCopyNoPermWideningAndSaltedUidHash) {
     EXPECT_FALSE(copy_nav_cmd.empty());
     EXPECT_TRUE(copy_nav_cmd.find("0644") == std::string::npos);
     EXPECT_TRUE(copy_nav_cmd.find("a+r") == std::string::npos);
-    EXPECT_TRUE(copy_nav_cmd.find("chmod 0600") != std::string::npos);
+    EXPECT_TRUE(copy_nav_cmd.find("&& { ") != std::string::npos);
+    EXPECT_TRUE(copy_nav_cmd.find("&& chmod 0600") != std::string::npos);
 
     EXPECT_TRUE(bpp::build_privileged_copy_file_command(
                     "/data/data/com.miHoYo.Planet/shared_prefs/mihoyo_sdk_preference.xml",

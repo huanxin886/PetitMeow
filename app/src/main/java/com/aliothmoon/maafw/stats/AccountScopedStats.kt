@@ -608,7 +608,10 @@ class AccountScopedStats(
             AtomicReadResult.NotFound -> {
                 // 跨重启兜底：若同目录存在已隔离的盐损坏证物且已有历史账号记录，同样严禁默默生成新盐导致失联
                 val hasQuarantinedSalt = statsRootDir.listFiles { f ->
-                    f.isFile && f.name.startsWith("$SALT_FILE_NAME.corrupt.")
+                    f.isFile && (
+                        f.name.startsWith("$SALT_FILE_NAME.corrupt.") ||
+                            f.name.startsWith("$SALT_FILE_NAME.bak.corrupt.")
+                        )
                 }.orEmpty().isNotEmpty()
                 if (hasQuarantinedSalt && accountsByKey.isNotEmpty()) {
                     saltCorrupted = true

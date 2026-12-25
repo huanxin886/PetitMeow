@@ -820,13 +820,16 @@ std::string build_privileged_copy_file_command(const fs::path& source, const fs:
     if (!parent.empty()) {
         cmd << "D=" << shell_quote(parent.string()) << "; mkdir -p \"$D\" && ";
     }
-    cmd << "[ -f " << shell_quote(source.string()) << " ] && [ ! -L " << shell_quote(source.string())
-        << " ] && cp -p " << shell_quote(source.string()) << " " << shell_quote(destination.string());
+    const std::string quoted_src = shell_quote(source.string());
+    const std::string quoted_dst = shell_quote(destination.string());
+    cmd << "[ -f " << quoted_src << " ] && [ ! -L " << quoted_src
+        << " ] && [ ! -L " << quoted_dst
+        << " ] && cp -p " << quoted_src << " " << quoted_dst << " && { ";
     if (!parent.empty()) {
-        cmd << " && O=$(stat -c '%u:%g' \"$D\" 2>/dev/null); "
-            << "[ -n \"$O\" ] && chown \"$O\" " << shell_quote(destination.string()) << " 2>/dev/null";
+        cmd << "O=$(stat -c '%u:%g' \"$D\" 2>/dev/null); "
+            << "[ -n \"$O\" ] && [ ! -L " << quoted_dst << " ] && chown \"$O\" " << quoted_dst << " 2>/dev/null || true; ";
     }
-    cmd << " ; chmod 0600 " << shell_quote(destination.string());
+    cmd << "[ ! -L " << quoted_dst << " ] && chmod 0600 " << quoted_dst << "; }";
     return cmd.str();
 }
 

@@ -10,6 +10,7 @@
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/paving.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "../pond_cast_recovery_guards.hpp"
 #include "../water_mask_common.hpp"
 
 namespace petit {
@@ -505,7 +506,7 @@ std::optional<FishShadow> match_pond_fish_for_confirm(const FishShadow& target,
         exact.has_value()) {
         return exact;
     }
-    if (target_quality != "all" && target_quality != "gold_priority") {
+    if (target_quality != "all" && !(is_gold_priority_quality(target_quality) && !is_gold_only_quality(target_quality))) {
         return std::nullopt;
     }
     return match_pond_fish_impl(target, candidates, radius, /*require_exact_quality=*/false);

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -323,7 +324,7 @@ class TelegramCommandListener(
             val fromObj = callback["from"] as? JsonObject
             val fromUserId = fromObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val isBot = fromObj?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
-            val hasThreadId = msg?.get("message_thread_id") != null ||
+            val hasThreadId = msg?.get("message_thread_id")?.let { it !is JsonNull } == true ||
                 msg?.get("is_topic_message")?.jsonPrimitive?.booleanOrNull == true
             if (callbackId.isEmpty() || chatId.isEmpty() || fromUserId.isEmpty() || data.isBlank() || isBot) {
                 return null
@@ -388,7 +389,7 @@ class TelegramCommandListener(
         val fromObj = message["from"] as? JsonObject
         val fromUserId = fromObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val isBot = fromObj?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
-        val hasThreadId = message["message_thread_id"] != null ||
+        val hasThreadId = message["message_thread_id"]?.let { it !is JsonNull } == true ||
             message["is_topic_message"]?.jsonPrimitive?.booleanOrNull == true
         if (messageId.isEmpty() || chatId.isEmpty() || fromUserId.isEmpty() || isBot) return null
 

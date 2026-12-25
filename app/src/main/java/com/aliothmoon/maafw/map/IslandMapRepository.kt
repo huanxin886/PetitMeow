@@ -1096,6 +1096,46 @@ class IslandMapRepository(
         }
     }
 
+    /**
+     * 显式归档已隔离的损坏覆写证物（移动至 `corrupt_archive/` 子目录而不删除原始证物），
+     * 供用户在确认异常后手动解除 [OverridesCorruptedWriteProtectedException] 写保护并重新保存。
+     */
+    @Throws(IOException::class)
+    fun archiveCorruptOverrides(islandId: String): List<File> {
+        require(isSafeIslandId(islandId)) { "Unsafe island_id rejected: $islandId" }
+        val root = islandsRootOrNull()
+            ?: throw IOException("PI root directory is not initialized")
+        return synchronized(saveLock) {
+            val dir = resolveSafeIslandDir(root, islandId)
+            val quarantined = findOverridesQuarantineFiles(dir)
+            if (quarantined.isEmpty()) return@synchronized emptyList()
+            val archiveDir = File(dir, "corrupt_archive")
+            if (!archiveDir.exists() && !archiveDir.mkdirs()) {
+                throw IOException("Failed to create corrupt archive directory: ${archiveDir.absolutePath}")
+            }
+            val archived = mutableListOf<File>()
+            for (src in quarantined) {
+                var dst = File(archiveDir, src.name)
+                var suffix = 1
+                while (dst.exists()) {
+                    dst = File(archiveDir, "${src.name}.$suffix")
+                    suffix++
+                }
+                if (!src.renameTo(dst)) {
+                    throw IOException("Failed to archive corrupt overrides artifact ${src.name} -> ${dst.absolutePath}")
+                }
+                archived += dst
+            }
+            Timber.w(
+                "Archived %d corrupt overrides artifact(s) for island %s into %s",
+                archived.size,
+                islandId,
+                archiveDir.absolutePath,
+            )
+            archived
+        }
+    }
+
     private fun findOverridesQuarantineFiles(dir: File): List<File> =
         dir.listFiles { f ->
             f.isFile && (

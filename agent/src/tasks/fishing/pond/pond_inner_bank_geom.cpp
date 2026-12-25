@@ -9,13 +9,14 @@
 #include <vector>
 
 #include "petit/pond.hpp"
+#include "../pond_cast_recovery_guards.hpp"
 
 namespace petit {
 
 namespace inner_bank_detail {
 
 bool fish_matches_quality(const FishShadow& f, std::string_view quality) noexcept {
-    if (quality == "gold_only") return f.is_gold;
+    if (is_gold_only_quality(quality)) return f.is_gold;
     return true;
 }
 

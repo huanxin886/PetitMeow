@@ -48,6 +48,9 @@ Result<std::vector<std::uint8_t>> zlib_decompress(const std::uint8_t* src,
     if (src == nullptr || src_len < 6) {
         return Result<std::vector<std::uint8_t>>::failure("zlib 数据头过短");
     }
+    if (src_len > static_cast<std::size_t>(std::numeric_limits<uInt>::max())) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib 输入长度超过安全上限");
+    }
     if (expected_size > kMaxRawInflatedBytes) {
         return Result<std::vector<std::uint8_t>>::failure("PNG 解压尺寸超过安全上限");
     }

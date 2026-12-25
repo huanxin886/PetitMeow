@@ -181,5 +181,13 @@ class IslandMapIntegrityAuditRegressionTest {
             assertEquals(id2, e.islandId)
         }
         assertFalse(target2.exists())
+
+        // 4. 显式归档隔离证物至 corrupt_archive/ 后，证物被保留且写保护安全解除、可重新保存
+        val archived = repo.archiveCorruptOverrides(id2)
+        assertTrue(archived.isNotEmpty())
+        assertTrue(archived.all { it.isFile && it.parentFile?.name == "corrupt_archive" })
+        val rebuilt = repo.saveOverrides(id2, UserMapOverrides(islandId = id2, revision = 0L, excludedIds = listOf("tree_9")))
+        assertEquals(1L, rebuilt.revision)
+        assertTrue(target2.isFile)
     }
 }
