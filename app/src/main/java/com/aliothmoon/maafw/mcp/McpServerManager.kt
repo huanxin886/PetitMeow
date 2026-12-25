@@ -54,8 +54,8 @@ interface McpForegroundBridge {
  */
 class McpServerManager(
     private val settingsStore: McpSettingsStore,
-    private val registry: CapabilityRegistry,
-    private val capabilityContext: CapabilityContext,
+    private val registryProvider: () -> CapabilityRegistry,
+    private val capabilityContextProvider: () -> CapabilityContext,
     private val appScope: CoroutineScope,
     private val appVersion: String,
     private val foregroundBridge: McpForegroundBridge,
@@ -65,11 +65,39 @@ class McpServerManager(
         if (err != null) Timber.w(err, "%s", msg) else Timber.w("%s", msg)
     },
 ) {
+    /** 保留直接注入构造签名，兼容既有离线单测与受控构造路径。 */
+    constructor(
+        settingsStore: McpSettingsStore,
+        registry: CapabilityRegistry,
+        capabilityContext: CapabilityContext,
+        appScope: CoroutineScope,
+        appVersion: String,
+        foregroundBridge: McpForegroundBridge,
+        lanAddressProvider: () -> List<String> = McpNetworkUtil::enumerateLanIpv4Addresses,
+        logInfo: (String) -> Unit = { msg -> Timber.i("%s", msg) },
+        logWarn: (String, Throwable?) -> Unit = { msg, err ->
+            if (err != null) Timber.w(err, "%s", msg) else Timber.w("%s", msg)
+        },
+    ) : this(
+        settingsStore = settingsStore,
+        registryProvider = { registry },
+        capabilityContextProvider = { capabilityContext },
+        appScope = appScope,
+        appVersion = appVersion,
+        foregroundBridge = foregroundBridge,
+        lanAddressProvider = lanAddressProvider,
+        logInfo = logInfo,
+        logWarn = logWarn,
+    )
+
     private val started = AtomicBoolean(false)
     private val runtimeStopped = AtomicBoolean(false)
     private val lifecycleMutex = Mutex()
     private val requestCounter = AtomicLong(0L)
-    private val protocolHandler = McpProtocolHandler(registry, capabilityContext)
+    // 惰性装配协议处理器：MCP 关闭态或仅进入设置页查看开关时，不触发 62 工具 CapabilityRegistry 与 OfflineOcrEngine 实例化
+    private val protocolHandler: McpProtocolHandler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        McpProtocolHandler(registryProvider(), capabilityContextProvider())
+    }
 
     @Volatile
     private var activeServer: McpHttpServer? = null

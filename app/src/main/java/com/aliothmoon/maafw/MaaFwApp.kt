@@ -10,7 +10,6 @@ import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppPaths
-import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -30,11 +29,14 @@ import com.aliothmoon.maafw.log.LogTreeHolder
 import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
+import com.aliothmoon.maafw.mcp.McpSettingsStore
 import com.aliothmoon.maafw.mcp.mcpModule
 import com.aliothmoon.maafw.memory.AppMemoryTrimCoordinator
 import com.aliothmoon.maafw.bot.BotForegroundCoordinator
 import com.aliothmoon.maafw.bot.BotForegroundHost
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
+import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
@@ -49,10 +51,8 @@ import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PermissionManager
 import com.aliothmoon.maafw.privileged.PrimaryScreenKeepOnSync
-import com.aliothmoon.maafw.privileged.PrivilegedServicePort
-import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
-import com.aliothmoon.maafw.privileged.callWithTimeout
+import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
@@ -80,17 +80,14 @@ import com.aliothmoon.maafw.ui.SessionMessagePresenter
 import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.android.ext.android.inject
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
@@ -108,6 +105,35 @@ class MaaFwApp : Application() {
     @Volatile
     private var memoryTrimCoordinator: AppMemoryTrimCoordinator? = null
     private val initialScheduleSyncDone = AtomicBoolean(false)
+
+    // 仅追踪实际按需激活过的后台可选组件：停机时绝不经 koin.get() 反向构造未启用的重型单例
+    @Volatile
+    private var activeMcpServerManager: McpServerManager? = null
+
+    @Volatile
+    private var activeQqBotGatewayManager: QqBotGatewayManager? = null
+
+    @Volatile
+    private var activeTelegramCommandListener: TelegramCommandListener? = null
+
+    @Volatile
+    private var activeDiscordCommandListener: DiscordCommandListener? = null
+
+    @Volatile
+    private var activeKookCommandListener: KookCommandListener? = null
+
+    @Volatile
+    private var activeWeChatCommandListener: WeChatCommandListener? = null
+
+    @Volatile
+    private var activeBotForegroundCoordinator: BotForegroundCoordinator? = null
+
+    @Volatile
+    private var activeStarOrderReminderScheduler: StarOrderReminderScheduler? = null
+
+    private companion object {
+        const val STOP_RUNNER_TIMEOUT_MS: Long = 3_000L
+    }
     private val backpackStoreLock = Any()
     @Volatile
     private var cookingBackpackStoreInstance: CookingBackpackStore? = null
@@ -339,45 +365,19 @@ class MaaFwApp : Application() {
         koin.get<OverlayController>().setup()
         koin.get<SessionMessagePresenter>().setup()
         koin.get<ScreenSaverOverlayManager>().setup()
-        koin.get<TelemetryController>().setup()
         // 要在 RemoteServiceManager.initialize 之后：状态监听挂上了，Shizuku 掉线才看得见
-        koin.get<ShizukuDownMonitor>().start(koin.get(named<AppCoroutineScope>()))
+        val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        koin.get<ShizukuDownMonitor>().start(appScope)
         // 同上：特权进程的死讯与重连都要看着
-        koin.get<ProcessForensics>().start(koin.get(named<AppCoroutineScope>()))
-        // 外部 MCP 控制桥默认关闭，setup() 仅订阅设置变更，未开启时不监听端口也不起 FGS
-        val mcpServerManager = koin.get<McpServerManager>()
-        mcpServerManager.setup()
-        // QQ 官方 Bot 私聊指令监听默认关闭，setup() 仅订阅设置流，未开启时严格零联网
-        val qqBotGatewayManager = koin.get<QqBotGatewayManager>()
-        qqBotGatewayManager.setup()
-        // 多渠道双向远程指令监听默认关闭，startWatching() 仅订阅设置流，未开启时严格零联网
-        val telegramCommandListener = koin.get<TelegramCommandListener>()
-        val discordCommandListener = koin.get<DiscordCommandListener>()
-        val kookCommandListener = koin.get<KookCommandListener>()
-        val weChatCommandListener = koin.get<WeChatCommandListener>()
-        val botForegroundCoordinator = koin.get<BotForegroundCoordinator>()
-        val starOrderReminderScheduler = koin.get<StarOrderReminderScheduler>()
-        telegramCommandListener.startWatching()
-        discordCommandListener.startWatching()
-        kookCommandListener.startWatching()
-        weChatCommandListener.startWatching()
-        botForegroundCoordinator.start()
-        starOrderReminderScheduler.startWatching()
-        registerShutdownHooks(
-            koin,
-            mcpServerManager,
-            qqBotGatewayManager,
-            telegramCommandListener,
-            discordCommandListener,
-            kookCommandListener,
-            weChatCommandListener,
-            botForegroundCoordinator,
-            starOrderReminderScheduler,
-        )
+        koin.get<ProcessForensics>().start(appScope)
+        // 停机钩子优先挂好：后续按需激活的 MCP / Bot 组件经 @Volatile 引用登记，停机时不反向构造未启用组件
+        registerShutdownHooks(koin)
+        // 可选后台子系统（Telemetry / MCP 62 工具 / 5 大 Bot / 星订单整点提醒）移出冷启主线程关键路径，
+        // 在后台按开关流惰性实例化与启动；默认全关闭时冷启零构造、零主线程 I/O、零联网
+        startLazyOptionalServices(koin, appScope)
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
         // App 切回前台时巡检一次已挂起/晚到的定时闹钟（避免与冷启首次重排竞争）
-        val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 if (initialScheduleSyncDone.get()) {
@@ -387,6 +387,78 @@ class MaaFwApp : Application() {
         })
     }
 
+    /**
+     * 在 IO 调度器上按开关惰性初始化可选后台子系统，避免冷启主线程同步构建重型单例图：
+     * - [TelemetryController]：遥测开启时按需启动（未开启时首次派发任务由 [com.aliothmoon.maafw.telemetry.TelemetryHook] 幂等触发）；
+     * - [McpServerManager]：仅当 `McpSettings.enabled == true` 时解析并启动监听；
+     * - 5 大 Bot / [BotForegroundCoordinator] / [StarOrderReminderScheduler]：仅对应开关打开时各自按需启动。
+     */
+    private fun startLazyOptionalServices(koin: Koin, appScope: CoroutineScope) {
+        appScope.launch(MaaDispatchers.IO) {
+            settings.telemetryEnabled.first { it }
+            if (AppShutdownCoordinator.isShuttingDown) return@launch
+            koin.get<TelemetryController>().setup()
+        }
+
+        appScope.launch(MaaDispatchers.IO) {
+            val mcpStore = koin.get<McpSettingsStore>()
+            mcpStore.settings.first { it.enabled }
+            if (AppShutdownCoordinator.isShuttingDown) return@launch
+            val manager = koin.get<McpServerManager>()
+            activeMcpServerManager = manager
+            manager.setup()
+        }
+
+        appScope.launch(MaaDispatchers.IO) {
+            val notificationSettings = koin.get<NotificationSettingsManager>()
+            notificationSettings.settings.collect { ns ->
+                if (AppShutdownCoordinator.isShuttingDown) return@collect
+                var anyBotActivated = false
+
+                if (activeQqBotGatewayManager == null && ns.qqBotCommandListenerEnabled.toPrefBoolean()) {
+                    val manager = koin.get<QqBotGatewayManager>()
+                    activeQqBotGatewayManager = manager
+                    manager.setup()
+                    anyBotActivated = true
+                }
+                if (activeTelegramCommandListener == null && ns.telegramCommandListenerEnabled.toPrefBoolean()) {
+                    val listener = koin.get<TelegramCommandListener>()
+                    activeTelegramCommandListener = listener
+                    listener.startWatching()
+                    anyBotActivated = true
+                }
+                if (activeDiscordCommandListener == null && ns.discordCommandListenerEnabled.toPrefBoolean()) {
+                    val listener = koin.get<DiscordCommandListener>()
+                    activeDiscordCommandListener = listener
+                    listener.startWatching()
+                    anyBotActivated = true
+                }
+                if (activeKookCommandListener == null && ns.kookCommandListenerEnabled.toPrefBoolean()) {
+                    val listener = koin.get<KookCommandListener>()
+                    activeKookCommandListener = listener
+                    listener.startWatching()
+                    anyBotActivated = true
+                }
+                if (activeWeChatCommandListener == null && ns.wechatCommandListenerEnabled.toPrefBoolean()) {
+                    val listener = koin.get<WeChatCommandListener>()
+                    activeWeChatCommandListener = listener
+                    listener.startWatching()
+                    anyBotActivated = true
+                }
+                if (anyBotActivated && activeBotForegroundCoordinator == null) {
+                    val coordinator = koin.get<BotForegroundCoordinator>()
+                    activeBotForegroundCoordinator = coordinator
+                    coordinator.start()
+                }
+                if (activeStarOrderReminderScheduler == null && ns.starOrderReminderEnabled.toPrefBoolean()) {
+                    val scheduler = koin.get<StarOrderReminderScheduler>()
+                    activeStarOrderReminderScheduler = scheduler
+                    scheduler.startWatching()
+                }
+            }
+        }
+    }
+
     private suspend fun patrolSchedules(koin: Koin) {
         runCatching {
             val store = koin.get<ScheduleStrategyStore>()
@@ -394,17 +466,7 @@ class MaaFwApp : Application() {
         }.onFailure { Timber.w(it, "schedule patrol failed") }
     }
 
-    private fun registerShutdownHooks(
-        koin: Koin,
-        mcpServerManager: McpServerManager,
-        qqBotGatewayManager: QqBotGatewayManager,
-        telegramCommandListener: TelegramCommandListener,
-        discordCommandListener: DiscordCommandListener,
-        kookCommandListener: KookCommandListener,
-        weChatCommandListener: WeChatCommandListener,
-        botForegroundCoordinator: BotForegroundCoordinator,
-        starOrderReminderScheduler: StarOrderReminderScheduler,
-    ) {
+    private fun registerShutdownHooks(koin: Koin) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
         val screenSaver = koin.get<ScreenSaverOverlayManager>()
@@ -414,17 +476,29 @@ class MaaFwApp : Application() {
             AppShutdownCoordinator.RuntimeHooks(
                 stopRunner = {
                     runCatching { AccessibilityHelperService.cancelActiveGestures() }
-                    runBlocking { runnerPort.stop() }
+                    runBlocking {
+                        // 设上界超时防止远端特权进程 Binder 挂起导致停机链路无限死锁
+                        val stopped = withTimeoutOrNull(STOP_RUNNER_TIMEOUT_MS) {
+                            runnerPort.stop()
+                            true
+                        }
+                        if (stopped == null) {
+                            Timber.w(
+                                "MaaFwApp shutdown: runnerPort.stop() timed out after %dms",
+                                STOP_RUNNER_TIMEOUT_MS,
+                            )
+                        }
+                    }
                 },
                 stopMcpRuntime = {
-                    mcpServerManager.shutdownRuntime()
-                    botForegroundCoordinator.shutdownRuntime()
-                    qqBotGatewayManager.shutdownRuntime()
-                    telegramCommandListener.stop()
-                    discordCommandListener.stop()
-                    kookCommandListener.stop()
-                    weChatCommandListener.stop()
-                    starOrderReminderScheduler.stop()
+                    activeMcpServerManager?.shutdownRuntime()
+                    activeBotForegroundCoordinator?.shutdownRuntime()
+                    activeQqBotGatewayManager?.shutdownRuntime()
+                    activeTelegramCommandListener?.stop()
+                    activeDiscordCommandListener?.stop()
+                    activeKookCommandListener?.stop()
+                    activeWeChatCommandListener?.stop()
+                    activeStarOrderReminderScheduler?.stop()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)
@@ -450,36 +524,31 @@ class MaaFwApp : Application() {
 
     private fun observeFloatingMinimapIsolation(koin: Koin) {
         val floatingMinimap = koin.get<FloatingMinimapController>()
-        val servicePort = koin.get<PrivilegedServicePort>()
-        val runnerPort = koin.get<RunnerPort>()
+        val virtualDisplayTracker = koin.get<VirtualDisplayIdTracker>()
         val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        virtualDisplayTracker.start()
+        // 统一消费 VirtualDisplayIdTracker 单一数据源：消除 MaaFwApp 与 AppRoot 的双重 AIDL 轮询
         appScope.launch {
-            floatingMinimap.isShowing.collectLatest { showing ->
-                if (!showing) return@collectLatest
-                combine(
-                    settings.startupBackend,
-                    servicePort.serviceState,
-                    runnerPort.state,
-                ) { backend, svcState, _ -> backend to svcState }
-                    .collectLatest { (backend, svcState) ->
-                        val mode = PetitAgentEnv.backendModeValue(backend)
-                        while (currentCoroutineContext().isActive &&
-                            !AppShutdownCoordinator.isShuttingDown &&
-                            floatingMinimap.isShowing.value
-                        ) {
-                            val vdId = if (svcState == PrivilegedServiceState.Connected) {
-                                servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
-                                    ?: DefaultDisplayConfig.DISPLAY_NONE
-                            } else {
-                                DefaultDisplayConfig.DISPLAY_NONE
-                            }
-                            withContext(Dispatchers.Main) {
-                                floatingMinimap.enforceIsolation(mode, vdId)
-                            }
-                            if (!floatingMinimap.isShowing.value) break
-                            delay(1_500L)
-                        }
-                    }
+            floatingMinimap.isShowing.collect { showing ->
+                virtualDisplayTracker.setPollingRequired(
+                    VirtualDisplayIdTracker.OWNER_FLOATING_MINIMAP,
+                    showing,
+                )
+            }
+        }
+        appScope.launch {
+            combine(
+                floatingMinimap.isShowing,
+                settings.startupBackend,
+                virtualDisplayTracker.activeDisplayId,
+            ) { showing, backend, vdId ->
+                Triple(showing, backend, vdId)
+            }.distinctUntilChanged().collect { (showing, backend, vdId) ->
+                if (!showing || AppShutdownCoordinator.isShuttingDown) return@collect
+                val mode = PetitAgentEnv.backendModeValue(backend)
+                withContext(Dispatchers.Main) {
+                    floatingMinimap.enforceIsolation(mode, vdId)
+                }
             }
         }
     }

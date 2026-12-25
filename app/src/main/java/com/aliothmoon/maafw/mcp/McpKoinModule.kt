@@ -80,10 +80,11 @@ val mcpModule = module {
     }
     single<McpForegroundBridge> { AndroidMcpForegroundBridge(androidContext()) }
     single {
+        // 惰性提供 CapabilityRegistry / CapabilityContext：避免未开启 MCP 时冷启或进入设置页触发 62 工具链构造
         McpServerManager(
             settingsStore = get(),
-            registry = get(),
-            capabilityContext = get(),
+            registryProvider = { get() },
+            capabilityContextProvider = { get() },
             appScope = get(named<AppCoroutineScope>()),
             appVersion = BuildConfig.VERSION_NAME,
             foregroundBridge = get(),

@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.privileged.RemoteAccessPort
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.RootRemoteServiceConnector
+import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
 import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import org.koin.android.ext.koin.androidContext
@@ -40,6 +41,14 @@ val privilegedModule = module {
             servicePort = get(),
             scope = get(named<AppCoroutineScope>()),
             sendKeepOn = { service, keepOn -> service.setPrimaryScreenKeepOn(keepOn) },
+        )
+    }
+    single {
+        VirtualDisplayIdTracker(
+            servicePort = get(),
+            startupBackend = get<AppSettingsManager>().startupBackend,
+            runnerPort = get(),
+            scope = get(named<AppCoroutineScope>()),
         )
     }
 }
