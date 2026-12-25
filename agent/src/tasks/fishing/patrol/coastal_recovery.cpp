@@ -560,8 +560,14 @@ NoCatchCheckOutcome CoastalPatrolSession::check_no_catch_timeout(const ImageView
 void CoastalPatrolSession::abort_with_error(const ImageView* latest_frame,
                                             const char* err_code,
                                             const char* interrupt_reason,
-                                            std::string msg) {
-    safe_stow_rod_for_abort(latest_frame);
+                                            std::string msg,
+                                            bool try_stow_rod) {
+    if (try_stow_rod) {
+        safe_stow_rod_for_abort(latest_frame);
+    } else {
+        stop_cruise_timing();
+        stick.release_all(TouchReleaseReason::Interact);
+    }
     res.ok = false;
     session_interrupted = true;
     res.error_code = err_code;

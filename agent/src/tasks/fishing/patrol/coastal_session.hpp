@@ -241,7 +241,8 @@ struct CoastalPatrolSession {
     bool try_nav_recovery_tick(CoastalTickState& ts, bool target_missing,
                                bool out_of_zone_only, bool flush_yaw_first);
     void abort_with_error(const ImageView* latest_frame, const char* err_code,
-                          const char* interrupt_reason, std::string msg);
+                          const char* interrupt_reason, std::string msg,
+                          bool try_stow_rod = true);
     void reset_after_coast_relock(OceanSide new_side, double grace_s = 0.0);
 
     // 恢复与控制子模块（coastal_recovery / coastal_dock_escape / coastal_turnaround）

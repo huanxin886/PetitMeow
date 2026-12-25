@@ -9,8 +9,11 @@ namespace petit::patrol_internal {
 
 coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_dock(bool startup_land_veto,
                                                                                    bool require_dock_confirm) {
-    if (ctx.should_stop() || (deadline - ctx.clock->now_s()) < 3.0) {
+    if (ctx.should_stop()) {
         return coastal::LargeDockEscapeStatus::Stopped;
+    }
+    if ((deadline - ctx.clock->now_s()) < 3.0) {
+        return coastal::LargeDockEscapeStatus::BudgetExhausted;
     }
     const OceanSide fallback_side = (side != OceanSide::None)
                                         ? side
@@ -126,9 +129,14 @@ coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_doc
         }
     }
 
-    if (ctx.should_stop() || ctx.clock->now_s() >= escape_deadline) {
+    if (ctx.should_stop()) {
         restore_pitch();
         return coastal::LargeDockEscapeStatus::Stopped;
+    }
+    if (ctx.clock->now_s() >= escape_deadline) {
+        restore_pitch();
+        prev_frame = {};
+        return coastal::LargeDockEscapeStatus::BudgetExhausted;
     }
     const coastal::LargeDockHeadingChoice heading = coastal::select_large_dock_exit_heading(scan_samples);
     const bool confirmed_dock =
@@ -207,7 +215,8 @@ coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_doc
             /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
             0.0, 0.18, 4, nullptr, /*stop_on_pier=*/false, seg_ai, false, 0.95);
         if (st == GuardWalkStatus::Stopped) {
-            return coastal::LargeDockEscapeStatus::Stopped;
+            return ctx.should_stop() ? coastal::LargeDockEscapeStatus::Stopped
+                                     : coastal::LargeDockEscapeStatus::Failed;
         }
 
         bool wood_plateau_stagnant = false;
@@ -301,7 +310,8 @@ coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_doc
                 /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
                 0.0, 0.12, 3, nullptr, /*stop_on_pier=*/false, seg_ai, false, 0.90);
             if (back_st == GuardWalkStatus::Stopped) {
-                return coastal::LargeDockEscapeStatus::Stopped;
+                return ctx.should_stop() ? coastal::LargeDockEscapeStatus::Stopped
+                                         : coastal::LargeDockEscapeStatus::Failed;
             }
             if (!stick.tap_slot("jump_button", 0.04, false)) {
                 PETIT_DBG_LOG(ctx, "[PATROL_EVT] large_dock_jump_tap_failed");
@@ -356,7 +366,8 @@ coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_doc
                 /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
                 0.0, 0.18, 4, nullptr, /*stop_on_pier=*/false, seg_ai, false, 0.90);
             if (dodge_st == GuardWalkStatus::Stopped) {
-                return coastal::LargeDockEscapeStatus::Stopped;
+                return ctx.should_stop() ? coastal::LargeDockEscapeStatus::Stopped
+                                         : coastal::LargeDockEscapeStatus::Failed;
             }
             ++same_side_dodges;
             if (dodge_st == GuardWalkStatus::Stalled || same_side_dodges >= 3) {
@@ -382,60 +393,83 @@ coastal::LargeDockEscapeStatus CoastalPatrolSession::try_escape_large_harbor_doc
         return coastal::LargeDockEscapeStatus::Stopped;
     }
     if (!off_deck_confirmed) {
-        detail::emit_warn(ctx, "大码头自动脱困未能在预算内完全离开木甲板（脚下仍剩 " +
-                                   std::to_string(std::max(last_chk.under_feet_px, last_chk.near_feet_px) / 1000) +
-                                   "k），严禁误报成功");
+        const bool budget_exhausted = (ctx.clock->now_s() >= escape_deadline);
+        detail::emit_warn(ctx, budget_exhausted
+                                   ? "大码头自动脱困局部预算到期仍未完全离开木甲板（脚下仍剩 " +
+                                         std::to_string(std::max(last_chk.under_feet_px, last_chk.near_feet_px) / 1000) +
+                                         "k），转交后续复位处理"
+                                   : "大码头自动脱困未能在预算内完全离开木甲板（脚下仍剩 " +
+                                         std::to_string(std::max(last_chk.under_feet_px, last_chk.near_feet_px) / 1000) +
+                                         "k），严禁误报成功");
         prev_frame = {};
-        return coastal::LargeDockEscapeStatus::Failed;
+        return budget_exhausted ? coastal::LargeDockEscapeStatus::BudgetExhausted
+                                : coastal::LargeDockEscapeStatus::Failed;
     }
 
-    // 阶段 C（R50 提速）：确认脚下已离板后直接以略抬俯仰（raised=true）执行限时 9.5s 扫海重锁海岸，
-    // 跳过原先无上限 raised=false + raised=true 两次完整 360° 慢扫（30s+）；若广场/建筑遮挡则带码头保护侧移后限时 8.5s 补扫。
+    // 阶段 C（R50 提速 + P1-33 局部脱困预算收束）：
+    // 确认脚下已离板后全程按局部 escape_deadline 限时重锁海岸，禁止误传全局整场 deadline 长时间空转。
     OceanSide probe_side = fallback_side;
     auto rescan_dock = [&](double max_s) {
-        return scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, probe_side,
+        const double rem_s = escape_deadline - ctx.clock->now_s();
+        if (rem_s <= 0.0) return false;
+        return scan_360_in_place(ctx, stick, nav, escape_deadline, /*raised=*/true, probe_side,
                                  coast_track_offset, seg_ai, /*require_turn=*/false,
-                                 /*deep_confirm_min=*/0.030, nullptr, max_s,
+                                 /*deep_confirm_min=*/0.030, nullptr, std::min(max_s, rem_s),
                                  /*force_scan_sign=*/0.0, startup_land_veto);
     };
     bool locked = rescan_dock(9.5);
-    if (!locked && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+    if (!locked && !ctx.should_stop() && ctx.clock->now_s() < escape_deadline) {
         const int max_slide_tries = cfg.enable_visit_unstuck ? 1 : 2;
         for (int slide_try = 0;
-             slide_try < max_slide_tries && !locked && !ctx.should_stop() && ctx.clock->now_s() < deadline;
+             slide_try < max_slide_tries && !locked && !ctx.should_stop() && ctx.clock->now_s() < escape_deadline;
              ++slide_try) {
             const int cur_sign = (slide_try == 0) ? dodge_sign : -dodge_sign;
             const double slide_ang = fwd_ang + ((cur_sign > 0) ? 1.25 : -1.25);
-            const double slide_dur =
+            const double raw_slide_dur =
                 (slide_try == 0) ? coastal::kLargeDockPostEscapeSlideS : (coastal::kLargeDockPostEscapeSlideS + 1.0);
+            const double slide_dur = std::min(raw_slide_dur, std::max(0.0, escape_deadline - ctx.clock->now_s()));
+            if (slide_dur <= 0.05) break;
             const auto slide_st = walk_coastal_guarded(
                 ctx, stick, nav, slide_ang, slide_dur, fallback_side, coast_track_offset,
                 true, true, false, false, 0.05, 0.12, 3, nullptr, true, seg_ai, true, 0.95);
-            if (slide_st == GuardWalkStatus::Stopped) return coastal::LargeDockEscapeStatus::Stopped;
+            if (slide_st == GuardWalkStatus::Stopped) {
+                return ctx.should_stop() ? coastal::LargeDockEscapeStatus::Stopped
+                                         : coastal::LargeDockEscapeStatus::Failed;
+            }
             locked = rescan_dock(8.5);
         }
     }
-    if (!locked && !cfg.enable_visit_unstuck && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+    if (!locked && !cfg.enable_visit_unstuck && !ctx.should_stop() && ctx.clock->now_s() < escape_deadline) {
         // 离板斜坡直通内陆广场时，海面位于斜后方 ~125°；转角并带码头保护斜向回切开阔沙滩，再扫海重锁。
         const double turn_dx = (dodge_sign > 0) ? 280.0 : -280.0;
-        for (int s2 = 0; s2 < 2 && !ctx.should_stop(); ++s2) {
+        for (int s2 = 0; s2 < 2 && !ctx.should_stop() && ctx.clock->now_s() < escape_deadline; ++s2) {
             if (stick.drag_camera(turn_dx, 0.0, 4, 0.015, false)) nav::record_cam_drag_yaw(nav, turn_dx);
             else { detail::emit_warn(ctx, "大码头离板后斜切归岸转镜失败"); break; }
             ctx.clock->sleep_s(0.06);
         }
-        const auto shore_st = walk_coastal_guarded(
-            ctx, stick, nav, fwd_ang, 2.6, fallback_side, coast_track_offset,
-            true, true, false, false, 0.05, 0.12, 3, nullptr, true, seg_ai, true, 0.95);
-        if (shore_st == GuardWalkStatus::Stopped) return coastal::LargeDockEscapeStatus::Stopped;
+        const double shore_dur = std::min(2.6, std::max(0.0, escape_deadline - ctx.clock->now_s()));
+        if (shore_dur > 0.05 && !ctx.should_stop()) {
+            const auto shore_st = walk_coastal_guarded(
+                ctx, stick, nav, fwd_ang, shore_dur, fallback_side, coast_track_offset,
+                true, true, false, false, 0.05, 0.12, 3, nullptr, true, seg_ai, true, 0.95);
+            if (shore_st == GuardWalkStatus::Stopped) {
+                return ctx.should_stop() ? coastal::LargeDockEscapeStatus::Stopped
+                                         : coastal::LargeDockEscapeStatus::Failed;
+            }
+        }
         locked = rescan_dock(8.5);
     }
     if (ctx.should_stop()) {
         return coastal::LargeDockEscapeStatus::Stopped;
     }
     if (!locked || probe_side == OceanSide::None) {
-        detail::emit_warn(ctx, "大码头已离开木甲板，但重锁海岸未见海面");
+        const bool budget_exhausted = (ctx.clock->now_s() >= escape_deadline);
+        detail::emit_warn(ctx, budget_exhausted
+                                   ? "大码头已离开木甲板，但局部脱困预算到期未能重锁海岸"
+                                   : "大码头已离开木甲板，但重锁海岸未见海面");
         prev_frame = {};
-        return coastal::LargeDockEscapeStatus::Failed;
+        return budget_exhausted ? coastal::LargeDockEscapeStatus::BudgetExhausted
+                                : coastal::LargeDockEscapeStatus::Failed;
     }
 
     side = probe_side;

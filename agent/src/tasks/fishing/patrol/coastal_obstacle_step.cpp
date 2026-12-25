@@ -186,6 +186,10 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                     ++res.obstacle_bypasses;
                     return TickFlow::ContinueTick;
                 }
+                if (ctx.clock->now_s() >= deadline) {
+                    return TickFlow::BreakLoop;
+                }
+                // BudgetExhausted 与 Failed 均按脱困失败转交既有拜访复位 / 困港恢复，绝不误杀整场巡海。
                 // R49 大码头固定脱困衔接：滑墙/扫陆未能一次离甲板时，禁止依赖 try_escape_trapped_on_dock 累满 2 次
                 // 导致重入大码头脱困空转，直接触发拜访回家固定出港（回本岛固定刷点 + 固定步长离港上岸）。
                 if (cfg.enable_visit_unstuck) {
@@ -365,15 +369,21 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                     yaw_cfg.even_split = true;
                     yaw_cfg.min_segments = 4;
                     yaw_cfg.max_segments = 4;
-                    (void)nav::drag_yaw_segmented(
+                    const auto yaw_res = nav::drag_yaw_segmented(
                         stick, rem_dir * step_px * 4.0, yaw_cfg,
                         [&]() { return ctx.should_stop(); },
                         [&](double w) { ctx.clock->sleep_s(w); },
                         [&](double seg_dx, bool ok) {
                             if (ok && nav.active()) nav_trk.pending_cam_dx += seg_dx;
                         });
-                    apply_locked_side((pre_dock_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left);
-                    turned_ok = true;
+                    if (yaw_res.completed && yaw_res.segments_succeeded == 4) {
+                        apply_locked_side((pre_dock_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left);
+                        turned_ok = true;
+                    } else {
+                        detail::emit_warn(ctx, "原地补齐 180° 转向拖拽未全部完成（成功 " +
+                                                   std::to_string(yaw_res.segments_succeeded) +
+                                                   "/4 段），保持原锁定海侧并跳过前推");
+                    }
                 }
                 if (turned_ok && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
                     (void)walk_coastal_guarded(ctx, stick, nav, -VirtualJoystick::kPi * 0.5, 0.55, side,
@@ -717,17 +727,20 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                 } else {
                     ++pier_bypass_fail_streak;
                     pier_cooldown_from_failure = true;
-                    const double back_inland = (side == OceanSide::Left)
-                                                   ? (VirtualJoystick::kPi * 0.25)
-                                                   : (VirtualJoystick::kPi * 0.75);
-                    const double inland_ang = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
-                    auto blind_step = [&](double ang) {
-                        (void)walk_coastal_guarded(ctx, stick, nav, ang, 0.90, side, 50.0,
-                                                   false, false, false, false, 0.0, 0.12, 3, nullptr,
-                                                   false, seg_ai, false, 1.0, false, false);
-                    };
-                    blind_step(back_inland);
-                    if (!ctx.should_stop()) blind_step(inland_ang);
+                    detail::emit_warn(
+                        ctx, pier_hit_inland_boundary
+                                 ? "巨石护盾下木码头绕行触及内陆边缘失败，拒绝 1.8s 内陆盲步并回岸重检"
+                                 : "巨石护盾下木码头绕行失败，拒绝执行 1.8s 无护栏盲步，转交困港恢复");
+                    if (pier_hit_inland_boundary && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                        (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 1.4, seg_ai,
+                                                          0.0, /*stop_on_pier=*/true);
+                    }
+                    const int trap_rc = try_escape_trapped_on_dock();
+                    if (trap_rc == 1) {
+                        prev_frame = {};
+                        return TickFlow::ContinueTick;
+                    }
+                    if (trap_rc == 2) return TickFlow::BreakLoop;
                 }
                 prev_frame = {};
                 return TickFlow::ContinueTick;

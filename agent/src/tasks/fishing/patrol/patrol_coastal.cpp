@@ -626,9 +626,9 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         if (fp_r.triggered && !ctx.should_stop()) {
             stick.release_move();
             if (!fp_r.returned_to_hud) {
-                res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止巡海防界面误操作";
-                session_interrupted = true;
-                detail::emit_warn(ctx, res.message);
+                abort_with_error(nullptr, "FOOTPRINTS_HUD_LOST", "footprints_hud_lost",
+                                 "足迹领奖后未能确认返回主世界 HUD，安全停止巡海防界面误操作",
+                                 /*try_stow_rod=*/false);
                 return TickFlow::BreakLoop;
             }
             reset_after_pitch_relock(4, 2.0, /*clear_place=*/true);

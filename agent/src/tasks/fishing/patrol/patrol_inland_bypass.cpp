@@ -8,6 +8,17 @@
 
 namespace petit {
 
+namespace detail {
+
+// 安全步长钳制（★V33f）：当 min_floor > max_cap（如 back_rem ∈ (0.04, 0.08)）时自动收紧下界，彻底杜绝 std::clamp lo > hi UB。
+double clamp_inland_bypass_elapsed_s(double dt, double min_floor, double max_cap) noexcept {
+    const double hi = std::max(0.0, max_cap);
+    const double lo = std::clamp(min_floor, 0.0, hi);
+    return std::clamp(dt, lo, hi);
+}
+
+} // namespace detail
+
 namespace patrol_internal {
 
 bool return_seaward_after_bypass(TaskContext& ctx,
@@ -284,14 +295,14 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                                              /*blind_bridge_terrain_guard=*/blind_bridge_mode, &hit_terrain_init);
     if (r_init == GuardWalkStatus::Stopped) return 0;
     if (r_init == GuardWalkStatus::OceanLost) {
-        inland_walked_s += std::clamp(dt_init, 0.12, init_dur);
+        inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_init, 0.12, init_dur);
         return abort_and_recover(hit_terrain_init);
     }
     if (r_init != GuardWalkStatus::Done && r_init != GuardWalkStatus::Stalled) return 0;
     if (r_init == GuardWalkStatus::Done) {
         inland_walked_s += init_dur;
     } else {
-        inland_walked_s += std::clamp(dt_init, 0.0, init_dur);
+        inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_init, 0.0, init_dur);
     }
 
     const std::array<std::pair<double, double>, 3> stages =
@@ -317,8 +328,11 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                                                  /*stop_on_inland_terrain=*/true,
                                                  /*blind_bridge_terrain_guard=*/blind_bridge_mode, &hit_terrain_b);
             if (rb == GuardWalkStatus::Done) inland_walked_s += back_rem;
-            else if (rb == GuardWalkStatus::OceanLost) inland_walked_s += std::clamp(dt_b, 0.08, back_rem);
-            else if (rb == GuardWalkStatus::Stalled) inland_walked_s += std::clamp(dt_b, 0.0, back_rem);
+            else if (rb == GuardWalkStatus::OceanLost) {
+                inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_b, 0.08, back_rem);
+            } else if (rb == GuardWalkStatus::Stalled) {
+                inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_b, 0.0, back_rem);
+            }
             if (rb == GuardWalkStatus::Stopped || rb == GuardWalkStatus::OceanLost) {
                 return abort_and_recover(hit_terrain_b);
             }
@@ -337,14 +351,14 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                                               /*stop_on_inland_terrain=*/true,
                                               /*blind_bridge_terrain_guard=*/blind_bridge_mode, &hit_terrain_in);
         if (rin == GuardWalkStatus::OceanLost) {
-            inland_walked_s += std::clamp(dt_in, 0.35 * inland_dur, inland_dur);
+            inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_in, 0.35 * inland_dur, inland_dur);
             return abort_and_recover(hit_terrain_in);
         }
         if (rin == GuardWalkStatus::Stopped) return abort_and_recover();
 
         bool inland_blocked_deep = false;
         if (rin != GuardWalkStatus::Done) {
-            inland_walked_s += std::clamp(dt_in, 0.0, inland_dur);
+            inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_in, 0.0, inland_dur);
             // Stalled 也可能只是被石头顶住；先继续尝试前进腿，让 P1-2 的内陆偏移真正生效。
             inland_blocked_deep = true;
         } else {
@@ -384,12 +398,14 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                                                           /*blind_bridge_terrain_guard=*/blind_bridge_mode,
                                                           &hit_terrain_ex);
                     if (rex == GuardWalkStatus::OceanLost) {
-                        inland_walked_s += std::clamp(dt_ex, 0.35 * extra_inland, extra_inland);
+                        inland_walked_s += detail::clamp_inland_bypass_elapsed_s(dt_ex, 0.35 * extra_inland, extra_inland);
                         return abort_and_recover(hit_terrain_ex);
                     }
                     if (rex == GuardWalkStatus::Stopped) return abort_and_recover();
                     inland_walked_s +=
-                        (rex == GuardWalkStatus::Done) ? extra_inland : std::clamp(dt_ex, 0.0, extra_inland);
+                        (rex == GuardWalkStatus::Done)
+                            ? extra_inland
+                            : detail::clamp_inland_bypass_elapsed_s(dt_ex, 0.0, extra_inland);
                     blk = check_fwd_pier_blocked();
                     if (blk < 0) return abort_and_recover();
                 }

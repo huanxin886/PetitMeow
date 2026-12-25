@@ -333,12 +333,14 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             // 复核口径与主循环完全一致（同 cfg.use_onnx + extend_ocean_with_surf + HUD 遮罩）：
             // 一旦 do_turn_around() 已完成有效 180° 翻侧并锁定新侧，严禁后置复核或无约束 scan_360 将 side 静默回弹回原侧。
             bool found = false;
+            bool post_turn_cap_ok = false;
             bool post_turn_deep_inland = false;
-            double retreat_prev_grass = 1.0;
+            double retreat_prev_grass = -1.0;
             double post_turn_snow_ratio = 0.0;
             double post_turn_tidal_ratio = 0.0;
             if (auto post_turn_cap = ctx.frames->capture();
                 post_turn_cap.ok() && !post_turn_cap.value.empty()) {
+                post_turn_cap_ok = true;
                 const ImageView pfv = post_turn_cap.value.view();
                 const CoastalSceneSegment post_turn_sc =
                     seg_frame(pfv);
@@ -419,9 +421,10 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
                         const double cur_star_g = detail::detect_front_star_grass_ratio(
                             rfv, r_ext_hud.view(), rsc.pier_mask_small.view(), rsc.tidal_mask_small.view());
                         const double cur_g = std::max(rsc.inland_grass_ratio, cur_star_g);
-                        const bool grass_dropped = (cur_g + 0.06 <= retreat_prev_grass);
+                        const bool grass_dropped = (retreat_prev_grass >= 0.0) && (cur_g + 0.06 <= retreat_prev_grass);
                         const bool reached_sand = (rsc.beach_sand_ratio >= 0.35 && cur_g < 0.30);
-                        retreat_prev_grass = std::min(retreat_prev_grass, cur_g);
+                        retreat_prev_grass =
+                            (retreat_prev_grass < 0.0) ? cur_g : std::min(retreat_prev_grass, cur_g);
                         if (!grass_dropped && !reached_sand) {
                             break;
                         }
@@ -433,9 +436,9 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             const double inland_now_t = ctx.clock->now_s();
             const bool recent_inland_uturn = (inland_now_t - last_inland_uturn_t) <= 25.0;
             last_inland_uturn_t = inland_now_t;
-            // R105：严禁在仍见浅滩 (tidal>=12%) 或草/雪未深陷 (<48%) 时误触发耗时 70s 的拜访回家复位！
-            // 仅当真正深陷内陆草/雪 (>=48%) 且完全无浅滩时才执行拜访复位；否则交由下方直接扫海重锁（2s 恢复）。
-            if (!found && post_turn_tidal_ratio < 0.12 &&
+            // R105 + P1-31：严禁在抓帧失败（无草地证据）、仍见浅滩 (tidal>=12%) 或草/雪未深陷 (<48%) 时误触发耗时 70s 的拜访回家复位！
+            // 仅当新鲜抓帧确认深陷内陆草/雪 (>=48%) 且完全无浅滩时才执行拜访复位；否则交由下方直接扫海重锁（2s 恢复）。
+            if (!found && post_turn_cap_ok && post_turn_tidal_ratio < 0.12 &&
                 (retreat_prev_grass >= 0.48 || post_turn_snow_ratio >= 0.48)) {
                 const auto vr = try_coastal_visit_reset("误入内陆草地自动回码头复位", /*reset_no_catch_after=*/false);
                 if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {

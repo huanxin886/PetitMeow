@@ -295,7 +295,11 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         detail::emit_info(ctx, "阶梯内陆绕障成功（第 " + std::to_string(cleared) + " 阶），继续巡海");
         nav_did_discrete_step = true;
     } else {
-        if (one_way) { res.message = "单程遇阻绕障失败结束"; session_interrupted = true; return TickFlow::BreakLoop; }
+        if (one_way) {
+            abort_with_error(nullptr, "ONE_WAY_STALL_BLOCKED", "one_way_stall_blocked",
+                             "单程遇阻绕障失败结束");
+            return TickFlow::BreakLoop;
+        }
         if (budget.max_stages == 0) {
             detail::emit_info(ctx, "当前卡死不满足内陆轻绕预算，直接执行 S-curve 掉头");
         } else {

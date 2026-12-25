@@ -59,10 +59,11 @@ struct LargeDockHeadingChoice {
     bool valid{false};
 };
 
-// 大码头脱困最终状态（绝不将超时或未离板误报为成功）。
+// 大码头脱困最终状态（绝不将超时或未离板误报为成功；局部预算到期返回 BudgetExhausted，绝不伪装成 Stopped 误杀巡海）。
 enum class LargeDockEscapeStatus {
     Escaped,
     Failed,
+    BudgetExhausted,
     Stopped,
 };
 

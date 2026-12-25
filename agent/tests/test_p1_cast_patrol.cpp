@@ -14,9 +14,11 @@
 #include "petit/cast_calibration.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/coastal/large_dock_escape.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/food_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/pond.hpp"
 #include "petit/resource_resolver.hpp"
@@ -61,6 +63,7 @@ std::optional<FishShadow> update_river_fish_confirm_streak(int& streak,
 std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr,
                                                              const ImageView& cur_bgr,
                                                              OceanSide side);
+double clamp_inland_bypass_elapsed_s(double dt, double min_floor, double max_cap) noexcept;
 } // namespace petit::detail
 
 namespace {
@@ -3441,6 +3444,223 @@ PETIT_TEST(calib_1578_unified_dir_security_symlink_resolution_and_change_notice)
     EXPECT_TRUE(n2->resolution_changed);
     EXPECT_FALSE(n2->loaded_from_store);
     EXPECT_TRUE(n2->message_cn.find("1920x1080 -> 1600x900") != std::string::npos);
+}
+
+PETIT_TEST(patrol_inland_bypass_clamp_v33f_and_large_dock_budget_status) {
+    // ★V33f：back_rem ∈ (0.04, 0.08) 时绝不触发 std::clamp(dt, 0.08, back_rem) 的 lo > hi 确定性 UB。
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.03, 0.08, 0.06), 0.06, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.09, 0.08, 0.06), 0.06, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.02, 0.08, 0.15), 0.08, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.11, 0.08, 0.15), 0.11, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.20, 0.08, 0.15), 0.15, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.05, 0.08, 0.0), 0.0, 1e-9);
+    EXPECT_NEAR(petit::detail::clamp_inland_bypass_elapsed_s(0.05, 0.08, -0.1), 0.0, 1e-9);
+
+    // P1-32 (F07)：LargeDockEscapeStatus 明确拆分 BudgetExhausted 与 Stopped。
+    const auto s_budget = petit::coastal::LargeDockEscapeStatus::BudgetExhausted;
+    const auto s_stop = petit::coastal::LargeDockEscapeStatus::Stopped;
+    const auto s_fail = petit::coastal::LargeDockEscapeStatus::Failed;
+    const auto s_ok = petit::coastal::LargeDockEscapeStatus::Escaped;
+    EXPECT_TRUE(s_budget != s_stop && s_budget != s_fail && s_budget != s_ok);
+}
+
+PETIT_TEST(coastal_patrol_p1_34_bag_full_and_stamina_empty_stay_nonfatal_ok) {
+    struct StubHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    };
+    struct ToastOcr final : public petit::IOcrProvider {
+        petit::Rect target_roi{};
+        std::string text;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (roi == target_roi) {
+                return {{text, {roi.x + 20, roi.y + 8, 120, 28}, 0.99}};
+            }
+            return {};
+        }
+    };
+
+    auto make_left_ocean_frame_720 = []() {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(120, 175, 200);
+        img.fill_rect_bgr({0, 80, 460, 580}, 205, 125, 18);
+        return img;
+    };
+
+    // 1. bag_full 必须保持与定点钓鱼一致的非致命早停契约（ok = true, WARN, interrupt_reason = "bag_full"）。
+    {
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        StubHud hud;
+        const petit::Rect toast_roi = mapper.roi("center_toast");
+        LambdaFrames frames([&](int) {
+            auto img = make_left_ocean_frame_720();
+            // 在 center_toast 内绘制深炭横条 + 内部亮白文字像素，使 has_center_toast_pill 放行 OCR。
+            img.fill_rect_bgr({toast_roi.x + 20, toast_roi.y + 10, 260, 36}, 45, 48, 52);
+            img.fill_rect_bgr({toast_roi.x + 80, toast_roi.y + 18, 120, 14}, 240, 240, 240);
+            return img;
+        });
+        ToastOcr ocr{};
+        ocr.target_roi = toast_roi;
+        ocr.text = "背包已满";
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.5;
+        cfg.use_onnx = false;
+        cfg.patrol_only = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.interrupt_reason, std::string("bag_full"));
+    }
+
+    // 2. stamina_empty 必须保持非致命早停契约（ok = true, WARN, interrupt_reason = "stamina_empty"）。
+    {
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        StubHud hud;
+        petit::Image no_stam_tpl = make_minimal_tpl();
+        petit::FoodVision food{};
+        food.set_no_stamina_template(no_stam_tpl);
+        const petit::Rect strip_roi = mapper.roi("low_stamina_strip");
+        const petit::Rect low_roi = mapper.roi("low_stamina_toast");
+        LambdaFrames frames([&](int) {
+            auto img = make_left_ocean_frame_720();
+            img.fill_rect_bgr(strip_roi, 42, 44, 48);
+            for (int y = 0; y < no_stam_tpl.height(); ++y) {
+                for (int x = 0; x < no_stam_tpl.width(); ++x) {
+                    const std::uint8_t* sp = no_stam_tpl.ptr(x, y);
+                    std::uint8_t* dp = img.ptr(low_roi.x + 20 + x, low_roi.y + 10 + y);
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                }
+            }
+            return img;
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.food = &food;
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.5;
+        cfg.use_onnx = false;
+        cfg.patrol_only = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.interrupt_reason, std::string("stamina_empty"));
+    }
+}
+
+PETIT_TEST(coastal_patrol_p1_34_one_way_stall_and_fish_abort_return_not_ok) {
+    struct StubHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    };
+    struct FailAfterNFrames final : public petit::IFrameSource {
+        std::function<petit::Image(int)> fn;
+        int fail_at = 999999;
+        int count = 0;
+        petit::Result<petit::Image> capture() override {
+            const int cur = count++;
+            if (cur >= fail_at) {
+                return petit::Result<petit::Image>::failure("simulated_capture_lost");
+            }
+            return petit::Result<petit::Image>::success(fn(cur));
+        }
+    };
+
+    // 1. one_way 遇阻绕障失败必须通过 abort_with_error 置 res.ok = false（P1-34 异常中断分支）。
+    {
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        StubHud hud;
+        // 保持完全静止的左海右滩帧：触发 stall -> 内陆阶梯绕障失败 -> one_way abort_with_error。
+        LambdaFrames frames([](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(120, 175, 200);
+            img.fill_rect_bgr({0, 80, 460, 580}, 205, 125, 18);
+            img.fill_rect_bgr({560, 200, 120, 120}, 85, 130, 155);
+            return img;
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_mode = "one_way";
+        cfg.patrol_only = true;
+        cfg.use_onnx = false;
+        cfg.patrol_minutes = 2.0;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, std::string("ONE_WAY_STALL_BLOCKED"));
+        EXPECT_EQ(res.interrupt_reason, std::string("one_way_stall_blocked"));
+    }
+
+    // 2. 钓鱼过程中截屏失败导致 FishAttemptResult::Aborted（非超时、非手动停）必须置 res.ok = false。
+    {
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        StubHud hud;
+        petit::BiteDetector bite{};
+        ScopedBobberHook bobber_hook([](const petit::ImageView&, const petit::CoordMapper&,
+                                        std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            return make_ai_bobber(petit::BobberState::Hit, petit::Point{280, 300}, 0.96, 0.02);
+        });
+        int saw_cast_frames = 0;
+        FailAfterNFrames frames{};
+        frames.fail_at = 25;
+        frames.fn = [&](int) {
+            ++saw_cast_frames;
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(120, 175, 200);
+            img.fill_rect_bgr({0, 80, 460, 580}, 205, 125, 18);
+            img.fill_rect_bgr({250, 285, 60, 30}, 120, 45, 10); // 暗鱼影触发瞄准抛竿
+            return img;
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 2.0;
+        cfg.bite_timeout_s = 10.0;
+        cfg.use_onnx = false;
+        cfg.patrol_only = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_TRUE(saw_cast_frames > 0);
+        EXPECT_FALSE(res.ok);
+    }
 }
 
 int main() {

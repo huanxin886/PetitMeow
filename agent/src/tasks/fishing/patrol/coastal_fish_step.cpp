@@ -517,8 +517,13 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                             if (nf == TickFlow::ContinueTick) return TickFlow::ContinueTick;
                         }
                     }
-                    if (!res.ok || (!ctx.should_stop() && ctx.clock->now_s() < deadline)) {
+                    if (!res.ok) {
                         session_interrupted = true;
+                    } else if (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                        abort_with_error(
+                            nullptr, "FISH_ATTEMPT_ABORTED", "fish_attempt_aborted",
+                            res.message.empty() ? std::string("海岸钓鱼单次抛竿/收竿异常中止，安全停止巡海")
+                                                : res.message);
                     }
                     return TickFlow::BreakLoop;
                 }
@@ -649,9 +654,9 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                         bool fp_triggered = false;
                         if (!fishing_core::claim_footprints_after_catch(
                                 ctx, fp_state, res.footprints_claimed, &fp_triggered)) {
-                            res.message = "钓获后足迹领奖未能确认返回主世界 HUD，安全停止巡海";
-                            session_interrupted = true;
-                            detail::emit_warn(ctx, res.message);
+                            abort_with_error(nullptr, "FOOTPRINTS_HUD_LOST", "footprints_hud_lost",
+                                             "钓获后足迹领奖未能确认返回主世界 HUD，安全停止巡海",
+                                             /*try_stow_rod=*/false);
                             return TickFlow::BreakLoop;
                         }
                         if (fp_triggered && !ctx.should_stop()) {
