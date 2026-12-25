@@ -22,7 +22,6 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.i18n.resolve
-import com.aliothmoon.maafw.map.IslandMapViewModel
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
@@ -67,13 +66,12 @@ internal fun AppRootEffectListeners(
     viewModel: SessionViewModel,
     scheduleViewModel: ScheduleViewModel,
     settingsViewModel: SettingsViewModel,
-    islandMapViewModel: IslandMapViewModel,
     overlayController: OverlayController,
     floatingMinimapNavigator: FloatingMinimapNavigator,
     screenSaverManager: ScreenSaverOverlayManager,
     pureBlackScreensaverManager: PureBlackScreensaverManager,
     onShowExportSheet: () -> Unit,
-    onOpenMapEditor: () -> Unit,
+    onOpenMapEditor: (islandId: String?) -> Unit,
     onShowDiagnostics: (List<Diagnostic>) -> Unit,
     onConfirmCloseTargetApp: () -> Unit,
     onRequestRunLog: () -> Unit,
@@ -89,13 +87,10 @@ internal fun AppRootEffectListeners(
     LaunchedEffect(overlayController) {
         overlayController.exportLogRequests.collect { latestShowExportSheet() }
     }
-    // 透明小地图浮窗的「展开全屏编辑器」：同步选中岛屿并导航至编辑器路由
+    // 透明小地图浮窗的「展开全屏编辑器」：将待选中岛屿透传给编辑器路由按需消费，避免顶层预构造 IslandMapViewModel
     LaunchedEffect(floatingMinimapNavigator) {
         floatingMinimapNavigator.expandRequests.collect { islandId ->
-            if (!islandId.isNullOrBlank()) {
-                islandMapViewModel.selectIsland(islandId)
-            }
-            latestOpenMapEditor()
+            latestOpenMapEditor(islandId)
         }
     }
     LaunchedEffect(Unit) {
@@ -203,7 +198,7 @@ internal fun toggleFloatingMinimapOverlay(
     enable: Boolean,
     context: Context,
     viewModel: SessionViewModel,
-    islandMapViewModel: IslandMapViewModel,
+    targetIslandId: String?,
     floatingMinimapController: FloatingMinimapController,
     activeVirtualDisplayId: Int,
 ) {
@@ -211,12 +206,9 @@ internal fun toggleFloatingMinimapOverlay(
         floatingMinimapController.dismiss()
         return
     }
-    val latestIslandMap = islandMapViewModel.uiState.value
     val latestSession = viewModel.uiState.value
     val backendMode = PetitAgentEnv.backendModeValue(latestSession.remoteAccess.configuredBackend)
-    val targetId = latestIslandMap.selectedIslandId
-        ?: latestIslandMap.islands.firstOrNull()?.islandId
-    val shown = floatingMinimapController.show(targetId, backendMode, activeVirtualDisplayId)
+    val shown = floatingMinimapController.show(targetIslandId, backendMode, activeVirtualDisplayId)
     if (!shown) {
         when {
             latestSession.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY ->

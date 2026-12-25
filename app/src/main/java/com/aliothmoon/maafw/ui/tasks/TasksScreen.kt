@@ -40,7 +40,6 @@ import androidx.compose.ui.res.stringResource
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.domain.RunMode
-import com.aliothmoon.maafw.map.IslandMapUiState
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.ExecutionResult
@@ -89,7 +88,6 @@ fun TasksScreen(
     onEnterFullscreen: () -> Unit,
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
-    islandMapState: IslandMapUiState = IslandMapUiState(),
     backendMode: String = "",
     activeVirtualDisplayId: Int = DefaultDisplayConfig.DISPLAY_NONE,
     isFloatingMinimapActive: Boolean = false,
@@ -102,7 +100,7 @@ fun TasksScreen(
     onOpenCompostTimer: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
-    onToggleFloatingMinimap: (Boolean) -> Unit = {},
+    onToggleFloatingMinimap: (Boolean, String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     Crossfade(
@@ -146,7 +144,6 @@ fun TasksScreen(
                 onEnterFullscreen = onEnterFullscreen,
                 onExportLogs = onExportLogs,
                 onIntent = onIntent,
-                islandMapState = islandMapState,
                 backendMode = backendMode,
                 activeVirtualDisplayId = activeVirtualDisplayId,
                 isFloatingMinimapActive = isFloatingMinimapActive,
@@ -179,7 +176,6 @@ private fun TasksContent(
     onEnterFullscreen: () -> Unit,
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
-    islandMapState: IslandMapUiState,
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
@@ -192,7 +188,7 @@ private fun TasksContent(
     onOpenCompostTimer: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenLocalGallery: () -> Unit,
-    onToggleFloatingMinimap: (Boolean) -> Unit,
+    onToggleFloatingMinimap: (Boolean, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }
@@ -332,7 +328,8 @@ private fun TasksContent(
                                 }
 
                                 TasksSubTab.TOOLS -> TasksQuickToolsTab(
-                                    islandMapState = islandMapState,
+                                    projectReady = state.projectState is ProjectState.Ready,
+                                    isLivePollingActive = isActivePage && backEnabled && state.runner.phase.isBusy,
                                     backendMode = backendMode,
                                     activeVirtualDisplayId = activeVirtualDisplayId,
                                     isFloatingMinimapActive = isFloatingMinimapActive,

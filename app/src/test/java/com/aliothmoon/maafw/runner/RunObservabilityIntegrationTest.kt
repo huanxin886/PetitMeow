@@ -21,9 +21,6 @@ import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import io.github.huanxin886.petitmeow.core.logging.SqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.StopSource
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -57,16 +54,14 @@ class RunObservabilityIntegrationTest {
     @Before
     fun setUp() {
         logDir = createTempDirectory("obs-integration").toFile()
-        mockkObject(AppPaths)
-        every { AppPaths.LOG_DIR } returns logDir
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns dispatcher
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = dispatcher)
     }
 
     @After
     fun tearDown() {
-        unmockkObject(AppPaths)
-        unmockkObject(MaaDispatchers)
+        AppPaths.resetForTest()
+        MaaDispatchers.resetForTest()
         logDir.deleteRecursively()
     }
 

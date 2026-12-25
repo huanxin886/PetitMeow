@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw
 
-import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import com.aliothmoon.maafw.blueprint.BlueprintContractConstants
 import com.aliothmoon.maafw.blueprint.BlueprintDiffService
@@ -12,10 +12,7 @@ import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.blueprint.BlueprintTarget
 import com.aliothmoon.maafw.blueprint.BlueprintTargetSet
 import com.aliothmoon.maafw.blueprint.BlueprintWorldSnapshot
-import com.aliothmoon.maafw.blueprint.CameraShadowAccuracySummary
-import com.aliothmoon.maafw.blueprint.CameraShadowAxisErrorStats
 import com.aliothmoon.maafw.blueprint.CameraShadowB3GateEvaluation
-import com.aliothmoon.maafw.blueprint.CameraShadowLocatorPrep
 import com.aliothmoon.maafw.blueprint.CameraShadowSourceKind
 import com.aliothmoon.maafw.blueprint.DiffFailureCategory
 import com.aliothmoon.maafw.blueprint.ExecutionJournal
@@ -51,10 +48,6 @@ import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import io.sentry.protocol.SentryId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -314,37 +307,6 @@ class S8AstraLowFixesTest {
     // ==================== KT-07 & KT-08 ====================
     @Test
     fun `KT-07 and KT-08 wire ExecutionJournal and reject synthetic or mismatched B3 summaries`() {
-        val valid1080 = CameraShadowAccuracySummary(
-            totalTrials = 120,
-            trialsWithGroundTruth = 120,
-            trialsWithoutGroundTruth = 0,
-            acceptedWithGroundTruth = 115,
-            rejectedWithGroundTruth = 5,
-            acceptedWithoutGroundTruth = 0,
-            rejectedWithoutGroundTruth = 0,
-            acceptanceRate = 115.0 / 120.0,
-            wrongCellCount = 0,
-            wrongCellRate = 0.0,
-            axisXError = CameraShadowAxisErrorStats(p50 = 0.05, p95 = 0.15, max = 0.22, worstSampleId = "s1"),
-            axisZError = CameraShadowAxisErrorStats(p50 = 0.06, p95 = 0.18, max = 0.24, worstSampleId = "s2"),
-            rejectionReasonCounts = emptyMap(),
-            resolutionProfile = "1080P",
-            sourceKind = CameraShadowSourceKind.REAL_DEVICE,
-        )
-        assertTrue(CameraShadowLocatorPrep.evaluateB3ResolutionGate("1080P", valid1080).passed)
-        assertFalse(
-            CameraShadowLocatorPrep.evaluateB3ResolutionGate(
-                "1080P",
-                valid1080.copy(sourceKind = CameraShadowSourceKind.SYNTHETIC),
-            ).passed,
-        )
-        assertFalse(
-            CameraShadowLocatorPrep.evaluateB3ResolutionGate(
-                "1080P",
-                valid1080.copy(resolutionProfile = "720P"),
-            ).passed,
-        )
-
         val piRoot = createTempDirectory("kt07-bp").toFile()
         try {
             val store = BlueprintPackStore(piRoot)
@@ -577,15 +539,14 @@ class S8AstraLowFixesTest {
     @Test
     fun `823 LogExportService always runs ObservabilityRedactor even when secrets list is empty`() = runTest {
         val base = createTempDirectory("log-export-823").toFile()
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
         try {
             File(base, "log/app.log").apply {
                 parentFile!!.mkdirs()
                 writeText("player UID：123456 logged in, task_id=77777, error_code=200\n账号ID: 888999")
             }
             val svc = LogExportService(
-                context = mockk<Context>(),
+                context = ContextWrapper(null),
                 baseDir = { base },
                 roots = { listOf(File(base, "log")) },
                 debugMode = { false },
@@ -602,7 +563,7 @@ class S8AstraLowFixesTest {
                 assertTrue(text.contains("error_code=200"))
             }
         } finally {
-            unmockkObject(MaaDispatchers)
+            MaaDispatchers.resetForTest()
             base.deleteRecursively()
         }
     }

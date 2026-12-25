@@ -52,11 +52,6 @@ import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
-import io.mockk.Runs
-import io.mockk.every
-import io.mockk.just
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import io.sentry.Breadcrumb
 import io.sentry.ISpan
 import io.sentry.NoOpSpan
@@ -153,15 +148,13 @@ class RealEntryCrossGroupWiringTest {
     @Before
     fun setUp() {
         tempDir = createTempDirectory("real-entry-wiring").toFile()
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.Default } returns mainDispatcher
-        every { MaaDispatchers.IO } returns mainDispatcher
-        mockkObject(AppPaths)
-        every { AppPaths.ROOT } returns File(tempDir, "root").apply { mkdirs() }
-        every { AppPaths.LOG_DIR } returns File(tempDir, "logs").apply { mkdirs() }
-        every { AppPaths.DEBUG_DIR } returns File(tempDir, "debug").apply { mkdirs() }
-        mockkObject(AppLocales)
-        every { AppLocales.apply(any()) } just Runs
+        MaaDispatchers.setForTest(io = mainDispatcher, default = mainDispatcher)
+        AppPaths.setForTest(
+            root = File(tempDir, "root").apply { mkdirs() },
+            logDir = File(tempDir, "logs").apply { mkdirs() },
+            debugDir = File(tempDir, "debug").apply { mkdirs() },
+        )
+        AppLocales.setApplyOverrideForTest { }
         ServiceBootLogger.resetForTest(
             externalDebugDir = File(tempDir, "debug"),
             internalFallbackDir = File(tempDir, "internal-debug"),
@@ -172,9 +165,9 @@ class RealEntryCrossGroupWiringTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkObject(MaaDispatchers)
-        unmockkObject(AppPaths)
-        unmockkObject(AppLocales)
+        MaaDispatchers.resetForTest()
+        AppPaths.resetForTest()
+        AppLocales.resetForTest()
         tempDir.deleteRecursively()
     }
 

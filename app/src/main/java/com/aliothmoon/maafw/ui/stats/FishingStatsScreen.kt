@@ -24,10 +24,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import com.aliothmoon.maafw.MaaDispatchers
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -149,7 +152,15 @@ fun FishingStatsScreen(
     var profitRadiantPolicyName by rememberSaveable { mutableStateOf(RadiantPolicy.KEEP.name) }
     var profitOptionsExpanded by rememberSaveable { mutableStateOf(false) }
 
-    val profitEstimator = remember(context) { FishProfitEstimator.fromAssets(context) }
+    // 资产 JSON 解析迁至 IO 协程，杜绝 Compose 主线程同步阻塞；已命中进程级缓存时首帧直出零闪烁
+    val profitEstimator by produceState(
+        initialValue = FishProfitEstimator.cachedOrEmpty(),
+        key1 = context,
+    ) {
+        if (value.catalogSize == 0) {
+            value = withContext(MaaDispatchers.IO) { FishProfitEstimator.fromAssets(context) }
+        }
+    }
     val profitWeightPreset = remember(profitWeightPresetName) {
         runCatching { StarWeightPreset.valueOf(profitWeightPresetName) }.getOrDefault(StarWeightPreset.DEFAULT)
     }

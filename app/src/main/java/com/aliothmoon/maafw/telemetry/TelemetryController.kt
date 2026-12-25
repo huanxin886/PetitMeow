@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 可选匿名崩溃与失败诊断遥测控制器（Sentry Android / 兼容自建 GlitchTip），
@@ -145,6 +146,7 @@ class TelemetryController internal constructor(
     )
 
     private val lock = Any()
+    private val setupStarted = AtomicBoolean(false)
     private var active: ActiveTelemetry? = null
     private var consentGeneration: Long = 0L
     private var secondaryConsentGeneration: Long = 0L
@@ -301,7 +303,9 @@ class TelemetryController internal constructor(
 
     internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
 
+    /** 幂等启动遥测与离线运行报告收集；允许冷启按需或在首次任务派发前安全重复调用。 */
     fun setup() {
+        if (!setupStarted.compareAndSet(false, true)) return
         scope.launch {
             combine(
                 projectState,

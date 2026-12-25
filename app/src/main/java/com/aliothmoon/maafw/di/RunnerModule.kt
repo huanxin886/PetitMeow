@@ -376,7 +376,7 @@ val runnerModule = module {
                     ackTimeoutMs = SqliteRunTelemetryHook.DEFAULT_ACK_TIMEOUT_MS,
                     runnerPort = get(),
                 ),
-                TelemetryHook(get()),
+                TelemetryHook { get() },
                 NotificationHook(
                     center = get(),
                     runnerPort = get(),

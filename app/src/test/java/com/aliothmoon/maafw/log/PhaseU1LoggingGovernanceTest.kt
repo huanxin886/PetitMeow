@@ -38,9 +38,6 @@ import com.aliothmoon.maafw.schedule.TriggerResult
 import com.aliothmoon.maafw.third.Ln
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -83,7 +80,8 @@ class PhaseU1LoggingGovernanceTest {
     fun tearDown() {
         RemoteBootTrace.configureForTest(null)
         ServiceBootLogger.resetForTest(externalDebugDir = null, internalFallbackDir = null)
-        unmockkObject(AppPaths, MaaDispatchers)
+        AppPaths.resetForTest()
+        MaaDispatchers.resetForTest()
         tempDir.deleteRecursively()
     }
 
@@ -106,11 +104,37 @@ class PhaseU1LoggingGovernanceTest {
     }
 
     @Test
+    fun `RemoteBootTrace short-circuits file writes when external storage directory is null`() {
+        assertEquals(null, RemoteBootTrace.resolveDefaultTraceFile(null))
+        assertEquals(null, RemoteBootTrace.resolveDefaultTraceFile(File("")))
+
+        val resolved = RemoteBootTrace.resolveDefaultTraceFile(tempDir)
+        assertTrue(resolved != null && resolved.absolutePath.startsWith(tempDir.absolutePath))
+
+        // JVM 单测默认无外部目录 override：调用 mark 不得抛异常，也不得在工作目录下创建相对路径 Android/data/...
+        val strayRelativeFile = File(
+            "Android/data/${com.aliothmoon.maafw.BuildConfig.APPLICATION_ID}/files/${com.aliothmoon.maafw.constant.AppFiles.DEBUG_DIR}/service_boot_debug.log",
+        )
+        val existedBefore = strayRelativeFile.exists()
+        RemoteBootTrace.configureForTest(traceFile = null)
+        RemoteBootTrace.mark("JVM_NULL_EXTERNAL_DIR", "must_not_create_stray_file")
+        if (!existedBefore) {
+            assertFalse(
+                "RemoteBootTrace must not create relative Android/data file when external storage is null",
+                strayRelativeFile.exists(),
+            )
+            assertFalse(
+                "RemoteBootTrace must not create relative Android directory in working tree",
+                File("Android").exists(),
+            )
+        }
+    }
+
+    @Test
     fun `ScheduleTriggerLog performs atomic rewrite on delete and trim without leftover temp files`() = runTest {
         val logDir = File(tempDir, "sched_log").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val log = ScheduleTriggerLog(maxBytes = 350L, keepLines = 3)
         repeat(6) { idx ->
@@ -142,9 +166,8 @@ class PhaseU1LoggingGovernanceTest {
     @Test
     fun `RunSessionLogStore cleanup enforces maxFiles and maxTotalBytes alongside TTL`() = runTest {
         val logDir = File(tempDir, "session_log").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val store = RunSessionLogStore()
         val now = System.currentTimeMillis()
@@ -180,9 +203,8 @@ class PhaseU1LoggingGovernanceTest {
         val dispatcher = UnconfinedTestDispatcher()
         runTest(dispatcher) {
             val logDir = File(tempDir, "recorder_log").apply { mkdirs() }
-            mockkObject(AppPaths, MaaDispatchers)
-            every { AppPaths.LOG_DIR } returns logDir
-            every { MaaDispatchers.IO } returns dispatcher
+            AppPaths.setForTest(logDir = logDir)
+            MaaDispatchers.setForTest(io = dispatcher)
 
             val runner = RecordingEventRunnerPort()
             val renderCalls = AtomicInteger(0)
@@ -415,9 +437,8 @@ class PhaseU1LoggingGovernanceTest {
         val dispatcher = UnconfinedTestDispatcher()
         runTest(dispatcher) {
             val logDir = File(tempDir, "recorder_cross_task").apply { mkdirs() }
-            mockkObject(AppPaths, MaaDispatchers)
-            every { AppPaths.LOG_DIR } returns logDir
-            every { MaaDispatchers.IO } returns dispatcher
+            AppPaths.setForTest(logDir = logDir)
+            MaaDispatchers.setForTest(io = dispatcher)
 
             val runner = RecordingEventRunnerPort()
             val recorder = RunLogRecorder(
@@ -535,9 +556,8 @@ class PhaseU1LoggingGovernanceTest {
     @Test
     fun `RunSessionLogStore cleanup protects active open session file even when maxFiles is zero`() = runTest {
         val logDir = File(tempDir, "session_active_guard").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val store = RunSessionLogStore()
         val now = System.currentTimeMillis()

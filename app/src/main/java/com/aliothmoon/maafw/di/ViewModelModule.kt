@@ -42,7 +42,8 @@ val viewModelModule = module {
     viewModelOf(::NotificationSettingsViewModel)
     viewModelOf(::LiveStyleViewModel)
     viewModelOf(::WallpaperViewModel)
-    viewModel { IslandMapViewModel(get()) }
+    // 生产环境关闭构造期自动刷盘，由实际进入地图编辑器或「快捷工具」页签时按需 ensureLoaded() 单次触发
+    viewModel { IslandMapViewModel(get(), autoLoadOnInit = false) }
     singleOf(::SessionViewModel)
     single {
         SessionMessagePresenter(

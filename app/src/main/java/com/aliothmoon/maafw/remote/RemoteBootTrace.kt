@@ -39,14 +39,24 @@ object RemoteBootTrace {
     @Volatile
     private var maxBytesLimit: Long = MAX_BYTES
 
-    private val defaultTraceFile: File by lazy {
-        File(
-            Environment.getExternalStorageDirectory(),
+    private val defaultTraceFile: File? by lazy {
+        resolveDefaultTraceFile(runCatching { Environment.getExternalStorageDirectory() }.getOrNull())
+    }
+
+    /**
+     * 仅在外部存储根路径有效时构造默认落盘文件；JVM 单测环境下
+     * `Environment.getExternalStorageDirectory()` 返回 `null`，必须返回 `null` 短路落盘，
+     * 避免 `File(null, relativePath)` 退化为当前工作目录下的相对路径造成仓库污染。
+     */
+    internal fun resolveDefaultTraceFile(externalStorageDir: File?): File? {
+        val root = externalStorageDir?.takeIf { it.path.isNotBlank() } ?: return null
+        return File(
+            root,
             "Android/data/${BuildConfig.APPLICATION_ID}/files/${AppFiles.DEBUG_DIR}/$FILE_NAME"
         )
     }
 
-    private fun activeTraceFile(): File = traceFileOverride ?: defaultTraceFile
+    private fun activeTraceFile(): File? = traceFileOverride ?: defaultTraceFile
 
     internal fun configureForTest(traceFile: File?, maxBytes: Long = MAX_BYTES) {
         synchronized(lock) {
@@ -59,7 +69,7 @@ object RemoteBootTrace {
     fun mark(stage: String, msg: String = "") {
         synchronized(lock) {
             runCatching {
-                val file = activeTraceFile()
+                val file = activeTraceFile() ?: return@runCatching
                 rotateIfNeededLocked(file)
                 if (!headerWritten) {
                     file.parentFile?.mkdirs()

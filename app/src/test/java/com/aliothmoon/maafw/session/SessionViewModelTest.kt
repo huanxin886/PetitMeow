@@ -75,12 +75,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import io.mockk.Runs
-import io.mockk.every
-import io.mockk.just
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
-import io.mockk.verify
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -136,27 +130,31 @@ class SessionViewModelTest {
         translations = mapOf("tip.canister" to "显影罐不足"),
     )
 
+    private val appliedLocales = mutableListOf<String?>()
+    private lateinit var tempPiDir: File
+    private lateinit var tempLogDir: File
+
     @Before
     fun setUp() {
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.Default } returns mainDispatcher
-        every { MaaDispatchers.IO } returns mainDispatcher
-        // VM init 就会去解包，落点必须先指走：AppPaths 在单测里没 init 过，直读 lateinit 会抛
-        mockkObject(AppPaths)
-        every { AppPaths.ROOT } returns createTempDirectory("pi-install").toFile()
-        every { AppPaths.LOG_DIR } returns createTempDirectory("run-log").toFile()
-        // SetLanguage 直落 AppLocales，桩掉免得单测碰 AppCompatDelegate
-        mockkObject(AppLocales)
-        every { AppLocales.apply(any()) } just Runs
+        appliedLocales.clear()
+        tempPiDir = createTempDirectory("pi-install").toFile()
+        tempLogDir = createTempDirectory("run-log").toFile()
+        MaaDispatchers.setForTest(io = mainDispatcher, default = mainDispatcher)
+        // VM init 就会去解包，落点必须先指走：AppPaths 在单测里没 init 过，直接注入测试路径避免 JVMTI 重定义
+        AppPaths.setForTest(root = tempPiDir, logDir = tempLogDir)
+        // SetLanguage 直落 AppLocales，直接挂测试记录器免得单测碰 AppCompatDelegate
+        AppLocales.setApplyOverrideForTest { appliedLocales += it }
         Dispatchers.setMain(mainDispatcher)
     }
 
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkObject(MaaDispatchers)
-        unmockkObject(AppPaths)
-        unmockkObject(AppLocales)
+        MaaDispatchers.resetForTest()
+        AppPaths.resetForTest()
+        AppLocales.resetForTest()
+        tempPiDir.deleteRecursively()
+        tempLogDir.deleteRecursively()
     }
 
     private fun readyStore(
@@ -1013,7 +1011,7 @@ class SessionViewModelTest {
         advanceUntilIdle()
         vm.onIntent(SessionIntent.SetLanguage("en"))
         advanceUntilIdle()
-        verify { AppLocales.apply("en") }
+        assertEquals(listOf("en"), appliedLocales)
     }
 
     @Test

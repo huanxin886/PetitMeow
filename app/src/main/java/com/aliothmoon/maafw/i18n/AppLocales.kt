@@ -77,6 +77,18 @@ object AppLocales : LocaleController {
     @Volatile
     private var backupTag: String? = null
 
+    /** 仅单测使用：拦截 [apply] 避免触碰 AppCompatDelegate，消除反复 `mockkObject(AppLocales)` 开销。 */
+    @Volatile
+    private var applyOverrideForTest: ((String?) -> Unit)? = null
+
+    internal fun setApplyOverrideForTest(handler: ((String?) -> Unit)?) {
+        applyOverrideForTest = handler
+    }
+
+    internal fun resetForTest() {
+        applyOverrideForTest = null
+    }
+
     /** Application.onCreate 里最先调：之后渲染的通知、悬浮窗才是应用语言 */
     fun init(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -114,6 +126,10 @@ object AppLocales : LocaleController {
 
     /** null 恢复跟随系统；已启动 Activity 会重建 */
     override fun apply(tag: String?) {
+        applyOverrideForTest?.let {
+            it(tag)
+            return
+        }
         saveBackup(tag.orEmpty())
         // 必须先于 setApplicationLocales：32 及以下 appcompat 把 Application 的 Configuration 当「系统语言」，
         // 跟随系统时就拿它当结果。先换的话它读到的还是上一种语言，切回跟随系统会停在那一种

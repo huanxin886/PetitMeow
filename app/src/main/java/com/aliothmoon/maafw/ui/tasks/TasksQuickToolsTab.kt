@@ -35,7 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -51,8 +54,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.map.IslandMapCanvas
+import com.aliothmoon.maafw.map.IslandMapViewModel
+import com.aliothmoon.maafw.ui.findActivity
+import kotlinx.coroutines.delay
+import org.koin.androidx.compose.koinViewModel
 import com.aliothmoon.maafw.map.IslandMapUiState
 import com.aliothmoon.maafw.map.MapCameraMode
 import com.aliothmoon.maafw.map.MapEditMode
@@ -158,12 +168,13 @@ private fun TasksLogSubTabLabel(runLog: () -> RunLogSnapshot, selected: Boolean)
  */
 @Composable
 internal fun TasksQuickToolsTab(
-    islandMapState: IslandMapUiState,
+    projectReady: Boolean,
+    isLivePollingActive: Boolean,
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
     onOpenMapEditor: () -> Unit,
-    onToggleFloatingMinimap: (Boolean) -> Unit,
+    onToggleFloatingMinimap: (Boolean, String?) -> Unit,
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit = {},
@@ -174,6 +185,29 @@ internal fun TasksQuickToolsTab(
     onOpenBlueprintManager: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 仅在用户实际切入「快捷工具」页签时按需实例化并共享 Activity 级 IslandMapViewModel，彻底避免冷启刷盘与顶层重组
+    val context = LocalContext.current
+    val vmOwner = (context.findActivity() as? ViewModelStoreOwner)
+        ?: checkNotNull(LocalViewModelStoreOwner.current)
+    val islandMapViewModel: IslandMapViewModel = koinViewModel(viewModelStoreOwner = vmOwner)
+    val islandMapState by islandMapViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(islandMapViewModel, projectReady) {
+        islandMapViewModel.ensureLoaded(projectReady = projectReady)
+    }
+    LaunchedEffect(islandMapViewModel, isLivePollingActive) {
+        if (isLivePollingActive) {
+            // 等待编辑器退场转场完成后的 DisposableEffect.onDispose，防止刚开启就被停掉
+            delay(400L)
+            islandMapViewModel.startLivePolling()
+        } else {
+            islandMapViewModel.stopLivePolling()
+        }
+    }
+    DisposableEffect(islandMapViewModel) {
+        onDispose { islandMapViewModel.stopLivePolling() }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -187,7 +221,11 @@ internal fun TasksQuickToolsTab(
             activeVirtualDisplayId = activeVirtualDisplayId,
             isFloatingActive = isFloatingMinimapActive,
             onOpenEditor = onOpenMapEditor,
-            onToggleFloating = onToggleFloatingMinimap,
+            onToggleFloating = { enable ->
+                val targetId = islandMapState.selectedIslandId
+                    ?: islandMapState.islands.firstOrNull()?.islandId
+                onToggleFloatingMinimap(enable, targetId)
+            },
         )
         QuickToolsSpecialGridCard(
             onOpenFishingStats = onOpenFishingStats,

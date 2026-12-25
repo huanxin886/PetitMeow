@@ -14,11 +14,11 @@ class NativeBridgeLibBgrConsumerTest {
     }
 
     @Test
-    fun `default bridge safely stays active true when native library is not loaded`() {
+    fun `default bridge starts false aligned with native and falls back to active true when native library is not loaded`() {
         NativeBridgeLib.setBgrConsumerBridgeForTest(null)
-        assertTrue(NativeBridgeLib.isBgrConsumerActive())
+        assertFalse(NativeBridgeLib.isBgrConsumerActive())
 
-        // JVM 单测环境下 libbridge.so 未加载，不应抛 UnsatisfiedLinkError 且维持默认 true
+        // JVM 单测环境下 libbridge.so 未加载，不应抛 UnsatisfiedLinkError 且触发安全回退为 true
         NativeBridgeLib.setBgrConsumerActive(false)
         assertTrue(NativeBridgeLib.isBgrConsumerActive())
     }

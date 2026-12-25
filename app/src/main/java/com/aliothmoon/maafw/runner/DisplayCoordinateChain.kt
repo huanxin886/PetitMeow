@@ -6,7 +6,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** 与日志组 / 运行组对齐的显示与帧健康稳定错误码 */
@@ -46,47 +45,9 @@ enum class CoordinateSpace(val wire: String) {
     PREVIEW_VIEW("preview"),
 }
 
-/** 触控下发目标：Maa Click 接收缓存图坐标（由框架缩放一次）；直注接收原生坐标 */
-enum class TouchDispatchTarget {
-    MAA_CLICK,
-    DIRECT_NATIVE_INJECT,
-}
-
-data class SpacePoint(
-    val space: CoordinateSpace,
-    val x: Int,
-    val y: Int,
-)
-
 sealed interface CoordinateMappingResult {
     data class Mapped(val space: CoordinateSpace, val x: Int, val y: Int) : CoordinateMappingResult
     data class Rejected(val reason: String) : CoordinateMappingResult
-}
-
-/** 模型输入张量的 letterbox 与可选源 ROI 参数（例如 640×384） */
-data class TensorLetterboxSpec(
-    val tensorWidth: Int,
-    val tensorHeight: Int,
-    val sourceRoi: WindowBoundsRect? = null,
-)
-
-/** 每次触控映射的可审计记录：保留输入空间、预测原生落点、最终发给控制器的点及帧代次 */
-data class TouchDispatchRecord(
-    val inputSpace: CoordinateSpace,
-    val inputX: Int,
-    val inputY: Int,
-    val predictedNativeX: Int,
-    val predictedNativeY: Int,
-    val dispatchedSpace: CoordinateSpace,
-    val dispatchedX: Int,
-    val dispatchedY: Int,
-    val displayGeneration: Long,
-    val frameId: Long,
-)
-
-sealed interface TouchDispatchDecision {
-    data class Allowed(val record: TouchDispatchRecord) : TouchDispatchDecision
-    data class Rejected(val errorCode: String, val reason: String) : TouchDispatchDecision
 }
 
 data class NinePointSample(
@@ -176,177 +137,6 @@ class DisplayCoordinateChain(
         return CoordinateMappingResult.Mapped(CoordinateSpace.CACHED_IMAGE, cx, cy)
     }
 
-    /** 有效窗口局部坐标 -> 原生坐标 */
-    fun windowEffectiveToNative(wx: Int, wy: Int): CoordinateMappingResult {
-        val eff = effectiveNativeRect
-        if (wx !in 0 until eff.width || wy !in 0 until eff.height) {
-            return CoordinateMappingResult.Rejected("OUTSIDE_WINDOW_EFFECTIVE")
-        }
-        return CoordinateMappingResult.Mapped(CoordinateSpace.NATIVE_RAW, eff.left + wx, eff.top + wy)
-    }
-
-    /** 自然方向坐标 -> 当前旋转角下的逻辑屏坐标（与 TouchCoordMapper.naturalToLogical 同公式） */
-    fun naturalToLogical(nx: Int, ny: Int): Pair<Int, Int> {
-        val natW = nativeSize.width
-        val natH = nativeSize.height
-        return when (rotation and 3) {
-            1 -> ny to (natW - 1 - nx)
-            2 -> (natW - 1 - nx) to (natH - 1 - ny)
-            3 -> (natH - 1 - ny) to nx
-            else -> nx to ny
-        }
-    }
-
-    /** 当前旋转角下的逻辑屏坐标 -> 自然方向坐标（严格可逆，误差 0px） */
-    fun logicalToNatural(lx: Int, ly: Int): Pair<Int, Int> {
-        val natW = nativeSize.width
-        val natH = nativeSize.height
-        return when (rotation and 3) {
-            1 -> (natW - 1 - ly) to lx
-            2 -> (natW - 1 - lx) to (natH - 1 - ly)
-            3 -> ly to (natH - 1 - lx)
-            else -> lx to ly
-        }
-    }
-
-    /** 模型张量坐标（例如 640×384）-> 逆变换 letterbox 与 ROI 回到缓存图坐标；黑边区拒绝 */
-    fun tensorToCached(tx: Double, ty: Double, spec: TensorLetterboxSpec): CoordinateMappingResult {
-        if (spec.tensorWidth <= 0 || spec.tensorHeight <= 0 || cachedImageSize.width <= 0 || cachedImageSize.height <= 0) {
-            return CoordinateMappingResult.Rejected("INVALID_TENSOR_DIMENSIONS")
-        }
-        val roi = spec.sourceRoi?.takeIf { it.isValid() }
-            ?: WindowBoundsRect(0, 0, cachedImageSize.width, cachedImageSize.height)
-        val scale = min(spec.tensorWidth.toDouble() / roi.width, spec.tensorHeight.toDouble() / roi.height)
-        val scaledW = roi.width * scale
-        val scaledH = roi.height * scale
-        val padX = (spec.tensorWidth - scaledW) * 0.5
-        val padY = (spec.tensorHeight - scaledH) * 0.5
-
-        if (tx < padX || tx > padX + scaledW || ty < padY || ty > padY + scaledH) {
-            return CoordinateMappingResult.Rejected("OUTSIDE_TENSOR_LETTERBOX")
-        }
-        val cx = (roi.left + (tx - padX) / scale).roundToInt().coerceIn(roi.left, roi.right - 1)
-        val cy = (roi.top + (ty - padY) / scale).roundToInt().coerceIn(roi.top, roi.bottom - 1)
-        return CoordinateMappingResult.Mapped(CoordinateSpace.CACHED_IMAGE, cx, cy)
-    }
-
-    /** 缓存图坐标 -> 模型张量浮点坐标（供往返自检） */
-    fun cachedToTensor(cx: Int, cy: Int, spec: TensorLetterboxSpec): Pair<Double, Double> {
-        val roi = spec.sourceRoi?.takeIf { it.isValid() }
-            ?: WindowBoundsRect(0, 0, cachedImageSize.width, cachedImageSize.height)
-        val scale = min(spec.tensorWidth.toDouble() / roi.width, spec.tensorHeight.toDouble() / roi.height)
-        val scaledW = roi.width * scale
-        val scaledH = roi.height * scale
-        val padX = (spec.tensorWidth - scaledW) * 0.5
-        val padY = (spec.tensorHeight - scaledH) * 0.5
-        return (padX + (cx - roi.left) * scale) to (padY + (cy - roi.top) * scale)
-    }
-
-    /**
-     * 手机预览控件坐标 -> 去掉留白黑边并反变换为原生坐标。
-     * 落在留白黑边或控件外一律拒绝，绝不静默钳成边缘误点。
-     */
-    fun previewToNative(
-        viewX: Double,
-        viewY: Double,
-        previewWidth: Int,
-        previewHeight: Int,
-    ): CoordinateMappingResult {
-        if (previewWidth <= 0 || previewHeight <= 0 || nativeSize.width <= 0 || nativeSize.height <= 0) {
-            return CoordinateMappingResult.Rejected("INVALID_PREVIEW_DIMENSIONS")
-        }
-        val eff = effectiveNativeRect
-        val scale = min(previewWidth.toDouble() / eff.width, previewHeight.toDouble() / eff.height)
-        val drawnW = eff.width * scale
-        val drawnH = eff.height * scale
-        val offsetX = (previewWidth - drawnW) * 0.5
-        val offsetY = (previewHeight - drawnH) * 0.5
-
-        if (viewX < offsetX || viewX >= offsetX + drawnW || viewY < offsetY || viewY >= offsetY + drawnH) {
-            return CoordinateMappingResult.Rejected("OUTSIDE_PREVIEW_CONTENT")
-        }
-        val u = (viewX - offsetX) / drawnW
-        val v = (viewY - offsetY) / drawnH
-        val nx = (eff.left + u * eff.width).roundToInt().coerceIn(eff.left, eff.right - 1)
-        val ny = (eff.top + v * eff.height).roundToInt().coerceIn(eff.top, eff.bottom - 1)
-        return CoordinateMappingResult.Mapped(CoordinateSpace.NATIVE_RAW, nx, ny)
-    }
-
-    /**
-     * 统一触控下发门控与空间转换：
-     * 1. 先核验 displayGeneration（缺代次 `<=0` 或与当前活跃代次不一致直接拒止）；
-     * 2. 拒绝未经逆变换的 MODEL_TENSOR / PREVIEW_VIEW 直接作为点击输入；
-     * 3. 按下发目标输出单一路径坐标：MAA_CLICK 交缓存图坐标避免二次缩放，DIRECT_NATIVE_INJECT 交原生坐标。
-     */
-    fun resolveTouchDispatch(
-        input: SpacePoint,
-        target: TouchDispatchTarget,
-        frameDisplayGeneration: Long,
-        activeDisplayGeneration: Long,
-        frameId: Long,
-    ): TouchDispatchDecision {
-        if (frameDisplayGeneration <= 0L || activeDisplayGeneration <= 0L || frameDisplayGeneration != activeDisplayGeneration) {
-            return TouchDispatchDecision.Rejected(
-                errorCode = DisplayErrorCodes.DISPLAY_GENERATION_STALE,
-                reason = "stale or missing displayGeneration: frame=$frameDisplayGeneration active=$activeDisplayGeneration",
-            )
-        }
-        if (input.space == CoordinateSpace.MODEL_TENSOR || input.space == CoordinateSpace.PREVIEW_VIEW) {
-            return TouchDispatchDecision.Rejected(
-                errorCode = DisplayErrorCodes.TOUCH_MAPPING_UNVERIFIED,
-                reason = "${input.space.wire} coordinates cannot be dispatched directly without inverse transform",
-            )
-        }
-
-        val nativeMapped = when (input.space) {
-            CoordinateSpace.CACHED_IMAGE -> cachedToNative(input.x, input.y)
-            CoordinateSpace.WINDOW_EFFECTIVE -> windowEffectiveToNative(input.x, input.y)
-            CoordinateSpace.NATIVE_RAW -> {
-                val eff = effectiveNativeRect
-                if (input.x !in eff.left until eff.right || input.y !in eff.top until eff.bottom) {
-                    CoordinateMappingResult.Rejected("OUTSIDE_EFFECTIVE_WINDOW")
-                } else {
-                    CoordinateMappingResult.Mapped(CoordinateSpace.NATIVE_RAW, input.x, input.y)
-                }
-            }
-            CoordinateSpace.MODEL_TENSOR, CoordinateSpace.PREVIEW_VIEW -> unreachable()
-        }
-        if (nativeMapped is CoordinateMappingResult.Rejected) {
-            return TouchDispatchDecision.Rejected(DisplayErrorCodes.TOUCH_MAPPING_UNVERIFIED, nativeMapped.reason)
-        }
-        val nativePt = nativeMapped as CoordinateMappingResult.Mapped
-
-        val dispatched = when (target) {
-            TouchDispatchTarget.DIRECT_NATIVE_INJECT -> nativePt
-            TouchDispatchTarget.MAA_CLICK -> {
-                if (input.space == CoordinateSpace.CACHED_IMAGE) {
-                    CoordinateMappingResult.Mapped(CoordinateSpace.CACHED_IMAGE, input.x, input.y)
-                } else {
-                    when (val cached = nativeToCached(nativePt.x, nativePt.y)) {
-                        is CoordinateMappingResult.Mapped -> cached
-                        is CoordinateMappingResult.Rejected ->
-                            return TouchDispatchDecision.Rejected(DisplayErrorCodes.TOUCH_MAPPING_UNVERIFIED, cached.reason)
-                    }
-                }
-            }
-        }
-
-        return TouchDispatchDecision.Allowed(
-            TouchDispatchRecord(
-                inputSpace = input.space,
-                inputX = input.x,
-                inputY = input.y,
-                predictedNativeX = nativePt.x,
-                predictedNativeY = nativePt.y,
-                dispatchedSpace = dispatched.space,
-                dispatchedX = dispatched.x,
-                dispatchedY = dispatched.y,
-                displayGeneration = activeDisplayGeneration,
-                frameId = frameId,
-            ),
-        )
-    }
-
     /** 九宫格九点自动化往返验证：Native -> Cached -> Native 最大误差必须 <= [toleranceNativePx] */
     fun verifyNinePointRoundtrip(toleranceNativePx: Double = 1.0): NinePointVerificationReport {
         val eff = effectiveNativeRect
@@ -380,8 +170,6 @@ class DisplayCoordinateChain(
             samples = samples,
         )
     }
-
-    private fun unreachable(): Nothing = error("unreachable coordinate space branch")
 }
 
 // ── display.json schema（严格对齐文档 I 节 §4，schemaVersion = 1） ──

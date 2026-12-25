@@ -54,11 +54,6 @@ import com.aliothmoon.maafw.runner.StubRunnerScenario
 import com.aliothmoon.maafw.runner.TaskRange
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
-import io.mockk.Runs
-import io.mockk.every
-import io.mockk.just
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -116,25 +111,27 @@ class SessionViewModelForegroundTest {
         translations = emptyMap(),
     )
 
+    private lateinit var tempPiDir: java.io.File
+    private lateinit var tempLogDir: java.io.File
+
     @Before
     fun setUp() {
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.Default } returns mainDispatcher
-        every { MaaDispatchers.IO } returns mainDispatcher
-        mockkObject(AppPaths)
-        every { AppPaths.ROOT } returns createTempDirectory("pi-fg-install").toFile()
-        every { AppPaths.LOG_DIR } returns createTempDirectory("pi-fg-log").toFile()
-        mockkObject(AppLocales)
-        every { AppLocales.apply(any()) } just Runs
+        tempPiDir = createTempDirectory("pi-fg-install").toFile()
+        tempLogDir = createTempDirectory("pi-fg-log").toFile()
+        MaaDispatchers.setForTest(io = mainDispatcher, default = mainDispatcher)
+        AppPaths.setForTest(root = tempPiDir, logDir = tempLogDir)
+        AppLocales.setApplyOverrideForTest { }
         Dispatchers.setMain(mainDispatcher)
     }
 
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkObject(MaaDispatchers)
-        unmockkObject(AppPaths)
-        unmockkObject(AppLocales)
+        MaaDispatchers.resetForTest()
+        AppPaths.resetForTest()
+        AppLocales.resetForTest()
+        tempPiDir.deleteRecursively()
+        tempLogDir.deleteRecursively()
     }
 
     private fun readyStore(

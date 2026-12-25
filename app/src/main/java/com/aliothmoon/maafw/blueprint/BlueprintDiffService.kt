@@ -40,6 +40,20 @@ enum class BlueprintExecutionMode(val wireValue: String) {
     }
 }
 
+/** 影子测试统计汇总的数据来源（真机实测 vs 合成模拟）。 */
+enum class CameraShadowSourceKind {
+    REAL_DEVICE,
+    SYNTHETIC,
+}
+
+/** B3 影子测试单分辨率档位放行门槛校验结果。 */
+data class CameraShadowB3GateEvaluation(
+    val resolutionProfile: String,
+    val passed: Boolean,
+    val failureReasons: List<String>,
+    val sourceKind: CameraShadowSourceKind = CameraShadowSourceKind.REAL_DEVICE,
+)
+
 /** B1/B3 真机视觉标定与影子选格放行门禁状态。 */
 @Serializable
 data class BlueprintCalibrationGateStatus(

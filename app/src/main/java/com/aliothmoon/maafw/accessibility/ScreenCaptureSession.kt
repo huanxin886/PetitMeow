@@ -17,6 +17,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +57,52 @@ object ScreenCaptureSession {
         val seq: Long,
     )
 
+    /** 轻量帧句柄抽象，便于纯 JVM 单测注入伪帧而无需 ByteBuddy 代理 Android `Image`。 */
+    internal interface AcquiredFrameHandle : AutoCloseable {
+        val width: Int
+        val height: Int
+        val buffer: java.nio.ByteBuffer?
+        val rowStride: Int
+        val pixelStride: Int
+    }
+
+    private class AndroidImageFrameHandle(private val image: Image) : AcquiredFrameHandle {
+        private val firstPlane: Image.Plane? = image.planes.firstOrNull()
+        override val width: Int get() = image.width
+        override val height: Int get() = image.height
+        override val buffer: java.nio.ByteBuffer? get() = firstPlane?.buffer
+        override val rowStride: Int get() = firstPlane?.rowStride ?: 0
+        override val pixelStride: Int get() = firstPlane?.pixelStride ?: 0
+        override fun close() = image.close()
+    }
+
+    internal interface CaptureDisplayHandle {
+        fun release()
+    }
+
+    internal interface CaptureReaderHandle {
+        val surface: Surface?
+        fun clearListener()
+        fun setListener(handler: Handler?, onAvailable: () -> Unit)
+        fun close()
+    }
+
+    internal interface CaptureProjectionHandle {
+        val rawProjection: MediaProjection?
+        fun createVirtualDisplay(
+            width: Int,
+            height: Int,
+            densityDpi: Int,
+            surface: Surface?,
+            handler: Handler?,
+        ): CaptureDisplayHandle?
+        fun unregisterAndStop(callback: MediaProjection.Callback)
+    }
+
+    internal interface CaptureThreadHandle {
+        fun quitSafely()
+    }
+
     private val lock = Any()
     /**
      * 轻量提交锁：仅保护帧时间戳/缓存引用与会话代次的原子更新，绝不包裹像素转换或 Android IPC。
@@ -63,13 +110,14 @@ object ScreenCaptureSession {
      */
     private val frameCommitLock = Any()
     private val heldImageLock = Any()
-    private var heldNativeImage: Image? = null
+    private var heldNativeImage: AutoCloseable? = null
     private val pendingConsent = AtomicReference<ConsentToken?>(null)
     private val latestBgrFrame = AtomicReference<CachedBgrFrame?>(null)
     private val bgrFrameSeq = AtomicLong(0L)
     private val captureGeneration = AtomicLong(0L)
     private val defaultClockMs: () -> Long = { SystemClock.elapsedRealtime() }
     internal var imageReaderFactory: (Int, Int, Int, Int) -> ImageReader = ImageReader::newInstance
+    internal var captureReaderFactory: ((Int, Int, Int, Int) -> CaptureReaderHandle)? = null
     internal var nativeFramePusher: (java.nio.ByteBuffer, Int, Int, Int, Int) -> Boolean =
         { buffer, width, height, rowStride, pixelStride ->
             if (CustomControllerNative.loaded && buffer.isDirect) {
@@ -97,14 +145,15 @@ object ScreenCaptureSession {
     @Volatile private var explicitBgrExportEnabled = false
     private val bgrExportWaiters = AtomicInteger(0)
 
-    private var mediaProjection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
-    private var captureThread: HandlerThread? = null
+    private var mediaProjection: CaptureProjectionHandle? = null
+    private var virtualDisplay: CaptureDisplayHandle? = null
+    private var imageReader: CaptureReaderHandle? = null
+    private var captureThread: CaptureThreadHandle? = null
     private var captureHandler: Handler? = null
     private var captureWidth: Int = 0
     private var captureHeight: Int = 0
     private var rotationWatcher: DisplayRotationWatcher? = null
+    private var hasCaptureRunner: Boolean = false
 
     private val _hasConsent = MutableStateFlow(false)
     val hasConsent: StateFlow<Boolean> = _hasConsent.asStateFlow()
@@ -146,7 +195,7 @@ object ScreenCaptureSession {
     fun needsMediaProjectionFgs(): Boolean = hasPermission()
 
     /** 返回当前活跃的 MediaProjection（供钓鱼碰钩声 AudioPlaybackCapture 复用），未启动时返回 null */
-    internal fun activeMediaProjection(): MediaProjection? = synchronized(lock) { mediaProjection }
+    internal fun activeMediaProjection(): MediaProjection? = synchronized(lock) { mediaProjection?.rawProjection }
 
     fun currentSize(): Pair<Int, Int>? = synchronized(lock) {
         if (captureWidth > 0 && captureHeight > 0) captureWidth to captureHeight else null
@@ -211,9 +260,10 @@ object ScreenCaptureSession {
 
             val thread = HandlerThread("petit-mediaprojection").apply { start() }
             val handler = Handler(thread.looper)
-            captureThread = thread
+            captureThread = wrapThread(thread)
             captureHandler = handler
-            mediaProjection = projection
+            hasCaptureRunner = true
+            mediaProjection = wrapProjection(projection)
             projection.registerCallback(projectionCallback, handler)
 
             rebuildVirtualDisplayLocked(width, height, densityDpi)
@@ -239,29 +289,25 @@ object ScreenCaptureSession {
         clearHeldNativeImage()
         virtualDisplay?.release()
         virtualDisplay = null
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { imageReader?.clearListener() }
         imageReader?.close()
         imageReader = null
 
         val projection = mediaProjection ?: return
-        val handler = captureHandler ?: return
+        if (!hasCaptureRunner) return
+        val handler = captureHandler
         val reader = runCatching {
-            imageReaderFactory(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
+            captureReaderFactory?.invoke(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
+                ?: wrapImageReader(
+                    imageReaderFactory(width, height, PixelFormat.RGBA_8888, MAX_IMAGES),
+                    sessionGen,
+                )
         }.onFailure {
             Timber.e(it, "ImageReader.newInstance failed (%dx%d)", width, height)
         }.getOrNull() ?: return
-        reader.setOnImageAvailableListener({ r -> onImageAvailable(r, sessionGen) }, handler)
+        reader.setListener(handler) {}
         val display = runCatching {
-            projection.createVirtualDisplay(
-                "PetitMeowCapture",
-                width,
-                height,
-                densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.surface,
-                null,
-                handler,
-            )
+            projection.createVirtualDisplay(width, height, densityDpi, reader.surface, handler)
         }.onFailure {
             Timber.e(it, "createVirtualDisplay failed (%dx%d)", width, height)
         }.getOrNull()
@@ -273,7 +319,7 @@ object ScreenCaptureSession {
             captureHeight = height
             Timber.i("ScreenCaptureSession started: %dx%d dpi=%d", width, height, densityDpi)
         } else {
-            runCatching { reader.setOnImageAvailableListener(null, null) }
+            runCatching { reader.clearListener() }
             runCatching { reader.close() }
         }
     }
@@ -312,7 +358,7 @@ object ScreenCaptureSession {
 
     internal fun handleDisplaySizeChanged(width: Int, height: Int, densityDpi: Int) {
         synchronized(lock) {
-            if (mediaProjection == null || captureHandler == null || !_capturing.value) return
+            if (mediaProjection == null || !hasCaptureRunner || !_capturing.value) return
             if (captureWidth == width && captureHeight == height) return
             Timber.i(
                 "ScreenCaptureSession display size changed: %dx%d -> %dx%d dpi=%d",
@@ -348,16 +394,21 @@ object ScreenCaptureSession {
         acquired: Image,
         sessionGen: Long,
         clockMs: () -> Long = defaultClockMs,
+    ) = processAcquiredFrame(AndroidImageFrameHandle(acquired), sessionGen, clockMs)
+
+    internal fun processAcquiredFrame(
+        acquired: AcquiredFrameHandle,
+        sessionGen: Long,
+        clockMs: () -> Long = defaultClockMs,
     ) {
-        var imageToClose: Image? = acquired
+        var imageToClose: AutoCloseable? = acquired
         try {
             if (captureGeneration.get() != sessionGen) return
-            val plane = acquired.planes.firstOrNull() ?: return
-            val buffer = plane.buffer ?: return
+            val buffer = acquired.buffer ?: return
             val width = acquired.width
             val height = acquired.height
-            val rowStride = plane.rowStride
-            val pixelStride = plane.pixelStride
+            val rowStride = acquired.rowStride
+            val pixelStride = acquired.pixelStride
             if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride < 3) return
 
             // Kotlin 侧按需抓拍导出仅在显式开启时执行；此时 acquired 尚未交给 heldNativeImage，独占访问安全
@@ -442,15 +493,15 @@ object ScreenCaptureSession {
         rotationWatcher = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { imageReader?.clearListener() }
         runCatching { imageReader?.close() }
         imageReader = null
-        runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
-        runCatching { mediaProjection?.stop() }
+        runCatching { mediaProjection?.unregisterAndStop(projectionCallback) }
         mediaProjection = null
         runCatching { captureThread?.quitSafely() }
         captureThread = null
         captureHandler = null
+        hasCaptureRunner = false
         captureWidth = 0
         captureHeight = 0
         if (clearConsent) {
@@ -495,11 +546,34 @@ object ScreenCaptureSession {
         width: Int,
         height: Int,
     ) {
+        installActiveHandlesForTest(
+            projection = wrapProjection(projection),
+            display = wrapDisplay(display),
+            reader = wrapImageReader(reader, captureGeneration.get()),
+            handler = handler,
+            thread = thread?.let(::wrapThread),
+            watcher = watcher,
+            width = width,
+            height = height,
+        )
+    }
+
+    internal fun installActiveHandlesForTest(
+        projection: CaptureProjectionHandle,
+        display: CaptureDisplayHandle,
+        reader: CaptureReaderHandle,
+        handler: Handler? = null,
+        thread: CaptureThreadHandle? = null,
+        watcher: DisplayRotationWatcher? = null,
+        width: Int,
+        height: Int,
+    ) {
         synchronized(lock) {
             mediaProjection = projection
             virtualDisplay = display
             imageReader = reader
             captureHandler = handler
+            hasCaptureRunner = true
             captureThread = thread
             rotationWatcher = watcher
             captureWidth = width
@@ -509,11 +583,58 @@ object ScreenCaptureSession {
         }
     }
 
+    private fun wrapDisplay(display: VirtualDisplay): CaptureDisplayHandle = object : CaptureDisplayHandle {
+        override fun release() = display.release()
+    }
+
+    private fun wrapImageReader(reader: ImageReader, sessionGen: Long): CaptureReaderHandle =
+        object : CaptureReaderHandle {
+            override val surface: Surface? get() = reader.surface
+            override fun clearListener() = reader.setOnImageAvailableListener(null, null)
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) {
+                reader.setOnImageAvailableListener({ r -> onImageAvailable(r, sessionGen) }, handler)
+            }
+            override fun close() = reader.close()
+        }
+
+    private fun wrapProjection(projection: MediaProjection): CaptureProjectionHandle =
+        object : CaptureProjectionHandle {
+            override val rawProjection: MediaProjection = projection
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): CaptureDisplayHandle? = projection.createVirtualDisplay(
+                "PetitMeowCapture",
+                width,
+                height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surface,
+                null,
+                handler,
+            )?.let(::wrapDisplay)
+
+            override fun unregisterAndStop(callback: MediaProjection.Callback) {
+                runCatching { projection.unregisterCallback(callback) }
+                projection.stop()
+            }
+        }
+
+    private fun wrapThread(thread: HandlerThread): CaptureThreadHandle = object : CaptureThreadHandle {
+        override fun quitSafely() {
+            thread.quitSafely()
+        }
+    }
+
     internal fun currentCaptureGenerationForTest(): Long = captureGeneration.get()
 
     internal fun resetFrameStateForTest() {
         synchronized(lock) {
             imageReaderFactory = ImageReader::newInstance
+            captureReaderFactory = null
             releaseLocked(clearConsent = true)
             nativeFramePusher = { buffer, width, height, rowStride, pixelStride ->
                 if (CustomControllerNative.loaded && buffer.isDirect) {

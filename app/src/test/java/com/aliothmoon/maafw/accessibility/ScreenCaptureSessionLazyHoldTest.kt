@@ -1,12 +1,8 @@
 package com.aliothmoon.maafw.accessibility
 
-import android.media.Image
-import android.media.ImageReader
 import android.media.projection.MediaProjection
-import android.hardware.display.VirtualDisplay
 import android.os.Handler
-import io.mockk.every
-import io.mockk.mockk
+import android.view.Surface
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,7 +12,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 /**
- * L0-1 无障碍模式 [ScreenCaptureSession] 惰性持有最新 [Image] 单测：
+ * L0-1 无障碍模式 [ScreenCaptureSession] 惰性持有最新 [Image] 单测（纯 Kotlin 轻量伪对象，零 ByteBuddy 代理开销）：
  * - 连续帧到达时立即 close 被替换的旧 Image，防止 ImageReader 缓冲池耗尽；
  * - stopCapture 严格先清 native 惰性指针，再关闭当前持有的 Image，最后关闭 ImageReader；
  * - 过期 sessionGen 迟到帧与 native 未加载帧立即 close 且绝不推入 native。
@@ -33,22 +29,19 @@ class ScreenCaptureSessionLazyHoldTest {
         ScreenCaptureSession.resetFrameStateForTest()
     }
 
-    private fun fakeImage(
+    private fun fakeFrame(
         id: Int,
         direct: Boolean = true,
         onClose: (Int) -> Unit = {},
-    ): Image {
+    ): ScreenCaptureSession.AcquiredFrameHandle {
         val buf = if (direct) ByteBuffer.allocateDirect(4 * 4 * 4) else ByteBuffer.allocate(4 * 4 * 4)
-        val plane = mockk<Image.Plane> {
-            every { buffer } returns buf
-            every { rowStride } returns 16
-            every { pixelStride } returns 4
-        }
-        return mockk<Image> {
-            every { width } returns 4
-            every { height } returns 4
-            every { planes } returns arrayOf(plane)
-            every { close() } answers { onClose(id) }
+        return object : ScreenCaptureSession.AcquiredFrameHandle {
+            override val width: Int = 4
+            override val height: Int = 4
+            override val buffer: ByteBuffer = buf
+            override val rowStride: Int = 16
+            override val pixelStride: Int = 4
+            override fun close() = onClose(id)
         }
     }
 
@@ -64,8 +57,8 @@ class ScreenCaptureSessionLazyHoldTest {
 
         val gen = ScreenCaptureSession.currentCaptureGenerationForTest()
         for (id in 1..10) {
-            ScreenCaptureSession.processAcquiredImage(
-                acquired = fakeImage(id) { closedIds += it },
+            ScreenCaptureSession.processAcquiredFrame(
+                acquired = fakeFrame(id) { closedIds += it },
                 sessionGen = gen,
                 clockMs = { id * 16L },
             )
@@ -83,18 +76,33 @@ class ScreenCaptureSessionLazyHoldTest {
     @Test
     fun `stopCapture 严格按序先清 native 惰性指针、再关闭持有 Image、最后关闭 ImageReader`() {
         val order = mutableListOf<String>()
-        val projection = mockk<MediaProjection>(relaxed = true)
-        val display = mockk<VirtualDisplay>(relaxed = true)
-        val reader = mockk<ImageReader>(relaxed = true) {
-            every { close() } answers { order += "reader_close" }
+        val projection = object : ScreenCaptureSession.CaptureProjectionHandle {
+            override val rawProjection: MediaProjection? = null
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): ScreenCaptureSession.CaptureDisplayHandle? = null
+            override fun unregisterAndStop(callback: MediaProjection.Callback) = Unit
         }
-        val handler = mockk<Handler>(relaxed = true)
+        val display = object : ScreenCaptureSession.CaptureDisplayHandle {
+            override fun release() = Unit
+        }
+        val reader = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() {
+                order += "reader_close"
+            }
+        }
 
-        ScreenCaptureSession.installActiveSessionForTest(
+        ScreenCaptureSession.installActiveHandlesForTest(
             projection = projection,
             display = display,
             reader = reader,
-            handler = handler,
             width = 4,
             height = 4,
         )
@@ -102,8 +110,8 @@ class ScreenCaptureSessionLazyHoldTest {
         ScreenCaptureSession.nativeFrameClearer = { order += "native_clear" }
 
         val gen = ScreenCaptureSession.currentCaptureGenerationForTest()
-        ScreenCaptureSession.processAcquiredImage(
-            acquired = fakeImage(1) { order += "image_close" },
+        ScreenCaptureSession.processAcquiredFrame(
+            acquired = fakeFrame(1) { order += "image_close" },
             sessionGen = gen,
             clockMs = { 100L },
         )
@@ -125,8 +133,8 @@ class ScreenCaptureSessionLazyHoldTest {
 
         val gen = ScreenCaptureSession.currentCaptureGenerationForTest()
         // 1. nativeFramePusher 返回 false 时立即关闭
-        ScreenCaptureSession.processAcquiredImage(
-            acquired = fakeImage(1) { closedIds += it },
+        ScreenCaptureSession.processAcquiredFrame(
+            acquired = fakeFrame(1) { closedIds += it },
             sessionGen = gen,
             clockMs = { 10L },
         )
@@ -134,8 +142,8 @@ class ScreenCaptureSessionLazyHoldTest {
         assertEquals(listOf(1), closedIds)
 
         // 2. 过期 sessionGen 迟到帧不调用 pusher 且立即关闭
-        ScreenCaptureSession.processAcquiredImage(
-            acquired = fakeImage(2) { closedIds += it },
+        ScreenCaptureSession.processAcquiredFrame(
+            acquired = fakeFrame(2) { closedIds += it },
             sessionGen = gen - 1L,
             clockMs = { 20L },
         )
@@ -153,8 +161,8 @@ class ScreenCaptureSessionLazyHoldTest {
 
         val gen = ScreenCaptureSession.currentCaptureGenerationForTest()
         // 第 1 帧成功登记为 heldNativeImage
-        ScreenCaptureSession.processAcquiredImage(
-            acquired = fakeImage(1) { closedIds += it },
+        ScreenCaptureSession.processAcquiredFrame(
+            acquired = fakeFrame(1) { closedIds += it },
             sessionGen = gen,
             clockMs = { 10L },
         )
@@ -162,8 +170,8 @@ class ScreenCaptureSessionLazyHoldTest {
 
         // 第 2 帧被 native 校验拒绝返回 false：必须立即关掉第 2 帧、绝不能关掉仍在 native 指针中的第 1 帧
         allowNext = false
-        ScreenCaptureSession.processAcquiredImage(
-            acquired = fakeImage(2) { closedIds += it },
+        ScreenCaptureSession.processAcquiredFrame(
+            acquired = fakeFrame(2) { closedIds += it },
             sessionGen = gen,
             clockMs = { 26L },
         )
