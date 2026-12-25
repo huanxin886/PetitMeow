@@ -27,6 +27,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
+#include "../src/tasks/fishing/patrol/patrol_internal.hpp"
 
 namespace petit::detail {
 using BobberDetectHookFn =
@@ -37,30 +38,6 @@ std::tuple<double, double, int> get_reticle_aim_calib_for_test();
 int get_flick_overshoots_for_test();
 bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame);
 
-struct PatrolGroundMotionEval {
-    bool had_cam_yaw = false;
-    double curved_prog_px = 0.0;
-    bool genuine_fwd_scroll = false;
-    bool curved_moving = false;
-    bool confirmed_fwd_this_step = false;
-    bool land_stationary = false;
-    bool pure_horiz_yaw_stall = false;
-};
-PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
-                                                     bool land_ok,
-                                                     double land_mad,
-                                                     double land_shift,
-                                                     double mot,
-                                                     double sdx,
-                                                     double sdy,
-                                                     double window_yaw_dx,
-                                                     double deg_per_px) noexcept;
-std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
-std::optional<FishShadow> update_river_fish_confirm_streak(int& streak,
-                                                           std::optional<Point>& last_pt,
-                                                           const std::vector<FishShadow>& fishes,
-                                                           double scale,
-                                                           double max_dist_720 = 160.0);
 std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr,
                                                              const ImageView& cur_bgr,
                                                              OceanSide side);
@@ -3865,6 +3842,44 @@ PETIT_TEST(L0_3_FixedPeriodAimCapAndNoUnconditionalPatrolOcr) {
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(ocr.modal_roi_calls, 0);
     }
+}
+
+PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
+    using namespace petit::patrol_internal;
+
+    // 1. 远缘（>285px）或大偏角（>58°）ONNX 单帧候选走移动 2 帧确认；近距正前鱼及越界补抛保持零延迟瞬锁。
+    EXPECT_TRUE(should_require_moving_2frame_fish_confirm(true, false, 310.0, 20.0));
+    EXPECT_TRUE(should_require_moving_2frame_fish_confirm(true, false, 220.0, 72.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(true, false, 240.0, 35.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(true, true, 330.0, 75.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(false, false, 330.0, 75.0));
+
+    // 2. 正常钓获/取消回空闲 HUD 在 120s 内免冗余压俯视；非空闲、异常拒抛或超 120s 仍执行保底压俯视。
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, true, 150.0, 50.0));
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Missed, true, 150.0, 50.0));
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::OutOfRange, true, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, false, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::CastRejected, true, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, true, 180.0, 50.0));
+
+    // 3. 开局已置身开阔海岸时直跳过手机大地图；码头木板/内陆低海/冬雪误海冲突一律保留大地图挂载。
+    petit::CoastalSceneSegment open_coast{};
+    open_coast.ocean.ocean_ratio = 0.35;
+    open_coast.raw_deep_ocean_ratio = 0.30;
+    open_coast.beach_sand_ratio = 0.28;
+    open_coast.pier_ratio = 0.0;
+    petit::PierObstacleState clean_pier{};
+    EXPECT_TRUE(is_startup_already_open_coast(open_coast, clean_pier, /*land_conflict=*/false));
+    EXPECT_FALSE(is_startup_already_open_coast(open_coast, clean_pier, /*land_conflict=*/true));
+
+    petit::PierObstacleState on_dock{};
+    on_dock.under_feet_px = 3500;
+    on_dock.near_feet_px = 9000;
+    EXPECT_FALSE(is_startup_already_open_coast(open_coast, on_dock, /*land_conflict=*/false));
+
+    petit::CoastalSceneSegment inland = open_coast;
+    inland.beach_sand_ratio = 0.02;
+    EXPECT_FALSE(is_startup_already_open_coast(inland, clean_pier, /*land_conflict=*/false));
 }
 
 int main() {

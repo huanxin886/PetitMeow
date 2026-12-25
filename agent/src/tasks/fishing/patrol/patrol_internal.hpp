@@ -166,6 +166,36 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
                                       double cycle_t0, double start_t, bool emit_periodic = false);
 
 // 选鱼/靠鱼/尝试抛竿
+// 海岸远缘（>285px）或大偏角（>58°）单帧 ONNX 候选强制走「不断疾跑的移动 2 帧确认」，
+// 过滤冬日雪岸/浪花反光 1 帧假影追空与 83° 偏航，同时保留近距高置信真鱼零延迟停步。
+[[nodiscard]] inline bool should_require_moving_2frame_fish_confirm(
+    bool from_onnx, bool retrying_route_recast, double dist_720, double abs_bearing_deg) noexcept {
+    return from_onnx && !retrying_route_recast && (dist_720 > 285.0 || abs_bearing_deg > 58.0);
+}
+
+// 水平转镜与正常抛竿/取消绝不改变相机俯仰角：空闲 HUD 确认后 120s 内跳过冗余 lock_top_down_pitch，
+// 消除钓获与取消后 1.5–2.5s 断疾跑卡顿（异常/非空闲仍强制保底压俯视）。
+[[nodiscard]] inline bool should_skip_post_attempt_pitch_relock(
+    FishAttemptResult f_res, bool post_idle_ok, double now_s, double last_pitch_t) noexcept {
+    const bool normal_attempt =
+        (f_res == FishAttemptResult::Caught ||
+         f_res == FishAttemptResult::Missed ||
+         f_res == FishAttemptResult::OutOfRange);
+    return normal_attempt && post_idle_ok && last_pitch_t > 0.0 && (now_s - last_pitch_t) < 120.0;
+}
+
+// 开局出生点已明确置身开阔海岸（非内陆、非木码头、无冬雪误海冲突）时，跳过 27s 手机大地图挂载直入纯视觉巡海。
+[[nodiscard]] inline bool is_startup_already_open_coast(
+    const CoastalSceneSegment& scene, const PierObstacleState& pier, bool land_conflict) noexcept {
+    return !land_conflict &&
+           scene.ocean.ocean_ratio >= 0.14 &&
+           scene.raw_deep_ocean_ratio >= 0.10 &&
+           scene.beach_sand_ratio >= 0.08 &&
+           scene.pier_ratio < 0.04 &&
+           pier.under_feet_px < 1200 &&
+           pier.near_feet_px < 6000;
+}
+
 const FishShadow* find_nearest_fish_shadow(const std::vector<FishShadow>& fishes, double ref_x, double ref_y,
                                            double max_dist_px = 1e18,
                                            std::optional<bool> require_gold = std::nullopt) noexcept;
