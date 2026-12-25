@@ -2690,3 +2690,161 @@ PETIT_TEST(WoodcuttingNoTreeStepBudgetPr829) {
     }
     EXPECT_TRUE(saw_no_tree_stop);
 }
+
+PETIT_TEST(IslandCacheZlibHuffmanAndTruncatedStoredHardening) {
+    auto make_bin_packet = [](const char magic[4],
+                              std::uint16_t flags,
+                              std::uint32_t w,
+                              std::uint32_t h,
+                              std::uint32_t extra_u32,
+                              const std::vector<std::uint8_t>& payload) {
+        std::vector<std::uint8_t> out;
+        out.reserve(24u + payload.size());
+        auto put16 = [&](std::uint16_t v) {
+            out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+        };
+        auto put32 = [&](std::uint32_t v) {
+            out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+        };
+        out.insert(out.end(), magic, magic + 4);
+        put16(nav::kGridBinVersion);
+        put16(flags);
+        put32(w);
+        put32(h);
+        put32(extra_u32);
+        put32(static_cast<std::uint32_t>(payload.size()));
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    };
+
+    auto make_stored_zlib = [](const std::vector<std::uint8_t>& raw) {
+        std::vector<std::uint8_t> z;
+        z.push_back(0x78u);
+        z.push_back(0x01u);
+        z.push_back(0x01u); // BFINAL=1, BTYPE=00 (stored)
+        const auto len = static_cast<std::uint16_t>(raw.size());
+        const auto nlen = static_cast<std::uint16_t>(~len);
+        z.push_back(static_cast<std::uint8_t>(len & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>((len >> 8) & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>(nlen & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>((nlen >> 8) & 0xFFu));
+        z.insert(z.end(), raw.begin(), raw.end());
+        std::uint32_t s1 = 1u;
+        std::uint32_t s2 = 0u;
+        for (std::uint8_t b : raw) {
+            s1 = (s1 + b) % 65521u;
+            s2 = (s2 + s1) % 65521u;
+        }
+        const std::uint32_t adler = (s2 << 16) | s1;
+        z.push_back(static_cast<std::uint8_t>((adler >> 24) & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>((adler >> 16) & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>((adler >> 8) & 0xFFu));
+        z.push_back(static_cast<std::uint8_t>(adler & 0xFFu));
+        return z;
+    };
+
+    const float tile_px = 32.0f;
+    std::uint32_t tile_bits = 0u;
+    std::memcpy(&tile_bits, &tile_px, sizeof(tile_bits));
+
+    // 1. 标准 Fixed Huffman DEFLATE (BTYPE=01) 解压：grid.bin / elevation.bin / soft_cost.bin。
+    const std::vector<std::uint8_t> huff_grid_payload = {
+        0x78, 0xda, 0x63, 0x60, 0x64, 0x62, 0x66, 0x61, 0x65, 0x63, 0x67,
+        0x00, 0x02, 0x46, 0x20, 0x00, 0x00, 0x01, 0x4e, 0x00, 0x21,
+    };
+    EXPECT_EQ(static_cast<int>((huff_grid_payload[2] >> 1) & 0x03u), 1);
+    const auto huff_grid_pkt = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 4, 4, tile_bits, huff_grid_payload);
+    const auto dec_grid = nav::decode_grid_bin(huff_grid_pkt.data(), huff_grid_pkt.size());
+    EXPECT_TRUE(dec_grid.ok());
+    const std::vector<std::uint8_t> expected_grid = {
+        0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 1, 1, 1, 1,
+    };
+    EXPECT_EQ(dec_grid.value.cells, expected_grid);
+
+    const std::vector<std::uint8_t> huff_elev_payload = {
+        0x78, 0xda, 0x63, 0x60, 0x64, 0x62, 0x06, 0x22, 0x06, 0x26, 0x20,
+        0x60, 0x66, 0x66, 0x64, 0x00, 0x00, 0x00, 0xed, 0x00, 0x1c,
+    };
+    const auto huff_elev_pkt = make_bin_packet("PMEL", nav::kGridBinFlagZlib, 4, 4, 0u, huff_elev_payload);
+    const auto dec_elev = nav::decode_grid_elevation_bin(huff_elev_pkt.data(), huff_elev_pkt.size(), 4, 4);
+    EXPECT_TRUE(dec_elev.ok());
+    const std::vector<std::uint8_t> expected_elev = {
+        0, 1, 2, 3, 1, 2, 3, 0, 2, 2, 2, 2, 3, 3, 1, 0,
+    };
+    EXPECT_EQ(dec_elev.value, expected_elev);
+
+    const std::vector<std::uint8_t> huff_sc_payload = {
+        0x78, 0xda, 0x63, 0x60, 0x00, 0x81, 0x03, 0xf6, 0x0c, 0x0c, 0x02, 0x0e,
+        0x0c, 0x0c, 0x05, 0x0e, 0x0c, 0x24, 0xf2, 0x01, 0xf1, 0xbc, 0x07, 0xfd,
+    };
+    const auto huff_sc_pkt = make_bin_packet("PMSC", nav::kGridBinFlagZlib, 4, 4, 0u, huff_sc_payload);
+    const auto dec_sc = nav::decode_grid_soft_cost_bin(huff_sc_pkt.data(), huff_sc_pkt.size(), 4, 4);
+    EXPECT_TRUE(dec_sc.ok());
+    EXPECT_EQ(dec_sc.value.size(), std::size_t{16});
+    EXPECT_NEAR(dec_sc.value[0], 0.0f, 1e-6);
+    EXPECT_NEAR(dec_sc.value[1], 1.5f, 1e-6);
+    EXPECT_NEAR(dec_sc.value[2], 2.25f, 1e-6);
+    EXPECT_NEAR(dec_sc.value[3], 3.75f, 1e-6);
+    EXPECT_NEAR(dec_sc.value[15], 3.75f, 1e-6);
+
+    // 2. 标准 Dynamic Huffman DEFLATE (BTYPE=10) 16x16 grid.bin 解压。
+    const std::vector<std::uint8_t> dyn_huff_payload = {
+        0x78, 0xda, 0x1d, 0x8f, 0xc7, 0x01, 0xc0, 0x30, 0x0c, 0x02, 0x11, 0x6d, 0xff, 0x91, 0x83, 0xf3,
+        0x52, 0xb1, 0x38, 0x30, 0xdd, 0x83, 0xe5, 0x63, 0x4a, 0xf0, 0x2a, 0x01, 0x6b, 0x42, 0xc9, 0x70,
+        0x0b, 0xd1, 0xd0, 0x8e, 0x8a, 0x5d, 0xf0, 0xa8, 0xb0, 0x01, 0xa2, 0x9d, 0x92, 0xa6, 0xa5, 0x6c,
+        0x75, 0x69, 0x34, 0xe5, 0x58, 0xec, 0xee, 0x6f, 0xa8, 0x43, 0x1e, 0x03, 0x15, 0xb5, 0x39, 0x9e,
+        0xc5, 0x46, 0x22, 0x48, 0x5a, 0xaf, 0x62, 0xba, 0x1e, 0xf9, 0x14, 0xde, 0xfb, 0xf5, 0xf4, 0xd8,
+        0xd3, 0x67, 0xcc, 0x05, 0xcb, 0x30, 0xfe, 0xbb, 0x85, 0x4a, 0xa2, 0xd8, 0xa3, 0x6e, 0x37, 0x77,
+        0xe1, 0xfc, 0x12, 0x66, 0x74, 0x6d, 0x5a, 0x35, 0xee, 0x7d, 0xc4, 0x59, 0xba, 0x8d, 0x42, 0x53,
+        0xf3, 0x51, 0xe7, 0xb7, 0x2d, 0xae, 0xcf, 0x7f, 0xba, 0x17, 0xe1, 0x03, 0x7e, 0x08, 0x03, 0x00,
+    };
+    EXPECT_EQ(static_cast<int>((dyn_huff_payload[2] >> 1) & 0x03u), 2);
+    std::vector<std::uint8_t> expected_dyn(256u, 0u);
+    std::uint32_t lcg = 1337u;
+    for (std::size_t i = 0; i < expected_dyn.size(); ++i) {
+        lcg = (lcg * 1103515245u + 12345u) & 0x7FFFFFFFu;
+        expected_dyn[i] = static_cast<std::uint8_t>((lcg >> 16) % 7u);
+    }
+    const auto dyn_pkt = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 16, 16, tile_bits, dyn_huff_payload);
+    const auto dec_dyn = nav::decode_grid_bin(dyn_pkt.data(), dyn_pkt.size());
+    EXPECT_TRUE(dec_dyn.ok());
+    EXPECT_EQ(dec_dyn.value.cells, expected_dyn);
+
+    // 3. 短载荷合法 stored zlib（仅 4 字节但头声明 4x4=16/64 字节）：必须强校验失败，绝不堆越界读。
+    const auto short_stored = make_stored_zlib({1, 2, 3, 4});
+    const auto short_grid_pkt = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 4, 4, tile_bits, short_stored);
+    const auto short_elev_pkt = make_bin_packet("PMEL", nav::kGridBinFlagZlib, 4, 4, 0u, short_stored);
+    const auto short_sc_pkt = make_bin_packet("PMSC", nav::kGridBinFlagZlib, 4, 4, 0u, short_stored);
+    EXPECT_FALSE(nav::decode_grid_bin(short_grid_pkt.data(), short_grid_pkt.size()).ok());
+    EXPECT_FALSE(nav::decode_grid_elevation_bin(short_elev_pkt.data(), short_elev_pkt.size(), 4, 4).ok());
+    EXPECT_FALSE(nav::decode_grid_soft_cost_bin(short_sc_pkt.data(), short_sc_pkt.size(), 4, 4).ok());
+
+    // 4. 短载荷合法 Huffman zlib（仅 4 字节但头声明 4x4=16/64 字节）：同样必须拒绝。
+    const std::vector<std::uint8_t> short_huff = {
+        0x78, 0xda, 0x63, 0x64, 0x62, 0x66, 0x01, 0x00, 0x00, 0x18, 0x00, 0x0b,
+    };
+    const auto short_huff_grid = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 4, 4, tile_bits, short_huff);
+    const auto short_huff_elev = make_bin_packet("PMEL", nav::kGridBinFlagZlib, 4, 4, 0u, short_huff);
+    const auto short_huff_sc = make_bin_packet("PMSC", nav::kGridBinFlagZlib, 4, 4, 0u, short_huff);
+    EXPECT_FALSE(nav::decode_grid_bin(short_huff_grid.data(), short_huff_grid.size()).ok());
+    EXPECT_FALSE(nav::decode_grid_elevation_bin(short_huff_elev.data(), short_huff_elev.size(), 4, 4).ok());
+    EXPECT_FALSE(nav::decode_grid_soft_cost_bin(short_huff_sc.data(), short_huff_sc.size(), 4, 4).ok());
+
+    // 5. 截断的 stored zlib（半块/缺失 Adler-32）与超长 stored zlib（20 字节 > 期望 16 字节）均须拒绝。
+    auto trunc_stored = make_stored_zlib(expected_grid);
+    trunc_stored.resize(trunc_stored.size() - 6u);
+    const auto trunc_grid_pkt = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 4, 4, tile_bits, trunc_stored);
+    const auto trunc_sc_pkt = make_bin_packet("PMSC", nav::kGridBinFlagZlib, 4, 4, 0u, trunc_stored);
+    EXPECT_FALSE(nav::decode_grid_bin(trunc_grid_pkt.data(), trunc_grid_pkt.size()).ok());
+    EXPECT_FALSE(nav::decode_grid_soft_cost_bin(trunc_sc_pkt.data(), trunc_sc_pkt.size(), 4, 4).ok());
+
+    const auto over_stored = make_stored_zlib(std::vector<std::uint8_t>(20u, 1u));
+    const auto over_grid_pkt = make_bin_packet("PMGD", nav::kGridBinFlagZlib, 4, 4, tile_bits, over_stored);
+    const auto over_elev_pkt = make_bin_packet("PMEL", nav::kGridBinFlagZlib, 4, 4, 0u, over_stored);
+    EXPECT_FALSE(nav::decode_grid_bin(over_grid_pkt.data(), over_grid_pkt.size()).ok());
+    EXPECT_FALSE(nav::decode_grid_elevation_bin(over_elev_pkt.data(), over_elev_pkt.size(), 4, 4).ok());
+}

@@ -140,14 +140,15 @@ target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122401)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_common PUBLIC PETIT_DEBUG_LOG=1)
 endif()
-# Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
+# Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，并以 PUBLIC 传递给 petit_tasks（如 island_cache.cpp），
+# 否则由 png_loader 内置 RFC 1950/1951 DEFLATE 解压兜底。
 if (ANDROID)
-    target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+    target_compile_definitions(petit_common PUBLIC PETIT_HAS_ZLIB=1)
     target_link_libraries(petit_common PUBLIC z)
 else()
     find_package(ZLIB QUIET)
     if (ZLIB_FOUND)
-        target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+        target_compile_definitions(petit_common PUBLIC PETIT_HAS_ZLIB=1)
         target_link_libraries(petit_common PUBLIC ZLIB::ZLIB)
     endif()
 endif()

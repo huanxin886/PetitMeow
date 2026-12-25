@@ -418,9 +418,8 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         telem.load_ms = total_load_ms;
         telem.session_ms = session_ms;
         telem.reused = false;
-        const auto emitter = ModelDiagnostics::instance().emitter_copy();
-        ModelDiagnostics::emit_ep_summary(emitter, desc.name, cfg_snap.inference_ep, actual_ep,
-                                          target_threads, variant.filename, &telem);
+        ModelDiagnostics::instance().emit_ep_summary(desc.name, cfg_snap.inference_ep, actual_ep,
+                                                     target_threads, variant.filename, &telem);
         const common::LogLevel log_lvl = st.fell_back ? common::LogLevel::Warn : common::LogLevel::Info;
         if (common::is_log_enabled(log_lvl)) {
             std::string log_msg = "模型加载完成: " + std::string(desc.name) + " (" + variant.filename + ") prec=" +
@@ -430,7 +429,7 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             if (st.fell_back && !st.fallback_reason.empty()) {
                 log_msg += " fallback=" + st.fallback_reason;
             }
-            ModelDiagnostics::emit_log_with_emitter(emitter, log_lvl, log_msg);
+            ModelDiagnostics::instance().emit_log(log_lvl, log_msg);
         }
         return true;
     };

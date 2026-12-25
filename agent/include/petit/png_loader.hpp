@@ -18,4 +18,9 @@ Result<Image> decode_png_bytes(const std::uint8_t* data, std::size_t size);
 // 仅校验当前编译是否链接了系统 zlib（未链接时自动走内置 RFC 1950/1951 DEFLATE 解压器）。
 bool png_uses_system_zlib();
 
+// 通用 RFC 1950 zlib / RFC 1951 DEFLATE 解压（启用 PETIT_HAS_ZLIB 时走系统 libz，否则走内置完整 Huffman 解压器）。
+Result<std::vector<std::uint8_t>> zlib_decompress_rfc1950(const std::uint8_t* src,
+                                                          std::size_t src_len,
+                                                          std::size_t expected_size);
+
 } // namespace petit

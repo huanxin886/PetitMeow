@@ -33,13 +33,13 @@ FrameStamp parse_frame_stamp_json(std::string_view json) {
     FrameStamp stamp{};
     stamp.protocol_version = static_cast<std::uint32_t>(version);
     if (const JsonValue* g = obj->find("generation"); g && g->is_number()) {
-        stamp.generation = g->as_int(-1);
+        stamp.generation = g->as_int64(-1);
     }
     if (const JsonValue* m = obj->find("monotonic_ns"); m && m->is_number()) {
-        stamp.monotonic_ns = m->as_int(-1);
+        stamp.monotonic_ns = m->as_int64(-1);
     }
     if (const JsonValue* s = obj->find("frame_seq"); s && s->is_number()) {
-        stamp.frame_seq = s->as_int(-1);
+        stamp.frame_seq = s->as_int64(-1);
     }
     if (const JsonValue* b = obj->find("blank_seeded"); b && b->is_bool()) {
         stamp.blank_seeded = b->as_bool(false);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -83,12 +85,23 @@ public:
                                 std::string_view filename,
                                 const ModelLoadTelemetry* load_telemetry = nullptr);
 
+    void emit_ep_summary(std::string_view model_id,
+                         InferenceEp requested_ep,
+                         ActiveExecutionProvider active_ep,
+                         int intra_threads,
+                         std::string_view filename,
+                         const ModelLoadTelemetry* load_telemetry = nullptr) const;
+
     void reset_rate_limiter_for_tests();
 
 private:
+    struct InFlightGuard;
+
     ModelDiagnostics() = default;
 
     mutable std::mutex emitter_mu_;
+    mutable std::condition_variable emitter_cv_;
+    mutable std::size_t in_flight_callbacks_ = 0;
     common::ProtocolEmitter emitter_{};
     common::LogRateLimiter rate_limiter_{5.0};
 };

@@ -45,6 +45,9 @@ inline std::uint8_t paeth_predictor(int a, int b, int c) {
 Result<std::vector<std::uint8_t>> zlib_decompress(const std::uint8_t* src,
                                                   std::size_t src_len,
                                                   std::size_t expected_size) {
+    if (src == nullptr || src_len < 6) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib 数据头过短");
+    }
     if (expected_size > kMaxRawInflatedBytes) {
         return Result<std::vector<std::uint8_t>>::failure("PNG 解压尺寸超过安全上限");
     }
@@ -206,7 +209,7 @@ std::uint32_t compute_adler32(const std::uint8_t* data, std::size_t len) {
 Result<std::vector<std::uint8_t>> zlib_decompress(const std::uint8_t* src,
                                                   std::size_t src_len,
                                                   std::size_t expected_size) {
-    if (src_len < 6) {
+    if (src == nullptr || src_len < 6) {
         return Result<std::vector<std::uint8_t>>::failure("zlib 数据头过短");
     }
     const std::uint8_t cmf = src[0];
@@ -424,6 +427,12 @@ bool png_uses_system_zlib() {
 #else
     return false;
 #endif
+}
+
+Result<std::vector<std::uint8_t>> zlib_decompress_rfc1950(const std::uint8_t* src,
+                                                          std::size_t src_len,
+                                                          std::size_t expected_size) {
+    return zlib_decompress(src, src_len, expected_size);
 }
 
 Result<Image> load_png_file(const std::filesystem::path& path) {

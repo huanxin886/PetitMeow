@@ -673,6 +673,131 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     }
 }
 
+PETIT_TEST(M2ModelDiagnosticsClearEmitterDrainsInFlightAndReentrancySafe) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    auto& diag = ModelDiagnostics::instance();
+    diag.clear_emitter();
+    diag.reset_rate_limiter_for_tests();
+
+    // 1. report_model_error 锁外在途回调期间调用 clear_emitter()：必须等待在途回调完全退出再返回，消除卸载 UAF。
+    {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> user_data_alive{true};
+        std::atomic<bool> saw_alive_at_end{false};
+        diag.set_emitter(common::ProtocolEmitter([&](std::string_view) {
+            entered.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            saw_alive_at_end.store(user_data_alive.load(std::memory_order_acquire),
+                                   std::memory_order_release);
+        }));
+        std::thread worker([&]() {
+            diag.report_model_error("fish_det_drain", ErrorCode::ModelInferFailed, "in_flight_metric", 200.0);
+        });
+        while (!entered.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        diag.clear_emitter();
+        user_data_alive.store(false, std::memory_order_release);
+        worker.join();
+        EXPECT_TRUE(saw_alive_at_end.load(std::memory_order_acquire));
+    }
+
+    // 2. emit_log 与 emit_ep_summary 同样受在途排空屏障保护。
+    {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> user_data_alive{true};
+        std::atomic<bool> saw_alive_at_end{false};
+        diag.set_emitter(common::ProtocolEmitter([&](std::string_view) {
+            entered.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            saw_alive_at_end.store(user_data_alive.load(std::memory_order_acquire),
+                                   std::memory_order_release);
+        }));
+        std::thread worker([&]() {
+            diag.emit_ep_summary("coastal_seg_drain", InferenceEp::Auto,
+                                 ActiveExecutionProvider::Cpu, 2, "coastal_seg.onnx");
+        });
+        while (!entered.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        diag.clear_emitter();
+        user_data_alive.store(false, std::memory_order_release);
+        worker.join();
+        EXPECT_TRUE(saw_alive_at_end.load(std::memory_order_acquire));
+    }
+
+    // 3. 多线程高频并发上报 + 反复 clear_emitter() 释放上下文压测：绝不允许在 clear_emitter 返回后触碰已释放状态。
+    {
+        auto& logger = common::Logger::instance();
+        logger.set_sink([](common::LogLevel, std::string_view, std::string_view, bool) {});
+        std::atomic<bool> stop_workers{false};
+        std::atomic<int> uaf_violations{0};
+        std::atomic<int> callback_hits{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t]() {
+                double ts = 300.0 + static_cast<double>(t) * 1000.0;
+                int iter = 0;
+                while (!stop_workers.load(std::memory_order_acquire)) {
+                    ts += 6.0;
+                    const std::string model = "stress_m" + std::to_string(t);
+                    if ((iter & 1) == 0) {
+                        diag.report_model_error(model, ErrorCode::ModelInferFailed, "stress", ts);
+                    } else {
+                        diag.emit_log(common::LogLevel::Warn, "stress_warn");
+                    }
+                    ++iter;
+                }
+            });
+        }
+        for (int cycle = 0; cycle < 35; ++cycle) {
+            std::atomic<bool> local_alive{true};
+            diag.set_emitter(common::ProtocolEmitter([&](std::string_view) {
+                callback_hits.fetch_add(1, std::memory_order_relaxed);
+                if (!local_alive.load(std::memory_order_acquire)) {
+                    uaf_violations.fetch_add(1, std::memory_order_relaxed);
+                }
+                std::this_thread::yield();
+                if (!local_alive.load(std::memory_order_acquire)) {
+                    uaf_violations.fetch_add(1, std::memory_order_relaxed);
+                }
+            }));
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            diag.clear_emitter();
+            // clear_emitter() 返回后即刻销毁 local_alive 语义：若仍有在途回调将立即可见违约。
+            local_alive.store(false, std::memory_order_release);
+        }
+        stop_workers.store(true, std::memory_order_release);
+        for (auto& w : workers) {
+            w.join();
+        }
+        diag.clear_emitter();
+        logger.clear_sink();
+        EXPECT_EQ(uaf_violations.load(std::memory_order_acquire), 0);
+        EXPECT_TRUE(callback_hits.load(std::memory_order_acquire) > 0);
+    }
+
+    // 4. 回调内部重入调用 clear_emitter() 必须立即返回而不死锁，且后续调用不再触发已清空的回调。
+    {
+        int calls = 0;
+        diag.reset_rate_limiter_for_tests();
+        diag.set_emitter(common::ProtocolEmitter([&](std::string_view) {
+            ++calls;
+            diag.clear_emitter();
+        }));
+        diag.report_model_error("reentrant_model", ErrorCode::ModelInferFailed, "reenter", 500.0);
+        EXPECT_EQ(calls, 1);
+        EXPECT_FALSE(diag.emitter_copy().valid());
+        diag.report_model_error("reentrant_model", ErrorCode::ModelInferFailed, "after_clear", 510.0);
+        EXPECT_EQ(calls, 1);
+    }
+
+    diag.clear_emitter();
+    diag.reset_rate_limiter_for_tests();
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

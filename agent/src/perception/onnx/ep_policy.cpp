@@ -72,6 +72,8 @@ ActiveExecutionProvider parse_active_ep(std::string_view text, ActiveExecutionPr
 namespace perception::onnx {
 namespace {
 
+thread_local std::size_t tls_in_diag_callback_depth = 0;
+
 double steady_now_seconds() noexcept {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
@@ -108,19 +110,59 @@ std::string sanitize_and_truncate_ep_error(std::string_view raw, std::size_t max
     return out;
 }
 
+struct ModelDiagnostics::InFlightGuard {
+    const ModelDiagnostics* self = nullptr;
+    bool armed = false;
+
+    void arm() noexcept {
+        armed = true;
+        ++tls_in_diag_callback_depth;
+    }
+
+    ~InFlightGuard() noexcept {
+        if (!armed || self == nullptr) {
+            return;
+        }
+        if (tls_in_diag_callback_depth > 0) {
+            --tls_in_diag_callback_depth;
+        }
+        std::lock_guard<std::mutex> lock(self->emitter_mu_);
+        if (self->in_flight_callbacks_ > 0) {
+            --self->in_flight_callbacks_;
+        }
+        if (self->in_flight_callbacks_ == 0) {
+            self->emitter_cv_.notify_all();
+        }
+    }
+};
+
 ModelDiagnostics& ModelDiagnostics::instance() {
     static ModelDiagnostics inst;
     return inst;
 }
 
 void ModelDiagnostics::set_emitter(common::ProtocolEmitter emitter) {
-    std::lock_guard<std::mutex> lock(emitter_mu_);
-    emitter_ = std::move(emitter);
+    common::ProtocolEmitter old_emitter;
+    {
+        std::lock_guard<std::mutex> lock(emitter_mu_);
+        old_emitter = std::move(emitter_);
+        emitter_ = std::move(emitter);
+    }
+    // 在锁外析构旧回调捕获对象，避免析构器内重入锁。
 }
 
 void ModelDiagnostics::clear_emitter() {
-    std::lock_guard<std::mutex> lock(emitter_mu_);
-    emitter_ = common::ProtocolEmitter{};
+    common::ProtocolEmitter old_emitter;
+    {
+        std::unique_lock<std::mutex> lock(emitter_mu_);
+        old_emitter = std::move(emitter_);
+        emitter_ = common::ProtocolEmitter{};
+        // 若由回调自身重入调用 clear_emitter()，不等待自身在途计数归零以杜绝死锁；
+        // 其余线程（如 unregister/rollback）等待全部在途回调结束再返回，消除卸载释放 session 的 UAF。
+        if (tls_in_diag_callback_depth == 0) {
+            emitter_cv_.wait(lock, [this]() { return in_flight_callbacks_ == 0; });
+        }
+    }
 }
 
 common::ProtocolEmitter ModelDiagnostics::emitter_copy() const {
@@ -133,7 +175,18 @@ void ModelDiagnostics::report_model_error(std::string_view model_id,
                                           std::string_view detail,
                                           double now_s) {
     const double ts = (now_s >= 0.0 && std::isfinite(now_s)) ? now_s : steady_now_seconds();
-    const auto emitter = emitter_copy();
+    // 声明顺序保证先析构 emitter 副本，再递减 in_flight_callbacks_ 并唤醒 clear_emitter()，
+    // 防止旧回调捕获对象的析构在 clear_emitter() 返回后才执行。
+    InFlightGuard guard{this, false};
+    common::ProtocolEmitter emitter;
+    {
+        std::lock_guard<std::mutex> lock(emitter_mu_);
+        emitter = emitter_;
+        if (emitter.valid()) {
+            ++in_flight_callbacks_;
+            guard.arm();
+        }
+    }
     if (!emitter.valid()) {
         std::string msg;
         msg.reserve(model_id.size() + detail.size() + 48u);
@@ -185,7 +238,16 @@ void ModelDiagnostics::emit_log(common::LogLevel level, std::string_view message
     if (!common::is_log_enabled(level) || message.empty()) {
         return;
     }
-    const common::ProtocolEmitter emitter = emitter_copy();
+    InFlightGuard guard{this, false};
+    common::ProtocolEmitter emitter;
+    {
+        std::lock_guard<std::mutex> lock(emitter_mu_);
+        emitter = emitter_;
+        if (emitter.valid()) {
+            ++in_flight_callbacks_;
+            guard.arm();
+        }
+    }
     emit_log_with_emitter(emitter, level, message);
 }
 
@@ -225,6 +287,25 @@ void ModelDiagnostics::emit_ep_summary(const common::ProtocolEmitter& emitter,
         obj.set("reused", load_telemetry->reused);
     }
     emitter.emit_metric_json(obj);
+}
+
+void ModelDiagnostics::emit_ep_summary(std::string_view model_id,
+                                       InferenceEp requested_ep,
+                                       ActiveExecutionProvider active_ep,
+                                       int intra_threads,
+                                       std::string_view filename,
+                                       const ModelLoadTelemetry* load_telemetry) const {
+    InFlightGuard guard{this, false};
+    common::ProtocolEmitter emitter;
+    {
+        std::lock_guard<std::mutex> lock(emitter_mu_);
+        emitter = emitter_;
+        if (emitter.valid()) {
+            ++in_flight_callbacks_;
+            guard.arm();
+        }
+    }
+    emit_ep_summary(emitter, model_id, requested_ep, active_ep, intra_threads, filename, load_telemetry);
 }
 
 void ModelDiagnostics::reset_rate_limiter_for_tests() {

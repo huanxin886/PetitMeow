@@ -20,6 +20,7 @@
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/png_loader.hpp"
 
 namespace petit::nav {
 
@@ -139,9 +140,16 @@ std::vector<std::uint8_t> zlib_encode_stored(const std::uint8_t* data, std::size
 
 Result<std::vector<std::uint8_t>> zlib_decode_stored(const std::uint8_t* src,
                                                      std::size_t src_len,
-                                                     std::size_t expected_len) {
-    if (src_len < 6u) {
+                                                     std::size_t expected_len,
+                                                     bool* out_saw_huffman = nullptr) {
+    if (out_saw_huffman != nullptr) {
+        *out_saw_huffman = false;
+    }
+    if (src == nullptr || src_len < 6u) {
         return Result<std::vector<std::uint8_t>>::failure("zlib 数据流过短");
+    }
+    if (expected_len > kMaxGridPayloadBytes) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib 解压尺寸超出安全上限");
     }
     const std::uint16_t hdr = (static_cast<std::uint16_t>(src[0]) << 8) | src[1];
     if ((src[0] & 0x0Fu) != 8u || (hdr % 31u) != 0u || (src[1] & 0x20u) != 0u) {
@@ -158,9 +166,14 @@ Result<std::vector<std::uint8_t>> zlib_decode_stored(const std::uint8_t* src,
         const std::uint8_t bhdr = src[pos++];
         final_blk = (bhdr & 0x01u) != 0u;
         const std::uint8_t btype = static_cast<std::uint8_t>((bhdr >> 1) & 0x03u);
+        if (btype == 1u || btype == 2u) {
+            if (out_saw_huffman != nullptr) {
+                *out_saw_huffman = true;
+            }
+            return Result<std::vector<std::uint8_t>>::failure("检测到 Huffman DEFLATE 压缩块");
+        }
         if (btype != 0u) {
-            return Result<std::vector<std::uint8_t>>::failure(
-                "当前构建未启用 PETIT_HAS_ZLIB，无法解压 Huffman DEFLATE grid.bin");
+            return Result<std::vector<std::uint8_t>>::failure("zlib DEFLATE 块类型非法");
         }
         const std::uint16_t clen = read_le16(src + pos);
         const std::uint16_t nlen = read_le16(src + pos + 2u);
@@ -168,7 +181,8 @@ Result<std::vector<std::uint8_t>> zlib_decode_stored(const std::uint8_t* src,
         if (static_cast<std::uint16_t>(clen ^ 0xFFFFu) != nlen) {
             return Result<std::vector<std::uint8_t>>::failure("zlib stored block 长度反码错误");
         }
-        if (pos + clen > src_len - 4u || out.size() + clen > kMaxGridPayloadBytes) {
+        if (pos + clen > src_len - 4u || clen > expected_len - out.size() ||
+            out.size() + clen > kMaxGridPayloadBytes) {
             return Result<std::vector<std::uint8_t>>::failure("zlib stored block 越界");
         }
         out.insert(out.end(), src + pos, src + pos + clen);
@@ -180,6 +194,9 @@ Result<std::vector<std::uint8_t>> zlib_decode_stored(const std::uint8_t* src,
     const std::uint32_t expected_adler = read_be32(src + pos);
     if (compute_adler32(out.data(), out.size()) != expected_adler) {
         return Result<std::vector<std::uint8_t>>::failure("zlib Adler-32 校验失败");
+    }
+    if (out.size() != expected_len) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib stored 解压长度不匹配");
     }
     return Result<std::vector<std::uint8_t>>::success(std::move(out));
 }
@@ -206,9 +223,15 @@ Result<std::vector<std::uint8_t>> zlib_compress_buf(const std::uint8_t* data, st
 Result<std::vector<std::uint8_t>> zlib_decompress_buf(const std::uint8_t* src,
                                                       std::size_t src_len,
                                                       std::size_t expected_len) {
-#ifdef PETIT_HAS_ZLIB
+    if (src == nullptr || src_len == 0u) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib 输入缓冲为空");
+    }
     if (expected_len > kMaxGridPayloadBytes) {
         return Result<std::vector<std::uint8_t>>::failure("grid.bin 解压尺寸超出安全上限");
+    }
+#ifdef PETIT_HAS_ZLIB
+    if (src_len > static_cast<std::size_t>(std::numeric_limits<uLong>::max())) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib 输入长度超限");
     }
     std::vector<std::uint8_t> out(expected_len);
     uLongf dst_len = static_cast<uLongf>(expected_len);
@@ -218,7 +241,20 @@ Result<std::vector<std::uint8_t>> zlib_decompress_buf(const std::uint8_t* src,
     }
     return Result<std::vector<std::uint8_t>>::success(std::move(out));
 #else
-    return zlib_decode_stored(src, src_len, expected_len);
+    bool saw_huffman = false;
+    auto stored = zlib_decode_stored(src, src_len, expected_len, &saw_huffman);
+    if (stored.ok() || !saw_huffman) {
+        return stored;
+    }
+    // 未链接系统 libz 时复用 L0 内置 RFC 1950/1951 Huffman 解压器，同时强校验输出长度防越界读。
+    auto inflated = petit::zlib_decompress_rfc1950(src, src_len, expected_len);
+    if (!inflated.ok()) {
+        return Result<std::vector<std::uint8_t>>::failure(inflated.error);
+    }
+    if (inflated.value.size() != expected_len) {
+        return Result<std::vector<std::uint8_t>>::failure("zlib Huffman 解压长度不匹配");
+    }
+    return inflated;
 #endif
 }
 
@@ -547,6 +583,9 @@ Result<GridData> decode_grid_bin(const std::uint8_t* data, std::size_t size) {
         if (!dec.ok()) {
             return Result<GridData>::failure(dec.error);
         }
+        if (dec.value.size() != expected) {
+            return Result<GridData>::failure("decode_grid_bin: 解压 payload 长度不匹配");
+        }
         grid.cells = std::move(dec.value);
     } else {
         if (payload_sz != expected) {
@@ -648,7 +687,15 @@ Result<std::vector<std::uint8_t>> decode_grid_elevation_bin(const std::uint8_t* 
         return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: payload 长度与文件大小不符");
     }
     if ((flags & kGridBinFlagZlib) != 0u) {
-        return zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected);
+        auto dec = zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected);
+        if (!dec.ok()) {
+            return Result<std::vector<std::uint8_t>>::failure(dec.error);
+        }
+        if (dec.value.size() != expected) {
+            return Result<std::vector<std::uint8_t>>::failure(
+                "decode_grid_elevation_bin: 解压 payload 长度不匹配");
+        }
+        return dec;
     }
     if (payload_sz != expected) {
         return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 未压缩 payload 长度不匹配");
@@ -766,6 +813,10 @@ Result<std::vector<float>> decode_grid_soft_cost_bin(const std::uint8_t* data,
         auto dec = zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected_bytes);
         if (!dec.ok()) {
             return Result<std::vector<float>>::failure(dec.error);
+        }
+        if (dec.value.size() != expected_bytes) {
+            return Result<std::vector<float>>::failure(
+                "decode_grid_soft_cost_bin: 解压 payload 长度不匹配");
         }
         raw = std::move(dec.value);
     } else {
