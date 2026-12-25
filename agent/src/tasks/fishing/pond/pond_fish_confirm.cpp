@@ -128,6 +128,11 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                            (180.0 / std::numbers::pi))
                 : 0.0;
         std::erase_if(candidates, [&](const FishShadow& fish) {
+            // 白线高吞吐模式统一按 confirm_min_score 滤除极低置信假影（如 score=21/34/35），避免浪费 2–3.5s 预转向与空水瞄准。
+            if (cfg.route_material == "white_line" && !fish.is_gold &&
+                fish_score_pct(fish) < tuning.confirm_min_score) {
+                return true;
+            }
             const Point fpt = center(fish);
             const double s_safe = std::max(0.25, gate_scale);
             const double fcy_720 = static_cast<double>(fpt.y) / s_safe;
