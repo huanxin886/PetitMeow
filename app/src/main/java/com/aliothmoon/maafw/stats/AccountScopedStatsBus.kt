@@ -77,6 +77,7 @@ data class AccountScopedDirs(
     val pickupDir: File,
     val dailyTodoDir: File,
     val neighborsDir: File,
+    val backpackDir: File = File(neighborsDir.parentFile ?: neighborsDir, AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME),
 )
 
 data class AccountRegistrySnapshot(

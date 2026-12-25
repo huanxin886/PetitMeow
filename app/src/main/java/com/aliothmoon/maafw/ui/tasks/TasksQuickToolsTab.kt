@@ -25,7 +25,10 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RestaurantMenu
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -164,6 +167,9 @@ internal fun TasksQuickToolsTab(
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit = {},
+    onOpenCompostTimer: () -> Unit = {},
+    onOpenGalacticBazaar: () -> Unit = {},
+    onOpenLocalGallery: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
     modifier: Modifier = Modifier,
@@ -187,6 +193,9 @@ internal fun TasksQuickToolsTab(
             onOpenFishingStats = onOpenFishingStats,
             onOpenFlowerWorkbench = onOpenFlowerWorkbench,
             onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+            onOpenCompostTimer = onOpenCompostTimer,
+            onOpenGalacticBazaar = onOpenGalacticBazaar,
+            onOpenLocalGallery = onOpenLocalGallery,
             onOpenRedeemCodes = onOpenRedeemCodes,
             onOpenBlueprintManager = onOpenBlueprintManager,
         )
@@ -302,6 +311,9 @@ private fun QuickToolsSpecialGridCard(
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit,
+    onOpenCompostTimer: () -> Unit,
+    onOpenGalacticBazaar: () -> Unit,
+    onOpenLocalGallery: () -> Unit,
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
 ) {
@@ -309,6 +321,9 @@ private fun QuickToolsSpecialGridCard(
         QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
         QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
         QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
+        QuickToolItem(Icons.Outlined.Timer, R.string.compost_screen_title, R.string.tasks_tools_compost_desc, onOpenCompostTimer),
+        QuickToolItem(Icons.Outlined.Storefront, R.string.bazaar_screen_title, R.string.tasks_tools_bazaar_desc, onOpenGalacticBazaar),
+        QuickToolItem(Icons.Outlined.PhotoLibrary, R.string.gallery_screen_title, R.string.tasks_tools_gallery_desc, onOpenLocalGallery),
         QuickToolItem(Icons.Outlined.CardGiftcard, R.string.tasks_tools_redeem_title, R.string.tasks_tools_redeem_desc, onOpenRedeemCodes),
         QuickToolItem(Icons.Outlined.Architecture, R.string.tasks_tools_blueprint_title, R.string.tasks_tools_blueprint_desc, onOpenBlueprintManager),
     )

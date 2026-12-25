@@ -329,6 +329,15 @@ fun AppRoot(
         val openRecipeWorkbench: () -> Unit = {
             navController.navigate(Routes.RECIPE_WORKBENCH) { launchSingleTop = true }
         }
+        val openCompostTimer: () -> Unit = {
+            navController.navigate(Routes.COMPOST_TIMER) { launchSingleTop = true }
+        }
+        val openGalacticBazaar: () -> Unit = {
+            navController.navigate(Routes.GALACTIC_BAZAAR) { launchSingleTop = true }
+        }
+        val openLocalGallery: () -> Unit = {
+            navController.navigate(Routes.LOCAL_GALLERY) { launchSingleTop = true }
+        }
         val openRedeemCodes: () -> Unit = {
             navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
         }
@@ -501,6 +510,9 @@ fun AppRoot(
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
                                     onOpenRecipeWorkbench = openRecipeWorkbench,
+                                    onOpenCompostTimer = openCompostTimer,
+                                    onOpenGalacticBazaar = openGalacticBazaar,
+                                    onOpenLocalGallery = openLocalGallery,
                                     onToggleFloatingMinimap = toggleFloatingMinimap,
                                     modifier = Modifier.fillMaxSize(),
                                 )

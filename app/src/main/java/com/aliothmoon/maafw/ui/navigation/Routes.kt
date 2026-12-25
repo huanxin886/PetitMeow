@@ -81,4 +81,13 @@ object Routes {
 
     /** 在线公告中心（两阶段增量同步、已读管理与安全外链） */
     const val ANNOUNCEMENTS = "announcements"
+
+    /** 配肥箱多槽位倒计时与到期通知提醒 */
+    const val COMPOST_TIMER = "compost_timer"
+
+    /** 星空街市轮换日历、梗力收购短评队列与集市收益试算 */
+    const val GALACTIC_BAZAAR = "galactic_bazaar"
+
+    /** 本地焕彩鱼获与奇迹盛宴脱敏截图相册 */
+    const val LOCAL_GALLERY = "local_gallery"
 }

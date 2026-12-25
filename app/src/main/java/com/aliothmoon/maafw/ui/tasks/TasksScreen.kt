@@ -99,6 +99,9 @@ fun TasksScreen(
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
     onOpenRecipeWorkbench: () -> Unit = {},
+    onOpenCompostTimer: () -> Unit = {},
+    onOpenGalacticBazaar: () -> Unit = {},
+    onOpenLocalGallery: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -153,6 +156,9 @@ fun TasksScreen(
                 onOpenFishingStats = onOpenFishingStats,
                 onOpenFlowerWorkbench = onOpenFlowerWorkbench,
                 onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+                onOpenCompostTimer = onOpenCompostTimer,
+                onOpenGalacticBazaar = onOpenGalacticBazaar,
+                onOpenLocalGallery = onOpenLocalGallery,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -183,6 +189,9 @@ private fun TasksContent(
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit,
+    onOpenCompostTimer: () -> Unit,
+    onOpenGalacticBazaar: () -> Unit,
+    onOpenLocalGallery: () -> Unit,
     onToggleFloatingMinimap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -332,6 +341,9 @@ private fun TasksContent(
                                     onOpenFishingStats = onOpenFishingStats,
                                     onOpenFlowerWorkbench = onOpenFlowerWorkbench,
                                     onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+                                    onOpenCompostTimer = onOpenCompostTimer,
+                                    onOpenGalacticBazaar = onOpenGalacticBazaar,
+                                    onOpenLocalGallery = onOpenLocalGallery,
                                     onOpenRedeemCodes = onOpenRedeemCodes,
                                     onOpenBlueprintManager = onOpenBlueprintManager,
                                     modifier = Modifier.fillMaxSize(),

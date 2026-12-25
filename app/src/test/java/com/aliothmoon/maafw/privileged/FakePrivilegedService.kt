@@ -148,6 +148,12 @@ open class FakePrivilegedService : RemoteService {
     override fun setPreviewHeld(held: Boolean) {
         previewHeldCalls += held
     }
+    var shutdownCalls: Int = 0
+    var shutdownResult: Boolean = true
+    override fun shutdown(): Boolean {
+        shutdownCalls++
+        return shutdownResult
+    }
     override fun setTouchCallback(callback: ITouchEventCallback?) = Unit
     override fun touchDown(x: Int, y: Int, contact: Int) = Unit
     override fun touchMove(x: Int, y: Int, contact: Int) = Unit

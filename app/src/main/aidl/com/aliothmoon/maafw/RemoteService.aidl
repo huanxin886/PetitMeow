@@ -368,4 +368,9 @@ interface RemoteService {
 
     /** App 在前台时置 true：预览停投期间仍给空闲虚拟屏续命，Android 14 / 15 上睡了叫不醒 */
     oneway void setPreviewHeld(boolean held) = 129;
+
+    // ── 任务结束可选自动关机（130，严格只增不改） ──
+
+    /** 经特权进程 PowerManager 执行设备关机（仅用户显式启用并在倒计时未被取消后调用） */
+    boolean shutdown() = 130;
 }

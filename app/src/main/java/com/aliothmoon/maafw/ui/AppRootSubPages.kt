@@ -27,6 +27,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.ai.AiAssistantScreen
 import com.aliothmoon.maafw.ai.AiSettingsScreen
@@ -45,9 +46,12 @@ import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaStyleTokens
 import com.aliothmoon.maafw.theme.WallpaperBackdrop
 import com.aliothmoon.maafw.ui.announcement.AnnouncementCenterScreen
+import com.aliothmoon.maafw.ui.bazaar.GalacticBazaarScreen
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
+import com.aliothmoon.maafw.ui.compost.CompostTimerScreen
 import com.aliothmoon.maafw.ui.cooking.RecipeWorkbenchScreen
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
+import com.aliothmoon.maafw.ui.gallery.LocalGalleryScreen
 import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
 import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
@@ -253,13 +257,31 @@ internal fun NavGraphBuilder.registerAppSubPages(
         )
     }
     subPage(Routes.FISHING_STATS) {
-        FishingStatsScreen(onBack = { navController.popBackStack() })
+        FishingStatsScreen(
+            onBack = { navController.popBackStack() },
+            onOpenLocalGallery = {
+                navController.navigate(Routes.LOCAL_GALLERY) { launchSingleTop = true }
+            },
+        )
     }
     subPage(Routes.FLOWER_WORKBENCH) {
         FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
     }
     subPage(Routes.RECIPE_WORKBENCH) {
-        RecipeWorkbenchScreen(onBack = { navController.popBackStack() })
+        val app = LocalContext.current.applicationContext as? MaaFwApp
+        RecipeWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            backpackStore = app?.getOrCreateCookingBackpackStore(),
+        )
+    }
+    subPage(Routes.COMPOST_TIMER) {
+        CompostTimerScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.GALACTIC_BAZAAR) {
+        GalacticBazaarScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.LOCAL_GALLERY) {
+        LocalGalleryScreen(onBack = { navController.popBackStack() })
     }
     subPage(Routes.ANNOUNCEMENTS) {
         AnnouncementCenterScreen(onBack = { navController.popBackStack() })

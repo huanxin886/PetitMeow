@@ -4188,4 +4188,8 @@
     <string name="settings_ai_framework_backend_fmt">框架推理后端：%1$s</string>
     <string name="settings_ai_framework_backend_onnx">ONNX Runtime (CPU)</string>
     <string name="settings_ai_framework_backend_ncnn">NCNN (CPU)</string>
+    <!-- Coordinator Wiring: QuickTools Descriptors -->
+    <string name="tasks_tools_compost_desc">多槽发酵倒计时 / 到期提醒</string>
+    <string name="tasks_tools_bazaar_desc">轮换档期 / 梗力短评 / 收益</string>
+    <string name="tasks_tools_gallery_desc">焕彩鱼获 / 奇迹盛宴截图</string>
 </resources>

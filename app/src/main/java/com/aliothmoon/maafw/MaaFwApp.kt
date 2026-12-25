@@ -3,11 +3,15 @@ package com.aliothmoon.maafw
 import com.aliothmoon.maafw.i18n.AppLocales
 import android.content.res.Configuration
 import android.app.Application
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.di.coreModule
@@ -56,6 +60,7 @@ import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.ScreenshotGallerySyncBus
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
+import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
 import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
 import com.aliothmoon.maafw.schedule.resyncScheduleAlarms
 import com.aliothmoon.maafw.settings.AppSettingsManager
@@ -70,6 +75,7 @@ import io.github.huanxin886.petitmeow.core.storage.StorageMigrationEngine
 import io.github.huanxin886.petitmeow.core.storage.StorageMigrationResult
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
 import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -101,6 +107,23 @@ class MaaFwApp : Application() {
     private val settings by inject<AppSettingsManager>()
     @Volatile
     private var memoryTrimCoordinator: AppMemoryTrimCoordinator? = null
+    private val initialScheduleSyncDone = AtomicBoolean(false)
+    private val backpackStoreLock = Any()
+    @Volatile
+    private var cookingBackpackStoreInstance: CookingBackpackStore? = null
+
+    /** 获取进程级做菜背包库存仓库，跟随多账号分账目录自动切换。 */
+    fun getOrCreateCookingBackpackStore(): CookingBackpackStore {
+        cookingBackpackStoreInstance?.let { return it }
+        return synchronized(backpackStoreLock) {
+            cookingBackpackStoreInstance ?: run {
+                val statsRoot = AppPaths.storageLayoutOrNull()?.accountStatsDir
+                    ?: File(filesDir, "account_stats")
+                val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
+                CookingBackpackStore(defaultDir).also { cookingBackpackStoreInstance = it }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -168,7 +191,9 @@ class MaaFwApp : Application() {
         // 每次进程启动都重排一遍：不少 ROM 不给没开自启的 app 发开机广播，撤销精确闹钟权限
         // 也会杀进程、清闹钟。只靠 ScheduleBootReceiver，这些情况下定时会一直哑到下次覆盖安装
         appScope.launch {
-            resyncScheduleAlarms(koin.get(), koin.get(), reason = "process start")
+            resyncScheduleAlarms(koin.get(), koin.get(), reason = "process start", holdLate = true)
+            initialScheduleSyncDone.set(true)
+            patrolSchedules(koin)
             // 开机广播、导入备份那几次重排判出来的漏触发也在这里取走；onStart 收上个进程没来得及补记的
             val reporter = koin.get<ScheduleMissedReporter>()
             koin.get<ScheduleAlarmManager>().missedQueued
@@ -253,6 +278,7 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "neighbor/todo store init failed") }
             settings.loaded.first { it }
             runCatching {
+                val backpackStore = getOrCreateCookingBackpackStore()
                 AccountScopedStatsBus.initialize(
                     statsRootDir = statsRootDir,
                     legacyFishingDir = legacyFishingDir,
@@ -265,6 +291,7 @@ class MaaFwApp : Application() {
                         com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(dirs.pickupDir)
                         com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(dirs.dailyTodoDir)
                         com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(dirs.neighborsDir)
+                        backpackStore.switchDir(dirs.backpackDir)
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
@@ -349,6 +376,22 @@ class MaaFwApp : Application() {
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
+        // App 切回前台时巡检一次已挂起/晚到的定时闹钟（避免与冷启首次重排竞争）
+        val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                if (initialScheduleSyncDone.get()) {
+                    appScope.launch { patrolSchedules(koin) }
+                }
+            }
+        })
+    }
+
+    private suspend fun patrolSchedules(koin: Koin) {
+        runCatching {
+            val store = koin.get<ScheduleStrategyStore>()
+            koin.get<ScheduleAlarmManager>().patrol { store.strategies.value }
+        }.onFailure { Timber.w(it, "schedule patrol failed") }
     }
 
     private fun registerShutdownHooks(

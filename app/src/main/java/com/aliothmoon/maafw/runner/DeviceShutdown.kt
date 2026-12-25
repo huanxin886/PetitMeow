@@ -125,17 +125,8 @@ class DeviceShutdown(
         const val SHUTDOWN_GRACE_MS = 60_000L
         const val WAKE_TIMEOUT_MS = 180_000L
 
-        /**
-         * 经反射调用 `RemoteService.shutdown()`，在协调者合并 AIDL 槽位之前安全降级为 false
-         * 并由 [ShutdownNotice.showFailed] 告知用户，避免在未接入远端槽位时崩溃
-         */
-        internal fun invokeRemoteShutdown(service: RemoteService): Boolean {
-            val method = runCatching { service.javaClass.getMethod("shutdown") }.getOrElse {
-                Timber.w("DeviceShutdown: RemoteService.shutdown() AIDL method is not wired yet")
-                return false
-            }
-            return (method.invoke(service) as? Boolean) == true
-        }
+        /** 经特权进程 AIDL 槽位 130 调用 `RemoteService.shutdown()` 执行设备关机。 */
+        internal fun invokeRemoteShutdown(service: RemoteService): Boolean = service.shutdown()
     }
 }
 

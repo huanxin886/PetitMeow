@@ -136,6 +136,13 @@ class AccountScopedStats(
             File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "neighbors")
         }
 
+    fun backpackDirFor(accountKey: String): File =
+        if (accountKey == DEFAULT_ACCOUNT_KEY) {
+            File(statsRootDir, DEFAULT_BACKPACK_DIR_NAME)
+        } else {
+            File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "backpack")
+        }
+
     /** 一次性导出指定账号的全量分账目录（与全量备份白名单 `FullDataBackupSupport` 100% 对齐）。 */
     fun dirsFor(accountKey: String): AccountScopedDirs = AccountScopedDirs(
         accountKey = accountKey,
@@ -145,6 +152,7 @@ class AccountScopedStats(
         pickupDir = pickupDirFor(accountKey),
         dailyTodoDir = dailyTodoDirFor(accountKey),
         neighborsDir = neighborsDirFor(accountKey),
+        backpackDir = backpackDirFor(accountKey),
     )
 
     fun hourlyFileFor(accountKey: String): File =
@@ -716,6 +724,7 @@ class AccountScopedStats(
         const val DEFAULT_PICKUP_DIR_NAME = "pickup_default"
         const val DEFAULT_DAILY_TODO_DIR_NAME = "daily_todo_default"
         const val DEFAULT_NEIGHBORS_DIR_NAME = "neighbors_default"
+        const val DEFAULT_BACKPACK_DIR_NAME = "backpack_default"
         const val INDEX_FILE_NAME = "account_index.json"
         const val SALT_FILE_NAME = "account_salt.bin"
         const val HOURLY_FILE_NAME = "hourly_stats.json"

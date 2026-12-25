@@ -4202,4 +4202,8 @@
     <string name="settings_ai_framework_backend_fmt">Framework inference backend: %1$s</string>
     <string name="settings_ai_framework_backend_onnx">ONNX Runtime (CPU)</string>
     <string name="settings_ai_framework_backend_ncnn">NCNN (CPU)</string>
+    <!-- Coordinator Wiring: QuickTools Descriptors -->
+    <string name="tasks_tools_compost_desc">Multi-slot ferment timers &amp; alerts</string>
+    <string name="tasks_tools_bazaar_desc">Rotation / story queue / profit</string>
+    <string name="tasks_tools_gallery_desc">Radiant fish &amp; miracle feast shots</string>
 </resources>

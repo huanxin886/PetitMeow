@@ -533,6 +533,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
     }
     override fun setPreviewHeld(held: Boolean) = previewSession.setPreviewHeld(held)
+
+    override fun shutdown(): Boolean {
+        Ln.i("$TAG: shutdown requested")
+        return runCatching { ServiceManager.getPowerManager().shutdown() }
+            .onFailure { Ln.e("$TAG: shutdown failed: ${it.message}") }
+            .getOrDefault(false)
+    }
     override fun setTouchCallback(callback: ITouchEventCallback?) { InputControlUtils.setTouchCallback(callback) }
     override fun setPreviewSmoothnessMode(mode: Int) { NativeBridgeLib.setPreviewSmoothnessMode(mode) }
     override fun setPreviewDisplayRefreshRateHz(refreshHz: Float) { NativeBridgeLib.setPreviewDisplayRefreshRateHz(refreshHz) }
