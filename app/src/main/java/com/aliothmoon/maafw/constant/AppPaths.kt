@@ -17,26 +17,54 @@ import java.io.File
  * 与 RemoteBootTrace / ServiceBootLogger 同属进程级全局，不进 Koin：路径解析早于 DI 就绪
  */
 object AppPaths {
-    lateinit var ROOT: File
-        private set
+    private lateinit var initializedRoot: File
+    private lateinit var initializedLogDir: File
+    private lateinit var initializedFocusDir: File
+    private lateinit var initializedDebugDir: File
+    private lateinit var initializedUpdatesCacheDir: File
 
-    lateinit var LOG_DIR: File
-        private set
+    @Volatile
+    private var testRootOverride: File? = null
 
-    lateinit var FOCUS_DIR: File
-        private set
+    @Volatile
+    private var testLogDirOverride: File? = null
 
-    lateinit var DEBUG_DIR: File
-        private set
+    @Volatile
+    private var testFocusDirOverride: File? = null
+
+    @Volatile
+    private var testDebugDirOverride: File? = null
+
+    @Volatile
+    private var testUpdatesCacheDirOverride: File? = null
+
+    @Volatile
+    private var testInternalFilesDirOverride: File? = null
+
+    @Volatile
+    private var testInternalFilesDirOverridden: Boolean = false
+
+    val ROOT: File
+        get() = testRootOverride ?: initializedRoot
+
+    val LOG_DIR: File
+        get() = testLogDirOverride ?: initializedLogDir
+
+    val FOCUS_DIR: File
+        get() = testFocusDirOverride ?: initializedFocusDir
+
+    val DEBUG_DIR: File
+        get() = testDebugDirOverride ?: initializedDebugDir
 
     /** 更新 APK 下载缓存；挂在内部 cacheDir 下，不属于 [AppFiles] 的外部私有目录树 */
-    lateinit var UPDATES_CACHE_DIR: File
-        private set
+    val UPDATES_CACHE_DIR: File
+        get() = testUpdatesCacheDirOverride ?: initializedUpdatesCacheDir
 
-    /** 内部私有目录（`context.filesDir`）；未初始化（如单测 mock `ROOT`）时为 null。 */
-    @Volatile
-    var INTERNAL_FILES_DIR: File? = null
-        private set
+    private var initializedInternalFilesDir: File? = null
+
+    /** 内部私有目录（`context.filesDir`）；未初始化（如单测未设内部目录）时为 null。 */
+    val INTERNAL_FILES_DIR: File?
+        get() = if (testInternalFilesDirOverridden) testInternalFilesDirOverride else initializedInternalFilesDir
 
     /** [ROOT] 落在推导路径上；init 早于日志树，由 Application 种好树后补记 */
     var rootFallback: Boolean = false
@@ -47,12 +75,43 @@ object AppPaths {
         rootFallback = real == null
         val root = real ?: expectedExternalFilesDir(context.packageName)
         val layout = StorageLayout(externalRoot = root, internalFilesDir = context.filesDir)
-        ROOT = layout.externalRoot
-        LOG_DIR = layout.logDir
-        FOCUS_DIR = layout.focusDir
-        DEBUG_DIR = layout.debugDir
-        INTERNAL_FILES_DIR = layout.internalFilesDir
-        UPDATES_CACHE_DIR = File(context.cacheDir, "updates")
+        initializedRoot = layout.externalRoot
+        initializedLogDir = layout.logDir
+        initializedFocusDir = layout.focusDir
+        initializedDebugDir = layout.debugDir
+        initializedInternalFilesDir = layout.internalFilesDir
+        initializedUpdatesCacheDir = File(context.cacheDir, "updates")
+    }
+
+    /** 仅单测使用：直接注入路径覆写，避免反复 `mockkObject(AppPaths)` 触发 JVMTI 类重定义。 */
+    internal fun setForTest(
+        root: File? = null,
+        logDir: File? = null,
+        focusDir: File? = null,
+        debugDir: File? = null,
+        updatesCacheDir: File? = null,
+        internalFilesDir: File? = null,
+        overrideInternalFilesDir: Boolean = false,
+    ) {
+        if (root != null) testRootOverride = root
+        if (logDir != null) testLogDirOverride = logDir
+        if (focusDir != null) testFocusDirOverride = focusDir
+        if (debugDir != null) testDebugDirOverride = debugDir
+        if (updatesCacheDir != null) testUpdatesCacheDirOverride = updatesCacheDir
+        if (overrideInternalFilesDir) {
+            testInternalFilesDirOverride = internalFilesDir
+            testInternalFilesDirOverridden = true
+        }
+    }
+
+    internal fun resetForTest() {
+        testRootOverride = null
+        testLogDirOverride = null
+        testFocusDirOverride = null
+        testDebugDirOverride = null
+        testUpdatesCacheDirOverride = null
+        testInternalFilesDirOverride = null
+        testInternalFilesDirOverridden = false
     }
 
     /** 返回当前统一存储布局；若 [ROOT] 尚未初始化则返回 null。 */

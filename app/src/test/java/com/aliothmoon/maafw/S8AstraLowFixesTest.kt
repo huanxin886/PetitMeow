@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw
 
-import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import com.aliothmoon.maafw.blueprint.BlueprintContractConstants
 import com.aliothmoon.maafw.blueprint.BlueprintDiffService
@@ -48,10 +48,6 @@ import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import io.sentry.protocol.SentryId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -543,15 +539,14 @@ class S8AstraLowFixesTest {
     @Test
     fun `823 LogExportService always runs ObservabilityRedactor even when secrets list is empty`() = runTest {
         val base = createTempDirectory("log-export-823").toFile()
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
         try {
             File(base, "log/app.log").apply {
                 parentFile!!.mkdirs()
                 writeText("player UID：123456 logged in, task_id=77777, error_code=200\n账号ID: 888999")
             }
             val svc = LogExportService(
-                context = mockk<Context>(),
+                context = ContextWrapper(null),
                 baseDir = { base },
                 roots = { listOf(File(base, "log")) },
                 debugMode = { false },
@@ -568,7 +563,7 @@ class S8AstraLowFixesTest {
                 assertTrue(text.contains("error_code=200"))
             }
         } finally {
-            unmockkObject(MaaDispatchers)
+            MaaDispatchers.resetForTest()
             base.deleteRecursively()
         }
     }

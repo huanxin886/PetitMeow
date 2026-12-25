@@ -67,12 +67,8 @@ import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import io.github.huanxin886.petitmeow.core.logging.StructuredSqliteLogBackend
-import io.mockk.Runs
 import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -350,14 +346,9 @@ class TaskMaturityAndGuardrailTest {
         val dispatcher = UnconfinedTestDispatcher()
         val piRoot = temp.newFolder("vm-pi-root")
         val logDir = temp.newFolder("vm-log-dir")
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.Default } returns dispatcher
-        every { MaaDispatchers.IO } returns dispatcher
-        mockkObject(AppPaths)
-        every { AppPaths.ROOT } returns piRoot
-        every { AppPaths.LOG_DIR } returns logDir
-        mockkObject(AppLocales)
-        every { AppLocales.apply(any()) } just Runs
+        MaaDispatchers.setForTest(io = dispatcher, default = dispatcher)
+        AppPaths.setForTest(root = piRoot, logDir = logDir)
+        AppLocales.setApplyOverrideForTest { }
         Dispatchers.setMain(dispatcher)
         var vm: SessionViewModel? = null
         try {
@@ -519,9 +510,9 @@ class TaskMaturityAndGuardrailTest {
             // 必须早于 Dispatchers.resetMain() 取消 viewModelScope，退订 LiveThermalStatusBus 等全局单例流
             vm?.viewModelScope?.cancel()
             Dispatchers.resetMain()
-            unmockkObject(MaaDispatchers)
-            unmockkObject(AppPaths)
-            unmockkObject(AppLocales)
+            MaaDispatchers.resetForTest()
+            AppPaths.resetForTest()
+            AppLocales.resetForTest()
         }
     }
 
@@ -602,10 +593,8 @@ class TaskMaturityAndGuardrailTest {
         val dispatcher = UnconfinedTestDispatcher()
         val logDir = temp.newFolder("m5-logs")
         val resultDir = temp.newFolder("m5-results")
-        mockkObject(AppPaths)
-        every { AppPaths.LOG_DIR } returns logDir
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns dispatcher
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = dispatcher)
         try {
             runTest(dispatcher) {
                 val channel = AgentResultChannel(resultDir)
@@ -749,8 +738,8 @@ class TaskMaturityAndGuardrailTest {
                 store.close()
             }
         } finally {
-            unmockkObject(AppPaths)
-            unmockkObject(MaaDispatchers)
+            AppPaths.resetForTest()
+            MaaDispatchers.resetForTest()
         }
     }
 

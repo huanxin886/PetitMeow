@@ -38,9 +38,6 @@ import com.aliothmoon.maafw.schedule.TriggerResult
 import com.aliothmoon.maafw.third.Ln
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -83,7 +80,8 @@ class PhaseU1LoggingGovernanceTest {
     fun tearDown() {
         RemoteBootTrace.configureForTest(null)
         ServiceBootLogger.resetForTest(externalDebugDir = null, internalFallbackDir = null)
-        unmockkObject(AppPaths, MaaDispatchers)
+        AppPaths.resetForTest()
+        MaaDispatchers.resetForTest()
         tempDir.deleteRecursively()
     }
 
@@ -135,9 +133,8 @@ class PhaseU1LoggingGovernanceTest {
     @Test
     fun `ScheduleTriggerLog performs atomic rewrite on delete and trim without leftover temp files`() = runTest {
         val logDir = File(tempDir, "sched_log").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val log = ScheduleTriggerLog(maxBytes = 350L, keepLines = 3)
         repeat(6) { idx ->
@@ -169,9 +166,8 @@ class PhaseU1LoggingGovernanceTest {
     @Test
     fun `RunSessionLogStore cleanup enforces maxFiles and maxTotalBytes alongside TTL`() = runTest {
         val logDir = File(tempDir, "session_log").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val store = RunSessionLogStore()
         val now = System.currentTimeMillis()
@@ -207,9 +203,8 @@ class PhaseU1LoggingGovernanceTest {
         val dispatcher = UnconfinedTestDispatcher()
         runTest(dispatcher) {
             val logDir = File(tempDir, "recorder_log").apply { mkdirs() }
-            mockkObject(AppPaths, MaaDispatchers)
-            every { AppPaths.LOG_DIR } returns logDir
-            every { MaaDispatchers.IO } returns dispatcher
+            AppPaths.setForTest(logDir = logDir)
+            MaaDispatchers.setForTest(io = dispatcher)
 
             val runner = RecordingEventRunnerPort()
             val renderCalls = AtomicInteger(0)
@@ -442,9 +437,8 @@ class PhaseU1LoggingGovernanceTest {
         val dispatcher = UnconfinedTestDispatcher()
         runTest(dispatcher) {
             val logDir = File(tempDir, "recorder_cross_task").apply { mkdirs() }
-            mockkObject(AppPaths, MaaDispatchers)
-            every { AppPaths.LOG_DIR } returns logDir
-            every { MaaDispatchers.IO } returns dispatcher
+            AppPaths.setForTest(logDir = logDir)
+            MaaDispatchers.setForTest(io = dispatcher)
 
             val runner = RecordingEventRunnerPort()
             val recorder = RunLogRecorder(
@@ -562,9 +556,8 @@ class PhaseU1LoggingGovernanceTest {
     @Test
     fun `RunSessionLogStore cleanup protects active open session file even when maxFiles is zero`() = runTest {
         val logDir = File(tempDir, "session_active_guard").apply { mkdirs() }
-        mockkObject(AppPaths, MaaDispatchers)
-        every { AppPaths.LOG_DIR } returns logDir
-        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = Dispatchers.Unconfined)
 
         val store = RunSessionLogStore()
         val now = System.currentTimeMillis()

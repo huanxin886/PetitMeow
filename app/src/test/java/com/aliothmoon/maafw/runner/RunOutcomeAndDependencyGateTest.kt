@@ -26,8 +26,6 @@ import com.aliothmoon.maafw.remote.MaaRunner
 import com.sun.jna.Pointer
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -63,19 +61,15 @@ class RunOutcomeAndDependencyGateTest {
 
     @Before
     fun setUp() {
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns dispatcher
-        every { MaaDispatchers.Default } returns dispatcher
-        mockkObject(AppPaths)
+        MaaDispatchers.setForTest(io = dispatcher, default = dispatcher)
         val root = temp.newFolder("external")
-        every { AppPaths.ROOT } returns root
-        every { AppPaths.LOG_DIR } returns File(root, "log").apply { mkdirs() }
+        AppPaths.setForTest(root = root, logDir = File(root, "log").apply { mkdirs() })
     }
 
     @After
     fun tearDown() {
-        unmockkObject(MaaDispatchers)
-        unmockkObject(AppPaths)
+        MaaDispatchers.resetForTest()
+        AppPaths.resetForTest()
     }
 
     private fun port(

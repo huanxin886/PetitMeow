@@ -8,9 +8,6 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -37,18 +34,15 @@ class RunLogRecorderTest {
     @Before
     fun setUp() {
         logDir = createTempDirectory("recorder").toFile()
-        // 落点与 IO 线程都是进程级固定值，RunSessionLogStore 内部直读；不打桩会写到真 LOG_DIR，
-        // 且 runTest 等不到 Dispatchers.IO 上的写盘，读文件的断言会变成偶发失败
-        mockkObject(AppPaths)
-        every { AppPaths.LOG_DIR } returns logDir
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns dispatcher
+        // 落点与 IO 线程通过轻量测试钩子注入，避免每用例 4 次 mockkObject JVMTI 重定义
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = dispatcher)
     }
 
     @After
     fun tearDown() {
-        unmockkObject(AppPaths)
-        unmockkObject(MaaDispatchers)
+        AppPaths.resetForTest()
+        MaaDispatchers.resetForTest()
         logDir.deleteRecursively()
     }
 

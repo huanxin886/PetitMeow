@@ -25,9 +25,6 @@ import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import io.github.huanxin886.petitmeow.core.logging.StructuredSqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
-import io.mockk.every
-import io.mockk.mockkObject
-import io.mockk.unmockkObject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -62,16 +59,14 @@ class TaskResultChannelM1Test {
     fun setUp() {
         logDir = temp.newFolder("logs")
         resultDir = temp.newFolder("results")
-        mockkObject(AppPaths)
-        every { AppPaths.LOG_DIR } returns logDir
-        mockkObject(MaaDispatchers)
-        every { MaaDispatchers.IO } returns dispatcher
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = dispatcher)
     }
 
     @After
     fun tearDown() {
-        unmockkObject(AppPaths)
-        unmockkObject(MaaDispatchers)
+        AppPaths.resetForTest()
+        MaaDispatchers.resetForTest()
     }
 
     private class InMemoryStructuredBackend : StructuredSqliteLogBackend {

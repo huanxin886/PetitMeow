@@ -1,19 +1,11 @@
 package com.aliothmoon.maafw.accessibility
 
-import android.content.Context
+import android.content.ContextWrapper
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.os.Handler
-import android.os.HandlerThread
 import android.view.Display
 import android.view.Surface
-import io.mockk.every
-import io.mockk.just
-import io.mockk.mockk
-import io.mockk.runs
-import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,19 +132,47 @@ class ScreenCaptureSessionRotationTest {
 
     @Test
     fun `startCapture 尺寸变化重建失败时执行全量释放并停止旋转监听`() {
-        val projection = mockk<MediaProjection>(relaxed = true)
-        val oldDisplay = mockk<VirtualDisplay>(relaxed = true)
-        val oldReader = mockk<ImageReader>(relaxed = true)
-        val newReader = mockk<ImageReader>(relaxed = true)
-        val newSurface = mockk<Surface>(relaxed = true)
-        val handler = mockk<Handler>(relaxed = true)
-        val thread = mockk<HandlerThread>(relaxed = true)
-        val appContext = mockk<Context>(relaxed = true)
-
-        every { newReader.surface } returns newSurface
-        every {
-            projection.createVirtualDisplay(any(), any(), any(), any(), any(), any(), any(), any())
-        } throws SecurityException("MediaProjection token expired")
+        var projectionStopped = 0
+        var threadQuit = 0
+        var newReaderClosed = 0
+        val projection = object : ScreenCaptureSession.CaptureProjectionHandle {
+            override val rawProjection: MediaProjection? = null
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): ScreenCaptureSession.CaptureDisplayHandle? {
+                throw SecurityException("MediaProjection token expired")
+            }
+            override fun unregisterAndStop(callback: MediaProjection.Callback) {
+                projectionStopped++
+            }
+        }
+        val oldDisplay = object : ScreenCaptureSession.CaptureDisplayHandle {
+            override fun release() = Unit
+        }
+        val oldReader = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() = Unit
+        }
+        val newReader = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() {
+                newReaderClosed++
+            }
+        }
+        val thread = object : ScreenCaptureSession.CaptureThreadHandle {
+            override fun quitSafely() {
+                threadQuit++
+            }
+        }
+        val appContext = ContextWrapper(null)
 
         var unregisteredCount = 0
         val watcher = DisplayRotationWatcher(
@@ -165,12 +185,11 @@ class ScreenCaptureSessionRotationTest {
             onSizeChanged = { _, _, _ -> },
         ).apply { start() }
 
-        ScreenCaptureSession.imageReaderFactory = { _, _, _, _ -> newReader }
-        ScreenCaptureSession.installActiveSessionForTest(
+        ScreenCaptureSession.captureReaderFactory = { _, _, _, _ -> newReader }
+        ScreenCaptureSession.installActiveHandlesForTest(
             projection = projection,
             display = oldDisplay,
             reader = oldReader,
-            handler = handler,
             thread = thread,
             watcher = watcher,
             width = 1080,
@@ -190,25 +209,51 @@ class ScreenCaptureSessionRotationTest {
         assertNull(ScreenCaptureSession.currentSize())
         assertFalse(ScreenCaptureSession.hasFrame())
         assertEquals(1, unregisteredCount)
-        verify(atLeast = 1) { projection.stop() }
-        verify(atLeast = 1) { thread.quitSafely() }
-        verify(atLeast = 1) { newReader.close() }
+        assertTrue("projection.stop() must be invoked", projectionStopped >= 1)
+        assertTrue("thread.quitSafely() must be invoked", threadQuit >= 1)
+        assertTrue("newReader.close() must be invoked", newReaderClosed >= 1)
     }
 
     @Test
     fun `handleDisplaySizeChanged 旋转重建失败时执行全量释放并停止旋转监听`() {
-        val projection = mockk<MediaProjection>(relaxed = true)
-        val oldDisplay = mockk<VirtualDisplay>(relaxed = true)
-        val oldReader = mockk<ImageReader>(relaxed = true)
-        val newReader = mockk<ImageReader>(relaxed = true)
-        val newSurface = mockk<Surface>(relaxed = true)
-        val handler = mockk<Handler>(relaxed = true)
-        val thread = mockk<HandlerThread>(relaxed = true)
-
-        every { newReader.surface } returns newSurface
-        every {
-            projection.createVirtualDisplay(any(), any(), any(), any(), any(), any(), any(), any())
-        } returns null
+        var projectionStopped = 0
+        var threadQuit = 0
+        var newReaderClosed = 0
+        val projection = object : ScreenCaptureSession.CaptureProjectionHandle {
+            override val rawProjection: MediaProjection? = null
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): ScreenCaptureSession.CaptureDisplayHandle? = null
+            override fun unregisterAndStop(callback: MediaProjection.Callback) {
+                projectionStopped++
+            }
+        }
+        val oldDisplay = object : ScreenCaptureSession.CaptureDisplayHandle {
+            override fun release() = Unit
+        }
+        val oldReader = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() = Unit
+        }
+        val newReader = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() {
+                newReaderClosed++
+            }
+        }
+        val thread = object : ScreenCaptureSession.CaptureThreadHandle {
+            override fun quitSafely() {
+                threadQuit++
+            }
+        }
 
         var unregisteredCount = 0
         val watcher = DisplayRotationWatcher(
@@ -221,12 +266,11 @@ class ScreenCaptureSessionRotationTest {
             onSizeChanged = { _, _, _ -> },
         ).apply { start() }
 
-        ScreenCaptureSession.imageReaderFactory = { _, _, _, _ -> newReader }
-        ScreenCaptureSession.installActiveSessionForTest(
+        ScreenCaptureSession.captureReaderFactory = { _, _, _, _ -> newReader }
+        ScreenCaptureSession.installActiveHandlesForTest(
             projection = projection,
             display = oldDisplay,
             reader = oldReader,
-            handler = handler,
             thread = thread,
             watcher = watcher,
             width = 1080,
@@ -244,8 +288,8 @@ class ScreenCaptureSessionRotationTest {
         assertNull(ScreenCaptureSession.currentSize())
         assertFalse(ScreenCaptureSession.hasFrame())
         assertEquals(1, unregisteredCount)
-        verify(atLeast = 1) { projection.stop() }
-        verify(atLeast = 1) { thread.quitSafely() }
-        verify(atLeast = 1) { newReader.close() }
+        assertTrue("projection.stop() must be invoked", projectionStopped >= 1)
+        assertTrue("thread.quitSafely() must be invoked", threadQuit >= 1)
+        assertTrue("newReader.close() must be invoked", newReaderClosed >= 1)
     }
 }
