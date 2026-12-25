@@ -50,10 +50,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     tick_fp.reset_for_frame(ts.frame, ++tick_fp_seq);
     ts.fp_scope.emplace(tick_fp, /*detach_on_exit=*/true);
     const auto frame = ts.frame;
-    const bool had_prev_main_frame = !prev_main_frame.empty();
+    // 先将上一拍帧 O(1) 移入 ts.prev_frame_for_motion 供本拍鱼影运动初筛使用，再刷新会话 prev_main_frame。
+    ts.prev_frame_for_motion = std::move(prev_main_frame);
+    const bool had_prev_main_frame = !ts.prev_frame_for_motion.empty();
     ts.main_frame_fresh =
-        had_prev_main_frame && route_frame_changed(prev_main_frame.view(), frame);
+        had_prev_main_frame && route_frame_changed(ts.prev_frame_for_motion.view(), frame);
     prev_main_frame = ts.frame_img.clone();
+    ts.thumb = FrameMotionGate::extract_thumb_64x36(frame);
     ts.jump_prompt_ready = false;
     if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/true); rc < 0) {
         return PondFlow::BreakLoop;

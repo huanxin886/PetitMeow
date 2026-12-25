@@ -52,17 +52,44 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
          (!guiding_back && !pivot_turn_active && !canopy_coasting));
     auto resolve_candidates = [&]() -> std::vector<FishShadow> {
         if (!allow_fish_search) return {};
-        if (ts.pre_turn_scanned_fish.has_value()) return std::move(*ts.pre_turn_scanned_fish);
-        if (ts.post_catch_pre_candidates.has_value()) return std::move(*ts.post_catch_pre_candidates);
+        if (ts.pre_turn_scanned_fish.has_value()) {
+            pond_fish_gate.mark_full_detect_ran(ctx.clock->now_s());
+            return std::move(*ts.pre_turn_scanned_fish);
+        }
+        if (ts.post_catch_pre_candidates.has_value()) {
+            pond_fish_gate.mark_full_detect_ran(ctx.clock->now_s());
+            return std::move(*ts.post_catch_pre_candidates);
+        }
         if (ts.pre_seg_raw_fish_boxes.has_value()) {
             // 持杆刹停阶段已用相同 confirming=false 阈值在同帧全图跑出原始 fish_det 框（无旧掩膜偏置）；
             // 此处按新鲜 ts.scene / ts.route 完整过滤，非空直接复用免除二次推理，否则回退 pond_fish（支持夕阳/暗夜二次通道）。
             std::vector<FishDetBox> raw_boxes = std::move(*ts.pre_seg_raw_fish_boxes);
             ts.pre_seg_raw_fish_boxes.reset();
             auto reused = filter_pond_raw_fish_boxes(ctx, cfg, frame, scene, route.feet, route.mask.view(), raw_boxes);
-            if (!reused.empty()) return reused;
+            if (!reused.empty()) {
+                pond_fish_gate.mark_full_detect_ran(ctx.clock->now_s());
+                return reused;
+            }
         }
-        return pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false);
+        // L1 经典 CV 级联鱼影初筛（140 张真实游戏截图 100% 召回率标定）+ <=1.2s 周期全量 fish_det 强制兜底：
+        // 仅在常态巡塘（非连钓、非提前刹停）且 ONNX fish_det 就绪时，对确定空水帧跳过本次推理。
+        const bool onnx_fish_ready =
+            cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready();
+        const double det_now_s = ctx.clock->now_s();
+        if (onnx_fish_ready && !chain_ready_now && !early_water_fish_braked &&
+            !pond_fish_gate.is_full_detect_due(det_now_s, 1.2)) {
+            const ImageView prev_v =
+                ts.prev_frame_for_motion.empty() ? ImageView{} : ts.prev_frame_for_motion.view();
+            if (!FrameMotionGate::has_water_fish_candidate(
+                    frame, scene.water.mask_small.view(), prev_v.empty() ? nullptr : &prev_v)) {
+                return {};
+            }
+        }
+        auto det = pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false);
+        if (onnx_fish_ready) {
+            pond_fish_gate.mark_full_detect_ran(det_now_s);
+        }
+        return det;
     };
     auto candidates = resolve_candidates();
     const double pond_det_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
@@ -274,6 +301,8 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
     ts.cached_after_scene.reset();
     ts.cached_after_route.reset();
     if (!candidates.empty()) {
+        invalidate_pond_seg_reuse();
+        pond_fish_gate.reset_full_detect_timer();
         const bool was_in_motion = stick.is_move_held() || stick.is_camera_held();
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();

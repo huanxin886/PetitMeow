@@ -7,6 +7,29 @@
 #include <vector>
 
 namespace petit::pond_internal {
+namespace {
+
+detail::PondSceneSegment clone_pond_scene_segment(const detail::PondSceneSegment& src) {
+    detail::PondSceneSegment dst{};
+    dst.size = src.size;
+    dst.white_line_mask = src.white_line_mask.empty() ? Image{} : src.white_line_mask.clone();
+    dst.soil_mask = src.soil_mask.empty() ? Image{} : src.soil_mask.clone();
+    dst.water.mask_small = src.water.mask_small.empty() ? Image{} : src.water.mask_small.clone();
+    dst.water.mode = src.water.mode;
+    dst.water.river_area_720 = src.water.river_area_720;
+    dst.water.river_ratio = src.water.river_ratio;
+    dst.water.med_h = src.water.med_h;
+    dst.water.med_v = src.water.med_v;
+    dst.water.rejected_map_overlay = src.water.rejected_map_overlay;
+    dst.water.rejected_coastal_beach = src.water.rejected_coastal_beach;
+    dst.hud_valid = src.hud_valid.empty() ? Image{} : src.hud_valid.clone();
+    dst.from_onnx = src.from_onnx;
+    dst.water_px = src.water_px;
+    dst.soil_px = src.soil_px;
+    return dst;
+}
+
+} // namespace
 
 bool PondPatrolSession::wl_fish_reachable_effective(const FishShadow& fish,
                                                     Point feet,
@@ -311,24 +334,46 @@ void PondPatrolSession::prepare_frame_scene_and_watch(PondTickState& ts) {
             post_catch_chain_hit = true;
         }
     }
+    ts.reused_seg_this_tick = false;
+    // 消费拍尾直行白名单授权并立即清零，杜绝转镜/回线/脱困/抛竿后误复用旧分割掩膜。
+    const bool seg_reuse_authorized = allow_next_pond_seg_reuse_;
+    allow_next_pond_seg_reuse_ = false;
     if (post_catch_chain_hit) {
-        const auto& src = *last_valid_water_scene;
-        ts.scene.size = src.size;
-        ts.scene.white_line_mask = src.white_line_mask.empty() ? Image{} : src.white_line_mask.clone();
-        ts.scene.soil_mask = src.soil_mask.empty() ? Image{} : src.soil_mask.clone();
-        ts.scene.water.mask_small = src.water.mask_small.clone();
-        ts.scene.water.mode = src.water.mode;
-        ts.scene.water.river_area_720 = src.water.river_area_720;
-        ts.scene.water.river_ratio = src.water.river_ratio;
-        ts.scene.water.med_h = src.water.med_h;
-        ts.scene.water.med_v = src.water.med_v;
-        ts.scene.hud_valid = src.hud_valid.clone();
-        ts.scene.from_onnx = src.from_onnx;
-        ts.scene.water_px = src.water_px;
-        ts.scene.soil_px = src.soil_px;
+        ts.scene = clone_pond_scene_segment(*last_valid_water_scene);
+        ts.reused_seg_this_tick = true;
+        invalidate_pond_seg_reuse();
         detail::emit_info(ctx, "钓后同机位命中同池后续鱼影，复用缓存场景极速连钓");
     } else {
-        ts.scene = segment_frame(frame);
+        const double seg_now_s = ctx.clock->now_s();
+        const bool seg_reuse_eligible =
+            seg_reuse_authorized && cfg.fishing.use_onnx && inland_ai != nullptr && inland_ai->ready() &&
+            !tuning.running_mode && !early_water_fish_braked && !chain_fish_ready && !fishing_last_tick &&
+            !need_water_cam_realign && !need_stall_reseat && !need_stall_bypass_plan &&
+            guide_back_steps == 0 && reacquire_steps == 0 && route_lost_frames == 0 &&
+            dead_end_ticks == 0 && reliable_still == 0 && stall_heal_stage == StallHealStage::None &&
+            !pivot_turn_active && pond_scene_water_valid(cached_pond_seg_scene_) &&
+            cached_pond_seg_scene_.size.width == frame.width() &&
+            cached_pond_seg_scene_.size.height == frame.height();
+        SegReuseConfig seg_cfg{};
+        seg_cfg.max_consecutive_reuses = 3;
+        seg_cfg.max_mad = 4.5;
+        seg_cfg.max_shift_thumb_px = 1.1;
+        seg_cfg.max_age_s = 0.36;
+        const SegReuseDecision seg_dec =
+            pond_seg_gate.evaluate_seg_reuse(ts.thumb, seg_now_s, seg_reuse_eligible, seg_cfg);
+        if (seg_dec.can_reuse) {
+            ts.scene = clone_pond_scene_segment(cached_pond_seg_scene_);
+            ts.reused_seg_this_tick = true;
+            pond_seg_gate.record_reused_tick();
+        } else {
+            ts.scene = segment_frame(frame);
+            if (cfg.fishing.use_onnx && ts.scene.from_onnx && pond_scene_water_valid(ts.scene)) {
+                cached_pond_seg_scene_ = clone_pond_scene_segment(ts.scene);
+                pond_seg_gate.commit_fresh_seg(ts.thumb, seg_now_s);
+            } else {
+                invalidate_pond_seg_reuse();
+            }
+        }
     }
     ts.frame_cv_wl_cache = {};
     ts.route = observe_pond_route(frame, heading, ts.scene, &ts.frame_cv_wl_cache);

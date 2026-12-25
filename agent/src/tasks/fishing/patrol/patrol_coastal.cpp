@@ -41,51 +41,6 @@ bool resolve_explicit_coastal_parallel_flag(const PierBypassTuningConfig& pier_c
     return enabled;
 }
 
-// 轻量 64x36 灰度抽样计算核心非 HUD 区帧间 MAD（<0.05ms、零堆分配），用于识别暗色弹窗导致的连续停帧。
-double sample_patrol_frame_mad_64x36(const ImageView& fv,
-                                     std::array<std::uint8_t, 64u * 36u>& prev_thumb,
-                                     bool& has_prev) noexcept {
-    constexpr int kW = 64;
-    constexpr int kH = 36;
-    if (fv.empty() || fv.channels() < 3) {
-        has_prev = false;
-        return 255.0;
-    }
-    std::array<std::uint8_t, kW * kH> cur{};
-    const int fw = fv.width();
-    const int fh = fv.height();
-    const int ch = fv.channels();
-    for (int gy = 0; gy < kH; ++gy) {
-        const int sy = std::clamp((gy * 2 + 1) * fh / (kH * 2), 0, fh - 1);
-        const std::uint8_t* row = fv.row(sy);
-        const int base = gy * kW;
-        for (int gx = 0; gx < kW; ++gx) {
-            const int sx = std::clamp((gx * 2 + 1) * fw / (kW * 2), 0, fw - 1);
-            const std::uint8_t* p = row + sx * ch;
-            cur[static_cast<std::size_t>(base + gx)] =
-                static_cast<std::uint8_t>((p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8);
-        }
-    }
-    if (!has_prev) {
-        prev_thumb = cur;
-        has_prev = true;
-        return 255.0;
-    }
-    int diff_sum = 0;
-    int cnt = 0;
-    // 避开顶栏与底部左右摇杆/按钮 UI 区，聚焦中间核心游戏世界视野。
-    for (int gy = 5; gy < 31; ++gy) {
-        const int base = gy * kW;
-        for (int gx = 6; gx < 58; ++gx) {
-            const std::size_t idx = static_cast<std::size_t>(base + gx);
-            diff_sum += std::abs(static_cast<int>(cur[idx]) - static_cast<int>(prev_thumb[idx]));
-            ++cnt;
-        }
-    }
-    prev_thumb = cur;
-    return (cnt > 0) ? (static_cast<double>(diff_sum) / static_cast<double>(cnt)) : 255.0;
-}
-
 petit::coastal::PatrolTrackerConfig make_coastal_tracker_cfg(bool use_contour_2d, double coast_track_offset) {
     petit::coastal::PatrolTrackerConfig tracker_cfg = petit::coastal::PatrolTrackerConfig::tight_shore();
     tracker_cfg.use_contour_2d = use_contour_2d;
@@ -294,6 +249,8 @@ void CoastalPatrolSession::reset_after_pitch_relock(int pitch_passes,
     }
     prev_frame = {};
     last_coastal_seg_raw.reset();
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
     if (clear_place) place_history.clear();
     if (grace_s > 0.0) stall_grace_until = last_pitch_t + grace_s;
     if (nav.active()) nav_trk.reset(last_pitch_t);
@@ -357,6 +314,8 @@ void CoastalPatrolSession::flip_back_to_side_180(OceanSide target_side, const ch
     }
     side = target_side;
     last_known_side = target_side;
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
     detail::emit_info(ctx, std::string(log_prefix) + coastal_side_cn(side));
 }
 
@@ -606,8 +565,11 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         return TickFlow::ContinueTick;
     }
 
-    // 追踪连续停帧：正常巡航画面持续移动时保持清零；仅真正停帧（核心区 MAD < 0.8）才累计。
-    const double tick_freeze_mad = sample_patrol_frame_mad_64x36(fv, net_freeze_prev_thumb_, net_freeze_has_prev_);
+    // 提取单帧 64x36 灰度缩略图（<0.02ms、零堆分配），供停帧弹窗监测与直行稳态分割复用共享。
+    ts.thumb = FrameMotionGate::extract_thumb_64x36(fv);
+    const FrameMotionSample freeze_motion = FrameMotionGate::compare_thumbs(net_freeze_prev_thumb_, ts.thumb);
+    net_freeze_prev_thumb_ = ts.thumb;
+    const double tick_freeze_mad = freeze_motion.valid ? freeze_motion.mad : 255.0;
     if (tick_freeze_mad < 0.8) {
         if (frozen_frame_since_s < 0.0) frozen_frame_since_s = now;
         ++frozen_frame_streak;
@@ -739,6 +701,10 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
 
     const double seg_t0 = ctx.clock->now_s();
     ts.parallel_fish_boxes.reset();
+    ts.reused_seg_this_tick = false;
+    // 消费拍尾白名单授权并立即清零，确保任何早退/恢复/转向路径绝不误复用旧分割掩膜。
+    const bool seg_reuse_authorized = allow_next_seg_reuse_;
+    allow_next_seg_reuse_ = false;
     // 默认关闭 4 核双模并发（enable_parallel_dual_model=false），统一先串行跑 coastal_seg，
     // 再由 run_fish_step 在 !out_of_zone && (raw_deep_ocean_ratio>=0.008 || ocean_ratio>=0.06) 时按需跑 fish_det，
     // 消除浅滩/越界白跑 fish_det 与 4 核 Turbo 升压；仅调试配置显式开启时保留并行路径。
@@ -746,6 +712,7 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         !cfg.patrol_only && cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel() &&
         seg_ai != nullptr && seg_ai->ready() && fish_ai != nullptr && fish_ai->ready() &&
         side != OceanSide::None && lost_coast_streak == 0) {
+        invalidate_seg_reuse();
         CoastalParallelOptions par_opts{};
         const CoastalSegResult* prev_seg_ptr =
             (last_coastal_seg_raw.has_value() && !last_coastal_seg_raw->ocean_mask.empty())
@@ -766,14 +733,40 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
             last_coastal_seg_raw.reset();
             ts.scene = seg_frame(fv);
         }
+        filter_pier_mask_by_texture(fv, ts.scene, pier_tuning);
     } else {
         if (lost_coast_streak > 0 || side == OceanSide::None) {
             last_coastal_seg_raw.reset();
         }
-        ts.scene = seg_frame(fv);
+        const bool seg_reuse_eligible =
+            seg_reuse_authorized && cfg.use_onnx && seg_ai != nullptr && seg_ai->ready() &&
+            side != OceanSide::None && lost_coast_streak == 0 && stall_ticks == 0 &&
+            boulder_streak == 0 && pier_seen_ticks == 0 && coastal_fish_confirm_streak == 0 &&
+            !route_recast.active() && !cached_seg_scene_.ocean.mask_small.empty();
+        SegReuseConfig seg_reuse_cfg{};
+        seg_reuse_cfg.max_consecutive_reuses = 3;
+        seg_reuse_cfg.max_mad = 5.0;
+        seg_reuse_cfg.max_shift_thumb_px = 1.2;
+        seg_reuse_cfg.max_age_s = 0.36;
+        const SegReuseDecision seg_dec =
+            seg_motion_gate.evaluate_seg_reuse(ts.thumb, now, seg_reuse_eligible, seg_reuse_cfg);
+        if (seg_dec.can_reuse) {
+            // 直行稳态命中 L1 帧间运动复用：深拷贝最近已做码头纹理净化的分割场景，跳过 ~120ms coastal_seg。
+            ts.scene = cached_seg_scene_;
+            ts.reused_seg_this_tick = true;
+            seg_motion_gate.record_reused_tick();
+        } else {
+            ts.scene = seg_frame(fv);
+            filter_pier_mask_by_texture(fv, ts.scene, pier_tuning);
+            if (cfg.use_onnx && ts.scene.used_coastal_seg_onnx && !ts.scene.ocean.mask_small.empty()) {
+                cached_seg_scene_ = ts.scene;
+                seg_motion_gate.commit_fresh_seg(ts.thumb, now);
+            } else {
+                invalidate_seg_reuse();
+            }
+        }
     }
     CoastalSceneSegment& scene = ts.scene;
-    filter_pier_mask_by_texture(fv, scene, pier_tuning);
     funnel.record_stage_s(FunnelStage::Recognition, std::max(0.0, ctx.clock->now_s() - seg_t0));
     if (!logged_seg_source) {
         logged_seg_source = true;
@@ -857,6 +850,23 @@ void CoastalPatrolSession::run() {
         if (const int rc = step_or_finish(run_stall_step(ts)); rc == 2) break; else if (rc == 1) continue;
 
         prev_tick_walked = ts.commanded_walk;
+        // 拍尾白名单授权：仅全程健康直行（无大偏航/无障碍/无贴水/无失海/无卡滞/无确认中鱼影）时允许下拍按 L1 运动门控复用分割。
+        const bool steady_straight_for_seg_reuse =
+            !enable_parallel_dual_model && cfg.use_onnx && ts.scene.used_coastal_seg_onnx &&
+            side != OceanSide::None && !ts.out_of_zone && !ts.did_nav_recovery && !ts.nav_did_discrete_step &&
+            std::abs(ts.tick_cam_yaw_dx) <= 6.0 &&
+            !ts.pier_early_warning && !ts.feet_on_real_pier && !ts.massive_boulder_face &&
+            !ts.contour_or_1d_lost && ts.vision_trust == VisionTrustState::Trusted &&
+            ts.s3_dec.coast.ahead_corridor_water_ratio < 0.22 &&
+            ts.s3_dec.coast.feet_water_ratio < 0.14 &&
+            lost_coast_streak == 0 && stall_ticks == 0 && boulder_streak == 0 &&
+            pier_seen_ticks == 0 && coastal_fish_confirm_streak == 0 && !route_recast.active() &&
+            hud_missing_since < 0.0;
+        if (steady_straight_for_seg_reuse) {
+            allow_next_seg_reuse_ = true;
+        } else {
+            invalidate_seg_reuse();
+        }
         if (coast_patrol_use_map_nav || nav.has_map_anchor()) {
             const bool sprinting =
                 stick.is_multitouch() && ts.commanded_walk &&

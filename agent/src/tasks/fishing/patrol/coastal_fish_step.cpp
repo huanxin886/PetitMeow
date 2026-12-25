@@ -72,17 +72,41 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
         auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
         auto infer_timing = route_metrics.measure(RoutePhase::Inference);
         const double fish_det_t0 = ctx.clock->now_s();
-        auto fishes = (ts.parallel_fish_boxes.has_value() && cfg.use_onnx && fish_ai != nullptr && fish_ai->ready())
-                          ? filter_onnx_fish_boxes(
-                                fv, *ctx.mapper, *ts.parallel_fish_boxes, fish_ocean.mask_small.view(),
-                                pier_mask.view(), exclude_xy, cfg.target_quality,
-                                /*min_y_720=*/55.0, /*max_y_720=*/585.0, /*water_tol_px_720=*/6.0,
-                                /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0,
-                                fish_excl.view())
-                          : detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
-                                                ctx.fish_detector, cfg.use_onnx,
-                                                exclude_xy, cfg.target_quality,
-                                                fish_ai, pier_mask.view(), fish_excl.view());
+        std::vector<FishShadow> fishes;
+        const bool use_parallel_fish_boxes =
+            ts.parallel_fish_boxes.has_value() && cfg.use_onnx && fish_ai != nullptr && fish_ai->ready();
+        if (use_parallel_fish_boxes) {
+            fishes = filter_onnx_fish_boxes(
+                fv, *ctx.mapper, *ts.parallel_fish_boxes, fish_ocean.mask_small.view(),
+                pier_mask.view(), exclude_xy, cfg.target_quality,
+                /*min_y_720=*/55.0, /*max_y_720=*/585.0, /*water_tol_px_720=*/6.0,
+                /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                fish_excl.view());
+            fish_cand_gate.mark_full_detect_ran(now);
+        } else {
+            // L1 经典 CV 级联鱼影初筛（140 张真实游戏截图 100% 召回率标定）+ <=1.2s 周期全量 fish_det 强制兜底：
+            // 仅在常态巡海（非二次确认且非越界补抛）下对空水帧跳过 ONNX fish_det，宁保守不漏鱼。
+            const bool can_try_cv_prefilter =
+                cfg.use_onnx && fish_ai != nullptr && fish_ai->ready() &&
+                coastal_fish_confirm_streak == 0 && !route_recast.active();
+            bool skip_empty_water_fish_det = false;
+            if (can_try_cv_prefilter && !fish_cand_gate.is_full_detect_due(now, 1.2)) {
+                const ImageView prev_v = prev_frame.empty() ? ImageView{} : prev_frame.view();
+                if (!FrameMotionGate::has_water_fish_candidate(
+                        fv, fish_ocean.mask_small.view(), prev_v.empty() ? nullptr : &prev_v)) {
+                    skip_empty_water_fish_det = true;
+                }
+            }
+            if (!skip_empty_water_fish_det) {
+                fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
+                                             ctx.fish_detector, cfg.use_onnx,
+                                             exclude_xy, cfg.target_quality,
+                                             fish_ai, pier_mask.view(), fish_excl.view());
+                if (cfg.use_onnx && fish_ai != nullptr && fish_ai->ready()) {
+                    fish_cand_gate.mark_full_detect_ran(now);
+                }
+            }
+        }
         ts.parallel_fish_boxes.reset();
         const double fish_det_s = std::max(0.0, ctx.clock->now_s() - fish_det_t0);
         funnel.record_stage_s(FunnelStage::Recognition, fish_det_s);
@@ -175,6 +199,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 }
             }
             if (confirmed_fish) {
+                invalidate_seg_reuse();
+                fish_cand_gate.reset_full_detect_timer();
                 const double coastal_find_s = std::max(0.0, ctx.clock->now_s() - coastal_find_t0);
                 funnel.record_stage_s(FunnelStage::FindFish, coastal_find_s);
                 if (coastal_nav_steps > 0) {

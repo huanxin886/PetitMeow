@@ -15,6 +15,7 @@
 #include "petit/coastal_contour.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fishing_tuning_profile.hpp"
+#include "petit/frame_motion_gate.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
@@ -58,6 +59,8 @@ struct CoastalTickState {
     bool commanded_walk = false, frame_vis_sprinting_known = false, frame_vis_sprinting = false;
     double tick_cam_yaw_dx = 0.0, walk_angle = -VirtualJoystick::kPi * 0.5, walk_mag = 0.0;
     bool track_pose = false;
+    FrameThumb64x36 thumb{};
+    bool reused_seg_this_tick = false;
 
     CoastalSceneSegment scene{};
     // 稳态巡海双模并行（coastal_seg + fish_det）预检候选；若存在则 run_fish_step 直接过滤复用免去二次推理。
@@ -208,12 +211,16 @@ struct CoastalPatrolSession {
     RouteRecastTracker route_recast;
     double last_map_nav_coast_t = -1e9, hud_missing_since = -1.0, hud_no_ocean_since = -1.0;
     double last_hud_net_check_t = -1e9, last_visit_reset_t = -1e9, dbg_total_fish_s = 0.0;
-    // 连续停帧检测（轻量 64x36 灰度抽样，零堆分配）：供 net_guard 在正常挂机零无条件 OCR 时精准捕获暗色停帧弹窗。
-    std::array<std::uint8_t, 64u * 36u> net_freeze_prev_thumb_{};
-    bool net_freeze_has_prev_ = false;
+    // 连续停帧检测（复用 FrameMotionGate 64x36 缩略图，零堆分配）：供 net_guard 在正常挂机零无条件 OCR 时捕获暗色停帧弹窗。
+    FrameThumb64x36 net_freeze_prev_thumb_{};
     int frozen_frame_streak = 0;
     double frozen_frame_since_s = -1.0;
     double last_event_net_ocr_t = -1e9;
+    // L1 帧间运动分割复用门控与经典 CV 鱼影初筛兜底计时器（仅直行稳态白名单授权，转向/脱困/抛竿立即失效）。
+    FrameMotionGate seg_motion_gate;
+    FrameMotionGate fish_cand_gate;
+    CoastalSceneSegment cached_seg_scene_{};
+    bool allow_next_seg_reuse_ = false;
     int map_nav_fail_streak = 0, dbg_fish_skipped_sector = 0, dbg_fish_skipped_lost = 0;
     int resupplies_done = 0;
     bool map_nav_disabled = false, map_nav_fatal = false, cruise_active = false;
@@ -227,6 +234,10 @@ struct CoastalPatrolSession {
                          PatrolFishingResult& res_in, NetworkReconnectGuard& net_guard_in);
 
     // 共享小工具（消除多阶段重复分割/状态重置/巡航疾跑更新/断网处理）
+    void invalidate_seg_reuse() noexcept {
+        seg_motion_gate.invalidate();
+        allow_next_seg_reuse_ = false;
+    }
     CoastalSceneSegment seg_frame(const ImageView& fv, bool force_beach = false) const {
         return segment_patrol_frame(ctx, fv, seg_ai, cfg.use_onnx, force_beach);
     }

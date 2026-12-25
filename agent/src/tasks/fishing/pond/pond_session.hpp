@@ -15,6 +15,7 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fishing_tuning_profile.hpp"
+#include "petit/frame_motion_gate.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/camera_control.hpp"
 #include "petit/nav/corner_turn_gate.hpp"
@@ -201,6 +202,9 @@ struct PondTickState {
     ImageView frame;
     // 声明在 frame_img 之后确保析构先解绑线程局部 ScopedFramePerception 再释放帧内存，杜绝悬空视图。
     std::optional<perception::onnx::ScopedFramePerception> fp_scope;
+    Image prev_frame_for_motion;
+    FrameThumb64x36 thumb{};
+    bool reused_seg_this_tick = false;
     bool main_frame_fresh = false;
     bool pending_low_texture_verify = false;
     std::optional<bool> frame_rod_equipped;
@@ -381,6 +385,16 @@ struct PondPatrolSession {
     double pond_find_t0 = 0.0, pond_nav_step_sum_s = 0.0, last_pond_fp_poll_s = -1e9, last_auto_jump_s = -1e9;
     perception::FramePerception tick_fp{};
     std::uint64_t tick_fp_seq = 0;
+    // L1 帧间运动分割复用门控与经典 CV 鱼影初筛兜底计时器（仅直行稳态白名单授权，转镜/绕障/抛竿立即失效）。
+    FrameMotionGate pond_seg_gate;
+    FrameMotionGate pond_fish_gate;
+    detail::PondSceneSegment cached_pond_seg_scene_{};
+    bool allow_next_pond_seg_reuse_ = false;
+
+    void invalidate_pond_seg_reuse() noexcept {
+        pond_seg_gate.invalidate();
+        allow_next_pond_seg_reuse_ = false;
+    }
 
     PondPatrolSession(TaskContext& ctx_in, const PondFishingConfig& cfg_in, PatrolFishingResult& out_in);
 

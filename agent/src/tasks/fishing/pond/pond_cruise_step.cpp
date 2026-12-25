@@ -647,6 +647,17 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     if (red_retry_protect_ticks > 0) {
         --red_retry_protect_ticks;
     }
+    // 主巡逻步末拍尾白名单授权：仅健康直行无转向/无水缘微调/无减速/无刹停时，才允许下拍按 L1 运动门控复用分割。
+    const bool steady_straight_for_pond_seg =
+        step_was_straight && !slewed_camera_this_tick && !pivot_turn_active && !water_edge_nudged &&
+        !need_water_cam_realign && ahead_fish_slowdown_ticks == 0 &&
+        red_retry_protect_ticks == 0 && !early_water_fish_braked && !chain_fish_ready &&
+        cfg.fishing.use_onnx && ts.scene.from_onnx && pond_scene_water_valid(ts.scene);
+    if (steady_straight_for_pond_seg) {
+        allow_next_pond_seg_reuse_ = true;
+    } else {
+        invalidate_pond_seg_reuse();
+    }
     // 主巡逻步末按拍首定周期控频：非连续持杆步封顶 0.12s，连续持杆步亦设 0.10s 下限防短路空转。
     const double target_period_s = continuous_hold ? 0.10 : 0.12;
     detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + target_period_s);

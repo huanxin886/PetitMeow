@@ -167,6 +167,7 @@ petit_apply_android_release_lto(petit_common -O3)
 add_library(petit_perception STATIC
     src/perception/lexicon/ui_lexicon.cpp
     src/perception/frame_perception.cpp
+    src/perception/frame_motion_gate.cpp
     src/perception/onnx/model_probe.cpp
     src/perception/onnx/ep_policy.cpp
     src/perception/onnx/ops.cpp
@@ -1085,4 +1086,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_cpu_affinity LIBS petit_common COST 15)
     # L1-4 零 ORT 纯 C++ 极速两级准星分类器（独立 Eval 一致性、红叉不误判、微基准与 ORT 回退 A/B）单测（仅链接 petit_perception）
     petit_add_host_test(test_reticle_tiny_classifier LIBS petit_perception COST 30)
+    # L1-2/L1-3 FrameMotionGate 帧间运动门控、静态/直行分割复用与真实 140 帧鱼影初筛召回率验证单测
+    petit_add_host_test(test_frame_motion_gate COST 35)
 endif()

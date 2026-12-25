@@ -545,6 +545,8 @@ void PondPatrolSession::apply_camera_yaw_rotation(double yaw_deg) {
     stall_bypass_base_angle = rotate_pond_angle_by_camera_yaw(stall_bypass_base_angle, yaw_deg);
     has_prev_route = false;
     clear_motion_anchor();
+    invalidate_pond_seg_reuse();
+    pond_fish_gate.reset_full_detect_timer();
     if (moved && std::isfinite(yaw_deg) && std::abs(yaw_deg) >= 1.0) {
         ++running_mode_slew_count;
         running_mode_cum_yaw_deg += yaw_deg;
@@ -561,6 +563,8 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
     if (nr.recovered()) {
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
+        invalidate_pond_seg_reuse();
+        pond_fish_gate.reset_full_detect_timer();
         if (patrol_jump.enabled) {
             ++patrol_jump_gen;
             patrol_jump.interrupt();
@@ -609,6 +613,8 @@ bool PondPatrolSession::execute_patrol_jump_step() {
     fail_skip_zone.clear();
     skip_zone_walk_steps = 0;
     clear_motion_anchor();
+    invalidate_pond_seg_reuse();
+    pond_fish_gate.reset_full_detect_timer();
     last_seen_straight = false;
     return true;
 }

@@ -148,6 +148,8 @@ void CoastalPatrolSession::reset_after_turnaround_common(double now_s) {
     progress_since_last_bg = false;
     prev_raw_ocean_dist_px.reset();
     last_coastal_seg_raw.reset();
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
 }
 
 void CoastalPatrolSession::reset_stall_motion_counters(double now_s) {
@@ -313,6 +315,8 @@ MapCoastNavOutcome CoastalPatrolSession::run_map_nav_to_coast(const char* reason
     last_pitch_t = after_t;
     last_map_nav_coast_t = after_t;
     prev_frame = {};
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
     place_history.clear();
     place_warned = false;
     place_reseated_since_progress = false;
@@ -435,6 +439,8 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
     hud_missing_since = -1.0;
     hud_no_ocean_since = -1.0;
     prev_frame = {};
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
     place_history.clear();
     beach_guard_history.clear();
     prev_ahead_x.reset();
@@ -590,6 +596,8 @@ void CoastalPatrolSession::reset_after_coast_relock(OceanSide new_side, double g
     prev_frame = {};
     route_recast.reset();
     coastal_tracker.reset(side);
+    invalidate_seg_reuse();
+    fish_cand_gate.reset_full_detect_timer();
     if (grace_s > 0.0) stall_grace_until = ctx.clock->now_s() + grace_s;
     if (nav.active()) nav_trk.reset(ctx.clock->now_s());
 }
