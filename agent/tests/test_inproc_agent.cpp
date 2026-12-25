@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "petit/common/runtime/log.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/inproc_agent_api.h"
 #include "petit/maa_agent_adapters.hpp"
 #include "petit/maa_agent_runtime.hpp"
@@ -447,6 +448,49 @@ void test_maa_ocr_provider_crops_roi_and_offsets_boxes() {
     EXPECT_TRUE(empty_hits.empty() && s_ocr.reco_calls == 2);
 }
 
+void test_audio_arm_disarm_and_demand_callback() {
+    // 1. 默认未上膛；arm 后 is_armed == 1；disarm 后立刻清零，feed_pcm16 零 FFT 开销
+    petit_agent_inproc_disarm_knock_audio();
+    EXPECT_TRUE(petit_agent_inproc_is_knock_audio_armed() == 0);
+
+    const std::uint64_t fft_before = petit::global_knock_audio_gate().hop_fft_count();
+    std::vector<int16_t> samples(960, 1200);
+    petit_agent_inproc_feed_audio_pcm16(samples.data(), static_cast<int32_t>(samples.size()), 48000);
+    EXPECT_TRUE(petit::global_knock_audio_gate().hop_fft_count() == fft_before);
+
+    petit::global_knock_audio_gate().arm(1.0);
+    EXPECT_TRUE(petit_agent_inproc_is_knock_audio_armed() == 1);
+    petit_agent_inproc_feed_audio_pcm16(samples.data(), static_cast<int32_t>(samples.size()), 48000);
+    EXPECT_TRUE(petit::global_knock_audio_gate().hop_fft_count() > fft_before);
+
+    // 2. unregister 必须兜底 disarm 全局碰钩门控
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 101;
+    void* handle = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle != nullptr);
+    EXPECT_TRUE(petit_agent_inproc_is_knock_audio_armed() == 1);
+    petit_agent_inproc_unregister(handle);
+    EXPECT_TRUE(petit_agent_inproc_is_knock_audio_armed() == 0);
+
+    // 3. 音频按需回调注册与注销安全无崩溃
+    int cb_calls = 0;
+    petit_agent_inproc_set_audio_demand_callback(
+        [](int32_t, void* ud) {
+            if (ud) ++(*static_cast<int*>(ud));
+        },
+        &cb_calls);
+    EXPECT_TRUE(cb_calls == 0);
+    petit_agent_inproc_set_audio_demand_callback(nullptr, nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -456,6 +500,7 @@ int main() {
     test_empty_env_json_clears_previous_managed_env();
     test_onnx_scratch_release_memory();
     test_maa_ocr_provider_crops_roi_and_offsets_boxes();
+    test_audio_arm_disarm_and_demand_callback();
     std::cout << "[test_inproc_agent] ALL PASSED (50 actions + 3 recognitions verified)\n";
     return 0;
 }

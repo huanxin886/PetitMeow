@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -63,6 +65,12 @@ public:
     // 抛钩落水时调用：重置计数并屏蔽入水飞溅期 (released_at_s + 0.9s)。
     virtual void arm(double released_at_s) = 0;
 
+    // 结束等咬钩阶段时解除上膛：关闭 200Hz FFT 计算并清理检测器缓冲。
+    virtual void disarm() {}
+
+    // 当前是否处于上膛监听状态。
+    virtual bool is_armed() const { return false; }
+
     // 当前音频门控是否可用（采集活跃且有非静音信号）。
     virtual bool available(double now_s) const = 0;
 
@@ -94,6 +102,7 @@ public:
     bool bite_detected() const noexcept { return bite_detected_; }
     int sample_rate_hz() const noexcept { return sample_rate_; }
     double stream_time_s() const noexcept { return static_cast<double>(total_samples_) / sample_rate_; }
+    std::uint64_t hop_fft_count() const noexcept { return hop_fft_count_; }
 
 private:
     struct PendingCandidate {
@@ -101,6 +110,50 @@ private:
         std::int64_t ready_sample = 0;
     };
 
+    // 固定容量定长环形缓冲：预分配一次后零节点堆分配，消除 std::deque 200Hz 抖动。
+    struct FixedRing {
+        std::vector<double> data;
+        std::size_t head = 0;
+        std::size_t count = 0;
+        double running_sum = 0.0;
+
+        void init(std::size_t cap) {
+            data.assign(cap, 0.0);
+            clear();
+        }
+        void clear() noexcept {
+            head = 0;
+            count = 0;
+            running_sum = 0.0;
+        }
+        std::size_t size() const noexcept { return count; }
+        double push(double v) noexcept {
+            const std::size_t cap = data.size();
+            if (cap == 0) return v;
+            if (count < cap) {
+                const std::size_t tail = (head + count) % cap;
+                data[tail] = v;
+                ++count;
+                running_sum += v;
+            } else {
+                running_sum -= data[head];
+                data[head] = v;
+                running_sum += v;
+                head = (head + 1) % cap;
+            }
+            return running_sum / static_cast<double>(count);
+        }
+        void copy_to(std::vector<double>& out) const {
+            out.clear();
+            const std::size_t cap = data.size();
+            for (std::size_t i = 0; i < count; ++i) {
+                out.push_back(data[(head + i) % cap]);
+            }
+        }
+    };
+
+    void init_hop_fft_plan();
+    void run_hop_fft_f32(std::vector<std::complex<float>>& a) const noexcept;
     void process_hop(std::int64_t hop_end_sample);
     bool check_shape(std::int64_t centre_sample) const;
     void extract_ring_slice(std::int64_t start_sample, std::size_t length, std::vector<float>& out) const;
@@ -113,13 +166,33 @@ private:
     std::size_t pre_samples_ = 1440;
     std::size_t ring_cap_ = 14400;
 
+    // 预计算的 512 点单精度 FFT 位反转/旋转因子表与频带 bin 范围（运行时零三角函数、零堆分配）
+    std::vector<std::size_t> hop_bitrev_;
+    std::vector<std::complex<float>> hop_twiddles_;
+    std::size_t knock_bin_lo_ = 0;
+    std::size_t knock_bin_hi_ = 0;
+    std::size_t bite_bin_lo_ = 0;
+    std::size_t bite_bin_hi_ = 0;
+    std::size_t bite_m1_bin_hi_ = 0;
+    std::size_t bite_hi2_bin_lo_ = 0;
+    std::size_t bite_hi2_bin_hi_ = 0;
+
     std::vector<float> hann_;
     std::vector<float> ring_;
     std::size_t ring_write_ = 0;
     std::int64_t total_samples_ = 0;
     std::int64_t next_hop_end_ = 480;
+    std::uint64_t hop_fft_count_ = 0;
 
-    std::deque<double> baseline_;
+    // 预分配热路径工作区，消除 200Hz process_hop 每拍堆分配
+    std::vector<std::complex<float>> hop_spec_;
+    std::vector<double> median_scratch_;
+    mutable std::vector<float> shape_clip_;
+    mutable std::vector<std::complex<double>> shape_buf_;
+    mutable std::vector<double> shape_env_;
+    mutable std::vector<std::complex<float>> shape_pspec_;
+
+    FixedRing baseline_;
     std::deque<PendingCandidate> pending_;
     double last_knock_stream_s_ = -1e9;
 
@@ -127,14 +200,14 @@ private:
     bool bite_allow_baseline_ = true;
     bool bite_allow_trigger_ = true;
     bool bite_detected_ = false;
-    std::deque<double> bite_smooth_m1_;
-    std::deque<double> bite_smooth_band_;
-    std::deque<double> bite_smooth_hi1_;
-    std::deque<double> bite_smooth_hi2_;
-    std::deque<double> bite_base_m1_;
-    std::deque<double> bite_base_band_;
-    std::deque<double> bite_base_hi1_;
-    std::deque<double> bite_base_hi2_;
+    FixedRing bite_smooth_m1_;
+    FixedRing bite_smooth_band_;
+    FixedRing bite_smooth_hi1_;
+    FixedRing bite_smooth_hi2_;
+    FixedRing bite_base_m1_;
+    FixedRing bite_base_band_;
+    FixedRing bite_base_hi1_;
+    FixedRing bite_base_hi2_;
 };
 
 // 线程安全实时碰钩声 + 咬钩声门控（承接 Android AudioRecord / MediaProjection PCM 推送）。
@@ -147,6 +220,8 @@ public:
     void feed_float(const float* samples, std::size_t count, int sample_rate_hz, double now_s);
 
     void arm(double released_at_s) override;
+    void disarm() override;
+    bool is_armed() const override;
     bool available(double now_s) const override;
     int knocks() const override;
     double silent_seconds(double now_s) const override;
@@ -154,12 +229,19 @@ public:
 
     bool stream_active() const;
     double last_rms() const;
+    std::uint64_t hop_fft_count() const;
 
 private:
+    void feed_float_locked(const float* samples, std::size_t count, int sample_rate_hz, double now_s);
     void feed_48k_locked(const float* samples, std::size_t count, double now_s);
 
     mutable std::mutex mu_;
     KnockDetector detector_{kKnockSampleRateHz};
+    // 显式上膛门控：构造默认 false；未上膛时 feed_pcm16/feed_float/feed_48k_locked O(1) 返回，零 200Hz FFT
+    std::atomic<bool> armed_atomic_{false};
+    bool armed_ = false;
+    std::vector<float> pcm_scratch_;
+    std::vector<float> resample_scratch_;
     bool stream_active_ = false;
     double stream_started_s_ = 0.0;
     double last_signal_s_ = -1e9;

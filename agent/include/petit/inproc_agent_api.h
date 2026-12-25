@@ -84,6 +84,35 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
                                                           int32_t sample_rate_hz);
 
 /**
+ * Callback invoked when in-process actions enter or leave an audio-consuming phase
+ * (fishing knock/bite detection or rhythm audio), enabling on-demand AudioRecord start/stop.
+ *
+ * @param demanded  Non-zero when audio capture is needed, 0 when no active action needs audio.
+ * @param user_data Opaque context pointer passed to petit_agent_inproc_set_audio_demand_callback.
+ */
+typedef void (*PetitAgentAudioDemandCallback)(int32_t demanded, void* user_data);
+
+/**
+ * Registers (or clears when cb is NULL) the host callback notified on audio demand transitions.
+ * Thread-safe; invokes cb immediately with demanded=1 if an audio-consuming action is already active.
+ */
+PETIT_INPROC_API void petit_agent_inproc_set_audio_demand_callback(
+    PetitAgentAudioDemandCallback cb,
+    void* user_data);
+
+/**
+ * Disarms the global fishing knock/bite audio gate immediately (stops 200Hz FFT processing).
+ * Thread-safe.
+ */
+PETIT_INPROC_API void petit_agent_inproc_disarm_knock_audio(void);
+
+/**
+ * Returns non-zero if the global fishing knock/bite audio gate is currently armed.
+ * Thread-safe.
+ */
+PETIT_INPROC_API int32_t petit_agent_inproc_is_knock_audio_armed(void);
+
+/**
  * Legacy CLI entrypoint used by the thin libpetit_agent.so executable stub
  * (supports `--probe` and MaaAgentServer subprocess fallback).
  */

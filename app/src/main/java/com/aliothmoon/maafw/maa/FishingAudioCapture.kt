@@ -47,19 +47,22 @@ internal class FishingAudioCapture(
         }
     }
 
+    private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
     @Volatile
     private var worker: Thread? = null
     @Volatile
     private var handle: CaptureHandle? = null
 
-    fun start(): Boolean {
-        if (!running.compareAndSet(false, true)) return false
+    fun isRunning(): Boolean = running.get()
+
+    fun start(): Boolean = synchronized(lifecycleLock) {
+        if (!running.compareAndSet(false, true)) return@synchronized false
         val cap = createNonExclusiveCapture()
         if (cap == null) {
             running.set(false)
             runCatching { lib.petit_agent_inproc_set_audio_active(0) }
-            return false
+            return@synchronized false
         }
         handle = cap
         val t = Thread({
@@ -87,29 +90,42 @@ internal class FishingAudioCapture(
                     runCatching { lib.petit_agent_inproc_set_audio_active(0) }
                 }
                 cap.release()
-                handle = null
-                running.set(false)
+                if (handle === cap) {
+                    handle = null
+                }
+                if (worker === Thread.currentThread()) {
+                    running.set(false)
+                }
             }
         }, "PetitFishingAudio").apply {
             isDaemon = true
             start()
         }
         worker = t
-        return true
+        true
+    }
+
+    fun stop() {
+        // 先置停并打断阻塞的 AudioRecord.read，再在 lifecycleLock 下回收线程与 AudioPolicy，避免 start/stop 竞态泄漏
+        running.set(false)
+        handle?.stopRecord()
+        synchronized(lifecycleLock) {
+            running.set(false)
+            val cap = handle
+            cap?.stopRecord()
+            val t = worker
+            worker = null
+            if (t != null && t !== Thread.currentThread()) {
+                runCatching { t.join(250L) }
+            }
+            cap?.release()
+            handle = null
+            runCatching { lib.petit_agent_inproc_set_audio_active(0) }
+        }
     }
 
     override fun close() {
-        running.set(false)
-        val cap = handle
-        cap?.stopRecord()
-        val t = worker
-        worker = null
-        if (t != null && t !== Thread.currentThread()) {
-            runCatching { t.join(250L) }
-        }
-        cap?.release()
-        handle = null
-        runCatching { lib.petit_agent_inproc_set_audio_active(0) }
+        stop()
     }
 
     @SuppressLint("MissingPermission")

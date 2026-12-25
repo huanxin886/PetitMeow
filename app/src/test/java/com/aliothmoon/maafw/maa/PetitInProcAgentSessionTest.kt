@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.maa
 
 import com.sun.jna.Pointer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +19,9 @@ class PetitInProcAgentSessionTest {
         var unregisterCalls = 0
         var requestStopCalls = 0
         var resetStopCalls = 0
+        var disarmCalls = 0
+        var demandCbSetCalls = 0
+        var lastDemandCb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback? = null
         var lastWorkingDir: String? = null
         var lastEnvJson: String? = null
 
@@ -27,6 +32,20 @@ class PetitInProcAgentSessionTest {
             sampleCount: Int,
             sampleRateHz: Int,
         ) = Unit
+
+        override fun petit_agent_inproc_set_audio_demand_callback(
+            cb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback?,
+            userData: Pointer?,
+        ) {
+            demandCbSetCalls++
+            lastDemandCb = cb
+        }
+
+        override fun petit_agent_inproc_disarm_knock_audio() {
+            disarmCalls++
+        }
+
+        override fun petit_agent_inproc_is_knock_audio_armed(): Int = 0
 
         override fun petit_agent_inproc_register(
             maaResource: Pointer,
@@ -124,5 +143,138 @@ class PetitInProcAgentSessionTest {
         )
         assertNull(session)
         assertEquals(1, lib.registerCalls)
+    }
+
+    @Test
+    fun `register does not start audio capture unconditionally and toggles strictly on demand`() {
+        val lib = FakeInProcLib(shouldSucceed = true)
+        var factoryCalls = 0
+        var startCalls = 0
+        var stopCalls = 0
+        var closeCalls = 0
+        val fakeCtrl = object : AudioCaptureController {
+            override fun start(): Boolean {
+                startCalls++
+                return true
+            }
+
+            override fun stop() {
+                stopCalls++
+            }
+
+            override fun close() {
+                closeCalls++
+            }
+        }
+
+        val session = PetitInProcAgentSession.register(
+            lib = lib,
+            resource = Pointer(0xABCDL),
+            workingDir = "/tmp/pi",
+            piEnv = emptyMap(),
+            onOutputLine = { _, _ -> },
+            audioCaptureFactory = {
+                factoryCalls++
+                fakeCtrl
+            },
+            runAudioToggleAsync = { it() },
+        )
+        assertNotNull(session)
+        requireNotNull(session)
+
+        // register 期间严禁无条件创建或启动 AudioRecord
+        assertEquals(0, factoryCalls)
+        assertEquals(0, startCalls)
+        assertFalse(session.isAudioCaptureActiveForTest())
+        assertNotNull(lib.lastDemandCb)
+
+        // 非钓鱼任务调用 setTaskAudioDemand(false) 维持零启动
+        session.setTaskAudioDemand(false)
+        assertEquals(0, startCalls)
+        assertFalse(session.isAudioCaptureActiveForTest())
+
+        // 钓鱼任务开启需求 -> 启动一次；期间 C++ 再次回调 demand=1 幂等不重复启动
+        session.setTaskAudioDemand(true)
+        assertEquals(1, factoryCalls)
+        assertEquals(1, startCalls)
+        assertTrue(session.isAudioCaptureActiveForTest())
+        lib.lastDemandCb!!.invoke(1, null)
+        assertEquals(1, startCalls)
+
+        // 任务侧先释放但 C++ 仍在音频动作内 -> 维持运行；C++ 退出后立刻停止并 disarm
+        session.setTaskAudioDemand(false)
+        assertTrue(session.isAudioCaptureActiveForTest())
+        assertEquals(0, stopCalls)
+        lib.lastDemandCb!!.invoke(0, null)
+        assertFalse(session.isAudioCaptureActiveForTest())
+        assertEquals(1, stopCalls)
+        assertEquals(1, lib.disarmCalls)
+
+        // 无障碍纯 C++ 回调驱动（不经 MaaRunner setTaskAudioDemand）同样按需启停
+        lib.lastDemandCb!!.invoke(1, null)
+        assertEquals(2, startCalls)
+        assertTrue(session.isAudioCaptureActiveForTest())
+        lib.lastDemandCb!!.invoke(0, null)
+        assertEquals(2, stopCalls)
+        assertFalse(session.isAudioCaptureActiveForTest())
+
+        // close 清空回调、关闭采集器并解除 C++ 上膛态
+        session.close()
+        assertEquals(null, lib.lastDemandCb)
+        assertEquals(1, closeCalls)
+        assertTrue(lib.disarmCalls >= 3)
+    }
+
+    @Test
+    fun `isAudioTask identifies only audio-consuming tasks and honors explicit disable overrides`() {
+        // 非音频任务一律为 false，杜绝无谓 AudioRecord 唤醒
+        assertFalse(PetitInProcAgentSession.isAudioTask("启动游戏", "PetitStartGame"))
+        assertFalse(PetitInProcAgentSession.isAudioTask("砍树", "PetitWoodcutOrchard"))
+        assertFalse(PetitInProcAgentSession.isAudioTask("浇花", "PetitFlowerFarm"))
+        assertFalse(PetitInProcAgentSession.isAudioTask("卖鱼", "PetitGlenSellDailyFish"))
+        assertFalse(PetitInProcAgentSession.isAudioTask("赶海", "PetitBeachcombing"))
+
+        // 钓鱼、自动收杆、节拍挑战、探索辅助默认需要音频
+        assertTrue(PetitInProcAgentSession.isAudioTask("定点钓鱼", "PetitFixedFishing"))
+        assertTrue(PetitInProcAgentSession.isAudioTask("海岸钓鱼", "PetitCoastalFishing"))
+        assertTrue(PetitInProcAgentSession.isAudioTask("六池钓鱼", "PetitSixPondFishing"))
+        assertTrue(PetitInProcAgentSession.isAudioTask("自动收杆", "PetitAutoReel"))
+        assertTrue(PetitInProcAgentSession.isAudioTask("节拍挑战", "PetitRhythmChallenge"))
+        assertTrue(PetitInProcAgentSession.isAudioTask("探索辅助", "PetitExplorationAssist"))
+
+        // 显式关闭音频开关时必须跳过录音
+        fun parseObj(raw: String): JsonObject = Json.parseToJsonElement(raw) as JsonObject
+        assertFalse(
+            PetitInProcAgentSession.isAudioTask(
+                "定点钓鱼",
+                "PetitFixedFishing",
+                listOf(parseObj("""{"PetitFixedFishing":{"custom_action_param":{"use_knock_audio":false}}}""")),
+            ),
+        )
+        assertFalse(
+            PetitInProcAgentSession.isAudioTask(
+                "节拍挑战",
+                "PetitRhythmChallenge",
+                listOf(parseObj("""{"PetitRhythmChallenge":{"custom_action_param":{"enable_rhythm_audio":false}}}""")),
+            ),
+        )
+        assertFalse(
+            PetitInProcAgentSession.isAudioTask(
+                "探索辅助",
+                "PetitExplorationAssist",
+                listOf(
+                    parseObj("""{"PetitExplorationAssist":{"custom_action_param":{"enable_auto_reel":false,"enable_rhythm":false}}}"""),
+                ),
+            ),
+        )
+        assertTrue(
+            PetitInProcAgentSession.isAudioTask(
+                "探索辅助",
+                "PetitExplorationAssist",
+                listOf(
+                    parseObj("""{"PetitExplorationAssist":{"custom_action_param":{"enable_auto_reel":false,"enable_rhythm":true,"enable_rhythm_audio":true}}}"""),
+                ),
+            ),
+        )
     }
 }

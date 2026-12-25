@@ -213,6 +213,10 @@ class MaaRunner(
         fun resetStop() {
             inProc?.resetStop()
         }
+
+        fun setTaskAudioDemand(needed: Boolean) {
+            inProc?.setTaskAudioDemand(needed)
+        }
     }
 
     /** JNA Pointer 按地址判等 */
@@ -598,6 +602,8 @@ class MaaRunner(
                 currentDisplayGeneration = currentDisplayGeneration(),
             )
         } finally {
+            // 无论任务正常结束还是异常中断，立刻关闭按需音频采集并解除 C++ 上膛门控
+            agents.forEach { runCatching { it.setTaskAudioDemand(false) } }
             runCatching { awaitTaskerStopped() }
                 .onFailure { Ln.w("MaaRunner: waiting for tasker to stop aborted: $it") }
             // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放归属本次自动化的触控槽，并将 false/异常传播进终态摘要
@@ -703,10 +709,18 @@ class MaaRunner(
                     activeColdStartTask = spec.providesWorldReady ||
                         spec.taskName in COLD_START_TASK_NAMES ||
                         spec.entry in COLD_START_TASK_NAMES
+                    // 仅对钓鱼/节拍/探索辅助等音频任务开启旁路 AudioRecord，非音频任务保持零录音唤醒
+                    val needsAudio = PetitInProcAgentSession.isAudioTask(
+                        taskName = spec.taskName,
+                        entry = spec.entry,
+                        pipelineOverrides = item.pipelineOverrides,
+                    )
+                    agents.forEach { it.setTaskAudioDemand(needsAudio) }
                 }
 
                 override fun onAfterTaskWait(spec: DispatchTaskSpec) {
                     activeColdStartTask = false
+                    agents.forEach { it.setTaskAudioDemand(false) }
                 }
 
                 override fun onTaskSettled(spec: DispatchTaskSpec, item: SharedTaskQueueItem, outcome: TaskOutcomeWire) {

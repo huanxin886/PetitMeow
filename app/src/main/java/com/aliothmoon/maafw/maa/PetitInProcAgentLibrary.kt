@@ -5,20 +5,29 @@ import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 进程内直连版 Petit C++ Agent（libpetit_agent_inproc.so）JNA 绑定。
  *
- * 通过 `MaaResourceRegisterCustomAction` 直接把 32 个自定义 Action 注册到当前进程的
+ * 通过 `MaaResourceRegisterCustomAction` 直接把自定义 Action 注册到当前进程的
  * `MaaResource*` 上，完全绕开 `MaaAgentClientCreateTcp`（127.0.0.1 ZeroMQ 回环），
  * 在 Shizuku / Root / 无障碍三种后端下实现零 TCP 回环、零跨进程帧序列化。
  */
 internal interface PetitInProcAgentLibrary : Library {
     fun interface PetitAgentLogCallback : Callback {
         fun invoke(line: String?, fromStderr: Int, userData: Pointer?)
+    }
+
+    fun interface PetitAgentAudioDemandCallback : Callback {
+        fun invoke(demanded: Int, userData: Pointer?)
     }
 
     fun petit_agent_inproc_register(
@@ -40,6 +49,15 @@ internal interface PetitInProcAgentLibrary : Library {
     fun petit_agent_inproc_set_audio_active(active: Int)
 
     fun petit_agent_inproc_feed_audio_pcm16(samples: ShortArray, sampleCount: Int, sampleRateHz: Int)
+
+    fun petit_agent_inproc_set_audio_demand_callback(
+        cb: PetitAgentAudioDemandCallback?,
+        userData: Pointer?,
+    )
+
+    fun petit_agent_inproc_disarm_knock_audio()
+
+    fun petit_agent_inproc_is_knock_audio_armed(): Int
 }
 
 internal object PetitInProcAgentLoader {
@@ -56,8 +74,29 @@ internal object PetitInProcAgentLoader {
     }
 }
 
+/** 音频采集启停受控句柄（供真实 [FishingAudioCapture] 与纯 JVM 单测桩共用）。 */
+internal interface AudioCaptureController : AutoCloseable {
+    fun start(): Boolean
+    fun stop()
+    override fun close() = stop()
+}
+
+private class FishingAudioCaptureController(
+    private val capture: FishingAudioCapture,
+) : AudioCaptureController {
+    override fun start(): Boolean = capture.start()
+    override fun stop() = capture.stop()
+    override fun close() = capture.close()
+}
+
 /**
  * 管理单个进程内 Agent 注册会话的生命周期与回调强引用。
+ *
+ * 音频采集采用严格按需启停：
+ * - [register] 阶段绝不无条件启动 48kHz [AudioRecord]（非钓鱼任务与空闲 TTL 期间零录音唤醒）；
+ * - 仅当任务调度器调用 [setTaskAudioDemand] 标记当前任务需要音频，或 C++ `ActionAudioDemandScope`
+ *   通过 [PetitInProcAgentLibrary.PetitAgentAudioDemandCallback] 通知进入音频动作时才启动录音，
+ *   退出后立即停止并解除 C++ `AudioKnockGate` 上膛态。
  *
  * 必须在 `MaaResourceDestroy(resource)` 之前调用 [close]，且在 [MaaTaskerDestroy] 之后调用，
  * 确保注销时无正在执行的 Action 回调且 `MaaResource*` 仍有效。
@@ -68,12 +107,83 @@ internal class PetitInProcAgentSession private constructor(
     private var handle: Pointer?,
     @Suppress("unused")
     private val logCallbackRef: PetitInProcAgentLibrary.PetitAgentLogCallback,
-    private val audioCapture: FishingAudioCapture? = null,
+    private val audioCaptureFactory: () -> AudioCaptureController?,
+    private val runAudioToggleAsync: ((() -> Unit) -> Unit)? = null,
 ) : AutoCloseable {
 
     private val closed = AtomicBoolean(false)
+    private val audioLock = Any()
+    private var taskAudioDemanded = false
+    private var nativeAudioDemanded = false
+    private var audioActive = false
+    private var audioController: AudioCaptureController? = null
+    private var audioToggleExecutor: ExecutorService? = null
+
+    @Suppress("unused")
+    private var audioDemandCallbackRef: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback? = null
+
+    private fun attachAudioDemandCallback() {
+        val cb = PetitInProcAgentLibrary.PetitAgentAudioDemandCallback { demanded, _ ->
+            // C++ 动作线程内绝不阻塞等待 AudioManager Binder，转异步单线程串行启停
+            val want = demanded != 0
+            dispatchAudioToggle {
+                setNativeAudioDemand(want)
+            }
+        }
+        audioDemandCallbackRef = cb
+        runCatching { lib.petit_agent_inproc_set_audio_demand_callback(cb, null) }
+    }
+
+    private fun dispatchAudioToggle(action: () -> Unit) {
+        val customDispatcher = runAudioToggleAsync
+        if (customDispatcher != null) {
+            customDispatcher(action)
+            return
+        }
+        val executor = synchronized(audioLock) {
+            if (closed.get()) return
+            audioToggleExecutor ?: Executors.newSingleThreadExecutor { r ->
+                Thread(r, "PetitAudioDemand").apply { isDaemon = true }
+            }.also { audioToggleExecutor = it }
+        }
+        runCatching { executor.execute(action) }
+    }
 
     fun isAlive(): Boolean = !closed.get() && handle != null
+
+    internal fun isAudioCaptureActiveForTest(): Boolean = synchronized(audioLock) { audioActive }
+
+    /** 由任务执行器在音频任务起止时同步声明/撤销音频采集需求。 */
+    fun setTaskAudioDemand(needed: Boolean) {
+        synchronized(audioLock) {
+            if (closed.get()) return
+            taskAudioDemanded = needed
+            reconcileAudioLocked()
+        }
+    }
+
+    private fun setNativeAudioDemand(needed: Boolean) {
+        synchronized(audioLock) {
+            if (closed.get()) return
+            nativeAudioDemanded = needed
+            reconcileAudioLocked()
+        }
+    }
+
+    private fun reconcileAudioLocked() {
+        val shouldRun = !closed.get() && (taskAudioDemanded || nativeAudioDemanded)
+        if (shouldRun == audioActive) return
+        if (shouldRun) {
+            val ctrl = audioController ?: runCatching { audioCaptureFactory() }.getOrNull()?.also {
+                audioController = it
+            }
+            audioActive = ctrl != null && runCatching { ctrl.start() }.getOrDefault(false)
+        } else {
+            audioActive = false
+            runCatching { audioController?.stop() }
+            runCatching { lib.petit_agent_inproc_disarm_knock_audio() }
+        }
+    }
 
     fun requestStop() {
         val h = handle
@@ -91,7 +201,21 @@ internal class PetitInProcAgentSession private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { audioCapture?.close() }
+        runCatching { lib.petit_agent_inproc_set_audio_demand_callback(null, null) }
+        audioDemandCallbackRef = null
+        val (ctrl, exec) = synchronized(audioLock) {
+            taskAudioDemanded = false
+            nativeAudioDemanded = false
+            audioActive = false
+            val c = audioController
+            audioController = null
+            val e = audioToggleExecutor
+            audioToggleExecutor = null
+            c to e
+        }
+        runCatching { exec?.shutdownNow() }
+        runCatching { ctrl?.close() }
+        runCatching { lib.petit_agent_inproc_disarm_knock_audio() }
         val h = handle
         handle = null
         if (h != null) {
@@ -102,6 +226,74 @@ internal class PetitInProcAgentSession private constructor(
     companion object {
         const val PETIT_AGENT_BASENAME = "libpetit_agent.so"
         const val INPROC_EXECUTABLE_TAG = "inproc:libpetit_agent_inproc.so"
+
+        private val FISHING_AUDIO_ACTIONS = setOf(
+            "PetitFixedFishing",
+            "PetitCoastalFishing",
+            "PetitRiverFishing",
+            "PetitInlandLakeFishing",
+            "PetitSixPondFishing",
+            "PetitBazaarBridgeFishing",
+            "PetitAutoReel",
+        )
+
+        private val RHYTHM_AUDIO_ACTIONS = setOf(
+            "PetitAutoRhythm",
+            "PetitRhythmChallenge",
+        )
+
+        private const val ASSIST_AUDIO_ACTION = "PetitExplorationAssist"
+
+        /**
+         * 判断指定任务是否可能消费游戏音频（钓鱼碰钩/咬钩声、节拍挑战音轨或探索辅助自动收杆/节拍）。
+         * 非音频任务（砍树、种花、烹饪、进游、卖鱼等）一律返回 false，确保零 AudioRecord 唤醒。
+         */
+        fun isAudioTask(
+            taskName: String,
+            entry: String,
+            pipelineOverrides: List<JsonObject> = emptyList(),
+        ): Boolean {
+            val action = when {
+                entry in FISHING_AUDIO_ACTIONS || entry in RHYTHM_AUDIO_ACTIONS || entry == ASSIST_AUDIO_ACTION -> entry
+                taskName in FISHING_AUDIO_ACTIONS || taskName in RHYTHM_AUDIO_ACTIONS || taskName == ASSIST_AUDIO_ACTION -> taskName
+                else -> return false
+            }
+            if (pipelineOverrides.isEmpty()) return true
+
+            var useKnockAudio: Boolean? = null
+            var autoReelUseKnockAudio: Boolean? = null
+            var enableAutoReel: Boolean? = null
+            var enableRhythm: Boolean? = null
+            var enableRhythmAudio: Boolean? = null
+
+            for (root in pipelineOverrides) {
+                val paramObj = findActionCustomParam(root, action) ?: continue
+                paramObj["use_knock_audio"]?.jsonPrimitive?.booleanOrNull?.let { useKnockAudio = it }
+                paramObj["auto_reel_use_knock_audio"]?.jsonPrimitive?.booleanOrNull?.let { autoReelUseKnockAudio = it }
+                paramObj["enable_auto_reel"]?.jsonPrimitive?.booleanOrNull?.let { enableAutoReel = it }
+                paramObj["enable_rhythm"]?.jsonPrimitive?.booleanOrNull?.let { enableRhythm = it }
+                paramObj["enable_rhythm_audio"]?.jsonPrimitive?.booleanOrNull?.let { enableRhythmAudio = it }
+            }
+
+            return when {
+                action in FISHING_AUDIO_ACTIONS -> useKnockAudio ?: true
+                action in RHYTHM_AUDIO_ACTIONS -> enableRhythmAudio ?: true
+                action == ASSIST_AUDIO_ACTION -> {
+                    // 对齐 C++ ExplorationAssistConfig 默认值：enable_auto_reel / enable_rhythm 默认均为 true
+                    val reelOn = enableAutoReel ?: true
+                    val reelAudio = autoReelUseKnockAudio ?: useKnockAudio ?: true
+                    val rhythmOn = enableRhythm ?: true
+                    val rhythmAudio = enableRhythmAudio ?: true
+                    (reelOn && reelAudio) || (rhythmOn && rhythmAudio)
+                }
+                else -> false
+            }
+        }
+
+        private fun findActionCustomParam(root: JsonObject, action: String): JsonObject? {
+            val node = root[action] as? JsonObject ?: return null
+            return node["custom_action_param"] as? JsonObject
+        }
 
         /**
          * 仅当 PI 声明的 agent 为内置 Petit C++ Agent（无 `--probe` 等 CLI 参数）时才走进程内直连；
@@ -129,6 +321,8 @@ internal class PetitInProcAgentSession private constructor(
             onOutputLine: (line: String, fromStderr: Boolean) -> Unit,
             context: Context? = null,
             targetPackage: String? = null,
+            audioCaptureFactory: (() -> AudioCaptureController?)? = null,
+            runAudioToggleAsync: ((() -> Unit) -> Unit)? = null,
         ): PetitInProcAgentSession? {
             val callback = PetitInProcAgentLibrary.PetitAgentLogCallback { line, fromStderr, _ ->
                 if (!line.isNullOrEmpty()) {
@@ -139,20 +333,25 @@ internal class PetitInProcAgentSession private constructor(
             val handle = runCatching {
                 lib.petit_agent_inproc_register(resource, workingDir, envJson, callback, null)
             }.getOrNull() ?: return null
-            val audioCapture = runCatching {
-                FishingAudioCapture(
-                    lib = lib,
-                    appContext = context,
-                    targetPackage = targetPackage,
-                ).also { it.start() }
-            }.getOrNull()
+            val effectiveFactory: () -> AudioCaptureController? = audioCaptureFactory ?: {
+                FishingAudioCaptureController(
+                    FishingAudioCapture(
+                        lib = lib,
+                        appContext = context,
+                        targetPackage = targetPackage,
+                    ),
+                )
+            }
             return PetitInProcAgentSession(
                 executable = INPROC_EXECUTABLE_TAG,
                 lib = lib,
                 handle = handle,
                 logCallbackRef = callback,
-                audioCapture = audioCapture,
-            )
+                audioCaptureFactory = effectiveFactory,
+                runAudioToggleAsync = runAudioToggleAsync,
+            ).also {
+                it.attachAudioDemandCallback()
+            }
         }
     }
 }

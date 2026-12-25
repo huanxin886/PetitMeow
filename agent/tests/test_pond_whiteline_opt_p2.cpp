@@ -314,6 +314,169 @@ PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
     }
 }
 
+PETIT_TEST(FishingAudio_ArmGateZeroFftAndFloatFftEquivalence) {
+    constexpr int kSr = 48000;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 构造 1.0s 含碰钩双峰弹跳的 16-bit PCM 信号
+    std::vector<std::int16_t> pcm16(static_cast<std::size_t>(kSr), 0);
+    std::uint32_t seed = 24681357u;
+    const int knock_start = static_cast<int>(0.40 * kSr);
+    for (int i = 0; i < kSr; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        double s = (static_cast<double>(seed & 0xFFFFu) / 32768.0 - 1.0) * 0.002;
+        if (i >= knock_start && i < knock_start + static_cast<int>(0.025 * kSr)) {
+            const int j = i - knock_start;
+            const double t_ms = static_cast<double>(j) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            s += 0.35 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(j) / kSr);
+        }
+        const double clamped = std::clamp(s, -0.99, 0.99);
+        pcm16[static_cast<std::size_t>(i)] = static_cast<std::int16_t>(std::lround(clamped * 32767.0));
+    }
+
+    // 1. 构造默认未上膛（armed=false）：推 1 秒 PCM16 + float 必须 O(1) 返回、零 200Hz FFT 调用
+    AudioKnockGate gate;
+    EXPECT_FALSE(gate.is_armed());
+    gate.set_stream_active(true, 1.0);
+    constexpr std::size_t kChunk = 960; // 20ms @ 48kHz
+    for (std::size_t off = 0; off + kChunk <= pcm16.size(); off += kChunk) {
+        const double t = 1.0 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_pcm16(pcm16.data() + off, kChunk, kSr, t);
+    }
+    EXPECT_EQ(gate.hop_fft_count(), static_cast<std::uint64_t>(0));
+    EXPECT_EQ(gate.knocks(), 0);
+    EXPECT_FALSE(gate.bite_detected());
+
+    // 2. arm() 上膛后恢复实时检测：跳过 0.9s 入水屏蔽后必检出碰钩声
+    gate.arm(10.0);
+    EXPECT_TRUE(gate.is_armed());
+    for (std::size_t off = 0; off + kChunk <= pcm16.size(); off += kChunk) {
+        const double t = 11.0 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_pcm16(pcm16.data() + off, kChunk, kSr, t);
+    }
+    const std::uint64_t armed_hops = gate.hop_fft_count();
+    EXPECT_TRUE(armed_hops >= 190u);
+    EXPECT_TRUE(gate.knocks() >= 1);
+    EXPECT_TRUE(gate.available(12.1));
+
+    // 3. disarm() 解除上膛后必须立即清空计数、停止 200Hz FFT（再推 1 秒 PCM16 零新增 FFT）
+    gate.disarm();
+    EXPECT_FALSE(gate.is_armed());
+    EXPECT_EQ(gate.knocks(), 0);
+    EXPECT_FALSE(gate.bite_detected());
+    for (std::size_t off = 0; off + kChunk <= pcm16.size(); off += kChunk) {
+        const double t = 13.0 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_pcm16(pcm16.data() + off, kChunk, kSr, t);
+    }
+    EXPECT_EQ(gate.hop_fft_count(), armed_hops);
+    EXPECT_EQ(gate.knocks(), 0);
+
+    // 4. 非 48kHz（44.1kHz）重采样路径在 arm() 后仍可复用 scratch 缓冲正常检出碰钩
+    constexpr int kSr44 = 44100;
+    std::vector<std::int16_t> pcm44(static_cast<std::size_t>(kSr44), 0);
+    seed = 97531u;
+    const int kStart44 = static_cast<int>(0.40 * kSr44);
+    for (int i = 0; i < kSr44; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        double s = (static_cast<double>(seed & 0xFFFFu) / 32768.0 - 1.0) * 0.002;
+        if (i >= kStart44 && i < kStart44 + static_cast<int>(0.025 * kSr44)) {
+            const int j = i - kStart44;
+            const double t_ms = static_cast<double>(j) * 1000.0 / kSr44;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            s += 0.35 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(j) / kSr44);
+        }
+        pcm44[static_cast<std::size_t>(i)] =
+            static_cast<std::int16_t>(std::lround(std::clamp(s, -0.99, 0.99) * 32767.0));
+    }
+    gate.arm(20.0);
+    constexpr std::size_t kChunk44 = 882; // 20ms @ 44.1kHz
+    for (std::size_t off = 0; off + kChunk44 <= pcm44.size(); off += kChunk44) {
+        const double t = 21.0 + static_cast<double>(off + kChunk44) / kSr44;
+        gate.feed_pcm16(pcm44.data() + off, kChunk44, kSr44, t);
+    }
+    EXPECT_TRUE(gate.knocks() >= 1);
+
+    // 5. 单精度 512 点 FFT 与参考双精度 FFT 的宽带咬钩/碰钩频带能量数值等价校验（相对误差 < 1e-4）
+    std::vector<float> test_win(480, 0.0f);
+    for (std::size_t i = 0; i < test_win.size(); ++i) {
+        const double t = static_cast<double>(i) / kSr;
+        const double hann = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i) / 479.0);
+        const double sig = 0.28 * std::sin(2.0 * kPi * 900.0 * t) +
+                           0.22 * std::sin(2.0 * kPi * 1800.0 * t) +
+                           0.15 * std::sin(2.0 * kPi * 3600.0 * t) +
+                           0.08 * std::sin(2.0 * kPi * 8500.0 * t);
+        test_win[i] = static_cast<float>(sig * hann);
+    }
+    // 使用双精度参考 FFT 验证各频带能量与单精度 FFT 一致
+    std::vector<std::complex<double>> ref_d(512, std::complex<double>(0.0, 0.0));
+    std::vector<std::complex<float>> spec_f(512, std::complex<float>(0.0f, 0.0f));
+    for (std::size_t i = 0; i < test_win.size(); ++i) {
+        ref_d[i] = std::complex<double>(static_cast<double>(test_win[i]), 0.0);
+        spec_f[i] = std::complex<float>(test_win[i], 0.0f);
+    }
+    // 参考双精度 Cooley-Tukey FFT
+    for (std::size_t i = 1, j = 0; i < 512u; ++i) {
+        std::size_t bit = 256u;
+        for (; (j & bit) != 0u; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(ref_d[i], ref_d[j]);
+            std::swap(spec_f[i], spec_f[j]);
+        }
+    }
+    for (std::size_t len = 2; len <= 512u; len <<= 1) {
+        const double ang_step = -2.0 * kPi / static_cast<double>(len);
+        const std::size_t half = len >> 1;
+        for (std::size_t i = 0; i < 512u; i += len) {
+            for (std::size_t j = 0; j < half; ++j) {
+                const double ang = ang_step * static_cast<double>(j);
+                const std::complex<double> wd(std::cos(ang), std::sin(ang));
+                const std::complex<float> wf(static_cast<float>(wd.real()), static_cast<float>(wd.imag()));
+                const auto ud = ref_d[i + j];
+                const auto vd = ref_d[i + j + half] * wd;
+                ref_d[i + j] = ud + vd;
+                ref_d[i + j + half] = ud - vd;
+                const auto uf = spec_f[i + j];
+                const auto vf = spec_f[i + j + half] * wf;
+                spec_f[i + j] = uf + vf;
+                spec_f[i + j + half] = uf - vf;
+            }
+        }
+    }
+    double ref_total = 0.0, f32_total = 0.0;
+    double ref_knock = 0.0, f32_knock = 0.0;
+    double ref_bite = 0.0, f32_bite = 0.0;
+    double ref_hi2 = 0.0, f32_hi2 = 0.0;
+    const double df = static_cast<double>(kSr) / 512.0;
+    for (std::size_t k = 0; k <= 256u; ++k) {
+        const double pd = std::norm(ref_d[k]);
+        const double pf = static_cast<double>(spec_f[k].real() * spec_f[k].real() +
+                                              spec_f[k].imag() * spec_f[k].imag());
+        ref_total += pd;
+        f32_total += pf;
+        const double freq = static_cast<double>(k) * df;
+        if (freq >= kKnockBandLowHz && freq < kKnockBandHighHz) {
+            ref_knock += pd;
+            f32_knock += pf;
+        }
+        if (freq >= kBiteBandLowHz && freq <= kBiteBandHighHz) {
+            ref_bite += pd;
+            f32_bite += pf;
+        }
+        if (freq >= kBiteHi2LowHz && freq <= kBiteHi2HighHz) {
+            ref_hi2 += pd;
+            f32_hi2 += pf;
+        }
+    }
+    EXPECT_NEAR(std::sqrt(f32_total), std::sqrt(ref_total), std::sqrt(ref_total) * 1e-4);
+    EXPECT_NEAR(std::sqrt(f32_knock), std::sqrt(ref_knock), std::sqrt(ref_knock) * 1e-4);
+    EXPECT_NEAR(std::sqrt(f32_bite), std::sqrt(ref_bite), std::sqrt(ref_bite) * 1e-4);
+    EXPECT_NEAR(std::sqrt(f32_hi2), std::sqrt(ref_hi2), std::sqrt(ref_hi2) * 1e-4);
+}
+
 PETIT_TEST(AllDay_ReelButtonBaselineDiffFourLightingPeriods) {
     CoordMapper mapper(1280, 720);
     auto make_bg = [](std::uint8_t b, std::uint8_t g, std::uint8_t r) {

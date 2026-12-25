@@ -43,6 +43,103 @@ namespace {
 
 std::atomic<bool> g_signal_stop{false};
 
+// 音频采集按需启停通知（仅在钓鱼/辅助/节拍等确需音频的 Action 执行期间拉起宿主 AudioRecord）
+std::mutex g_audio_demand_mu;
+PetitAgentAudioDemandCallback g_audio_demand_cb = nullptr;
+void* g_audio_demand_user_data = nullptr;
+int g_audio_demand_refs = 0;
+
+bool action_needs_audio_capture(std::string_view action_name, std::string_view param_sv) {
+    const bool is_fishing =
+        action_name == "PetitFixedFishing" ||
+        action_name == "PetitCoastalFishing" ||
+        action_name == "PetitRiverFishing" ||
+        action_name == "PetitInlandLakeFishing" ||
+        action_name == "PetitSixPondFishing" ||
+        action_name == "PetitBazaarBridgeFishing" ||
+        action_name == "PetitAutoReel";
+    const bool is_rhythm =
+        action_name == "PetitAutoRhythm" ||
+        action_name == "PetitRhythmChallenge";
+    const bool is_assist = (action_name == "PetitExplorationAssist");
+    if (!is_fishing && !is_rhythm && !is_assist) {
+        return false;
+    }
+    if (param_sv.empty()) {
+        return true;
+    }
+    const auto parsed = petit::parse_json(param_sv);
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        return true;
+    }
+    const auto& obj = parsed.value;
+    auto read_bool = [&](std::string_view key, bool default_val) -> bool {
+        if (const auto* v = obj.find(key); v && v->is_bool()) {
+            return v->as_bool();
+        }
+        return default_val;
+    };
+    if (is_fishing) {
+        return read_bool("use_knock_audio", true);
+    }
+    if (is_rhythm) {
+        return read_bool("enable_rhythm_audio", true);
+    }
+    // PetitExplorationAssist: enable_auto_reel / enable_rhythm 在 ExplorationAssistConfig 中默认均为 true
+    const bool auto_reel_on = read_bool("enable_auto_reel", true);
+    const bool auto_reel_audio =
+        obj.find("auto_reel_use_knock_audio")
+            ? read_bool("auto_reel_use_knock_audio", true)
+            : read_bool("use_knock_audio", true);
+    const bool rhythm_on = read_bool("enable_rhythm", true);
+    const bool rhythm_audio = read_bool("enable_rhythm_audio", true);
+    return (auto_reel_on && auto_reel_audio) || (rhythm_on && rhythm_audio);
+}
+
+class ActionAudioDemandScope {
+public:
+    ActionAudioDemandScope(std::string_view action_name, std::string_view param_sv)
+        : demanded_(action_needs_audio_capture(action_name, param_sv)) {
+        if (!demanded_) return;
+        PetitAgentAudioDemandCallback cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_audio_demand_mu);
+            if (++g_audio_demand_refs == 1) {
+                cb = g_audio_demand_cb;
+                ud = g_audio_demand_user_data;
+            }
+        }
+        if (cb != nullptr) {
+            cb(1, ud);
+        }
+    }
+
+    ~ActionAudioDemandScope() {
+        // 动作结束/异常退出时兜底解除碰钩门控，防止跨动作残留 armed 状态继续空跑 200Hz FFT
+        petit::global_knock_audio_gate().disarm();
+        if (!demanded_) return;
+        PetitAgentAudioDemandCallback cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_audio_demand_mu);
+            if (g_audio_demand_refs > 0 && --g_audio_demand_refs == 0) {
+                cb = g_audio_demand_cb;
+                ud = g_audio_demand_user_data;
+            }
+        }
+        if (cb != nullptr) {
+            cb(0, ud);
+        }
+    }
+
+    ActionAudioDemandScope(const ActionAudioDemandScope&) = delete;
+    ActionAudioDemandScope& operator=(const ActionAudioDemandScope&) = delete;
+
+private:
+    bool demanded_ = false;
+};
+
 double steady_now_s() noexcept {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -726,6 +823,7 @@ MaaBool run_guarded_action(MaaContext* context,
                 rt->log_diag("AI模型回退提示: " + w);
             }
         }
+        ActionAudioDemandScope audio_demand_scope(action_name, param_sv);
         const bool ok = fn(session.task_ctx, param_sv);
         (void)rt->coastal_ai.release_idle(steady_now_s());
         // 在 TASK_RESULT 发射前显式刷出 task_timing 与 model_inference_summary，保证 Kotlin 归档前已收齐全部指标。
@@ -919,6 +1017,7 @@ void* register_inproc_with_api(MaaResource* maa_resource,
         for (const char* name : session->registered_names) {
             (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
         }
+        petit::global_knock_audio_gate().disarm();
         petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
         petit::common::Logger::instance().clear_sink();
     };
@@ -994,6 +1093,7 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
                               " 个进程内自定义 Action 与 " + std::to_string(session->registered_recos.size()) +
                               " 个自定义 Recognition");
+    petit::global_knock_audio_gate().disarm();
     petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
     petit::common::Logger::instance().clear_sink();
     // 显式先析构 session（卸载全部 ORT Session 与工作线程），再回收当前调用线程的 TLS 推理暂存堆容量。
@@ -1039,6 +1139,39 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
         petit::global_rhythm_audio_hub().feed_pcm16(
             samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
     } catch (...) {
+    }
+}
+
+PETIT_INPROC_API void petit_agent_inproc_set_audio_demand_callback(
+    PetitAgentAudioDemandCallback cb,
+    void* user_data) {
+    try {
+        bool already_demanded = false;
+        {
+            std::lock_guard<std::mutex> lk(petit::agent_rt::g_audio_demand_mu);
+            petit::agent_rt::g_audio_demand_cb = cb;
+            petit::agent_rt::g_audio_demand_user_data = user_data;
+            already_demanded = (cb != nullptr && petit::agent_rt::g_audio_demand_refs > 0);
+        }
+        if (already_demanded) {
+            cb(1, user_data);
+        }
+    } catch (...) {
+    }
+}
+
+PETIT_INPROC_API void petit_agent_inproc_disarm_knock_audio(void) {
+    try {
+        petit::global_knock_audio_gate().disarm();
+    } catch (...) {
+    }
+}
+
+PETIT_INPROC_API int32_t petit_agent_inproc_is_knock_audio_armed(void) {
+    try {
+        return petit::global_knock_audio_gate().is_armed() ? 1 : 0;
+    } catch (...) {
+        return 0;
     }
 }
 
