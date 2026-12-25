@@ -167,5 +167,253 @@
     "$vars": {
       "node": "PetitInlandLakeFishing"
     }
+  },
+  "PondFish_AutoAcceptVisit": {
+    "$kind": "switch",
+    "label": "自动通过白名单好友的拜访星球申请",
+    "description": "开启后，鱼塘自动钓鱼在安全检测点（巡逻、抛竿确认、等待咬钩与收竿结算）检查右上角拜访星球申请弹窗；申请人昵称在白名单内且连续两帧识别一致时自动同意，收线与瞄准热循环不做检查。",
+    "node": "PetitInlandLakeFishing",
+    "param": "auto_accept_visit",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认）",
+      "开启（仅同意白名单好友）"
+    ],
+    "case_options": {
+      "on": [
+        "PondFish_VisitWhitelist"
+      ]
+    }
+  },
+  "PondFish_VisitWhitelist": {
+    "$kind": "input",
+    "label": "拜访申请白名单（好友昵称）",
+    "description": "完整好友昵称列表，仅以全角“；”或半角“;”分隔；比对忽略大小写与空格且要求完整昵称一致（不做包含匹配）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "visit_whitelist",
+    "input_name": "visit_whitelist",
+    "input_label": "好友昵称（分号分隔）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "SixPond_RouteOnly": {
+    "$kind": "switch",
+    "label": "仅测试顺时针寻路一圈",
+    "description": "开启后仅沿 a1、a2、b1、b2 顺时针走完 1 圈用于验证蓝图布局与转向，不抛竿也不进食；默认关闭。",
+    "node": "PetitSixPondFishing",
+    "param": "route_only",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认，正常巡回钓鱼）",
+      "开启（仅寻路测试 1 圈）"
+    ]
+  },
+  "SixPond_StopLimits": {
+    "$kind": "input",
+    "label": "停止上限（钓获数与圈数）",
+    "description": "设置双排六池钓鱼的停止阈值：0 表示不限，任意非零阈值先到即安全收竿停机。",
+    "node": "PetitSixPondFishing",
+    "inputs": [
+      {
+        "name": "max_catches",
+        "label": "最大钓获数（0 表示不限，范围 0–500）",
+        "pipeline_type": "int",
+        "default": "0",
+        "verify": "^(0|[1-9][0-9]?|[1-4][0-9]{2}|500)$",
+        "pattern_msg": "请输入 0 到 500 之间的整数"
+      },
+      {
+        "name": "laps",
+        "label": "最大巡回圈数（0 表示不限，范围 0–9999）",
+        "pipeline_type": "int",
+        "default": "0",
+        "verify": "^(0|[1-9][0-9]{0,3})$",
+        "pattern_msg": "请输入 0 到 9999 之间的整数"
+      }
+    ]
+  },
+  "SixPond_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitSixPondFishing"
+    }
+  },
+  "SixPond_TravelFood": {
+    "$kind": "switch",
+    "label": "换边长跨途中提前补食",
+    "description": "在跨站行走阶段提前检测低体力并安全补充快捷食物，减少抛竿前停顿；默认开启。",
+    "node": "PetitSixPondFishing",
+    "param": "travel_food",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭",
+      "开启（默认）"
+    ]
+  },
+  "SixPond_CastStrategy": {
+    "$kind": "select",
+    "label": "六池抛竿策略",
+    "description": "默认使用 4.0 全时段自适应算法；也可切换兼容上游的预判快瞄、落点复核微调或甩狙 2.0。",
+    "node": "PetitSixPondFishing",
+    "param": "cast_strategy",
+    "default_case": "v040_adaptive",
+    "cases": [
+      {
+        "name": "v040_adaptive",
+        "label": "4.0 全时段自适应（默认）"
+      },
+      {
+        "name": "predictive_flick",
+        "label": "分池预判快瞄（需先完成六池校准）"
+      },
+      {
+        "name": "center_recheck",
+        "label": "落点复核微调"
+      },
+      {
+        "name": "adaptive_flick",
+        "label": "甩狙 2.0"
+      }
+    ]
+  },
+  "SixPond_TargetQuality": {
+    "$kind": "select",
+    "label": "六池目标鱼影品质",
+    "description": "按鱼影品质筛选六池抛竿目标：默认全部鱼影，也支持金鱼优先或仅钓金色鱼影。",
+    "node": "PetitSixPondFishing",
+    "param": "target_quality",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "全部鱼影（默认）"
+      },
+      {
+        "name": "gold_priority",
+        "label": "金鱼优先（有金钓金，无金普钓）"
+      },
+      {
+        "name": "gold_only",
+        "label": "仅金色鱼影"
+      }
+    ]
+  },
+  "SixPond_FastBite": {
+    "$kind": "switch",
+    "label": "六池快速咬钩识别",
+    "description": "优先在浮漂周边局部区域快速检测咬钩感叹号并定时回退全区扫描保底；默认开启。",
+    "node": "PetitSixPondFishing",
+    "param": "fast_bite",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭",
+      "开启（默认）"
+    ]
+  },
+  "SixPond_BiteTimeoutS": {
+    "$use": "fishing_bite_timeout_s",
+    "$vars": {
+      "node": "PetitSixPondFishing"
+    }
+  },
+  "SixPond_ReelTimeoutS": {
+    "$use": "fishing_reel_timeout_s",
+    "$vars": {
+      "node": "PetitSixPondFishing"
+    }
+  },
+  "SixPond_EnableSprint": {
+    "$kind": "switch",
+    "label": "六池巡回自动疾跑",
+    "description": "在四站六池间走位时自动维持奔跑加速（无障碍模式自动降级保守步进）；默认开启。",
+    "node": "PetitSixPondFishing",
+    "param": "enable_sprint",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭",
+      "开启（默认）"
+    ]
+  },
+  "SixPond_UseOnnx": {
+    "$use": "fishing_use_onnx",
+    "$vars": {
+      "node": "PetitSixPondFishing"
+    }
+  },
+  "SixPond_Debug": {
+    "$kind": "switch",
+    "label": "六池详细调试日志",
+    "description": "输出每站视觉几何、转向角与分池标定诊断信息，仅排障时开启；默认关闭。",
+    "node": "PetitSixPondFishing",
+    "param": "six_debug",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认）",
+      "开启（诊断排障）"
+    ]
+  },
+  "SixPondCal_Mode": {
+    "$kind": "select",
+    "label": "六池校准模式",
+    "description": "选择双排六池的标定范围：一键三池从 a1 起步自动完成转向与 1、2、3 号池校准；其余项为原地校准当前可见池或转向。",
+    "node": "PetitSixPondCalibrate",
+    "param": "calibration",
+    "default_case": "auto_all",
+    "cases": [
+      {
+        "name": "auto_all",
+        "label": "一键三池（从 a1 起步，推荐）"
+      },
+      {
+        "name": "both",
+        "label": "原地转向 + 当前可见池"
+      },
+      {
+        "name": "camera",
+        "label": "仅原地校准转向"
+      },
+      {
+        "name": "aim",
+        "label": "仅原地校准当前可见池"
+      },
+      {
+        "name": "pool1",
+        "label": "仅 1 号池（a2 / b2 站位）"
+      },
+      {
+        "name": "pool2",
+        "label": "仅 2 号池（a1 / b1 右侧）"
+      },
+      {
+        "name": "pool3",
+        "label": "仅 3 号池（a1 / b1 左侧）"
+      }
+    ]
+  },
+  "SixPondCal_Debug": {
+    "$kind": "switch",
+    "label": "六池校准调试日志",
+    "description": "在校准过程中输出单次试抛观测、最小二乘拟合与残差诊断；默认关闭。",
+    "node": "PetitSixPondCalibrate",
+    "param": "six_debug",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认）",
+      "开启（诊断排障）"
+    ]
   }
 }

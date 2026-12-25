@@ -23,7 +23,7 @@ struct TaskDescriptor {
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 50;
+inline constexpr std::size_t kTaskDescriptorCount = 52;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -32,13 +32,15 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitAutoRecovery", "lifecycle", TaskMaturity::Stable},
     {"PetitInspectUI", "lifecycle", TaskMaturity::Experimental},
 
-    // fishing (6): 5 stable, 1 new
+    // fishing (8): 5 stable, 1 new, 2 experimental
     {"PetitFixedFishing", "fishing", TaskMaturity::Stable},
     {"PetitCoastalFishing", "fishing", TaskMaturity::Stable},
     {"PetitRiverFishing", "fishing", TaskMaturity::Stable},
     {"PetitBazaarBridgeFishing", "fishing", TaskMaturity::Stable},
     {"PetitAutoReel", "fishing", TaskMaturity::Stable},
     {"PetitInlandLakeFishing", "fishing", TaskMaturity::New},
+    {"PetitSixPondFishing", "fishing", TaskMaturity::Experimental},
+    {"PetitSixPondCalibrate", "fishing", TaskMaturity::Experimental},
 
     // routine (19): 8 stable, 4 new, 7 experimental
     {"PetitClaimMail", "routine", TaskMaturity::Stable},

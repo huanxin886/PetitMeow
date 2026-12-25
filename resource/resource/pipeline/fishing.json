@@ -172,6 +172,8 @@
       "custom_target_catches": 0,
       "custom_max_duration_minutes": 0,
       "auto_jump": false,
+      "auto_accept_visit": false,
+      "visit_whitelist": "",
       "ocr_catch_name": true,
       "auto_radiant_screenshot": false,
       "radiant_screenshot_dir": "",
@@ -182,5 +184,45 @@
       "use_onnx": true
     },
     "timeout": 14400000
+  },
+  "PetitSixPondFishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitSixPondFishing",
+    "custom_action_param": {
+      "laps": 0,
+      "max_catches": 0,
+      "route_only": false,
+      "auto_eat": true,
+      "travel_food": true,
+      "cast_strategy": "v040_adaptive",
+      "target_quality": "all",
+      "fast_aim": true,
+      "fast_bite": true,
+      "bite_timeout_s": 20,
+      "reel_timeout_s": 60,
+      "enable_sprint": true,
+      "auto_claim_footprints": false,
+      "ocr_catch_name": true,
+      "auto_radiant_screenshot": false,
+      "radiant_screenshot_dir": "",
+      "radiant_screenshot_mask_uid": true,
+      "gentle_redline": true,
+      "use_knock_audio": true,
+      "use_onnx": true,
+      "six_debug": false
+    },
+    "timeout": 14400000
+  },
+  "PetitSixPondCalibrate": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitSixPondCalibrate",
+    "custom_action_param": {
+      "calibration": "auto_all",
+      "use_onnx": true,
+      "six_debug": false
+    },
+    "timeout": 300000
   }
 }

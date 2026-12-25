@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 50 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 52 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 50 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 52 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -557,6 +557,7 @@
         "PondFish_GentleRedline",
         "PondFish_UseKnockAudio",
         "PondFish_FastBite",
+        "PondFish_AutoAcceptVisit",
         "PondFish_UseOnnx"
       ]
     },
@@ -584,6 +585,52 @@
         "BazaarFish_GentleRedline",
         "BazaarFish_UseKnockAudio",
         "BazaarFish_UseOnnx"
+      ]
+    },
+    {
+      "name": "PetitSixPondFishing",
+      "entry": "PetitSixPondFishing",
+      "label": "双排六池顺时针钓鱼",
+      "description": "特定双排六池蓝图专用模式（仅原生 16:9 画面，需抬高池、瀑布水花与白色直角路面）。从左下 a1 面朝西（A3 与 A2 分界）起步，顺时针巡回 a1、a2、b1、b2 四站六池，支持仅寻路测试、换边途中补食、自动失位恢复与每半小时效率汇总。",
+      "group": [
+        "periodic"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "SixPond_RouteOnly",
+        "SixPond_StopLimits",
+        "SixPond_AutoEat",
+        "SixPond_TravelFood",
+        "SixPond_CastStrategy",
+        "SixPond_TargetQuality",
+        "SixPond_FastBite",
+        "SixPond_BiteTimeoutS",
+        "SixPond_ReelTimeoutS",
+        "SixPond_EnableSprint",
+        "SixPond_UseOnnx",
+        "SixPond_Debug"
+      ]
+    },
+    {
+      "name": "PetitSixPondCalibrate",
+      "entry": "PetitSixPondCalibrate",
+      "label": "双排六池一键校准",
+      "description": "特定双排六池蓝图专用校准模式（仅原生 16:9 画面）。一键模式从 a1 持竿起步，依次校准水平转向与 3 号池、2 号池抛竿响应，再自动右转走到 a2 校准 1 号池，每项独立原子保存到 overrides 的 six_pond 目录；也支持原地单项校准。",
+      "group": [
+        "periodic"
+      ],
+      "maturity": "experimental",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "SixPondCal_Mode",
+        "SixPondCal_Debug"
       ]
     },
     {
@@ -6253,7 +6300,7 @@
     "PondFish_AutoJump": {
       "type": "switch",
       "label": "自动跳跃",
-      "description": "沿线巡逻途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。",
+      "description": "仅在「白线寻路」巡逻时生效：经过多层台地边缘出现黄色跳跃提示时自动跳跃并落地接续前方白线，2.5 秒后提示仍在时沿直行最多补跳一次；默认关闭。",
       "default_case": "off",
       "cases": [
         {
@@ -7456,6 +7503,552 @@
           }
         }
       }
+    },
+    "PondFish_AutoAcceptVisit": {
+      "type": "switch",
+      "label": "自动通过白名单好友的拜访星球申请",
+      "description": "开启后，鱼塘自动钓鱼在安全检测点（巡逻、抛竿确认、等待咬钩与收竿结算）检查右上角拜访星球申请弹窗；申请人昵称在白名单内且连续两帧识别一致时自动同意，收线与瞄准热循环不做检查。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_accept_visit": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅同意白名单好友）",
+          "option": [
+            "PondFish_VisitWhitelist"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_accept_visit": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_VisitWhitelist": {
+      "type": "input",
+      "label": "拜访申请白名单（好友昵称）",
+      "description": "完整好友昵称列表，仅以全角“；”或半角“;”分隔；比对忽略大小写与空格且要求完整昵称一致（不做包含匹配）。",
+      "inputs": [
+        {
+          "name": "visit_whitelist",
+          "label": "好友昵称（分号分隔）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitInlandLakeFishing": {
+          "custom_action_param": {
+            "visit_whitelist": "{visit_whitelist}"
+          }
+        }
+      }
+    },
+    "SixPond_RouteOnly": {
+      "type": "switch",
+      "label": "仅测试顺时针寻路一圈",
+      "description": "开启后仅沿 a1、a2、b1、b2 顺时针走完 1 圈用于验证蓝图布局与转向，不抛竿也不进食；默认关闭。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认，正常巡回钓鱼）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "route_only": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅寻路测试 1 圈）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "route_only": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_StopLimits": {
+      "type": "input",
+      "label": "停止上限（钓获数与圈数）",
+      "description": "设置双排六池钓鱼的停止阈值：0 表示不限，任意非零阈值先到即安全收竿停机。",
+      "inputs": [
+        {
+          "name": "max_catches",
+          "label": "最大钓获数（0 表示不限，范围 0–500）",
+          "pipeline_type": "int",
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]?|[1-4][0-9]{2}|500)$",
+          "pattern_msg": "请输入 0 到 500 之间的整数"
+        },
+        {
+          "name": "laps",
+          "label": "最大巡回圈数（0 表示不限，范围 0–9999）",
+          "pipeline_type": "int",
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]{0,3})$",
+          "pattern_msg": "请输入 0 到 9999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitSixPondFishing": {
+          "custom_action_param": {
+            "max_catches": "{max_catches}",
+            "laps": "{laps}"
+          }
+        }
+      }
+    },
+    "SixPond_AutoEat": {
+      "type": "switch",
+      "label": "零饥饿自动吃食",
+      "description": "抛竿前与空挥回退时检测饥饿值是否为 0，已装备快捷食物时自动进食，耗尽或过饱时安全熔断。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_TravelFood": {
+      "type": "switch",
+      "label": "换边长跨途中提前补食",
+      "description": "在跨站行走阶段提前检测低体力并安全补充快捷食物，减少抛竿前停顿；默认开启。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "travel_food": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "travel_food": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_CastStrategy": {
+      "type": "select",
+      "label": "六池抛竿策略",
+      "description": "默认使用 4.0 全时段自适应算法；也可切换兼容上游的预判快瞄、落点复核微调或甩狙 2.0。",
+      "default_case": "v040_adaptive",
+      "cases": [
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
+              }
+            }
+          }
+        },
+        {
+          "name": "predictive_flick",
+          "label": "分池预判快瞄（需先完成六池校准）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "cast_strategy": "predictive_flick"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "cast_strategy": "adaptive_flick"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_TargetQuality": {
+      "type": "select",
+      "label": "六池目标鱼影品质",
+      "description": "按鱼影品质筛选六池抛竿目标：默认全部鱼影，也支持金鱼优先或仅钓金色鱼影。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部鱼影（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "target_quality": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_priority",
+          "label": "金鱼优先（有金钓金，无金普钓）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_only",
+          "label": "仅金色鱼影",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_FastBite": {
+      "type": "switch",
+      "label": "六池快速咬钩识别",
+      "description": "优先在浮漂周边局部区域快速检测咬钩感叹号并定时回退全区扫描保底；默认开启。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "fast_bite": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "fast_bite": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_BiteTimeoutS": {
+      "type": "input",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄钩咬钩图标出现的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
+      "inputs": [
+        {
+          "name": "bite_timeout_s",
+          "label": "等咬超时秒数（8–40）",
+          "pipeline_type": "int",
+          "default": "20",
+          "verify": "^([89]|[1-3][0-9]|40)$",
+          "pattern_msg": "请输入 8 到 40 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitSixPondFishing": {
+          "custom_action_param": {
+            "bite_timeout_s": "{bite_timeout_s}"
+          }
+        }
+      }
+    },
+    "SixPond_ReelTimeoutS": {
+      "type": "input",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓花尾燕魟等大型金鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
+      "inputs": [
+        {
+          "name": "reel_timeout_s",
+          "label": "拉鱼超时秒数（15–120）",
+          "pipeline_type": "int",
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitSixPondFishing": {
+          "custom_action_param": {
+            "reel_timeout_s": "{reel_timeout_s}"
+          }
+        }
+      }
+    },
+    "SixPond_EnableSprint": {
+      "type": "switch",
+      "label": "六池巡回自动疾跑",
+      "description": "在四站六池间走位时自动维持奔跑加速（无障碍模式自动降级保守步进）；默认开启。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "enable_sprint": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "enable_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_UseOnnx": {
+      "type": "switch",
+      "label": "启用 ONNX 鱼影模型辅助",
+      "description": "优先融合内置 YOLO 鱼影检测模型与多光照水域分割；无模型时明确告警并降级为纯视觉水域与鱼影门控识别，启用「仅见鱼影才抛竿」时绝不无鱼盲抛。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "use_onnx": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "use_onnx": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_Debug": {
+      "type": "switch",
+      "label": "六池详细调试日志",
+      "description": "输出每站视觉几何、转向角与分池标定诊断信息，仅排障时开启；默认关闭。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_debug": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（诊断排障）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_debug": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPondCal_Mode": {
+      "type": "select",
+      "label": "六池校准模式",
+      "description": "选择双排六池的标定范围：一键三池从 a1 起步自动完成转向与 1、2、3 号池校准；其余项为原地校准当前可见池或转向。",
+      "default_case": "auto_all",
+      "cases": [
+        {
+          "name": "auto_all",
+          "label": "一键三池（从 a1 起步，推荐）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "auto_all"
+              }
+            }
+          }
+        },
+        {
+          "name": "both",
+          "label": "原地转向 + 当前可见池",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "both"
+              }
+            }
+          }
+        },
+        {
+          "name": "camera",
+          "label": "仅原地校准转向",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "camera"
+              }
+            }
+          }
+        },
+        {
+          "name": "aim",
+          "label": "仅原地校准当前可见池",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "aim"
+              }
+            }
+          }
+        },
+        {
+          "name": "pool1",
+          "label": "仅 1 号池（a2 / b2 站位）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "pool1"
+              }
+            }
+          }
+        },
+        {
+          "name": "pool2",
+          "label": "仅 2 号池（a1 / b1 右侧）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "pool2"
+              }
+            }
+          }
+        },
+        {
+          "name": "pool3",
+          "label": "仅 3 号池（a1 / b1 左侧）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "calibration": "pool3"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPondCal_Debug": {
+      "type": "switch",
+      "label": "六池校准调试日志",
+      "description": "在校准过程中输出单次试抛观测、最小二乘拟合与残差诊断；默认关闭。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "six_debug": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（诊断排障）",
+          "pipeline_override": {
+            "PetitSixPondCalibrate": {
+              "custom_action_param": {
+                "six_debug": true
+              }
+            }
+          }
+        }
+      ]
     },
     "Mail_DeleteRead": {
       "type": "switch",

@@ -128,6 +128,7 @@
       "PondFish_GentleRedline",
       "PondFish_UseKnockAudio",
       "PondFish_FastBite",
+      "PondFish_AutoAcceptVisit",
       "PondFish_UseOnnx"
     ]
   },
@@ -155,6 +156,52 @@
       "BazaarFish_GentleRedline",
       "BazaarFish_UseKnockAudio",
       "BazaarFish_UseOnnx"
+    ]
+  },
+  {
+    "name": "PetitSixPondFishing",
+    "entry": "PetitSixPondFishing",
+    "label": "双排六池顺时针钓鱼",
+    "description": "特定双排六池蓝图专用模式（仅原生 16:9 画面，需抬高池、瀑布水花与白色直角路面）。从左下 a1 面朝西（A3 与 A2 分界）起步，顺时针巡回 a1、a2、b1、b2 四站六池，支持仅寻路测试、换边途中补食、自动失位恢复与每半小时效率汇总。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "SixPond_RouteOnly",
+      "SixPond_StopLimits",
+      "SixPond_AutoEat",
+      "SixPond_TravelFood",
+      "SixPond_CastStrategy",
+      "SixPond_TargetQuality",
+      "SixPond_FastBite",
+      "SixPond_BiteTimeoutS",
+      "SixPond_ReelTimeoutS",
+      "SixPond_EnableSprint",
+      "SixPond_UseOnnx",
+      "SixPond_Debug"
+    ]
+  },
+  {
+    "name": "PetitSixPondCalibrate",
+    "entry": "PetitSixPondCalibrate",
+    "label": "双排六池一键校准",
+    "description": "特定双排六池蓝图专用校准模式（仅原生 16:9 画面）。一键模式从 a1 持竿起步，依次校准水平转向与 3 号池、2 号池抛竿响应，再自动右转走到 a2 校准 1 号池，每项独立原子保存到 overrides 的 six_pond 目录；也支持原地单项校准。",
+    "group": [
+      "periodic"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "SixPondCal_Mode",
+      "SixPondCal_Debug"
     ]
   },
   {

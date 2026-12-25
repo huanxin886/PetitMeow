@@ -43,6 +43,8 @@ EXPECTED_EXT_DAILY_TASKS = {
 EXPECTED_EXPERIMENTAL = EXPECTED_EXT_DAILY_TASKS | {
     "PetitPlanetBlueprintBuild",
     "PetitInspectUI",
+    "PetitSixPondFishing",
+    "PetitSixPondCalibrate",
 }
 EXPECTED_NEW = {
     "PetitInlandLakeFishing",
@@ -71,6 +73,8 @@ EXPECTED_ADDED_TASKS = {
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
     "PetitAutoFlowerPicking",
+    "PetitSixPondFishing",
+    "PetitSixPondCalibrate",
 } | EXPECTED_EXT_DAILY_TASKS
 EXPECTED_LABEL_CHANGES = {
     "PetitPlanetBlueprintBuild": ("星球蓝图自动建设（实验性）", "星球蓝图自动建设"),
@@ -110,6 +114,8 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitRiverFishing",
         "PetitInlandLakeFishing",
         "PetitBazaarBridgeFishing",
+        "PetitSixPondFishing",
+        "PetitSixPondCalibrate",
     ],
     "gathering": [
         "PetitCoastalPickup",
@@ -233,6 +239,7 @@ EXPECTED_MODIFIED_OPTIONS = {
     "Wood_AutoEat",
     "PondFish_CastStrategy",
     "PondFish_EnableSprint",
+    "PondFish_AutoJump",
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
     "PondFish_CustomStop",
@@ -331,10 +338,26 @@ EXPECTED_ADDED_OPTIONS = {
     "PondFish_FootprintsPeriodicInterval",
     "PondFish_UseKnockAudio",
     "PondFish_FastBite",
+    "PondFish_AutoAcceptVisit",
+    "PondFish_VisitWhitelist",
     "PondFish_NnWhiteLineFastPath",
     "PondFish_NavMode",
     "PondFish_MapNavToStart",
     "PondFish_InitStartPoint",
+    "SixPond_RouteOnly",
+    "SixPond_StopLimits",
+    "SixPond_AutoEat",
+    "SixPond_TravelFood",
+    "SixPond_CastStrategy",
+    "SixPond_TargetQuality",
+    "SixPond_FastBite",
+    "SixPond_BiteTimeoutS",
+    "SixPond_ReelTimeoutS",
+    "SixPond_EnableSprint",
+    "SixPond_UseOnnx",
+    "SixPond_Debug",
+    "SixPondCal_Mode",
+    "SixPondCal_Debug",
     "ShopBuy_AutoNavigate",
     "GlenSell_QuotaMode",
     "GlenSell_ExcludeUndonated",
@@ -418,7 +441,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("50 项任务", welcome[1])
+        self.assertIn("52 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -448,7 +471,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 50, "groups": 8, "presets": 8, "options": 349})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 365})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -484,7 +507,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 50 项任务", new_desc)
+        self.assertIn("共 52 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -496,7 +519,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 349)
+        self.assertEqual(len(disk_opts), 365)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
@@ -853,7 +876,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 50)
+        self.assertEqual(len(new_tasks), 52)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -892,7 +915,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 9})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 11})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -951,6 +974,31 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitExtRebelStone": ("developer", "experimental", "反叛石收集", []),
             "PetitExtNpcGift": ("developer", "experimental", "NPC 每日赠礼", []),
             "PetitExtLucaTree": ("developer", "experimental", "露卡树互动", []),
+            "PetitSixPondFishing": (
+                "periodic",
+                "experimental",
+                "双排六池顺时针钓鱼",
+                [
+                    "SixPond_RouteOnly",
+                    "SixPond_StopLimits",
+                    "SixPond_AutoEat",
+                    "SixPond_TravelFood",
+                    "SixPond_CastStrategy",
+                    "SixPond_TargetQuality",
+                    "SixPond_FastBite",
+                    "SixPond_BiteTimeoutS",
+                    "SixPond_ReelTimeoutS",
+                    "SixPond_EnableSprint",
+                    "SixPond_UseOnnx",
+                    "SixPond_Debug",
+                ],
+            ),
+            "PetitSixPondCalibrate": (
+                "periodic",
+                "experimental",
+                "双排六池一键校准",
+                ["SixPondCal_Mode", "SixPondCal_Debug"],
+            ),
         }
         for tname, (grp, mat, expected_label, opts) in expected_added_contracts.items():
             t = tasks_by_name[tname]
@@ -1033,6 +1081,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "PondFish_GentleRedline",
                     "PondFish_UseKnockAudio",
                     "PondFish_FastBite",
+                    "PondFish_AutoAcceptVisit",
                     "PondFish_UseOnnx",
                 ],
             ),

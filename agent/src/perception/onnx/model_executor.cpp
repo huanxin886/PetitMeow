@@ -272,7 +272,9 @@ std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view 
         // 定点钓鱼开局仅预热通用鱼影与浮标模型，海岸/沙滩/内陆分割按实际钓点水域真按需懒加载。
         return {ModelId::FishDet, ModelId::ReticleCls};
     }
-    if (action_name == "PetitInlandLakeFishing") {
+    if (action_name == "PetitInlandLakeFishing" ||
+        action_name == "PetitSixPondFishing" ||
+        action_name == "PetitSixPondCalibrate") {
         return {ModelId::InlandSeg, ModelId::FishDet, ModelId::ReticleCls};
     }
     if (action_name == "PetitRiverFishing" || action_name == "PetitBazaarBridgeFishing") {

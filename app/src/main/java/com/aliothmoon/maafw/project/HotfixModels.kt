@@ -173,6 +173,8 @@ object HotfixRuntimeCapabilities {
         "PetitRiverFishing",
         "PetitInlandLakeFishing",
         "PetitBazaarBridgeFishing",
+        "PetitSixPondFishing",
+        "PetitSixPondCalibrate",
         "PetitCoastalPickup",
         "PetitExplorationAssist",
         "PetitAutoCooking",

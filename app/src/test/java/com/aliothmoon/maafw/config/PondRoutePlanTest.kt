@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
+import com.aliothmoon.maafw.domain.TaskMaturity
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.DirectoryProjectSource
 import com.aliothmoon.maafw.project.ProjectLoadResult
@@ -250,5 +251,66 @@ class PondRoutePlanTest {
                 assertTrue("Unsafe path '$badDir' must be rejected for $taskName", badRes is RunPlanResult.Invalid)
             }
         }
+    }
+
+    @Test
+    fun pondVisitWhitelistAndSixPondTasksWireEndToEnd() {
+        val pondTask = checkNotNull(definition.task(pond))
+        assertTrue("Task $pond must bind PondFish_AutoAcceptVisit", "PondFish_AutoAcceptVisit" in pondTask.optionNames)
+
+        val defaultPond = parameters(pondPlan(emptyMap(), hd = false))
+        assertEquals("false", defaultPond.getValue("auto_accept_visit").jsonPrimitive.content)
+
+        val visitOn = parameters(
+            pondPlan(
+                mapOf(
+                    "PondFish_AutoAcceptVisit" to OptionValue.SingleCase("on"),
+                    "PondFish_VisitWhitelist" to OptionValue.Inputs(mapOf("visit_whitelist" to "Alice；Bob")),
+                ),
+                hd = true,
+            ),
+        )
+        assertEquals("true", visitOn.getValue("auto_accept_visit").jsonPrimitive.content)
+        assertEquals("Alice；Bob", visitOn.getValue("visit_whitelist").jsonPrimitive.content)
+
+        for (taskName in listOf("PetitSixPondFishing", "PetitSixPondCalibrate")) {
+            val defTask = checkNotNull(definition.task(taskName))
+            assertTrue("Expected $taskName to require world ready", PetitTaskDependencyRegistry.resolve(taskName).requiresWorldReady)
+            assertEquals(TaskMaturity.EXPERIMENTAL, defTask.maturity)
+        }
+
+        val sixTask = ConfiguredTask(
+            taskName = "PetitSixPondFishing",
+            enabled = true,
+            optionValues = mapOf(
+                "SixPond_RouteOnly" to OptionValue.SingleCase("on"),
+                "SixPond_StopLimits" to OptionValue.Inputs(mapOf("max_catches" to "24", "laps" to "3")),
+                "SixPond_TargetQuality" to OptionValue.SingleCase("gold_priority"),
+            ),
+            instanceId = "six-pond-1",
+        )
+        val sixRes = plan(RunConfiguration(RunConfigurationId("six"), "SixPond", listOf(sixTask)), hd = false)
+        assertTrue("SixPond plan should succeed: $sixRes", sixRes is RunPlanResult.Success)
+        val sixParam = (sixRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single().getValue("PetitSixPondFishing").jsonObject
+            .getValue("custom_action_param").jsonObject
+        assertEquals("v040_adaptive", sixParam.getValue("cast_strategy").jsonPrimitive.content)
+        assertEquals("true", sixParam.getValue("route_only").jsonPrimitive.content)
+        assertEquals("24", sixParam.getValue("max_catches").jsonPrimitive.content)
+        assertEquals("3", sixParam.getValue("laps").jsonPrimitive.content)
+        assertEquals("gold_priority", sixParam.getValue("target_quality").jsonPrimitive.content)
+
+        val calTask = ConfiguredTask(
+            taskName = "PetitSixPondCalibrate",
+            enabled = true,
+            optionValues = mapOf("SixPondCal_Mode" to OptionValue.SingleCase("pool2")),
+            instanceId = "six-cal-1",
+        )
+        val calRes = plan(RunConfiguration(RunConfigurationId("six-cal"), "SixCal", listOf(calTask)), hd = true)
+        assertTrue("SixPondCalibrate plan should succeed: $calRes", calRes is RunPlanResult.Success)
+        val calParam = (calRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single().getValue("PetitSixPondCalibrate").jsonObject
+            .getValue("custom_action_param").jsonObject
+        assertEquals("pool2", calParam.getValue("calibration").jsonPrimitive.content)
     }
 }

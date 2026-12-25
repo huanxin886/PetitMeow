@@ -502,7 +502,7 @@
     "$vars": {
       "node": "PetitInlandLakeFishing"
     },
-    "description": "沿线巡逻途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。"
+    "description": "仅在「白线寻路」巡逻时生效：经过多层台地边缘出现黄色跳跃提示时自动跳跃并落地接续前方白线，2.5 秒后提示仍在时沿直行最多补跳一次；默认关闭。"
   },
   "CoastalFish_NoCatchStopMin": {
     "$kind": "select",
