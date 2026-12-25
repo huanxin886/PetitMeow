@@ -270,10 +270,10 @@ try {
                     throw "Gradle 全量单测或 assembleDebug 失败 (exit=$LASTEXITCODE)"
                 }
 
-                # 清理 JVM 单测中模拟外部存储路径可能在工作区根目录遗留的 app/Android 临时测试产物，保持工作树洁净
+                # Shift-Left 门禁：RemoteBootTrace 在外部存储不可用时已短路，若 JVM 单测再次污染工作区 app/Android 则立即失败阻断
                 $staleTestDir = [System.IO.Path]::Combine($RepoRoot, "app", "Android")
                 if (Test-Path -LiteralPath $staleTestDir -PathType Container) {
-                    Remove-Item -Recurse -Force $staleTestDir
+                    throw "JVM 单测意外污染了工作区目录 app/Android，请检查 RemoteBootTrace 等外部存储短路逻辑"
                 }
 
                 $verifyPy = @'

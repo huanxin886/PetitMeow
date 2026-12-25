@@ -51,6 +51,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# 强制管道与控制台使用 UTF-8（无 BOM），避免 Windows CP936 环境下子进程捕获中文日志乱码
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
 # 禁止在 Windows PowerShell 5.1 下运行，避免无 BOM UTF-8 中文编码异常
 if ($PSVersionTable.PSVersion.Major -lt 7) {
     throw "请使用 PowerShell 7+ (pwsh) 运行本脚本，当前版本为 $($PSVersionTable.PSVersion)。"
