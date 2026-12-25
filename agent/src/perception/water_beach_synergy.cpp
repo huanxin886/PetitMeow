@@ -4,11 +4,75 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 
 namespace petit::water_detail {
+
+namespace {
+
+// 仅对 frame_bgr 执行至多一次 320x192 面积降采样（优先零拷贝复用本帧 ScopedFramePerception 缓存），
+// 避免对整张原图先 to_bgr24 拷贝再 resize，BGRA32 仅在缩完后的 320x192 小图上剥离 Alpha。
+ImageView obtain_bgr24_320x192(const ImageView& frame_bgr, Image& owned_storage) {
+    constexpr int kW = BeachSegmenterAI::kInputW;
+    constexpr int kH = BeachSegmenterAI::kInputH;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return {};
+    }
+    if (frame_bgr.width() == kW && frame_bgr.height() == kH) {
+        if (frame_bgr.channels() == 3) {
+            return frame_bgr;
+        }
+        owned_storage = to_bgr24(frame_bgr);
+        return owned_storage.view();
+    }
+    if (perception::onnx::ScopedFramePerception::matches_frame(frame_bgr)) {
+        if (auto* fp = perception::onnx::ScopedFramePerception::current(); fp != nullptr) {
+            if (auto cached = fp->get_resized_area(kW, kH); cached.ok() && !cached.value.empty()) {
+                if (cached.value.channels() == 3) {
+                    return cached.value;
+                }
+                owned_storage = to_bgr24(cached.value);
+                return owned_storage.view();
+            }
+        }
+    }
+    Image resized = resize(frame_bgr, kW, kH, InterpMode::Area);
+    if (resized.empty()) {
+        return {};
+    }
+    owned_storage = (resized.channels() == 3) ? std::move(resized) : to_bgr24(resized.view());
+    return owned_storage.view();
+}
+
+// 将同宽 320x192 的 BGR 与 HSV 图按一致的中心对齐行映射同步抽取为 320x180，
+// 保证逐像素 BGR/HSV 严格对应且彻底消除对 320x180 的二次全图缩放与二次全图 HSV 计算。
+void downsample_320x192_pair_to_180(const ImageView& bgr_320x192,
+                                    const ImageView& hsv_320x192,
+                                    Image& out_bgr_180,
+                                    Image& out_hsv_180) {
+    constexpr int kSrcH = BeachSegmenterAI::kInputH;
+    out_bgr_180 = Image(kWorkW, kWorkH, 3);
+    out_hsv_180 = Image(kWorkW, kWorkH, 3);
+    const std::size_t row_bytes = static_cast<std::size_t>(kWorkW) * 3u;
+    for (int y = 0; y < kWorkH; ++y) {
+        const int sy = std::min(kSrcH - 1, (y * kSrcH + (kWorkH / 2)) / kWorkH);
+        std::memcpy(out_bgr_180.row(y), bgr_320x192.row(sy), row_bytes);
+        std::memcpy(out_hsv_180.row(y), hsv_320x192.row(sy), row_bytes);
+    }
+}
+
+Image heal_beach_seg_mask_impl(const ImageView& bgr_320x192,
+                               const ImageView* precomputed_hsv_320x192,
+                               const ImageView& sand_seed_320x192,
+                               const ImageView& valid_mask_320x192,
+                               const ImageView& exclude_mask_320x192,
+                               bool night_star_grass);
+
+} // namespace
 
 void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
                                        const BeachSegResult& beach_res,
@@ -25,17 +89,12 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
     Image beach_cls = (beach_res.class_mask.width() == kBeachW && beach_res.class_mask.height() == kBeachH)
                           ? beach_res.class_mask.clone()
                           : resize(beach_res.class_mask.view(), kBeachW, kBeachH, InterpMode::Nearest);
-    const Image bgr24 = to_bgr24(frame_bgr);
-    if (bgr24.empty()) {
-        return;
-    }
-    const Image bgr_b = (bgr24.width() == kBeachW && bgr24.height() == kBeachH)
-                            ? bgr24
-                            : resize(bgr24.view(), kBeachW, kBeachH, InterpMode::Area);
+    Image bgr_b_owned;
+    const ImageView bgr_b = obtain_bgr24_320x192(frame_bgr, bgr_b_owned);
     if (bgr_b.empty()) {
         return;
     }
-    const Image hsv_b = bgr_to_hsv(bgr_b.view());
+    const Image hsv_b = bgr_to_hsv(bgr_b);
     const Image hud_valid_b = build_hud_valid_mask_small(kBeachW, kBeachH, /*bazaar_layout=*/false, mapper);
     const Image hud_valid_180 = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
     const int total_valid_180 = std::max(1, count_nonzero(hud_valid_180.view()));
@@ -52,8 +111,11 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
                               ? resize(out.tidal_mask_small.view(), kBeachW, kBeachH, InterpMode::Nearest)
                               : Image(kBeachW, kBeachH, 1, 0);
 
-    const Image small_180 = downsample_work(frame_bgr);
-    const Image hsv_180 = small_180.empty() ? Image{} : bgr_to_hsv(small_180.view());
+    Image small_180;
+    Image hsv_180;
+    if (!hsv_b.empty()) {
+        downsample_320x192_pair_to_180(bgr_b, hsv_b.view(), small_180, hsv_180);
+    }
     bool night_star_grass = false;
     if (!small_180.empty() && !hsv_180.empty()) {
         night_star_grass = is_night_star_grass_inland(
@@ -305,8 +367,9 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
             }
         }
     }
-    const Image sand_healed_b = heal_beach_seg_mask(
-        bgr_b.view(), sand_seed_b.view(), hud_valid_b.view(), heal_excl_b.view(), night_star_grass);
+    const ImageView hsv_b_view = hsv_b.view();
+    const Image sand_healed_b = heal_beach_seg_mask_impl(
+        bgr_b, &hsv_b_view, sand_seed_b.view(), hud_valid_b.view(), heal_excl_b.view(), night_star_grass);
 
     Image deep_safe_180 = resize(deep_safe_b.view(), kWorkW, kWorkH, InterpMode::Nearest);
     Image shoal_safe_180 = resize(shoal_safe_b.view(), kWorkW, kWorkH, InterpMode::Nearest);
@@ -413,8 +476,9 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
     out.beach_shoal_mask_small = std::move(shoal_safe_180);
     out.used_beach_seg_onnx = true;
 
-    // 重算内陆草地/雪地占比（扣除深海、木码头与浅滩），并用净化修复后的真实沙滩占比接管 beach_sand_ratio。
-    populate_inland_surface_ratios(frame_bgr, mapper, out);
+    // 重算内陆草地/雪地占比（扣除深海、木码头与浅滩），直接传入 small_180 跳过整张原图的二次缩放，
+    // 并用净化修复后的真实沙滩占比接管 beach_sand_ratio。
+    populate_inland_surface_ratios(small_180.empty() ? frame_bgr : small_180.view(), mapper, out);
     const int sand_y0 = kWorkH * 18 / 100;
     const int sand_y1 = kWorkH * 86 / 100;
     int band_land_total = 0;
@@ -480,11 +544,22 @@ bool needs_beach_seg_synergy_impl(const ImageView& frame_bgr,
         // 仅当低海面帧确认为高纯度内陆纯绿草（高饱和正翠绿主导且无暖橙海葵/青蓝浅水痕迹）或夜星草内陆时才跳过；
         // 偏黄绿且含暖橙海葵点或浅水痕迹的低海面帧必须放行 beach_seg 出图救回浅滩。
         if (base_scene.inland_grass_ratio >= 0.45) {
-            const Image small = downsample_work(frame_bgr);
-            if (!small.empty()) {
-                const Image hsv = bgr_to_hsv(small.view());
+            Image small_owned;
+            ImageView small_view;
+            if (frame_bgr.width() == kWorkW && frame_bgr.height() == kWorkH && frame_bgr.channels() == 3) {
+                small_view = frame_bgr;
+            } else {
+                Image bgr_b_owned;
+                const ImageView bgr_b = obtain_bgr24_320x192(frame_bgr, bgr_b_owned);
+                if (!bgr_b.empty()) {
+                    small_owned = resize(bgr_b, kWorkW, kWorkH, InterpMode::Area);
+                    small_view = small_owned.view();
+                }
+            }
+            if (!small_view.empty()) {
+                const Image hsv = bgr_to_hsv(small_view);
                 const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, nullptr);
-                if (is_night_star_grass_inland(small.view(), hsv.view(), hud_valid.view(),
+                if (is_night_star_grass_inland(small_view, hsv.view(), hud_valid.view(),
                                                base_scene.raw_deep_mask_small.view(),
                                                base_scene.pier_mask_small.view(),
                                                base_scene.raw_deep_ocean_ratio)) {
@@ -496,7 +571,7 @@ bool needs_beach_seg_synergy_impl(const ImageView& frame_bgr,
                 int cyan_trace_px = 0;
                 for (int y = 0; y < kWorkH; ++y) {
                     const std::uint8_t* vr = hud_valid.row(y);
-                    const std::uint8_t* br = small.row(y);
+                    const std::uint8_t* br = small_view.row(y);
                     const std::uint8_t* hr = hsv.row(y);
                     for (int x = 0; x < kWorkW; ++x) {
                         if (vr[x] == 0) continue;
@@ -530,17 +605,14 @@ bool needs_beach_seg_synergy_impl(const ImageView& frame_bgr,
     return true;
 }
 
-} // namespace petit::water_detail
+namespace {
 
-namespace petit {
-
-using namespace water_detail;
-
-Image heal_beach_seg_mask(const ImageView& bgr_320x192,
-                          const ImageView& sand_seed_320x192,
-                          const ImageView& valid_mask_320x192,
-                          const ImageView& exclude_mask_320x192,
-                          bool night_star_grass) {
+Image heal_beach_seg_mask_impl(const ImageView& bgr_320x192,
+                               const ImageView* precomputed_hsv_320x192,
+                               const ImageView& sand_seed_320x192,
+                               const ImageView& valid_mask_320x192,
+                               const ImageView& exclude_mask_320x192,
+                               bool night_star_grass) {
     if (bgr_320x192.empty() || bgr_320x192.channels() < 3 ||
         sand_seed_320x192.empty() || sand_seed_320x192.channels() != 1 ||
         valid_mask_320x192.empty() || valid_mask_320x192.channels() != 1) {
@@ -599,7 +671,18 @@ Image heal_beach_seg_mask(const ImageView& bgr_320x192,
     const double med_a = median(std::move(seed_a));
     const double med_b = median(std::move(seed_b));
 
-    const Image hsv = bgr_to_hsv(bgr_320x192);
+    Image hsv_owned;
+    ImageView hsv_view;
+    if (precomputed_hsv_320x192 != nullptr &&
+        !precomputed_hsv_320x192->empty() &&
+        precomputed_hsv_320x192->width() == w &&
+        precomputed_hsv_320x192->height() == h &&
+        precomputed_hsv_320x192->channels() == 3) {
+        hsv_view = *precomputed_hsv_320x192;
+    } else {
+        hsv_owned = bgr_to_hsv(bgr_320x192);
+        hsv_view = hsv_owned.view();
+    }
     const int avatar_cx = w / 2;
     const int avatar_cy = static_cast<int>(std::lround(static_cast<double>(h) * 0.58));
     const int avatar_r = std::max(6, static_cast<int>(std::lround(static_cast<double>(w) * 0.038)));
@@ -611,7 +694,7 @@ Image heal_beach_seg_mask(const ImageView& bgr_320x192,
         const std::uint8_t* er = has_excl ? exclude_mask_320x192.row(y) : nullptr;
         const std::uint8_t* hr = healed.row(y);
         const std::uint8_t* br = bgr_320x192.row(y);
-        const std::uint8_t* hsvr = hsv.row(y);
+        const std::uint8_t* hsvr = hsv_view.row(y);
         std::uint8_t* cr = heal_cand.row(y);
         const int dy = y - avatar_cy;
         for (int x = 0; x < w; ++x) {
@@ -687,6 +770,23 @@ Image heal_beach_seg_mask(const ImageView& bgr_320x192,
         }
     }
     return healed;
+}
+
+} // namespace
+
+} // namespace petit::water_detail
+
+namespace petit {
+
+using namespace water_detail;
+
+Image heal_beach_seg_mask(const ImageView& bgr_320x192,
+                          const ImageView& sand_seed_320x192,
+                          const ImageView& valid_mask_320x192,
+                          const ImageView& exclude_mask_320x192,
+                          bool night_star_grass) {
+    return heal_beach_seg_mask_impl(
+        bgr_320x192, nullptr, sand_seed_320x192, valid_mask_320x192, exclude_mask_320x192, night_star_grass);
 }
 
 } // namespace petit

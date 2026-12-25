@@ -15,6 +15,8 @@
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/water_vision.hpp"
@@ -809,4 +811,99 @@ PETIT_TEST(CoastalFishMaskAndGateRejectShoalAndSandAllowDeepSeaAndInland) {
         EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 4, 64, 116, 98) >= 3400);
         EXPECT_EQ(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 210, 40, 300, 140), 0);
     }
+}
+
+PETIT_TEST(BeachSegSynergySingleResizeReuseAndEquivalence) {
+    const petit::CoordMapper mapper(1280, 720);
+
+    // 构造涵盖深海 + 夕阳反光 + 浅滩 + 干滩空洞 + 绿草坡 + 木码头的复杂 1280x720 场景。
+    petit::Image frame_bgr(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame_bgr.fill_bgr(148, 182, 208);                        // 暖干沙滩
+    frame_bgr.fill_rect_bgr({0, 150, 260, 360}, 40, 165, 55); // 左侧真绿草坡
+    frame_bgr.fill_rect_bgr({720, 0, 560, 720}, 202, 130, 16); // 右侧深海
+    frame_bgr.fill_rect_bgr({620, 220, 120, 220}, 178, 168, 56); // 浅滩带
+    frame_bgr.fill_rect_bgr({380, 240, 100, 100}, 134, 168, 194); // 沙滩空洞内微暗暖沙
+
+    // 同内容 BGRA32 输入，验证免整图 to_bgr24 拷贝路径结果逐像素一致。
+    petit::Image frame_bgra(1280, 720, petit::PixelFormat::BGRA32, 255);
+    for (int y = 0; y < 720; ++y) {
+        const std::uint8_t* src = frame_bgr.row(y);
+        std::uint8_t* dst = frame_bgra.row(y);
+        for (int x = 0; x < 1280; ++x) {
+            dst[x * 4 + 0] = src[x * 3 + 0];
+            dst[x * 4 + 1] = src[x * 3 + 1];
+            dst[x * 4 + 2] = src[x * 3 + 2];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+
+    petit::Image c_ocean(320, 180, 1, 0);
+    petit::Image c_pier(320, 180, 1, 0);
+    fill_gray_rect(c_ocean, 180, 25, 315, 135, 255);
+    fill_gray_rect(c_pier, 120, 110, 155, 145, 255);
+    const auto cseg = make_synthetic_coastal_seg(c_ocean, c_pier);
+
+    petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+    fill_gray_rect(b_cls, 180, 26, 315, 144, petit::kBeachSegDeepOcean);
+    fill_gray_rect(b_cls, 155, 58, 180, 118, petit::kBeachSegShallowShoal);
+    fill_gray_rect(b_cls, 65, 35, 155, 145, petit::kBeachSegBeachSand);
+    fill_gray_rect(b_cls, 95, 64, 120, 90, petit::kBeachSegOther);       // 干滩空洞待 Lab 修复
+    fill_gray_rect(b_cls, 0, 40, 65, 136, petit::kBeachSegShallowShoal); // 绿草坡误标浅滩待清除
+    const auto bseg = make_synthetic_beach_seg(b_cls);
+
+    const auto sc_bgr = petit::build_coastal_scene_from_onnx_seg(frame_bgr.view(), cseg, &mapper, &bseg);
+    const auto sc_bgra = petit::build_coastal_scene_from_onnx_seg(frame_bgra.view(), cseg, &mapper, &bseg);
+
+    // 绑定 ScopedFramePerception 并预热 320x192 缓存，验证融合过程零额外 320x192 整图缩放且结果完全一致。
+    petit::perception::FramePerception fp{};
+    fp.reset_for_frame(frame_bgr.view(), 42u);
+    {
+        auto pre = fp.get_resized_area(petit::BeachSegmenterAI::kInputW, petit::BeachSegmenterAI::kInputH);
+        EXPECT_TRUE(pre.ok());
+    }
+    const auto hits_before = fp.stats().resize_cache_hits;
+    const auto misses_before = fp.stats().resize_cache_misses;
+    petit::CoastalSceneSegment sc_cached{};
+    {
+        petit::perception::onnx::ScopedFramePerception scope(fp, /*detach_on_exit=*/true);
+        sc_cached = petit::build_coastal_scene_from_onnx_seg(frame_bgr.view(), cseg, &mapper, &bseg);
+    }
+    EXPECT_TRUE(fp.stats().resize_cache_hits > hits_before);
+    EXPECT_EQ(fp.stats().resize_cache_misses, misses_before);
+
+    auto expect_mask_identical = [](const petit::Image& a, const petit::Image& b) {
+        EXPECT_EQ(a.width(), b.width());
+        EXPECT_EQ(a.height(), b.height());
+        EXPECT_EQ(a.channels(), b.channels());
+        int diff = 0;
+        for (int y = 0; y < a.height(); ++y) {
+            const std::uint8_t* ra = a.row(y);
+            const std::uint8_t* rb = b.row(y);
+            for (int x = 0; x < a.width(); ++x) {
+                if (ra[x] != rb[x]) ++diff;
+            }
+        }
+        EXPECT_EQ(diff, 0);
+    };
+
+    // BGR24、BGRA32 与 FramePerception 复用路径三者掩码与比例严格一致。
+    expect_mask_identical(sc_bgr.ocean.mask_small, sc_bgra.ocean.mask_small);
+    expect_mask_identical(sc_bgr.beach_shoal_mask_small, sc_bgra.beach_shoal_mask_small);
+    expect_mask_identical(sc_bgr.beach_sand_mask_small, sc_bgra.beach_sand_mask_small);
+    expect_mask_identical(sc_bgr.tidal_mask_small, sc_bgra.tidal_mask_small);
+    expect_mask_identical(sc_bgr.ocean.mask_small, sc_cached.ocean.mask_small);
+    expect_mask_identical(sc_bgr.beach_shoal_mask_small, sc_cached.beach_shoal_mask_small);
+    expect_mask_identical(sc_bgr.beach_sand_mask_small, sc_cached.beach_sand_mask_small);
+    expect_mask_identical(sc_bgr.tidal_mask_small, sc_cached.tidal_mask_small);
+    EXPECT_NEAR(sc_bgr.raw_deep_ocean_ratio, sc_bgra.raw_deep_ocean_ratio, 1e-9);
+    EXPECT_NEAR(sc_bgr.beach_sand_ratio, sc_bgra.beach_sand_ratio, 1e-9);
+    EXPECT_NEAR(sc_bgr.inland_grass_ratio, sc_bgra.inland_grass_ratio, 1e-9);
+    EXPECT_NEAR(sc_bgr.beach_sand_ratio, sc_cached.beach_sand_ratio, 1e-9);
+
+    // 融合语义关键不变量校验：草坡清零、干滩空洞已修复、木码头清零、深海与浅滩完整保留。
+    EXPECT_EQ(count_nonzero_in_rect(sc_bgr.beach_shoal_mask_small.view(), 0, 38, 62, 128), 0);
+    EXPECT_EQ(count_nonzero_in_rect(sc_bgr.beach_sand_mask_small.view(), 122, 112, 152, 142), 0);
+    EXPECT_TRUE(count_nonzero_in_rect(sc_bgr.beach_sand_mask_small.view(), 96, 62, 118, 82) >= 250);
+    EXPECT_TRUE(count_nonzero_in_rect(sc_bgr.beach_shoal_mask_small.view(), 156, 56, 178, 108) >= 700);
+    EXPECT_TRUE(count_nonzero_in_rect(sc_bgr.ocean.mask_small.view(), 185, 30, 310, 128) >= 9000);
 }
