@@ -270,8 +270,8 @@ void test_contact_dwell_and_hold_tap() {
 
 void test_up_desync_self_heal_and_reset() {
     // 1. 复现 Android 16 前台长按后 TOUCH_UP 连续被 InputDispatcher 丢弃（UP_DESYNC）：
-    //    首次失败保守返回 false 保留重试机会；连续失败 >= 2 次时强制自愈清槽并刷新时间戳，
-    //    阻断 ensure_release() 无限连刷且允许后续 down() 恢复工作。
+    //    前 kUpDesyncResetThreshold - 1 次保守保持 active_；达到阈值时强制自愈清槽并刷新时间戳，
+    //    当次仍诚实返回 false（绝不伪报抬指成功），随后阻断 ensure_release() 无限连刷并允许下一轮 down() 恢复。
     {
         SimClock clk(6000.0);
         RecBackend be(clk);
@@ -281,16 +281,18 @@ void test_up_desync_self_heal_and_reset() {
         clk.advance_s(2.4);
         be.fail_up_always = true;
 
-        // 第 1 次 up 失败：保守保持 active_，允许上层重试一次
-        EXPECT_TRUE(!guard.up(0));
-        EXPECT_TRUE(guard.is_pressed(0));
-        EXPECT_TRUE(guard.active_count() == 1);
-        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
-        EXPECT_TRUE(guard.desync_reset_count() == 0);
+        // 前 threshold - 1 次 up 失败：保守保持 active_，允许上层重试并阻断受损多段手势
+        for (int attempt = 1; attempt < petit::TouchGuard::kUpDesyncResetThreshold; ++attempt) {
+            EXPECT_TRUE(!guard.up(0));
+            EXPECT_TRUE(guard.is_pressed(0));
+            EXPECT_TRUE(guard.active_count() == 1);
+            EXPECT_TRUE(guard.up_fail_streak(0) == attempt);
+            EXPECT_TRUE(guard.desync_reset_count() == 0);
+        }
 
-        // 第 2 次 up 仍失败：触发有界失同步自愈，强清 active_、记录流结束并递增诊断计数
+        // 第 threshold 次 up 仍失败：触发有界失同步自愈，强清 active_、记录流结束并递增诊断计数，当次诚实返回 false
         const double t_heal = clk.now_s();
-        EXPECT_TRUE(guard.up(0));
+        EXPECT_TRUE(!guard.up(0));
         EXPECT_TRUE(!guard.is_pressed(0));
         EXPECT_TRUE(guard.active_count() == 0);
         EXPECT_TRUE(guard.up_fail_streak(0) == 0);
@@ -315,7 +317,7 @@ void test_up_desync_self_heal_and_reset() {
         EXPECT_TRUE(guard.up(0));
     }
 
-    // 2. 第 1 次 up 失败后紧接调用 down()：down() 内部触发第 2 次 up 自愈并立即成功落指，不死锁。
+    // 2. 达到阈值前触发自愈清槽后，下一轮 down() 不被永久锁死、立即恢复落指。
     {
         SimClock clk(7000.0);
         RecBackend be(clk);
@@ -323,13 +325,19 @@ void test_up_desync_self_heal_and_reset() {
 
         EXPECT_TRUE(guard.down(0, 900, 480));
         be.fail_up_always = true;
-        EXPECT_TRUE(!guard.up(0));
-        EXPECT_TRUE(guard.is_pressed(0));
+        for (int attempt = 1; attempt < petit::TouchGuard::kUpDesyncResetThreshold; ++attempt) {
+            EXPECT_TRUE(!guard.up(0));
+            EXPECT_TRUE(guard.is_pressed(0));
+        }
 
-        // 直接 down(0)：自动完成第 2 次 up 自愈后成功落指
+        // 本次 down(0) 内部触发第 threshold 次 up 失败：自愈清槽且当次诚实返回 false 不在同一手势里强发 down
+        EXPECT_TRUE(!guard.down(0, 900, 480));
+        EXPECT_TRUE(!guard.is_pressed(0));
+        EXPECT_TRUE(guard.desync_reset_count() == 1);
+
+        // 下一轮新 down(0) 立即恢复成功落指
         EXPECT_TRUE(guard.down(0, 900, 480));
         EXPECT_TRUE(guard.is_pressed(0));
-        EXPECT_TRUE(guard.desync_reset_count() == 1);
         EXPECT_TRUE(be.events.back().op == "down");
 
         be.fail_up_always = false;
@@ -371,9 +379,11 @@ void test_up_desync_self_heal_and_reset() {
 
         EXPECT_TRUE(guard.down(0, 700, 350));
         be.fail_up_always = true;
-        EXPECT_TRUE(!guard.up(0));
-        EXPECT_TRUE(guard.up_fail_streak(0) == 1);
-        // emergency_stop 内部尝试 release_all 触发第 2 次失败自愈并清零 streak
+        for (int attempt = 1; attempt < petit::TouchGuard::kUpDesyncResetThreshold; ++attempt) {
+            EXPECT_TRUE(!guard.up(0));
+            EXPECT_TRUE(guard.up_fail_streak(0) == attempt);
+        }
+        // emergency_stop 内部尝试 release_all 触发第 threshold 次失败自愈并清零 streak
         guard.emergency_stop();
         EXPECT_TRUE(guard.is_stopped());
         EXPECT_TRUE(guard.active_count() == 0);

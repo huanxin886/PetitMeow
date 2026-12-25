@@ -302,7 +302,7 @@ class LocalScreenshotGalleryRepository(
             }
             val normalized = trimmed.replace('\\', '/')
             for (segment in normalized.split('/')) {
-                if (segment == "..") return false
+                if (segment == "." || segment == "..") return false
             }
             val lower = normalized.lowercase().trimEnd('/')
             for (blocked in BLOCKED_PREFIXES) {
@@ -489,6 +489,6 @@ class LocalScreenshotGalleryRepository(
         }.getOrNull()
 
         private fun isSymbolicLinkSafe(file: File): Boolean =
-            runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+            runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(true)
     }
 }

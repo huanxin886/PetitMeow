@@ -564,7 +564,8 @@ class AccountScopedStats(
             AtomicFileStore.sameCanonicalPath(prev.albumDir, dirs.albumDir) &&
             AtomicFileStore.sameCanonicalPath(prev.pickupDir, dirs.pickupDir) &&
             AtomicFileStore.sameCanonicalPath(prev.dailyTodoDir, dirs.dailyTodoDir) &&
-            AtomicFileStore.sameCanonicalPath(prev.neighborsDir, dirs.neighborsDir)
+            AtomicFileStore.sameCanonicalPath(prev.neighborsDir, dirs.neighborsDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.backpackDir, dirs.backpackDir)
         ) {
             return
         }

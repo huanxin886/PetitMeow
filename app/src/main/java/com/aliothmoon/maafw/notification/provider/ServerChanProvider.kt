@@ -86,7 +86,7 @@ class ServerChanProvider(
             }
 
             sendKey.startsWith("sctp") -> {
-                val match = SCTP_PREFIX.find(sendKey)
+                val match = SCTP_KEY_REGEX.matchEntire(sendKey)
                     ?: return NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_serverchan_sctp_fmt),
                         evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
@@ -94,7 +94,15 @@ class ServerChanProvider(
                 "https://${match.groupValues[1]}.push.ft07.com/send/$sendKey.send"
             }
 
-            else -> "https://sctapi.ftqq.com/$sendKey.send"
+            else -> {
+                if (!DEFAULT_KEY_REGEX.matches(sendKey)) {
+                    return NotificationSendResult.Failed(
+                        uiTextOf(R.string.notification_err_serverchan_key_fmt),
+                        evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
+                    )
+                }
+                "https://sctapi.ftqq.com/$sendKey.send"
+            }
         }
 
         return try {
@@ -134,7 +142,8 @@ class ServerChanProvider(
 
     private companion object {
         const val TITLE_LIMIT = 32
-        val SCX_KEY_REGEX = Regex("""^scx-([1-9][0-9]{0,19})-.+$""")
-        val SCTP_PREFIX = Regex("""^sctp(\d+)t""")
+        val SCX_KEY_REGEX = Regex("""^scx-([1-9][0-9]{0,19})-[A-Za-z0-9_-]+$""")
+        val SCTP_KEY_REGEX = Regex("""^sctp([1-9][0-9]{0,19})t[A-Za-z0-9_-]+$""")
+        val DEFAULT_KEY_REGEX = Regex("""^[A-Za-z0-9_-]+$""")
     }
 }

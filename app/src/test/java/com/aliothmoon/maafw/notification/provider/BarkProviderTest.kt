@@ -149,4 +149,24 @@ class BarkProviderTest {
         }
         coVerify(exactly = 1) { client.post(any(), any(), any()) }
     }
+
+    @Test
+    fun `rejects malformed bark server url as config failure without network call`() = runBlocking {
+        val client = mockk<HttpClientHelper>()
+        val badUrls = listOf("https://bad host/path", "ftp://api.day.app", "not-a-url")
+        for (bad in badUrls) {
+            val mgr = mockk<NotificationSettingsManager> {
+                coEvery { current() } returns NotificationSettings(barkServer = bad, barkSendKey = "k")
+            }
+            val result = BarkProvider(httpClient = client, settingsManager = mgr).send("Title", "Body")
+                as NotificationSendResult.Failed
+            assertEquals(
+                "url=$bad",
+                R.string.notification_err_bark_server_invalid,
+                (result.message as UiText.Resource).resId,
+            )
+            assertEquals(DeliveryEvidence.Failed("config_invalid"), result.evidenceOverride)
+        }
+        coVerify(exactly = 0) { client.post(any(), any(), any()) }
+    }
 }

@@ -256,6 +256,8 @@ internal fun formatModelEpMetricNote(payload: ParsedMetricPayload): String? {
     )
     val loadMs = payload.counters["load_ms"]?.takeIf { it.isFinite() && it > 0.0 }
     val sessionMs = payload.counters["session_ms"]?.takeIf { it.isFinite() && it > 0.0 }
+    val probeMs = payload.counters["probe_ms"]?.takeIf { it.isFinite() && it > 0.0 }
+    val probeCacheHit = payload.extras["nnapi_probe_hit_cache"]?.trim()?.equals("true", ignoreCase = true) == true
     val reused = payload.extras["reused"]?.trim()?.equals("true", ignoreCase = true) == true
     if (epCode == null && actualEp == null) return null
     return buildString {
@@ -265,6 +267,8 @@ internal fun formatModelEpMetricNote(payload: ParsedMetricPayload): String? {
         if (actualEp != null) append(" actual_ep=").append(actualEp)
         if (loadMs != null) append(" load_ms=").append(String.format(Locale.US, "%.1f", loadMs))
         if (sessionMs != null) append(" session_ms=").append(String.format(Locale.US, "%.1f", sessionMs))
+        if (probeMs != null) append(" probe_ms=").append(String.format(Locale.US, "%.1f", probeMs))
+        if (probeCacheHit) append(" probe_cache=true")
         if (reused) append(" reused=true")
         if (reason != null) append(" detail=").append(reason)
     }

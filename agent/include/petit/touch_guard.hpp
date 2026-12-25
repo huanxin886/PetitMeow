@@ -89,9 +89,10 @@ public:
     static constexpr float kLowFpsPadThreshold = 18.0f;
     static constexpr int kStreamResetGapCapMs = 120;
     static constexpr int kLowFpsTapHoldCapMs = 190;
-    // Android 16 InputDispatcher 偶发丢弃/取消长按后的 TOUCH_UP；首次失败保守保留重试，
-    // 连续失败达到该阈值即判定底层已清槽并自愈复位，阻断上百次死循环与 down() 永久锁死。
-    static constexpr int kUpDesyncResetThreshold = 2;
+    // Android 16 InputDispatcher 偶发丢弃/取消长按后的 TOUCH_UP；单次手势内部可能连续重试 2~6 次
+    // （必须诚实返回 false 阻断当次多段手势继续发下段 down），连续失败达到该有界阈值即判定底层
+    // 已清槽并自愈复位 active_=false（当次仍诚实返回 false，下一轮 down() 自动恢复），彻底消除 131/292 次死锁。
+    static constexpr int kUpDesyncResetThreshold = 8;
 
     TouchGuard(ITouchBackend& backend, BackendCapability capability, IClock* clock = nullptr);
     ~TouchGuard() noexcept;

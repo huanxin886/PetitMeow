@@ -390,14 +390,15 @@ bool TouchGuard::up(int contact) {
         record_contact_up_now(contact, active_count() == 0);
         return true;
     }
-    // 首次失败保守保留 active_ 允许上层重试一次；连续失败达到有界阈值即判定底层流已取消/清槽，
-    // 强制本地自愈复位并刷新抬指时间戳，允许后续 down() 在正常流重置间隔后恢复工作。
+    // 连续失败未达阈值前保守保留 active_ 阻断当次多段手势；达到有界阈值即判定底层流已取消/清槽，
+    // 强制本地自愈复位 active_=false 并刷新抬指时间戳，但当次仍诚实返回 false（绝不伪报本次抬指成功），
+    // 使下一轮新 down() 在正常流重置间隔后自动恢复工作、彻底消除上百次无限死刷。
     if (++up_fail_streak_[idx] >= kUpDesyncResetThreshold) {
         active_[idx] = false;
         up_fail_streak_[idx] = 0;
         ++desync_reset_count_;
         record_contact_up_now(contact, active_count() == 0);
-        return true;
+        return false;
     }
     return false;
 }

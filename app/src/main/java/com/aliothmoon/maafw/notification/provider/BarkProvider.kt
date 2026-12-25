@@ -111,16 +111,32 @@ class BarkProvider(
     private fun resolveTarget(settings: NotificationSettings): Pair<String, String>? {
         val barkServer = settings.barkServer.trim().takeIf { it.isNotEmpty() } ?: return null
         val sendKey = settings.barkSendKey.trim().takeIf { it.isNotEmpty() } ?: return null
+        val baseUri = runCatching { URI.create(barkServer.trimEnd('/') + "/") }.getOrNull() ?: return null
+        val scheme = baseUri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        if (baseUri.host.isNullOrBlank()) return null
         // 自建服务可能挂在子路径上，用 resolve 而不是拼串：末尾没有斜杠时 resolve 会吃掉最后一段
-        val url = URI.create(barkServer.trimEnd('/') + "/").resolve("push").toString()
+        val url = runCatching { baseUri.resolve("push").toString() }.getOrNull() ?: return null
         return url to sendKey
     }
 
     private fun validateTargetFailure(settings: NotificationSettings): NotificationSendResult {
         if (settings.barkServer.isBlank()) {
-            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_bark_server_empty))
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_bark_server_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
+            )
         }
-        return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_bark_key_empty))
+        if (settings.barkSendKey.isBlank()) {
+            return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_bark_key_empty),
+                evidenceOverride = DeliveryEvidence.Failed("config_missing"),
+            )
+        }
+        return NotificationSendResult.Failed(
+            uiTextOf(R.string.notification_err_bark_server_invalid),
+            evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
+        )
     }
 
     private suspend fun postPush(

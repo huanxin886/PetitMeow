@@ -488,8 +488,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     trigger_bite = true;
                     trigger_audio_icon = bite_by_audio_raw;
                 } else if (bite_by_audio_raw && !map_overlay && ctx.hud_probe != nullptr && !get_hud_idle()) {
-                    trigger_bite = true;
-                    trigger_audio_fallback = true;
+                    // 即使关闭 enable_dialogue，对话气泡界面下（hud_idle=false）亦须屏蔽声音兜底防误触发收线。
+                    const bool in_dialogue =
+                        (ctx.dialogue != nullptr) && ctx.dialogue->detect(fv, *ctx.mapper).has_value();
+                    if (in_dialogue) {
+                        rearm_reel_knock_gate(now);
+                    } else {
+                        trigger_bite = true;
+                        trigger_audio_fallback = true;
+                    }
                 } else if (bite_by_audio_raw && (map_overlay || (ctx.hud_probe != nullptr && get_hud_idle()))) {
                     // 空闲 HUD 或大地图遮挡下拦截杂音并立即重上膛，防止后续抛竿被旧锁存误触。
                     rearm_reel_knock_gate(now);

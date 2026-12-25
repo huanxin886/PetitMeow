@@ -1247,7 +1247,7 @@ GridTransferMatrix build_grid_transfer_matrix(const WeightedTraversableGrid& gri
     out.node_count = n;
     out.cost_matrix.assign(n * n, kInfCost);
     out.entry_costs.assign(n, kInfCost);
-    if (n == 0u || grid.empty()) {
+    if (n == 0u || grid.empty() || !std::isfinite(start_xy.x) || !std::isfinite(start_xy.y)) {
         return out;
     }
 

@@ -143,8 +143,9 @@ class CompostTimerStore(
         val maxAllowed = nowMs + CompostTimerSpec.EVENT_CLOCK_FUTURE_WINDOW_MS
         if (event.startedAtMs !in minAllowed..maxAllowed) return@synchronized false
 
-        // 幂等与墓碑防护：同 ID 已存在（无论活跃还是已取消）直接忽略
-        if (recordsById.containsKey(event.id)) return@synchronized false
+        // 幂等与墓碑防护：统一小写化 ID，同 ID 已存在（无论活跃还是已取消）直接忽略
+        val normalizedId = event.id.lowercase()
+        if (recordsById.containsKey(normalizedId)) return@synchronized false
         // 同槽位已存在更晚开始或同时开始的记录（含已取消的更新记录）时，不接受乱序旧事件
         val latestInSlot = recordsById.values
             .filter { it.slotIndex == event.slotIndex }
@@ -154,7 +155,7 @@ class CompostTimerStore(
         }
 
         val record = CompostSlotRecord(
-            id = event.id.lowercase(),
+            id = normalizedId,
             slotIndex = event.slotIndex,
             label = "",
             bags = event.bags,

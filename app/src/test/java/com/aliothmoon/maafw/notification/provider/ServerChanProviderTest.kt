@@ -65,6 +65,9 @@ class ServerChanProviderTest {
             "scx-abc-def",
             "scx-123456789012345678901-abc",
             "scx-123",
+            "scx-123-abc/../../evil",
+            "scx-123-abc?foo=1",
+            "scx-123-abc#frag",
         )
         val client = mockk<HttpClientHelper>()
         for (key in invalid) {
@@ -72,6 +75,24 @@ class ServerChanProviderTest {
             assertEquals(
                 "key=$key",
                 R.string.notification_err_serverchan_scx_fmt,
+                (result.message as UiText.Resource).resId,
+            )
+        }
+        val invalidSctp = listOf("sctp0tabc", "sctp123t../evil", "sctp123tabc?x=1", "sctp123t")
+        for (key in invalidSctp) {
+            val result = send(client, key) as NotificationSendResult.Failed
+            assertEquals(
+                "key=$key",
+                R.string.notification_err_serverchan_sctp_fmt,
+                (result.message as UiText.Resource).resId,
+            )
+        }
+        val invalidDefault = listOf("SCT123/evil", "SCT123?x=1", "SCT123#frag", "SCT 123")
+        for (key in invalidDefault) {
+            val result = send(client, key) as NotificationSendResult.Failed
+            assertEquals(
+                "key=$key",
+                R.string.notification_err_serverchan_key_fmt,
                 (result.message as UiText.Resource).resId,
             )
         }

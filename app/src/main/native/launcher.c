@@ -435,22 +435,22 @@ int main(int argc, char **argv) {
     int status = 0;
     bool grace_started = false;
     while (true) {
+        /* waitpid 前先消费已到达信号，防止 SIGTERM 落在 fork() 与 waitpid() 之间导致永不触发 EINTR 而永久挂起 */
+        if (g_sigalrm) {
+            LOGFW("child pid=%d did not exit within %us SIGTERM grace, sending SIGKILL",
+                  (int) child, kSigtermGraceSec);
+            kill(child, SIGKILL);
+            g_sigalrm = 0;
+        }
+        if (g_sigterm && !grace_started) {
+            grace_started = true;
+            g_sigterm = 0;
+            LOGFI("SIGTERM received, waiting up to %us for child exit", kSigtermGraceSec);
+            alarm(kSigtermGraceSec);
+        }
         pid_t ret = waitpid(child, &status, 0);
         if (ret == child) break;
         if (ret < 0 && errno == EINTR) {
-            if (g_sigalrm) {
-                LOGFW("child pid=%d did not exit within %us SIGTERM grace, sending SIGKILL",
-                      (int) child, kSigtermGraceSec);
-                kill(child, SIGKILL);
-                g_sigalrm = 0;
-                continue;
-            }
-            if (g_sigterm && !grace_started) {
-                grace_started = true;
-                g_sigterm = 0;
-                LOGFI("SIGTERM received, waiting up to %us for child exit", kSigtermGraceSec);
-                alarm(kSigtermGraceSec);
-            }
             continue;
         }
         LOGFE("waitpid(child) failed: %s", strerror(errno));
@@ -499,7 +499,7 @@ static void demote_to_shell(void) {
 
 /* 日志属于刚退出子进程或无主残余才拉回收，启动即败快速跳过 */
 static bool journal_matches_dead_pid(const char *path, pid_t dead_pid) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }

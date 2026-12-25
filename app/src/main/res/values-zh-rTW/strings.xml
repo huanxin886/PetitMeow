@@ -4171,4 +4171,6 @@
     <string name="tasks_tools_compost_desc">多槽發酵倒數 / 到期提醒</string>
     <string name="tasks_tools_bazaar_desc">輪換檔期 / 梗力短評 / 收益</string>
     <string name="tasks_tools_gallery_desc">煥彩魚獲 / 奇蹟盛宴截圖</string>
+    <string name="notification_err_serverchan_key_fmt">Server 醬 Send Key 包含無效字元</string>
+    <string name="notification_err_bark_server_invalid">Bark 伺服器位址格式無效，請以 http:// 或 https:// 開頭</string>
 </resources>

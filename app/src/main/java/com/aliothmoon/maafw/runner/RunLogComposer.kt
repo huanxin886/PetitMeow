@@ -31,6 +31,7 @@ class RunLogComposer(
 
     private var lastKind: RunLogKind? = null
     private var lastText: UiText? = null
+    private var lastRouteFinalSummary: UiText? = null
 
     /** agent 输出的时间戳滑窗；超阈值就闭嘴，与 MXU 的 2s/15 条同参数 */
     private val agentTimestamps = ArrayDeque<Long>()
@@ -58,6 +59,7 @@ class RunLogComposer(
     fun reset() {
         lastKind = null
         lastText = null
+        lastRouteFinalSummary = null
         agentTimestamps.clear()
         agentFlooded = false
         suppressedCount = 0
@@ -179,7 +181,10 @@ class RunLogComposer(
                     }
                     "route_phase_snapshot" -> if (payload.extras["route_final"] == "true") {
                         val summary = routeTimingSummary(payload.toRouteTimingSnapshot())
-                        if (summary != UiText.Empty) return Composed(RunLogKind.Info, summary)
+                        if (summary != UiText.Empty && summary != lastRouteFinalSummary) {
+                            lastRouteFinalSummary = summary
+                            return Composed(RunLogKind.Info, summary)
+                        }
                     }
                 }
                 return null

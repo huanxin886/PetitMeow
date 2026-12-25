@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.resolve
+import com.aliothmoon.maafw.i18n.uiTextOf
 import timber.log.Timber
 import java.time.Instant
 import java.time.ZoneId
@@ -47,7 +49,7 @@ class AndroidCompostReminderNotifier(
         }
         ensureChannel()
         val slotTitle = slot.label.ifBlank {
-            appContext.getString(R.string.compost_slot_default_name_fmt, slot.slotIndex)
+            uiTextOf(R.string.compost_slot_default_name_fmt, slot.slotIndex).resolve(appContext)
         }
         val hours = slot.durationMinutes / 60
         val minutes = slot.durationMinutes % 60
@@ -55,14 +57,14 @@ class AndroidCompostReminderNotifier(
             Instant.ofEpochMilli(slot.dueAtMs).atZone(zoneId).format(DUE_TIME_FMT)
         }.getOrDefault("--:--")
 
-        val title = appContext.getString(R.string.compost_notify_ready_title_fmt, slotTitle)
-        val body = appContext.getString(
+        val title = uiTextOf(R.string.compost_notify_ready_title_fmt, slotTitle).resolve(appContext)
+        val body = uiTextOf(
             R.string.compost_notify_ready_body_fmt,
             slot.bags,
             hours,
             minutes,
             dueText,
-        )
+        ).resolve(appContext)
 
         val intent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -98,10 +100,10 @@ class AndroidCompostReminderNotifier(
         if (channelReady || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            appContext.getString(R.string.compost_notify_channel_name),
+            uiTextOf(R.string.compost_notify_channel_name).resolve(appContext),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = appContext.getString(R.string.compost_notify_channel_desc)
+            description = uiTextOf(R.string.compost_notify_channel_desc).resolve(appContext)
         }
         manager.createNotificationChannel(channel)
         channelReady = true
