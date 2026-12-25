@@ -1,10 +1,15 @@
 #include "petit/beach_vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
 #include "petit/common/math/geometry.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/food_vision.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 
 namespace petit {
 
@@ -463,6 +468,252 @@ BeachTargetPlan evaluate_beachcombing_frame(const ImageView& frame_bgr,
     plan.reef_rocks = std::move(used_reefs);
     plan.reef_rocks_erased = erased;
     return plan;
+}
+
+namespace {
+
+std::vector<OcrHit> run_readonly_ocr_clamped(const ImageView& frame_bgr,
+                                             const Rect& roi,
+                                             const BeachReadOnlyOcrFn& ocr_fn) {
+    if (!ocr_fn || frame_bgr.empty() || roi.empty()) {
+        return {};
+    }
+    const Rect clamped = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (clamped.empty()) {
+        return {};
+    }
+    return ocr_fn(frame_bgr, clamped);
+}
+
+std::string ascii_letters_lower(const std::vector<OcrHit>& hits) {
+    std::string out;
+    for (const auto& h : hits) {
+        for (unsigned char c : h.text) {
+            if (c >= 'A' && c <= 'Z') {
+                out.push_back(static_cast<char>(c - 'A' + 'a'));
+            } else if (c >= 'a' && c <= 'z') {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+    }
+    return out;
+}
+
+bool has_any_substring(std::string_view haystack, std::initializer_list<std::string_view> needles) noexcept {
+    for (std::string_view n : needles) {
+        if (!n.empty() && haystack.find(n) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_unsafe_overlay_texts(const std::vector<std::string>& texts,
+                              const perception::UiLexicon& lexicon) {
+    if (texts.empty()) {
+        return false;
+    }
+    return has_blocking_overlay_forbid_texts(texts) ||
+           lexicon.has_payment_or_forbid_risk(texts) ||
+           lexicon.has_exit_forbid(texts);
+}
+
+bool has_guide_confirm_line(const std::vector<std::string>& prompt_texts,
+                            const std::vector<std::string>& all_texts,
+                            const perception::UiLexicon& lexicon) {
+    const bool has_ctx = lexicon.has_guide_modal_context(all_texts);
+    for (const auto& line : prompt_texts) {
+        if (lexicon.is_guide_modal_button(line, has_ctx)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool matches_friendship_completion_popup(const ImageView& frame_bgr,
+                                         const CoordMapper& mapper,
+                                         const BeachReadOnlyOcrFn& ocr_fn) {
+    if (!ocr_fn || frame_bgr.empty()) {
+        return false;
+    }
+    const auto title_hits =
+        run_readonly_ocr_clamped(frame_bgr, mapper.map_roi(kBeachFriendshipTitleRoiSpec), ocr_fn);
+    if (title_hits.empty()) {
+        return false;
+    }
+    const std::string title_letters = ascii_letters_lower(title_hits);
+    const std::vector<std::string> title_texts = perception::extract_ocr_texts(title_hits);
+    const bool en_title =
+        has_any_substring(title_letters, {"yourenowfriends", "youarenowfriends"});
+    bool zh_title = false;
+    for (const auto& t : title_texts) {
+        if (t.find("成为好友") != std::string::npos || t.find("互为好友") != std::string::npos) {
+            zh_title = true;
+            break;
+        }
+    }
+    if (!en_title && !zh_title) {
+        return false;
+    }
+
+    const auto prompt_hits =
+        run_readonly_ocr_clamped(frame_bgr, mapper.map_roi(kBeachFriendshipPromptRoiSpec), ocr_fn);
+    if (prompt_hits.empty()) {
+        return false;
+    }
+    const std::string footer_letters = ascii_letters_lower(prompt_hits);
+    if (has_any_substring(footer_letters, {"clickanywheretoclose", "tapanywheretoclose"})) {
+        return true;
+    }
+    const std::vector<std::string> footer_texts = perception::extract_ocr_texts(prompt_hits);
+    const perception::UiLexicon& lexicon = perception::default_ui_lexicon();
+    return lexicon.contains_any(footer_texts, perception::LexiconCategory::BlankClosePrompt) ||
+           lexicon.contains_any(footer_texts, perception::LexiconCategory::BlockingOverlayPrompt);
+}
+
+bool confirm_beach_blocking_popup(const ImageView& frame_bgr,
+                                  const CoordMapper& mapper,
+                                  const BeachReadOnlyOcrFn& ocr_fn,
+                                  std::optional<std::string_view> cue) {
+    if (frame_bgr.empty()) {
+        return false;
+    }
+    const std::optional<std::string_view> detected_cue =
+        cue.has_value() ? cue : blocking_popup_cue(frame_bgr, mapper);
+    if (!detected_cue.has_value() || detected_cue->empty()) {
+        return false;
+    }
+    if (*detected_cue == "友邻来电") {
+        return true;
+    }
+    if (!ocr_fn) {
+        return false;
+    }
+
+    const perception::UiLexicon& lexicon = perception::default_ui_lexicon();
+
+    if (*detected_cue == "好友完成星标") {
+        return matches_friendship_completion_popup(frame_bgr, mapper, ocr_fn);
+    }
+
+    if (*detected_cue == "友邻摘要") {
+        const auto modal_hits = run_readonly_ocr_clamped(frame_bgr, mapper.roi("blocking_modal"), ocr_fn);
+        const auto prompt_hits = run_readonly_ocr_clamped(frame_bgr, mapper.roi("blocking_prompt"), ocr_fn);
+        const std::vector<std::string> modal_texts = perception::extract_ocr_texts(modal_hits);
+        const std::vector<std::string> prompt_texts = perception::extract_ocr_texts(prompt_hits);
+        std::vector<std::string> texts;
+        texts.reserve(modal_texts.size() + prompt_texts.size());
+        texts.insert(texts.end(), modal_texts.begin(), modal_texts.end());
+        texts.insert(texts.end(), prompt_texts.begin(), prompt_texts.end());
+
+        if (lexicon.is_friend_summary(texts) ||
+            has_unsafe_overlay_texts(texts, lexicon) ||
+            has_guide_confirm_line(prompt_texts, texts, lexicon)) {
+            return true;
+        }
+        const auto title_hits =
+            run_readonly_ocr_clamped(frame_bgr, mapper.map_roi(kFriendSummaryTitleRoiSpec), ocr_fn);
+        const std::vector<std::string> title_texts = perception::extract_ocr_texts(title_hits);
+        texts.insert(texts.end(), title_texts.begin(), title_texts.end());
+        return lexicon.is_friend_summary(texts) || has_unsafe_overlay_texts(texts, lexicon);
+    }
+
+    if (*detected_cue == "功能引导按钮") {
+        const auto prompt_hits = run_readonly_ocr_clamped(frame_bgr, mapper.roi("blocking_prompt"), ocr_fn);
+        const auto modal_hits = run_readonly_ocr_clamped(frame_bgr, mapper.roi("blocking_modal"), ocr_fn);
+        const std::vector<std::string> prompt_texts = perception::extract_ocr_texts(prompt_hits);
+        const std::vector<std::string> modal_texts = perception::extract_ocr_texts(modal_hits);
+        std::vector<std::string> texts;
+        texts.reserve(prompt_texts.size() + modal_texts.size());
+        texts.insert(texts.end(), prompt_texts.begin(), prompt_texts.end());
+        texts.insert(texts.end(), modal_texts.begin(), modal_texts.end());
+
+        if (has_unsafe_overlay_texts(texts, lexicon) || lexicon.is_friend_summary(texts)) {
+            return true;
+        }
+        if (has_guide_confirm_line(prompt_texts, texts, lexicon) ||
+            has_guide_confirm_line(modal_texts, texts, lexicon)) {
+            return true;
+        }
+        if (lexicon.is_monthly_card_overlay(texts) ||
+            is_daily_card_overlay_texts(texts) ||
+            lexicon.evaluate_battle_pass(texts).is_battle_pass ||
+            lexicon.contains_any(prompt_texts, perception::LexiconCategory::BlockingOverlayPrompt) ||
+            lexicon.contains_any(modal_texts, perception::LexiconCategory::BlockingOverlayTitle) ||
+            lexicon.contains_any(texts, perception::LexiconCategory::BlankClosePrompt)) {
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
+BeachPopupBlockGuard::BeachPopupBlockGuard(double false_positive_cooldown_s) noexcept
+    : cooldown_s_(std::isfinite(false_positive_cooldown_s) ? std::max(0.0, false_positive_cooldown_s)
+                                                           : kDefaultFalsePositiveCooldownS) {}
+
+BeachPopupCheckResult BeachPopupBlockGuard::evaluate(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    double now_s,
+    const BeachReadOnlyOcrFn& ocr_fn,
+    std::optional<std::string_view> visual_cue_override) {
+    BeachPopupCheckResult out{};
+    if (frame_bgr.empty()) {
+        last_popup_cue_.clear();
+        return out;
+    }
+
+    std::optional<std::string_view> cue;
+    if (visual_cue_override.has_value()) {
+        if (!visual_cue_override->empty()) {
+            cue = *visual_cue_override;
+        }
+    } else {
+        if (detect_incoming_call_popup(frame_bgr, mapper).has_value()) {
+            out.blocked = true;
+            out.cue = "友邻来电";
+            return out;
+        }
+        cue = blocking_popup_cue(frame_bgr, mapper);
+    }
+
+    if (!cue.has_value() || cue->empty()) {
+        last_popup_cue_.clear();
+        return out;
+    }
+    out.cue.assign(*cue);
+
+    if (*cue == "友邻来电") {
+        out.blocked = true;
+        return out;
+    }
+
+    // 同类视觉误报（如首次捕获特写角色帽饰星标）在冷却期内节流跳过重复 OCR，保持追击与巡逻帧率。
+    if (*cue == last_popup_cue_ && std::isfinite(now_s) && now_s < next_popup_ocr_at_s_) {
+        out.throttled = true;
+        return out;
+    }
+
+    out.ocr_invoked = true;
+    if (confirm_beach_blocking_popup(frame_bgr, mapper, ocr_fn, cue)) {
+        out.blocked = true;
+        return out;
+    }
+
+    last_popup_cue_.assign(*cue);
+    if (std::isfinite(now_s)) {
+        next_popup_ocr_at_s_ = now_s + cooldown_s_;
+    }
+    return out;
+}
+
+void BeachPopupBlockGuard::reset() noexcept {
+    last_popup_cue_.clear();
+    next_popup_ocr_at_s_ = -1e9;
 }
 
 } // namespace petit

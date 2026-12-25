@@ -679,3 +679,72 @@ PETIT_TEST(BeachDetPickupRoiClampDecodeAndEmptyMask) {
         }
     }
 }
+
+PETIT_TEST(BeachPopupVisualCueRequiresReadonlyOcrConfirmationAndThrottles1631) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image blank(1280, 720, petit::PixelFormat::BGR24, 0);
+    const petit::Rect title_roi = mapper.map_roi(petit::kBeachFriendshipTitleRoiSpec);
+    const petit::Rect prompt_roi = mapper.map_roi(petit::kBeachFriendshipPromptRoiSpec);
+    const petit::Rect modal_roi = mapper.roi("blocking_modal");
+    const petit::Rect bprompt_roi = mapper.roi("blocking_prompt");
+
+    petit::BeachPopupBlockGuard guard(1.5);
+    int ocr_calls = 0;
+    auto empty_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ++ocr_calls;
+        return {};
+    };
+
+    // 1. 首次捕获特写角色金色帽饰星标误报：OCR 返回空 -> 不阻塞且启动 1.5s 同类误报冷却。
+    const auto r1 = guard.evaluate(blank.view(), mapper, 10.0, empty_ocr, std::string_view("好友完成星标"));
+    EXPECT_FALSE(r1.blocked);
+    EXPECT_TRUE(r1.ocr_invoked);
+    EXPECT_FALSE(r1.throttled);
+    const int calls_after_first = ocr_calls;
+    EXPECT_TRUE(calls_after_first >= 1);
+
+    // 2. 冷却期内同视觉线索直接节流跳过，零额外 OCR。
+    const auto r2 = guard.evaluate(blank.view(), mapper, 10.8, empty_ocr, std::string_view("好友完成星标"));
+    EXPECT_FALSE(r2.blocked);
+    EXPECT_FALSE(r2.ocr_invoked);
+    EXPECT_TRUE(r2.throttled);
+    EXPECT_EQ(ocr_calls, calls_after_first);
+
+    // 3. 冷却期满后，真实「成为好友」弹窗（EN 与 ZH）经只读 OCR 确认阻塞。
+    auto real_en_ocr = [&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        ++ocr_calls;
+        if (roi == title_roi) {
+            return {{"You're now friends!", {420, 320, 440, 40}, 0.99}};
+        }
+        if (roi == prompt_roi) {
+            return {{"Click anywhere to close", {480, 620, 320, 30}, 0.99}};
+        }
+        return {};
+    };
+    const auto r3 = guard.evaluate(blank.view(), mapper, 11.6, real_en_ocr, std::string_view("好友完成星标"));
+    EXPECT_TRUE(r3.blocked);
+    EXPECT_TRUE(r3.ocr_invoked);
+
+    auto real_zh_ocr = [&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == title_roi) {
+            return {{"已与对方成为好友", {420, 320, 320, 40}, 0.99}};
+        }
+        if (roi == prompt_roi) {
+            return {{"点击空白处关闭", {480, 620, 260, 30}, 0.99}};
+        }
+        return {};
+    };
+    EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, real_zh_ocr, std::string_view("好友完成星标")));
+
+    // 4. 不安全弹窗（如确认购买）对「友邻摘要」与「功能引导按钮」仍必须确认阻塞。
+    auto unsafe_ocr = [&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == modal_roi || roi == bprompt_roi) {
+            return {{"确认购买", {560, 420, 140, 36}, 0.99}};
+        }
+        return {};
+    };
+    EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, unsafe_ocr, std::string_view("友邻摘要")));
+    EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, unsafe_ocr, std::string_view("功能引导按钮")));
+    const auto r4 = guard.evaluate(blank.view(), mapper, 12.0, unsafe_ocr, std::string_view("功能引导按钮"));
+    EXPECT_TRUE(r4.blocked);
+}

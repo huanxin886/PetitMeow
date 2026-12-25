@@ -1,11 +1,15 @@
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/types.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -115,5 +119,62 @@ BeachTargetPlan evaluate_beachcombing_frame(const ImageView& frame_bgr,
                                             const BeachDetectorAI* crop_det = nullptr,
                                             const CoordMapper* mapper = nullptr,
                                             const BeachFilterOptions& opts = {});
+
+// ---- #1631 赶海弹窗视觉初筛只读 OCR 复核与误报节流（纯 L1 只读、零触控） ----
+
+// 「成为好友」全屏完成遮罩标题区与底部关闭提示区（对齐上游 1280x720 坐标 (386,309,508,104) 与 (365,550,550,148)）。
+inline constexpr RoiSpec kBeachFriendshipTitleRoiSpec{Anchor::Center, -254.0, -51.0, 508.0, 104.0};
+inline constexpr RoiSpec kBeachFriendshipPromptRoiSpec{Anchor::BottomCenter, -275.0, -170.0, 550.0, 148.0};
+
+// 纯只读 ROI OCR 回调：严禁产生点击、按键或冷却状态修改。
+using BeachReadOnlyOcrFn = std::function<std::vector<OcrHit>(const ImageView&, const Rect&)>;
+
+// 只读 OCR 复核「成为好友」全屏遮罩（要求标题区与底部提示区同时命中，防止角色帽饰星标误判）。
+[[nodiscard]] bool matches_friendship_completion_popup(const ImageView& frame_bgr,
+                                                       const CoordMapper& mapper,
+                                                       const BeachReadOnlyOcrFn& ocr_fn);
+
+// 对 blocking_popup_cue 命中的视觉线索执行纯只读 OCR 复核：
+// - 返回 true：确认为真实阻塞弹窗（含付费/退出等不可自动关闭的不安全弹窗）；
+// - 返回 false：视觉初筛为误报（例如首次捕获特写中的角色金色帽饰星标）。
+[[nodiscard]] bool confirm_beach_blocking_popup(const ImageView& frame_bgr,
+                                                const CoordMapper& mapper,
+                                                const BeachReadOnlyOcrFn& ocr_fn,
+                                                std::optional<std::string_view> cue = std::nullopt);
+
+struct BeachPopupCheckResult {
+    bool blocked = false;
+    bool ocr_invoked = false;
+    bool throttled = false;
+    std::string cue;
+};
+
+// 赶海遮挡弹窗复核与同类误报节流守卫：
+// - 友邻来电胶囊直接判阻塞；
+// - 其余视觉线索（好友完成星标/友邻摘要/功能引导按钮）经只读 OCR 复核，
+//   同一误报线索在 false_positive_cooldown_s（默认 1.5s）内节流跳过重复 OCR，保证巡逻/追击帧率。
+class BeachPopupBlockGuard {
+public:
+    static constexpr double kDefaultFalsePositiveCooldownS = 1.5;
+
+    explicit BeachPopupBlockGuard(double false_positive_cooldown_s = kDefaultFalsePositiveCooldownS) noexcept;
+
+    [[nodiscard]] BeachPopupCheckResult evaluate(
+        const ImageView& frame_bgr,
+        const CoordMapper& mapper,
+        double now_s,
+        const BeachReadOnlyOcrFn& ocr_fn,
+        std::optional<std::string_view> visual_cue_override = std::nullopt);
+
+    void reset() noexcept;
+
+    [[nodiscard]] std::string_view last_false_positive_cue() const noexcept { return last_popup_cue_; }
+    [[nodiscard]] double next_ocr_allowed_s() const noexcept { return next_popup_ocr_at_s_; }
+
+private:
+    double cooldown_s_ = kDefaultFalsePositiveCooldownS;
+    std::string last_popup_cue_;
+    double next_popup_ocr_at_s_ = -1e9;
+};
 
 } // namespace petit

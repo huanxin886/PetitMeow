@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -9,6 +10,7 @@
 #include <tuple>
 #include <vector>
 
+#include "petit/beach_vision.hpp"
 #include "petit/cast_calibration.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
@@ -3228,6 +3230,217 @@ PETIT_TEST(V037SecondaryVerifyLeadsMovingFishAndPreservesVelocity) {
     EXPECT_TRUE(ar.final_bobber.x > 656);
     EXPECT_TRUE(std::hypot(static_cast<double>(ar.final_bobber.x - ar.final_fish.x),
                            static_cast<double>(ar.final_bobber.y - ar.final_fish.y)) <= 32.0);
+}
+
+PETIT_TEST(beach_1631_popup_visual_cue_readonly_ocr_and_throttle) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image blank(1280, 720, petit::PixelFormat::BGR24, 0);
+    const petit::Rect title_roi = mapper.map_roi(petit::kBeachFriendshipTitleRoiSpec);
+    const petit::Rect prompt_roi = mapper.map_roi(petit::kBeachFriendshipPromptRoiSpec);
+    const petit::Rect modal_roi = mapper.roi("blocking_modal");
+    const petit::Rect bprompt_roi = mapper.roi("blocking_prompt");
+
+    petit::BeachPopupBlockGuard guard(1.5);
+    int ocr_calls = 0;
+    auto empty_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ++ocr_calls;
+        return {};
+    };
+
+    // 1. 帽饰星标误报：只读 OCR 为空 -> 放行并进入 1.5s 同类误报冷却
+    const auto r1 = guard.evaluate(blank.view(), mapper, 20.0, empty_ocr, std::string_view("好友完成星标"));
+    EXPECT_FALSE(r1.blocked);
+    EXPECT_TRUE(r1.ocr_invoked);
+    EXPECT_FALSE(r1.throttled);
+    const int calls1 = ocr_calls;
+    EXPECT_TRUE(calls1 >= 1);
+
+    // 2. 冷却期内相同线索零重复 OCR
+    const auto r2 = guard.evaluate(blank.view(), mapper, 21.0, empty_ocr, std::string_view("好友完成星标"));
+    EXPECT_FALSE(r2.blocked);
+    EXPECT_FALSE(r2.ocr_invoked);
+    EXPECT_TRUE(r2.throttled);
+    EXPECT_EQ(ocr_calls, calls1);
+
+    // 3. 线索消失后立即清空冷却记忆，再次出现须重新 OCR 复核
+    const auto r_clear = guard.evaluate(blank.view(), mapper, 21.1, empty_ocr, std::string_view(""));
+    EXPECT_FALSE(r_clear.blocked);
+    EXPECT_TRUE(guard.last_false_positive_cue().empty());
+
+    // 4. 真实好友完成遮罩与不安全付费弹窗均确认阻塞
+    auto real_friend_ocr = [&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        ++ocr_calls;
+        if (roi == title_roi) return {{"You're now friends!", {420, 320, 440, 40}, 0.98}};
+        if (roi == prompt_roi) return {{"Tap anywhere to close", {480, 620, 320, 30}, 0.98}};
+        return {};
+    };
+    const auto r3 = guard.evaluate(blank.view(), mapper, 21.2, real_friend_ocr, std::string_view("好友完成星标"));
+    EXPECT_TRUE(r3.blocked);
+    EXPECT_TRUE(r3.ocr_invoked);
+
+    auto unsafe_ocr = [&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == modal_roi || roi == bprompt_roi) {
+            return {{"确认购买", {560, 420, 140, 36}, 0.99}};
+        }
+        return {};
+    };
+    EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, unsafe_ocr, std::string_view("友邻摘要")));
+    EXPECT_TRUE(petit::confirm_beach_blocking_popup(blank.view(), mapper, unsafe_ocr, std::string_view("功能引导按钮")));
+}
+
+PETIT_TEST(calib_1578_unified_dir_security_symlink_resolution_and_change_notice) {
+    namespace fs = std::filesystem;
+
+    // 1. 严格分辨率分量与 "<W>x<H>" 校验（对齐上游 #1578 全部边界样本）
+    EXPECT_TRUE(petit::is_calibration_dimension("1"));
+    EXPECT_TRUE(petit::is_calibration_dimension("1920"));
+    for (std::string_view bad : {"", "0", "01280", "-1", " 1280", "1280 ", "１２８０"}) {
+        EXPECT_FALSE(petit::is_calibration_dimension(bad));
+    }
+    EXPECT_TRUE(petit::is_calibration_resolution("1280x720"));
+    EXPECT_FALSE(petit::is_calibration_resolution("01280x720"));
+    EXPECT_FALSE(petit::is_calibration_resolution("1280x720x60"));
+    EXPECT_FALSE(petit::is_calibration_resolution("1280X720"));
+    const auto parsed_res = petit::parse_calibration_resolution("1920x1080");
+    EXPECT_TRUE(parsed_res.has_value());
+    EXPECT_EQ(parsed_res->first, 1920);
+    EXPECT_EQ(parsed_res->second, 1080);
+
+    // 2. 子目录遍历/路径分隔符与系统目录红线拦截
+    TempDirGuard tmp("calib_sec_1578");
+    const fs::path root = tmp.dir;
+    fs::create_directories(root / "config");
+    const auto missing = petit::resolve_safe_calibration_dir(root, "cast_aim_v2");
+    EXPECT_TRUE(missing.ok());
+    EXPECT_FALSE(missing.value.has_value());
+    for (std::string_view bad_sub : {"", ".", "..", "config/cast_aim_v2", "cast_aim_v2/", "/cast_aim_v2", "config\\cast_aim_v2"}) {
+        EXPECT_FALSE(petit::resolve_safe_calibration_dir(root, bad_sub).ok());
+    }
+    EXPECT_FALSE(petit::is_safe_calibration_path_spec("C:/Windows/System32/cast_calibration.json"));
+    EXPECT_FALSE(petit::is_safe_calibration_path_spec("/etc/cast_calibration.json"));
+    EXPECT_FALSE(petit::is_safe_calibration_path_spec("\\\\server\\share\\cast_calibration.json"));
+    EXPECT_FALSE(petit::is_safe_calibration_path_spec("overrides/../escape/cast_calibration.json"));
+
+    // 3. 文件伪装目录阻断
+    {
+        std::ofstream ofs(root / "config" / "cast_aim_v2", std::ios::binary);
+        ofs << "{}";
+    }
+    EXPECT_FALSE(petit::resolve_safe_calibration_dir(root, "cast_aim_v2").ok());
+    fs::remove_all(root / "config");
+    {
+        std::ofstream ofs(root / "config", std::ios::binary);
+        ofs << "{}";
+    }
+    EXPECT_FALSE(petit::resolve_safe_calibration_dir(root, "cast_aim_v2").ok());
+
+    // 4. 正常目录定向清理仅删除匹配模式与合法分辨率的文件，不误删非法分辨率或其他模式
+    const fs::path r_clean = root / "clean_root";
+    const fs::path aim_dir = r_clean / "config" / "cast_aim_v2";
+    const fs::path flick_dir = r_clean / "config" / "flick_calibration";
+    fs::create_directories(aim_dir);
+    fs::create_directories(flick_dir);
+    auto touch_file = [](const fs::path& p) {
+        std::ofstream ofs(p, std::ios::binary);
+        ofs << "{}";
+    };
+    touch_file(aim_dir / "pond-1280x720.json");
+    touch_file(aim_dir / "local-pond-1920x1080-up_right.json");
+    touch_file(aim_dir / "pond-01280x720.json"); // 非法前导 0，必须保留
+    touch_file(aim_dir / "coastal-1280x720.json"); // 其他模式，必须保留
+    touch_file(flick_dir / "pond-1280x720.json");
+    touch_file(flick_dir / "pond-1280x720x60.json"); // 非法分辨率，必须保留
+
+    const auto rm_aim = petit::clear_calibration_files(r_clean, "cast_aim_v2", "pond");
+    EXPECT_TRUE(rm_aim.ok());
+    EXPECT_EQ(rm_aim.value, std::size_t{2});
+    EXPECT_FALSE(fs::exists(aim_dir / "pond-1280x720.json"));
+    EXPECT_FALSE(fs::exists(aim_dir / "local-pond-1920x1080-up_right.json"));
+    EXPECT_TRUE(fs::exists(aim_dir / "pond-01280x720.json"));
+    EXPECT_TRUE(fs::exists(aim_dir / "coastal-1280x720.json"));
+
+    const auto rm_flick = petit::clear_calibration_files(r_clean, "flick_calibration", "pond");
+    EXPECT_TRUE(rm_flick.ok());
+    EXPECT_EQ(rm_flick.value, std::size_t{1});
+    EXPECT_FALSE(fs::exists(flick_dir / "pond-1280x720.json"));
+    EXPECT_TRUE(fs::exists(flick_dir / "pond-1280x720x60.json"));
+
+    // 5. 符号链接 / Windows 目录联接点 (mklink /J) 劫持校验：绝不越界删除或写入外部目录
+    const fs::path r1 = root / "r1";
+    const fs::path r2 = root / "r2";
+    const fs::path outside = root / "outside";
+    const fs::path outside_sub = outside / "cast_aim_v2";
+    fs::create_directories(r1);
+    fs::create_directories(r2 / "config");
+    fs::create_directories(outside_sub);
+    const fs::path victim = outside_sub / "pond-1280x720.json";
+    touch_file(victim);
+
+    const fs::path link1 = r1 / "config";
+    const fs::path link2 = r2 / "config" / "flick_calibration";
+    bool link_ok = false;
+#ifdef _WIN32
+    auto make_junction = [](const fs::path& target, const fs::path& link) -> bool {
+        const std::string cmd = "cmd /C mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >NUL 2>&1";
+        return std::system(cmd.c_str()) == 0;
+    };
+    link_ok = make_junction(outside, link1) && make_junction(outside_sub, link2);
+#else
+    std::error_code lec;
+    fs::create_directory_symlink(outside, link1, lec);
+    const bool ok1 = !lec;
+    lec.clear();
+    fs::create_directory_symlink(outside_sub, link2, lec);
+    link_ok = ok1 && !lec;
+#endif
+    EXPECT_TRUE(link_ok);
+    EXPECT_TRUE(petit::is_reparse_or_symlink_path(link1));
+    EXPECT_TRUE(petit::is_reparse_or_symlink_path(link2));
+    EXPECT_FALSE(petit::clear_calibration_files(r1, "cast_aim_v2", "pond").ok());
+    EXPECT_FALSE(petit::clear_calibration_files(r2, "flick_calibration", "pond").ok());
+    EXPECT_TRUE(fs::is_regular_file(victim));
+
+    // CastCalibrationStore 拒绝符号链接/联接点父目录读写
+    petit::CastCalibrationStore evil_store(link2 / "cast_calibration.json");
+    EXPECT_FALSE(evil_store.validate_path());
+    const auto key720 = petit::CastCalibrationKey::make(petit::CastStrategy::FlickCast, 1280, 720);
+    EXPECT_FALSE(evil_store.save(key720, petit::CastGainPair{2.5, 2.5}));
+    EXPECT_FALSE(fs::exists(outside_sub / "cast_calibration.json"));
+
+    // 清理联接点避免部分平台 remove_all 冲突
+    std::error_code rm_link_ec;
+    fs::remove(link1, rm_link_ec);
+    fs::remove(link2, rm_link_ec);
+
+    // 6. 分辨率变化判断与中文切换提示
+    const fs::path store_path = root / "safe_ovr" / "cast_calibration.json";
+    petit::CastCalibrationStore safe_store(store_path);
+    const auto key1080 = petit::CastCalibrationKey::make(petit::CastStrategy::FlickCast, 1920, 1080);
+    EXPECT_TRUE(safe_store.save(key1080, petit::CastGainPair{2.8, 2.6}));
+
+    petit::CastAdaptiveCalibrator cal;
+    cal.begin_cast(key720, 2.0, 2.0, &safe_store);
+    EXPECT_FALSE(cal.last_change_notice().has_value());
+
+    // 切换至已缓存 1920x1080：触发分辨率变化提示并标明已切换缓存
+    cal.begin_cast(key1080, 2.2, 2.2, &safe_store);
+    const auto n1 = cal.consume_change_notice();
+    EXPECT_TRUE(n1.has_value());
+    EXPECT_TRUE(n1->resolution_changed);
+    EXPECT_TRUE(n1->loaded_from_store);
+    EXPECT_EQ(n1->prev_width, 1280);
+    EXPECT_EQ(n1->cur_width, 1920);
+    EXPECT_TRUE(n1->message_cn.find("1280x720 -> 1920x1080") != std::string::npos);
+    EXPECT_FALSE(cal.consume_change_notice().has_value());
+
+    // 切换至未缓存 1600x900：触发分辨率变化重置校准提示
+    const auto key900 = petit::CastCalibrationKey::make(petit::CastStrategy::FlickCast, 1600, 900);
+    cal.begin_cast(key900, 2.1, 2.1, &safe_store);
+    const auto n2 = cal.consume_change_notice();
+    EXPECT_TRUE(n2.has_value());
+    EXPECT_TRUE(n2->resolution_changed);
+    EXPECT_FALSE(n2->loaded_from_store);
+    EXPECT_TRUE(n2->message_cn.find("1920x1080 -> 1600x900") != std::string::npos);
 }
 
 int main() {

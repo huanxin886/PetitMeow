@@ -7,9 +7,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/cast_strategy.hpp"
+#include "petit/common/runtime/error.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -42,6 +44,55 @@ struct CastCalibrationKey {
     bool valid() const noexcept;
     std::string entry_key() const;
     bool operator==(const CastCalibrationKey&) const = default;
+};
+
+// ---- #1578 统一抛竿校准目录安全校验与分辨率字符串判断 ----
+
+// 严格校验正整数分辨率分量（仅 ASCII 数字且禁止前导 0、符号、空白与全角数字）。
+[[nodiscard]] bool is_calibration_dimension(std::string_view value) noexcept;
+
+// 严格校验 "<W>x<H>" 分辨率标记（仅单一小写 'x' 分隔两个合法正整数分量）。
+[[nodiscard]] bool is_calibration_resolution(std::string_view value) noexcept;
+
+// 解析严格 "<W>x<H>" 分辨率标记，非法或溢出返回 nullopt。
+[[nodiscard]] std::optional<std::pair<int, int>> parse_calibration_resolution(std::string_view value) noexcept;
+
+// 严格校验单级校准子目录名（禁止空串、"."、".."、路径分隔符与非法路径字符）。
+[[nodiscard]] bool is_safe_calibration_subdir_name(std::string_view subdir) noexcept;
+
+// 校验校准目录/文件路径规范（参照 radiant_screenshot.cpp：防 UNC、路径穿越 ".."、非法字符与受限系统目录）。
+[[nodiscard]] bool is_safe_calibration_path_spec(std::string_view raw_path);
+
+// 检测已存在路径是否为符号链接或 Windows 重解析点（含目录联接点 Junction）。
+[[nodiscard]] bool is_reparse_or_symlink_path(const std::filesystem::path& path) noexcept;
+
+// 校验待读写校准文件路径是否安全（路径规范合法；若目标文件或上级校准目录已存在则严禁为符号链接/重解析点或错误类型）。
+[[nodiscard]] bool validate_safe_calibration_file_path(const std::filesystem::path& file_path,
+                                                       const std::filesystem::path& allowed_root = {});
+
+// 统一解析并校验 <root>/<config_parent>/<subdir> 校准目录：
+// - 目录不存在返回 success(nullopt)；
+// - 任一组件穿越、为符号链接/重解析点或非目录返回 failure(TaskInvalidConfig)。
+[[nodiscard]] Result<std::optional<std::filesystem::path>> resolve_safe_calibration_dir(
+    const std::filesystem::path& root,
+    std::string_view subdir,
+    std::string_view config_parent = "config");
+
+// 在统一目录安全与分辨率校验护栏下清理指定模式的校准 JSON 文件（支持 "cast_aim_v2" 与 "flick_calibration"）。
+[[nodiscard]] Result<std::size_t> clear_calibration_files(const std::filesystem::path& root,
+                                                          std::string_view subdir,
+                                                          std::string_view mode);
+
+// 分辨率或物理显示规格变化时生成的抛竿校准切换提示。
+struct CastCalibrationChangeNotice {
+    bool resolution_changed = false;
+    bool display_spec_changed = false;
+    bool loaded_from_store = false;
+    int prev_width = 0;
+    int prev_height = 0;
+    int cur_width = 0;
+    int cur_height = 0;
+    std::string message_cn;
 };
 
 struct CastGainPair {
@@ -89,8 +140,9 @@ public:
 
     const std::filesystem::path& path() const noexcept { return file_path_; }
     bool has_path() const noexcept { return !file_path_.empty(); }
+    [[nodiscard]] bool validate_path() const;
 
-    // 优先使用 TaskContext::resolver->overrides_root()，其次 debug_root；两者均空则退回纯内存模式。
+    // 优先使用 TaskContext::resolver->overrides_root()，其次 debug_root；两者均空或未通过安全校验则退回纯内存模式。
     static std::filesystem::path resolve_cache_path(const TaskContext& ctx);
 
     std::optional<CastGainPair> load(const CastCalibrationKey& key) const;
@@ -148,12 +200,17 @@ public:
     const CastTrialState* active_trial() const noexcept {
         return active_trial_ ? &(*active_trial_) : nullptr;
     }
+    const std::optional<CastCalibrationChangeNotice>& last_change_notice() const noexcept {
+        return last_change_notice_;
+    }
+    std::optional<CastCalibrationChangeNotice> consume_change_notice();
 
 private:
     CastCalibrationKey active_key_{};
     std::filesystem::path loaded_store_path_{};
     bool has_loaded_key_ = false;
     bool explicit_test_override_ = false;
+    std::optional<CastCalibrationChangeNotice> last_change_notice_{};
 
     double stable_kx_ = 1.0 / kReticleBaseInvGain720;
     double stable_ky_ = 1.0 / kReticleBaseInvGain720;

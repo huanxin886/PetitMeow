@@ -1,14 +1,27 @@
 #include "petit/cast_calibration.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <system_error>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/math/stats.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -16,6 +29,68 @@
 namespace petit {
 
 namespace {
+
+namespace fs = std::filesystem;
+
+bool is_ascii_alpha(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+bool is_disallowed_system_prefix(const std::string& norm_lower) {
+    static constexpr std::array<std::string_view, 14> kBlockedPrefixes = {
+        "/system", "/vendor", "/product", "/apex", "/proc", "/sys",
+        "/dev", "/etc", "/bin", "/sbin", "/root", "/boot",
+        "c:/windows", "c:/program files",
+    };
+    if (norm_lower == "/" || norm_lower == "c:" || norm_lower == "c:/") {
+        return true;
+    }
+    for (std::string_view pref : kBlockedPrefixes) {
+        if (norm_lower == pref) return true;
+        if (norm_lower.size() > pref.size() &&
+            norm_lower.compare(0, pref.size(), pref) == 0 &&
+            norm_lower[pref.size()] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_valid_mode_name(std::string_view mode) noexcept {
+    if (mode.empty() || mode.size() > 64) {
+        return false;
+    }
+    for (unsigned char c : mode) {
+        const bool ok = (c >= 'a' && c <= 'z') ||
+                        (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') ||
+                        c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_valid_sector_name(std::string_view sector) noexcept {
+    static constexpr std::array<std::string_view, 8> kSectors = {
+        "right", "down_right", "down", "down_left",
+        "left", "up_left", "up", "up_right",
+    };
+    return std::find(kSectors.begin(), kSectors.end(), sector) != kSectors.end();
+}
+
+bool is_valid_entry_key_resolution(std::string_view entry_key) noexcept {
+    const std::size_t first_colon = entry_key.find(':');
+    if (first_colon == std::string_view::npos || first_colon == 0) {
+        return false;
+    }
+    const std::size_t second_colon = entry_key.find(':', first_colon + 1);
+    const std::string_view res_part = (second_colon == std::string_view::npos)
+                                          ? entry_key.substr(first_colon + 1)
+                                          : entry_key.substr(first_colon + 1, second_colon - first_colon - 1);
+    return is_calibration_resolution(res_part);
+}
 
 bool is_valid_gain(double value) noexcept {
     return std::isfinite(value) && value >= kCastCalibMinGain && value <= kCastCalibMaxGain;
@@ -59,15 +134,16 @@ std::optional<CastGainPair> parse_gain_entry(const JsonValue& entry_obj) {
     return pair;
 }
 
-// 读取现存缓存文件中所有合法条目；损坏/版本不符直接返回空表以便容错重写。
+// 读取现存缓存文件中所有合法条目；损坏/版本不符/非法路径直接返回空表以便容错重写。
 std::map<std::string, CastGainPair, std::less<>> load_all_valid_entries(
     const std::filesystem::path& file_path) {
     std::map<std::string, CastGainPair, std::less<>> out;
-    if (file_path.empty()) {
+    if (file_path.empty() || !validate_safe_calibration_file_path(file_path)) {
         return out;
     }
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
+    const fs::file_status st = fs::symlink_status(file_path, ec);
+    if (ec || st.type() != fs::file_type::regular || is_reparse_or_symlink_path(file_path)) {
         return out;
     }
     std::ifstream ifs(file_path, std::ios::binary);
@@ -93,7 +169,7 @@ std::map<std::string, CastGainPair, std::less<>> load_all_valid_entries(
         return out;
     }
     for (const auto& [k, v] : entries->as_object()) {
-        if (k.empty()) {
+        if (k.empty() || !is_valid_entry_key_resolution(k)) {
             continue;
         }
         if (const auto pair = parse_gain_entry(v); pair.has_value()) {
@@ -103,7 +179,362 @@ std::map<std::string, CastGainPair, std::less<>> load_all_valid_entries(
     return out;
 }
 
+bool match_cast_aim_filename(std::string_view name, std::string_view mode) {
+    const std::string p_base = std::string(mode) + "-";
+    const std::string p_local = "local-" + std::string(mode) + "-";
+    const std::string p_speed = "speed-" + std::string(mode) + "-";
+    const std::string p_range = "range-" + std::string(mode) + "-";
+    const std::string p_reach = "reach-" + std::string(mode) + "-";
+
+    const std::array<std::pair<std::string_view, bool>, 3> sector_prefixes = {{
+        {p_base, false},
+        {p_local, false},
+        {p_reach, false},
+    }};
+    for (const auto& [pref, require_sector] : sector_prefixes) {
+        if (name.size() <= pref.size() + 5u || name.compare(0, pref.size(), pref) != 0) {
+            continue;
+        }
+        if (name.compare(name.size() - 5u, 5u, ".json") != 0) {
+            continue;
+        }
+        const std::string_view stem = name.substr(pref.size(), name.size() - pref.size() - 5u);
+        const std::size_t dash = stem.find('-');
+        if (dash == std::string_view::npos) {
+            if (!require_sector && is_calibration_resolution(stem)) {
+                return true;
+            }
+        } else {
+            const std::string_view dims = stem.substr(0, dash);
+            const std::string_view sector = stem.substr(dash + 1);
+            if (is_calibration_resolution(dims) && is_valid_sector_name(sector)) {
+                return true;
+            }
+        }
+    }
+
+    const std::array<std::string_view, 5> plain_prefixes = {
+        p_base, p_local, p_speed, p_range, p_reach,
+    };
+    for (std::string_view pref : plain_prefixes) {
+        if (name.size() <= pref.size() + 5u || name.compare(0, pref.size(), pref) != 0) {
+            continue;
+        }
+        if (name.compare(name.size() - 5u, 5u, ".json") != 0) {
+            continue;
+        }
+        const std::string_view rest = name.substr(pref.size(), name.size() - pref.size() - 5u);
+        if (is_calibration_resolution(rest)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool match_flick_filename(std::string_view name, std::string_view mode) {
+    const std::string pref = std::string(mode) + "-";
+    if (name.size() <= pref.size() + 5u || name.compare(0, pref.size(), pref) != 0) {
+        return false;
+    }
+    if (name.compare(name.size() - 5u, 5u, ".json") != 0) {
+        return false;
+    }
+    const std::string_view rest = name.substr(pref.size(), name.size() - pref.size() - 5u);
+    return is_calibration_resolution(rest);
+}
+
 } // namespace
+
+bool is_calibration_dimension(std::string_view value) noexcept {
+    if (value.empty() || value.size() > 9u) {
+        return false;
+    }
+    const unsigned char first = static_cast<unsigned char>(value[0]);
+    if (first < '1' || first > '9') {
+        return false;
+    }
+    for (std::size_t i = 1; i < value.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(value[i]);
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_calibration_resolution(std::string_view value) noexcept {
+    const std::size_t x_pos = value.find('x');
+    if (x_pos == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view w = value.substr(0, x_pos);
+    const std::string_view h = value.substr(x_pos + 1);
+    return is_calibration_dimension(w) && is_calibration_dimension(h);
+}
+
+std::optional<std::pair<int, int>> parse_calibration_resolution(std::string_view value) noexcept {
+    const std::size_t x_pos = value.find('x');
+    if (x_pos == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::string_view ws = value.substr(0, x_pos);
+    const std::string_view hs = value.substr(x_pos + 1);
+    if (!is_calibration_dimension(ws) || !is_calibration_dimension(hs)) {
+        return std::nullopt;
+    }
+    auto parse_u = [](std::string_view s) noexcept -> std::optional<int> {
+        std::int64_t acc = 0;
+        for (char ch : s) {
+            acc = acc * 10 + static_cast<std::int64_t>(ch - '0');
+            if (acc > std::numeric_limits<int>::max()) {
+                return std::nullopt;
+            }
+        }
+        return static_cast<int>(acc);
+    };
+    const auto w = parse_u(ws);
+    const auto h = parse_u(hs);
+    if (!w.has_value() || !h.has_value()) {
+        return std::nullopt;
+    }
+    return std::make_pair(*w, *h);
+}
+
+bool is_safe_calibration_subdir_name(std::string_view subdir) noexcept {
+    if (subdir.empty() || subdir == "." || subdir == ".." || subdir.size() > 64u) {
+        return false;
+    }
+    for (unsigned char c : subdir) {
+        if (c < 0x20 || c == 0x7F) return false;
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_safe_calibration_path_spec(std::string_view raw_path) {
+    const std::string trimmed = common::trim_ascii(raw_path);
+    if (trimmed.empty() || trimmed.size() > 260u) {
+        return false;
+    }
+    if (trimmed.size() >= 2u &&
+        ((trimmed[0] == '\\' && trimmed[1] == '\\') || (trimmed[0] == '/' && trimmed[1] == '/'))) {
+        return false;
+    }
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(trimmed[i]);
+        if (c < 0x20 || c == 0x7F) return false;
+        if (c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
+        if (c == ':' && !(i == 1u && is_ascii_alpha(static_cast<unsigned char>(trimmed[0])))) {
+            return false;
+        }
+    }
+
+    std::string slash_norm = trimmed;
+    std::replace(slash_norm.begin(), slash_norm.end(), '\\', '/');
+    std::size_t pos = 0;
+    while (pos <= slash_norm.size()) {
+        const std::size_t next = slash_norm.find('/', pos);
+        const std::size_t end = (next == std::string::npos) ? slash_norm.size() : next;
+        const std::string_view seg(slash_norm.data() + pos, end - pos);
+        if (seg == "..") {
+            return false;
+        }
+        if (next == std::string::npos) break;
+        pos = next + 1u;
+    }
+
+    std::string lower = common::to_lower_ascii(slash_norm);
+    while (lower.size() > 1u && lower.back() == '/') {
+        lower.pop_back();
+    }
+    return !is_disallowed_system_prefix(lower);
+}
+
+bool is_reparse_or_symlink_path(const std::filesystem::path& path) noexcept {
+    if (path.empty()) {
+        return false;
+    }
+#ifdef _WIN32
+    // Windows 下 std::filesystem::is_symlink 可能放过 NTFS 目录联接点 (mklink /J)，
+    // 必须检查 FILE_ATTRIBUTE_REPARSE_POINT (0x400) 与上游 #1578 对齐。
+    constexpr DWORD kFileAttributeReparsePoint = 0x400u;
+    const DWORD attrs = ::GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & kFileAttributeReparsePoint) != 0u) {
+        return true;
+    }
+#endif
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(path, ec);
+    if (ec) {
+        return false;
+    }
+    return st.type() == fs::file_type::symlink;
+}
+
+bool validate_safe_calibration_file_path(const std::filesystem::path& file_path,
+                                         const std::filesystem::path& allowed_root) {
+    if (file_path.empty()) {
+        return false;
+    }
+    const std::string path_str = file_path.string();
+    if (!is_safe_calibration_path_spec(path_str)) {
+        return false;
+    }
+    const fs::path fname = file_path.filename();
+    if (fname.empty() || fname == "." || fname == "..") {
+        return false;
+    }
+
+    // 检查文件本身：若存在，严禁为符号链接/重解析点且必须是常规文件。
+    {
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(file_path, ec);
+        if (!ec && st.type() != fs::file_type::not_found) {
+            if (is_reparse_or_symlink_path(file_path) || st.type() != fs::file_type::regular) {
+                return false;
+            }
+        }
+    }
+
+    if (!allowed_root.empty()) {
+        const fs::path norm_root = allowed_root.lexically_normal();
+        const fs::path norm_file = file_path.lexically_normal();
+        const fs::path rel = norm_file.lexically_relative(norm_root);
+        if (rel.empty()) {
+            return false;
+        }
+        fs::path cur = norm_root;
+        for (const auto& part : rel) {
+            if (part == "..") {
+                return false;
+            }
+            cur /= part;
+            std::error_code ec;
+            const fs::file_status st = fs::symlink_status(cur, ec);
+            if (ec || st.type() == fs::file_type::not_found) {
+                continue;
+            }
+            if (is_reparse_or_symlink_path(cur)) {
+                return false;
+            }
+            const bool is_leaf = (cur == norm_file);
+            if (!is_leaf && st.type() != fs::file_type::directory) {
+                return false;
+            }
+            if (is_leaf && st.type() != fs::file_type::regular) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // 未指定根目录时校验直接父校准目录（例如 overrides / cast_aim_v2 / debug_root），
+    // 防止通过符号链接或 NTFS 目录联接点重定向读写，同时不误伤系统根级只读链接（如 /sdcard -> /storage）。
+    const fs::path parent = file_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        const fs::file_status pst = fs::symlink_status(parent, ec);
+        if (!ec && pst.type() != fs::file_type::not_found) {
+            if (is_reparse_or_symlink_path(parent) || pst.type() != fs::file_type::directory) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+Result<std::optional<std::filesystem::path>> resolve_safe_calibration_dir(
+    const std::filesystem::path& root,
+    std::string_view subdir,
+    std::string_view config_parent) {
+    if (root.empty() || !is_safe_calibration_path_spec(root.string())) {
+        return Result<std::optional<fs::path>>::failure(
+            ErrorCode::TaskInvalidConfig, "Invalid calibration directory");
+    }
+    if (!is_safe_calibration_subdir_name(subdir)) {
+        return Result<std::optional<fs::path>>::failure(
+            ErrorCode::TaskInvalidConfig, "Invalid calibration directory");
+    }
+    if (!config_parent.empty() && !is_safe_calibration_subdir_name(config_parent)) {
+        return Result<std::optional<fs::path>>::failure(
+            ErrorCode::TaskInvalidConfig, "Invalid calibration directory");
+    }
+
+    fs::path dir = root;
+    std::array<std::string_view, 2> parts = {config_parent, subdir};
+    for (std::string_view part : parts) {
+        if (part.empty()) {
+            continue;
+        }
+        dir /= fs::path(part);
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(dir, ec);
+        if (ec) {
+            if (ec == std::errc::no_such_file_or_directory || st.type() == fs::file_type::not_found) {
+                return Result<std::optional<fs::path>>::success(std::nullopt);
+            }
+            return Result<std::optional<fs::path>>::failure(
+                ErrorCode::TaskInvalidConfig, "Failed to inspect calibration directory: " + ec.message());
+        }
+        if (st.type() == fs::file_type::not_found) {
+            return Result<std::optional<fs::path>>::success(std::nullopt);
+        }
+        if (is_reparse_or_symlink_path(dir) || st.type() != fs::file_type::directory) {
+            return Result<std::optional<fs::path>>::failure(
+                ErrorCode::TaskInvalidConfig, "Invalid calibration directory");
+        }
+    }
+    return Result<std::optional<fs::path>>::success(std::optional<fs::path>(std::move(dir)));
+}
+
+Result<std::size_t> clear_calibration_files(const std::filesystem::path& root,
+                                            std::string_view subdir,
+                                            std::string_view mode) {
+    if (!is_valid_mode_name(mode)) {
+        return Result<std::size_t>::failure(ErrorCode::TaskInvalidConfig, "Invalid calibration mode");
+    }
+    const auto dir_res = resolve_safe_calibration_dir(root, subdir, "config");
+    if (!dir_res.ok()) {
+        return Result<std::size_t>::failure(dir_res.code, dir_res.error);
+    }
+    if (!dir_res.value.has_value()) {
+        return Result<std::size_t>::success(0u);
+    }
+    const fs::path& dir = *dir_res.value;
+    std::error_code ec;
+    std::size_t removed = 0;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) {
+            return Result<std::size_t>::failure(
+                ErrorCode::TaskInvalidConfig, "Failed to read calibration directory: " + ec.message());
+        }
+        const std::string name = entry.path().filename().string();
+        bool matched = false;
+        if (subdir == "cast_aim_v2") {
+            matched = match_cast_aim_filename(name, mode);
+        } else if (subdir == "flick_calibration") {
+            matched = match_flick_filename(name, mode);
+        } else {
+            return Result<std::size_t>::failure(ErrorCode::TaskInvalidConfig, "Unsupported calibration subdir");
+        }
+        if (!matched) {
+            continue;
+        }
+        std::error_code st_ec;
+        const fs::file_status st = fs::symlink_status(entry.path(), st_ec);
+        if (st_ec || st.type() != fs::file_type::regular || is_reparse_or_symlink_path(entry.path())) {
+            continue;
+        }
+        std::error_code rm_ec;
+        if (fs::remove(entry.path(), rm_ec) && !rm_ec) {
+            ++removed;
+        }
+    }
+    return Result<std::size_t>::success(removed);
+}
 
 CastCalibrationKey CastCalibrationKey::make(CastStrategy strategy,
                                             int width,
@@ -233,18 +664,28 @@ void CastTrialState::reject(std::string_view reason) {
 CastCalibrationStore::CastCalibrationStore(std::filesystem::path file_path)
     : file_path_(std::move(file_path)) {}
 
+bool CastCalibrationStore::validate_path() const {
+    return !file_path_.empty() && validate_safe_calibration_file_path(file_path_);
+}
+
 std::filesystem::path CastCalibrationStore::resolve_cache_path(const TaskContext& ctx) {
     if (ctx.resolver != nullptr && !ctx.resolver->overrides_root().empty()) {
-        return ctx.resolver->overrides_root() / "cast_calibration.json";
+        const fs::path candidate = ctx.resolver->overrides_root() / "cast_calibration.json";
+        if (validate_safe_calibration_file_path(candidate)) {
+            return candidate;
+        }
     }
     if (!ctx.debug_root.empty()) {
-        return ctx.debug_root / "cast_calibration.json";
+        const fs::path candidate = ctx.debug_root / "cast_calibration.json";
+        if (validate_safe_calibration_file_path(candidate)) {
+            return candidate;
+        }
     }
     return {};
 }
 
 std::optional<CastGainPair> CastCalibrationStore::load(const CastCalibrationKey& key) const {
-    if (file_path_.empty() || !key.valid()) {
+    if (!validate_path() || !key.valid()) {
         return std::nullopt;
     }
     const auto entries = load_all_valid_entries(file_path_);
@@ -257,7 +698,7 @@ std::optional<CastGainPair> CastCalibrationStore::load(const CastCalibrationKey&
 
 bool CastCalibrationStore::save(const CastCalibrationKey& key,
                                 const CastGainPair& observed_gain) const {
-    if (file_path_.empty() || !key.valid() || !observed_gain.has_any()) {
+    if (!validate_path() || !key.valid() || !observed_gain.has_any()) {
         return false;
     }
     if ((observed_gain.kx.has_value() && !is_valid_gain(*observed_gain.kx)) ||
@@ -304,6 +745,7 @@ void CastAdaptiveCalibrator::reset_for_test(double kx, double ky, int n) {
     active_key_ = {};
     loaded_store_path_.clear();
     has_loaded_key_ = false;
+    last_change_notice_.reset();
     active_trial_.reset();
     flick_overshoots_ = 0;
 
@@ -343,6 +785,8 @@ void CastAdaptiveCalibrator::begin_cast(const CastCalibrationKey& key,
     if (!explicit_test_override_) {
         const bool key_changed = !has_loaded_key_ || !(key == active_key_) || (store_path != loaded_store_path_);
         if (key_changed) {
+            const bool had_prev = has_loaded_key_ && active_key_.valid();
+            const CastCalibrationKey prev_key = active_key_;
             active_key_ = key;
             loaded_store_path_ = store_path;
             has_loaded_key_ = true;
@@ -353,9 +797,11 @@ void CastAdaptiveCalibrator::begin_cast(const CastCalibrationKey& key,
             samples_y_ = 0;
             total_samples_ = 0;
             CastGainPair seed{};
+            bool loaded_from_store = false;
             if (store != nullptr && store->has_path() && key.valid()) {
                 if (const auto loaded = store->load(key); loaded.has_value()) {
                     seed = *loaded;
+                    loaded_from_store = true;
                     if (loaded->kx.has_value()) {
                         stable_kx_ = *loaded->kx;
                         samples_x_ = 1;
@@ -368,6 +814,35 @@ void CastAdaptiveCalibrator::begin_cast(const CastCalibrationKey& key,
                 }
             }
             filter_.reset(seed);
+
+            const bool res_changed = had_prev && key.valid() &&
+                                     (key.width != prev_key.width || key.height != prev_key.height);
+            const bool spec_changed = had_prev && key.valid() &&
+                                      (key.short_side != prev_key.short_side || key.dpi != prev_key.dpi);
+            if (res_changed || spec_changed) {
+                CastCalibrationChangeNotice notice{};
+                notice.resolution_changed = res_changed;
+                notice.display_spec_changed = spec_changed;
+                notice.loaded_from_store = loaded_from_store;
+                notice.prev_width = prev_key.width;
+                notice.prev_height = prev_key.height;
+                notice.cur_width = key.width;
+                notice.cur_height = key.height;
+                const std::string res_desc = std::to_string(prev_key.width) + "x" + std::to_string(prev_key.height) +
+                                             " -> " + std::to_string(key.width) + "x" + std::to_string(key.height);
+                if (res_changed) {
+                    notice.message_cn = loaded_from_store
+                        ? ("检测到画面分辨率变化（" + res_desc + "），已切换至对应分辨率抛竿校准缓存")
+                        : ("检测到画面分辨率变化（" + res_desc + "），已重置抛竿倍率并按新分辨率重新校准");
+                } else {
+                    notice.message_cn = loaded_from_store
+                        ? "检测到显示规格变化（短边/DPI），已切换至对应抛竿校准缓存"
+                        : "检测到显示规格变化（短边/DPI），已重置抛竿倍率并重新校准";
+                }
+                last_change_notice_ = std::move(notice);
+            } else {
+                last_change_notice_.reset();
+            }
         }
     }
 
@@ -375,6 +850,12 @@ void CastAdaptiveCalibrator::begin_cast(const CastCalibrationKey& key,
     trial.live_kx = stable_kx_;
     trial.live_ky = stable_ky_;
     active_trial_ = std::move(trial);
+}
+
+std::optional<CastCalibrationChangeNotice> CastAdaptiveCalibrator::consume_change_notice() {
+    std::optional<CastCalibrationChangeNotice> out = std::move(last_change_notice_);
+    last_change_notice_.reset();
+    return out;
 }
 
 bool CastAdaptiveCalibrator::consume_allow_flick() {

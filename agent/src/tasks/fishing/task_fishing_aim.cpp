@@ -276,6 +276,10 @@ AimSession::AimSession(TaskContext& ctx_in,
         CastCalibrationKey::make(cast_strategy, frame_w, frame_h, phys_short_side, eff_dpi);
     if (use_online_calib) {
         g_reticle_aim_calib.begin_cast(calib_key, default_gain, default_gain, calib_store_ptr);
+        if (const auto notice = g_reticle_aim_calib.consume_change_notice();
+            notice.has_value() && !notice->message_cn.empty()) {
+            detail::emit_info(ctx, notice->message_cn);
+        }
     } else if (prof.fast_damped_first_jump) {
         seed_v037_session_gain(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
                                cast_kx, cast_ky, v037_has_session_prior);
