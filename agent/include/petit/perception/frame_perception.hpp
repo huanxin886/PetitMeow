@@ -167,8 +167,9 @@ public:
     template <OcrProviderLike OcrProvider>
     [[nodiscard]] Result<std::vector<OcrHit>> get_ocr_roi(OcrProvider& ocr,
                                                           const Rect& roi,
-                                                          int tolerance_px = 0) {
-        auto view_res = get_ocr_roi_view(ocr, roi, tolerance_px);
+                                                          int tolerance_px = 0,
+                                                          const OcrOptions& options = {}) {
+        auto view_res = get_ocr_roi_view(ocr, roi, tolerance_px, options);
         if (!view_res.ok()) {
             return Result<std::vector<OcrHit>>::failure(view_res.code, std::move(view_res.error));
         }
@@ -179,25 +180,27 @@ public:
     template <OcrProviderLike OcrProvider>
     [[nodiscard]] Result<std::vector<OcrHit>> get_ocr_roi(OcrProvider* ocr,
                                                           const Rect& roi,
-                                                          int tolerance_px = 0) {
+                                                          int tolerance_px = 0,
+                                                          const OcrOptions& options = {}) {
         if (ocr == nullptr) {
             return Result<std::vector<OcrHit>>::failure(
                 ErrorCode::EnvRuntimeUnavailable,
                 "frame_perception: ocr provider is null");
         }
-        return get_ocr_roi(*ocr, roi, tolerance_px);
+        return get_ocr_roi(*ocr, roi, tolerance_px, options);
     }
 
     template <OcrProviderLike OcrProvider>
     [[nodiscard]] Result<std::span<const OcrHit>> get_ocr_roi_view(OcrProvider& ocr,
                                                                    const Rect& roi,
-                                                                   int tolerance_px = 0) {
+                                                                   int tolerance_px = 0,
+                                                                   const OcrOptions& options = {}) {
         const auto clamped_res = prepare_ocr_roi(roi);
         if (!clamped_res.ok()) {
             return Result<std::span<const OcrHit>>::failure(clamped_res.code, clamped_res.error);
         }
         const Rect clamped = clamped_res.value;
-        if (const auto* cached = lookup_ocr_roi_cache(clamped, tolerance_px); cached != nullptr) {
+        if (const auto* cached = lookup_ocr_roi_cache(clamped, tolerance_px, options); cached != nullptr) {
             ++stats_.ocr_cache_hits;
             return Result<std::span<const OcrHit>>::success(
                 std::span<const OcrHit>(cached->data(), cached->size()));
@@ -210,18 +213,27 @@ public:
             explicit ScopedFetchFlag(bool& f) noexcept : flag(f) { flag = true; }
             ~ScopedFetchFlag() noexcept { flag = false; }
         } fetch_guard(in_ocr_fetch_);
-        std::vector<OcrHit> hits = ocr.recognize(frame_, clamped);
-        const auto& stored = store_ocr_roi_cache(clamped, std::move(hits));
+        std::vector<OcrHit> hits;
+        if constexpr (OcrOptionsProviderLike<OcrProvider>) {
+            hits = ocr.recognize(frame_, clamped, options);
+        } else {
+            hits = ocr.recognize(frame_, clamped);
+        }
+        const auto& stored = store_ocr_roi_cache(clamped, std::move(hits), options);
         return Result<std::span<const OcrHit>>::success(
             std::span<const OcrHit>(stored.data(), stored.size()));
     }
 
     // 供底层 OCR Provider（如 MaaOcrProvider::recognize）自动接通同帧 ROI 缓存：
     // - 命中时直接返回缓存结果并累加 ocr_cache_hits，同帧零重复调用 PP-OCRv6；
-    // - 若当前正处于 get_ocr_roi_view 内部穿透拉取期，自动旁路以避免重入双计数。
+    // - 若当前正处于 get_ocr_roi_view 内部穿透拉取期，自动旁路以避免重入双计数；
+    // - 严格隔离不同 OcrOptions（only_rec / model），防止同 ROI 不同模式串读。
     [[nodiscard]] const std::vector<OcrHit>* try_hit_ocr_roi_cache(const Rect& roi,
-                                                                   int tolerance_px = 0) noexcept;
-    void record_external_ocr_roi_result(const Rect& roi, std::vector<OcrHit> hits);
+                                                                   int tolerance_px = 0,
+                                                                   const OcrOptions& options = {}) noexcept;
+    void record_external_ocr_roi_result(const Rect& roi,
+                                        std::vector<OcrHit> hits,
+                                        const OcrOptions& options = {});
 
     // 槽位 C：轻量结构化感知槽位（严格懒求值，仅在请求时执行一次 compute 并缓存至换帧；
     // 调用方应先 reset_for_frame 绑定有效帧，未绑定时 compute 将收到空 ImageView）。
@@ -295,6 +307,8 @@ private:
 
     struct OcrSlot {
         Rect roi{};
+        bool only_rec = false;
+        std::string model;
         std::vector<OcrHit> hits;
     };
 
@@ -304,9 +318,11 @@ private:
     void clear_frame_slots() noexcept;
     [[nodiscard]] Result<Rect> prepare_ocr_roi(const Rect& roi) const;
     [[nodiscard]] const std::vector<OcrHit>* lookup_ocr_roi_cache(const Rect& clamped_roi,
-                                                                  int tolerance_px) const noexcept;
+                                                                  int tolerance_px,
+                                                                  const OcrOptions& options = {}) const noexcept;
     [[nodiscard]] const std::vector<OcrHit>& store_ocr_roi_cache(const Rect& clamped_roi,
-                                                                 std::vector<OcrHit> hits);
+                                                                 std::vector<OcrHit> hits,
+                                                                 const OcrOptions& options = {});
 
     template <typename T, typename ComputeFn>
     const T& get_or_compute_slot(std::optional<T>& slot, ComputeFn&& compute) {
@@ -391,6 +407,12 @@ struct OcrRoiCacheStats {
 // 查询跨帧 OCR 指纹缓存环境开关（默认开启；设置 PETIT_OCR_CACHE=0/off/false/disable 时关闭）。
 [[nodiscard]] bool is_ocr_cross_frame_cache_enabled_by_env() noexcept;
 
+// 查询紧致单行 only_rec=true 快速路径环境开关（默认开启；设置 PETIT_OCR_ONLY_REC=0/off/false/disable 时强制退回 det+rec）。
+[[nodiscard]] bool is_ocr_only_rec_enabled_by_env() noexcept;
+
+// 返回指纹 16x16 网格中的最大局部明暗跨度（0..255）；用于 only_rec 零额外遍历过滤纯色/空白 ROI 防 CTC 幻觉。
+[[nodiscard]] std::uint8_t ocr_roi_fingerprint_max_span(const OcrRoiFingerprint& fp) noexcept;
+
 // 线程安全、有界 LRU 的跨帧 OCR ROI 像素指纹短路缓存：
 // 严格要求 (region, frame_w, frame_h) 坐标与尺寸完全一致（避免命中后点击框偏移）、未超过 TTL 且指纹差异过线。
 class OcrRoiFingerprintCache {
@@ -404,7 +426,8 @@ public:
                               int frame_h,
                               const OcrRoiFingerprint& fp,
                               double now_s,
-                              std::vector<OcrHit>& out_hits);
+                              std::vector<OcrHit>& out_hits,
+                              const OcrOptions& options = {});
 
     // 写入一次已确认成功的 OCR 识别结果（允许合法空列表以短路静态无弹窗帧；调用失败严禁写入）。
     void store(const Rect& clamped_roi,
@@ -412,7 +435,8 @@ public:
                int frame_h,
                const OcrRoiFingerprint& fp,
                std::vector<OcrHit> hits,
-               double now_s);
+               double now_s,
+               const OcrOptions& options = {});
 
     void clear() noexcept;
     [[nodiscard]] OcrRoiCacheStats stats() const noexcept;
@@ -425,6 +449,8 @@ private:
         Rect region{};
         int frame_w = 0;
         int frame_h = 0;
+        bool only_rec = false;
+        std::string model;
         OcrRoiFingerprint fingerprint{};
         std::vector<OcrHit> hits;
         double stored_at_s = 0.0;

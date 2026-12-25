@@ -317,10 +317,13 @@ Result<Rect> FramePerception::prepare_ocr_roi(const Rect& roi) const {
 }
 
 const std::vector<OcrHit>* FramePerception::lookup_ocr_roi_cache(const Rect& clamped_roi,
-                                                                 int tolerance_px) const noexcept {
-    // 精确匹配最优先。
+                                                                 int tolerance_px,
+                                                                 const OcrOptions& options) const noexcept {
+    // 精确匹配最优先（同时严格校验 only_rec 与 model，杜绝同 ROI 不同识别模式串读）。
     for (std::size_t i = 0; i < active_ocr_count_; ++i) {
-        if (ocr_slots_[i].roi == clamped_roi) {
+        if (ocr_slots_[i].roi == clamped_roi &&
+            ocr_slots_[i].only_rec == options.only_rec &&
+            ocr_slots_[i].model == options.model) {
             return &ocr_slots_[i].hits;
         }
     }
@@ -328,10 +331,13 @@ const std::vector<OcrHit>* FramePerception::lookup_ocr_roi_cache(const Rect& cla
         return nullptr;
     }
 
-    // 显式启用近邻容差时，仅在四条边均位于 tolerance_px 内时命中，取总边误差最小项。
+    // 显式启用近邻容差时，仅在四条边均位于 tolerance_px 内且模式一致时命中，取总边误差最小项。
     const std::vector<OcrHit>* best = nullptr;
     std::int64_t best_dist = std::numeric_limits<std::int64_t>::max();
     for (std::size_t i = 0; i < active_ocr_count_; ++i) {
+        if (ocr_slots_[i].only_rec != options.only_rec || ocr_slots_[i].model != options.model) {
+            continue;
+        }
         const Rect& r = ocr_slots_[i].roi;
         const int dx0 = abs_diff_int(r.x, clamped_roi.x);
         const int dy0 = abs_diff_int(r.y, clamped_roi.y);
@@ -351,10 +357,13 @@ const std::vector<OcrHit>* FramePerception::lookup_ocr_roi_cache(const Rect& cla
 }
 
 const std::vector<OcrHit>& FramePerception::store_ocr_roi_cache(const Rect& clamped_roi,
-                                                                std::vector<OcrHit> hits) {
-    // 若同帧内已存在完全相同的 clamped_roi，原地更新以防重复追加同键槽位。
+                                                                std::vector<OcrHit> hits,
+                                                                const OcrOptions& options) {
+    // 若同帧内已存在完全相同的 (clamped_roi, only_rec, model)，原地更新以防重复追加同键槽位。
     for (std::size_t i = 0; i < active_ocr_count_; ++i) {
-        if (ocr_slots_[i].roi == clamped_roi) {
+        if (ocr_slots_[i].roi == clamped_roi &&
+            ocr_slots_[i].only_rec == options.only_rec &&
+            ocr_slots_[i].model == options.model) {
             ocr_slots_[i].hits = std::move(hits);
             return ocr_slots_[i].hits;
         }
@@ -362,16 +371,24 @@ const std::vector<OcrHit>& FramePerception::store_ocr_roi_cache(const Rect& clam
     if (active_ocr_count_ < ocr_slots_.size()) {
         OcrSlot& slot = ocr_slots_[active_ocr_count_++];
         slot.roi = clamped_roi;
+        slot.only_rec = options.only_rec;
+        slot.model.assign(options.model.data(), options.model.size());
         slot.hits = std::move(hits);
         return slot.hits;
     }
-    ocr_slots_.push_back(OcrSlot{clamped_roi, std::move(hits)});
+    OcrSlot created{};
+    created.roi = clamped_roi;
+    created.only_rec = options.only_rec;
+    created.model.assign(options.model.data(), options.model.size());
+    created.hits = std::move(hits);
+    ocr_slots_.push_back(std::move(created));
     active_ocr_count_ = ocr_slots_.size();
     return ocr_slots_.back().hits;
 }
 
 const std::vector<OcrHit>* FramePerception::try_hit_ocr_roi_cache(const Rect& roi,
-                                                                  int tolerance_px) noexcept {
+                                                                  int tolerance_px,
+                                                                  const OcrOptions& options) noexcept {
     if (in_ocr_fetch_ || !has_frame() || roi.empty()) {
         return nullptr;
     }
@@ -379,14 +396,16 @@ const std::vector<OcrHit>* FramePerception::try_hit_ocr_roi_cache(const Rect& ro
     if (clamped.empty()) {
         return nullptr;
     }
-    const auto* cached = lookup_ocr_roi_cache(clamped, tolerance_px);
+    const auto* cached = lookup_ocr_roi_cache(clamped, tolerance_px, options);
     if (cached != nullptr) {
         ++stats_.ocr_cache_hits;
     }
     return cached;
 }
 
-void FramePerception::record_external_ocr_roi_result(const Rect& roi, std::vector<OcrHit> hits) {
+void FramePerception::record_external_ocr_roi_result(const Rect& roi,
+                                                     std::vector<OcrHit> hits,
+                                                     const OcrOptions& options) {
     if (in_ocr_fetch_ || !has_frame() || roi.empty()) {
         return;
     }
@@ -395,7 +414,7 @@ void FramePerception::record_external_ocr_roi_result(const Rect& roi, std::vecto
         return;
     }
     ++stats_.ocr_cache_misses;
-    (void)store_ocr_roi_cache(clamped, std::move(hits));
+    (void)store_ocr_roi_cache(clamped, std::move(hits), options);
 }
 
 OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
@@ -526,6 +545,31 @@ bool is_ocr_cross_frame_cache_enabled_by_env() noexcept {
     return true;
 }
 
+bool is_ocr_only_rec_enabled_by_env() noexcept {
+    const char* raw = std::getenv("PETIT_OCR_ONLY_REC");
+    if (raw == nullptr || raw[0] == '\0') {
+        return true;
+    }
+    const std::string low = common::to_lower_ascii(common::trim_ascii_view(raw));
+    if (low == "0" || low == "off" || low == "false" || low == "disable" || low == "disabled") {
+        return false;
+    }
+    return true;
+}
+
+std::uint8_t ocr_roi_fingerprint_max_span(const OcrRoiFingerprint& fp) noexcept {
+    if (!fp.valid) {
+        return 0u;
+    }
+    std::uint8_t max_span = 0u;
+    for (std::uint8_t s : fp.cell_span_u8) {
+        if (s > max_span) {
+            max_span = s;
+        }
+    }
+    return max_span;
+}
+
 OcrRoiFingerprintCache::OcrRoiFingerprintCache(OcrRoiCacheConfig cfg)
     : cfg_(cfg), slots_(cfg.max_slots) {
     if (!std::isfinite(cfg_.ttl_s) || cfg_.ttl_s < 0.0) {
@@ -547,7 +591,8 @@ bool OcrRoiFingerprintCache::lookup(const Rect& clamped_roi,
                                     int frame_h,
                                     const OcrRoiFingerprint& fp,
                                     double now_s,
-                                    std::vector<OcrHit>& out_hits) {
+                                    std::vector<OcrHit>& out_hits,
+                                    const OcrOptions& options) {
     std::lock_guard<std::mutex> lock(mu_);
     ++stats_.lookups;
     if (slots_.empty() || !fp.valid || clamped_roi.empty() || frame_w <= 0 || frame_h <= 0 ||
@@ -560,7 +605,9 @@ bool OcrRoiFingerprintCache::lookup(const Rect& clamped_roi,
         if (!slot.valid ||
             slot.region != clamped_roi ||
             slot.frame_w != frame_w ||
-            slot.frame_h != frame_h) {
+            slot.frame_h != frame_h ||
+            slot.only_rec != options.only_rec ||
+            slot.model != options.model) {
             continue;
         }
         // 时钟回拨或超过 TTL 一律失效，避免跨场景残留过期 OCR 文本。
@@ -591,7 +638,8 @@ void OcrRoiFingerprintCache::store(const Rect& clamped_roi,
                                    int frame_h,
                                    const OcrRoiFingerprint& fp,
                                    std::vector<OcrHit> hits,
-                                   double now_s) {
+                                   double now_s,
+                                   const OcrOptions& options) {
     std::lock_guard<std::mutex> lock(mu_);
     if (slots_.empty() || !fp.valid || clamped_roi.empty() || frame_w <= 0 || frame_h <= 0 ||
         !std::isfinite(now_s)) {
@@ -599,12 +647,14 @@ void OcrRoiFingerprintCache::store(const Rect& clamped_roi,
     }
 
     Slot* target = nullptr;
-    // 1. 优先覆盖相同 (region, frame_w, frame_h) 的既有槽位，避免同 ROI 画面变化后产生多份脏槽。
+    // 1. 优先覆盖相同 (region, frame_w, frame_h, only_rec, model) 的既有槽位，避免同 ROI 画面变化后产生多份脏槽。
     for (auto& slot : slots_) {
         if (slot.valid &&
             slot.region == clamped_roi &&
             slot.frame_w == frame_w &&
-            slot.frame_h == frame_h) {
+            slot.frame_h == frame_h &&
+            slot.only_rec == options.only_rec &&
+            slot.model == options.model) {
             target = &slot;
             break;
         }
@@ -641,6 +691,8 @@ void OcrRoiFingerprintCache::store(const Rect& clamped_roi,
     target->region = clamped_roi;
     target->frame_w = frame_w;
     target->frame_h = frame_h;
+    target->only_rec = options.only_rec;
+    target->model.assign(options.model.data(), options.model.size());
     target->fingerprint = fp;
     target->hits = std::move(hits);
     target->stored_at_s = now_s;
@@ -651,6 +703,8 @@ void OcrRoiFingerprintCache::clear() noexcept {
     std::lock_guard<std::mutex> lock(mu_);
     for (auto& slot : slots_) {
         slot.valid = false;
+        slot.only_rec = false;
+        slot.model.clear();
         slot.hits.clear();
         slot.last_access_seq = 0;
     }

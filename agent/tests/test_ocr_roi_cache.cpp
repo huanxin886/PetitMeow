@@ -51,6 +51,8 @@ struct MockMaaOcrState {
     bool fail_direct = false;
     bool fail_fallback = false;
     std::string response_json;
+    std::string last_direct_param;
+    std::string last_fallback_override;
 };
 
 MockMaaOcrState g_mock_ocr;
@@ -63,12 +65,14 @@ void MAA_CALL mock_str_destroy(MaaStringBuffer*) {}
 MaaBool MAA_CALL mock_str_empty(const MaaStringBuffer*) { return g_mock_ocr.response_json.empty() ? 1 : 0; }
 const char* MAA_CALL mock_str_get(const MaaStringBuffer*) { return g_mock_ocr.response_json.c_str(); }
 MaaSize MAA_CALL mock_str_size(const MaaStringBuffer*) { return g_mock_ocr.response_json.size(); }
-MaaRecoId MAA_CALL mock_run_direct(MaaContext*, const char*, const char*, const MaaImageBuffer*) {
+MaaRecoId MAA_CALL mock_run_direct(MaaContext*, const char*, const char* param, const MaaImageBuffer*) {
     ++g_mock_ocr.reco_calls;
+    g_mock_ocr.last_direct_param = param ? param : "";
     return g_mock_ocr.fail_direct ? MaaInvalidId : 101;
 }
-MaaRecoId MAA_CALL mock_run_reco(MaaContext*, const char*, const char*, const MaaImageBuffer*) {
+MaaRecoId MAA_CALL mock_run_reco(MaaContext*, const char*, const char* override_json, const MaaImageBuffer*) {
     ++g_mock_ocr.reco_calls;
+    g_mock_ocr.last_fallback_override = override_json ? override_json : "";
     return g_mock_ocr.fail_fallback ? MaaInvalidId : 102;
 }
 MaaBool MAA_CALL mock_get_detail(const MaaTasker*, MaaRecoId, MaaStringBuffer*, MaaStringBuffer*, MaaBool*,
@@ -339,6 +343,115 @@ PETIT_TEST(MaaOcrProviderL1FrameAndL2CrossFrameShortCircuit) {
         const auto h_bypass = ocr.recognize(f3_changed.view(), roi_fail);
         EXPECT_EQ(g_mock_ocr.reco_calls, 8);
         EXPECT_EQ(h_bypass.size(), std::size_t{1});
+    }
+}
+
+PETIT_TEST(MaaOcrProviderOnlyRecModelIsolationAndBlankGuard) {
+    using namespace petit;
+    using namespace petit::agent_rt;
+    using namespace petit::perception;
+    using namespace petit::perception::onnx;
+
+    ScopedEnvGuard env_on("PETIT_OCR_CACHE", "1");
+    ScopedEnvGuard env_only_rec_on("PETIT_OCR_ONLY_REC", "1");
+    g_mock_ocr = MockMaaOcrState{};
+
+    const MaaApiTable api = make_mock_ocr_api();
+    auto* fake_ctx = reinterpret_cast<MaaContext*>(0x100);
+    auto* fake_tasker = reinterpret_cast<MaaTasker*>(0x200);
+    double fake_now = 100.0;
+
+    MaaOcrProvider ocr(api, fake_ctx, fake_tasker);
+    ocr.set_clock_for_test(read_fake_clock, &fake_now);
+
+    // 1. 构造高对比度单行 ROI（含明暗文字笔画）与纯色空白 ROI。
+    Image frame = make_textured_bgr(640, 360, 80);
+    const Rect text_roi{100, 120, 180, 48};
+    draw_solid_patch(frame, Rect{120, 132, 80, 20}, 240, 240, 240);
+    draw_solid_patch(frame, Rect{130, 136, 12, 12}, 25, 25, 25);
+
+    const Rect blank_roi{360, 120, 120, 48};
+    draw_solid_patch(frame, blank_roi, 128, 128, 128);
+
+    // 2. 纯色空白 ROI 在 only_rec=true 下必须零后端调用直接短路，防止 CTC 幻觉垃圾字。
+    g_mock_ocr.response_json = R"({"filtered":[{"text":"幻觉字","score":0.99,"box":[0,0,20,20]}]})";
+    const auto blank_hits = ocr.recognize(frame.view(), blank_roi, OcrOptions{.only_rec = true});
+    EXPECT_TRUE(blank_hits.empty());
+    EXPECT_EQ(g_mock_ocr.reco_calls, 0);
+
+    // 3. L1 + L2 缓存严格隔离 (only_rec=false, only_rec=true, model="ocr_tiny")：同帧同 ROI 互不串读！
+    FramePerception fp;
+    fp.reset_for_frame(frame.view(), 10u);
+    {
+        ScopedFramePerception scope(fp);
+
+        g_mock_ocr.response_json = R"({"filtered":[{"text":"12/50","score":0.96,"box":[8,6,60,24]}]})";
+        const auto h_only = ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true});
+        EXPECT_EQ(g_mock_ocr.reco_calls, 1);
+        EXPECT_EQ(h_only.size(), std::size_t{1});
+        EXPECT_EQ(h_only[0].text, std::string("12/50"));
+        EXPECT_TRUE(g_mock_ocr.last_direct_param.find("\"only_rec\":true") != std::string::npos);
+
+        // 同帧同 ROI 切常规 det+rec（only_rec=false）：不得命中 only_rec 槽位，必须独立触发后端。
+        g_mock_ocr.response_json = R"({"filtered":[{"text":"12/50_full","score":0.98,"box":[8,6,60,24]}]})";
+        const auto h_full = ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = false});
+        EXPECT_EQ(g_mock_ocr.reco_calls, 2);
+        EXPECT_EQ(h_full.size(), std::size_t{1});
+        EXPECT_EQ(h_full[0].text, std::string("12/50_full"));
+        EXPECT_TRUE(g_mock_ocr.last_direct_param.find("only_rec") == std::string::npos);
+
+        // 同帧同 ROI 切 P1 预留 model="ocr_tiny"：同样不得串读，且透传 "model":"ocr_tiny"。
+        g_mock_ocr.response_json = R"({"filtered":[{"text":"12/50_tiny","score":0.94,"box":[8,6,60,24]}]})";
+        const auto h_tiny = ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true, .model = "ocr_tiny"});
+        EXPECT_EQ(g_mock_ocr.reco_calls, 3);
+        EXPECT_EQ(h_tiny.size(), std::size_t{1});
+        EXPECT_EQ(h_tiny[0].text, std::string("12/50_tiny"));
+        EXPECT_TRUE(g_mock_ocr.last_direct_param.find("\"model\":\"ocr_tiny\"") != std::string::npos);
+
+        // 再次各自复查均命中对应 L1 缓存槽，后端调用数保持 3。
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true})[0].text, std::string("12/50"));
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = false})[0].text, std::string("12/50_full"));
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true, .model = "ocr_tiny"})[0].text,
+                  std::string("12/50_tiny"));
+        EXPECT_EQ(g_mock_ocr.reco_calls, 3);
+    }
+
+    // 4. 换新帧检验 L2 跨帧指纹缓存对 3 种模式同样精确隔离命中（0 新增后端调用）。
+    fake_now = 100.5;
+    fp.reset_for_frame(frame.view(), 11u);
+    {
+        ScopedFramePerception scope(fp);
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true})[0].text, std::string("12/50"));
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = false})[0].text, std::string("12/50_full"));
+        EXPECT_EQ(ocr.recognize(frame.view(), text_roi, OcrOptions{.only_rec = true, .model = "ocr_tiny"})[0].text,
+                  std::string("12/50_tiny"));
+        EXPECT_EQ(g_mock_ocr.reco_calls, 3);
+    }
+
+    // 5. only_rec=true 对 `all` 兜底收紧置信度至 >=0.65，禁用 0.42 短角标放宽；且 fallback 节点同样透传 only_rec/model。
+    const Rect roi_score{100, 210, 140, 44};
+    draw_solid_patch(frame, Rect{110, 220, 60, 20}, 250, 250, 250);
+    draw_solid_patch(frame, Rect{120, 224, 10, 10}, 10, 10, 10);
+    g_mock_ocr.fail_direct = true;
+    g_mock_ocr.response_json = R"({"all":[{"text":"9","score":0.50,"box":[4,4,16,18]},{"text":"12","score":0.72,"box":[24,4,24,18]}]})";
+    const auto h_strict = ocr.recognize(frame.view(), roi_score, OcrOptions{.only_rec = true, .model = "ocr_tiny"});
+    EXPECT_EQ(h_strict.size(), std::size_t{1});
+    EXPECT_EQ(h_strict[0].text, std::string("12"));
+    EXPECT_TRUE(g_mock_ocr.last_fallback_override.find("\"only_rec\":true") != std::string::npos);
+    EXPECT_TRUE(g_mock_ocr.last_fallback_override.find("\"model\":\"ocr_tiny\"") != std::string::npos);
+    g_mock_ocr.fail_direct = false;
+
+    // 6. PETIT_OCR_ONLY_REC=off 一键关闭 only_rec（退回常规 det+rec，不传 only_rec 字段）。
+    {
+        ScopedEnvGuard env_off("PETIT_OCR_ONLY_REC", "off");
+        EXPECT_FALSE(is_ocr_only_rec_enabled_by_env());
+        const Rect roi_kill{320, 210, 140, 44};
+        draw_solid_patch(frame, Rect{330, 220, 60, 20}, 250, 250, 250);
+        draw_solid_patch(frame, Rect{340, 224, 10, 10}, 10, 10, 10);
+        g_mock_ocr.response_json = R"({"filtered":[{"text":"7/10","score":0.95,"box":[4,4,40,20]}]})";
+        const auto h_kill = ocr.recognize(frame.view(), roi_kill, OcrOptions{.only_rec = true});
+        EXPECT_EQ(h_kill.size(), std::size_t{1});
+        EXPECT_TRUE(g_mock_ocr.last_direct_param.find("only_rec") == std::string::npos);
     }
 }
 

@@ -311,37 +311,64 @@ double MaaOcrProvider::now_s() const noexcept {
 }
 
 std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame, const petit::Rect& roi) {
+    return recognize(frame, roi, petit::OcrOptions{});
+}
+
+std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame,
+                                                     const petit::Rect& roi,
+                                                     const petit::OcrOptions& options) {
     std::vector<petit::OcrHit> out;
     if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
     const petit::Rect region = roi.clamped(frame.width(), frame.height());
     if (region.empty()) return out;
 
-    // 1. L1 同帧缓存短路：自动挂接当前线程绑定的 FramePerception，同帧同 ROI 零重复识别。
+    petit::OcrOptions eff_opts = options;
+    if (eff_opts.only_rec && !petit::perception::is_ocr_only_rec_enabled_by_env()) {
+        eff_opts.only_rec = false;
+    }
+
+    // 1. L1 同帧缓存短路：自动挂接当前线程绑定的 FramePerception，同帧同 ROI 且同识别模式零重复识别。
     auto* active_fp = petit::perception::onnx::ScopedFramePerception::current();
     const bool fp_matches =
         (active_fp != nullptr && petit::perception::onnx::ScopedFramePerception::matches_frame(frame));
     if (fp_matches) {
-        if (const auto* cached = active_fp->try_hit_ocr_roi_cache(region, /*tolerance_px=*/0);
+        if (const auto* cached = active_fp->try_hit_ocr_roi_cache(region, /*tolerance_px=*/0, eff_opts);
             cached != nullptr) {
             return *cached;
         }
     }
 
     // 2. L2 跨帧 ROI 像素指纹短路：画面实质未变且未超 TTL 时 < 0.02ms 直接复用上次 OcrHit，
-    //    彻底跳过 BGR24 拷贝与 ~337ms PP-OCRv6 推理。
+    //    彻底跳过 BGR24 拷贝与 PP-OCRv6 推理。
     const bool cross_cache_on = petit::perception::is_ocr_cross_frame_cache_enabled_by_env();
     petit::perception::OcrRoiFingerprint roi_fp{};
     double ts_s = 0.0;
+    if (cross_cache_on || eff_opts.only_rec) {
+        roi_fp = petit::perception::compute_ocr_roi_fingerprint(frame, region);
+    }
     if (cross_cache_on) {
         ts_s = now_s();
-        roi_fp = petit::perception::compute_ocr_roi_fingerprint(frame, region);
         if (roi_fp.valid &&
-            cross_frame_cache_.lookup(region, frame.width(), frame.height(), roi_fp, ts_s, out)) {
+            cross_frame_cache_.lookup(region, frame.width(), frame.height(), roi_fp, ts_s, out, eff_opts)) {
             if (fp_matches) {
-                active_fp->record_external_ocr_roi_result(region, out);
+                active_fp->record_external_ocr_roi_result(region, out, eff_opts);
             }
             return out;
         }
+    }
+
+    // 2.5 only_rec 空白 ROI 防幻觉短路：跳过 DBNet 后纯色/低对比度小框送入 CTC 易幻觉出随机短字符，
+    //     复用已算出的 16x16 局部明暗跨度做零额外遍历过滤（阈值 18 灰度级远低于正常游戏字描边对比度）。
+    static constexpr std::uint8_t kOnlyRecMinContrastSpan = 18u;
+    if (eff_opts.only_rec && roi_fp.valid &&
+        petit::perception::ocr_roi_fingerprint_max_span(roi_fp) < kOnlyRecMinContrastSpan) {
+        if (cross_cache_on) {
+            cross_frame_cache_.store(region, frame.width(), frame.height(), roi_fp, out, ts_s, eff_opts);
+        }
+        if (fp_matches) {
+            active_fp->record_external_ocr_roi_result(region, out, eff_opts);
+        }
+        return out;
     }
 
     // 3. L3 穿透调用 MaaFramework PP-OCRv6（严格仅记录静态 tag "ocr"，严禁携带识别文本防 PII 泄漏）。
@@ -370,12 +397,24 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
 
     petit::JsonValue direct_param = petit::JsonValue::object();
     direct_param.set("roi", roi_arr);
+    if (eff_opts.only_rec) {
+        direct_param.set("only_rec", true);
+    }
+    if (!eff_opts.model.empty()) {
+        direct_param.set("model", std::string(eff_opts.model));
+    }
 
     MaaRecoId rid = api_.ContextRunRecognitionDirect(ctx_, "OCR", direct_param.dump().c_str(), img_buf);
     if (rid == MaaInvalidId) {
         petit::JsonValue node_cfg = petit::JsonValue::object();
         node_cfg.set("recognition", "OCR");
         node_cfg.set("roi", roi_arr);
+        if (eff_opts.only_rec) {
+            node_cfg.set("only_rec", true);
+        }
+        if (!eff_opts.model.empty()) {
+            node_cfg.set("model", std::string(eff_opts.model));
+        }
         petit::JsonValue override_root = petit::JsonValue::object();
         override_root.set("PetitOcrRegion", std::move(node_cfg));
         rid = api_.ContextRunRecognition(ctx_, "PetitOcrRegion", override_root.dump().c_str(), img_buf);
@@ -412,7 +451,9 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
             }
             const bool compact_short_badge =
                 (oh.text.size() <= 4u && oh.box.w >= 5 && oh.box.h >= 5 && oh.box.w <= 64 && oh.box.h <= 48);
-            if (from_all && oh.score < (compact_short_badge ? 0.42 : 0.55)) continue;
+            // only_rec 跳过 DBNet 后对 `all` 兜底项禁用 0.42 放宽，收紧至 0.65 防背景杂纹误读。
+            const double min_all_score = eff_opts.only_rec ? 0.65 : (compact_short_badge ? 0.42 : 0.55);
+            if (from_all && oh.score < min_all_score) continue;
             out.push_back(std::move(oh));
         }
     }
@@ -421,10 +462,10 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
 
     // 有效识别结果（含合法空结果，用于挂机期无弹窗静默帧短路）统一回填 L2 与 L1 缓存。
     if (cross_cache_on && roi_fp.valid) {
-        cross_frame_cache_.store(region, frame.width(), frame.height(), roi_fp, out, ts_s);
+        cross_frame_cache_.store(region, frame.width(), frame.height(), roi_fp, out, ts_s, eff_opts);
     }
     if (fp_matches) {
-        active_fp->record_external_ocr_roi_result(region, out);
+        active_fp->record_external_ocr_roi_result(region, out, eff_opts);
     }
     return out;
 }

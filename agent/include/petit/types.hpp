@@ -82,6 +82,16 @@ struct OcrHit {
     double score = 1.0;
 };
 
+// OCR 识别模式选项（置于底层 petit_common，供感知缓存、任务接口与适配器层共享且保持四层零向上引用）：
+// - only_rec=true：跳过 DBNet 检测直接送入 rec 识别（仅用于紧致单行 ROI，端侧可省约 82% 检测耗时）；
+// - model：可选指定 `resource/model/ocr/<model>` 子目录（默认空沿用默认 ocr 目录，预留双模分流）。
+struct OcrOptions {
+    bool only_rec = false;
+    std::string_view model{};
+
+    bool operator==(const OcrOptions& other) const = default;
+};
+
 struct Vec3f {
     double b = 0.0;
     double g = 0.0;

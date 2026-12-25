@@ -100,6 +100,9 @@ public:
                    petit::perception::OcrRoiCacheConfig cache_cfg = {})
         : api_(api), ctx_(ctx), tasker_(tasker), cross_frame_cache_(cache_cfg) {}
     std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override;
+    std::vector<petit::OcrHit> recognize(const petit::ImageView& frame,
+                                         const petit::Rect& roi,
+                                         const petit::OcrOptions& options) override;
 
     void set_clock_for_test(ClockFn fn, void* ctx) noexcept {
         clock_fn_ = fn;

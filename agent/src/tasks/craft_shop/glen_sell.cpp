@@ -579,18 +579,23 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                 continue;
             }
 
-            // 读取格子右下角堆叠数字
+            // 读取格子右下角堆叠数字（紧致单行数字框：优先 only_rec 跳过 DBNet 提速 ~5x，未解析出正整数时自动回退 det+rec）
             PETIT_OP_SPAN(common::OpCategory::Action, "sell");
             const Rect tile_num_roi = Rect{tile.x + tile.w / 2, tile.y + tile.h * 60 / 100,
                                            tile.w / 2, tile.h * 40 / 100}
                                           .clamped(cur_frame.width(), cur_frame.height());
-            const auto tile_hits = detail::ocr_roi(ctx, cur_frame.view(), tile_num_roi);
-            std::optional<int> tile_stock;
-            for (const auto& h : tile_hits) {
-                if (auto n = parse_strict_positive_int(h.text); n.has_value() && *n > 0) {
-                    tile_stock = *n;
-                    break;
+            auto parse_tile_stock_hits = [](const std::vector<OcrHit>& hits) -> std::optional<int> {
+                for (const auto& h : hits) {
+                    if (auto n = parse_strict_positive_int(h.text); n.has_value() && *n > 0) {
+                        return n;
+                    }
                 }
+                return std::nullopt;
+            };
+            std::optional<int> tile_stock = parse_tile_stock_hits(
+                detail::ocr_roi(ctx, cur_frame.view(), tile_num_roi, OcrOptions{.only_rec = true}));
+            if (!tile_stock.has_value()) {
+                tile_stock = parse_tile_stock_hits(detail::ocr_roi(ctx, cur_frame.view(), tile_num_roi));
             }
 
             // 点击格子弹出详情与滑块（走安全禁区拦截）
@@ -613,9 +618,18 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             }
             cur_frame = std::move(cap_b.value);
 
+            auto read_slider_qty_pair_fast = [&](const ImageView& frame_view) {
+                const Rect qty_roi = GlenSellVision::slider_qty_roi(*ctx.mapper, &profile);
+                const auto fast_hits = detail::ocr_roi(ctx, frame_view, qty_roi, OcrOptions{.only_rec = true});
+                if (auto pair = GlenSellVision::parse_slider_qty_pair(fast_hits, *ctx.mapper, &profile);
+                    pair.has_value()) {
+                    return pair;
+                }
+                const auto fallback_hits = detail::ocr_roi(ctx, frame_view, qty_roi);
+                return GlenSellVision::parse_slider_qty_pair(fallback_hits, *ctx.mapper, &profile);
+            };
             const auto name_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::bubble_name_roi(*ctx.mapper, &profile));
-            const auto qty_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper, &profile));
-            const auto slider_pair = GlenSellVision::parse_slider_qty_pair(qty_hits, *ctx.mapper, &profile);
+            const auto slider_pair = read_slider_qty_pair_fast(cur_frame.view());
 
             GlenSlotObservation obs{};
             obs.already_selected = false;
@@ -675,8 +689,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                 auto cap_q = ctx.frames->capture();
                 if (!cap_q.ok()) break;
                 cur_frame = std::move(cap_q.value);
-                const auto qhits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper, &profile));
-                const auto qpair = GlenSellVision::parse_slider_qty_pair(qhits, *ctx.mapper, &profile);
+                const auto qpair = read_slider_qty_pair_fast(cur_frame.view());
                 cur_qty = qpair.has_value() ? std::optional<int>(qpair->selected) : std::nullopt;
             }
 

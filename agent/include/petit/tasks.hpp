@@ -101,6 +101,13 @@ class IOcrProvider {
 public:
     virtual ~IOcrProvider() = default;
     virtual std::vector<OcrHit> recognize(const ImageView& frame, const Rect& roi) = 0;
+    // 默认转发至传统 2 参接口，确保既有离线单测 Mock 与调用方零破坏；生产 MaaOcrProvider 覆写此方法透传 only_rec/model。
+    virtual std::vector<OcrHit> recognize(const ImageView& frame,
+                                          const Rect& roi,
+                                          const OcrOptions& options) {
+        (void)options;
+        return recognize(frame, roi);
+    }
 };
 
 class IInputTextProvider {

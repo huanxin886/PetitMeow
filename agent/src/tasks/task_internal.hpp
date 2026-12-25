@@ -140,13 +140,20 @@ inline services::ServiceContext make_service_context(TaskContext& ctx) {
     return sctx;
 }
 
-inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
+inline std::vector<OcrHit> ocr_roi(TaskContext& ctx,
+                                   const ImageView& frame,
+                                   const Rect& roi,
+                                   const OcrOptions& options) {
     if (ctx.ocr == nullptr || frame.empty() || roi.empty() || ctx.should_stop()) return {};
-    const auto res = perception::ocr_roi(ctx.ocr, frame, roi);
+    const auto res = perception::ocr_roi(ctx.ocr, frame, roi, options);
     if (res.ok()) return res.value;
     // 兼容既有离线小图单测（如 320x224 切片配合 1280x720 mapper）：钳位越界时沿用原 L3 透传契约。
     const Rect clamped = roi.clamped(frame.width(), frame.height());
-    return clamped.empty() ? ctx.ocr->recognize(frame, clamped) : std::vector<OcrHit>{};
+    return clamped.empty() ? ctx.ocr->recognize(frame, clamped, options) : std::vector<OcrHit>{};
+}
+
+inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
+    return ocr_roi(ctx, frame, roi, OcrOptions{});
 }
 
 inline std::optional<OcrHit> find_ocr_button_label(const std::vector<OcrHit>& hits,

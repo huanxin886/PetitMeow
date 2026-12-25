@@ -325,17 +325,25 @@ std::optional<int> MobileCookingVision::read_batch_quantity(
     if (!bubble.has_value() || !bubble->readable || bubble->inner_ocr_box.empty()) {
         return std::nullopt;
     }
-    const auto hits = ocr->recognize(frame, bubble->inner_ocr_box);
-    for (const auto& h : hits) {
-        if (const auto parsed = parse_quantity_bubble_ocr_text(h.text); parsed.has_value()) {
-            return parsed;
+    auto parse_bubble_hits = [](const std::vector<OcrHit>& hits) -> std::optional<int> {
+        for (const auto& h : hits) {
+            if (const auto parsed = parse_quantity_bubble_ocr_text(h.text); parsed.has_value()) {
+                return parsed;
+            }
         }
+        std::string joined;
+        for (const auto& h : hits) {
+            joined += h.text;
+        }
+        return parse_quantity_bubble_ocr_text(joined);
+    };
+    // 紧致内缩气泡单行数字：优先 only_rec=true 跳过 DBNet 检测，未解析出合法份数时自动回退 det+rec 保零退化。
+    if (const auto fast = parse_bubble_hits(
+            ocr->recognize(frame, bubble->inner_ocr_box, OcrOptions{.only_rec = true}));
+        fast.has_value()) {
+        return fast;
     }
-    std::string joined;
-    for (const auto& h : hits) {
-        joined += h.text;
-    }
-    return parse_quantity_bubble_ocr_text(joined);
+    return parse_bubble_hits(ocr->recognize(frame, bubble->inner_ocr_box));
 }
 
 MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(

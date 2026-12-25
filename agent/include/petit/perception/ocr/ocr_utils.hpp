@@ -24,6 +24,14 @@ concept OcrProviderLike = requires(T& provider, const ImageView& frame, const Re
     { provider.recognize(frame, roi) } -> std::convertible_to<std::vector<OcrHit>>;
 };
 
+// 支持携带 OcrOptions（如 only_rec / model）的扩展 OCR 提供者约束。
+template <typename T>
+concept OcrOptionsProviderLike =
+    OcrProviderLike<T> &&
+    requires(T& provider, const ImageView& frame, const Rect& roi, const OcrOptions& options) {
+        { provider.recognize(frame, roi, options) } -> std::convertible_to<std::vector<OcrHit>>;
+    };
+
 // 兼容 FramePerception 等单帧 OCR 缓存的轻量概念约束，避免头文件循环依赖。
 template <typename Cache, typename Provider>
 concept OcrCacheLike =
@@ -174,6 +182,48 @@ template <OcrProviderLike Provider>
             "ocr_roi: roi is out of frame bounds");
     }
     return Result<std::vector<OcrHit>>::success(ocr.recognize(frame, clamped));
+}
+
+template <OcrProviderLike Provider>
+[[nodiscard]] inline Result<std::vector<OcrHit>> ocr_roi(Provider& ocr,
+                                                         const ImageView& frame,
+                                                         const Rect& roi,
+                                                         const OcrOptions& options) {
+    if (frame.empty()) {
+        return Result<std::vector<OcrHit>>::failure(
+            ErrorCode::PerceptionEmptyFrame,
+            "ocr_roi: frame is empty");
+    }
+    if (roi.empty()) {
+        return Result<std::vector<OcrHit>>::failure(
+            ErrorCode::PerceptionOcrFailed,
+            "ocr_roi: roi is empty");
+    }
+    const Rect clamped = roi.clamped(frame.width(), frame.height());
+    if (clamped.empty()) {
+        return Result<std::vector<OcrHit>>::failure(
+            ErrorCode::PerceptionOcrFailed,
+            "ocr_roi: roi is out of frame bounds");
+    }
+    if constexpr (OcrOptionsProviderLike<Provider>) {
+        return Result<std::vector<OcrHit>>::success(ocr.recognize(frame, clamped, options));
+    } else {
+        (void)options;
+        return Result<std::vector<OcrHit>>::success(ocr.recognize(frame, clamped));
+    }
+}
+
+template <OcrProviderLike Provider>
+[[nodiscard]] inline Result<std::vector<OcrHit>> ocr_roi(Provider* ocr,
+                                                         const ImageView& frame,
+                                                         const Rect& roi,
+                                                         const OcrOptions& options) {
+    if (ocr == nullptr) {
+        return Result<std::vector<OcrHit>>::failure(
+            ErrorCode::EnvRuntimeUnavailable,
+            "ocr_roi: ocr provider is null");
+    }
+    return ocr_roi(*ocr, frame, roi, options);
 }
 
 template <OcrProviderLike Provider>
