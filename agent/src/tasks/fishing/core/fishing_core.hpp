@@ -147,6 +147,8 @@ struct WaitBiteOptions {
     double calm_baseline_delay_s = 0.20;
     bool calm_baseline_delay_explicit = false;
     int cast_number = 0;
+    // #1518 可选安全帧被动观察回调（例如鱼塘白名单拜访申请检查）；返回 true 表示已点击，需跳过本帧重新抓帧。
+    std::function<bool(const ImageView&)> passive_frame_poll;
 };
 struct WaitBiteResult {
     WaitBiteOutcome outcome = WaitBiteOutcome::Timeout;
@@ -180,6 +182,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx, const PatrolFishingConfi
                                       bool strict_pond_result = false, bool already_bitten = false,
                                       bool allow_visual_toast_fallback = false, double max_post_wait_s = 1.20,
                                       bool fast_bite = false,
-                                      const ImageView& pre_calm_button_baseline = {});
+                                      const ImageView& pre_calm_button_baseline = {},
+                                      std::function<bool(const ImageView&)> passive_frame_poll = {});
 
 } // namespace petit::fishing_core

@@ -363,6 +363,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/pond/pond_inner_bank_mask.cpp
     src/tasks/fishing/pond/pond_inner_bank_geom.cpp
     src/tasks/fishing/pond/pond_inner_bank_route.cpp
+    src/tasks/fishing/pond/pond_patrol_jump.cpp
     src/tasks/fishing/fixed_fishing_helper.cpp
     src/tasks/fishing/bite_detector.cpp
     src/tasks/fishing/reel_background.cpp

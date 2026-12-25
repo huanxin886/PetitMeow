@@ -368,6 +368,40 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         bypass_step_active || water_edge_nudged || (ahead_fish_slowdown_ticks > 0);
     const double sprint_heading_err_deg =
         std::remainder(move_step.heading - kHeadingForward, 2.0 * std::numbers::pi) * (180.0 / std::numbers::pi);
+    // #1630：白线直道前进时若出现黄色跳跃提示（或持续提示满足 2.5s 有限补跳），先于推进尝试翻越台地。
+    if (patrol_jump.enabled && ts.jump_prompt_ready && !guiding_back && !bypass_step_active &&
+        move_step.status == RouteStatus::Follow) {
+        constexpr double kRadToDeg = 180.0 / std::numbers::pi;
+        const double jump_now_s = ctx.clock->now_s();
+        const double preview_err_deg =
+            move_step.preview_xy.has_value()
+                ? (std::remainder(
+                       std::atan2(static_cast<double>(move_step.preview_xy->y - move_step.feet.y),
+                                  static_cast<double>(move_step.preview_xy->x - move_step.feet.x)) -
+                           kHeadingForward,
+                       2.0 * std::numbers::pi) *
+                   kRadToDeg)
+                : sprint_heading_err_deg;
+        const bool after_pause =
+            (last_patrol_step_s > -1e8) && ((jump_now_s - last_patrol_step_s) > kPondJumpAdvanceFreshWindowS);
+        PondJumpRouteQuery jq{};
+        jq.status = move_step.status;
+        jq.pivoting = pivot_turn_active;
+        jq.at_corner = false;
+        jq.corner_deferred = (corner_turn_defer_ticks > 0);
+        jq.guiding_back = guiding_back;
+        jq.bypass_active = bypass_step_active;
+        jq.lost_frames = route_lost_frames;
+        jq.last_seen_straight = last_seen_straight;
+        jq.after_pause = after_pause;
+        jq.heading_err_deg = sprint_heading_err_deg;
+        jq.preview_err_deg = preview_err_deg;
+        jq.upcoming_corner = upcoming_corner;
+        jq.has_fish_candidate = (ahead_fish_slowdown_ticks > 0);
+        if (patrol_jump.can_jump_on_route(jq) && execute_patrol_jump_step()) {
+            return PondFlow::ContinueTick;
+        }
+    }
     const double sprint_now_s = ctx.clock->now_s();
     const bool in_corner_cooldown_sprint = corner_gate.in_cooldown(sprint_now_s);
     // 直岸安全疾跑：在 !move_step.bend / !upcoming_corner / 非拐角冷却 / 无前方近岸预警鱼的严格前提下，
@@ -566,6 +600,16 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
     }
     heading = move_step.heading;
     moved = true;
+    const double step_done_s = ctx.clock->now_s();
+    last_patrol_step_s = step_done_s;
+    const bool step_was_straight =
+        !guiding_back && !bypass_step_active && move_step.status == RouteStatus::Follow &&
+        !move_step.bend && !upcoming_corner &&
+        std::abs(sprint_heading_err_deg) <= kPondJumpMaxStraightHeadingDeg;
+    last_seen_straight = step_was_straight;
+    if (patrol_jump.enabled && patrol_jump.consumed && step_was_straight && ahead_fish_slowdown_ticks == 0) {
+        patrol_jump.mark_straight_advance(step_done_s);
+    }
     if (!guiding_back && !bypass_step_active && move_step.status == RouteStatus::Follow) {
         ++running_mode_lap_move_steps;
         maybe_count_running_lap();

@@ -88,6 +88,23 @@ std::optional<IncomingCallHit> detect_incoming_call_popup(const ImageView& frame
                                                           const CoordMapper& mapper);
 std::optional<IncomingCallHit> detect_incoming_call_popup(const ImageView& frame_bgr);
 
+// #1518 右上角好友「拜访星球申请」胶囊视觉检测结果（全图物理像素坐标，纯 L1 零 OCR）。
+struct VisitRequestHit {
+    Rect capsule_box{};
+    Point accept_point{};   // 右侧金色同意圆钮中心
+    Point decline_point{};  // 左侧灰色拒绝圆钮中心
+    Rect nickname_box{};    // 顶部申请人昵称裁切框
+};
+
+// #1518 零 OCR 极速视觉预检右上角好友「拜访星球申请」奶油胶囊（720p/1080p 自适应实测按钮直径，拒绝友邻来电）。
+std::optional<VisitRequestHit> detect_visit_request(const ImageView& frame_bgr) noexcept;
+
+// #1518 拜访申请白名单规范化与精确匹配（仅按全角「；」或半角「;」分隔，忽略大小写与空白，禁止子串匹配）。
+std::string normalize_visit_nickname(std::string_view raw);
+std::vector<std::string> parse_visit_whitelist(std::string_view raw);
+bool has_visit_whitelist(std::string_view raw);
+bool match_visit_whitelist(std::string_view nickname, std::string_view whitelist);
+
 struct FriendSummaryHit {
     Point close_pt{};      // 映射回原图物理像素的右上角关闭 X 中心
     Point close_pt_720{};  // 归一化 1280x720 坐标

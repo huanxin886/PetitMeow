@@ -300,6 +300,12 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             out.early_frame = std::move(cap.value);
             return finish(WaitBiteOutcome::EarlyDialogue);
         }
+        // #1518 安全点（等咬钩期间未按住抛竿/收线）：先于友邻来电检查被动拜访申请观察器，命中点击后直接换新帧继续。
+        if (opts.passive_frame_poll && opts.passive_frame_poll(fv)) {
+            if (ctx.should_stop()) return finish(WaitBiteOutcome::Stopped);
+            idle_streak = 0;
+            continue;
+        }
         if (opts.check_stamina_hot && (now_t - last_stamina_check_t) >= 0.45) {
             // 热循环内仅跑 <0.5ms 的低体力颜色检测，严禁高频全区 OCR 拖慢咬钩帧率。
             last_stamina_check_t = now_t;
@@ -381,7 +387,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       bool allow_visual_toast_fallback,
                                       double max_post_wait_s,
                                       bool fast_bite,
-                                      const ImageView& pre_calm_button_baseline) {
+                                      const ImageView& pre_calm_button_baseline,
+                                      std::function<bool(const ImageView&)> passive_frame_poll) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -414,6 +421,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         wopts.fast_bite = fast_bite;
         wopts.calm_baseline_delay_s = fishing_prof->bite_detect.patrol_calm_baseline_delay_s;
         wopts.calm_baseline_delay_explicit = true;
+        wopts.passive_frame_poll = passive_frame_poll;
         WaitBiteResult wr = wait_for_bite_30hz(ctx, wopts, last_call_check_t);
         bite_wait_s = wr.wait_s;
         calm_button_baseline = std::move(wr.calm_button_baseline);
@@ -610,6 +618,16 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         return CastReelOutcome::Miss;
     }
 
+    // #1518 收线松指后、渔获结算前安全抓帧点：避免结算 OCR 吃掉拜访申请弹窗剩余存活时间。
+    if (passive_frame_poll && !ctx.should_stop() && (!strict_pond_result || can_start_pond())) {
+        if (auto settle_probe = ctx.frames->capture(); settle_probe.ok() && !settle_probe.value.empty()) {
+            (void)passive_frame_poll(settle_probe.value.view());
+            if (ctx.should_stop() || (strict_pond_result && !can_start_pond())) {
+                return CastReelOutcome::Stopped;
+            }
+        }
+    }
+
     detail::SettleReelOptions sopts{};
     sopts.ocr_catch_name = cfg.ocr_catch_name;
     sopts.radiant_screenshot = cfg.radiant_screenshot.enabled;
@@ -696,7 +714,8 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                bool allow_visual_toast_fallback,
                                                double max_post_wait_s,
                                                bool fast_bite,
-                                               const ImageView& pre_calm_button_baseline) {
+                                               const ImageView& pre_calm_button_baseline,
+                                               std::function<bool(const ImageView&)> passive_frame_poll) {
     fishing_core::PatrolSessionStats stats{
         "PetitInlandLakeFishing", "pond", session_id, session_start_s,
         escaped, result.bite_timeouts, result.reel_timeouts,
@@ -704,7 +723,8 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
     const auto outcome = fishing_core::run_one_bite_and_reel(
         ctx, cfg, illuminant, result, last_call_check_s,
         nullptr, deadline, bobber, &stats, gold, true, already_bitten,
-        allow_visual_toast_fallback, max_post_wait_s, fast_bite, pre_calm_button_baseline);
+        allow_visual_toast_fallback, max_post_wait_s, fast_bite, pre_calm_button_baseline,
+        std::move(passive_frame_poll));
     escaped = stats.escaped;
     timeouts = stats.timeouts();
     switch (outcome) {

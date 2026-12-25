@@ -168,6 +168,11 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
     maybe_hot_reload_tuning(/*force=*/true);
     stall_watchdog.init(start_s, 0, 0);
     popup_state.last_call_check_s = start_s;
+    visit_whitelist_enabled = cfg.auto_accept_visit && has_visit_whitelist(cfg.visit_whitelist);
+    patrol_jump.enabled = is_pond_patrol_jump_enabled(cfg, inner_bank_enabled, water_edge_enabled);
+    if (patrol_jump.enabled) {
+        detail::emit_info(ctx, "已启用巡逻自动跳跃（实验性，仅白线寻路生效）。");
+    }
     fp_state.configure_scheduler(cfg.fishing.footprints_schedule, start_s);
 }
 
@@ -534,6 +539,10 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
     if (nr.recovered()) {
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
+        if (patrol_jump.enabled) {
+            ++patrol_jump_gen;
+            patrol_jump.interrupt();
+        }
         ui_blocked_frames = 0;
         route_lost_frames = 0;
         dead_end_ticks = 0;
@@ -549,6 +558,33 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
     if (nr.is_fatal()) pond_network_fatal = true;
     fail(nr.error_code.empty() ? "network_fatal" : nr.error_code, nr.message);
     return -1;
+}
+
+bool PondPatrolSession::poll_visit_request_passive(const ImageView& fv) {
+    if (!visit_whitelist_enabled || fv.empty() || ctx.should_stop()) {
+        return false;
+    }
+    return detail::handle_pond_visit_request(
+               ctx, fv, popup_state.visit_request,
+               cfg.auto_accept_visit, cfg.visit_whitelist) == detail::PondVisitRequestStatus::Clicked;
+}
+
+bool PondPatrolSession::execute_patrol_jump_step() {
+    if (!patrol_jump.execute_jump_forward(ctx, stick, kHeadingForward)) {
+        return false;
+    }
+    route_lost_frames = 0;
+    dead_end_ticks = 0;
+    canopy_missing_ticks = 0;
+    clear_stale_turn_state();
+    corner_gate.burst_steps = 0;
+    corner_gate.burst_deg = 0.0;
+    corner_turn_defer_ticks = 0;
+    fail_skip_zone.clear();
+    skip_zone_walk_steps = 0;
+    clear_motion_anchor();
+    last_seen_straight = false;
+    return true;
 }
 
 void PondPatrolSession::emit_startup_route_diag(const detail::PondSceneSegment& scene, std::string_view status_name) {

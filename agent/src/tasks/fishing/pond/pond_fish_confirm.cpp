@@ -311,6 +311,9 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
             cf_changed = route_frame_changed(frame, confirm.value.view());
         }
         auto cf = confirm.value.view();
+        // #1518 安全抓帧点（摇杆已松开且尚未长按抛竿）：检查右上角白名单好友拜访星球申请。
+        (void)poll_visit_request_passive(cf);
+        if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
         const bool fast_still_direct =
             cfg.route_material == "white_line" &&
             is_v037_or_newer(cfg.fishing.cast_strategy) &&
@@ -424,6 +427,8 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                     }
                     if (confirm2.ok() && frame_geometry_ok(ctx, confirm2.value.view(), geometry, safe)) {
                         const auto cf2 = confirm2.value.view();
+                        (void)poll_visit_request_passive(cf2);
+                        if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
                         cf2_changed = route_frame_changed(cf, cf2);
                         if (cf2_changed && ctx.hud_probe->is_rod_equipped(cf2, *ctx.mapper)) {
                             cf2_ran = true;

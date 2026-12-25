@@ -1414,6 +1414,53 @@ PETIT_TEST(PullFishCelebrationNoSpoolIgnoresRedLine_CombatSpoolRedLineSetsNearTe
     }
 }
 
+PETIT_TEST(Pr1518WaitForBitePollsPassiveVisitWatcherAndContinuesFresh) {
+    CoordMapper mapper(1280, 720);
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    LambdaHudProbe hud([]() { return false; });
+    BiteDetector bite;
+    bite.set_template(make_test_bite_icon());
+
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(120, 145, 95);
+    Image with_bite = calm.clone();
+    draw_bite_yellow_hook_icon(with_bite, mapper);
+
+    int frame_idx = 0;
+    LambdaFrames frames([&](int) {
+        ++frame_idx;
+        return (frame_idx >= 2) ? with_bite.clone() : calm.clone();
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+
+    int watcher_calls = 0;
+    fishing_core::WaitBiteOptions wopts{};
+    wopts.timeout_s = 5.0;
+    wopts.deadline_s = 200.0;
+    wopts.strict_pond_result = true;
+    wopts.passive_frame_poll = [&](const ImageView&) {
+        ++watcher_calls;
+        // 首帧模拟点击同意拜访申请（返回 true -> 立即换下一帧再检咬钩）。
+        return watcher_calls == 1;
+    };
+
+    double last_call_t = 0.0;
+    const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call_t);
+    EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+    EXPECT_EQ(watcher_calls, 1);
+    EXPECT_EQ(frames.count(), 2);
+}
+
 } // namespace
 
 int main() {

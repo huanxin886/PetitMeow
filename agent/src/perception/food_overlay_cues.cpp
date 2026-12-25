@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/intl_lexicon.hpp"
 #include "petit/zh_text.hpp"
 
@@ -459,6 +461,288 @@ std::optional<std::string_view> blocking_popup_cue(const ImageView& frame_bgr,
 
 bool has_blocking_popup_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     return blocking_popup_cue(frame_bgr, mapper).has_value();
+}
+
+std::optional<VisitRequestHit> detect_visit_request(const ImageView& frame_bgr) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return std::nullopt;
+    }
+    const int width = frame_bgr.width();
+    const int height = frame_bgr.height();
+    if (height < 120 || width < 160) {
+        return std::nullopt;
+    }
+    try {
+        const int x0 = static_cast<int>(static_cast<double>(width) * 0.58);
+        const int y0 = static_cast<int>(static_cast<double>(height) * 0.08);
+        const int y1 = std::min(height, static_cast<int>(static_cast<double>(height) * 0.45));
+        const int rw = width - x0;
+        const int rh = y1 - y0;
+        if (rw < 8 || rh < 8) {
+            return std::nullopt;
+        }
+
+        const int sc = frame_bgr.channels();
+        Image gold_mask(rw, rh, 1, 0);
+        Image grey_mask(rw, rh, 1, 0);
+        for (int dy = 0; dy < rh; ++dy) {
+            const std::uint8_t* src = frame_bgr.row(y0 + dy);
+            std::uint8_t* g_row = gold_mask.row(dy);
+            std::uint8_t* x_row = grey_mask.row(dy);
+            for (int dx = 0; dx < rw; ++dx) {
+                const std::uint8_t* p = src + (x0 + dx) * sc;
+                std::uint8_t hh = 0;
+                std::uint8_t ss = 0;
+                std::uint8_t vv = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+                if (hh >= 15u && hh <= 40u && ss >= 80u && vv >= 150u) {
+                    g_row[dx] = 255u;
+                }
+                if (ss <= 48u && vv >= 110u && vv <= 225u) {
+                    x_row[dx] = 255u;
+                }
+            }
+        }
+
+        struct DiskCand {
+            int cx = 0;
+            int cy = 0;
+            int w = 0;
+            int h = 0;
+            int area = 0;
+        };
+        const double fw = static_cast<double>(width);
+        const double fh = static_cast<double>(height);
+        const double frame_area = fw * fh;
+
+        auto collect_disks = [&](const Image& mask) -> std::vector<DiskCand> {
+            const common::GrayView gv{mask.data(), mask.width(), mask.height(), mask.width()};
+            const auto comps = common::find_connected_components(gv, common::Connectivity::Eight);
+            std::vector<DiskCand> disks;
+            for (const auto& c : comps) {
+                if (static_cast<double>(c.h) < 0.045 * fh || static_cast<double>(c.h) > 0.13 * fh) {
+                    continue;
+                }
+                if (static_cast<double>(c.w) < 0.55 * static_cast<double>(c.h) ||
+                    static_cast<double>(c.w) > 1.5 * static_cast<double>(c.h)) {
+                    continue;
+                }
+                if (static_cast<double>(c.area) < 0.0006 * frame_area ||
+                    static_cast<double>(c.area) > 0.015 * frame_area) {
+                    continue;
+                }
+                const double fill =
+                    static_cast<double>(c.area) / static_cast<double>(std::max(1, c.w * c.h));
+                if (fill < 0.45 || fill > 0.96) {
+                    continue;
+                }
+                DiskCand d{};
+                d.cx = static_cast<int>(std::lround(c.cx)) + x0;
+                d.cy = static_cast<int>(std::lround(c.cy)) + y0;
+                d.w = c.w;
+                d.h = c.h;
+                d.area = c.area;
+                disks.push_back(d);
+            }
+            return disks;
+        };
+
+        const auto gold_disks = collect_disks(gold_mask);
+        if (gold_disks.empty()) {
+            return std::nullopt;
+        }
+        const auto grey_disks = collect_disks(grey_mask);
+        if (grey_disks.empty()) {
+            return std::nullopt;
+        }
+
+        auto has_cream_backdrop = [&](const DiskCand& grey, const DiskCand& gold,
+                                      double diameter, double gap) -> bool {
+            const double cy = 0.5 * static_cast<double>(grey.cy + gold.cy);
+            const int bx0 = std::max(0, static_cast<int>(std::floor(static_cast<double>(grey.cx) - 1.5 * gap)));
+            const int bx1 = std::min(width, static_cast<int>(std::floor(static_cast<double>(gold.cx) + 0.5 * diameter)));
+            const int by0 = std::max(0, static_cast<int>(std::floor(cy - 0.85 * diameter)));
+            const int by1 = std::max(by0 + 1, static_cast<int>(std::floor(cy - 0.58 * diameter)));
+            if (bx1 - bx0 < 4 || by1 - by0 < 2) {
+                return false;
+            }
+            const int clamped_y1 = std::min(height, by1);
+            if (clamped_y1 <= by0) {
+                return false;
+            }
+            int hits = 0;
+            const int total = (bx1 - bx0) * (clamped_y1 - by0);
+            for (int y = by0; y < clamped_y1; ++y) {
+                const std::uint8_t* row = frame_bgr.row(y);
+                for (int x = bx0; x < bx1; ++x) {
+                    const std::uint8_t* p = row + x * sc;
+                    std::uint8_t hh = 0;
+                    std::uint8_t ss = 0;
+                    std::uint8_t vv = 0;
+                    bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+                    if (hh >= 20u && hh <= 42u && ss <= 65u && vv >= 190u) {
+                        ++hits;
+                    }
+                }
+            }
+            return total > 0 && (static_cast<double>(hits) / static_cast<double>(total)) >= 0.75;
+        };
+
+        for (const auto& gold : gold_disks) {
+            for (const auto& grey : grey_disks) {
+                if (grey.cx >= gold.cx) {
+                    continue;
+                }
+                const double diameter = static_cast<double>(std::max(gold.h, grey.h));
+                const double gap = static_cast<double>(gold.cx - grey.cx);
+                if (std::abs(gold.cy - grey.cy) > 0.18 * diameter) {
+                    continue;
+                }
+                if (gap < 0.75 * diameter || gap > 1.85 * diameter) {
+                    continue;
+                }
+                if (std::abs(gold.h - grey.h) > 0.25 * diameter) {
+                    continue;
+                }
+                if (!has_cream_backdrop(grey, gold, diameter, gap)) {
+                    continue;
+                }
+                const double disk_width = 0.5 * static_cast<double>(gold.w + grey.w);
+                const double center_y = 0.5 * static_cast<double>(gold.cy + grey.cy);
+                const int box_left =
+                    static_cast<int>(std::lround(static_cast<double>(grey.cx) - 3.6 * disk_width));
+                const int box_right = static_cast<int>(
+                    std::lround(static_cast<double>(grey.cx) - static_cast<double>(grey.w) * 0.5 - 4.0));
+                const int box_top = static_cast<int>(std::lround(center_y - 0.53 * diameter));
+                const int box_height = static_cast<int>(std::lround(0.37 * diameter));
+                if (box_right - box_left < 4 || box_height < 4) {
+                    continue;
+                }
+                const int cap_left = std::clamp(
+                    static_cast<int>(std::lround(static_cast<double>(grey.cx) - 3.6 * disk_width)),
+                    0, width - 1);
+                const int cap_top = std::clamp(
+                    static_cast<int>(std::lround(center_y - 0.88 * diameter)),
+                    0, height - 1);
+                const int cap_bottom = std::clamp(
+                    static_cast<int>(std::lround(center_y + 0.88 * diameter)),
+                    cap_top + 1, height);
+
+                VisitRequestHit hit{};
+                hit.capsule_box = Rect{cap_left, cap_top, width - cap_left, cap_bottom - cap_top};
+                hit.accept_point = Point{gold.cx, gold.cy};
+                hit.decline_point = Point{grey.cx, grey.cy};
+                hit.nickname_box = Rect{box_left, box_top, box_right - box_left, box_height};
+                return hit;
+            }
+        }
+    } catch (...) {
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::string normalize_visit_nickname(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        // 剔除 ASCII 空白字符。
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') {
+            ++i;
+            continue;
+        }
+        // 剔除 UTF-8 NBSP (U+00A0: C2 A0)。
+        if (c == 0xC2u && i + 1 < raw.size() && static_cast<unsigned char>(raw[i + 1]) == 0xA0u) {
+            i += 2;
+            continue;
+        }
+        // 剔除 UTF-8 全角空格 (U+3000: E3 80 80)。
+        if (c == 0xE3u && i + 2 < raw.size() &&
+            static_cast<unsigned char>(raw[i + 1]) == 0x80u &&
+            static_cast<unsigned char>(raw[i + 2]) == 0x80u) {
+            i += 3;
+            continue;
+        }
+        // 折算 UTF-8 全角 ASCII (U+FF01..U+FF5E -> U+0021..U+007E，对齐 NFKC)。
+        if (c == 0xEFu && i + 2 < raw.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(raw[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(raw[i + 2]);
+            int ascii = -1;
+            if (b1 == 0xBCu && b2 >= 0x81u && b2 <= 0xBFu) {
+                ascii = static_cast<int>(b2) - 0x60;  // 0x81 -> 0x21 ('!')
+            } else if (b1 == 0xBDu && b2 >= 0x80u && b2 <= 0x9Eu) {
+                ascii = static_cast<int>(b2) - 0x20;  // 0x80 -> 0x60 ('`')
+            }
+            if (ascii >= 0x21 && ascii <= 0x7E) {
+                if (ascii >= 'A' && ascii <= 'Z') {
+                    ascii = ascii - 'A' + 'a';
+                }
+                out.push_back(static_cast<char>(ascii));
+                i += 3;
+                continue;
+            }
+        }
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+            ++i;
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+        ++i;
+    }
+    return out;
+}
+
+std::vector<std::string> parse_visit_whitelist(std::string_view raw) {
+    std::vector<std::string> out;
+    std::unordered_set<std::string> seen;
+    std::size_t token_start = 0;
+
+    auto flush = [&](std::size_t end_pos) {
+        if (end_pos <= token_start) {
+            return;
+        }
+        std::string cleaned = normalize_visit_nickname(raw.substr(token_start, end_pos - token_start));
+        if (!cleaned.empty() && seen.insert(cleaned).second) {
+            out.push_back(std::move(cleaned));
+        }
+    };
+
+    for (std::size_t i = 0; i < raw.size();) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == ';') {
+            flush(i);
+            ++i;
+            token_start = i;
+            continue;
+        }
+        // UTF-8 全角分号「；」(U+FF1B: EF BC 9B)。
+        if (c == 0xEFu && i + 2 < raw.size() &&
+            static_cast<unsigned char>(raw[i + 1]) == 0xBCu &&
+            static_cast<unsigned char>(raw[i + 2]) == 0x9Bu) {
+            flush(i);
+            i += 3;
+            token_start = i;
+            continue;
+        }
+        ++i;
+    }
+    flush(raw.size());
+    return out;
+}
+
+bool has_visit_whitelist(std::string_view raw) {
+    return !parse_visit_whitelist(raw).empty();
+}
+
+bool match_visit_whitelist(std::string_view nickname, std::string_view whitelist) {
+    const std::string normalized = normalize_visit_nickname(nickname);
+    if (normalized.empty()) {
+        return false;
+    }
+    const auto tokens = parse_visit_whitelist(whitelist);
+    return std::find(tokens.begin(), tokens.end(), normalized) != tokens.end();
 }
 
 } // namespace petit

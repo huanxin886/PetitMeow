@@ -25,6 +25,28 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     prepare_frame_scene_and_watch(ts);
     ts.cur_scale = ctx.mapper->scale();
     ts.cur_feet = route_feet(*ctx.mapper);
+    // #1630：台地跳跃后处于落地接续窗内时，压制抛竿、转向与整点杂项，连续 2 帧对齐前方白线或 2.5s 超时再恢复常规流程。
+    if (patrol_jump.enabled && patrol_jump.recovering) {
+        constexpr double kRadToDeg = 180.0 / std::numbers::pi;
+        const double bearing_deg =
+            (route.status == RouteStatus::Follow)
+                ? (common::wrap_rad_pi(route.angle - kHeadingForward) * kRadToDeg)
+                : 180.0;
+        const auto landing = patrol_jump.evaluate_landing(
+            route.status == RouteStatus::Follow,
+            route.status == RouteStatus::End,
+            bearing_deg,
+            ctx.clock->now_s());
+        if (landing == PondJumpLandingStatus::Waiting) {
+            ctx.clock->sleep_s(kPondJumpPollTickS);
+            return PondFlow::ContinueTick;
+        }
+        if (landing == PondJumpLandingStatus::Rejoined) {
+            detail::emit_info(ctx, "跳跃后已重新识别前方白线，继续巡逻。");
+        } else if (landing == PondJumpLandingStatus::TimedOut) {
+            detail::emit_info(ctx, "跳跃后未能接续白线，恢复原有路线处理。");
+        }
+    }
     const double cur_feet_x_720 = static_cast<double>(cur_feet.x) / std::max(0.25, cur_scale);
     const double cur_feet_y_720 = static_cast<double>(cur_feet.y) / std::max(0.25, cur_scale);
     // 开局首次见到水体时，按水体位于视角左半屏（-1）还是右半屏（+1）永久锁定固定保水侧，

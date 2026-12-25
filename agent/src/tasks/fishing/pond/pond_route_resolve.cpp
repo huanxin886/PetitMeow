@@ -97,6 +97,27 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         dead_end_ticks = 0;
         canopy_missing_ticks = 0;
     } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+        // #1630：失线或到达台地边缘终点时清除残留拐角暂缓状态，支持转弯后直接起跳翻越台地。
+        corner_turn_defer_ticks = 0;
+        if (patrol_jump.enabled && ts.jump_prompt_ready && !guiding_back) {
+            const double now_jump_s = ctx.clock->now_s();
+            const bool after_pause =
+                (last_patrol_step_s > -1e8) && ((now_jump_s - last_patrol_step_s) > kPondJumpAdvanceFreshWindowS);
+            PondJumpRouteQuery jq{};
+            jq.status = route.status;
+            jq.pivoting = pivot_turn_active;
+            jq.at_corner = false;
+            jq.corner_deferred = false;
+            jq.guiding_back = guiding_back;
+            jq.bypass_active = bypass_step_active;
+            jq.lost_frames = route_lost_frames;
+            jq.last_seen_straight = last_seen_straight;
+            jq.after_pause = after_pause;
+            jq.has_fish_candidate = (ahead_fish_slowdown_ticks > 0);
+            if (patrol_jump.can_jump_on_route(jq) && execute_patrol_jump_step()) {
+                return PondFlow::ContinueTick;
+            }
+        }
         if (missing_line_guard.observe_missing()) {
             pivot_turn_active = false;
             pivot_lock.reset();

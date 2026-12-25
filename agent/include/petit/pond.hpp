@@ -87,6 +87,8 @@ struct PondFishingConfig {
     std::string custom_hsv;
     bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±28° 直道航向门控防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
+    bool auto_accept_visit = false;          // #1518 鱼塘巡逻安全时机自动通过白名单好友的拜访星球申请（默认关闭，纯触控）
+    std::string visit_whitelist;             // #1518 拜访申请白名单完整好友昵称（仅以全角「；」或半角「;」分隔）
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
     std::int64_t now_epoch_sec_override = 0; // 仅离线单测注入，0 使用系统当前时间
@@ -208,6 +210,45 @@ struct PondPivotLockState {
 // #547 模糊月卡/季卡遮挡判定：工具栏尚在模糊背景可见（is_idle_hud）但右下钓竿图标消失（!is_rod_equipped）。
 bool is_blurred_rod_occluded(IHudProbe& hud, const ImageView& frame, const CoordMapper& mapper);
 
+// #1518 拜访星球申请纯触控双帧确认与防重锁存常量/状态。
+inline constexpr double kPondVisitRequestCheckIntervalS = 1.0;
+inline constexpr double kPondVisitRequestConfirmWindowS = 3.0;
+inline constexpr double kPondVisitRequestClickCooldownS = 1.5;
+inline constexpr double kPondVisitRequestPostClickDelayS = 0.45;
+inline constexpr double kPondVisitRequestOcrMinScore = 0.85;
+
+struct PondVisitRequestState {
+    double last_check_at_s = -1e9;
+    std::string pending_nickname;
+    double seen_at_s = -1e9;
+    double last_click_at_s = -1e9;
+    std::string clicked_nickname;
+};
+
+enum class PondVisitRequestStatus {
+    None,
+    Ignored,
+    Pending,
+    Latched,
+    Clicked,
+    Stopped,
+};
+
+// #1518 识别并规范化拜访申请胶囊中的好友昵称（置信度不足或为空返回空串，严禁输出明文昵称到日志）。
+std::string read_pond_visit_request_nickname(TaskContext& ctx,
+                                             const ImageView& frame,
+                                             const VisitRequestHit& hit);
+
+// #1518 在非瞄准/非收线的安全抓帧时机检测并纯触控同意白名单好友的拜访星球申请。
+PondVisitRequestStatus handle_pond_visit_request(
+    TaskContext& ctx,
+    const ImageView& frame,
+    PondVisitRequestState& state,
+    bool auto_accept_visit,
+    std::string_view visit_whitelist,
+    const std::function<void()>& before_click = {},
+    std::optional<double> now_override_s = std::nullopt);
+
 struct PondPopupGuardState {
     int consecutive_skip_ticks = 0;
     int dialogue_recovery_failures = 0;
@@ -218,6 +259,7 @@ struct PondPopupGuardState {
     double last_call_check_s = -1e9;
     double next_popup_check_at = -1e9;
     std::uint64_t frame_seq = 0;
+    PondVisitRequestState visit_request{};
     PhotoModeDismissBudget photo_mode_budget{};
     services::OverlayGuard fallback_overlay_guard{};
     services::DialogueService fallback_dialogue_service{};
@@ -238,7 +280,7 @@ enum class PondPopupGuardOutcome {
     Stopped,
 };
 
-// #547 鱼塘巡逻遮挡/月卡/季卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘 M/Esc 依赖）。
+// #547 / #1518 / #1630 鱼塘巡逻遮挡/拜访申请/月卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘依赖）。
 // out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用；
 // overlay_guard / dialogue_service 应传入会话级实例，未传时自动复用 state 内置跨帧实例。
 PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
@@ -248,7 +290,10 @@ PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
                                                 bool allow_blurred_rod_hint = true,
                                                 std::optional<bool>* out_rod_equipped = nullptr,
                                                 services::OverlayGuard* overlay_guard = nullptr,
-                                                services::DialogueService* dialogue_service = nullptr);
+                                                services::DialogueService* dialogue_service = nullptr,
+                                                bool auto_accept_visit = false,
+                                                std::string_view visit_whitelist = {},
+                                                bool jump_recovering_grace = false);
 
 // 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
 // land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。
@@ -295,7 +340,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                bool allow_visual_toast_fallback = false,
                                double max_post_wait_s = 1.20,
                                bool fast_bite = false,
-                               const ImageView& pre_calm_button_baseline = {});
+                               const ImageView& pre_calm_button_baseline = {},
+                               std::function<bool(const ImageView&)> passive_frame_poll = {});
 
 } // namespace detail
 } // namespace petit

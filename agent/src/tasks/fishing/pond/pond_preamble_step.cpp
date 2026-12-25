@@ -54,11 +54,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     ts.main_frame_fresh =
         had_prev_main_frame && route_frame_changed(prev_main_frame.view(), frame);
     prev_main_frame = ts.frame_img.clone();
-    if (cfg.fishing.auto_jump && (ctx.clock->now_s() - last_auto_jump_s) >= 0.55 &&
-        JumpPromptDetector::is_visible(frame, *ctx.mapper)) {
-        (void)stick.tap_slot("jump_button", 0.04);
-        last_auto_jump_s = ctx.clock->now_s();
-    }
+    ts.jump_prompt_ready = false;
     if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/true); rc < 0) {
         return PondFlow::BreakLoop;
     } else if (rc > 0) {
@@ -246,9 +242,12 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
 
     ts.frame_rod_equipped.reset();
     auto& frame_rod_equipped = ts.frame_rod_equipped;
+    const double guard_now_s = ctx.clock->now_s();
+    const bool jump_hud_grace = patrol_jump.in_hud_grace_window(guard_now_s);
     const auto guard_outcome = detail::guard_pond_patrol_overlay(
         ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/rod_seen_once, &frame_rod_equipped,
-        &overlay_guard, &dialogue_service);
+        &overlay_guard, &dialogue_service,
+        cfg.auto_accept_visit, cfg.visit_whitelist, jump_hud_grace);
     if (guard_outcome == detail::PondPopupGuardOutcome::Stopped) {
         return PondFlow::BreakLoop;
     }
@@ -258,6 +257,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         return PondFlow::BreakLoop;
     }
     if (guard_outcome == detail::PondPopupGuardOutcome::Continue) {
+        if (patrol_jump.enabled && !jump_hud_grace) {
+            patrol_jump.interrupt();
+        }
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         reliable_still = 0;
@@ -269,6 +271,17 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     }
 
     if (!is_pre_eat_hud_ready(ctx, frame, false)) {
+        // #1630：起跳落地窗口内无弹窗但 HUD 短暂隐藏时等待恢复，严禁误触收竿或累计遮挡停机。
+        const bool is_map = is_map_overlay_frame(frame);
+        const bool has_call = !is_map && detect_incoming_call_popup(frame, *ctx.mapper).has_value();
+        const bool has_friend = !is_map && !has_call && detect_friend_summary_popup(frame, *ctx.mapper).has_value();
+        const bool has_dlg = !is_map && !has_call && !has_friend &&
+                             ((ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) ||
+                              DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper));
+        if (jump_hud_grace && !is_map && !has_call && !has_friend && !has_dlg) {
+            ctx.clock->sleep_s(kPondJumpPollTickS);
+            return PondFlow::ContinueTick;
+        }
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         reliable_still = 0;
@@ -277,9 +290,6 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         ++ui_blocked_frames;
         // 若因残留活动鱼线/黄钩咬钩图标触发 pre_eat_hud_ready 失败，主动收竿自愈，避免 3 帧内误停整个鱼塘任务；
         // 同帧结果缓存复用，杜绝重复扫描地图/来电/好友总结/咬钩信号。
-        const bool is_map = is_map_overlay_frame(frame);
-        const bool has_call = !is_map && detect_incoming_call_popup(frame, *ctx.mapper).has_value();
-        const bool has_friend = !is_map && !has_call && detect_friend_summary_popup(frame, *ctx.mapper).has_value();
         const bool has_bite = !is_map && !has_call && !has_friend &&
                               ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value();
         const bool active_line_signal =
@@ -314,6 +324,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     }
     ui_blocked_frames = 0;
     if (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
+        if (jump_hud_grace) {
+            ctx.clock->sleep_s(kPondJumpPollTickS);
+            return PondFlow::ContinueTick;
+        }
         release_sprint_hold(TouchReleaseReason::Interact);
         clear_motion_anchor();
         reliable_still = 0;
@@ -339,6 +353,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         return PondFlow::ContinueTick;
     } else {
         non_idle_hud_ticks = 0;
+    }
+    if (patrol_jump.enabled) {
+        ts.jump_prompt_ready = patrol_jump.observe(
+            JumpPromptDetector::is_visible(frame, *ctx.mapper),
+            ctx.clock->now_s(),
+            ctx.should_stop(),
+            patrol_jump_gen);
     }
     maybe_hot_reload_tuning(/*force=*/false);
     return PondFlow::NextStep;

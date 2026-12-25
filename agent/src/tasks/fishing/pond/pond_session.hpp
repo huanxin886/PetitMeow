@@ -34,6 +34,7 @@
 #include "../pond_cast_audit.hpp"
 #include "../pond_cast_gate.hpp"
 #include "pond_inner_bank.hpp"
+#include "pond_patrol_jump.hpp"
 #include "../pond_patrol_guard.hpp"
 #include "../pond_stall_watchdog.hpp"
 #include "../pond_water_edge.hpp"
@@ -212,6 +213,7 @@ struct PondTickState {
     bool canopy_coasting = false;
     bool bypass_step_active = false;
     bool vertex_deferred_this_tick = false;
+    bool jump_prompt_ready = false;
     std::optional<std::vector<FishShadow>> post_catch_pre_candidates;
     // 持杆刹停阶段在同帧全图跑出的原始 fish_det 框（未经旧掩膜裁切过滤），确认步按新鲜 scene/route 过滤复用。
     std::optional<std::vector<FishDetBox>> pre_seg_raw_fish_boxes;
@@ -359,6 +361,11 @@ struct PondPatrolSession {
     PondMissingLineResetGuard missing_line_guard{};
     bool pivot_turn_active = false, pond_startup_fp_checked = false, pond_network_fatal = false;
     int turn_hint_sign = 0, turn_hint_ttl = 0, pond_nav_steps = 0;
+    bool visit_whitelist_enabled = false;
+    bool last_seen_straight = false;
+    double last_patrol_step_s = -1e9;
+    std::uint64_t patrol_jump_gen = 0;
+    PondPatrolJumpState patrol_jump{};
     detail::PondPopupGuardState popup_state{};
     detail::HudFootprintsClaimState fp_state{};
     FishingFunnel funnel{};
@@ -432,6 +439,8 @@ struct PondPatrolSession {
     void apply_camera_yaw_rotation(double yaw_deg);
     bool run_white_line_running_mode();
     int handle_net_boundary(const ImageView& frame, bool require_visual_hint);
+    bool poll_visit_request_passive(const ImageView& fv);
+    bool execute_patrol_jump_step();
     void emit_startup_route_diag(const detail::PondSceneSegment& scene, std::string_view status_name);
 
     PondFlow run_preamble_and_watchdog(PondTickState& ts);

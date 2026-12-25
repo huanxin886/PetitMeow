@@ -363,6 +363,114 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
 
 } // namespace pond_internal
 
+std::string detail::read_pond_visit_request_nickname(TaskContext& ctx,
+                                                     const ImageView& frame,
+                                                     const VisitRequestHit& hit) {
+    if (ctx.ocr == nullptr || frame.empty() || ctx.should_stop()) {
+        return {};
+    }
+    const Rect box = hit.nickname_box.clamped(frame.width(), frame.height());
+    if (box.w < 2 || box.h < 2) {
+        return {};
+    }
+    auto hits = ctx.ocr->recognize(frame, box);
+    if (ctx.should_stop() || hits.empty()) {
+        return {};
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const OcrHit& a, const OcrHit& b) {
+        return a.box.x < b.box.x;
+    });
+    std::string combined;
+    for (const auto& h : hits) {
+        // 置信度护栏（对齐上游 local_ocr >= 0.85）：任一非零置信度过低均视为不可读，严禁模糊放行。
+        if (h.score > 0.0 && h.score < kPondVisitRequestOcrMinScore) {
+            return {};
+        }
+        combined += h.text;
+    }
+    return normalize_visit_nickname(combined);
+}
+
+detail::PondVisitRequestStatus detail::handle_pond_visit_request(
+    TaskContext& ctx,
+    const ImageView& frame,
+    PondVisitRequestState& state,
+    bool auto_accept_visit,
+    std::string_view visit_whitelist,
+    const std::function<void()>& before_click,
+    std::optional<double> now_override_s) {
+    if (!auto_accept_visit || !has_visit_whitelist(visit_whitelist)) {
+        return PondVisitRequestStatus::None;
+    }
+    if (ctx.should_stop()) {
+        return PondVisitRequestStatus::Stopped;
+    }
+    if (!ctx.clock || !ctx.touch || frame.empty()) {
+        return PondVisitRequestStatus::None;
+    }
+    const double now = now_override_s.value_or(ctx.clock->now_s());
+    if ((now - state.last_check_at_s) < kPondVisitRequestCheckIntervalS) {
+        return PondVisitRequestStatus::None;
+    }
+    state.last_check_at_s = now;
+
+    const auto req = detect_visit_request(frame);
+    if (!req.has_value()) {
+        state.pending_nickname.clear();
+        state.seen_at_s = -1e9;
+        state.clicked_nickname.clear();
+        return PondVisitRequestStatus::None;
+    }
+
+    const std::string nickname = read_pond_visit_request_nickname(ctx, frame, *req);
+    const bool whitelisted = !nickname.empty() && match_visit_whitelist(nickname, visit_whitelist);
+    if (!whitelisted) {
+        state.pending_nickname.clear();
+        state.seen_at_s = -1e9;
+        if (!nickname.empty()) {
+            // 可读的非白名单新申请顶替了旧申请，解除旧弹窗锁存。
+            state.clicked_nickname.clear();
+        }
+        return PondVisitRequestStatus::Ignored;
+    }
+
+    // 同一申请弹窗仅放行一次，在弹窗消失或被其他可读申请替换前不重复点击。
+    if (nickname == state.clicked_nickname) {
+        return PondVisitRequestStatus::Latched;
+    }
+
+    const bool same_request =
+        (nickname == state.pending_nickname) &&
+        ((now - state.seen_at_s) <= kPondVisitRequestConfirmWindowS);
+    if (!same_request) {
+        state.pending_nickname = nickname;
+        state.seen_at_s = now;
+        return PondVisitRequestStatus::Pending;
+    }
+
+    // 弹窗仍在屏幕上，刷新确认时间戳。
+    state.seen_at_s = now;
+    if ((now - state.last_click_at_s) < kPondVisitRequestClickCooldownS) {
+        return PondVisitRequestStatus::Pending;
+    }
+    if (before_click) {
+        before_click();
+    }
+    if (ctx.should_stop()) {
+        return PondVisitRequestStatus::Stopped;
+    }
+
+    state.last_click_at_s = now;
+    state.clicked_nickname = nickname;
+    state.pending_nickname.clear();
+    state.seen_at_s = -1e9;
+    // 隐私红线：日志绝不回显明文好友昵称；纯触控直接点击金色同意圆钮（无桌面端 Alt 键依赖）。
+    emit_info(ctx, "检测到白名单好友的拜访星球申请，点击同意。");
+    (void)ctx.touch->click(req->accept_point.x, req->accept_point.y);
+    ctx.clock->sleep_s(kPondVisitRequestPostClickDelayS);
+    return ctx.should_stop() ? PondVisitRequestStatus::Stopped : PondVisitRequestStatus::Clicked;
+}
+
 detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx,
                                                                 VirtualJoystick& stick,
                                                                 const ImageView& frame,
@@ -370,7 +478,10 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                                                                 bool allow_blurred_rod_hint,
                                                                 std::optional<bool>* out_rod_equipped,
                                                                 services::OverlayGuard* overlay_guard,
-                                                                services::DialogueService* dialogue_service) {
+                                                                services::DialogueService* dialogue_service,
+                                                                bool auto_accept_visit,
+                                                                std::string_view visit_whitelist,
+                                                                bool jump_recovering_grace) {
     if (out_rod_equipped != nullptr) {
         out_rod_equipped->reset();
     }
@@ -392,6 +503,24 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         (overlay_guard != nullptr) ? *overlay_guard : state.fallback_overlay_guard;
     services::DialogueService& dlg_svc =
         (dialogue_service != nullptr) ? *dialogue_service : state.fallback_dialogue_service;
+
+    // 0. #1518 先于友邻来电检查右上角「拜访星球申请」胶囊，避免拜访胶囊被误判或抢先处理。
+    if (auto_accept_visit && has_visit_whitelist(visit_whitelist)) {
+        const auto visit_status = handle_pond_visit_request(
+            ctx, frame, state.visit_request, auto_accept_visit, visit_whitelist,
+            [&stick]() {
+                stick.release_all(TouchReleaseReason::Interact);
+                stick.set_sprinting_state(false);
+            },
+            now);
+        if (visit_status == PondVisitRequestStatus::Stopped) {
+            return PondPopupGuardOutcome::Stopped;
+        }
+        if (visit_status == PondVisitRequestStatus::Clicked) {
+            state.reset_after_overlay();
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+    }
 
     // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断（经 FramePerception + OverlayGuard 单帧仅检测 1 次）。
     if ((now - state.last_call_check_s) >= 1.5) {
@@ -521,6 +650,13 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         friend_opts.check_incoming_call = false;
         const bool has_friend_popup = ov_guard.evaluate_overlay(fp, sctx, policy, now, friend_opts).detected();
         popup_cue = has_friend_popup || has_center_guide_modal_cue(frame, *ctx.mapper);
+    }
+
+    // #1630：翻越台地起跳/滞空期间工具栏可能短暂隐藏，若无明确弹窗线索且仍在 2.5s 落地窗内，
+    // 等待主世界空闲 HUD 恢复而不误计遮挡、不误触发收竿。
+    if (!idle_now && !popup_cue && !blurred_modal_hint && jump_recovering_grace) {
+        ctx.clock->sleep_s(0.12);
+        return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
     }
 
     if (!idle_now || popup_cue || blurred_modal_hint) {
@@ -670,6 +806,14 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         cfg.island_id = iid->as_string();
     }
     if (!rd_strict_bool("auto_lock_pitch", "invalid_auto_lock_pitch", cfg.auto_lock_pitch)) return cfg;
+    if (!rd_strict_bool("auto_accept_visit", "invalid_auto_accept_visit", cfg.auto_accept_visit)) return cfg;
+    if (const auto* vw = root.value.find("visit_whitelist")) {
+        if (!vw->is_string()) {
+            cfg.error = "invalid_visit_whitelist";
+            return cfg;
+        }
+        cfg.visit_whitelist = vw->as_string();
+    }
     if (!rd_strict_bool("nn_white_line_fast_path", "invalid_nn_white_line_fast_path", cfg.nn_white_line_fast_path)) {
         return cfg;
     }

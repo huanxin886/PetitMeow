@@ -70,6 +70,9 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 break;
             }
             const auto cast_view = cast_frame.value.view();
+            // #1518 抛竿放手后浮漂确认安全抓帧点：检查右上角白名单好友拜访申请。
+            (void)poll_visit_request_passive(cast_view);
+            if (ctx.should_stop() || elapsed(ctx, deadline)) break;
             const double now_confirm_s = ctx.clock->now_s();
             last_poll_frame = cast_frame.value.clone();
 
@@ -162,6 +165,12 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                        pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
                 pond_reel_cfg.bite_timeout_s = tuning.wl_fast_bite_timeout_s;
             }
+            std::function<bool(const ImageView&)> passive_visit_poll;
+            if (visit_whitelist_enabled) {
+                passive_visit_poll = [this](const ImageView& fv) {
+                    return poll_visit_request_passive(fv);
+                };
+            }
             reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
                                           last_call_check_s, deadline, *real_float,
                                           tracked.is_gold, session.session_id(),
@@ -169,7 +178,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           tuning.allow_visual_toast_catch_fallback,
                                           tuning.post_reel_wait_s,
                                           tuning.fast_bite,
-                                          early_calm_baseline.view());
+                                          early_calm_baseline.view(),
+                                          std::move(passive_visit_poll));
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
                 pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
