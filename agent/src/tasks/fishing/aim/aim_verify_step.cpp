@@ -418,8 +418,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             (stick_pegged_or_sat && edge_sat_solid_geom_ok))
                          : (v037_nudges >= 1
                                 ? (below_dy_ok && ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
-                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
-                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= std::min(44.0, hot.solid_one_nudge_max_dist_720)) ||
+                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= std::min(35.0, hot.solid_one_nudge_max_dist_720)) ||
                                     (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
                                     (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin)))
                                 : ((rbh.ai_confidence >= 0.80 && zero_nudge_check_d <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
@@ -434,7 +434,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     v040_ai_solid_lock ||
                     (rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                      rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85 &&
-                     nearby_d_720 <= 32.0 && ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
+                     nearby_d_720 <= std::min(32.0, hot.solid_zero_nudge_max_dist_720) &&
+                     ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
                     ((nearby_d_720 <= core_release_r_720) &&
                      (nudge_edge_saturated || remain_s < 0.65 || (v037_nudges >= 1 ? below_dy_ok : zero_nudge_dy_ok)) &&
                      (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) && (!rbh.ai_used || rbh.ai_confidence >= 0.65));
@@ -680,9 +681,12 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             const bool strong_ai_solid =
                 rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                 (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= strong_ai_solid_conf);
+            const bool occluded_origin_in_range =
+                solid_protected_on_origin &&
+                (d_solid_anchor_720 <= std::min(kAimR24SolidOriginMaxDist720, hot.solid_wide_max_dist_720));
             const bool allow_occluded_release =
                 (relocated == nullptr)
-                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && solid_protected_on_origin))
+                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && occluded_origin_in_range))
                     : (inflight_done && locked_real_fish_occluded &&
                        (drift_720 <= eff_v037_release_max_drift_720) && strong_ai_solid);
             if (allow_occluded_release) {
