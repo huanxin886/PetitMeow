@@ -804,6 +804,58 @@ PETIT_TEST(astra_02_02_smooth_turn_servo_revert_and_drag_failure_zero_yaw) {
     EXPECT_TRUE(std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx);
 }
 
+PETIT_TEST(wave2_smooth_turn_servo_mobile_overshoot_prefers_near_180_rollback) {
+    // 移动端多指标定 (half_turn_px=760 -> max_total_dx=874, min_turn_dx=550)：
+    // 180° 附近候选 (720px) 与 205° 过冲候选 (860px) 拥有相同海面/误差指标时，
+    // 比例化的 soft_overshoot_dx (88% * 874 ≈ 769px) 必须对过冲候选施加惩罚，回拉锁定在接近 180° 处。
+    petit::SmoothTurnConfig cfg{};
+    cfg.ramp_end_dx = 220;
+    cfg.ramp_min_dx = 110;
+    cfg.ramp_max_dx = 150;
+    cfg.cruise_end_dx = 550;
+    cfg.cruise_dx = 195;
+    cfg.late_search_dx = 140;
+    cfg.converge_start_dx = 490;
+    cfg.min_turn_dx = 550;
+    cfg.max_total_dx = 874;
+    cfg.edge_err_px = 90.0;
+    cfg.tight_err_px = 45.0;
+    petit::SmoothTurnServo servo(petit::OceanSide::Right, cfg, /*close_to_rock=*/false);
+
+    int near_180_yaw = 0;
+    bool saw_rollback = false;
+    bool locked = false;
+    double now = 10.0;
+    for (int i = 0; i < 32; ++i) {
+        now += 0.15;
+        const int yaw = servo.net_yaw_dx();
+        petit::SmoothTurnStep st{};
+        if (yaw >= 600 && yaw <= 765 && near_180_yaw == 0) {
+            near_180_yaw = yaw;
+            // 在 180° 附近（< soft_overshoot_dx=769px）给出可接受但偏误差的候选（150px > edge_err），记入 best_target
+            st = servo.step(now, petit::OceanSide::Left, 0.22, true, 150.0, 0.05);
+        } else if (yaw >= 800 && !saw_rollback) {
+            // 过冲 190°+ 后即使海面占比更高，也应因 overshoot_pen 劣于 near-180 候选
+            st = servo.step(now, petit::OceanSide::Left, 0.25, true, 150.0, 0.05);
+        } else {
+            st = servo.step(now, petit::OceanSide::Right, 0.20, false, std::nullopt, 0.05);
+        }
+        if (st.action == petit::SmoothTurnAction::Rollback) {
+            saw_rollback = true;
+            EXPECT_TRUE(st.yaw_dx < 0); // old=Right, turn_sign=+1，回拉必须反号减角
+        }
+        if (st.action == petit::SmoothTurnAction::Locked) {
+            locked = true;
+            EXPECT_EQ(st.target_side, petit::OceanSide::Left);
+            break;
+        }
+    }
+    EXPECT_TRUE(near_180_yaw >= 600 && near_180_yaw <= 765);
+    EXPECT_TRUE(saw_rollback);
+    EXPECT_TRUE(locked);
+    EXPECT_EQ(servo.net_yaw_dx(), near_180_yaw);
+}
+
 PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
     // 1. 无有效陆地样本 (land_ok=false, 默认返回 10.0) 严禁误判为真实前向推进或静止
     {
