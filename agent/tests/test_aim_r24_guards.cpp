@@ -526,6 +526,15 @@ PETIT_TEST(PR1534_RiverPatrolStallGuard_RepeatedFailuresAndIdleEscape) {
     EXPECT_TRUE(g_dis.force_direct_cast());
 }
 
+PETIT_TEST(Run122_ZeroNudgeLeadCheck_IgnoresPseudoSpeedYoloJitter) {
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(true, 30.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 55.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 110.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 145.0));
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(true, 179.0));
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(false, 90.0));
+}
+
 } // namespace
 
 int main() {

@@ -381,10 +381,12 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const bool visible_origin_geom_ok =
                     (nearby_d_720 <= hot.solid_wide_max_dist_720) && (nearby_dy_720 <= 36.0);
                 const bool zero_nudge_dy_ok = (nearby_dy_720 <= hot.solid_zero_nudge_max_dy_720);
-                // 真实高速游动鱼（>=55px/s，避开静态鱼单帧 YOLO 框微抖伪速度）在零微调直放前同时校验预测落点距，
-                // 避免在游离鱼尾后方放空钩浪费 9.7s 等咬超时。
+                // 真实高速游动鱼（55..145px/s，避开静态鱼单帧 YOLO 框微抖 >145px/s 伪速度）在零微调直放前同时校验预测落点距，
+                // 避免在游离鱼尾后方放空钩浪费 9.7s 等咬超时，同时防止伪速度误阻放竿拖红。
                 const double zero_nudge_check_d =
-                    (valid_lead_speed && v_sp_720 >= 55.0) ? std::max(nearby_d_720, pred_d_720) : nearby_d_720;
+                    should_apply_zero_nudge_lead_check(valid_lead_speed, v_sp_720)
+                        ? std::max(nearby_d_720, pred_d_720)
+                        : nearby_d_720;
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
                     nudge_edge_saturated || is_stick_pinned_at_drag_edge() ||

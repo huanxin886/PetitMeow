@@ -515,6 +515,14 @@ struct FirstLiveSnapCloseInput {
     return base_max_dist_720;
 }
 
+// 零微调实线直放预测距校验门控（Run 122 Shift Left）：
+// 仅对真实游动鱼（55 <= v_sp <= 145 px/s）启用预测距拦截防尾后空钩；
+// 单帧 YOLO 检测框微抖产生的伪速度（>145 px/s，与 pseudo_speed 口径一致）不得否决已实心锁中的零微调放竿。
+[[nodiscard]] inline bool should_apply_zero_nudge_lead_check(bool valid_lead_speed,
+                                                             double v_sp_720) noexcept {
+    return valid_lead_speed && std::isfinite(v_sp_720) && v_sp_720 >= 55.0 && v_sp_720 <= 145.0;
+}
+
 struct FirstJumpGlideGuardInput {
     bool fast_jump_done = false;
     bool first_jump_was_clipped = false;
