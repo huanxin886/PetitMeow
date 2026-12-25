@@ -330,12 +330,9 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
         return AimFlow::BreakLoop;
     }
 
-    // 起手尚未见到抛竿圈时按 36ms 单帧节拍（~30 FPS）紧跟首帧显形，避免固定 sleep(60ms) 叠加 37ms 识别拖成 100ms/拍平白晚捕获 ~100ms。
-    if (!reticle_ever_seen) {
-        pace_aim_tick(ts.iter_start_t, 0.036);
-    } else {
-        ctx.clock->sleep_s(0.045);
-    }
+    // 必须保持 60ms 节拍（Run 128/129/131 三方实机 A/B 实证）：36ms 过快轮询会在镜头缩放动画尚未稳停时抢拍首帧，
+    // 导致 0.3.7 直达首跳基于缩放中旧坐标大过冲（verify2 p50 39->169ms、微调数翻倍 26->47 并诱发空竿）。
+    ctx.clock->sleep_s(0.06);
     return AimFlow::ContinueTick;
 }
 
