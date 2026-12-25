@@ -516,6 +516,15 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(custom.solid_zero_nudge_max_dist_720 - 42.0) < 1e-6, "explicit zero_nudge override must be preserved");
     check(std::abs(custom.lower_bank_max_cy_720 - 600.0) < 1e-6, "explicit lower_bank_max_cy override must be preserved");
     check(!custom.nn_white_line_fast_path, "non-v7 route must keep nn_white_line_fast_path=false");
+
+    // 3. 沿线巡航短暂触控拦截重试守卫（覆盖 StaleFrameGuard SINGLE_SOLID_TOLERATED 500ms 宽限窗，第 4 次仍失败必须停机）
+    check(should_retry_pond_cruise_touch_failure(1), "1st transient touch failure must retry");
+    check(should_retry_pond_cruise_touch_failure(2), "2nd transient touch failure must retry");
+    check(should_retry_pond_cruise_touch_failure(3), "3rd transient touch failure must retry (660ms > 500ms tick)");
+    check(!should_retry_pond_cruise_touch_failure(4), "4th consecutive touch failure must abort cleanly");
+    check(!should_retry_pond_cruise_touch_failure(0), "0 failures must not enter retry path");
+    check(kPondMaxTransientTouchRetries * kPondTransientTouchRetryBackoffS > 0.50,
+          "retry backoff window must exceed StaleFrameGuard 500ms tick");
 }
 
 }  // namespace

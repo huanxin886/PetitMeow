@@ -451,10 +451,21 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
             release_sprint_hold(TouchReleaseReason::Risk);
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                ++consecutive_touch_failures;
+                if (should_retry_pond_cruise_touch_failure(consecutive_touch_failures)) {
+                    detail::emit_warn(ctx, "[沿线触控重试] 连续巡航短暂触控未确认（第 " +
+                                            std::to_string(consecutive_touch_failures) + "/" +
+                                            std::to_string(kPondMaxTransientTouchRetries) +
+                                            " 次），等待 220ms 后重检重试");
+                    clear_motion_anchor();
+                    ctx.clock->sleep_s(kPondTransientTouchRetryBackoffS);
+                    return PondFlow::ContinueTick;
+                }
                 fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
             }
             return PondFlow::BreakLoop;
         }
+        consecutive_touch_failures = 0;
         SprintHoldConfig sprint_cfg{};
         sprint_cfg.mode = SprintControlMode::VisualTap;
         sprint_cfg.full_hold_settle_s = kPondSprintFullHoldSettleS;
@@ -630,10 +641,21 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         release_sprint_hold(TouchReleaseReason::NormalHold);
         if (!route_step(ctx, stick, move_step)) {
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                ++consecutive_touch_failures;
+                if (should_retry_pond_cruise_touch_failure(consecutive_touch_failures)) {
+                    detail::emit_warn(ctx, "[沿线触控重试] 步进巡航短暂触控未确认（第 " +
+                                            std::to_string(consecutive_touch_failures) + "/" +
+                                            std::to_string(kPondMaxTransientTouchRetries) +
+                                            " 次），等待 220ms 后重检重试");
+                    clear_motion_anchor();
+                    ctx.clock->sleep_s(kPondTransientTouchRetryBackoffS);
+                    return PondFlow::ContinueTick;
+                }
                 fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
             }
             return PondFlow::BreakLoop;
         }
+        consecutive_touch_failures = 0;
     }
     if (!slewed_camera_this_tick) {
         prev_nearest = move_step.nearest;

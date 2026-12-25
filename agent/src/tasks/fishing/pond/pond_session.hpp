@@ -324,7 +324,7 @@ struct PondPatrolSession {
     int ui_blocked_frames = 0, non_idle_hud_ticks = 0, route_lost_frames = 0, post_move_lost_recoveries = 0;
     bool retried_line_loss_popup = false;
     int dead_end_ticks = 0, unchanged_moves = 0, low_texture_steps = 0, reliable_still = 0;
-    int consecutive_float_unverified = 0, before_step_ticks = 0;
+    int consecutive_float_unverified = 0, before_step_ticks = 0, consecutive_touch_failures = 0;
     double reliable_still_since = 0.0, prev_heading = kHeadingForward, before_step_s = -1e9;
     double before_step_move_angle = kHeadingForward;
     nav::SlidingWindowStallGuard pond_all_day_stall_guard{};

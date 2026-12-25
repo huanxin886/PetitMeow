@@ -612,4 +612,15 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     }
 }
 
+// 沿线巡航短暂触控未确认（如 StaleFrameGuard 单帧黑/白屏 500ms 宽限窗内拦截 touchDown）的有界重试守卫：
+// 最多重试 3 次（每次退避 220ms，共 660ms 覆盖完整 500ms 帧健康刷新周期）；第 4 次仍失败说明通道真异常，立即停机。
+inline constexpr int kPondMaxTransientTouchRetries = 3;
+inline constexpr double kPondTransientTouchRetryBackoffS = 0.22;
+
+[[nodiscard]] inline bool should_retry_pond_cruise_touch_failure(
+    int consecutive_failures,
+    int max_retries = kPondMaxTransientTouchRetries) noexcept {
+    return consecutive_failures > 0 && consecutive_failures <= max_retries;
+}
+
 }  // namespace petit
