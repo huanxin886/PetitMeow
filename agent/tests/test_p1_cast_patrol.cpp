@@ -3885,6 +3885,13 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_FALSE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/true, true, true));
     EXPECT_TRUE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/false, true, true));
     EXPECT_FALSE(should_run_startup_map_nav_block(true, false, true, true));
+
+    // 5. 复现 Run 9 全部 4 次 cy=118~136 / dist=289~302px 顶边取消：正前顶边鱼缓停 0.4s 疾跑入甜蜜区，近中距/侧边鱼不延迟。
+    EXPECT_TRUE(should_defer_top_edge_ahead_fish(false, true, 296.0, 84.0, 136.0));
+    EXPECT_TRUE(should_defer_top_edge_ahead_fish(false, true, 289.0, 0.0, 131.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 245.0, 40.0, 175.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 300.0, 320.0, 140.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(true, true, 296.0, 84.0, 136.0));
 }
 
 int main() {

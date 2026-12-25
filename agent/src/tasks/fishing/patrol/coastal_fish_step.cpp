@@ -155,10 +155,16 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
         const double cand_cy_720 = fishes.empty()
             ? 0.0
             : (static_cast<double>(fishes.front().cy - safe_pre.y) / s_cf_pre);
-        // 正前方过远鱼影或极远侧边鱼影 (>365px) 继续沿海岸靠近后再停步瞄准，避免转屏顶边 y=8 丢鱼 SKIP_LOST。
+        const double cand_abs_dx_720 = fishes.empty()
+            ? 0.0
+            : (std::abs(static_cast<double>(fishes.front().cx) - cx_mid_pre) / s_cf_pre);
+        // 正前方过远鱼影、顶边即将被进瞄缩放顶出画面的鱼影 (cy<155 & dist>265 & |dx|<260) 或极远侧边鱼影 (>365px)
+        // 继续沿海岸疾跑靠近 0.4s 后再停步瞄准，消除 Run 9 全部 4 次 cy=118~136 顶边无鱼取消。
         const bool fish_still_far_ahead =
             !retrying_route_recast && has_bobber_tpl && !fishes.empty() &&
             ((cand_dist_pre > cast_prof.far_ahead_dist_720 && cand_cy_720 < cast_prof.far_ahead_cy_720) ||
+             should_defer_top_edge_ahead_fish(retrying_route_recast, has_bobber_tpl, cand_dist_pre,
+                                              cand_abs_dx_720, cand_cy_720) ||
              (cast_prof.fast_damped_first_jump && cand_dist_pre > 365.0));
         PETIT_IF_DEBUG(
             if (dbg_raw_fish_n > 0) {
@@ -351,10 +357,10 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                ? rsc.raw_deep_mask_small
                                : rsc.ocean.mask_small;
                 };
-                // 海岸开阔滩面（配合 420px 全屏抛竿拖拽与 Wave 3 紧实线收心）：305px 以内海鱼直接原地秒抛免 1.5s 走近丢影，
-                // 超过 305px 的超远海鱼再执行一步贴岸至 240px 舒适区。
-                const double kApproachTriggerDist720 = std::min(cast_prof.approach_trigger_dist_720, 305.0);
-                const double kApproachIdealDist720 = std::min(cast_prof.approach_ideal_dist_720, 240.0);
+                // 海岸开阔滩面（配合 420px 全屏抛竿拖拽与 Wave 3 紧实线收心）：275px 以内海鱼直接原地秒抛，
+                // 超过 275px 的远距海鱼（Run 9 实测 289~302px 顶边易进瞄出画取消）先一步贴岸至 225px 舒适区。
+                const double kApproachTriggerDist720 = std::min(cast_prof.approach_trigger_dist_720, 275.0);
+                const double kApproachIdealDist720 = std::min(cast_prof.approach_ideal_dist_720, 225.0);
                 const double kRejectDist720 = cast_prof.reject_dist_720;
                 const ImageView* approach_seed_frame =
                     (std::abs(pre_aim_cam_dx) < 1.0 && !fv.empty()) ? &fv : nullptr;

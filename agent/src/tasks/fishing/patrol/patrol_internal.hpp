@@ -173,6 +173,15 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
     return from_onnx && !retrying_route_recast && (dist_720 > 285.0 || abs_bearing_deg > 58.0);
 }
 
+// 正前顶边鱼影（cy<155 且 dist>265 且 |dx|<260）进瞄镜头轻微拉近易被推出上缘导致「瞄准起始未检出真实鱼影」取消；
+// 保持当前疾跑再多推进 1~2 拍（~0.4s）即自然落入 cy>=165 / dist<=255 甜蜜区，零靠岸、零顶边取消。
+[[nodiscard]] inline bool should_defer_top_edge_ahead_fish(
+    bool retrying_route_recast, bool has_bobber_tpl, double dist_720,
+    double abs_dx_720, double cy_720) noexcept {
+    return !retrying_route_recast && has_bobber_tpl &&
+           cy_720 < 155.0 && dist_720 > 265.0 && abs_dx_720 < 260.0;
+}
+
 // 水平转镜与正常抛竿/取消绝不改变相机俯仰角：空闲 HUD 确认后 120s 内跳过冗余 lock_top_down_pitch，
 // 消除钓获与取消后 1.5–2.5s 断疾跑卡顿（异常/非空闲仍强制保底压俯视）。
 [[nodiscard]] inline bool should_skip_post_attempt_pitch_relock(
