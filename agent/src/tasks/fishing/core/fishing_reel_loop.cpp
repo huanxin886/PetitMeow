@@ -130,6 +130,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ctx.emit_log(std::string("[warn] ReelTelemGuard 退出日志异常: ") + std::string(err));
         });
     int idle_streak = 0;
+    double last_ordinary_tap_up_s = -1.0;
     double last_reel_metric_t = start_s;
     double last_popup_check_t = start_s;
     double last_bg_red_sample_t = start_s - 1.0;
@@ -438,6 +439,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
 
         if (idle_streak > 0 || toast_pause_state.paused) {
             ensure_release();
+            last_ordinary_tap_up_s = -1.0;
             ctx.clock->sleep_s(fishing_core::kReelIdlePopSleepS);
             continue;
         }
@@ -445,11 +447,24 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (mode_state.ordinary_ripple_mode && !in_first_hold_guard) {
             reset_tension_trackers();
             ensure_release();
+            // Shift Left：将上一轮抬指后的抓帧/视觉判定耗时计入指离间隔，避免串行叠加导致 30 FPS 下 93ms/次慢拍；
+            // 仅补齐距 pulse_gap_s 的剩余差值，保证真实抬指窗 >=pulse_gap_s 且贴近 2 帧物理极速。
+            if (last_ordinary_tap_up_s >= 0.0) {
+                const double since_up_s = ctx.clock->now_s() - last_ordinary_tap_up_s;
+                if (since_up_s < hot_reel.pulse_gap_s) {
+                    ctx.clock->sleep_s(hot_reel.pulse_gap_s - since_up_s);
+                    if (ctx.should_stop()) {
+                        res.outcome = ReelOutcome::Stopped;
+                        res.red_events = pulser.red_event_count();
+                        return res;
+                    }
+                }
+            }
             if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) holding = true;
             ctx.clock->sleep_s(hot_reel.pulse_hold_s);
             ensure_release();
             ++res.pulse_taps;
-            ctx.clock->sleep_s(hot_reel.pulse_gap_s);
+            last_ordinary_tap_up_s = ctx.clock->now_s();
             continue;
         }
 

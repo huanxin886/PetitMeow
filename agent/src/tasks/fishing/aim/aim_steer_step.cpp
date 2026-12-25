@@ -77,12 +77,12 @@ std::pair<double, double> reticle_damped_vector_v040(
            : dist <= 95.0 ? 21.0
            : dist <= 150.0 ? 38.0
            : 56.0)
-        : (dist <= 12.0 ? 3.0
-           : dist <= 26.0 ? 6.0
-           : dist <= 50.0 ? 12.0
-           : dist <= 95.0 ? 20.0
-           : dist <= 150.0 ? 32.0
-           : 48.0);
+        : (dist <= 12.0 ? 2.8
+           : dist <= 26.0 ? 5.5
+           : dist <= 50.0 ? 11.0
+           : dist <= 95.0 ? 18.0
+           : dist <= 150.0 ? 29.0
+           : 42.0);
     if (step_len > cap && step_len > 1e-9) {
         const double scale = cap / step_len;
         dsx *= scale;
@@ -304,7 +304,7 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         };
         ex = deduct_pending(ex, pend_x);
         ey = deduct_pending(ey, pend_y);
-        const double fresh_window_s = (prof.strategy == CastStrategy::V040Adaptive) ? 0.11 : 0.13;
+        const double fresh_window_s = (prof.strategy == CastStrategy::V040Adaptive) ? 0.15 : 0.13;
         const bool fresh_in_flight = (now - in_flight_moves.back().ts) <= fresh_window_s;
         const double inflight_skip_px = cast_gain_calibrated ? 9.0 : (fast_jump_done ? 20.0 : 12.0);
         if (prof.fast_damped_first_jump && fresh_in_flight && std::hypot(ex, ey) <= inflight_skip_px) {

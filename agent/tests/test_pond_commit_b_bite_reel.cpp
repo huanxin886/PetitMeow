@@ -685,20 +685,29 @@ PETIT_TEST(CommitB_ReelHotTuningPulseAndRetractFastPoll) {
         EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
         EXPECT_TRUE(rr.pulse_taps >= 4);
 
-        // 检查连点阶段按压时长精确匹配 52ms（非旧默认 48ms 或 34ms）
+        // 检查连点阶段按压时长精确匹配 52ms（非旧默认 48ms 或 34ms），且指离间隔把 20ms 抓帧计入后精确贴合 40ms（不串行叠加至 60ms）
         double cur_down = -1.0;
+        double prev_up = -1.0;
         int matched_52ms_taps = 0;
+        int matched_40ms_gaps = 0;
         for (const auto& ev : touch.events) {
             if (ev.contact == 0 && ev.op == "down") {
                 cur_down = ev.ts;
+                if (prev_up >= 0.0 && (cur_down - t0) >= 0.16) {
+                    const double gap_s = cur_down - prev_up;
+                    EXPECT_TRUE(gap_s >= 0.040 - 1e-4);
+                    if (gap_s <= 0.045) ++matched_40ms_gaps;
+                }
             } else if (ev.contact == 0 && ev.op == "up" && cur_down >= 0.0) {
                 if ((cur_down - t0) >= 0.12 && std::abs((ev.ts - cur_down) - 0.052) < 1e-4) {
                     ++matched_52ms_taps;
                 }
+                prev_up = ev.ts;
                 cur_down = -1.0;
             }
         }
         EXPECT_TRUE(matched_52ms_taps >= 4);
+        EXPECT_TRUE(matched_40ms_gaps >= 3);
     }
 
     // 2. 验证 retract_cast_and_wait 早退轮询间隔已收紧至 0.06s（仍保持 2.25s 总窗）

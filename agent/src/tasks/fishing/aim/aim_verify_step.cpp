@@ -381,6 +381,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const bool visible_origin_geom_ok =
                     (nearby_d_720 <= hot.solid_wide_max_dist_720) && (nearby_dy_720 <= 36.0);
                 const bool zero_nudge_dy_ok = (nearby_dy_720 <= hot.solid_zero_nudge_max_dy_720);
+                // 高速游动鱼（>=25px/s）在零微调直放前同时校验预测落点距，避免在鱼尾后方放空钩浪费 9.7s 等咬超时。
+                const double zero_nudge_check_d =
+                    (valid_lead_speed && v_sp_720 >= 25.0) ? std::max(nearby_d_720, pred_d_720) : nearby_d_720;
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
                     nudge_edge_saturated || is_stick_pinned_at_drag_edge() ||
@@ -406,8 +409,8 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                     (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
                                     (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
                                     (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin)))
-                                : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
-                                   (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
+                                : ((rbh.ai_confidence >= 0.80 && zero_nudge_check_d <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
+                                   (rbh.ai_confidence >= 0.65 && zero_nudge_check_d <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
                 const bool solid_core_ready =
                     high_conf_solid_fast_release ||
