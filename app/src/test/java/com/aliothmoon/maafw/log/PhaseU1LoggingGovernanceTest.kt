@@ -106,6 +106,33 @@ class PhaseU1LoggingGovernanceTest {
     }
 
     @Test
+    fun `RemoteBootTrace short-circuits file writes when external storage directory is null`() {
+        assertEquals(null, RemoteBootTrace.resolveDefaultTraceFile(null))
+        assertEquals(null, RemoteBootTrace.resolveDefaultTraceFile(File("")))
+
+        val resolved = RemoteBootTrace.resolveDefaultTraceFile(tempDir)
+        assertTrue(resolved != null && resolved.absolutePath.startsWith(tempDir.absolutePath))
+
+        // JVM 单测默认无外部目录 override：调用 mark 不得抛异常，也不得在工作目录下创建相对路径 Android/data/...
+        val strayRelativeFile = File(
+            "Android/data/${com.aliothmoon.maafw.BuildConfig.APPLICATION_ID}/files/${com.aliothmoon.maafw.constant.AppFiles.DEBUG_DIR}/service_boot_debug.log",
+        )
+        val existedBefore = strayRelativeFile.exists()
+        RemoteBootTrace.configureForTest(traceFile = null)
+        RemoteBootTrace.mark("JVM_NULL_EXTERNAL_DIR", "must_not_create_stray_file")
+        if (!existedBefore) {
+            assertFalse(
+                "RemoteBootTrace must not create relative Android/data file when external storage is null",
+                strayRelativeFile.exists(),
+            )
+            assertFalse(
+                "RemoteBootTrace must not create relative Android directory in working tree",
+                File("Android").exists(),
+            )
+        }
+    }
+
+    @Test
     fun `ScheduleTriggerLog performs atomic rewrite on delete and trim without leftover temp files`() = runTest {
         val logDir = File(tempDir, "sched_log").apply { mkdirs() }
         mockkObject(AppPaths, MaaDispatchers)
