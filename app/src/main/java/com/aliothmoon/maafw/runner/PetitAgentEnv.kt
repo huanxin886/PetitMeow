@@ -56,6 +56,8 @@ object PetitAgentEnv {
     const val KEY_TRACE_ID = "PETIT_TRACE_ID"
     const val KEY_SPAN_ID = "PETIT_SPAN_ID"
     const val KEY_RUN_ID = "PETIT_RUN_ID"
+    /** 全模型统一视觉遥测采图开关：仅当主遥测与二级「帮助我们优化」开关均开启时注入 `"1"`，默认不注入（严格关闭）。 */
+    const val KEY_VISION_TELEMETRY_CAPTURE = "PETIT_VISION_TELEMETRY_CAPTURE"
 
     const val LOG_LEVEL_DEBUG = "debug"
     const val LOG_LEVEL_INFO = "info"
@@ -202,6 +204,7 @@ object PetitAgentEnv {
         traceId: String? = null,
         spanId: String? = null,
         runId: String? = null,
+        visionTelemetryCaptureEnabled: Boolean = false,
         probePiRoot: File = piRoot,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
@@ -283,6 +286,9 @@ object PetitAgentEnv {
             TraceContext.sanitizeTraceId(traceId)?.let { put(KEY_TRACE_ID, it) }
             TraceContext.sanitizeSpanId(spanId)?.let { put(KEY_SPAN_ID, it) }
             sanitizeRunIdForEnv(runId)?.let { put(KEY_RUN_ID, it) }
+            if (visionTelemetryCaptureEnabled) {
+                put(KEY_VISION_TELEMETRY_CAPTURE, "1")
+            }
         }
     }
 

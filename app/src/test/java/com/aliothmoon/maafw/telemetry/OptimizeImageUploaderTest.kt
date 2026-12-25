@@ -356,4 +356,77 @@ class OptimizeImageUploaderTest {
         assertFalse("IPv6 must be redacted: $v6", v6!!.contains("2001:db8"))
         assertTrue("Expected [ip] marker: $v6", v6.contains("[ip]"))
     }
+
+    @Test
+    fun `accepts all 5 new categories and preserves structured model-reason X-Sample-Tag header`() =
+        runBlocking {
+            val expectedCategories = setOf(
+                "stuck",
+                "fishing",
+                "fish",
+                "cast",
+                "turnaround",
+                "pier_bypass",
+                "white_line",
+                "inland_seg",
+                "coastal_seg",
+                "beachcombing",
+                "woodcut",
+            )
+            assertEquals(expectedCategories, OptimizeImageUploader.VALID_CATEGORIES)
+
+            val server = LoopbackImageServer { _, req ->
+                val cat = req.headers["x-sample-category"].orEmpty()
+                202 to """{"ok":true,"category":"$cat"}"""
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 10L,
+                )
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+
+                val newItems = listOf(
+                    Triple("white_line", "route_lost", "model:inland_seg_v7|reason:route_lost"),
+                    Triple("inland_seg", "seg_fg_drop", "model:inland_seg_v7|reason:hard"),
+                    Triple("coastal_seg", "seg_uncertainty", "model:coastal_seg|reason:hard"),
+                    Triple("beachcombing", "det_borderline", "model:beachcombing_det_crop|reason:uniform"),
+                    Triple("woodcut", "uniform_sample", "model:chop_viewgen_seg|reason:uniform"),
+                )
+                newItems.forEachIndexed { idx, (cat, stage, tag) ->
+                    assertTrue(
+                        "Must enqueue new category $cat",
+                        uploader.enqueue(
+                            OptimizeImageItem(
+                                runId = "run-new-cat",
+                                category = cat,
+                                stage = stage,
+                                tag = tag,
+                                imageBytes = jpegPayload(700 + idx),
+                            ),
+                        ),
+                    )
+                }
+
+                assertTrue(server.awaitRequests(newItems.size))
+                val uploaded = server.requests.map {
+                    Triple(
+                        it.headers["x-sample-category"],
+                        it.headers["x-sample-stage"],
+                        it.headers["x-sample-tag"],
+                    )
+                }
+                assertEquals(newItems, uploaded)
+                uploader.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
 }

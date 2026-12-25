@@ -438,4 +438,68 @@ class DatasetCaptureStoreTest {
         assertTrue(names.any { it.endsWith(".jpg") && !it.substringAfterLast('/').startsWith(".") })
         assertTrue(names.none { it.contains(".inprogress") || it.contains(".exported") })
     }
+
+    @Test
+    fun `parses and stores all 5 new vision telemetry categories with structured tags cleanly`() = runTest {
+        val cases = listOf(
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"white_line","stage":"route_lost","tag":"model:inland_seg_v7|reason:route_lost"}""",
+                RuntimeShotCategory.WHITE_LINE,
+                "model:inland_seg_v7|reason:route_lost",
+            ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"inland_seg","stage":"seg_fg_drop","tag":"model:inland_seg_v7|reason:hard"}""",
+                RuntimeShotCategory.INLAND_SEG,
+                "model:inland_seg_v7|reason:hard",
+            ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"coastal_seg","stage":"seg_uncertainty","tag":"model:coastal_seg|reason:hard"}""",
+                RuntimeShotCategory.COASTAL_SEG,
+                "model:coastal_seg|reason:hard",
+            ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"beachcombing","stage":"det_borderline","tag":"model:beachcombing_det_crop|reason:uniform"}""",
+                RuntimeShotCategory.BEACHCOMBING,
+                "model:beachcombing_det_crop|reason:uniform",
+            ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"woodcut","stage":"uniform_sample","tag":"model:chop_viewgen_seg|reason:uniform"}""",
+                RuntimeShotCategory.WOODCUT,
+                "model:chop_viewgen_seg|reason:uniform",
+            ),
+        )
+        assertEquals(11, RuntimeShotCategory.entries.size)
+
+        val s = store(windowMs = 10_000L, now = { 10_000L })
+        for ((line, expectedCat, expectedTag) in cases) {
+            assertTrue(isPetitShotLine(line))
+            val parsed = parsePetitShotLine(line)
+            assertNotNull("Must parse new category line: $line", parsed)
+            assertEquals(expectedCat, parsed!!.category)
+            assertEquals(expectedCat.wireName, parsed.event)
+            assertEquals(expectedTag, parsed.tag)
+
+            val frame = s.captureFrame("run_v11", parsed, writeBytesFrame(128))
+            assertNotNull("Store must capture new category ${expectedCat.wireName}", frame)
+            assertEquals(expectedCat.wireName, frame!!.category)
+            assertEquals(expectedTag, frame.tag)
+            // 文件名中非法路径符（:/|）已转换为安全下划线，且完整保留模型名与原因
+            assertFalse(frame.file.name.contains(':'))
+            assertFalse(frame.file.name.contains('|'))
+            assertTrue(frame.file.name.contains("reason_"))
+        }
+
+        // 同一分类下不同 structured tag（hard vs uniform）各自独立节流不互相阻断
+        val hardShot = parsePetitShotLine(
+            """@@PETIT:SHOT@@ {"event":"coastal_seg","stage":"seg_fg_drop","tag":"model:beach_seg|reason:hard"}""",
+        )!!
+        val uniformShot = parsePetitShotLine(
+            """@@PETIT:SHOT@@ {"event":"coastal_seg","stage":"uniform_sample","tag":"model:beach_seg|reason:uniform"}""",
+        )!!
+        assertNotNull(s.captureFrame("run_v11", hardShot, writeBytesFrame(128)))
+        assertNull("Duplicate structured tag in throttle window must be throttled",
+            s.captureFrame("run_v11", hardShot, writeBytesFrame(128)))
+        assertNotNull("Distinct structured tag (uniform vs hard) must not be blocked",
+            s.captureFrame("run_v11", uniformShot, writeBytesFrame(128)))
+    }
 }

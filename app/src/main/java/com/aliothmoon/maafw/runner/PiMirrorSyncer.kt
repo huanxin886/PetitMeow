@@ -253,6 +253,7 @@ internal fun resolveEffectivePiEnv(
     traceId: String? = plan.traceId,
     spanId: String? = plan.spanId,
     runId: String? = null,
+    visionTelemetryCaptureEnabled: Boolean = false,
 ): Map<String, String> {
     if (plan.agents.isEmpty()) return plan.piEnv
     val mirrored = localPiRoot.absolutePath != effectivePiRoot.absolutePath
@@ -273,6 +274,7 @@ internal fun resolveEffectivePiEnv(
         traceId = traceId,
         spanId = spanId,
         runId = runId,
+        visionTelemetryCaptureEnabled = visionTelemetryCaptureEnabled,
         probePiRoot = localPiRoot,
     )
     return buildMap {

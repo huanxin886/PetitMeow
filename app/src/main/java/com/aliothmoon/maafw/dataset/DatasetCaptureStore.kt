@@ -28,7 +28,7 @@ import kotlinx.serialization.json.put
 import timber.log.Timber
 
 /**
- * 运行期 6 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.jpg`
+ * 运行期 11 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.jpg`
  *
  * 硬约束（统一在存储层闭环，调用方不需要各自判重或脱敏）：
  * 1. **内存内涂黑强压缩、绝不在 `.staging/` 落盘未涂黑原图**：原始截帧直接进内存（跨进程 IPC
@@ -505,7 +505,7 @@ class DatasetCaptureStore(
         /** 同 event+tag 采样限频窗口（10s）：避免卡住/鱼影连续刷屏 */
         const val THROTTLE_WINDOW_MS = 10_000L
 
-        /** 单轮最大保留帧数（收紧到 32 张，兼顾 6 类场景覆盖与流量/磁盘边界） */
+        /** 单轮最大保留帧数（收紧到 32 张，兼顾 11 类场景覆盖与流量/磁盘边界） */
         const val MAX_PER_RUN = 32
 
         /** 单类事件单轮最大帧数：防止高频鱼影挤占卡住/掉头/过桥名额 */
@@ -543,7 +543,7 @@ class DatasetCaptureStore(
         internal fun safeSegment(raw: String): String =
             raw.trim().map { if (it.isLetterOrDigit() || it == '_' || it == '-') it else '_' }
                 .joinToString("")
-                .take(48)
+                .take(64)
                 .ifEmpty { "shot" }
 
         /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，委托 [ScreenshotPipeline]。 */

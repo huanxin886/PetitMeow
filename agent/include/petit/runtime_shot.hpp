@@ -11,21 +11,29 @@
 
 namespace petit {
 
-/// 运行期脱敏截图采集的 6 类规范事件（与 Kotlin 侧 PetitShot / RuntimeShotCategory 严格对齐）。
+/// 运行期脱敏截图采集的 11 类规范事件（与 Kotlin 侧 PetitShot / RuntimeShotCategory 严格对齐）。
 enum class RuntimeShotKind {
-    Stuck,       // 任务卡住 / 障碍受阻（stuck / boulder / stall）
-    Fishing,     // 钓鱼 / 咬钩（fishing / bite）
-    Fish,        // 鱼影（fish / fish_shadow）
-    Cast,        // 抛竿（cast）
-    Turnaround,  // 掉头（turnaround）
-    PierBypass,  // 过桥 / 绕码头（pier_bypass）
+    Stuck,        // 任务卡住 / 障碍受阻（stuck / boulder / stall）
+    Fishing,      // 钓鱼 / 咬钩（fishing / bite）
+    Fish,         // 鱼影（fish / fish_shadow）
+    Cast,         // 抛竿（cast）
+    Turnaround,   // 掉头（turnaround）
+    PierBypass,   // 过桥 / 绕码头（pier_bypass）
+    WhiteLine,    // 白线巡路（white_line）
+    InlandSeg,    // 内陆分割（inland_seg）
+    CoastalSeg,   // 海岸分割（coastal_seg）
+    Beachcombing, // 赶海识别（beachcombing）
+    Woodcut,      // 砍树识别（woodcut）
 };
 
-/// 将枚举转换为规范线协议事件名（stuck / fishing / fish / cast / turnaround / pier_bypass）。
+/// 将枚举转换为规范线协议事件名（11 类白名单之一）。
 const char* runtime_shot_kind_name(RuntimeShotKind kind) noexcept;
 
-/// 将原始或历史别名事件名规范化为 6 类枚举；未知事件返回 std::nullopt。
+/// 将原始或历史别名事件名规范化为 11 类枚举；未知事件返回 std::nullopt。
 std::optional<RuntimeShotKind> parse_runtime_shot_kind(std::string_view raw_event);
+
+/// 构造脱敏结构化采图标签：`model:<model_id>|reason:<hard|uniform|route_lost>`（安全 ASCII，<= 64 字符）。
+std::string format_structured_shot_tag(std::string_view model_id, std::string_view reason);
 
 /// C++ 侧轻量节流器：按 (kind, tag) 去重限频，防止高频循环向 stdout 刷屏。
 class RuntimeShotThrottle {
@@ -102,5 +110,12 @@ bool emit_pier_bypass_shot(TaskContext& ctx,
                            std::string_view ocean_side = {},
                            int initial_near_feet_px = 0,
                            RuntimeShotThrottle* throttle = nullptr);
+
+/// 7) 白线巡路（供 white_line_navigator.cpp 丢线等语义事件挂接，默认携带结构化 tag）。
+bool emit_white_line_shot(TaskContext& ctx,
+                          std::string_view stage,
+                          std::string_view tag = {},
+                          const JsonValue* meta = nullptr,
+                          RuntimeShotThrottle* throttle = nullptr);
 
 } // namespace petit

@@ -151,6 +151,71 @@ PETIT_TEST(runtime_shot_handles_missing_logger_and_strips_control_chars) {
     EXPECT_TRUE(parsed.find("tag")->as_string().find('/') == std::string::npos);
 }
 
+PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
+    using petit::RuntimeShotKind;
+    using petit::format_structured_shot_tag;
+    using petit::parse_runtime_shot_kind;
+    using petit::runtime_shot_kind_name;
+
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::WhiteLine)), std::string("white_line"));
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::InlandSeg)), std::string("inland_seg"));
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::CoastalSeg)), std::string("coastal_seg"));
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::Beachcombing)), std::string("beachcombing"));
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::Woodcut)), std::string("woodcut"));
+
+    EXPECT_TRUE(parse_runtime_shot_kind("white_line") == RuntimeShotKind::WhiteLine);
+    EXPECT_TRUE(parse_runtime_shot_kind("whiteline") == RuntimeShotKind::WhiteLine);
+    EXPECT_TRUE(parse_runtime_shot_kind("inland_seg") == RuntimeShotKind::InlandSeg);
+    EXPECT_TRUE(parse_runtime_shot_kind("inland_seg_v7") == RuntimeShotKind::InlandSeg);
+    EXPECT_TRUE(parse_runtime_shot_kind("coastal_seg") == RuntimeShotKind::CoastalSeg);
+    EXPECT_TRUE(parse_runtime_shot_kind("beach_seg") == RuntimeShotKind::CoastalSeg);
+    EXPECT_TRUE(parse_runtime_shot_kind("beachcombing") == RuntimeShotKind::Beachcombing);
+    EXPECT_TRUE(parse_runtime_shot_kind("beachcombing_det") == RuntimeShotKind::Beachcombing);
+    EXPECT_TRUE(parse_runtime_shot_kind("beachcombing_det_crop") == RuntimeShotKind::Beachcombing);
+    EXPECT_TRUE(parse_runtime_shot_kind("woodcut") == RuntimeShotKind::Woodcut);
+    EXPECT_TRUE(parse_runtime_shot_kind("chop_tile_seg") == RuntimeShotKind::Woodcut);
+    EXPECT_TRUE(parse_runtime_shot_kind("chop_viewgen_seg") == RuntimeShotKind::Woodcut);
+
+    const std::string tag_wl = format_structured_shot_tag("inland_seg_v7", "route_lost");
+    EXPECT_EQ(tag_wl, std::string("model:inland_seg_v7|reason:route_lost"));
+    const std::string tag_crop = format_structured_shot_tag("beachcombing_det_crop", "uniform");
+    EXPECT_EQ(tag_crop, std::string("model:beachcombing_det_crop|reason:uniform"));
+    EXPECT_TRUE(tag_crop.size() <= 64u);
+
+    FakeClock clock;
+    clock.current_s = 50.0;
+    std::vector<std::string> lines;
+    petit::TaskContext ctx;
+    ctx.clock = &clock;
+    ctx.log = [&](std::string_view line) { lines.emplace_back(line); };
+
+    petit::JsonValue meta = petit::JsonValue::object();
+    meta.set("line_px", 0);
+    meta.set("token", std::string("secret_tok_999"));
+    EXPECT_TRUE(petit::emit_white_line_shot(ctx, "route_lost", tag_wl, &meta));
+    EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::InlandSeg, "seg_fg_drop",
+                                         format_structured_shot_tag("inland_seg_v7", "hard")));
+    EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::CoastalSeg, "seg_uncertainty",
+                                         format_structured_shot_tag("coastal_seg", "hard")));
+    EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::Beachcombing, "det_borderline", tag_crop));
+    EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::Woodcut, "uniform_sample",
+                                         format_structured_shot_tag("chop_viewgen_seg", "uniform")));
+    EXPECT_EQ(lines.size(), std::size_t{5});
+
+    const auto p0 = parse_shot_payload(lines[0]);
+    EXPECT_EQ(p0.find("event")->as_string(), std::string("white_line"));
+    EXPECT_EQ(p0.find("stage")->as_string(), std::string("route_lost"));
+    EXPECT_EQ(p0.find("tag")->as_string(), std::string("model:inland_seg_v7|reason:route_lost"));
+    EXPECT_TRUE(lines[0].find("secret_tok_999") == std::string::npos);
+
+    EXPECT_EQ(parse_shot_payload(lines[1]).find("event")->as_string(), std::string("inland_seg"));
+    EXPECT_EQ(parse_shot_payload(lines[2]).find("event")->as_string(), std::string("coastal_seg"));
+    EXPECT_EQ(parse_shot_payload(lines[3]).find("event")->as_string(), std::string("beachcombing"));
+    EXPECT_EQ(parse_shot_payload(lines[3]).find("tag")->as_string(),
+              std::string("model:beachcombing_det_crop|reason:uniform"));
+    EXPECT_EQ(parse_shot_payload(lines[4]).find("event")->as_string(), std::string("woodcut"));
+}
+
 } // namespace
 
 int main() {

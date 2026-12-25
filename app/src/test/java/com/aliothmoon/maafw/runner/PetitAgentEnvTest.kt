@@ -362,4 +362,25 @@ class PetitAgentEnvTest {
         )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
     }
+
+    @Test
+    fun `视觉遥测采图环境变量默认严格关闭且仅在显式开启时注入1`() {
+        val piRoot = temp.newFolder("pi_vision_telem")
+        val defaultEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+        )
+        assertFalse(defaultEnv.containsKey(PetitAgentEnv.KEY_VISION_TELEMETRY_CAPTURE))
+
+        val enabledEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            visionTelemetryCaptureEnabled = true,
+        )
+        assertEquals("1", enabledEnv[PetitAgentEnv.KEY_VISION_TELEMETRY_CAPTURE])
+    }
 }

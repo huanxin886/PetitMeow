@@ -130,6 +130,9 @@ val runnerModule = module {
             }
         }
         val fishDetLutProvider = settings::fishDetLutConfigSnapshot
+        val visionTelemetryCaptureProvider: () -> Boolean = {
+            settings.telemetryEnabled.value && settings.telemetryAttachScreenshots.value
+        }
         val privileged = MaaFrameworkRunnerPort(
             installer = get(),
             apkPath = context.applicationInfo.sourceDir,
@@ -153,6 +156,7 @@ val runnerModule = module {
             inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
+            visionTelemetryCaptureEnabled = visionTelemetryCaptureProvider,
             onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
         )
         val local = LocalAccessibilityRunnerPort(
@@ -165,6 +169,7 @@ val runnerModule = module {
             inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
+            visionTelemetryCaptureEnabled = visionTelemetryCaptureProvider,
         )
         RoutingRunnerPort(
             privileged = privileged,

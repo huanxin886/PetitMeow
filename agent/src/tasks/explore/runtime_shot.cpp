@@ -11,21 +11,42 @@
 namespace petit {
 namespace {
 
-constexpr std::size_t kMaxFieldLen = 48;
+constexpr std::size_t kMaxStageLen = 48;
+constexpr std::size_t kMaxTagLen = 64;
 
 std::string normalize_ascii_lower(std::string_view raw) {
     return common::to_lower_ascii(common::compact_ascii_ws(raw));
 }
 
-/// 清理阶段名与节流标签：仅保留安全 ASCII / 下划线 / 连字符，严禁换行符污染 stdout 机器协议行。
+/// 清理阶段名：仅保留安全 ASCII / 下划线 / 连字符 / 点号，严禁换行符或敏感信息污染 stdout 机器协议行。
 std::string sanitize_token(std::string_view raw, std::string_view fallback) {
+    const std::string redacted = common::sanitize_sensitive_text(raw);
     std::string out;
-    out.reserve(std::min(raw.size(), kMaxFieldLen));
-    for (unsigned char ch : raw) {
-        if (out.size() >= kMaxFieldLen) break;
+    out.reserve(std::min(redacted.size(), kMaxStageLen));
+    for (unsigned char ch : redacted) {
+        if (out.size() >= kMaxStageLen) break;
         if (std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.') {
             out.push_back(static_cast<char>(ch));
         } else if (ch == ' ' || ch == '/' || ch == ':') {
+            out.push_back('_');
+        }
+    }
+    if (out.empty()) {
+        out.assign(fallback.data(), fallback.size());
+    }
+    return out;
+}
+
+/// 清理采图标签：兼容结构化标签 `model:<model_id>|reason:<reason>`（保留 `:` 与 `|`，剥离路径/换行/控制字符并截断至 64 字符）。
+std::string sanitize_tag_token(std::string_view raw, std::string_view fallback) {
+    const std::string redacted = common::sanitize_sensitive_text(raw);
+    std::string out;
+    out.reserve(std::min(redacted.size(), kMaxTagLen));
+    for (unsigned char ch : redacted) {
+        if (out.size() >= kMaxTagLen) break;
+        if (std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.' || ch == ':' || ch == '|') {
+            out.push_back(static_cast<char>(ch));
+        } else if (ch == ' ' || ch == '/' || ch == '\\') {
             out.push_back('_');
         }
     }
@@ -45,6 +66,11 @@ const char* runtime_shot_kind_name(RuntimeShotKind kind) noexcept {
     case RuntimeShotKind::Cast: return "cast";
     case RuntimeShotKind::Turnaround: return "turnaround";
     case RuntimeShotKind::PierBypass: return "pier_bypass";
+    case RuntimeShotKind::WhiteLine: return "white_line";
+    case RuntimeShotKind::InlandSeg: return "inland_seg";
+    case RuntimeShotKind::CoastalSeg: return "coastal_seg";
+    case RuntimeShotKind::Beachcombing: return "beachcombing";
+    case RuntimeShotKind::Woodcut: return "woodcut";
     }
     return "stuck";
 }
@@ -70,7 +96,28 @@ std::optional<RuntimeShotKind> parse_runtime_shot_kind(std::string_view raw_even
     if (key == "pier_bypass" || key == "pier" || key == "bridge" || key == "bridge_bypass") {
         return RuntimeShotKind::PierBypass;
     }
+    if (key == "white_line" || key == "whiteline") {
+        return RuntimeShotKind::WhiteLine;
+    }
+    if (key == "inland_seg" || key == "inland_seg_v7") {
+        return RuntimeShotKind::InlandSeg;
+    }
+    if (key == "coastal_seg" || key == "beach_seg") {
+        return RuntimeShotKind::CoastalSeg;
+    }
+    if (key == "beachcombing" || key == "beachcombing_det" || key == "beachcombing_det_crop") {
+        return RuntimeShotKind::Beachcombing;
+    }
+    if (key == "woodcut" || key == "chop_tile_seg" || key == "chop_viewgen_seg") {
+        return RuntimeShotKind::Woodcut;
+    }
     return std::nullopt;
+}
+
+std::string format_structured_shot_tag(std::string_view model_id, std::string_view reason) {
+    const std::string clean_model = sanitize_token(model_id, "unknown");
+    const std::string clean_reason = sanitize_token(reason, "hard");
+    return sanitize_tag_token("model:" + clean_model + "|reason:" + clean_reason, "model:unknown|reason:hard");
 }
 
 RuntimeShotThrottle::RuntimeShotThrottle(double window_s) noexcept
@@ -79,7 +126,7 @@ RuntimeShotThrottle::RuntimeShotThrottle(double window_s) noexcept
 bool RuntimeShotThrottle::allow(RuntimeShotKind kind, std::string_view tag, double now_s) {
     if (!std::isfinite(now_s)) return false;
     const std::string kind_name = runtime_shot_kind_name(kind);
-    const std::string clean_tag = sanitize_token(tag, kind_name);
+    const std::string clean_tag = sanitize_tag_token(tag, kind_name);
     const std::string key = kind_name + "|" + clean_tag;
 
     if (window_s_ <= 0.0) {
@@ -108,14 +155,14 @@ std::string format_runtime_shot_line(RuntimeShotKind kind,
                                      const JsonValue* meta) {
     const char* event_name = runtime_shot_kind_name(kind);
     const std::string clean_stage = sanitize_token(stage, event_name);
-    const std::string clean_tag = sanitize_token(tag.empty() ? clean_stage : tag, event_name);
+    const std::string clean_tag = sanitize_tag_token(tag.empty() ? clean_stage : tag, event_name);
 
     JsonValue obj = JsonValue::object();
     obj.set("event", std::string(event_name));
     obj.set("stage", clean_stage);
     obj.set("tag", clean_tag);
     if (meta != nullptr && meta->is_object()) {
-        obj.set("meta", *meta);
+        obj.set("meta", common::sanitize_telemetry_json(*meta));
     }
     return std::string(common::kPrefixShot) + obj.dump();
 }
@@ -128,7 +175,7 @@ bool emit_runtime_shot(TaskContext& ctx,
                        RuntimeShotThrottle* throttle) {
     if (!ctx.log) return false;
     const char* event_name = runtime_shot_kind_name(kind);
-    const std::string effective_tag = sanitize_token(tag.empty() ? stage : tag, event_name);
+    const std::string effective_tag = sanitize_tag_token(tag.empty() ? stage : tag, event_name);
     if (throttle != nullptr) {
         const double now_s = (ctx.clock != nullptr) ? ctx.clock->now_s() : 0.0;
         if (!throttle->allow(kind, effective_tag, now_s)) {
@@ -196,6 +243,14 @@ bool emit_pier_bypass_shot(TaskContext& ctx,
     }
     meta.set("near_feet_px", initial_near_feet_px);
     return emit_runtime_shot(ctx, RuntimeShotKind::PierBypass, stage, "pier_bypass", &meta, throttle);
+}
+
+bool emit_white_line_shot(TaskContext& ctx,
+                          std::string_view stage,
+                          std::string_view tag,
+                          const JsonValue* meta,
+                          RuntimeShotThrottle* throttle) {
+    return emit_runtime_shot(ctx, RuntimeShotKind::WhiteLine, stage, tag, meta, throttle);
 }
 
 } // namespace petit

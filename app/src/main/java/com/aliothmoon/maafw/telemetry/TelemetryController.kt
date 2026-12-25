@@ -54,7 +54,7 @@ import java.io.File
  * 3. 用户关闭开关后立即取消排队中的诊断采集，执行 `Sentry.endSession()` + `Sentry.close()`；
  * 4. 二级优化开关 `telemetryAttachScreenshots`（「帮助我们优化……」，严格受主开关门控且默认关闭）：
  *    - 关闭态：零截图、零附件、零采集；
- *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）在内存内经 `UidMasker` 涂黑
+ *    - 开启态：允许运行期 11 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass/white_line/inland_seg/coastal_seg/beachcombing/woodcut）在内存内经 `UidMasker` 涂黑
  *      右下角 UID、缩放（最长边 `<= 960px`）并阶梯高压缩（目标 `<= 112 KiB`）后逐帧轻量连续直传通道 3
  *      （`POST /ingest/v1/optimize-images`），同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
  *    - [M-01] 切换二级开关时仅动态切换采集/上传授权态，绝不关闭或重启主 Sentry SDK；
@@ -276,7 +276,7 @@ class TelemetryController internal constructor(
     )
 
     init {
-        // 运行期 6 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
+        // 运行期 11 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
         DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
         DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
         DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }

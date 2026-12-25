@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.runner.RuntimeShotCategory
 import com.aliothmoon.maafw.util.HttpClientHelper
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
@@ -63,7 +64,8 @@ internal data class OptimizeImageItem(
  *    与发送协程并清空内存队列及去重表；
  * 2. **有界内存预算**：队列硬上限 [maxQueueFrames]（默认 `<= 16` 帧）与总字节上限 [maxQueueBytes]
  *    （默认 `<= 2 MiB`），超限自动丢弃最旧帧；单张图严格 `<= maxImageBytes`（默认 `<= 512 KiB`）；
- * 3. **白名单与脱敏头校验**：仅放行 6 类白名单（`stuck|fishing|fish|cast|turnaround|pier_bypass`）
+ * 3. **白名单与脱敏头校验**：仅放行 11 类白名单（与 [RuntimeShotCategory] 单一真源严格对齐：
+ *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut`）
  *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII；
  * 4. **平滑节流与有界容错**：按 `sha256` 客户端近期去重，最小发送间隔 [minSendIntervalMs]（默认 1.5s，
  *    避开后端 `0.8 req/s` 令牌桶）；`202/2xx` 成功，`400/401/403/413` 不重试，`429/5xx`/网络异常最多
@@ -369,14 +371,9 @@ internal class OptimizeImageUploader(
         const val DEFAULT_MIN_SEND_INTERVAL_MS = 1_500L
         const val DEFAULT_RETRY_DELAY_MS = 2_000L
 
-        val VALID_CATEGORIES: Set<String> = setOf(
-            "stuck",
-            "fishing",
-            "fish",
-            "cast",
-            "turnaround",
-            "pier_bypass",
-        )
+        /** 与 [RuntimeShotCategory] 保持单一真源对齐的 11 类运行期图像采集白名单。 */
+        val VALID_CATEGORIES: Set<String> = RuntimeShotCategory.entries
+            .mapTo(LinkedHashSet(RuntimeShotCategory.entries.size)) { it.wireName }
 
         val VALID_CONTENT_TYPES: Set<String> = setOf(
             "image/jpeg",

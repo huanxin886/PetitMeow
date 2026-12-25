@@ -11,13 +11,18 @@ import kotlinx.serialization.json.jsonPrimitive
 const val PETIT_SHOT_PREFIX = "@@PETIT:SHOT@@"
 
 /**
- * 运行期脱敏截图覆盖的 6 类规范事件（与 C++ `petit::RuntimeShotKind` 一一对应）：
+ * 运行期脱敏截图覆盖的 11 类规范事件（与 C++ `petit::RuntimeShotKind` 一一对应）：
  * 1. `stuck`（任务卡住 / 障碍受阻）
  * 2. `fishing`（钓鱼 / 咬钩，兼容历史 `bite` 事件名）
  * 3. `fish`（鱼影）
  * 4. `cast`（抛竿）
  * 5. `turnaround`（掉头）
  * 6. `pier_bypass`（过桥 / 绕码头）
+ * 7. `white_line`（白线巡路）
+ * 8. `inland_seg`（内陆分割）
+ * 9. `coastal_seg`（海岸分割）
+ * 10. `beachcombing`（赶海识别）
+ * 11. `woodcut`（砍树识别）
  */
 enum class RuntimeShotCategory(val wireName: String) {
     STUCK("stuck"),
@@ -26,6 +31,11 @@ enum class RuntimeShotCategory(val wireName: String) {
     CAST("cast"),
     TURNAROUND("turnaround"),
     PIER_BYPASS("pier_bypass"),
+    WHITE_LINE("white_line"),
+    INLAND_SEG("inland_seg"),
+    COASTAL_SEG("coastal_seg"),
+    BEACHCOMBING("beachcombing"),
+    WOODCUT("woodcut"),
     ;
 
     companion object {
@@ -38,6 +48,11 @@ enum class RuntimeShotCategory(val wireName: String) {
                 "cast", "cast_rod" -> CAST
                 "turnaround", "turn_around", "u_turn" -> TURNAROUND
                 "pier_bypass", "pier", "bridge", "bridge_bypass" -> PIER_BYPASS
+                "white_line", "whiteline" -> WHITE_LINE
+                "inland_seg", "inland_seg_v7" -> INLAND_SEG
+                "coastal_seg", "beach_seg" -> COASTAL_SEG
+                "beachcombing", "beachcombing_det", "beachcombing_det_crop" -> BEACHCOMBING
+                "woodcut", "chop_tile_seg", "chop_viewgen_seg" -> WOODCUT
                 else -> null
             }
         }
@@ -49,11 +64,11 @@ enum class RuntimeShotCategory(val wireName: String) {
  *
  * 只携带「为什么截」：真正截帧、右下角 UID 涂黑、压缩、配额淘汰与轮末 ZIP 打包上传都在 app 侧统一管控。
  *
- * @param event 规范化后的事件大类（6 类之一），同时作为存储子目录名
- * @param stage 事件内的细分阶段（如 `reel_no_progress`、`ring`、`inland_180`、`bypass_enter`）
- * @param tag 节流键：同一 `event+tag` 在窗口内只留一帧
+ * @param event 规范化后的事件大类（11 类之一），同时作为存储子目录名
+ * @param stage 事件内的细分阶段（如 `reel_no_progress`、`ring`、`inland_180`、`bypass_enter`、`route_lost`）
+ * @param tag 节流键：支持结构化标签 `model:<model_id>|reason:<hard|uniform|route_lost>`，同一 `event+tag` 在窗口内只留一帧
  * @param meta 判决依据（置信度、停滞时长等），落盘及入包前均做本地脱敏
- * @param category 映射后的 6 类枚举；直接构造自定义测试事件时可为 null
+ * @param category 映射后的 11 类枚举；直接构造自定义测试事件时可为 null
  */
 data class PetitShot(
     val event: String,
@@ -74,7 +89,7 @@ fun isPetitShotLine(line: String): Boolean {
 
 /**
  * 解析并规范化 `@@PETIT:SHOT@@ <json>` 协议行：
- * 仅放行 6 类白名单运行期场景（含历史别名如 `bite` -> `fishing`、`bridge` -> `pier_bypass`），
+ * 仅放行 11 类白名单运行期场景（含历史别名如 `bite` -> `fishing`、`bridge` -> `pier_bypass`），
  * 未知或畸形事件直接忽略，防止噪声事件污染采集包。
  */
 fun parsePetitShotLine(line: String): PetitShot? {

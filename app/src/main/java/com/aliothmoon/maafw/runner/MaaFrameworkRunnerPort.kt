@@ -111,6 +111,8 @@ class MaaFrameworkRunnerPort(
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
     /** 鱼影暗夜 LUT 预处理配置快照（默认关闭不注入环境变量） */
     private val fishDetLutProvider: () -> FishDetLutConfig? = { null },
+    /** 视觉遥测双开关门控（主遥测 + 二级优化均开启时返回 true，默认严格关闭） */
+    private val visionTelemetryCaptureEnabled: () -> Boolean = { false },
     /** 建屏确认后同步写入权威快照显示摘要（flagTier / displayGroupId / creationPath / effectiveFlags）。 */
     private val onDisplaySummaryCaptured: ((DisplaySnapshotSummary) -> Unit)? = null,
 ) : RunnerPort {
@@ -1008,6 +1010,7 @@ class MaaFrameworkRunnerPort(
                 traceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId(),
                 spanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId(),
                 runId = executionId,
+                visionTelemetryCaptureEnabled = visionTelemetryCaptureEnabled(),
             ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,
