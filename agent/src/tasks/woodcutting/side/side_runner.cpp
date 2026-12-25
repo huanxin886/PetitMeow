@@ -89,7 +89,7 @@ SideWoodRun::StepOutcome SideWoodRun::chop_tile(SideTileRec* tile) {
         }
     } else {
         for (int h = 0; h < cfg.hits_per_tree && !stopped(); ++h) {
-            if (!joy.tap_slot("action_primary", 0.05)) {
+            if (!joy.tap_slot("cast_button", 0.05)) {
                 fail("挥斧点击失败");
                 return StepOutcome::Failed;
             }

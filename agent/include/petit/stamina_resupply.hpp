@@ -20,7 +20,7 @@ namespace petit {
 
 struct StaminaResupplyConfig {
     std::string recipe = "肉饼蒸蛋";
-    std::string shop_items = "肉类,鸡蛋";
+    std::string shop_items = "肉,蛋";
     bool has_explicit_recipe = false;
     bool has_explicit_shop_items = false;
     int shop_loops = 10;              // [1, 50]

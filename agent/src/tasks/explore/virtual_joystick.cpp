@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "petit/common/math/angle.hpp"
+#include "petit/common/runtime/log.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/tasks.hpp"
 
@@ -2172,11 +2173,28 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
 }
 
 bool VirtualJoystick::tap_slot(std::string_view point_slot, double hold_s, bool resume_move) {
+    // 硬护栏：严禁向未注册槽位静默落点 (0,0) 造成左上角误触。
+    if (!mapper_.has_point(point_slot)) {
+        common::Logger::instance().log(
+            common::LogLevel::Warn,
+            "VirtualJoystick",
+            "tap_slot rejected unregistered slot: " + std::string(point_slot),
+            /*to_stderr=*/true);
+        return false;
+    }
     return tap_action(mapper_.point(point_slot), hold_s, resume_move);
 }
 
 bool VirtualJoystick::begin_sprint_hold(std::string_view slot, double tap_hold_s, bool resume_move) {
     if (check_stop_and_cleanup()) {
+        return false;
+    }
+    if (!mapper_.has_point(slot)) {
+        common::Logger::instance().log(
+            common::LogLevel::Warn,
+            "VirtualJoystick",
+            "begin_sprint_hold rejected unregistered slot: " + std::string(slot),
+            /*to_stderr=*/true);
         return false;
     }
     if (is_multitouch()) {

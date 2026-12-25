@@ -121,8 +121,8 @@ std::uint32_t fold_trad_to_simp(std::uint32_t cp) {
 }
 
 std::string canonical_grocery_alias(std::string_view norm) {
-    if (norm == "meat") return "肉";
-    if (norm == "egg") return "蛋";
+    if (norm == "meat" || norm == "肉类") return "肉";
+    if (norm == "egg" || norm == "鸡蛋") return "蛋";
     if (norm == "milk") return "奶";
     return std::string(norm);
 }
@@ -890,17 +890,28 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
         return out;
     }
 
+    // 全扫描优先排查付费/充值/退出禁词，再判定缺币提示：
+    // 防止「余额不足，是否前往充值」等混合弹窗被缺币提前短路掩盖，并过滤非有限/极低置信度 OCR 噪点。
+    constexpr double kMinModalForbidScore = 0.20;
+    constexpr double kMinModalOcrScore = 0.50;
+    bool saw_insufficient = false;
     for (const auto& h : modal_ocr_hits) {
-        if (is_shop_insufficient_text(h.text, profile)) {
-            out.status = ShopModalCheckStatus::InsufficientCoins;
-            out.reason = "insufficient_coins_text";
-            return out;
+        if (!std::isfinite(h.score) || h.score < kMinModalForbidScore) {
+            continue;
         }
         if (is_shop_forbidden_modal_text(h.text, profile)) {
             out.status = ShopModalCheckStatus::ForbiddenPopup;
             out.reason = "forbidden_modal_keyword";
             return out;
         }
+        if (h.score >= kMinModalOcrScore && is_shop_insufficient_text(h.text, profile)) {
+            saw_insufficient = true;
+        }
+    }
+    if (saw_insufficient) {
+        out.status = ShopModalCheckStatus::InsufficientCoins;
+        out.reason = "insufficient_coins_text";
+        return out;
     }
 
     const int x0 = modal.cream_bbox.x;
@@ -914,6 +925,9 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
     bool item_ok = false;
 
     for (const auto& h : modal_ocr_hits) {
+        if (!std::isfinite(h.score) || h.score < kMinModalOcrScore) {
+            continue;
+        }
         const Point c = h.box.center();
         const std::string norm = normalize_shop_text(h.text);
 

@@ -453,6 +453,71 @@ PETIT_TEST(PatrolFishingConfigParsesAutoResupplyFields) {
     EXPECT_EQ(cfg.max_resupplies, 10);  // clamped to [1, 10]
 }
 
+PETIT_TEST(StaminaResupplyDefaultItemsAndZeroDealsFails) {
+    // 1. 默认采购清单已对齐格连商店真实商品名「肉,蛋」。
+    const petit::StaminaResupplyConfig def_cfg{};
+    EXPECT_EQ(def_cfg.shop_items, std::string("肉,蛋"));
+
+    // 2. 商店界面可见但所有目标食材均未识别/0 成交时，default_buy_ingredients 必须失败，绝不 0 成交谎报成功。
+    struct FakeClock final : petit::IClock {
+        double now = 10.0;
+        double now_s() const override { return now; }
+        void sleep_s(double s) override {
+            if (s > 0.0) now += s;
+        }
+    };
+    struct NullTouch final : petit::ITouchBackend {
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct StaticFrames final : petit::IFrameSource {
+        petit::Image img;
+        explicit StaticFrames(petit::Image im) : img(std::move(im)) {}
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(img.clone());
+        }
+    };
+    struct ShopEmptyShelfOcr final : petit::IOcrProvider {
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (roi.y <= 90 && roi.h <= 90) {
+                if (roi.x < 350) return {{"格连商店", {66, 29, 109, 40}, 0.99}};
+                if (roi.x >= 950) return {{"1000", {1030, 24, 80, 32}, 0.99}};
+                return {{"杂货小物", {712, 96, 94, 32}, 0.99}};
+            }
+            return {};
+        }
+    };
+
+    petit::Image shop_frame = make_solid_bgr(1280, 720, 52, 58, 62);
+    fill_rect_bgr(shop_frame, {700, 133, 118, 12}, 228, 242, 250); // 杂货小物激活下划线
+    FakeClock clock;
+    NullTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::BackendCapability{});
+    petit::CoordMapper mapper(1280, 720);
+    StaticFrames frames(shop_frame);
+    ShopEmptyShelfOcr ocr;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.ocr = &ocr;
+
+    petit::StaminaResupplyConfig cfg{};
+    cfg.buy_ingredients = true;
+    cfg.deploy_appliance = false;
+    cfg.shop_loops = 2;
+
+    const auto res = petit::run_stamina_resupply(ctx, cfg, /*hooks=*/nullptr);
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.stop_reason, std::string("buy_failed"));
+    EXPECT_EQ(res.bought_loops, 0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

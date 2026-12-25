@@ -3,13 +3,16 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
@@ -1138,4 +1141,79 @@ PETIT_TEST(FindGiftBadgesWarmWoodBackgroundAndOpSpan) {
         }
     }
     EXPECT_TRUE(has_span);
+}
+
+PETIT_TEST(CoordMapperSlotGuardAndTapSlotStaticScan) {
+    petit::CoordMapper mapper(1280, 720);
+    SimClock clock;
+
+    // 1. 关键修正槽位（cast_button / sprint_button）均已注册且坐标非零。
+    EXPECT_TRUE(mapper.has_point("cast_button"));
+    EXPECT_TRUE(mapper.has_point("sprint_button"));
+    const auto cast_pt = mapper.try_point("cast_button");
+    const auto sprint_pt = mapper.try_point("sprint_button");
+    EXPECT_TRUE(cast_pt.has_value() && (cast_pt->x > 0 || cast_pt->y > 0));
+    EXPECT_TRUE(sprint_pt.has_value() && (sprint_pt->x > 0 || sprint_pt->y > 0));
+
+    // 2. 未知槽位 try_point 返回 nullopt 并记录 WARN，绝不静默返回 (0,0)。
+    struct ScopedLoggerSink {
+        std::vector<std::string> warns;
+        ScopedLoggerSink() {
+            petit::common::Logger::instance().set_sink(
+                [this](petit::common::LogLevel lvl, std::string_view tag, std::string_view msg, bool) {
+                    if (lvl == petit::common::LogLevel::Warn) {
+                        warns.push_back(std::string(tag) + ":" + std::string(msg));
+                    }
+                });
+        }
+        ~ScopedLoggerSink() { petit::common::Logger::instance().clear_sink(); }
+    } sink;
+
+    EXPECT_FALSE(mapper.has_point("action_primary"));
+    EXPECT_FALSE(mapper.has_point("sprint"));
+    EXPECT_FALSE(mapper.try_point("action_primary").has_value());
+    EXPECT_FALSE(mapper.try_point("nonexistent_slot").has_value());
+    EXPECT_TRUE(sink.warns.size() >= std::size_t{2});
+
+    // 3. VirtualJoystick::tap_slot 与 begin_sprint_hold 遇未知槽位直接返回 false 且 0 触控（严禁误点 (0,0)）。
+    for (petit::BackendMode mode : {petit::BackendMode::Shizuku, petit::BackendMode::Accessibility}) {
+        TraceTouchBackend be;
+        petit::TouchGuard guard(be, petit::capability_for_backend(mode));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        EXPECT_FALSE(stick.tap_slot("action_primary", 0.05));
+        EXPECT_FALSE(stick.tap_slot("sprint", 0.04, true));
+        EXPECT_FALSE(stick.begin_sprint_hold("sprint", 0.04, true));
+        EXPECT_TRUE(be.events.empty());
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 4. Shift-Left 静态扫描：全仓 agent/src 中所有 tap_slot("...") 字面量必须全部在 CoordMapper 注册表内。
+    const fs::path src_root = fs::path(PETIT_REPO_RESOURCE_DIR).parent_path().parent_path() / "agent" / "src";
+    EXPECT_TRUE(fs::is_directory(src_root));
+    int scanned_literals = 0;
+    std::vector<std::string> unregistered;
+    for (const auto& entry : fs::recursive_directory_iterator(src_root)) {
+        if (!entry.is_regular_file()) continue;
+        const auto ext = entry.path().extension().string();
+        if (ext != ".cpp" && ext != ".hpp") continue;
+        std::ifstream ifs(entry.path(), std::ios::binary);
+        if (!ifs.is_open()) continue;
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        const std::string text = oss.str();
+        std::size_t pos = 0;
+        while ((pos = text.find("tap_slot(\"", pos)) != std::string::npos) {
+            const std::size_t start = pos + 10;
+            const std::size_t end = text.find('"', start);
+            if (end == std::string::npos) break;
+            const std::string slot = text.substr(start, end - start);
+            ++scanned_literals;
+            if (!mapper.has_point(slot)) {
+                unregistered.push_back(entry.path().filename().string() + ":" + slot);
+            }
+            pos = end + 1;
+        }
+    }
+    EXPECT_TRUE(scanned_literals >= 15);
+    EXPECT_TRUE(unregistered.empty());
 }

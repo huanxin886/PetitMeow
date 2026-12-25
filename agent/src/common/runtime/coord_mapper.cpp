@@ -6,6 +6,7 @@
 #include <sstream>
 #include <vector>
 
+#include "petit/common/runtime/log.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/image.hpp"
@@ -549,12 +550,22 @@ Rect CoordMapper::map_roi(const RoiSpec& spec) const {
     return Rect{x, y, w, h}.clamped(frame_width_, frame_height_);
 }
 
-Point CoordMapper::point(std::string_view slot) const {
+std::optional<Point> CoordMapper::try_point(std::string_view slot) const {
     const auto it = points_.find(slot);
     if (it == points_.end()) {
-        return {};
+        common::Logger::instance().log(
+            common::LogLevel::Warn,
+            "CoordMapper",
+            "unregistered point slot requested: " + std::string(slot),
+            /*to_stderr=*/true);
+        return std::nullopt;
     }
     return map_point(it->second);
+}
+
+Point CoordMapper::point(std::string_view slot) const {
+    const auto pt = try_point(slot);
+    return pt.has_value() ? *pt : Point{};
 }
 
 Point CoordMapper::cast_stick_center() const {
@@ -570,6 +581,11 @@ Point CoordMapper::cast_stick_center() const {
 Point CoordMapper::bottom_anchored_point(std::string_view slot) const {
     const auto it = points_.find(slot);
     if (it == points_.end()) {
+        common::Logger::instance().log(
+            common::LogLevel::Warn,
+            "CoordMapper",
+            "unregistered bottom_anchored_point slot requested: " + std::string(slot),
+            /*to_stderr=*/true);
         return {};
     }
     const PointSpec& spec = it->second;

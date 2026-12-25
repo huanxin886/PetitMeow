@@ -172,12 +172,12 @@ CustomSequenceResult run_custom_sequence(TaskContext& ctx, const CustomSequenceC
                 return finish(false, trace.outcome, "step '" + step.id + "' move failed");
             }
 
-            // 可选疾跑请求：仅在当前未疾跑时点击一次 sprint 槽位
+            // 可选疾跑请求：仅在当前未疾跑时点击一次 sprint_button 槽位
             if (step.sprint && ctx.frames != nullptr) {
                 auto frame_res = ctx.frames->capture();
                 if (frame_res.ok() && !frame_res.value.empty() &&
                     !detect_is_sprinting(frame_res.value.view(), *ctx.mapper)) {
-                    stick_opt->tap_slot("sprint", 0.04, true);
+                    stick_opt->tap_slot("sprint_button", 0.04, true);
                 }
             }
 
@@ -382,9 +382,10 @@ CustomSequenceResult run_custom_sequence(TaskContext& ctx, const CustomSequenceC
                 trace.match_count = static_cast<int>(matched.size());
                 if (matched.size() == 1) {
                     const Point click_pt = matched.front().box.center();
+                    const double now_s = ctx.clock ? ctx.clock->now_s() : step_start_s;
                     trace.mapped_point = click_pt;
                     trace.actual_ms = static_cast<int>(
-                        std::llround(std::max(0.0, ctx.clock->now_s() - step_start_s) * 1000.0));
+                        std::llround(std::max(0.0, now_s - step_start_s) * 1000.0));
                     if (cfg.dry_run) {
                         trace.outcome = CustomStepOutcome::DryRunPreview;
                         trace.detail = "dry-run ocr_tap unique match";
@@ -412,9 +413,10 @@ CustomSequenceResult run_custom_sequence(TaskContext& ctx, const CustomSequenceC
 
                 if (matched.size() > 1) {
                     // 多处可信命中：严禁猜测点击，零点击停止并提示缩小 ROI
+                    const double now_s = ctx.clock ? ctx.clock->now_s() : step_start_s;
                     trace.outcome = CustomStepOutcome::Ambiguous;
                     trace.actual_ms = static_cast<int>(
-                        std::llround(std::max(0.0, ctx.clock->now_s() - step_start_s) * 1000.0));
+                        std::llround(std::max(0.0, now_s - step_start_s) * 1000.0));
                     trace.detail = "ambiguous OCR matches (" + std::to_string(matched.size()) +
                                    "), narrow ROI";
                     result.traces.push_back(std::move(trace));

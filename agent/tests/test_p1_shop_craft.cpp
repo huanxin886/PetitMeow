@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1357,6 +1358,168 @@ PETIT_TEST(WaveD3ShopExitDialogueGuardNoBlindClick) {
         EXPECT_EQ(ex.stop_reason, std::string("forbid_blocked"));
         EXPECT_EQ(count_adv_clicks(tb.events), 0);
     }
+}
+
+// 包 5 审计回归：杂货别名映射、付费禁词优先于缺币、OCR 置信度守卫及滑块拉满/购后弹窗立即 fatal_abort。
+PETIT_TEST(p1_shop_aliases_forbidden_priority_and_fatal_abort) {
+    // 1. 「肉类」->「肉」、「鸡蛋」->「蛋」双向规范化别名，同时保持短词防误匹配红线。
+    EXPECT_TRUE(petit::shop_item_name_matches("肉", "肉类"));
+    EXPECT_TRUE(petit::shop_item_name_matches("肉类", "肉"));
+    EXPECT_TRUE(petit::shop_item_name_exact_matches("肉", "肉类"));
+    EXPECT_TRUE(petit::shop_item_name_matches("蛋", "鸡蛋"));
+    EXPECT_TRUE(petit::shop_item_name_matches("鸡蛋", "蛋"));
+    EXPECT_TRUE(petit::shop_item_name_exact_matches("蛋", "鸡蛋"));
+    EXPECT_FALSE(petit::shop_item_name_matches("肉松", "肉类"));
+    EXPECT_FALSE(petit::shop_item_name_matches("蛋挞", "鸡蛋"));
+
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image modal_max = make_mobile_shop_modal_frame(/*slider_max=*/true);
+    const auto modal = petit::ShopVision::detect_purchase_modal(modal_max.view(), mapper);
+    EXPECT_TRUE(modal.has_value());
+
+    // 2. 全扫描禁词优先：「余额不足，是否前往充值」及先缺币后充值多条命中均必返 ForbiddenPopup。
+    {
+        std::vector<petit::OcrHit> combined_single = {
+            {"余额不足，是否前往充值", {480, 260, 280, 32}, 0.96},
+            {"取消", {500, 526, 60, 34}, 0.99},
+            {"确定", {758, 527, 60, 33}, 0.99},
+        };
+        const auto v1 = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, combined_single, "肉", 10);
+        EXPECT_EQ(v1.status, petit::ShopModalCheckStatus::ForbiddenPopup);
+
+        std::vector<petit::OcrHit> multi_hits = {
+            {"金币不足", {520, 220, 120, 30}, 0.98},
+            {"是否前往充值星钻", {480, 280, 220, 30}, 0.95},
+        };
+        const auto v2 = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, multi_hits, "肉", 10);
+        EXPECT_EQ(v2.status, petit::ShopModalCheckStatus::ForbiddenPopup);
+
+        // 低置信度正向命中不得伪造 Valid；非法 NaN 分数被安全忽略。
+        auto low_conf = make_modal_ocr_hits("肉", "100");
+        low_conf[0].score = 0.25; // header 低于最低置信度 0.50
+        const auto v3 = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, low_conf, "肉", 999);
+        EXPECT_EQ(v3.status, petit::ShopModalCheckStatus::HeaderMismatch);
+
+        auto nan_conf = make_modal_ocr_hits("肉", "100");
+        nan_conf[1].score = std::numeric_limits<double>::quiet_NaN();
+        const auto v4 = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, nan_conf, "肉", 999);
+        EXPECT_EQ(v4.status, petit::ShopModalCheckStatus::ItemNameMismatch);
+    }
+
+    // 3. 滑块拉满后复核与购后弹窗检出 ForbiddenPopup 均必须立即 fatal_abort 终止整个采购流程（绝不续买下一商品）。
+    auto run_forbidden_scenario = [&](bool trigger_on_post_slider) {
+        enum class Phase { ShopList, ModalQty1, ModalPostSlider, PostBuyForbidden };
+        Phase phase = Phase::ShopList;
+        int second_item_clicks = 0;
+
+        petit::Image shop_list = make_blank_720(52, 58, 62);
+        shop_list.fill_rect_bgr({700, 133, 118, 12}, 228, 242, 250); // 杂货小物激活下划线
+        shop_list.fill_rect_bgr({500, 180, 160, 180}, 223, 243, 253);
+        shop_list.fill_rect_bgr({690, 180, 160, 180}, 223, 243, 253);
+        const petit::Image modal_qty1 = make_mobile_shop_modal_frame(/*slider_max=*/false);
+        const petit::Image modal_full = make_mobile_shop_modal_frame(/*slider_max=*/true);
+
+        class ScenarioTouch final : public petit::ITouchBackend {
+        public:
+            Phase& phase;
+            bool trigger_on_post_slider;
+            int& second_item_clicks;
+            ScenarioTouch(Phase& p, bool post_s, int& sec)
+                : phase(p), trigger_on_post_slider(post_s), second_item_clicks(sec) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int x1, int y1, int x2, int y2, int, int, int) override {
+                if (phase == Phase::ModalQty1 && x2 > x1 + 80 && std::abs(y1 - y2) <= 20) {
+                    phase = Phase::ModalPostSlider;
+                }
+                return true;
+            }
+            bool click(int x, int y, int, int) override {
+                if (phase == Phase::ShopList) {
+                    if (x >= 500 && x <= 660 && y >= 180 && y <= 360) {
+                        phase = Phase::ModalQty1;
+                    } else if (x >= 690 && x <= 850 && y >= 180 && y <= 360) {
+                        ++second_item_clicks;
+                    }
+                } else if (phase == Phase::ModalPostSlider) {
+                    if (!trigger_on_post_slider && x >= 648 && x <= 890 && y >= 514 && y <= 572) {
+                        phase = Phase::PostBuyForbidden;
+                    } else if (x >= 390 && x <= 632 && y >= 514 && y <= 572) {
+                        phase = Phase::ShopList;
+                    }
+                } else if (phase == Phase::PostBuyForbidden) {
+                    if (x >= 390 && x <= 632 && y >= 514 && y <= 572) {
+                        phase = Phase::ShopList;
+                    }
+                }
+                return true;
+            }
+        } touch_be(phase, trigger_on_post_slider, second_item_clicks);
+
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        FixedHudProbe hud;
+        FnFrameSource frames([&]() -> petit::Image {
+            if (phase == Phase::ShopList) return shop_list.clone();
+            if (phase == Phase::ModalQty1) return modal_qty1.clone();
+            return modal_full.clone();
+        });
+        FnOcrProvider ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phase == Phase::ShopList) {
+                if (roi.y <= 90 && roi.h <= 90) {
+                    if (roi.x < 350) return {{"格连商店", {66, 29, 109, 40}, 0.99}};
+                    if (roi.x >= 950) return {{"5000", {1030, 24, 90, 32}, 0.99}};
+                    return {{"杂货小物", {712, 96, 94, 32}, 0.99}};
+                }
+                return {
+                    {"肉", {560, 310, 40, 28}, 0.99},
+                    {"蛋", {750, 310, 40, 28}, 0.99},
+                };
+            }
+            if (phase == Phase::ModalQty1) {
+                return make_modal_ocr_hits("肉", "20", "购买数量：1");
+            }
+            if (phase == Phase::ModalPostSlider) {
+                if (trigger_on_post_slider) {
+                    auto hits = make_modal_ocr_hits("肉", "200", "购买数量：10");
+                    hits.push_back({"余额不足，是否前往充值", {460, 270, 280, 32}, 0.97});
+                    return hits;
+                }
+                return make_modal_ocr_hits("肉", "200", "购买数量：10");
+            }
+            // PostBuyForbidden：点击购买后弹出含充值禁词的提示框
+            return {
+                {"余额不足，是否前往充值", {460, 270, 280, 32}, 0.98},
+                {"取消", {500, 526, 60, 34}, 0.99},
+                {"前往充值", {730, 527, 110, 33}, 0.99},
+            };
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        petit::ShopBulkBuyConfig cfg{};
+        cfg.items = {{"肉", petit::ShopTab::Groceries}, {"蛋", petit::ShopTab::Groceries}};
+        cfg.max_batch = true;
+        cfg.loops = 2;
+        cfg.auto_close = false;
+        cfg.auto_navigate = false;
+
+        const auto res = petit::run_shop_bulk_buy(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("forbidden_modal"));
+        EXPECT_EQ(res.total_deals, 0);
+        EXPECT_EQ(second_item_clicks, 0); // 触发 fatal_abort 后严禁继续采购后续商品
+    };
+
+    run_forbidden_scenario(/*trigger_on_post_slider=*/true);
+    run_forbidden_scenario(/*trigger_on_post_slider=*/false);
 }
 
 int main() {

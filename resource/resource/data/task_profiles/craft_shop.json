@@ -63,7 +63,7 @@
     "deselect_sleep_s": 0.25
   },
   "stamina_resupply": {
-    "default_shop_items": "肉类,鸡蛋",
+    "default_shop_items": "肉,蛋",
     "shop_npc_name": "格连",
     "default_recipe": "肉饼蒸蛋",
     "return_target_name": "海岸"

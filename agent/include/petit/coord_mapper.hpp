@@ -93,6 +93,8 @@ public:
     Rect map_roi(const RoiSpec& spec) const;
 
     Point point(std::string_view slot) const;
+    // 安全点位查询：未知槽位记录 WARN 并返回 nullopt，杜绝静默返回 (0,0) 造成左上角误点。
+    [[nodiscard]] std::optional<Point> try_point(std::string_view slot) const;
     // 抛竿单指瞄准摇杆真实圆心（#712 196 点实测 720P=(1132,526) / 1080P=(1698,789)）：
     // 用户自定义校准配置（cast_stick_center 或非遗留预设值的 cast_button）始终保持最高优先级。
     Point cast_stick_center() const;

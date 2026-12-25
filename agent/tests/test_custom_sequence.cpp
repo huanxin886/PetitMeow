@@ -289,6 +289,72 @@ void test_steps_json_wrapper_and_stop_releases_joystick() {
     check(h.touch_backend.events.empty(), "immediate stop sends zero touch");
 }
 
+void test_sprint_uses_registered_slot_and_dry_run_null_clock_safe() {
+    // 1) move + sprint=true 必须点击已注册的 sprint_button (960, 575)，绝不误点 (0,0)
+    {
+        TestHarness h(1280, 720);
+        auto ctx = h.make_ctx(false);
+        const std::string json = R"({
+            "display_id": 2,
+            "schemaVersion": 1,
+            "steps": [
+                {"id": "m_sprint", "type": "move", "direction": "forward", "durationMs": 200, "sprint": true}
+            ]
+        })";
+        auto cfg = petit::CustomSequenceConfig::from_json(json);
+        check(cfg.ok(), "sprint move json parses");
+        auto res = petit::run_custom_sequence(ctx, cfg.value);
+        check(res.ok && res.moves_executed == 1, "sprint move succeeds");
+
+        const petit::Point expected_sprint = h.mapper.point("sprint_button");
+        bool tapped_sprint_slot = false;
+        bool tapped_origin = false;
+        for (const auto& ev : h.touch_backend.events) {
+            if (ev.contact == 2 && ev.kind == "down") {
+                if (ev.x == expected_sprint.x && ev.y == expected_sprint.y) tapped_sprint_slot = true;
+                if (ev.x == 0 && ev.y == 0) tapped_origin = true;
+            }
+        }
+        check(tapped_sprint_slot, "sprint move taps registered sprint_button slot");
+        check(!tapped_origin, "sprint move never taps (0,0)");
+    }
+
+    // 2) dry_run + ctx.clock == nullptr：ocr_tap 唯一命中与多处命中均零崩溃、零触控
+    {
+        TestHarness h(1280, 720);
+        auto ctx = h.make_ctx(true);
+        ctx.clock = nullptr;
+        ctx.touch = nullptr;
+
+        const std::string json = R"({
+            "display_id": 2,
+            "schemaVersion": 1,
+            "steps": [
+                {"id": "o_dry", "type": "ocr_tap", "text": "领取", "match": "exact", "timeoutMs": 300}
+            ]
+        })";
+        auto cfg = petit::CustomSequenceConfig::from_json(json);
+        check(cfg.ok(), "dry_run ocr_tap json parses");
+        cfg.value.dry_run = true;
+
+        h.ocr.hits = {petit::OcrHit{"领取", {500, 300, 100, 40}, 0.95}};
+        auto uniq_res = petit::run_custom_sequence(ctx, cfg.value);
+        check(uniq_res.ok && uniq_res.final_outcome == petit::CustomStepOutcome::DryRunPreview,
+              "dry_run null-clock unique OCR match returns DryRunPreview");
+        check(uniq_res.traces.size() == 1 && uniq_res.traces[0].actual_ms == 0,
+              "dry_run null-clock unique OCR match has 0 actual_ms");
+
+        h.ocr.hits = {
+            petit::OcrHit{"领取", {200, 200, 80, 40}, 0.92},
+            petit::OcrHit{"领取", {600, 200, 80, 40}, 0.90},
+        };
+        auto amb_res = petit::run_custom_sequence(ctx, cfg.value);
+        check(!amb_res.ok && amb_res.final_outcome == petit::CustomStepOutcome::Ambiguous,
+              "dry_run null-clock ambiguous OCR returns Ambiguous without crash");
+        check(h.touch_backend.events.empty(), "dry_run null-clock sends zero touch");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -297,6 +363,7 @@ int main() {
     test_move_wait_tap_and_dry_run();
     test_ocr_tap_exact_vs_contains_ambiguous_and_timeout();
     test_steps_json_wrapper_and_stop_releases_joystick();
+    test_sprint_uses_registered_slot_and_dry_run_null_clock_safe();
 
     if (g_failures > 0) {
         std::cerr << "test_custom_sequence FAILED (" << g_failures << " failures)\n";

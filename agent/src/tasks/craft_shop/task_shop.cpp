@@ -1077,10 +1077,17 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                     break;
                 }
 
-                // 拉满后复核总价与金币余额，防止单份买得起但拉满买不起。
+                // 拉满后复核总价与金币余额，防止单份买得起但拉满买不起，同时严查拉满后弹出付费/充值禁词。
                 const auto post_hits = detail::ocr_roi(ctx, post_slider_frame.view(), post_modal.full_bbox);
                 val = ShopVision::validate_modal_ocr(
                     post_slider_frame.view(), post_modal, post_hits, target.name, coin_balance, &profile);
+                if (val.status == ShopModalCheckStatus::ForbiddenPopup) {
+                    (void)ctx.touch->click(val.resolved_cancel_xy.x, val.resolved_cancel_xy.y);
+                    ctx.clock->sleep_s(0.35);
+                    fatal_abort = "forbidden_modal";
+                    detail::emit_err(ctx, "「" + target.name + "」拉满后复核命中禁用付费/充值关键词，已取消弹窗并中止采购");
+                    break;
+                }
                 if (val.status == ShopModalCheckStatus::InsufficientCoins) {
                     (void)ctx.touch->click(val.resolved_cancel_xy.x, val.resolved_cancel_xy.y);
                     ctx.clock->sleep_s(0.35);
@@ -1123,12 +1130,25 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 const double now_b = ctx.clock->now_s();
                 if (auto still = ShopVision::detect_purchase_modal(chk.view(), *ctx.mapper); still.has_value()) {
                     const auto sh = detail::ocr_roi(ctx, chk.view(), still->full_bbox);
+                    bool saw_forbidden = false;
                     bool bad = ShopVision::has_red_insufficient_price(chk.view(), still->total_cost_roi);
                     for (const auto& h : sh) {
-                        if (is_shop_insufficient_text(h.text, &profile) || is_shop_forbidden_modal_text(h.text, &profile)) {
-                            bad = true;
+                        if (!std::isfinite(h.score) || h.score < 0.20) continue;
+                        if (is_shop_forbidden_modal_text(h.text, &profile)) {
+                            saw_forbidden = true;
                             break;
                         }
+                        if (h.score >= 0.50 && is_shop_insufficient_text(h.text, &profile)) {
+                            bad = true;
+                        }
+                    }
+                    if (saw_forbidden) {
+                        (void)ctx.touch->click(still->cancel_xy.x, still->cancel_xy.y);
+                        ctx.clock->sleep_s(0.35);
+                        fatal_abort = "forbidden_modal";
+                        detail::emit_err(ctx, "购后弹窗命中禁用付费/充值关键词，已取消弹窗并中止采购");
+                        buy_rejected_in_modal = true;
+                        break;
                     }
                     if (bad || now_b >= buy_deadline) {
                         (void)ctx.touch->click(still->cancel_xy.x, still->cancel_xy.y);

@@ -19,7 +19,7 @@ namespace petit {
 namespace {
 
 struct StaminaResupplyProfile {
-    std::string default_shop_items = "肉类,鸡蛋";
+    std::string default_shop_items = "肉,蛋";
     std::string shop_npc_name = "格连";
     std::string default_recipe = "肉饼蒸蛋";
     std::string return_target_name = "海岸";
@@ -53,7 +53,12 @@ Result<int> default_buy_ingredients(TaskContext& ctx,
     if (!shop_res.ok) {
         return Result<int>::failure(shop_res.message.empty() ? "格连商店批量采购食材失败。" : shop_res.message);
     }
-    return Result<int>::success(shop_res.loops);
+    if (shop_res.total_deals <= 0) {
+        return Result<int>::failure(
+            shop_res.message.empty() ? "格连商店批量采购未成交任何食材（0 笔成交）。"
+                                     : ("格连商店批量采购未成交任何食材：" + shop_res.message));
+    }
+    return Result<int>::success(shop_res.total_deals);
 }
 
 Result<bool> default_ensure_outdoors(TaskContext& /*ctx*/) {
