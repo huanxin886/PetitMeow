@@ -180,7 +180,8 @@ ApproachFishResult approach_fish_in_topdown_view(
     TaskContext& ctx, VirtualJoystick& stick, FishShadow& target,
     const std::function<std::vector<FishShadow>(const ImageView&)>& detect_fn,
     const std::function<Image(const ImageView&)>& water_mask_fn = {},
-    double trigger_dist_720 = 195.0, double ideal_dist_720 = 160.0, int max_steps = 3, double* io_cam_dx = nullptr);
+    double trigger_dist_720 = 195.0, double ideal_dist_720 = 160.0, int max_steps = 3, double* io_cam_dx = nullptr,
+    const ImageView* initial_frame = nullptr);
 FishAttemptResult attempt_fish_with_stamina_retry(
     TaskContext& ctx, VirtualJoystick& stick, const PatrolFishingConfig& cfg, IlluminantCache& illum,
     PatrolFishingResult& res, double& last_call_check_t, FishShadow target, bool strict_hit, bool cancel_down,

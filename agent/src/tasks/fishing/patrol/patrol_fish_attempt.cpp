@@ -233,8 +233,17 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             }
         }
         const double eff_max_aim_s = prof.fast_damped_first_jump ? 2.8 : 5.5;
+        // 0.3.7 极速精准严格遵循热配置 cast_hold_before_drag_s（默认 0.22s），避免硬编码 0.35s 覆盖掉 130ms 起手加速。
+        double eff_hold_before_drag_s = 0.35;
+        if (prof.fast_damped_first_jump) {
+            const auto tuning_prof = load_fishing_tuning_profile(ctx.resolver);
+            const double cfg_hold_s = (tuning_prof != nullptr && tuning_prof->has_data)
+                ? tuning_prof->pond_hot_tuning.cast_hold_before_drag_s
+                : PondHotTuningProfile{}.cast_hold_before_drag_s;
+            eff_hold_before_drag_s = std::clamp(cfg_hold_s, 0.14, 0.35);
+        }
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
-            ctx, {target.cx, target.cy}, 0.35, eff_max_aim_s, strict_hit, cancel_down,
+            ctx, {target.cx, target.cy}, eff_hold_before_drag_s, eff_max_aim_s, strict_hit, cancel_down,
             side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy,
             {}, {}, cfg.use_onnx);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {

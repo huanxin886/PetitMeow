@@ -289,12 +289,14 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 const OceanSide pre_fish_locked_side =
                     (side != OceanSide::None) ? side : last_known_side;
                 FishShadow target = cand;
-                // 09-L: 单帧作用域像素摘要缓存（消除裸指针地址复用悬垂隐患）并严格透传 cfg.use_onnx。
+                // 09-L: 单帧作用域像素摘要缓存（消除裸指针地址复用悬垂隐患）并严格透传 cfg.use_onnx；
+                // 预置当前巡海帧 fv 摘要与分割结果，正前直抛鱼零转镜时直接复用，省去入口 1 次抓帧 + 1 次 coastal_seg.onnx。
                 CoastalSceneSegment shared_scene = scene;
-                bool shared_scene_computed = false;
-                std::uint64_t shared_scene_hash = 0u;
-                int shared_scene_w = 0;
-                int shared_scene_h = 0;
+                bool shared_scene_computed = !fv.empty();
+                std::uint64_t shared_scene_hash =
+                    shared_scene_computed ? detail::compute_frame_scene_cache_hash(fv) : 0u;
+                int shared_scene_w = shared_scene_computed ? fv.width() : 0;
+                int shared_scene_h = shared_scene_computed ? fv.height() : 0;
                 auto get_scene_for = [&](const ImageView& rf) -> const CoastalSceneSegment& {
                     const std::uint64_t frame_hash = detail::compute_frame_scene_cache_hash(rf);
                     if (!shared_scene_computed || frame_hash != shared_scene_hash ||
@@ -338,12 +340,14 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 const double kApproachTriggerDist720 = cast_prof.approach_trigger_dist_720;
                 const double kApproachIdealDist720 = cast_prof.approach_ideal_dist_720;
                 const double kRejectDist720 = cast_prof.reject_dist_720;
+                const ImageView* approach_seed_frame =
+                    (std::abs(pre_aim_cam_dx) < 1.0 && !fv.empty()) ? &fv : nullptr;
                 const ApproachFishResult ap = has_bobber_tpl
                     ? approach_fish_in_topdown_view(
                           ctx, stick, target, reacquire_fn, coast_water_mask_fn,
                           /*trigger_dist_720=*/kApproachTriggerDist720,
                           /*ideal_dist_720=*/kApproachIdealDist720,
-                          /*max_steps=*/3, &pre_aim_cam_dx)
+                          /*max_steps=*/3, &pre_aim_cam_dx, approach_seed_frame)
                     : ApproachFishResult{};
                 if (cast_prof.recenter_after_approach && ap.reacquired && !ctx.should_stop()) {
                     const double post_dx_720 = (static_cast<double>(target.cx) - cx_mid_pre) / s_cf_pre;
@@ -580,8 +584,11 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     route_recast.reset();
                     shallow_reject_streak = 0;
                 }
+                bool post_idle_ok = false;
+                Image reusable_post_frame;
+                bool post_fp_triggered = false;
+                const bool post_rotated_cam = (std::abs(pre_aim_cam_dx) >= 15.0);
                 if (!ctx.should_stop()) {
-                    bool post_idle_ok = false;
                     if (cast_prof.stow_rod_after_coastal_attempt) {
                         // v034_classic / center_recheck / flick_cast：钓后主动收竿回空手并清零掏竿冷却，
                         // 避免举竿限制移动并确保 15s 内遇到下一条鱼可立即重掏。
@@ -606,7 +613,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                 }
                             }
                         }
-                        if (std::abs(pre_aim_cam_dx) >= 15.0) {
+                        if (post_rotated_cam) {
                             (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 6, 0.025, /*resume_move=*/false);
                             if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
                         }
@@ -622,7 +629,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                 if (!post_idle_ok) {
                                     const int wait_iters = (f_res == FishAttemptResult::Caught) ? 3 : 2;
                                     for (int w = 0; w < wait_iters && !post_idle_ok && !ctx.should_stop(); ++w) {
-                                        ctx.clock->sleep_s(0.18);
+                                        ctx.clock->sleep_s(0.14);
                                         if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
                                             latest_post = std::move(wcap.value);
                                             post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
@@ -632,29 +639,45 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                 if (!post_idle_ok) {
                                     (void)retract_if_line_still_active(ctx, latest_post.view(), 0.12);
                                     if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
-                                        post_idle_ok = ctx.hud_probe->is_idle_hud(after.value.view(), *ctx.mapper);
+                                        latest_post = std::move(after.value);
+                                        post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
                                     }
+                                }
+                                if (post_idle_ok) {
+                                    reusable_post_frame = std::move(latest_post);
                                 }
                             }
                         }
-                        if (std::abs(pre_aim_cam_dx) >= 15.0) {
+                        if (post_rotated_cam) {
                             const int restore_steps = cast_prof.fast_damped_first_jump ? 4 : 5;
                             const double restore_step_s = cast_prof.fast_damped_first_jump ? 0.014 : 0.020;
                             (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, restore_steps, restore_step_s, /*resume_move=*/false);
                             if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
+                            reusable_post_frame = {};
                         }
                         if (!post_idle_ok) {
                             (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+                            reusable_post_frame = {};
                         }
-                        (void)lock_top_down_pitch(
-                            ctx, stick,
-                            (f_res == FishAttemptResult::Caught && post_idle_ok)
-                                ? 1
-                                : std::clamp(cast_prof.post_cast_pitch_passes, 1, 4));
+                        // 正前直抛未转镜且距上次压俯视 < 18s 时视角俯仰未发生漂移，跳过无谓重压（保留转镜/超时/异常后的压底）。
+                        const bool skip_redundant_pitch =
+                            (f_res == FishAttemptResult::Caught && post_idle_ok && !post_rotated_cam &&
+                             last_pitch_t > 0.0 && (ctx.clock->now_s() - last_pitch_t) < 18.0);
+                        if (!skip_redundant_pitch) {
+                            (void)lock_top_down_pitch(
+                                ctx, stick,
+                                (f_res == FishAttemptResult::Caught && post_idle_ok)
+                                    ? 1
+                                    : std::clamp(cast_prof.post_cast_pitch_passes, 1, 4));
+                            reusable_post_frame = {};
+                            last_pitch_t = ctx.clock->now_s();
+                        }
                     }
                     pure_yaw_pd.reset();
                     last_pure_yaw_t = -1e9;
-                    last_pitch_t = ctx.clock->now_s();
+                    if (cast_prof.stow_rod_after_coastal_attempt) {
+                        last_pitch_t = ctx.clock->now_s();
+                    }
                     PETIT_IF_DEBUG(
                         const double dbg_now_end = ctx.clock->now_s();
                         const double dbg_cycle_s = dbg_now_end - dbg_cycle_t0;
@@ -686,6 +709,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                             return TickFlow::BreakLoop;
                         }
                         if (fp_triggered && !ctx.should_stop()) {
+                            post_fp_triggered = true;
+                            reusable_post_frame = {};
                             (void)lock_top_down_pitch(ctx, stick, 4);
                             last_pitch_t = ctx.clock->now_s();
                         }
@@ -722,29 +747,42 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 stick.release_camera(TouchReleaseReason::Interact);
                 stick.release_move(TouchReleaseReason::Interact);
                 if (ctx.frames && ctx.clock && !ctx.should_stop()) {
-                    for (int h_try = 0; h_try < 3 && !ctx.should_stop(); ++h_try) {
-                        auto hc = ctx.frames->capture();
-                        if (hc.ok() && !hc.value.empty()) {
-                            const bool idle_ok =
-                                (ctx.hud_probe == nullptr) || ctx.hud_probe->is_idle_hud(hc.value.view(), *ctx.mapper);
-                            if (idle_ok) {
-                                (void)stick.calibrate_from_frame(hc.value.view());
-                                break;
+                    if (!reusable_post_frame.empty() && post_idle_ok) {
+                        // 复用已验证为主世界空闲 HUD 的钓后末帧直接校准圆心，省去 1 次冗余抓帧。
+                        (void)stick.calibrate_from_frame(reusable_post_frame.view());
+                    } else {
+                        for (int h_try = 0; h_try < 3 && !ctx.should_stop(); ++h_try) {
+                            auto hc = ctx.frames->capture();
+                            if (hc.ok() && !hc.value.empty()) {
+                                const bool idle_ok =
+                                    (ctx.hud_probe == nullptr) || ctx.hud_probe->is_idle_hud(hc.value.view(), *ctx.mapper);
+                                if (idle_ok) {
+                                    (void)stick.calibrate_from_frame(hc.value.view());
+                                    reusable_post_frame = std::move(hc.value);
+                                    break;
+                                }
                             }
+                            ctx.clock->sleep_s(0.10);
                         }
-                        ctx.clock->sleep_s(0.10);
                     }
                     // R35：钓完方向快速锁定复位——严格以钓鱼前锁定的 pre_fish_locked_side 为准，
                     // 若此时正对大海或海偏到反侧，1~2 步单向转镜把海放回原锁定侧，彻底杜绝钓完不知道往左还是往右走。
+                    // 若全程未转镜且未触发足迹界面切换且已处于正前平稳姿态，仅用单帧复核（直接复用 reusable_post_frame）。
                     if (pre_fish_locked_side != OceanSide::None && !ctx.should_stop()) {
                         for (int r_try = 0; r_try < 2 && !ctx.should_stop(); ++r_try) {
-                            auto rc = ctx.frames->capture();
-                            if (!rc.ok() || rc.value.empty()) break;
-                            const CoastalSceneSegment rsc = seg_frame(rc.value.view());
+                            Image r_frame;
+                            if (r_try == 0 && !reusable_post_frame.empty() && !post_rotated_cam && !post_fp_triggered) {
+                                r_frame = std::move(reusable_post_frame);
+                            } else {
+                                auto rc = ctx.frames->capture();
+                                if (!rc.ok() || rc.value.empty()) break;
+                                r_frame = std::move(rc.value);
+                            }
+                            const CoastalSceneSegment rsc = seg_frame(r_frame.view());
                             Image rsurf;
                             if (rsc.ocean.ocean_ratio >= 0.025) {
                                 rsurf = extend_ocean_with_surf(
-                                    rc.value.view(), rsc.ocean.mask_small.view(), rsc.pier_mask_small.view());
+                                    r_frame.view(), rsc.ocean.mask_small.view(), rsc.pier_mask_small.view());
                             }
                             const ImageView rmask_raw =
                                 rsurf.empty() ? rsc.ocean.mask_small.view() : rsurf.view();
