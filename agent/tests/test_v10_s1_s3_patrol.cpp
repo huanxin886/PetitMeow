@@ -5599,6 +5599,24 @@ PETIT_TEST(v10_startup_coast_veto_requires_positive_independent_inland_evidence)
     scene = inland;
     scene.raw_deep_ocean_ratio = 0.015;
     EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+
+    // 冬季高亮冷白雪地（无沙滩、经典零深海/浅滩）同样触发开局内陆否决，防止浅蓝雪地广场被 ONNX 误判为海洋；
+    // 一旦存在真实沙滩或经典海洋证据则绝不否决冬季真实海岸线。
+    CoastalSceneSegment winter_snow{};
+    winter_snow.used_coastal_seg_onnx = false;
+    winter_snow.inland_snow_ratio = 0.48;
+    winter_snow.beach_sand_ratio = 0.0;
+    winter_snow.ocean.ocean_ratio = 0.0;
+    winter_snow.raw_deep_ocean_ratio = 0.0;
+    EXPECT_TRUE(detail::has_classic_startup_inland_evidence(winter_snow));
+
+    CoastalSceneSegment winter_coast = winter_snow;
+    winter_coast.beach_sand_ratio = 0.14;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(winter_coast));
+
+    winter_coast = winter_snow;
+    winter_coast.ocean.ocean_ratio = 0.02;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(winter_coast));
 }
 
 PETIT_TEST(v10_patrol_config_validates_auto_jump_strict_bool) {
