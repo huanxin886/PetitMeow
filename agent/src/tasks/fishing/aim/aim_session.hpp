@@ -19,6 +19,8 @@
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fishing_tuning_profile.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/water_vision.hpp"
@@ -68,6 +70,8 @@ struct AimTickState {
     double iter_start_t = 0.0;
     Image frame;
     ImageView fv;
+    // 声明在 frame 之后确保析构先解绑线程局部 ScopedFramePerception 再释放 frame 内存，杜绝悬空视图。
+    std::optional<perception::onnx::ScopedFramePerception> fp_scope;
     double now = 0.0;
     BobberHit bh{};
     double cur_fx = 0.0;
@@ -432,6 +436,8 @@ struct AimSession {
     bool early_stopped = false;
     std::string early_stop_reason;
     bool loop_timed_out = false;
+    perception::FramePerception aim_fp{};
+    std::uint64_t aim_frame_seq = 0;
 
     AimSession(TaskContext& ctx_in, Point target_xy_in, double fallback_hold_s_in, double timeout_s_in,
                bool strict_hit_in, bool guard_competitor_in, const ImageView& canal_mask_small_in,

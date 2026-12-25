@@ -342,6 +342,13 @@ void AimSession::reset_direct_settling(bool clear_anchor) noexcept {
 }
 
 BobberHit AimSession::detect_bobber_now(const ImageView& fv, std::optional<Point> pred) {
+    // 兜底确保任意入口调用 detect_bobber_now（含 reticle_cls 与 6 类 aim_ring YOLO 复核）时均存在有效帧上下文。
+    perception::FramePerception local_fp;
+    std::optional<perception::onnx::ScopedFramePerception> local_scope;
+    if (!fv.empty() && !perception::onnx::ScopedFramePerception::matches_frame(fv)) {
+        local_fp.reset_for_frame(fv, ++aim_frame_seq);
+        local_scope.emplace(local_fp, /*detach_on_exit=*/true);
+    }
     const double t0 = ctx.clock->now_s();
     BobberHit out = invoke_bobber_detect(ctx, fv, pred, reticle_ai, use_onnx);
     const std::optional<Point> anchor_pred =
@@ -492,15 +499,23 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
             if (!second.ok()) {
                 return reject(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed);
             }
-            const BobberHit hit = detect_bobber_now(second.value.view(), bobber);
-            const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
-                                            static_cast<double>(hit.center.y) - bobber.y);
-            if (hit.state != BobberState::Hit || delta > 24.0 * s ||
-                !authorize_release(second.value.view(), hit.center)) {
-                return reject();
+            Point verified_center{};
+            {
+                const ImageView sfv = second.value.view();
+                perception::FramePerception second_fp;
+                second_fp.reset_for_frame(sfv, ++aim_frame_seq);
+                perception::onnx::ScopedFramePerception second_scope(second_fp, /*detach_on_exit=*/true);
+                const BobberHit hit = detect_bobber_now(sfv, bobber);
+                const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
+                                                static_cast<double>(hit.center.y) - bobber.y);
+                if (hit.state != BobberState::Hit || delta > 24.0 * s ||
+                    !authorize_release(sfv, hit.center)) {
+                    return reject();
+                }
+                verified_center = hit.center;
             }
             if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
-            bobber = hit.center;
+            bobber = verified_center;
             frame = std::move(second.value);
         }
     }

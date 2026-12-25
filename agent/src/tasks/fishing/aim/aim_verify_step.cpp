@@ -66,6 +66,10 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 break;
             }
             const ImageView rfv = rcap.value.view();
+            // 嵌套绑定复核帧感知缓存，不触碰外层 ts.fp_scope 持有的 aim_fp，离拍自动恢复外层帧上下文。
+            perception::FramePerception verify_fp;
+            verify_fp.reset_for_frame(rfv, ++aim_frame_seq);
+            perception::onnx::ScopedFramePerception verify_scope(verify_fp, /*detach_on_exit=*/true);
             const double rnow = ctx.clock->now_s();
             const BobberHit rbh = detect_bobber_now(rfv, anchor_bobber);
             if (rbh.state == BobberState::Red) {

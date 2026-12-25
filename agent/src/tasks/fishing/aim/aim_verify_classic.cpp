@@ -103,6 +103,7 @@ AimFlow AimSession::run_hit_verify_classic_fallback(AimTickState& ts) {
                                            std::to_string(static_cast<int>(std::lround(d_body_720))) +
                                            "px），松手抛竿");
             }
+            ts.fp_scope.reset();
             res = finish_hit_cast(bh.center, std::move(ts.frame));
             return AimFlow::ReturnOutcome;
         }

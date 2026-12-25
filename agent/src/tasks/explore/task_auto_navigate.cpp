@@ -13,6 +13,8 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -160,6 +162,9 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             already_checked_probe = true;
             const ImageView pfv = probe_cap.value.view();
+            perception::FramePerception probe_fp;
+            probe_fp.reset_for_frame(pfv, 0u);
+            perception::onnx::ScopedFramePerception probe_scope(probe_fp, /*detach_on_exit=*/true);
             if (explore::check_network_result(ctx, entry_net_guard, pfv, res, nullptr,
                                               /*throttled=*/false, /*require_visual_hint=*/true) < 0) {
                 return res;
@@ -192,6 +197,9 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     if (!trimmed_target.empty() && cfg.auto_open_map_track && !ctx.should_stop()) {
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             const ImageView pfv = probe_cap.value.view();
+            perception::FramePerception probe_fp;
+            probe_fp.reset_for_frame(pfv, 0u);
+            perception::onnx::ScopedFramePerception probe_scope(probe_fp, /*detach_on_exit=*/true);
             if (explore::check_network_result(ctx, entry_net_guard, pfv, res, nullptr,
                                               /*throttled=*/false, /*require_visual_hint=*/true) < 0) {
                 return res;
@@ -285,7 +293,11 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         }
         auto settle_cap = ctx.frames->capture();
         if (!settle_cap.ok()) return std::nullopt;
-        const ArrivalCheck recheck = check_arrival_state(ctx, settle_cap.value.view(), cfg.target_name);
+        const ImageView sfv = settle_cap.value.view();
+        perception::FramePerception settle_fp;
+        settle_fp.reset_for_frame(sfv, 0u);
+        perception::onnx::ScopedFramePerception settle_scope(settle_fp, /*detach_on_exit=*/true);
+        const ArrivalCheck recheck = check_arrival_state(ctx, sfv, cfg.target_name);
         if (recheck == ArrivalCheck::Arrived) {
             res.arrived = true;
             res.elapsed_s = ctx.clock->now_s() - started;
@@ -298,6 +310,9 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         return recheck;
     };
 
+    perception::FramePerception nav_fp;
+    std::uint64_t nav_frame_seq = 0;
+
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         PETIT_OP_ROUND(ctx);
         PETIT_OP_SPAN(common::OpCategory::Navigation, "auto_nav_step");
@@ -308,6 +323,9 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
             break;
         }
         const ImageView fv = cap.value.view();
+        // 绑定主寻路帧感知缓存：共享 coastal_seg + beach_seg 320x192 降采样与同帧 OCR 缓存，离拍自动解绑防悬空。
+        nav_fp.reset_for_frame(fv, ++nav_frame_seq);
+        perception::onnx::ScopedFramePerception nav_fp_scope(nav_fp, /*detach_on_exit=*/true);
         const double now = ctx.clock->now_s();
         const int net_rc = explore::check_network_result(
             ctx, net_guard, fv, res, &stick, /*throttled=*/true, /*require_visual_hint=*/true);
@@ -422,7 +440,11 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                     }
                     if (seg == 0) {
                         if (auto mid_cap = ctx.frames->capture(); mid_cap.ok()) {
-                            if (check_arrival_state(ctx, mid_cap.value.view(), cfg.target_name) != ArrivalCheck::None) {
+                            const ImageView mfv = mid_cap.value.view();
+                            perception::FramePerception mid_fp;
+                            mid_fp.reset_for_frame(mfv, ++nav_frame_seq);
+                            perception::onnx::ScopedFramePerception mid_scope(mid_fp, /*detach_on_exit=*/true);
+                            if (check_arrival_state(ctx, mfv, cfg.target_name) != ArrivalCheck::None) {
                                 break;
                             }
                         }

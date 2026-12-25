@@ -401,6 +401,99 @@ PETIT_TEST(U8ScopedFramePerceptionMatchesAndDetachNoDangling) {
     EXPECT_FALSE(fp.has_frame());
 }
 
+PETIT_TEST(U8SingleWorkerExecutorPropagatesReadOnlyFrameContextSafely) {
+    using namespace petit;
+    using namespace petit::perception;
+    using namespace petit::perception::onnx;
+
+    SingleWorkerExecutor executor;
+    const Image frame = make_solid_bgr_with_gradient(640, 360, 80, 140, 210);
+    const std::thread::id main_tid = std::this_thread::get_id();
+
+    // 1. 主线程绑定 ScopedFramePerception 时，常驻工作线程安全拿到只读帧上下文快照且不触碰可变 FramePerception。
+    FramePerception fp;
+    fp.reset_for_frame(frame.view(), 42u);
+    {
+        ScopedFramePerception scope(fp, /*detach_on_exit=*/true);
+        std::thread::id worker_tid{};
+        bool worker_has_ctx = false;
+        bool worker_matches = false;
+        FramePerception* worker_mut_fp = nullptr;
+        std::uint64_t worker_frame_id = 0;
+        int worker_w = 0;
+        int worker_h = 0;
+        const std::uint8_t* worker_data = nullptr;
+        bool worker_resize_was_nullopt = false;
+        bool main_resize_ok = false;
+
+        executor.run_parallel(
+            [&]() {
+                worker_tid = std::this_thread::get_id();
+                worker_has_ctx = ScopedFramePerception::has_frame_context();
+                worker_matches = ScopedFramePerception::matches_frame(frame.view());
+                worker_mut_fp = ScopedFramePerception::current();
+                worker_frame_id = ScopedFramePerception::current_frame_id();
+                const ImageView wv = ScopedFramePerception::current_frame_view();
+                worker_w = wv.width();
+                worker_h = wv.height();
+                worker_data = wv.data();
+                worker_resize_was_nullopt =
+                    !ScopedFramePerception::try_get_resized_area(frame.view(), 320, 192).has_value();
+            },
+            [&]() {
+                main_resize_ok = ScopedFramePerception::try_get_resized_area(frame.view(), 320, 192).has_value();
+            });
+
+        EXPECT_TRUE(worker_tid != main_tid);
+        EXPECT_TRUE(worker_has_ctx);
+        EXPECT_TRUE(worker_matches);
+        EXPECT_TRUE(worker_mut_fp == nullptr);
+        EXPECT_EQ(worker_frame_id, std::uint64_t{42});
+        EXPECT_EQ(worker_w, 640);
+        EXPECT_EQ(worker_h, 360);
+        EXPECT_TRUE(worker_data == frame.view().data());
+        EXPECT_TRUE(worker_resize_was_nullopt);
+        EXPECT_TRUE(main_resize_ok);
+    }
+
+    // 2. 脱离作用域后的下一次并行派发不得残留旧帧上下文（杜绝悬空视图）。
+    bool stale_has_ctx = true;
+    bool stale_view_empty = false;
+    executor.run_parallel(
+        [&]() {
+            stale_has_ctx = ScopedFramePerception::has_frame_context();
+            stale_view_empty = ScopedFramePerception::current_frame_view().empty();
+        },
+        []() {});
+    EXPECT_FALSE(stale_has_ctx);
+    EXPECT_TRUE(stale_view_empty);
+
+    // 3. worker_fn 抛异常时工作线程 TLS 仍须 RAII 清零，后续无绑定调用不得看到脏上下文。
+    fp.reset_for_frame(frame.view(), 99u);
+    {
+        ScopedFramePerception scope(fp, /*detach_on_exit=*/true);
+        bool caught = false;
+        try {
+            executor.run_parallel(
+                [&]() {
+                    EXPECT_TRUE(ScopedFramePerception::matches_frame(frame.view()));
+                    throw std::runtime_error("worker_boom");
+                },
+                []() {});
+        } catch (const std::runtime_error&) {
+            caught = true;
+        }
+        EXPECT_TRUE(caught);
+    }
+    bool after_exc_has_ctx = true;
+    executor.run_parallel(
+        [&]() { after_exc_has_ctx = ScopedFramePerception::has_frame_context(); },
+        []() {});
+    EXPECT_FALSE(after_exc_has_ctx);
+
+    executor.shutdown();
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

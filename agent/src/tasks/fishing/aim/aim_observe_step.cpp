@@ -20,6 +20,9 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ++dbg_aim_frames;
     ts.frame = std::move(cap.value);
     ts.fv = ts.frame.view();
+    // 绑定本拍瞄准帧感知缓存（退出或移交 ts.frame 前自动解绑），供 reticle_cls / fish_det / OCR 共享帧上下文。
+    aim_fp.reset_for_frame(ts.fv, ++aim_frame_seq);
+    ts.fp_scope.emplace(aim_fp, /*detach_on_exit=*/true);
     const ImageView fv = ts.fv;
     ts.now = ctx.clock->now_s();
     const double now = ts.now;
@@ -854,6 +857,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                                    "px cov=" + std::to_string(static_cast<int>(std::lround(bh.ring_cov * 100.0))) +
                                    "% solid=" + std::to_string(static_cast<int>(std::lround(ts.p_solid_now * 100.0))) +
                                    "%），连续 2 帧确认松手抛竿");
+        ts.fp_scope.reset();
         res = finish_hit_cast(bh.center, std::move(ts.frame));
         return AimFlow::ReturnOutcome;
     }

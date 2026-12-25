@@ -15,6 +15,8 @@
 #include "petit/line_route.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/white_line_navigator.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit::nav {
@@ -65,6 +67,13 @@ RouteLineProbe probe_route_line_in_frame(TaskContext& ctx,
     out.heading_rad = cur_heading_rad;
     if (frame.empty() || !ctx.mapper) {
         return out;
+    }
+    // 补齐起手路线探测的 ScopedFramePerception 绑定，使内陆分割与同帧视觉观测共享帧上下文与降采样缓存。
+    perception::FramePerception local_fp;
+    std::optional<perception::onnx::ScopedFramePerception> local_fp_scope;
+    if (!perception::onnx::ScopedFramePerception::matches_frame(frame)) {
+        local_fp.reset_for_frame(frame, 0u);
+        local_fp_scope.emplace(local_fp, /*detach_on_exit=*/true);
     }
     const bool is_white_line = cfg.route_material.empty() || cfg.route_material == "white_line";
     Image nn_wl;

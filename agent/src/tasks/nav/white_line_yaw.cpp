@@ -11,6 +11,8 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/camera_control.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/runtime_file_utils.hpp"
 
 namespace petit::nav {
@@ -75,6 +77,13 @@ Image WhiteLineNavigator::capture() {
 }
 
 WhiteLineSnapshot WhiteLineNavigator::observe_snapshot(const ImageView& frame, bool line_only) {
+    // 补齐转向/起步对齐/大角回正等独立抓帧子路径的 ScopedFramePerception 缺口；外层已绑定同帧时零开销复用。
+    perception::FramePerception local_fp;
+    std::optional<perception::onnx::ScopedFramePerception> local_fp_scope;
+    if (!frame.empty() && !perception::onnx::ScopedFramePerception::matches_frame(frame)) {
+        local_fp.reset_for_frame(frame, 0u);
+        local_fp_scope.emplace(local_fp, /*detach_on_exit=*/true);
+    }
     if (hooks_ != nullptr) {
         auto custom = line_only ? hooks_->custom_observe_line_only(frame, heading_)
                                 : hooks_->custom_observe(frame, heading_);

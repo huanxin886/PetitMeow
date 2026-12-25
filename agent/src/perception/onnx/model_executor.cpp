@@ -24,6 +24,24 @@ constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
 }};
 
 thread_local FramePerception* tls_active_frame_perception = nullptr;
+thread_local FrameContextSnapshot tls_inherited_frame_context{};
+
+class ScopedInheritedFrameContext {
+public:
+    explicit ScopedInheritedFrameContext(const FrameContextSnapshot& snap) noexcept
+        : prev_(tls_inherited_frame_context) {
+        tls_inherited_frame_context = snap;
+    }
+    ~ScopedInheritedFrameContext() noexcept {
+        tls_inherited_frame_context = prev_;
+    }
+
+    ScopedInheritedFrameContext(const ScopedInheritedFrameContext&) = delete;
+    ScopedInheritedFrameContext& operator=(const ScopedInheritedFrameContext&) = delete;
+
+private:
+    FrameContextSnapshot prev_{};
+};
 
 std::string read_env_str_or_default(const char* key, const char* fallback) noexcept {
     const char* v = std::getenv(key);
@@ -54,11 +72,16 @@ void SingleWorkerExecutor::worker_loop() {
             break;
         }
         auto fn = std::move(task_);
+        const FrameContextSnapshot inherited_ctx = task_frame_ctx_;
+        task_frame_ctx_ = FrameContextSnapshot{};
         has_task_ = false;
         lock.unlock();
 
         std::exception_ptr exc;
         if (fn) {
+            // RAII 绑定只读帧上下文快照并在 fn 退出（含异常展开）后立即清零，
+            // 配合调用端 DoneWaiter 保证工作线程绝不持有悬空图像视图，也不与主线程竞态修改 FramePerception。
+            ScopedInheritedFrameContext inherited_guard(inherited_ctx);
             try {
                 fn();
             } catch (...) {
@@ -76,12 +99,14 @@ void SingleWorkerExecutor::worker_loop() {
 void SingleWorkerExecutor::run_parallel(std::function<void()> worker_fn,
                                         const std::function<void()>& main_fn) {
     std::lock_guard<std::mutex> run_guard(run_mu_);
+    const FrameContextSnapshot caller_frame_ctx = ScopedFramePerception::current_frame_context();
     bool dispatched = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (!stop_) {
             ensure_started_locked();
             task_ = std::move(worker_fn);
+            task_frame_ctx_ = caller_frame_ctx;
             task_exc_ = nullptr;
             has_task_ = true;
             task_done_ = false;
@@ -181,23 +206,45 @@ FramePerception* ScopedFramePerception::current() noexcept {
     return tls_active_frame_perception;
 }
 
-bool ScopedFramePerception::matches_frame(const ImageView& src) noexcept {
-    const FramePerception* fp = tls_active_frame_perception;
-    if (fp == nullptr || !fp->has_frame() || src.empty()) {
-        return false;
+FrameContextSnapshot ScopedFramePerception::current_frame_context() noexcept {
+    if (const FramePerception* fp = tls_active_frame_perception; fp != nullptr && fp->has_frame()) {
+        return FrameContextSnapshot{fp->frame(), fp->frame_id(), true};
     }
-    const ImageView& bound = fp->frame();
-    return bound.data() == src.data() && bound.width() == src.width() && bound.height() == src.height() &&
-           bound.stride() == src.stride() && bound.channels() == src.channels();
+    if (tls_inherited_frame_context.bound && !tls_inherited_frame_context.frame.empty()) {
+        return tls_inherited_frame_context;
+    }
+    return FrameContextSnapshot{};
+}
+
+ImageView ScopedFramePerception::current_frame_view() noexcept {
+    return current_frame_context().frame;
+}
+
+std::uint64_t ScopedFramePerception::current_frame_id() noexcept {
+    return current_frame_context().frame_id;
+}
+
+bool ScopedFramePerception::has_frame_context() noexcept {
+    const FrameContextSnapshot ctx = current_frame_context();
+    return ctx.bound && !ctx.frame.empty();
+}
+
+bool ScopedFramePerception::matches_frame(const ImageView& src) noexcept {
+    return current_frame_context().matches_frame(src);
 }
 
 std::optional<ImageView> ScopedFramePerception::try_get_resized_area(const ImageView& src,
                                                                      int dst_w,
                                                                      int dst_h) {
-    if (!matches_frame(src)) {
+    // 仅在当前线程拥有可写 FramePerception 时读写其降采样缓存，工作线程只读快照路径安全返回 nullopt 避免并发竞态。
+    FramePerception* fp = tls_active_frame_perception;
+    if (fp == nullptr || !fp->has_frame() || src.empty()) {
         return std::nullopt;
     }
-    FramePerception* fp = tls_active_frame_perception;
+    const FrameContextSnapshot active_ctx{fp->frame(), fp->frame_id(), true};
+    if (!active_ctx.matches_frame(src)) {
+        return std::nullopt;
+    }
     auto res = fp->get_resized_area(dst_w, dst_h);
     if (!res.ok() || res.value.empty()) {
         return std::nullopt;

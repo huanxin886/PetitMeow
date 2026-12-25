@@ -426,7 +426,11 @@ bool AimSession::finalize_exit_release_or_cancel() {
         if (!fin_cap.ok() || fin_cap.value.empty()) {
             return false;
         }
-        const BobberHit cbh = detect_bobber_now(fin_cap.value.view(), res.final_bobber);
+        const ImageView fv1 = fin_cap.value.view();
+        perception::FramePerception fin_fp1;
+        fin_fp1.reset_for_frame(fv1, ++aim_frame_seq);
+        perception::onnx::ScopedFramePerception fin_scope1(fin_fp1, /*detach_on_exit=*/true);
+        const BobberHit cbh = detect_bobber_now(fv1, res.final_bobber);
         const double p_ms1 = cbh.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
         const double req_conf1 =
             (!inner_shore_near && dist_720 > hot.solid_edge_saturated_max_dist_720) ? 0.95 : 0.88;
@@ -443,18 +447,24 @@ bool AimSession::finalize_exit_release_or_cancel() {
         if (!fin_cap2.ok() || fin_cap2.value.empty()) {
             return false;
         }
-        const BobberHit cbh2 = detect_bobber_now(fin_cap2.value.view(), cbh.center);
-        const double p_ms2 = cbh2.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
-        const double req_conf2 =
-            (!inner_shore_near && dist_720 > hot.solid_edge_saturated_max_dist_720) ? req_conf2_wide : 0.85;
-        if (cbh2.state != BobberState::Hit || !cbh2.ai_used ||
-            cbh2.ai_label != ReticleClass::Solid || p_ms2 >= 0.15 ||
-            cbh2.ai_confidence < req_conf2) {
-            return false;
-        }
-        res.final_bobber = cbh2.center;
-        if (authorize_release && !authorize_release(fin_cap2.value.view(), res.final_bobber)) {
-            return false;
+        {
+            const ImageView fv2 = fin_cap2.value.view();
+            perception::FramePerception fin_fp2;
+            fin_fp2.reset_for_frame(fv2, ++aim_frame_seq);
+            perception::onnx::ScopedFramePerception fin_scope2(fin_fp2, /*detach_on_exit=*/true);
+            const BobberHit cbh2 = detect_bobber_now(fv2, cbh.center);
+            const double p_ms2 = cbh2.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
+            const double req_conf2 =
+                (!inner_shore_near && dist_720 > hot.solid_edge_saturated_max_dist_720) ? req_conf2_wide : 0.85;
+            if (cbh2.state != BobberState::Hit || !cbh2.ai_used ||
+                cbh2.ai_label != ReticleClass::Solid || p_ms2 >= 0.15 ||
+                cbh2.ai_confidence < req_conf2) {
+                return false;
+            }
+            res.final_bobber = cbh2.center;
+            if (authorize_release && !authorize_release(fv2, res.final_bobber)) {
+                return false;
+            }
         }
         out_frame = std::move(fin_cap2.value);
         return true;

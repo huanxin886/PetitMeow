@@ -77,8 +77,25 @@ struct ModelDescriptor {
 // 实测 2T 相对 4T 降低 ~20% 能耗与 32% P95 延迟，默认封顶 min(2, budget)；重模型沿用完整 budget。
 [[nodiscard]] int default_intra_threads_for_model(ModelId id, int budget) noexcept;
 
+// 跨线程只读帧上下文快照：供 SingleWorkerExecutor::run_parallel 工作线程与遥测观测器安全读取，
+// 严禁在工作线程直接读写主线程 FramePerception 的可变缓存槽位，杜绝竞态与悬空指针。
+struct FrameContextSnapshot {
+    ImageView frame{};
+    std::uint64_t frame_id = 0;
+    bool bound = false;
+
+    [[nodiscard]] bool matches_frame(const ImageView& src) const noexcept {
+        return bound && !frame.empty() && !src.empty() &&
+               frame.data() == src.data() &&
+               frame.width() == src.width() &&
+               frame.height() == src.height() &&
+               frame.stride() == src.stride() &&
+               frame.channels() == src.channels();
+    }
+};
+
 // 轻量常驻单工作线程执行器：替代每帧 std::async 反复建/毁 OS 线程，仅在首次并行派发时懒启动，
-// 具备完整异常传播与 RAII 等待守卫（保证退出前工作线程必然完成，杜绝栈引用 UAF）。
+// 具备完整异常传播、只读帧上下文安全透传与 RAII 等待守卫（保证退出前工作线程必然完成，杜绝栈引用 UAF）。
 class SingleWorkerExecutor {
 public:
     SingleWorkerExecutor() = default;
@@ -88,6 +105,7 @@ public:
     SingleWorkerExecutor& operator=(const SingleWorkerExecutor&) = delete;
 
     // 并行执行 worker_fn（常驻工作线程）与 main_fn（当前调用线程），等待两者均完成后返回并安全重抛异常。
+    // 自动将调用线程当前绑定的只读 FrameContextSnapshot 透传至工作线程并在 worker_fn 退出时 RAII 清零。
     void run_parallel(std::function<void()> worker_fn, const std::function<void()>& main_fn);
 
     void shutdown() noexcept;
@@ -102,6 +120,7 @@ private:
     std::condition_variable cv_done_;
     std::thread worker_;
     std::function<void()> task_;
+    FrameContextSnapshot task_frame_ctx_{};
     std::exception_ptr task_exc_;
     bool has_task_ = false;
     bool task_done_ = false;
@@ -119,9 +138,14 @@ public:
     ScopedFramePerception& operator=(const ScopedFramePerception&) = delete;
 
     [[nodiscard]] static FramePerception* current() noexcept;
-    // 判断当前线程是否已绑定与 src 完全匹配（指针/尺寸/通道/步长一致）的 FramePerception。
+    // 获取当前线程可见的只读帧上下文快照（优先当前线程绑定的 FramePerception，其次 SingleWorkerExecutor 透传的只读快照）。
+    [[nodiscard]] static FrameContextSnapshot current_frame_context() noexcept;
+    [[nodiscard]] static ImageView current_frame_view() noexcept;
+    [[nodiscard]] static std::uint64_t current_frame_id() noexcept;
+    [[nodiscard]] static bool has_frame_context() noexcept;
+    // 判断当前线程（含并行工作线程只读透传）是否已绑定与 src 完全匹配（指针/尺寸/通道/步长一致）的帧上下文。
     [[nodiscard]] static bool matches_frame(const ImageView& src) noexcept;
-    // 若当前线程绑定了与 src 完全匹配的 FramePerception，返回其缓存降采样视图；否则返回 nullopt。
+    // 若当前线程绑定了与 src 完全匹配的可写 FramePerception，返回其缓存降采样视图；否则返回 nullopt。
     [[nodiscard]] static std::optional<ImageView> try_get_resized_area(const ImageView& src,
                                                                        int dst_w,
                                                                        int dst_h);
