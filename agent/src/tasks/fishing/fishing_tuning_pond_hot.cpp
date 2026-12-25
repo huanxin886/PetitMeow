@@ -86,6 +86,8 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "near_clamp_soft_retry_dist_720", 0.0, 200.0, dst.near_clamp_soft_retry_dist_720, report);
     read_double_field(obj, "cast_hold_before_drag_s", 0.08, 0.35, dst.cast_hold_before_drag_s, report);
     read_double_field(obj, "first_jump_glide_guard_s", 0.16, 0.80, dst.first_jump_glide_guard_s, report);
+    read_double_field(obj, "first_jump_frac_override", 0.0, 0.99, dst.first_jump_frac_override, report);
+    read_double_field(obj, "v040_inflight_fresh_s", 0.0, 0.25, dst.v040_inflight_fresh_s, report);
     read_double_field(obj, "max_stick_radius_720", 114.0, 560.0, dst.max_stick_radius_720, report);
     read_double_field(obj, "min_drag_x_720", 280.0, 960.0, dst.min_drag_x_720, report);
     read_double_field(obj, "min_drag_y_720", 40.0, 320.0, dst.min_drag_y_720, report);

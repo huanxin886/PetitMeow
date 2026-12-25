@@ -229,9 +229,12 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         dist > prof.fast_first_jump_min_dist_720) {
         const double safe_kx = std::max(0.50, active_kx());
         const double safe_ky = std::max(0.50, active_ky());
-        const double damped_frac = cast_gain_calibrated
+        const double default_damped_frac = cast_gain_calibrated
             ? std::min(0.94, eff_v037_first_jump_frac + 0.06)
             : (v037_has_session_prior ? std::min(0.92, eff_v037_first_jump_frac + 0.04) : eff_v037_first_jump_frac);
+        const double damped_frac = (hot.first_jump_frac_override >= 0.70)
+            ? std::clamp(hot.first_jump_frac_override, 0.70, 0.99)
+            : default_damped_frac;
         const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
             stick_x, stick_y, ex * damped_frac, ey * damped_frac,
             safe_kx, safe_ky, /*calibrated=*/true, max_stick_radius_720);
@@ -304,7 +307,10 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         };
         ex = deduct_pending(ex, pend_x);
         ey = deduct_pending(ey, pend_y);
-        const double fresh_window_s = (prof.strategy == CastStrategy::V040Adaptive) ? 0.15 : 0.13;
+        const double default_fresh_s = (prof.strategy == CastStrategy::V040Adaptive) ? 0.15 : 0.13;
+        const double fresh_window_s = (hot.v040_inflight_fresh_s >= 0.05)
+            ? std::clamp(hot.v040_inflight_fresh_s, 0.05, 0.25)
+            : default_fresh_s;
         const bool fresh_in_flight = (now - in_flight_moves.back().ts) <= fresh_window_s;
         const double inflight_skip_px = cast_gain_calibrated ? 9.0 : (fast_jump_done ? 20.0 : 12.0);
         if (prof.fast_damped_first_jump && fresh_in_flight && std::hypot(ex, ey) <= inflight_skip_px) {

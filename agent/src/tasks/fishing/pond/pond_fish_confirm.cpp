@@ -164,7 +164,7 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                 chain_ready_now &&
                 (locked_water_side == 0 ||
                  static_cast<double>(fpt.x - route.feet.x) * static_cast<double>(locked_water_side) >= -45.0 * s_safe) &&
-                (fcy_720 >= 210.0 && fcy_720 <= 625.0) &&
+                (fcy_720 >= 210.0 && fcy_720 <= std::min(625.0, tuning.wl_max_fish_cy_720)) &&
                 (fdist_720 <= tuning.wl_max_fish_dist_720 + 25.0) &&
                 pond_has_single_shore_from_dry_bank(gate_water, gate_wl_mask, scene.size, route.feet, fpt, gate_scale);
             const bool reachable_wl =

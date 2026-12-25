@@ -217,6 +217,8 @@ struct PondHotTuningProfile {
     double near_clamp_soft_retry_dist_720 = 0.0;  // 0.0 禁用近岸 clamped 二次复瞄，压低无效耗时
     double cast_hold_before_drag_s = 0.22;        // 按下抛竿后首帧检圈前等待时长（秒）
     double first_jump_glide_guard_s = 0.50;       // 满幅裁剪首跳物理滑行保护窗（秒），防误触发可达性预判/顶边早退
+    double first_jump_frac_override = 0.0;        // 0.0 沿用策略默认首跳阻尼比例；>0 时覆盖 v037/v040 首跳比例 [0.70, 0.99]
+    double v040_inflight_fresh_s = 0.0;           // 0.0 沿用默认 0.15s 在途指令防重发窗；>0 时覆盖 [0.05, 0.25]
     double max_stick_radius_720 = 420.0;          // 全屏抛竿拖拽有效半径（720p px；突破视觉蓝球 114px 外圈限制，对齐实测 537px 抛距）
     double min_drag_x_720 = 500.0;                // 全屏拖拽左侧安全边界（720p px；严守实测 x<=412 左移摇杆重置红线并留 +88px 裕量）
     double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）

@@ -770,7 +770,7 @@ AimCastOutcome AimSession::run() {
     // 4.0 / v037 快速阻尼瞄准直接采信 cast_hold_before_drag_s（不再被无模板兜底参数 fallback_hold_s 强行抬高至 200-350ms）；
     // 传统经典路径保持 kCastHoldBeforeDragS 下限兼容既有校准单测。
     if (prof.fast_damped_first_jump) {
-        ctx.clock->sleep_s(std::clamp(hot.cast_hold_before_drag_s, 0.14, 0.35));
+        ctx.clock->sleep_s(std::clamp(hot.cast_hold_before_drag_s, 0.11, 0.35));
     } else {
         ctx.clock->sleep_s(std::max(kCastHoldBeforeDragS, std::clamp(fallback_hold_s, kCastHoldBeforeDragS, 0.35)));
     }
