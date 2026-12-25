@@ -28,6 +28,7 @@ private fun Project.versionGitWorkingDir(): File {
 }
 
 private const val GIT_WORKING_DIR_KEY = "maafw.gitWorkingDir"
+private const val GIT_VERSION_NAME_CACHE_KEY = "maafw.gitVersionNameCache"
 
 /**
  * Monotonic offset added to `git rev-list --count HEAD` after squashing history into a clean
@@ -46,14 +47,22 @@ internal fun Project.gitVersionCode(): Int {
     return VERSION_CODE_OFFSET + rawCount
 }
 
-internal fun Project.gitVersionName(workingDir: File): String =
-    versionNameFromDescribe(
-        providers.exec {
-            workingDir(workingDir)
-            commandLine("git", "describe", "--tags", "--always")
-            isIgnoreExitValue = true
-        }.standardOutput.asText.get().trim(),
-    )
+internal fun Project.gitVersionName(workingDir: File): String {
+    val extras = rootProject.extensions.extraProperties
+    @Suppress("UNCHECKED_CAST")
+    val cache = (extras.properties[GIT_VERSION_NAME_CACHE_KEY] as? MutableMap<String, String>)
+        ?: mutableMapOf<String, String>().also { extras.set(GIT_VERSION_NAME_CACHE_KEY, it) }
+    val key = workingDir.canonicalPath
+    return cache.getOrPut(key) {
+        versionNameFromDescribe(
+            providers.exec {
+                workingDir(workingDir)
+                commandLine("git", "describe", "--tags", "--always")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.get().trim(),
+        )
+    }
+}
 
 /**
  * A tag on HEAD gives x.y.z, keeping any prerelease suffix. Past a release tag, patch is bumped by

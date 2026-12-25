@@ -1,8 +1,5 @@
-import java.io.File
-import java.nio.charset.StandardCharsets
-import java.security.SecureRandom
+import java.io.StringReader
 import java.util.Base64
-import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -35,61 +32,12 @@ fun validateMcpDebugToken(raw: String, source: String): String {
     return trimmed
 }
 
-/** 使用加密安全随机数生成 256-bit（64 位小写 hex）开发期默认密钥。 */
-fun generateMcpDebugToken(): String {
-    val bytes = ByteArray(32)
-    SecureRandom().nextBytes(bytes)
-    val hexDigits = "0123456789abcdef".toCharArray()
-    val out = CharArray(64)
-    for (i in bytes.indices) {
-        val v = bytes[i].toInt() and 0xFF
-        out[i * 2] = hexDigits[v ushr 4]
-        out[i * 2 + 1] = hexDigits[v and 0x0F]
-    }
-    return String(out)
-}
-
 /**
- * 保留式写入根项目 `local.properties`：避免使用 `Properties.store()` 破坏已有 `sdk.dir`、注释或转义格式。
- * `local.properties` 已被 `.gitignore` 忽略，不会随 Git 提交外泄。
- */
-fun persistMcpDebugToken(localPropsFile: File, token: String) {
-    val keyLineRegex = Regex("""^\s*petit\.mcp\.debug\.token\s*[:=].*$""")
-    val entryLine = "$mcpDebugTokenPropertyKey=$token"
-    if (!localPropsFile.exists()) {
-        localPropsFile.writeText(
-            "# Local-only MCP debug bearer token (auto-generated, never commit)\n$entryLine\n",
-            StandardCharsets.UTF_8,
-        )
-        return
-    }
-    val existing = localPropsFile.readText(StandardCharsets.UTF_8)
-    val lineSep = if (existing.contains("\r\n")) "\r\n" else "\n"
-    val lines = existing.split(Regex("\r?\n")).toMutableList()
-    val hadTrailingNewline = existing.endsWith("\n")
-    if (hadTrailingNewline && lines.isNotEmpty() && lines.last().isEmpty()) {
-        lines.removeAt(lines.lastIndex)
-    }
-    val existingIndex = lines.indexOfFirst { keyLineRegex.matches(it) }
-    if (existingIndex >= 0) {
-        lines[existingIndex] = entryLine
-    } else {
-        if (lines.isNotEmpty() && lines.last().isNotBlank()) {
-            lines.add("")
-        }
-        lines.add("# Local-only MCP debug bearer token (auto-generated, never commit)")
-        lines.add(entryLine)
-    }
-    val updated = lines.joinToString(lineSep) + lineSep
-    localPropsFile.writeText(updated, StandardCharsets.UTF_8)
-}
-
-/**
- * 解析 Debug 构建期 MCP 默认 Bearer Token，优先级：
+ * 解析 Debug 构建期 MCP 默认 Bearer Token（纯只读、完全兼容 Gradle Configuration Cache），优先级：
  * 1. Gradle property `-PpetitMcpDebugToken`
  * 2. 环境变量 `PETIT_MCP_DEBUG_TOKEN`
  * 3. 根项目 `local.properties` 中的 `petit.mcp.debug.token`
- * 4. 均不存在时自动生成 64 位小写 hex 写入根项目 `local.properties` 复用
+ * 均未配置时返回空串，由应用运行期 [McpSettingsStore] 生成随机 256-bit Token，不在配置期改写磁盘文件。
  */
 fun resolveMcpDebugDefaultToken(): Pair<String, String> {
     providers.gradleProperty("petitMcpDebugToken").orNull
@@ -100,32 +48,18 @@ fun resolveMcpDebugDefaultToken(): Pair<String, String> {
         ?.takeIf { it.isNotBlank() }
         ?.let { return validateMcpDebugToken(it, "env(PETIT_MCP_DEBUG_TOKEN)") to "env" }
 
-    val localPropsFile = rootProject.file("local.properties")
-    if (localPropsFile.isFile) {
+    val localPropsText = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+        .asText
+        .orNull
+    if (localPropsText != null) {
         val props = Properties()
-        localPropsFile.bufferedReader(StandardCharsets.UTF_8).use { props.load(it) }
+        StringReader(localPropsText).use { props.load(it) }
         props.getProperty(mcpDebugTokenPropertyKey)
             ?.takeIf { it.isNotBlank() }
             ?.let { return validateMcpDebugToken(it, "local.properties($mcpDebugTokenPropertyKey)") to "local.properties" }
     }
 
-    // 纯 release 构建调用（如 CI assembleRelease）跳过自动生成与写盘，避免产生无关本地文件
-    val requestedTasks = gradle.startParameter.taskNames
-    val isReleaseOnlyInvocation = requestedTasks.isNotEmpty() && requestedTasks.all { task ->
-        val lower = task.lowercase(Locale.ROOT)
-        "release" in lower && "debug" !in lower
-    }
-    if (isReleaseOnlyInvocation) {
-        return "" to "skipped(release-only)"
-    }
-
-    val generated = generateMcpDebugToken()
-    persistMcpDebugToken(localPropsFile, generated)
-    logger.lifecycle(
-        "MCP debug default token auto-generated and saved to local.properties ({})",
-        maskMcpToken(generated),
-    )
-    return generated to "local.properties(auto-generated)"
+    return "" to "unset"
 }
 
 /**

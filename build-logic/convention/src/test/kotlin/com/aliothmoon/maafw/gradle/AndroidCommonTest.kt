@@ -50,4 +50,28 @@ class AndroidCommonTest {
     fun `shipped locale filters retain traditional chinese alongside simplified chinese and english`() {
         assertEquals(listOf("zh", "zh-rCN", "zh-rTW", "en"), SHIPPED_LOCALE_FILTERS)
     }
+
+    @Test
+    fun `agent abi pattern resolver filters profile abis to target variant abis`() {
+        assertEquals(
+            listOf("arm64-v8a"),
+            resolveAgentAbiPatterns(listOf("arm64-v8a", "x86_64"), listOf("arm64-v8a")),
+        )
+        assertEquals(
+            listOf("x86_64"),
+            resolveAgentAbiPatterns(listOf("arm64-v8a", "x86_64"), listOf("x86_64")),
+        )
+        assertEquals(
+            listOf("arm64-v8a", "x86_64"),
+            resolveAgentAbiPatterns(listOf("arm64-v8a", "x86_64"), listOf("arm64-v8a", "x86_64")),
+        )
+        assertEquals(
+            listOf("arm64-v8a"),
+            resolveAgentAbiPatterns(listOf("*"), listOf("arm64-v8a", "arm64-v8a")),
+        )
+        assertEquals(
+            emptyList<String>(),
+            resolveAgentAbiPatterns(listOf("arm64-v8a"), listOf("x86_64")),
+        )
+    }
 }

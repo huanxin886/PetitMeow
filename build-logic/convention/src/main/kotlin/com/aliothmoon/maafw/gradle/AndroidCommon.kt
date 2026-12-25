@@ -67,7 +67,7 @@ internal fun Project.configureAndroidCommon(extension: CommonExtension) {
     // 又避免单进程串行瓶颈；每个任务使用独立 java.io.tmpdir 避免与其他模块或 worktree 冲突。
     val testMaxParallelForks = UnitTestParallelism.resolveMaxParallelForks(
         availableProcessors = Runtime.getRuntime().availableProcessors(),
-        overrideRaw = findProperty(TEST_MAX_PARALLEL_FORKS_PROPERTY)?.toString(),
+        overrideRaw = providers.gradleProperty(TEST_MAX_PARALLEL_FORKS_PROPERTY).orNull,
     )
     tasks.withType<Test>().configureEach {
         maxParallelForks = testMaxParallelForks
@@ -79,16 +79,20 @@ internal fun Project.configureAndroidCommon(extension: CommonExtension) {
             "-XX:+UseParallelGC",
             "-XX:ParallelGCThreads=2",
         )
-        val taskTmpDir = layout.buildDirectory.dir("tmp/$name/java-tmp").get().asFile
-        systemProperty("java.io.tmpdir", taskTmpDir.absolutePath)
-        doFirst {
-            taskTmpDir.mkdirs()
-        }
+        configureIsolatedTmpDir(this, layout.buildDirectory.dir("tmp/$name/java-tmp").get().asFile)
     }
 
     extensions.configure<KotlinAndroidProjectExtension> {
         compilerOptions {
             jvmTarget.set(JVM_TARGET)
         }
+    }
+}
+
+/** 独立挂载独立临时目录创建动作，避免 lambda 捕获 [Project] 破坏配置缓存序列化。 */
+private fun configureIsolatedTmpDir(task: Test, tmpDir: java.io.File) {
+    task.systemProperty("java.io.tmpdir", tmpDir.absolutePath)
+    task.doFirst {
+        tmpDir.mkdirs()
     }
 }

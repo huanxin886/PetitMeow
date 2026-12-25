@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class PiManifestGeneratorTest {
@@ -99,5 +100,69 @@ class PiManifestGeneratorTest {
 
         assertEquals(listOf("interface.json"), m1.entries.map { it.path })
         assertTrue(m1.manifestSha256 != m2.manifestSha256)
+    }
+
+    @Test
+    fun `single-pass pack matches zip manifest, compacts interface json, stores pngs uncompressed and is deterministic`() {
+        val piRoot = temp.newFolder("pi-tree")
+        val prettyInterface = """
+            {
+              "interface_version": 2,
+              "name": "星布喵",
+              "task": [
+                {
+                  "name": "PetitClaimMail",
+                  "entry": "PetitClaimMail"
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        File(piRoot, "interface.json").writeText(prettyInterface, Charsets.UTF_8)
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        File(piRoot, "resource/image/btn.png").apply {
+            parentFile.mkdirs()
+            writeBytes(pngBytes)
+        }
+        File(piRoot, "resource/pipeline/main.json").apply {
+            parentFile.mkdirs()
+            writeText("""{"node":{"action":"DoNothing"}}""", Charsets.UTF_8)
+        }
+        File(piRoot, "overrides/user.json").apply {
+            parentFile.mkdirs()
+            writeText("""{"keep":true}""", Charsets.UTF_8)
+        }
+
+        val zip1 = File(temp.root, "packed1.zip")
+        val mf1 = File(temp.root, "manifest1.json")
+        val zip2 = File(temp.root, "packed2.zip")
+        val mf2 = File(temp.root, "manifest2.json")
+
+        val singlePass = packPiArchiveTreeToZipAndManifest(piRoot, zip1, mf1)
+        val singlePass2 = packPiArchiveTreeToZipAndManifest(piRoot, zip2, mf2)
+        val fromZip = buildPiManifestFromZip(zip1)
+
+        // 单遍计算结果必须与重新解压扫描 pi.zip 完全一致
+        assertEquals(fromZip, singlePass)
+        assertEquals(singlePass, singlePass2)
+        assertTrue("pi.zip must be byte-for-byte deterministic", zip1.readBytes().contentEquals(zip2.readBytes()))
+        assertEquals(mf1.readText(Charsets.UTF_8), mf2.readText(Charsets.UTF_8))
+        assertEquals(
+            listOf("interface.json", "resource/image/btn.png", "resource/pipeline/main.json"),
+            singlePass.entries.map { it.path },
+        )
+
+        ZipFile(zip1).use { zf ->
+            val pngEntry = zf.getEntry("resource/image/btn.png")!!
+            assertEquals(ZipEntry.STORED, pngEntry.method)
+            assertTrue(zf.getInputStream(pngEntry).readBytes().contentEquals(pngBytes))
+
+            val ifaceEntry = zf.getEntry("interface.json")!!
+            assertEquals(ZipEntry.DEFLATED, ifaceEntry.method)
+            val packedInterface = zf.getInputStream(ifaceEntry).readBytes().toString(Charsets.UTF_8)
+            assertTrue(packedInterface.length < prettyInterface.length)
+            assertFalse("packed interface.json should be compact", '\n' in packedInterface)
+            assertTrue("chinese characters must not be unicode-escaped", "星布喵" in packedInterface)
+            assertEquals(Json.parseToJsonElement(prettyInterface), Json.parseToJsonElement(packedInterface))
+        }
     }
 }
