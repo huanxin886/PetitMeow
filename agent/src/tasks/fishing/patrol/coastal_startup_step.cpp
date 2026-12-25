@@ -127,6 +127,17 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                                            "，直接进入贴岸巡海");
                 return TickFlow::ContinueTick;
             }
+            // 出港动作已位移 20s+，严禁沿用出港前旧帧 ts.scene 继续执行本拍（否则会拿 24s 前码头旧帧触发误绕桥），
+            // 无论是否当场锁岸均须立即结束本拍并重采新鲜帧。
+            side = OceanSide::None;
+            coastal_tracker.reset(side);
+            lost_coast_streak = 0;
+            unknown_side_scan_fails = 0;
+            stall_ticks = 0;
+            pier_bypass_cooldown_until = ctx.clock->now_s() + 6.0;
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+            return TickFlow::ContinueTick;
         }
         double startup_ocean_ratio = ocean.ocean_ratio;
         if (startup_ocean_ratio >= 0.06 && startup_onnx_coast_conflicts_with_land(fv, scene, ctx.mapper)) {

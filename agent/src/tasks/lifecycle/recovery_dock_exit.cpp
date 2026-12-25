@@ -264,11 +264,12 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
             turn_camera_horizontal_deg(ctx, stick, 180.0);
             ctx.clock->sleep_s(0.22);
             // 平视闭环复核：在三面环海的大码头边缘，仅凭单阈值 oc<16% 连续盲转 3×45° 易过转 315° 撞向白伞/木箱。
-            // 改为记录陆地/桥面最佳朝向，命中清晰桥面/陆地即早停，未早停则按最短角回正到最佳陆桥方向。
+            // 以最小海面占比为核心判据（不计 beach_sand_ratio，避免亮色木甲板被误计为沙滩压过最小海面方向），
+            // 命中清晰陆桥即早停，未早停则按最短角回正到最小海面陆桥方向。
             auto score_bridge_facing = [](const DockCoastProbe& p) -> double {
                 const double land = std::max(p.inland_grass_ratio, p.inland_snow_ratio);
                 const double pier_ahead_norm = std::min(0.25, static_cast<double>(p.pier_ahead_px) / 40000.0);
-                return (1.0 - p.ocean_ratio) + 1.5 * land + 0.8 * p.beach_sand_ratio + 0.35 * pier_ahead_norm;
+                return (1.0 - p.ocean_ratio) * 2.0 + 1.0 * land + 0.25 * pier_ahead_norm;
             };
             auto is_clear_bridge_heading = [](const DockCoastProbe& p) -> bool {
                 const double land = std::max(p.inland_grass_ratio, p.inland_snow_ratio);
@@ -493,6 +494,23 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     int blind_steps = 0;
     const int max_steps = std::clamp(cfg.max_sea_walk_steps + (extra_dock_steps > 0 ? 3 : 0), 1, 12);
     for (int step = 0; step < max_steps && !res.reached_coast && !ctx.should_stop(); ++step) {
+        // 若朝海步进中踩回木码头/坡道，严禁继续直走冲回甲板深处，改沿缓冲方向横移避开码头后再朝海。
+        if (is_on_wooden_deck(last_probe) || last_probe.pier_ahead_px >= 14000) {
+            detail::emit_info(ctx, "朝海步进检测到前方/脚下仍近木码头，先沿缓冲方向横移避开码头……");
+            const double avoid_ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
+            (void)stick.step_move(avoid_ang, 1.0, 0.80, /*release_after=*/true);
+            ++res.sea_walk_steps;
+            if (ctx.should_stop()) return res;
+            ctx.clock->sleep_s(0.15);
+            if (auto fc_av = ctx.frames->capture(); fc_av.ok() && !fc_av.value.empty()) {
+                last_probe = probe_dock_coast_frame(ctx, fc_av.value.view());
+                if (check_reached(last_probe)) {
+                    res.reached_coast = true;
+                    break;
+                }
+            }
+            continue;
+        }
         double move_ang = -VirtualJoystick::kPi * 0.5;
         if (last_probe.centroid_x_norm.has_value() && last_probe.ocean_ratio >= 0.05) {
             const double err = std::clamp((*last_probe.centroid_x_norm - 0.5) * 2.0, -1.0, 1.0);
@@ -596,6 +614,11 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         res.final_ocean_ratio = fp.ocean_ratio;
         res.final_side = fp.side;
         res.final_pier_detected = fp.pier_detected;
+        detail::emit_info(ctx, "出港交棒末检: oc=" + std::to_string(static_cast<int>(fp.ocean_ratio * 100.0)) +
+                                   "% pier=" + std::to_string(static_cast<int>(fp.pier_ratio * 100.0)) +
+                                   "% under=" + std::to_string(fp.pier_under_feet_px) +
+                                   " near=" + std::to_string(fp.pier_near_feet_px) +
+                                   " side=" + std::to_string(static_cast<int>(fp.side)));
         if (is_on_wooden_deck(fp)) {
             res.reached_coast = false;
         } else if (fp.ocean_ratio >= 0.08 && fp.side != OceanSide::None) {
