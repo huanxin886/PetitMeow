@@ -134,6 +134,7 @@ val runnerModule = module {
             nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
             runMode = effectiveRunMode,
             resolutionPreset = settings.resolutionPreset::value,
+            virtualDisplayBackend = settings.virtualDisplayBackend::value,
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
             scope = scope,

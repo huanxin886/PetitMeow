@@ -90,6 +90,7 @@ object SettingAnchors {
     const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
     const val VIRTUAL_DISPLAY_FOCUS_BOOST = "other.virtual_display_focus_boost"
     const val RESOLUTION = "other.resolution"
+    const val VIRTUAL_DISPLAY_BACKEND = "other.virtual_display_backend"
     const val VOLUME_ESTOP = "other.volume_estop"
     const val PREVIEW_SMOOTHNESS = "other.preview_smoothness"
     const val PIP_ON_HOME = "other.pip"
@@ -149,7 +150,7 @@ sealed interface SettingLocation {
 }
 
 /** 条目只在某些条件下才渲染；不满足就别出现在结果里，否则点了定位不到 */
-enum class SearchCondition { PIP_SUPPORTED, TELEMETRY_DECLARED, BACKGROUND_MODE, FOREGROUND_MODE, FOREGROUND_ALLOWED, CONTROLLER_CHOICE }
+enum class SearchCondition { PIP_SUPPORTED, TELEMETRY_DECLARED, BACKGROUND_MODE, FOREGROUND_MODE, FOREGROUND_ALLOWED, CONTROLLER_CHOICE, VDM_SUPPORTED }
 
 /**
  * @param keywords 空格分隔的同义词，走字符串资源才能跟着语言走
@@ -305,6 +306,14 @@ object SettingSearchIndex {
             R.string.search_keywords_vd_focus_boost,
         ),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
+        entry(
+            R.string.settings_virtual_display_backend_title,
+            other,
+            SettingAnchors.VIRTUAL_DISPLAY_BACKEND,
+            R.string.settings_virtual_display_backend_desc,
+            R.string.search_keywords_virtual_display_backend,
+            condition = SearchCondition.VDM_SUPPORTED,
+        ),
         entry(R.string.settings_volume_estop, other, SettingAnchors.VOLUME_ESTOP, R.string.settings_volume_estop_summary),
         entry(
             R.string.settings_preview_smoothness_title,

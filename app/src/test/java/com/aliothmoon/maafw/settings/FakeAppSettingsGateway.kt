@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
@@ -86,6 +87,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setResolutionPreset(preset: ResolutionPreset) {
         resolutionPreset.value = preset
+    }
+
+    override val virtualDisplayBackend = MutableStateFlow(VirtualDisplayBackend.LEGACY)
+
+    override suspend fun setVirtualDisplayBackend(backend: VirtualDisplayBackend) {
+        virtualDisplayBackend.value = backend
     }
 
     override val resolutionPolicy = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)

@@ -47,9 +47,11 @@ open class ProcessExitRecorder(
     private val crashDir: () -> File = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
     /**
      * 查询距本特权进程上次主动强停该包经过了多少毫秒（未停过返回 -1）。
-     * API 30+ 优先走 `ApplicationExitInfo` 精确归因；此回调预留给 Wave 3 接入 AIDL `millisSinceForceStop` 后补齐 API < 30 兜底。
+     * API 30+ 优先走 `ApplicationExitInfo` 精确归因；默认经 AIDL `millisSinceForceStop`（= 125）补齐 API < 30 兜底。
      */
-    private val millisSinceForceStopProvider: (RemoteService, String) -> Long = { _, _ -> -1L },
+    private val millisSinceForceStopProvider: (RemoteService, String) -> Long = { service, packageName ->
+        service.millisSinceForceStop(packageName)
+    },
 ) {
 
     private val appContext = context.applicationContext

@@ -101,4 +101,20 @@ class PrimaryScreenKeepOnSyncTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `default sender invokes RemoteService setPrimaryScreenKeepOn AIDL`() {
+        val showing = MutableStateFlow(false)
+        val service = FakePrivilegedService()
+        val port = FakePrivilegedServicePort(service = service)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            PrimaryScreenKeepOnSync(showing, port, scope, Dispatchers.Unconfined).start()
+            showing.value = true
+            showing.value = false
+            assertEquals(listOf(true, false), service.primaryScreenKeepOnCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

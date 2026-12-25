@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
@@ -28,6 +29,7 @@ import com.aliothmoon.maafw.update.UpdateSource
 data class SettingsUiState(
     val remoteAccess: RemoteAccessState = RemoteAccessState(),
     val update: UpdatePanelState = UpdatePanelState(),
+    val virtualDisplayBackend: VirtualDisplayBackend = VirtualDisplayBackend.LEGACY,
     val pipOnHome: Boolean = true,
     val runDurationLimitEnabled: Boolean = false,
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
@@ -168,6 +170,7 @@ sealed interface SettingsIntent {
     data class SetAutoDownloadUpdate(val enabled: Boolean) : SettingsIntent
     data class SetAutoFetchAnnouncements(val enabled: Boolean) : SettingsIntent
     data class SetPipOnHome(val enabled: Boolean) : SettingsIntent
+    data class SetVirtualDisplayBackend(val backend: VirtualDisplayBackend) : SettingsIntent
     data class SetRunDurationLimitEnabled(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent
     data class SetContinueOnTaskFailure(val enabled: Boolean) : SettingsIntent

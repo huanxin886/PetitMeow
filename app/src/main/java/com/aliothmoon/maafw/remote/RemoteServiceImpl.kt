@@ -24,6 +24,7 @@ import com.aliothmoon.maafw.log.toWireJson
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.DisplayPinEnforcer
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
@@ -84,7 +85,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             onRunFinished = ::onRunnerFinished,
             // 直接透传 ::releaseAutomationTouches，仅清理自动化槽位且由 MaaRunner.releaseTouchesSafely 传播 false/异常到 cleanupErrors
             onReleaseTouches = ::releaseAutomationTouches,
-            currentDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
+            currentDisplayGeneration = { BackgroundDisplay.displayGeneration() },
         )
     }
     private val runner: MaaRunner by runnerDelegate
@@ -146,7 +147,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 destroyPower = PowerController::destroy,
                 restoreXmsf = XmsfFirewall::restoreIfNeeded,
                 stopPrimaryDisplay = PrimaryDisplayManager::stop,
-                stopVirtualDisplay = VirtualDisplayManager::stop,
+                stopVirtualDisplay = BackgroundDisplay::stop,
                 shutdownPreview = previewSession::shutdownPreview,
                 destroyRunner = { if (runnerDelegate.isInitialized()) runner.destroy() },
             )
@@ -168,7 +169,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return AppWatchdog.STATE_IDLE
         val state = AppWatchdog.state.value
         if (state != AppWatchdog.STATE_IDLE) return state
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return state
         val target = AppWatchdog.targetPackage
         val onDisplay = if (target != null) {
@@ -213,11 +214,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         return WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
     }
 
-    /**
-     * App 侧软件屏保主屏常亮态同步入口（HyperOS 防变暗保活）。
-     * 本阶段严格不改动 `RemoteService.aidl`，待 Wave 3 分配新 transaction id 后升级为 `override`。
-     */
-    fun setPrimaryScreenKeepOn(enabled: Boolean) {
+    /** App 侧软件屏保主屏常亮态同步入口（HyperOS 防变暗保活，AIDL = 124）。 */
+    override fun setPrimaryScreenKeepOn(enabled: Boolean) {
         PowerController.setPrimaryScreenKeepOn(enabled)
     }
 
@@ -240,16 +238,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Ln.i("$TAG: stopTargetApp skipped, watchdog never acquired a target")
             return false
         }
-        return ActivityUtils.forceStop(target, VirtualDisplayManager.getDisplayId()).also { stopped ->
+        return ActivityUtils.forceStop(target, BackgroundDisplay.displayId()).also { stopped ->
             if (stopped) Ln.i("$TAG: force-stopped $target")
         }
     }
 
-    /**
-     * 查询距本进程上次主动强停该包经过了多少毫秒（未停过或停完又拉起来了返回 -1）。
-     * 本阶段严格不改动 `RemoteService.aidl`，待 Wave 3 分配新 transaction id 后升级为 `override`。
-     */
-    fun millisSinceForceStop(packageName: String?): Long =
+    /** 查询距本进程上次主动强停该包经过了多少毫秒（未停过或停完又拉起来了返回 -1，AIDL = 125）。 */
+    override fun millisSinceForceStop(packageName: String?): Long =
         packageName?.let(ActivityUtils::millisSinceForceStop) ?: -1L
 
     override fun heartbeat(pid: Int) { appPid.set(pid) }
@@ -311,7 +306,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getProcessExitRecords(packageName: String?, sinceMs: Long, maxNum: Int): String =
         ProcessExitQuery.query(packageName, sinceMs, maxNum).toWireJson()
 
-    override fun getVirtualDisplayFlagTier(): Int = VirtualDisplayManager.getFlagTier()
+    override fun getVirtualDisplayFlagTier(): Int = BackgroundDisplay.flagTier()
+
+    override fun setVirtualDisplayBackend(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
+        BackgroundDisplay.setBackendMode(mode)
+    }
 
     override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String =
         SystemLogDump.dump(sinceMs, untilMs, pid, processPrefix.orEmpty())
@@ -343,7 +342,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setVirtualDisplayResolution(width: Int, height: Int, dpi: Int) = synchronized(DisplayLifecycle.lock) {
-        VirtualDisplayManager.setResolution(width, height, dpi)
+        BackgroundDisplay.setResolution(width, height, dpi)
         previewSession.syncUserActivityKeepAlive()
     }
 
@@ -356,14 +355,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun startBackgroundDisplay(): Int {
-        val reused = VirtualDisplayManager.getDisplayId()
+        val reused = BackgroundDisplay.displayId()
         val recreateRequested = previewSession.pendingVirtualDisplayRecreate.getAndSet(false)
         var composingVerified = false
         if (reused != DefaultDisplayConfig.DISPLAY_NONE) {
             val problem = when {
                 recreateRequested -> "recreate requested"
                 !PowerController.ensureDisplayAwake(reused) -> "asleep"
-                !VirtualDisplayManager.stillComposes() -> "no longer composing"
+                !BackgroundDisplay.stillComposes() -> "no longer composing"
                 else -> null
             }
             if (problem != null) {
@@ -373,8 +372,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 composingVerified = true
             }
         }
-        val cfg = VirtualDisplayManager.getConfig()
-        var confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+        val cfg = BackgroundDisplay.config()
+        var confirm = BackgroundDisplay.ensureConfiguredDisplay(
             cfg.width,
             cfg.height,
             cfg.dpi,
@@ -386,7 +385,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 "$TAG: strict VD geometry verification failed (${confirm.geometryMismatchReason ?: confirm.failureDetail}), " +
                     "retrying non-strict start so actual display size/rotation remain observable",
             )
-            confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+            confirm = BackgroundDisplay.ensureConfiguredDisplay(
                 cfg.width,
                 cfg.height,
                 cfg.dpi,
@@ -408,7 +407,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private fun stopBackgroundDisplay() {
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
-        VirtualDisplayManager.stop()
+        BackgroundDisplay.stop()
         previewSession.onBackgroundDisplayStopped()
     }
 
@@ -427,7 +426,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun isAppOnVirtualDisplay(packageName: String): Boolean {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return true
         return ActivityUtils.isAppOnDisplay(packageName, displayId).also { onDisplay ->
             if (onDisplay && virtualDisplayMode.get() == DisplayMode.BACKGROUND) {
@@ -437,7 +436,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun moveAppToVirtualDisplay(packageName: String): Boolean {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) {
             Ln.w("$TAG: moveAppToVirtualDisplay: no active virtual display")
             return false
@@ -451,7 +450,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             watchdogTargetPackage = AppWatchdog.targetPackage,
             isAllowedPackage = ::isAllowedControlPackage,
             extractPackageName = ActivityUtils::packageNameOf,
-            activeVirtualDisplayId = VirtualDisplayManager::getDisplayId,
+            activeVirtualDisplayId = BackgroundDisplay::displayId,
             isAppAliveOnVirtualDisplay = ActivityUtils::isAppAliveOnVirtualDisplay,
             stopWatchdog = {
                 DisplayPinEnforcer.stop()
@@ -522,7 +521,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
-        val expectedDisplayGen = VirtualDisplayManager.getDisplayGeneration()
+        val expectedDisplayGen = BackgroundDisplay.displayGeneration()
         return executeStartRun(
             displayMode = virtualDisplayMode.get(),
             setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
@@ -735,7 +734,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getDisplayDiagnosticsJson(executionId: String?, targetPackage: String?): String {
         val modeName = if (virtualDisplayMode.get() == DisplayMode.PRIMARY) "foreground" else "background"
         val resolvedPkg = targetPackage?.takeIf { it.isNotBlank() } ?: AppWatchdog.targetPackage
-        val snapshot = VirtualDisplayManager.buildDiagnosticsSnapshot(
+        val snapshot = BackgroundDisplay.buildDiagnosticsSnapshot(
             executionId = executionId?.takeIf { it.isNotBlank() },
             targetPackage = resolvedPkg,
             mode = modeName,
@@ -817,7 +816,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         step("touch disable mode") { TouchDisableModeGuard.restoreIfNeeded() }
         step("xmsf") { XmsfFirewall.restoreIfNeeded() }
         step("primary display") { PrimaryDisplayManager.stop() }
-        step("virtual display") { VirtualDisplayManager.stop() }
+        step("virtual display") { BackgroundDisplay.stop() }
         step("preview") { previewSession.shutdownPreview() }
     }
 

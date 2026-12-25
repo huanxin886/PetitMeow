@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.remote.internal.InputLeaseManager;
 import com.aliothmoon.maafw.remote.internal.InputLeaseToken;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard;
+import com.aliothmoon.maafw.remote.internal.BackgroundDisplay;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.FakeContext;
 import com.aliothmoon.maafw.third.Ln;
@@ -137,7 +138,7 @@ public final class DriverClass {
             return ActivityUtils.startAppOnPrimaryDisplay(
                     packageName,
                     forceStop,
-                    VirtualDisplayManager.INSTANCE.getDisplayId()
+                    BackgroundDisplay.INSTANCE.displayId()
             );
         }
         String target = ActivityUtils.packageNameOf(packageName);
@@ -421,8 +422,8 @@ public final class DriverClass {
                     return false;
                 }
                 long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
-                VirtualDisplayManager.DisplayConfig cfg = VirtualDisplayManager.INSTANCE.getConfig();
-                VirtualDisplayManager.DisplayConfirmationResult confirm = VirtualDisplayManager.INSTANCE.getLastConfirmation();
+                VirtualDisplayManager.DisplayConfig cfg = BackgroundDisplay.INSTANCE.config();
+                VirtualDisplayManager.DisplayConfirmationResult confirm = BackgroundDisplay.INSTANCE.lastConfirmation();
                 int maxW = (confirm != null && confirm.getActualWidth() > 0)
                         ? confirm.getActualWidth()
                         : (cfg != null ? cfg.getWidth() : 0);

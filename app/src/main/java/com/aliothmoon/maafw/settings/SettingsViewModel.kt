@@ -328,6 +328,8 @@ class SettingsViewModel(
         base.copy(volumeKeyEmergencyStop = volumeEstop)
     }.combine(appSettings.autoFetchAnnouncements) { base, autoFetchAnnouncements ->
         base.copy(autoFetchAnnouncements = autoFetchAnnouncements)
+    }.combine(appSettings.virtualDisplayBackend) { base, virtualDisplayBackend ->
+        base.copy(virtualDisplayBackend = virtualDisplayBackend)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -395,6 +397,10 @@ class SettingsViewModel(
 
             is SettingsIntent.SetPipOnHome -> viewModelScope.launch {
                 appSettings.setPipOnHome(intent.enabled)
+            }
+
+            is SettingsIntent.SetVirtualDisplayBackend -> viewModelScope.launch {
+                appSettings.setVirtualDisplayBackend(intent.backend)
             }
 
             is SettingsIntent.SetRunDurationLimitEnabled -> viewModelScope.launch {

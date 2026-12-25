@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.maa.MaaGlobalOption
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
+import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
@@ -741,7 +742,7 @@ class MaaRunner(
         if (payload.displayMode == DisplayMode.PRIMARY) {
             PrimaryDisplayManager.DISPLAY_ID
         } else {
-            VirtualDisplayManager.getDisplayId().takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
+            BackgroundDisplay.displayId().takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
                 ?: boundDisplayId?.takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
                 ?: DefaultDisplayConfig.DISPLAY_NONE
         }
@@ -892,7 +893,7 @@ class MaaRunner(
                     PrimaryDisplayManager.DISPLAY_ID
                 }
 
-            else -> VirtualDisplayManager.getDisplayId().takeIf {
+            else -> BackgroundDisplay.displayId().takeIf {
                 it != DefaultDisplayConfig.DISPLAY_NONE
             } ?: return PrepareFailure.of(PrepareFailureCode.DISPLAY_NOT_STARTED, "virtual display not started")
         }
@@ -1317,13 +1318,13 @@ class MaaRunner(
                 ?: (DefaultDisplayConfig.WIDTH to DefaultDisplayConfig.HEIGHT)
 
             else -> {
-                val vd = VirtualDisplayManager.getConfig()
+                val vd = BackgroundDisplay.config()
                 resolveBackgroundControllerResolution(
                     payloadWidth = payload.screenWidth,
                     payloadHeight = payload.screenHeight,
                     configuredWidth = vd.width,
                     configuredHeight = vd.height,
-                    confirmation = VirtualDisplayManager.getLastConfirmation(),
+                    confirmation = BackgroundDisplay.lastConfirmation(),
                 )
             }
         }

@@ -81,6 +81,7 @@ val logModule = module {
             context = androidContext(),
             servicePort = get<PrivilegedServicePort>(),
             crashDir = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
+            millisSinceForceStopProvider = { service, packageName -> service.millisSinceForceStop(packageName) },
         )
     }
     single {

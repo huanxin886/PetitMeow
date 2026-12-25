@@ -74,7 +74,7 @@ object AppWatchdog {
         driftNotified = false
         diedNotified = false
         deadPolls = 0
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         _state.value = if (displayId != DefaultDisplayConfig.DISPLAY_NONE) STATE_WATCHING else STATE_IDLE
         Ln.i("AppWatchdog: start watching display $displayId")
         job = scope.launch {
@@ -108,7 +108,7 @@ object AppWatchdog {
     }
 
     private fun tick() {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) {
             _state.value = STATE_IDLE
             return

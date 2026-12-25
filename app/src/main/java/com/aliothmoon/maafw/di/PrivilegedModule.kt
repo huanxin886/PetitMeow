@@ -34,6 +34,7 @@ val privilegedModule = module {
             screenSaverShowing = get<ScreenSaverOverlayManager>().isShowing,
             servicePort = get(),
             scope = get(named<AppCoroutineScope>()),
+            sendKeepOn = { service, keepOn -> service.setPrimaryScreenKeepOn(keepOn) },
         )
     }
 }

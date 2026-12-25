@@ -71,8 +71,8 @@ object StaleFrameGuard {
         } else {
             0L
         }
-        val gen = VirtualDisplayManager.getDisplayGeneration()
-        val cfg = VirtualDisplayManager.getConfig()
+        val gen = BackgroundDisplay.displayGeneration()
+        val cfg = BackgroundDisplay.config()
         return NativeFrameHealthMetrics(
             producedFrameSeq = count,
             lastNewFrameMonotonicMs = 0L,
@@ -118,7 +118,7 @@ object StaleFrameGuard {
     /** [isRunActive] 返回 false 后自己收摊：冻结调用时刻的虚拟屏代次，避免与实时值自比 */
     @Synchronized
     fun start(isRunActive: () -> Boolean) {
-        val capturedGeneration = VirtualDisplayManager.getDisplayGeneration()
+        val capturedGeneration = BackgroundDisplay.displayGeneration()
         start(
             isRunActive = isRunActive,
             expectedDisplayGeneration = { capturedGeneration },
@@ -237,7 +237,7 @@ object StaleFrameGuard {
         deliveredTouchCountProvider: () -> Long,
         onSilentTouchUnresponsive: ((displayId: Int, reason: String) -> Unit)?,
     ) {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
 
         val metrics = readNativeHealthMetrics()
@@ -250,7 +250,7 @@ object StaleFrameGuard {
 
         // 2. VD-01 帧健康分诊：用本轮绑定的 expectedDisplayGeneration 核对实时屏代次与原生帧缓冲代次
         val expectedGen = expectedDisplayGeneration()
-        val liveGen = VirtualDisplayManager.getDisplayGeneration()
+        val liveGen = BackgroundDisplay.displayGeneration()
         val frameGen = metrics.displayGeneration
         val observedGen = when {
             expectedGen > 0L && liveGen != expectedGen -> liveGen
@@ -371,7 +371,7 @@ object StaleFrameGuard {
 
     /** 一轮开始时屏上已经空着就直接换：上一轮收尾后退出的应用，轮询要 1.5s 才认得出来 */
     fun blankIfVacant() {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
         val frameCount = NativeBridgeLib.getFrameCount()
         if (ActivityUtils.probeDisplay(displayId) != DisplayOccupancy.Empty) return
@@ -386,7 +386,7 @@ object StaleFrameGuard {
      */
     fun blankAfterKill(displayId: Int, killedPackage: String) {
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
-        if (displayId != VirtualDisplayManager.getDisplayId()) return
+        if (displayId != BackgroundDisplay.displayId()) return
         val startedMs = SystemClock.elapsedRealtime()
         val settledCount = awaitFramesSettled(startedMs) ?: return
         val occupancy = ActivityUtils.probeDisplay(displayId)

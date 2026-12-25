@@ -115,11 +115,11 @@ internal class RemotePreviewSessionCoordinator(
 
     fun activeVirtualDisplayId(): Int {
         if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return DefaultDisplayConfig.DISPLAY_NONE
-        val id = VirtualDisplayManager.getDisplayId()
+        val id = BackgroundDisplay.displayId()
         return if (id > 0) id else DefaultDisplayConfig.DISPLAY_NONE
     }
 
-    fun backgroundDisplayId(): Int? = VirtualDisplayManager.getDisplayId().takeIf {
+    fun backgroundDisplayId(): Int? = BackgroundDisplay.displayId().takeIf {
         virtualDisplayMode.get() == DisplayMode.BACKGROUND && it > Display.DEFAULT_DISPLAY
     }
 
@@ -318,7 +318,7 @@ internal class RemotePreviewSessionCoordinator(
 
     fun touchDown(x: Int, y: Int, contact: Int) = withVirtualDisplay { displayId ->
         if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
-        val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+        val displayGeneration = BackgroundDisplay.displayGeneration()
         val (maxW, maxH) = RemoteDisplayControlHelper.resolveTouchClampBounds()
         if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) previewShellTracker.invalidateAll()
         val (clampedX, clampedY) = previewCoordGuard.clamp(x, y)
@@ -373,7 +373,7 @@ internal class RemotePreviewSessionCoordinator(
 
     fun touchMove(x: Int, y: Int, contact: Int) = withVirtualDisplay { displayId ->
         if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
-        val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+        val displayGeneration = BackgroundDisplay.displayGeneration()
         val (maxW, maxH) = RemoteDisplayControlHelper.resolveTouchClampBounds()
         if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) previewShellTracker.invalidateAll()
         if (!previewCoordGuard.isContactGenerationValid(contact, displayGeneration)) {
@@ -391,7 +391,7 @@ internal class RemotePreviewSessionCoordinator(
 
     fun touchUp(x: Int, y: Int, contact: Int) = withVirtualDisplay { displayId ->
         if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
-        val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+        val displayGeneration = BackgroundDisplay.displayGeneration()
         val (maxW, maxH) = RemoteDisplayControlHelper.resolveTouchClampBounds()
         if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) previewShellTracker.invalidateAll()
         val sameGeneration = previewCoordGuard.onUp(contact, displayGeneration)
@@ -421,7 +421,7 @@ internal class RemotePreviewSessionCoordinator(
                         destroyed = destroyed.get(),
                         isBackgroundMode = virtualDisplayMode.get() == DisplayMode.BACKGROUND,
                         activeDisplayId = activeVirtualDisplayId(),
-                        activeDisplayGeneration = VirtualDisplayManager.getDisplayGeneration(),
+                        activeDisplayGeneration = BackgroundDisplay.displayGeneration(),
                         isAutomationRunning = isTaskRunning(),
                         activeAutomationContacts = inputLease.activeContactCount(InputLeaseOwner.AUTOMATION),
                     )
@@ -454,8 +454,8 @@ internal class RemotePreviewSessionCoordinator(
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
-        val displayId = VirtualDisplayManager.getDisplayId()
-        if (displayId > 0 && VirtualDisplayManager.getDisplayGeneration() > 0L) action(displayId)
+        val displayId = BackgroundDisplay.displayId()
+        if (displayId > 0 && BackgroundDisplay.displayGeneration() > 0L) action(displayId)
     }
 
     fun recoverVirtualDisplayInputInPlace(displayId: Int, reason: String?): String {
@@ -516,14 +516,14 @@ internal class RemotePreviewSessionCoordinator(
             isBackgroundMode = { virtualDisplayMode.get() == DisplayMode.BACKGROUND },
             isRunnerRunning = isTaskRunning,
             activeVirtualDisplayId = ::activeVirtualDisplayId,
-            currentDisplayGeneration = VirtualDisplayManager::getDisplayGeneration,
+            currentDisplayGeneration = BackgroundDisplay::displayGeneration,
             resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
             isTargetOnDisplay = { pkg, vdId ->
                 ActivityUtils.verifyTargetWindow(pkg, vdId, includeDumpsysFallback = true).matched ||
                     ActivityUtils.isAppOnDisplay(pkg, vdId)
             },
             ensureDisplayAwake = PowerController::ensureDisplayAwake,
-            refreshDisplayReadback = { VirtualDisplayManager.refreshReadback(strictMatch = false)?.ok == true },
+            refreshDisplayReadback = { BackgroundDisplay.refreshReadback(strictMatch = false)?.ok == true },
             repinAppToDisplay = ActivityUtils::repinAppToDisplay,
             recoverInputInPlace = { vdId ->
                 vdInputRecoverer.recoverVirtualDisplayInputInPlace(vdId, "stale_frame_controlled_recover", runProbeIfNeeded = true)

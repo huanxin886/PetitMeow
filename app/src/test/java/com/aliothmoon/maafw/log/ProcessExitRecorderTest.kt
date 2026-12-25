@@ -86,4 +86,19 @@ class ProcessExitRecorderTest {
 
         assertEquals(TargetExitReport.Unavailable, recorder.recordTarget(game))
     }
+
+    @Test
+    fun `default provider calls RemoteService millisSinceForceStop AIDL`() = runTest {
+        val fakeService = com.aliothmoon.maafw.privileged.FakePrivilegedService().apply {
+            millisSinceForceStopHandler = { pkg -> if (pkg == game) 5_000L else -1L }
+        }
+        val defaultRecorder = ProcessExitRecorder(
+            context = context,
+            servicePort = FakePrivilegedServicePort(fakeService),
+            crashDir = { File("unused") },
+        ).apply { clock = { now } }
+
+        assertEquals(TargetExitReport.SelfForceStopped, defaultRecorder.recordTarget(game))
+        assertEquals(listOf<String?>(game), fakeService.millisSinceForceStopCalls)
+    }
 }

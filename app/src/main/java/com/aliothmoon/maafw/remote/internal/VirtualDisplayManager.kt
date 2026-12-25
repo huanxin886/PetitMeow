@@ -103,6 +103,8 @@ object VirtualDisplayManager {
 
     const val DISPLAY_NONE = -1
     const val FLAG_TIER_NONE = -1
+    const val DISPLAY_GROUP_UNKNOWN = -1
+    internal const val DISPLAY_FLAG_OWN_FOCUS = 1 shl 11
     const val IME_WARNING_UNTRUSTED_SKIPPED = DisplayErrorCodes.IME_POLICY_UNTRUSTED_SKIPPED
     /** 独立显示组（displayGroupId > 0）退屏保活宽限时长（120s）。 */
     internal const val OWN_GROUP_DETACH_GRACE_MS = 120_000L
@@ -173,6 +175,8 @@ object VirtualDisplayManager {
     private val config = AtomicReference(DisplayConfig())
     private val displayId = AtomicInteger(DISPLAY_NONE)
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
+    private val displayGroupId = AtomicInteger(DISPLAY_GROUP_UNKNOWN)
+    private val ownFocus = AtomicBoolean(false)
     private val lastRequestedFlags = AtomicInteger(0)
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
     private val captureSurface = AtomicReference<Surface?>()
@@ -281,12 +285,23 @@ object VirtualDisplayManager {
         return restored
     }
 
-    private fun notifyNativeGeneration(generation: Long) {
+    internal fun notifyNativeGeneration(generation: Long) {
         if (!NativeBridgeLib.LOADED) return
         runCatching {
             NativeBridgeLib.setCaptureDisplayGeneration(generation)
         }.onFailure { Ln.w("setCaptureDisplayGeneration($generation) failed: ${it.message}") }
     }
+
+    /** 供 Legacy 与 VDM 共用单调代次源，切换后端时新旧虚拟屏绝不复用同一 displayGeneration。 */
+    internal fun reserveNextGeneration(): Long = generationTracker.reserveNext()
+
+    internal fun commitActiveGeneration(generation: Long, displayId: Int) =
+        generationTracker.commitActive(generation, displayId)
+
+    internal fun activateNextGeneration(displayId: Int): Long =
+        generationTracker.activateNext(displayId)
+
+    internal fun deactivateGeneration() = generationTracker.deactivate()
 
     fun start(): Int = synchronized(DisplayLifecycle.lock) {
         if (!state.compareAndSet(STATE_IDLE, STATE_CAPTURING)) {
@@ -489,9 +504,18 @@ object VirtualDisplayManager {
     /** 0 为当前 API 级别最高能力首档（API 30+ 含 TRUSTED），大于 0 为降级兼容档；没建屏返回 [FLAG_TIER_NONE] */
     fun getFlagTier(): Int = flagTier.get()
 
+    /** 实际落入的显示组；未知或未建屏返回 [DISPLAY_GROUP_UNKNOWN] */
+    fun getDisplayGroupId(): Int = displayGroupId.get()
+
+    /** 当前活跃屏是否实际获得独立焦点位（Display.FLAG_OWN_FOCUS） */
+    fun hasOwnFocus(): Boolean = ownFocus.get()
+
+    internal fun hasOwnFocusFlag(displayFlags: Int): Boolean =
+        displayFlags and DISPLAY_FLAG_OWN_FOCUS != 0
+
     /**
      * 汇总虚拟屏实测信息、目标窗口核验与原生帧健康，构造标准 `display.json` 快照。
-     * 供 `RemoteServiceImpl.getDisplayDiagnosticsJson(executionId, targetPackage)` 直接调用。
+     * 供 Legacy 路径与 [BackgroundDisplay]（含 VDM）共享同一套诊断契约。
      */
     fun buildDiagnosticsSnapshot(
         executionId: String?,
@@ -505,11 +529,43 @@ object VirtualDisplayManager {
         touchMappingVerifiedOverride: Boolean? = null,
         previewTouchRejectedByLeaseCount: Long? = null,
         previewTouchLastRejectionReason: String? = null,
+    ): DisplayDiagnosticsSnapshot = buildDiagnosticsSnapshotForState(
+        executionId = executionId,
+        targetPackage = targetPackage,
+        mode = mode,
+        policySource = policySource,
+        expectedGeneration = expectedGeneration,
+        cachedWidth = cachedWidth,
+        cachedHeight = cachedHeight,
+        strictMatchRequested = strictMatchRequested,
+        touchMappingVerifiedOverride = touchMappingVerifiedOverride,
+        previewTouchRejectedByLeaseCount = previewTouchRejectedByLeaseCount,
+        previewTouchLastRejectionReason = previewTouchLastRejectionReason,
+        cfg = getConfig(),
+        confirm = refreshReadback(strictMatch = strictMatchRequested) ?: lastConfirmation.get(),
+        activeGen = getDisplayGeneration(),
+        activeId = getDisplayId(),
+        runtimeDiag = lastRuntimeDiagnostics.get(),
+    )
+
+    internal fun buildDiagnosticsSnapshotForState(
+        executionId: String?,
+        targetPackage: String?,
+        mode: String = "background",
+        policySource: String = "follow_resource",
+        expectedGeneration: Long? = null,
+        cachedWidth: Int? = null,
+        cachedHeight: Int? = null,
+        strictMatchRequested: Boolean = true,
+        touchMappingVerifiedOverride: Boolean? = null,
+        previewTouchRejectedByLeaseCount: Long? = null,
+        previewTouchLastRejectionReason: String? = null,
+        cfg: DisplayConfig,
+        confirm: DisplayConfirmationResult?,
+        activeGen: Long,
+        activeId: Int,
+        runtimeDiag: VirtualDisplayRuntimeDiagnostics?,
     ): DisplayDiagnosticsSnapshot {
-        val cfg = getConfig()
-        val confirm = refreshReadback(strictMatch = strictMatchRequested) ?: lastConfirmation.get()
-        val activeGen = getDisplayGeneration()
-        val activeId = getDisplayId()
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
         val verdict = StaleFrameGuard.latestVerdict()
 
@@ -587,7 +643,6 @@ object VirtualDisplayManager {
             imePolicyWarning = confirm?.imePolicyWarning,
         )
 
-        val runtimeDiag = lastRuntimeDiagnostics.get()
         val fpsSnapshot = GameFpsMonitor.currentSnapshot()
         val keepAliveMode = PowerController.activeKeepAliveMode()
         val awakeState = PowerController.queryDisplayAwakeState(activeId)
@@ -720,9 +775,52 @@ object VirtualDisplayManager {
         releaseCapturer()
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
+        displayGroupId.set(DISPLAY_GROUP_UNKNOWN)
+        ownFocus.set(false)
         lastRequestedFlags.set(0)
         lastRuntimeDiagnostics.set(null)
         InputControlUtils.onVirtualDisplayReset(releasedDisplayId)
+    }
+
+    /** 建屏前取物理屏旋转角，供 [fixRotation] 判断横屏原生设备 */
+    internal fun physicalRotation(): Int {
+        val rotation = runCatching { windowManagerProvider().rotation }.getOrDefault(-1)
+        Ln.i("Physical display rotation: $rotation")
+        return rotation
+    }
+
+    /** 虚拟屏方向异常或宽高倒置时，仅对目标虚拟屏 vdId 纠正旋转与强设尺寸，绝不触碰主屏 0 */
+    internal fun fixRotation(
+        display: Display,
+        cfg: DisplayConfig,
+        physicalRotation: Int,
+        initialActualW: Int,
+        initialActualH: Int,
+        initialRotation: Int,
+    ) {
+        val orientationSwapped =
+            initialActualW == cfg.height && initialActualH == cfg.width && cfg.width != cfg.height
+        if (initialRotation == Surface.ROTATION_0 && !orientationSwapped) return
+        val wm = windowManagerProvider()
+        val vdId = display.displayId
+        if (vdId <= Display.DEFAULT_DISPLAY) return
+        if (initialRotation != Surface.ROTATION_0) {
+            runCatching {
+                wm.freezeRotation(vdId, Surface.ROTATION_0)
+                Ln.i("freezeRotation done, post-freeze rotation=${display.rotation}")
+            }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
+        }
+        if (orientationSwapped || physicalRotation == Surface.ROTATION_0) {
+            Ln.w(
+                "VD geometry/orientation anomaly detected (physRot=$physicalRotation, vdRot=$initialRotation, " +
+                    "actual=${initialActualW}x${initialActualH}, req=${cfg.width}x${cfg.height}), " +
+                    "applying setForcedDisplaySize on virtual display $vdId",
+            )
+            runCatching {
+                wm.setForcedDisplaySize(vdId, cfg.width, cfg.height)
+                Ln.i("setForcedDisplaySize(${cfg.width}x${cfg.height}) applied on display $vdId")
+            }.onFailure { e -> Ln.w("setForcedDisplaySize failed: ${e.message}") }
+        }
     }
 
     private fun createVirtualDisplay(
@@ -733,8 +831,7 @@ object VirtualDisplayManager {
     ): DisplayConfirmationResult {
         val wm = windowManagerProvider()
         val dm = displayManagerProvider()
-        val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
-        Ln.i("Physical display rotation: $physicalRotation")
+        val physicalRotation = physicalRotation()
 
         val boost = focusBoostEnabled.get()
         val primaryHz = runCatching { dm.getDisplayRenderFrameRate(Display.DEFAULT_DISPLAY) }.getOrDefault(-1f)
@@ -742,7 +839,7 @@ object VirtualDisplayManager {
             .resolveRequestedRefreshRate(primaryHz, boost)
         val base = baseFlags()
         val tiers = flagTiers(Build.VERSION.SDK_INT, boost).map { tier -> tier.fold(base, Int::or) }
-        val (tier, creation) = createWithFallback(tiers) { flags ->
+        val (tier, creation) = createWithFallback(tiers, { "flags=0x${it.toString(16)}" }) { flags ->
             dm.createNewVirtualDisplayWithDiagnostics(
                 VD_NAME,
                 cfg.width,
@@ -775,7 +872,9 @@ object VirtualDisplayManager {
         val initialActualDpi = displayInfo?.dpi()?.takeIf { it > 0 } ?: cfg.dpi
         val effectiveFlags = displayInfo?.flags() ?: d.flags
         val initialRotation = displayInfo?.rotation() ?: d.rotation
-        val groupId = runCatching { dm.getDisplayGroupId(vdId) }.getOrDefault(-1)
+        val groupId = runCatching { dm.getDisplayGroupId(vdId) }.getOrDefault(DISPLAY_GROUP_UNKNOWN)
+        displayGroupId.set(groupId)
+        ownFocus.set(hasOwnFocusFlag(effectiveFlags))
         val renderFrameRate = resolveRenderFrameRate(
             displayInfoRate = runCatching { dm.getDisplayRenderFrameRate(vdId) }.getOrDefault(-1f),
             displayRefreshRate = runCatching { d.refreshRate }.getOrDefault(-1f),
@@ -814,29 +913,7 @@ object VirtualDisplayManager {
             invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
         )
 
-        val orientationSwapped = initialActualW == cfg.height && initialActualH == cfg.width && cfg.width != cfg.height
-        if (initialRotation != Surface.ROTATION_0 || orientationSwapped) {
-            if (initialRotation != Surface.ROTATION_0) {
-                // 所有旋转非零的情况都先尝试 freezeRotation
-                runCatching {
-                    wm.freezeRotation(vdId, Surface.ROTATION_0)
-                    Ln.i("freezeRotation done, post-freeze rotation=${vd.display.rotation}")
-                }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
-            }
-
-            if (orientationSwapped || physicalRotation == Surface.ROTATION_0) {
-                // 竖屏容器强制翻转宽高或横屏原生设备旋转非零时，仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
-                Ln.w(
-                    "VD geometry/orientation anomaly detected (physRot=$physicalRotation, vdRot=$initialRotation, " +
-                        "actual=${initialActualW}x${initialActualH}, req=${cfg.width}x${cfg.height}), " +
-                        "applying setForcedDisplaySize on virtual display $vdId",
-                )
-                runCatching {
-                    wm.setForcedDisplaySize(vdId, cfg.width, cfg.height)
-                    Ln.i("setForcedDisplaySize(${cfg.width}x${cfg.height}) applied on display $vdId")
-                }.onFailure { e -> Ln.w("setForcedDisplaySize failed: ${e.message}") }
-            }
-        }
+        fixRotation(d, cfg, physicalRotation, initialActualW, initialActualH, initialRotation)
 
         // 旋转/强制尺寸处理后再回读一次最终实测尺寸与方向
         val postInfo = runCatching { displayManagerProvider().getDisplayInfo(vdId) }.getOrNull()
@@ -845,6 +922,7 @@ object VirtualDisplayManager {
         val finalDpi = postInfo?.dpi()?.takeIf { it > 0 } ?: initialActualDpi
         val finalRot = postInfo?.rotation() ?: vd.display.rotation
         val finalFlags = postInfo?.flags() ?: effectiveFlags
+        ownFocus.set(hasOwnFocusFlag(finalFlags))
 
         return evaluateConfirmation(
             requested = cfg,
@@ -1239,13 +1317,17 @@ object VirtualDisplayManager {
         else -> arrayOf(intArrayOf())
     }
 
-    internal fun <T> createWithFallback(tiers: List<Int>, create: (flags: Int) -> T): Pair<Int, T> {
-        for ((index, flags) in tiers.withIndex()) {
+    internal fun <P, T> createWithFallback(
+        tiers: List<P>,
+        describe: (P) -> String = { it.toString() },
+        create: (P) -> T,
+    ): Pair<Int, T> {
+        for ((index, tier) in tiers.withIndex()) {
             try {
-                return index to create(flags)
+                return index to create(tier)
             } catch (e: SecurityException) {
                 if (index == tiers.lastIndex) throw e
-                Ln.w("createVirtualDisplay rejected at tier $index (flags=0x${flags.toString(16)}): ${e.message}")
+                Ln.w("createVirtualDisplay rejected at tier $index (${describe(tier)}): ${e.message}")
             }
         }
         throw IllegalArgumentException("no flag tier")

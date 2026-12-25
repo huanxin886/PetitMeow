@@ -77,6 +77,10 @@ data class AppSettings(
     @PrefKey(default = "")
     val resolutionPreset: String = "",
 
+    /** [com.aliothmoon.maafw.domain.VirtualDisplayBackend] 的 name；仅 Android 14+ 后台模式有效，默认 LEGACY */
+    @PrefKey(default = "LEGACY")
+    val virtualDisplayBackend: String = "LEGACY",
+
     /** 后台虚拟屏分辨率策略：follow_resource（跟随资源建议）或 manual（手动固定，切资源不覆盖） */
     @PrefKey(default = "follow_resource")
     val resolutionPolicy: String = "follow_resource",

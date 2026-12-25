@@ -4124,4 +4124,13 @@
     <string name="flower_workbench_scan_import_cancel">取消</string>
     <string name="flower_workbench_scan_synced_fmt">已同步 %1$d 种花朵库存并自动标为已收集</string>
     <string name="flower_workbench_scan_no_match">未识别到有效花朵数量，请检查 JSON 格式</string>
+
+    <!-- Wave 3A/3B: VDM & RecoveryJournal -->
+    <string name="msg_reject_display_backend_switch_blocked">虚拟屏模式已更改，但上一轮的虚拟屏仍在运行，请先关闭目标应用后再启动</string>
+    <string name="msg_reject_vdm_display_failed">VDM 独立虚拟屏创建失败，已取消本次启动，请在设置中切回 Legacy 重试</string>
+    <string name="settings_virtual_display_backend_title">虚拟屏模式</string>
+    <string name="settings_virtual_display_backend_desc">Legacy 保持原有行为；VDM 使用独立显示组，失败时不会回退到 Legacy</string>
+    <string name="settings_virtual_display_backend_legacy">Legacy</string>
+    <string name="settings_virtual_display_backend_vdm">VDM（实验性）</string>
+    <string name="search_keywords_virtual_display_backend">虚拟屏 vdm legacy 显示组 独立屏</string>
 </resources>

@@ -4138,4 +4138,13 @@
     <string name="flower_workbench_scan_import_cancel">Cancel</string>
     <string name="flower_workbench_scan_synced_fmt">Synced %1$d flowers and marked collected</string>
     <string name="flower_workbench_scan_no_match">No valid flower counts found in JSON</string>
+
+    <!-- Wave 3A/3B: VDM & RecoveryJournal -->
+    <string name="msg_reject_display_backend_switch_blocked">The virtual display mode changed while the previous virtual display is still active. Close the target app first, then start again</string>
+    <string name="msg_reject_vdm_display_failed">Could not create the independent VDM display, so this run was cancelled. Switch back to Legacy in Settings and try again</string>
+    <string name="settings_virtual_display_backend_title">Virtual display mode</string>
+    <string name="settings_virtual_display_backend_desc">Legacy preserves the existing behavior. VDM uses an independent display group and never falls back to Legacy.</string>
+    <string name="settings_virtual_display_backend_legacy">Legacy</string>
+    <string name="settings_virtual_display_backend_vdm">VDM (experimental)</string>
+    <string name="search_keywords_virtual_display_backend">virtual display vdm legacy display group</string>
 </resources>

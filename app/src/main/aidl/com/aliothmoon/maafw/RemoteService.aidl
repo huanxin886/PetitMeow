@@ -344,4 +344,17 @@ interface RemoteService {
      * 仅在空闲时按分级释放 ORT 会话 / controller / resource，运行中严格忽略不中断任务。
      */
     oneway void trimMemory(int level) = 123;
+
+    // ── 主屏保活与强停回查（124..125，严格只增不改） ──
+
+    /** App 侧正通过软件屏保 FLAG_KEEP_SCREEN_ON 保持主屏常亮，供 HyperOS 防变暗保活 */
+    oneway void setPrimaryScreenKeepOn(boolean enabled) = 124;
+
+    /** 距本进程上次强停该包多少毫秒；没停过或停完又拉起来了返回 -1 */
+    long millisSinceForceStop(String packageName) = 125;
+
+    // ── Android 14+ VDM 后台虚拟屏后端（126，严格只增不改） ──
+
+    /** 切换后台虚拟屏后端（VirtualDisplayBackendMode.LEGACY / VDM）；已有活跃虚拟屏时拒绝返回 false */
+    boolean setVirtualDisplayBackend(int mode) = 126;
 }

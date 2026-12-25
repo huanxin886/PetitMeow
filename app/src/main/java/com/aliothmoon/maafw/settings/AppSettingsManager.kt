@@ -16,6 +16,7 @@ import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.notification.live.LiveBackend
 import com.aliothmoon.maafw.notification.live.LiveChipContent
 import com.aliothmoon.maafw.notification.live.LiveColorScheme
@@ -235,6 +236,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     )
     override val resolutionPreset: StateFlow<ResolutionPreset> = _resolutionPreset.asStateFlow()
 
+    private val _virtualDisplayBackend =
+        MutableStateFlow(VirtualDisplayBackend.resolve(defaults.virtualDisplayBackend))
+    override val virtualDisplayBackend: StateFlow<VirtualDisplayBackend> = _virtualDisplayBackend.asStateFlow()
+
     private val _resolutionPolicy = MutableStateFlow(
         DisplayResolutionPolicy.fromWire(defaults.resolutionPolicy),
     )
@@ -452,6 +457,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
         _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
         _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
+        _virtualDisplayBackend.value = VirtualDisplayBackend.resolve(s.virtualDisplayBackend)
         _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
         _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
         _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
@@ -672,6 +678,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[resolutionPreset] = preset.id }
         // DataStore collect 为异步调度；落盘后立即同步内存快照，避免紧随其后的 start_task 读到旧分辨率档位
         _resolutionPreset.value = preset
+    }
+
+    override suspend fun setVirtualDisplayBackend(backend: VirtualDisplayBackend): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[virtualDisplayBackend] = backend.name }
+        _virtualDisplayBackend.value = backend
     }
 
     override suspend fun setResolutionPolicy(policy: DisplayResolutionPolicy): Unit = with(AppSettingsSchema) {

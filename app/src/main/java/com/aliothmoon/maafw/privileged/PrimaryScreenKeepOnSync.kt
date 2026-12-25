@@ -13,15 +13,16 @@ import timber.log.Timber
 /**
  * 同步软件屏保主屏常亮态（FLAG_KEEP_SCREEN_ON）给特权进程，供 HyperOS 防变暗保活判断。
  *
- * 通过 [sendKeepOn] 解耦 AIDL 传输：Wave 3 在 `RemoteService.aidl` 分配新 transaction id 后，
- * 只需在 DI 处将回调切换为 `service.setPrimaryScreenKeepOn(keepOn)` 即可端到端启用。
+ * 默认直连 `RemoteService.setPrimaryScreenKeepOn`（AIDL = 124），并保留 [sendKeepOn] 注入点便于单测。
  */
 class PrimaryScreenKeepOnSync(
     private val screenSaverShowing: StateFlow<Boolean>,
     private val servicePort: PrivilegedServicePort,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = MaaDispatchers.IO,
-    private val sendKeepOn: (RemoteService, Boolean) -> Unit = { _, _ -> },
+    private val sendKeepOn: (RemoteService, Boolean) -> Unit = { service, keepOn ->
+        service.setPrimaryScreenKeepOn(keepOn)
+    },
 ) {
     private var job: Job? = null
 

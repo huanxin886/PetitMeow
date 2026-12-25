@@ -242,15 +242,15 @@ internal object RemoteDisplayControlHelper {
     }
 
     fun resolveTouchClampBounds(): Pair<Int, Int> {
-        val confirm = VirtualDisplayManager.getLastConfirmation()
-        val cfg = VirtualDisplayManager.getConfig()
+        val confirm = BackgroundDisplay.lastConfirmation()
+        val cfg = BackgroundDisplay.config()
         val maxW = confirm?.actualWidth?.takeIf { it > 0 } ?: cfg.width
         val maxH = confirm?.actualHeight?.takeIf { it > 0 } ?: cfg.height
         return maxW to maxH
     }
 
     fun clampCoord(x: Int, y: Int): Pair<Int, Int> {
-        val cfg = VirtualDisplayManager.getConfig()
+        val cfg = BackgroundDisplay.config()
         val maxX = (cfg.width - 1).coerceAtLeast(0)
         val maxY = (cfg.height - 1).coerceAtLeast(0)
         return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
@@ -261,14 +261,14 @@ internal object RemoteDisplayControlHelper {
         mode: Int,
         inputLease: InputLeaseManager,
     ): String {
-        val cfg = VirtualDisplayManager.getConfig()
-        val tier = if (displayId > 0) VirtualDisplayManager.getFlagTier() else DefaultDisplayConfig.DISPLAY_NONE
-        val gen = VirtualDisplayManager.getDisplayGeneration()
-        val confirm = VirtualDisplayManager.getLastConfirmation()
-        val runtimeDiag = VirtualDisplayManager.getLastRuntimeDiagnostics()
+        val cfg = BackgroundDisplay.config()
+        val tier = if (displayId > 0) BackgroundDisplay.flagTier() else DefaultDisplayConfig.DISPLAY_NONE
+        val gen = BackgroundDisplay.displayGeneration()
+        val confirm = BackgroundDisplay.lastConfirmation()
+        val runtimeDiag = BackgroundDisplay.lastRuntimeDiagnostics()
         val fpsSnapshot = GameFpsMonitor.currentSnapshot()
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
-        val snapshot = VirtualDisplayManager.buildDiagnosticsSnapshot(
+        val snapshot = BackgroundDisplay.buildDiagnosticsSnapshot(
             executionId = null,
             targetPackage = AppWatchdog.targetPackage,
             mode = if (mode == DisplayMode.PRIMARY) "foreground" else "background",
@@ -600,8 +600,8 @@ internal object RemoteDisplayControlHelper {
     fun dispatchNonStickyInputProbe(displayId: Int, activeVirtualDisplayId: Int, destroyed: Boolean): Boolean {
         if (displayId <= Display.DEFAULT_DISPLAY || destroyed) return false
         if (displayId != activeVirtualDisplayId) return false
-        val confirm = VirtualDisplayManager.getLastConfirmation()
-        val cfg = VirtualDisplayManager.getConfig()
+        val confirm = BackgroundDisplay.lastConfirmation()
+        val cfg = BackgroundDisplay.config()
         val maxW = if (confirm != null && confirm.actualWidth > 0) confirm.actualWidth else cfg.width
         val maxH = if (confirm != null && confirm.actualHeight > 0) confirm.actualHeight else cfg.height
         val probeX = if (maxW > 2) maxW / 2 else 1

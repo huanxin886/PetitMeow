@@ -10,3 +10,9 @@ object DisplayMode {
     const val PRIMARY = 1
     const val BACKGROUND = 2
 }
+
+/** 后台虚拟屏的建屏后端；外壳仅提供 Legacy 与 VDM（Android 14+）两档，默认 Legacy */
+object VirtualDisplayBackendMode {
+    const val LEGACY = 1
+    const val VDM = 2
+}
