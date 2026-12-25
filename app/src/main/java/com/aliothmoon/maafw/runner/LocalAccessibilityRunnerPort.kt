@@ -55,6 +55,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * App 进程内无障碍 + MediaProjection 执行器（[RunnerPort] 实现）。
@@ -98,6 +100,11 @@ class LocalAccessibilityRunnerPort(
 
     internal class RunState(val executionId: String) {
         val lock = Any()
+        private val nativeBarrierLock = ReentrantLock()
+        private val nativeCallsDrained = nativeBarrierLock.newCondition()
+        private var nativeHandlesSealed = false
+        private var inFlightNativeCalls = 0
+
         val terminalCommitted = AtomicBoolean(false)
         val workerFinalizing = AtomicBoolean(false)
         val stopRequested = AtomicBoolean(false)
@@ -127,6 +134,96 @@ class LocalAccessibilityRunnerPort(
         fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
 
         fun isTerminalOrStopped(): Boolean = terminalCommitted.get() || isAnyStopRequested()
+
+        fun inFlightNativeCallsCount(): Int = nativeBarrierLock.withLock { inFlightNativeCalls }
+
+        fun attachController(handle: Pointer) {
+            nativeBarrierLock.withLock {
+                if (nativeHandlesSealed || workerFinalizing.get()) return
+                synchronized(lock) {
+                    controller = handle
+                }
+            }
+        }
+
+        fun attachTasker(handle: Pointer) {
+            nativeBarrierLock.withLock {
+                if (nativeHandlesSealed || workerFinalizing.get()) return
+                synchronized(lock) {
+                    tasker = handle
+                }
+            }
+        }
+
+        fun hasTaskerHandle(): Boolean = nativeBarrierLock.withLock {
+            !nativeHandlesSealed && !workerFinalizing.get() && tasker != null
+        }
+
+        /** 在句柄读屏障保护下借用 `controller` 执行 native 调用；已封禁或置空时返回 `null`。 */
+        inline fun <T> withControllerHandle(block: (Pointer) -> T): T? {
+            val handle = acquireControllerHandle() ?: return null
+            return try {
+                block(handle)
+            } finally {
+                releaseNativeCall()
+            }
+        }
+
+        /** 在句柄读屏障保护下借用 `tasker` 执行 native 调用；已封禁或置空时返回 `null`。 */
+        inline fun <T> withTaskerHandle(block: (Pointer) -> T): T? {
+            val handle = acquireTaskerHandle() ?: return null
+            return try {
+                block(handle)
+            } finally {
+                releaseNativeCall()
+            }
+        }
+
+        @PublishedApi
+        internal fun acquireControllerHandle(): Pointer? = nativeBarrierLock.withLock {
+            if (nativeHandlesSealed || workerFinalizing.get()) return null
+            val handle = controller ?: return null
+            inFlightNativeCalls += 1
+            handle
+        }
+
+        @PublishedApi
+        internal fun acquireTaskerHandle(): Pointer? = nativeBarrierLock.withLock {
+            if (nativeHandlesSealed || workerFinalizing.get()) return null
+            val handle = tasker ?: return null
+            inFlightNativeCalls += 1
+            handle
+        }
+
+        @PublishedApi
+        internal fun releaseNativeCall() {
+            nativeBarrierLock.withLock {
+                if (inFlightNativeCalls > 0) {
+                    inFlightNativeCalls -= 1
+                }
+                if (inFlightNativeCalls == 0) {
+                    nativeCallsDrained.signalAll()
+                }
+            }
+        }
+
+        /**
+         * 原子封禁并置空对外暴露的 native 句柄，随后阻塞等待全部在途跨线程 native 调用归零（P1-03 / V14a）。
+         * 必须在 `MaaTaskerDestroy` / `MaaControllerDestroy` / `releaseControllerContext` 前调用，杜绝并发 Native UAF。
+         */
+        fun sealHandlesAndAwaitInFlightCalls() {
+            nativeBarrierLock.withLock {
+                nativeHandlesSealed = true
+                synchronized(lock) {
+                    tasker = null
+                    coordinator = null
+                    controller = null
+                }
+                while (inFlightNativeCalls > 0) {
+                    nativeCallsDrained.awaitUninterruptibly()
+                }
+            }
+        }
 
         fun applyStopStateToCoordinator(target: RunDispatchCoordinator) {
             if (failureStopRequested.get()) {
@@ -169,6 +266,12 @@ class LocalAccessibilityRunnerPort(
 
     internal var onCancelGestures: () -> Unit = { AccessibilityHelperService.cancelActiveGestures() }
     internal var onStopCapture: () -> Unit = { ScreenCaptureSession.stopCapture(clearConsent = false) }
+    internal var libraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library }
+    internal var saveCachedImageOp: (MaaFrameworkLibrary, Pointer, String) -> Boolean = { lib, ctrl, path ->
+        MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
+            Timber.w(e, "LocalAccessibilityRunnerPort: saveCurrentFrame failed")
+        }
+    }
 
     internal fun activeRunForTest(): RunState? = activeRun.get()
     internal fun nativeLeaseHolderForTest(): RunState? = nativeLeaseHolder.get()
@@ -275,12 +378,11 @@ class LocalAccessibilityRunnerPort(
      */
     override suspend fun saveCurrentFrame(path: String): Boolean = withContext(MaaDispatchers.IO) {
         if (path.isBlank()) return@withContext false
-        val lib = MaaFrameworkLoader.library ?: return@withContext false
+        val lib = libraryProvider() ?: return@withContext false
         val run = activeRun.get() ?: return@withContext false
-        val ctrl = synchronized(run.lock) { run.controller } ?: return@withContext false
-        MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
-            Timber.w(e, "LocalAccessibilityRunnerPort: saveCurrentFrame failed")
-        }
+        run.withControllerHandle { ctrl ->
+            saveCachedImageOp(lib, ctrl, path)
+        } ?: false
     }
 
     override suspend fun stop(): RunnerCommandResult {
@@ -305,11 +407,14 @@ class LocalAccessibilityRunnerPort(
         }
         withContext(MaaDispatchers.IO) {
             run.inProcAgents.forEach { it.requestStop() }
-            val lib = MaaFrameworkLoader.library
-            val tsk = synchronized(run.lock) { run.tasker }
-            if (lib != null && tsk != null && activeRun.get() === run) {
-                runCatching { lib.MaaTaskerPostStop(tsk) }
-                    .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop failed") }
+            val lib = libraryProvider()
+            if (lib != null && activeRun.get() === run) {
+                run.withTaskerHandle { tsk ->
+                    if (activeRun.get() === run) {
+                        runCatching { lib.MaaTaskerPostStop(tsk) }
+                            .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop failed") }
+                    }
+                }
             }
         }
         return RunnerCommandResult.Accepted
@@ -380,11 +485,14 @@ class LocalAccessibilityRunnerPort(
         }
         withContext(MaaDispatchers.IO) {
             run.inProcAgents.forEach { it.requestStop() }
-            val lib = MaaFrameworkLoader.library
-            val tsk = synchronized(run.lock) { run.tasker }
-            if (lib != null && tsk != null && activeRun.get() === run) {
-                runCatching { lib.MaaTaskerPostStop(tsk) }
-                    .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop(failure) failed") }
+            val lib = libraryProvider()
+            if (lib != null && activeRun.get() === run) {
+                run.withTaskerHandle { tsk ->
+                    if (activeRun.get() === run) {
+                        runCatching { lib.MaaTaskerPostStop(tsk) }
+                            .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop(failure) failed") }
+                    }
+                }
             }
         }
         return RunnerCommandResult.Accepted
@@ -659,7 +767,7 @@ class LocalAccessibilityRunnerPort(
                 return
             }
             controller = Pointer(controllerAddr)
-            synchronized(run.lock) { run.controller = controller }
+            run.attachController(controller)
             lib.MaaControllerAddSink(controller, sink, null)
             val connId = lib.MaaControllerPostConnection(controller)
             if (connId == INVALID_ID || lib.MaaControllerWait(controller, connId) != MaaStatus.SUCCEEDED) {
@@ -681,7 +789,7 @@ class LocalAccessibilityRunnerPort(
                 finalResult = ExecutionResult.Failed(prepareFailureText(PrepareFailureCode.TASKER_BIND))
                 return
             }
-            synchronized(run.lock) { run.tasker = tasker }
+            run.attachTasker(tasker)
 
             val agentLib = MaaAgentClientLoader.library
             if (agentLib != null) {
@@ -766,14 +874,11 @@ class LocalAccessibilityRunnerPort(
         if (activeRun.get() === run) {
             onCancelGestures()
         }
-        synchronized(run.lock) {
-            run.tasker = null
-            run.coordinator = null
-            run.controller = null
-        }
         run.resultChannel.set(null)
         run.watchdogJob?.cancel()
         run.watchdogJob = null
+        // 置空对外句柄并等待全部在途 native 调用（saveCurrentFrame / stop / stopForFailure / watchdog）归零后再销毁
+        run.sealHandlesAndAwaitInFlightCalls()
         try {
             destroyNativeResources()
         } finally {
@@ -1048,16 +1153,24 @@ class LocalAccessibilityRunnerPort(
                     return@launch
                 }
                 if (!_state.value.phase.isBusy) return@launch
-                val lib = MaaFrameworkLoader.library ?: continue
-                val tasker = synchronized(run.lock) { run.tasker } ?: continue
-                val running = withTimeoutOrNull(WATCHDOG_QUERY_TIMEOUT_MS) {
+                val lib = libraryProvider() ?: continue
+                if (!run.hasTaskerHandle()) continue
+                val probe = withTimeoutOrNull(WATCHDOG_QUERY_TIMEOUT_MS) {
                     withContext(MaaDispatchers.IO) {
-                        runCatching { lib.MaaTaskerRunning(tasker).toInt() != 0 }.getOrNull()
+                        run.withTaskerHandle { tsk ->
+                            val isRunning = runCatching { lib.MaaTaskerRunning(tsk).toInt() != 0 }.getOrNull()
+                            when (isRunning) {
+                                true -> WatchdogProbeResult.Running
+                                false -> WatchdogProbeResult.NotRunning
+                                null -> WatchdogProbeResult.Failed
+                            }
+                        } ?: WatchdogProbeResult.HandleUnavailable
                     }
                 }
-                when (running) {
-                    true -> deadStreak = 0
-                    false -> {
+                when (probe) {
+                    WatchdogProbeResult.HandleUnavailable -> continue
+                    WatchdogProbeResult.Running -> deadStreak = 0
+                    WatchdogProbeResult.NotRunning -> {
                         if (++deadStreak < WATCHDOG_DEAD_STREAK) continue
                         abortUnresponsive(run)
                         return@launch
@@ -1065,7 +1178,7 @@ class LocalAccessibilityRunnerPort(
 
                     // 探针本身连续超时同属卡死：只兜 false 会漏掉「binder/native 一起挂」那种，
                     // 那时 MaaTaskerRunning 根本回不来。阈值放宽一拍避免瞬时抖动
-                    null -> {
+                    WatchdogProbeResult.Failed, null -> {
                         if (++deadStreak < WATCHDOG_UNRESPONSIVE_STREAK) continue
                         Timber.w(
                             "accessibility runner: tasker never answered for %d probes, forcing abort (%s)",
@@ -1117,6 +1230,13 @@ class LocalAccessibilityRunnerPort(
 
     private fun emit(executionId: String, taskLabel: String?, event: RunnerEvent) {
         _events.tryEmit(RunnerEventEnvelope(executionId, taskLabel, event))
+    }
+
+    private enum class WatchdogProbeResult {
+        Running,
+        NotRunning,
+        Failed,
+        HandleUnavailable,
     }
 
     companion object {

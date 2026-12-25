@@ -7,6 +7,7 @@ import android.view.Display
 import com.aliothmoon.maafw.constant.TextInputResult
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.AccessibilityTextWriter
+import java.nio.charset.StandardCharsets
 import timber.log.Timber
 
 /**
@@ -100,6 +101,15 @@ class AccessibilityControllerBridge(
     fun clickKey(keycode: Int): Boolean =
         AccessibilityHelperService.performKeyAction(keycode)
 
+    /**
+     * 供 `custom_controller.cpp`（`CbInputText`）回调的原始 UTF-8 字节输入入口（JNI 签名 `([B)Z`）：
+     * 由 Java/Kotlin 侧按标准 UTF-8 解码，规避 JNI `NewStringUTF` 遇到 4 字节 UTF-8 / emoji 时触发 ART CheckJNI abort。
+     */
+    fun inputText(utf8Bytes: ByteArray?): Boolean {
+        val decoded = decodeUtf8InputBytes(utf8Bytes) ?: return false
+        return inputText(decoded)
+    }
+
     fun inputText(text: String): Boolean {
         val service = AccessibilityHelperService.instance ?: return false
         val code = AccessibilityTextWriter.write(service, Display.DEFAULT_DISPLAY, targetPackage = "", text = text)
@@ -113,5 +123,8 @@ class AccessibilityControllerBridge(
 
     companion object {
         private const val FIRST_FRAME_TIMEOUT_MS = 2_500L
+
+        internal fun decodeUtf8InputBytes(utf8Bytes: ByteArray?): String? =
+            utf8Bytes?.let { String(it, StandardCharsets.UTF_8) }
     }
 }

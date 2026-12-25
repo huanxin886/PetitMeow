@@ -63,6 +63,14 @@ namespace {
 
 constexpr const char* kLogTag = "PetitCustomCtrl";
 constexpr int32_t kCv8UC3 = 16;  // OpenCV CV_8UC3 = CV_MAKETYPE(CV_8U=0, 3)
+// 对齐 bridge_input.cpp：限制单次输入文本字节上限，防止异常大载荷或 Binder 事务超限
+constexpr size_t kMaxInputTextBytes = 16 * 1024;
+
+size_t BoundedCStrLen(const char* s, size_t max_len) {
+    if (!s) return 0;
+    const void* nul = std::memchr(s, '\0', max_len);
+    return nul ? static_cast<size_t>(static_cast<const char*>(nul) - s) : max_len;
+}
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, kLogTag, __VA_ARGS__)
@@ -295,6 +303,10 @@ MaaBool CbStartApp(const char* intent, void* trans_arg) {
     JNIEnv* env = jni.get();
     if (!env) return 0;
     jstring j_intent = env->NewStringUTF(intent ? intent : "");
+    if (!j_intent || ClearJniException(env, "start_app/NewStringUTF")) {
+        if (j_intent) env->DeleteLocalRef(j_intent);
+        return 0;
+    }
     const jboolean ok = env->CallBooleanMethod(ctx->bridge_ref, ctx->mid_start_app, j_intent);
     env->DeleteLocalRef(j_intent);
     return (!ClearJniException(env, "start_app") && ok) ? 1 : 0;
@@ -307,6 +319,10 @@ MaaBool CbStopApp(const char* intent, void* trans_arg) {
     JNIEnv* env = jni.get();
     if (!env) return 0;
     jstring j_intent = env->NewStringUTF(intent ? intent : "");
+    if (!j_intent || ClearJniException(env, "stop_app/NewStringUTF")) {
+        if (j_intent) env->DeleteLocalRef(j_intent);
+        return 0;
+    }
     const jboolean ok = env->CallBooleanMethod(ctx->bridge_ref, ctx->mid_stop_app, j_intent);
     env->DeleteLocalRef(j_intent);
     return (!ClearJniException(env, "stop_app") && ok) ? 1 : 0;
@@ -388,15 +404,38 @@ MaaBool CbClickKey(int32_t keycode, void* trans_arg) {
     return (!ClearJniException(env, "click_key") && ok) ? 1 : 0;
 }
 
+// 按原始 UTF-8 字节交给 Java 侧解码：JNI NewStringUTF 仅接受 Modified UTF-8，
+// 遇到 4 字节 UTF-8（如 emoji / 扩展汉字）在 ART CheckJNI 下会直接触发 abort（参照 bridge_input.cpp）。
 MaaBool CbInputText(const char* text, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
     if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
-    jstring j_text = env->NewStringUTF(text ? text : "");
-    const jboolean ok = env->CallBooleanMethod(ctx->bridge_ref, ctx->mid_input_text, j_text);
-    env->DeleteLocalRef(j_text);
+    const char* safe_text = text ? text : "";
+    const size_t len = BoundedCStrLen(safe_text, kMaxInputTextBytes + 1);
+    if (len > kMaxInputTextBytes) {
+        LOGE("CbInputText: text longer than %zu bytes, rejected", kMaxInputTextBytes);
+        return 0;
+    }
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
+    if (!bytes || ClearJniException(env, "input_text/NewByteArray")) {
+        if (bytes) env->DeleteLocalRef(bytes);
+        return 0;
+    }
+    if (len > 0) {
+        env->SetByteArrayRegion(
+            bytes,
+            0,
+            static_cast<jsize>(len),
+            reinterpret_cast<const jbyte*>(safe_text));
+        if (ClearJniException(env, "input_text/SetByteArrayRegion")) {
+            env->DeleteLocalRef(bytes);
+            return 0;
+        }
+    }
+    const jboolean ok = env->CallBooleanMethod(ctx->bridge_ref, ctx->mid_input_text, bytes);
+    env->DeleteLocalRef(bytes);
     return (!ClearJniException(env, "input_text") && ok) ? 1 : 0;
 }
 
@@ -536,7 +575,7 @@ jlong NativeCreateController(JNIEnv* env, jclass, jobject bridge_obj) {
     ctx->mid_touch_move = env->GetMethodID(cls, "touchMove", "(IIII)Z");
     ctx->mid_touch_up = env->GetMethodID(cls, "touchUp", "(I)Z");
     ctx->mid_click_key = env->GetMethodID(cls, "clickKey", "(I)Z");
-    ctx->mid_input_text = env->GetMethodID(cls, "inputText", "(Ljava/lang/String;)Z");
+    ctx->mid_input_text = env->GetMethodID(cls, "inputText", "([B)Z");
     ctx->mid_inactive = env->GetMethodID(cls, "inactive", "()Z");
     env->DeleteLocalRef(cls);
 
