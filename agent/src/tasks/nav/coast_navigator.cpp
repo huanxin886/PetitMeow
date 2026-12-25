@@ -671,9 +671,16 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
     const int h = grid_.height();
     bool has_outer = false;
     const std::vector<std::uint8_t> outer = compute_outer_ocean_mask(grid_, &has_outer);
+    const DockDepartureResult dock_dep = plan_dock_departure(Point{
+        std::clamp(static_cast<int>(std::floor(tx)), 0, w - 1),
+        std::clamp(static_cast<int>(std::floor(ty)), 0, h - 1),
+    });
 
     auto is_excluded = [&](int gx, int gy) noexcept {
         return excluded_shores != nullptr && excluded_shores->count({gx, gy}) > 0;
+    };
+    auto in_dock_or_apron = [&](int gx, int gy) noexcept {
+        return dock_dep.is_dock_cell(gx, gy) || dock_dep.is_in_safety_apron(gx, gy);
     };
 
     auto check_shore_adj = [&](int gx, int gy, bool require_outer) -> std::pair<bool, bool> {
@@ -726,7 +733,7 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
         }
 
         auto pick_dijkstra = [&](bool require_outer, bool avoid_cliff, bool prefer_open_beach,
-                                 int max_elev) -> std::optional<TileCoord> {
+                                 int max_elev, bool avoid_dock_apron) -> std::optional<TileCoord> {
             std::optional<TileCoord> best;
             double best_cost = std::numeric_limits<double>::infinity();
             double best_d2 = std::numeric_limits<double>::infinity();
@@ -739,6 +746,8 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
                     if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) continue;
                     if (filter_elev && static_cast<int>(grid_.elevation_at(gx, gy)) > max_elev) continue;
                     if (is_excluded(gx, gy)) continue;
+                    if (dock_dep.is_dock_cell(gx, gy)) continue;
+                    if (avoid_dock_apron && in_dock_or_apron(gx, gy)) continue;
                     if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
                         continue;
                     }
@@ -765,26 +774,38 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
             return best;
         };
 
-        // 严格优先选择海平面真沙滩 (elev==0) -> 低地岸边 (elev<=1)，杜绝把紧贴沉水护城河的 elev>=2 雪崖边当成海滩目标！
+        // 严格优先选择海平面真沙滩 (elev==0) -> 低地岸边 (elev<=1)，并优先避开大码头 4 格安全围裙，
+        // 杜绝把紧贴沉水护城河的 elev>=2 雪崖边或码头围裙当成海滩目标！
         if (has_outer) {
-            for (int me : {0, 1, -1}) {
-                if (me >= 0 && !grid_.has_elevation()) continue;
-                if (auto open_safe = pick_dijkstra(true, true, true, me); open_safe.has_value()) return open_safe;
-                if (auto safe = pick_dijkstra(true, true, false, me); safe.has_value()) return safe;
+            for (bool avoid_apron : {true, false}) {
+                if (!avoid_apron && dock_dep.safety_apron.empty()) continue;
+                for (int me : {0, 1, -1}) {
+                    if (me >= 0 && !grid_.has_elevation()) continue;
+                    if (auto open_safe = pick_dijkstra(true, true, true, me, avoid_apron); open_safe.has_value()) {
+                        return open_safe;
+                    }
+                    if (auto safe = pick_dijkstra(true, true, false, me, avoid_apron); safe.has_value()) {
+                        return safe;
+                    }
+                }
+                if (auto any_outer = pick_dijkstra(true, false, false, -1, avoid_apron); any_outer.has_value()) {
+                    return any_outer;
+                }
             }
-            if (auto any_outer = pick_dijkstra(true, false, false, -1); any_outer.has_value()) return any_outer;
             // 全图存在真实外海（has_outer==true）而当前起点在局部孤立微岛无法 Dijkstra 直连外海时，
             // 严禁降级去选内陆圆池塘/窄河（require_outer=false），交由下方 search_euclid(require_outer=true) 指向真外海脱困！
         } else {
-            if (auto safe_any = pick_dijkstra(false, true, false, grid_.has_elevation() ? 1 : -1); safe_any.has_value()) {
+            if (auto safe_any = pick_dijkstra(false, true, false, grid_.has_elevation() ? 1 : -1, true);
+                safe_any.has_value()) {
                 return safe_any;
             }
-            if (auto any_w = pick_dijkstra(false, false, false, -1); any_w.has_value()) return any_w;
+            if (auto any_w = pick_dijkstra(false, false, false, -1, false); any_w.has_value()) return any_w;
         }
     }
 
     // 2. 兜底回退（兼容隔离合成图单测）：当 Dijkstra 无可达岸格时，按欧氏距离选最近未排除岸格。
-    auto search_euclid = [&](bool require_outer, bool avoid_cliff, bool honor_excl) -> std::optional<TileCoord> {
+    auto search_euclid = [&](bool require_outer, bool avoid_cliff, bool honor_excl,
+                             bool avoid_dock_apron) -> std::optional<TileCoord> {
         std::optional<TileCoord> best;
         double best_d2 = std::numeric_limits<double>::infinity();
         bool best_pref = false;
@@ -792,6 +813,8 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
             for (int gx = 0; gx < w; ++gx) {
                 if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) continue;
                 if (honor_excl && is_excluded(gx, gy)) continue;
+                if (dock_dep.is_dock_cell(gx, gy)) continue;
+                if (avoid_dock_apron && in_dock_or_apron(gx, gy)) continue;
                 if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
                     continue;
                 }
@@ -812,14 +835,21 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
         return best;
     };
 
-    for (bool honor_excl : {true, false}) {
-        if (!honor_excl && excluded_shores == nullptr) break;
-        if (has_outer) {
-            if (auto safe = search_euclid(true, true, honor_excl); safe.has_value()) return safe;
-            if (auto any_outer = search_euclid(true, false, honor_excl); any_outer.has_value()) return any_outer;
+    for (bool avoid_apron : {true, false}) {
+        if (!avoid_apron && dock_dep.safety_apron.empty()) continue;
+        for (bool honor_excl : {true, false}) {
+            if (!honor_excl && excluded_shores == nullptr) break;
+            if (has_outer) {
+                if (auto safe = search_euclid(true, true, honor_excl, avoid_apron); safe.has_value()) return safe;
+                if (auto any_outer = search_euclid(true, false, honor_excl, avoid_apron); any_outer.has_value()) {
+                    return any_outer;
+                }
+            }
+            if (auto safe_any = search_euclid(false, true, honor_excl, avoid_apron); safe_any.has_value()) {
+                return safe_any;
+            }
+            if (auto any_w = search_euclid(false, false, honor_excl, avoid_apron); any_w.has_value()) return any_w;
         }
-        if (auto safe_any = search_euclid(false, true, honor_excl); safe_any.has_value()) return safe_any;
-        if (auto any_w = search_euclid(false, false, honor_excl); any_w.has_value()) return any_w;
     }
     return std::nullopt;
 }
@@ -843,20 +873,28 @@ std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_
                is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, tag);
     };
 
-    // 1. 海岸画像（海钓 / 赶海 / 赶海钳 / 返海）：优先沿与外海连通的平地海岸环带布点，避开内陆塘与陡崖。
+    // 1. 海岸画像（海钓 / 赶海 / 赶海钳 / 返海）：优先沿与外海连通的平地海岸环带布点，
+    //    避开内陆塘、陡崖及大码头本体与外围 4 格安全围裙（防巡海重新游回码头）。
     if (prof == NavTaskProfile::CoastalFishing || prof == NavTaskProfile::CoastalPickup ||
         prof == NavTaskProfile::TongsCatch || prof == NavTaskProfile::NavigateToCoast) {
         bool has_outer = false;
         const std::vector<std::uint8_t> outer = compute_outer_ocean_mask(grid_, &has_outer);
         if (has_outer) {
+            const DockDepartureResult dock_dep = plan_dock_departure();
             std::vector<TileCoord> shore_tiles;
             std::vector<TileCoord> shore_with_cliff;
+            std::vector<TileCoord> shore_apron_fallback;
             for (int gy = 0; gy < grid_.height(); ++gy) {
                 for (int gx = 0; gx < grid_.width(); ++gx) {
                     if (!is_safe_flat(gx, gy)) continue;
+                    if (dock_dep.is_dock_cell(gx, gy)) continue;
                     const auto [adj8, adj4] = check_adj_outer_ocean(grid_, outer, gx, gy);
                     (void)adj4;
                     if (!adj8) continue;
+                    if (dock_dep.is_in_safety_apron(gx, gy)) {
+                        shore_apron_fallback.push_back({gx, gy});
+                        continue;
+                    }
                     if (grid_detail::has_grid_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) {
                         shore_with_cliff.push_back({gx, gy});
                     } else {
@@ -864,7 +902,9 @@ std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_
                     }
                 }
             }
-            auto& ring = shore_tiles.empty() ? shore_with_cliff : shore_tiles;
+            auto& ring = !shore_tiles.empty()
+                             ? shore_tiles
+                             : (!shore_with_cliff.empty() ? shore_with_cliff : shore_apron_fallback);
             if (!ring.empty()) {
                 double cx = 0.0, cy = 0.0;
                 for (const auto& t : ring) {

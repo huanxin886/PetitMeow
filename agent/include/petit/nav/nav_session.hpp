@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "petit/image.hpp"
+#include "petit/nav/dock_departure.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -386,6 +387,13 @@ public:
                                                   int stride_tiles = 6,
                                                   int max_points = 32) const;
 
+    // 大码头桥面中心线 Dijkstra 脱困与 4 格安全围裙接口（仅复用离线地图栅格，零新增缓存读取）。
+    void set_dock_mask(std::vector<std::uint8_t> dock_mask);
+    void set_beach_mask(std::vector<std::uint8_t> beach_mask);
+    DockDepartureResult plan_dock_departure(std::optional<Point> start_override = std::nullopt) const;
+    bool is_on_dock_area(std::optional<Point> cell_override = std::nullopt) const;
+    bool is_in_dock_safety_apron(int gx, int gy) const;
+
     // 加权 A* 寻路；有区域约束且目标在允许区内时优先绕开禁区，无法绕开（如已漂移入禁区）时回退全图脱困。
     std::vector<TileCoord> plan_path_to(TileCoord goal, bool allow_cliff_jump = true) const;
 
@@ -456,6 +464,8 @@ private:
     GridData base_grid_{};
     WeightedTraversableGrid grid_{};
     std::unique_ptr<SessionObstacleOverlay> obstacle_overlay_;
+    std::vector<std::uint8_t> dock_mask_;
+    std::vector<std::uint8_t> beach_mask_;
     std::vector<MapObject> objects_{};
     UserMapOverrides overrides_{};
     std::int64_t override_rev_ = 0;

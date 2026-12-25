@@ -88,6 +88,9 @@ public:
     // 重新计算 data_.soft_cost（构造时若 soft_cost 为空与 apply_cell_overrides 后自动调用）。
     void refresh_soft_buffer();
 
+    // 抬高单格静态软绕行附加代价至至少 min_soft_cost（用于 4 格大码头安全围裙路由加罚）。
+    void raise_soft_cost(int gx, int gy, double min_soft_cost);
+
     void apply_cell_overrides(const std::vector<CellOverride>& overrides);
 
     // 在 Chebyshev 半径 <= max_radius 内查找最近可通行格（支持出界起点吸附）。

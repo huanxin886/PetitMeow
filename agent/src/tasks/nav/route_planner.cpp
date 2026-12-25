@@ -270,6 +270,21 @@ void WeightedTraversableGrid::refresh_soft_buffer() {
     apply_hazard_soft_buffer(data_);
 }
 
+void WeightedTraversableGrid::raise_soft_cost(int gx, int gy, double min_soft_cost) {
+    if (!in_bounds(gx, gy) || !std::isfinite(min_soft_cost) || min_soft_cost <= 0.0) {
+        return;
+    }
+    const std::size_t n =
+        static_cast<std::size_t>(data_.width) * static_cast<std::size_t>(data_.height);
+    if (data_.soft_cost.size() != n) {
+        data_.soft_cost.assign(n, 0.0f);
+    }
+    float& cur = data_.soft_cost[static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+                                 static_cast<std::size_t>(gx)];
+    const float target = static_cast<float>(min_soft_cost);
+    cur = std::max(std::isfinite(cur) ? cur : 0.0f, target);
+}
+
 void WeightedTraversableGrid::apply_cell_overrides(const std::vector<CellOverride>& overrides) {
     for (const auto& ov : overrides) {
         if (!in_bounds(ov.gx, ov.gy)) {

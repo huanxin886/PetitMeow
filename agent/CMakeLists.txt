@@ -517,6 +517,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/player_locator_adaptive.cpp
     src/tasks/nav/route_planner.cpp
     src/tasks/nav/session_obstacle_overlay.cpp
+    src/tasks/nav/dock_departure.cpp
     src/tasks/nav/mobile_map_io.cpp
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
@@ -1047,4 +1048,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_reel_tension_bpp COST 25)
     # BPP P0 二次确认单格动态障碍持久化、3x3 楼梯/桥梁/窄口豁免区与有向步进封禁离线单测
     petit_add_host_test(test_bpp_session_obstacles COST 25)
+    # BPP P0 大码头桥面中心线 Dijkstra 脱困、摊位避让、4 格安全围裙禁停/加罚与视觉中心线离线单测
+    petit_add_host_test(test_bpp_dock_departure COST 25)
 endif()

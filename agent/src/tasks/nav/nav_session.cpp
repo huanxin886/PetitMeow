@@ -1512,6 +1512,46 @@ std::optional<TileCoord> NavSession::find_nearest_building_approach_tile(TileCoo
     });
 }
 
+void NavSession::set_dock_mask(std::vector<std::uint8_t> dock_mask) {
+    dock_mask_ = std::move(dock_mask);
+}
+
+void NavSession::set_beach_mask(std::vector<std::uint8_t> beach_mask) {
+    beach_mask_ = std::move(beach_mask);
+}
+
+DockDepartureResult NavSession::plan_dock_departure(std::optional<Point> start_override) const {
+    if (!active_ || grid_.empty()) {
+        DockDepartureResult empty{};
+        empty.failure_reason = "SessionInactive";
+        return empty;
+    }
+    const Point start = start_override.value_or(Point{
+        std::clamp(static_cast<int>(std::floor(pose_.pose().x)), 0, grid_.width() - 1),
+        std::clamp(static_cast<int>(std::floor(pose_.pose().y)), 0, grid_.height() - 1),
+    });
+    DockDepartureGridInput in{};
+    in.grid = &grid_.data();
+    in.dock_mask = dock_mask_;
+    in.beach_mask = beach_mask_;
+    in.meters_per_cell = meta_.bpp_used ? 0.6 : 0.6;
+    std::optional<ObstacleSnapshot> obs_snap;
+    if (obstacle_overlay_ != nullptr) {
+        obs_snap = obstacle_overlay_->snapshot(current_epoch_ms());
+    }
+    return find_dock_departure(in, start, obs_snap.has_value() ? &(*obs_snap) : nullptr);
+}
+
+bool NavSession::is_on_dock_area(std::optional<Point> cell_override) const {
+    const auto dep = plan_dock_departure(cell_override);
+    return dep.started_on_dock;
+}
+
+bool NavSession::is_in_dock_safety_apron(int gx, int gy) const {
+    const auto dep = plan_dock_departure(Point{gx, gy});
+    return dep.is_in_safety_apron(gx, gy);
+}
+
 std::vector<TileCoord> NavSession::plan_path_to(TileCoord goal, bool allow_cliff_jump) const {
     if (!active_ || grid_.empty() || !grid_.in_bounds(goal.gx, goal.gy) || !grid_.is_walkable(goal.gx, goal.gy)) {
         return {};
@@ -1522,6 +1562,20 @@ std::vector<TileCoord> NavSession::plan_path_to(TileCoord goal, bool allow_cliff
         std::clamp(static_cast<int>(std::floor(pose_.pose().x)), 0, grid_.width() - 1),
         std::clamp(static_cast<int>(std::floor(pose_.pose().y)), 0, grid_.height() - 1),
     };
+    const bool coastal_profile =
+        (profile_ == NavTaskProfile::CoastalFishing || profile_ == NavTaskProfile::CoastalPickup ||
+         profile_ == NavTaskProfile::TongsCatch || profile_ == NavTaskProfile::NavigateToCoast);
+    DockDepartureResult dock_dep{};
+    bool apply_dock_policy = false;
+    if (coastal_profile) {
+        dock_dep = plan_dock_departure(raw_start);
+        // 仅当存在沿海码头且起终点均不在码头本体时施加禁码头 + 4 格安全围裙路由加罚，防巡海游回码头。
+        if (!dock_dep.forbidden_dock.empty() && !dock_dep.started_on_dock &&
+            !dock_dep.is_dock_cell(goal.gx, goal.gy)) {
+            apply_dock_policy = true;
+        }
+    }
+
     auto snap_start_on = [&](const WeightedTraversableGrid& g) -> Point {
         if (!g.is_walkable(raw_start.x, raw_start.y) || (!allow_cliff_jump && g.requires_jump(raw_start.x, raw_start.y))) {
             if (const auto snapped = g.nearest_walkable_cell(raw_start.x, raw_start.y, 8, !allow_cliff_jump);
@@ -1534,15 +1588,28 @@ std::vector<TileCoord> NavSession::plan_path_to(TileCoord goal, bool allow_cliff
     AStarResult res{};
     if (has_zone_constraints(task_tag_) &&
         is_point_allowed(static_cast<float>(goal.center_x()), static_cast<float>(goal.center_y()), task_tag_)) {
-        const auto zoned_grid = build_planning_grid(allow_cliff_jump, true);
+        auto zoned_grid = build_planning_grid(allow_cliff_jump, true);
+        if (apply_dock_policy) {
+            apply_dock_apron_policy(zoned_grid, dock_dep, /*forbid_dock_cells=*/true,
+                                    /*exempt_departure_path=*/false);
+        }
         res = plan_path_astar(zoned_grid, snap_start_on(zoned_grid), goal.to_point(), true);
     }
     if (!res.found) {
-        if (allow_cliff_jump) {
+        if (allow_cliff_jump && !apply_dock_policy) {
             res = plan_path_astar(grid_, snap_start_on(grid_), goal.to_point(), true);
         } else {
-            const auto flat_grid = build_planning_grid(false, false);
-            res = plan_path_astar(flat_grid, snap_start_on(flat_grid), goal.to_point(), true);
+            auto plan_grid = build_planning_grid(allow_cliff_jump, false);
+            if (apply_dock_policy) {
+                apply_dock_apron_policy(plan_grid, dock_dep, /*forbid_dock_cells=*/true,
+                                        /*exempt_departure_path=*/false);
+            }
+            res = plan_path_astar(plan_grid, snap_start_on(plan_grid), goal.to_point(), true);
+            if (!res.found && apply_dock_policy) {
+                // 若受极端狭窄地形限制导致禁码头后无解，平滑回退原始栅格防止卡死。
+                const auto fallback_grid = build_planning_grid(allow_cliff_jump, false);
+                res = plan_path_astar(fallback_grid, snap_start_on(fallback_grid), goal.to_point(), true);
+            }
         }
     }
     if (!res.found) return {};

@@ -105,4 +105,18 @@ enum class LargeDockEscapeStatus {
     const LargeDockScanSample& sample,
     int consecutive_stalls) noexcept;
 
+// 纯视觉大码头推进中心线纠偏（弧度）：根据视野左右半幅海面/栏杆迫近占比差，
+// 返回背离贴边侧的温和连续摇杆偏转角（正值向右偏、负值向左偏，限幅 ±max_bias_rad），避免盲撞围栏。
+[[nodiscard]] double compute_large_dock_centerline_bias_rad(
+    double left_edge_exposure,
+    double right_edge_exposure,
+    double max_bias_rad = 0.32) noexcept;
+
+// 将中心线纠偏量叠加至虚拟摇杆基准前推角，保持移动端连续向量特征。
+[[nodiscard]] double compute_large_dock_centerline_walk_angle(
+    double base_fwd_rad,
+    double left_edge_exposure,
+    double right_edge_exposure,
+    double max_bias_rad = 0.32) noexcept;
+
 }  // namespace petit::coastal

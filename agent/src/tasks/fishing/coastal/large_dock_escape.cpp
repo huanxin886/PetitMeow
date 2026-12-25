@@ -172,4 +172,29 @@ bool should_rotate_camera_on_large_dock_stall(
     return true;
 }
 
+double compute_large_dock_centerline_bias_rad(
+    double left_edge_exposure,
+    double right_edge_exposure,
+    double max_bias_rad) noexcept {
+    const double l = std::isfinite(left_edge_exposure) ? std::clamp(left_edge_exposure, 0.0, 1.0) : 0.0;
+    const double r = std::isfinite(right_edge_exposure) ? std::clamp(right_edge_exposure, 0.0, 1.0) : 0.0;
+    const double limit = std::isfinite(max_bias_rad) ? std::clamp(max_bias_rad, 0.0, 0.65) : 0.32;
+    const double diff = l - r; // 左侧海面/护栏更迫近时 >0 -> 向右（正偏转）回到桥面中心线
+    constexpr double kDeadband = 0.06;
+    if (std::abs(diff) <= kDeadband) {
+        return 0.0;
+    }
+    const double eff = (diff > 0.0) ? (diff - kDeadband) : (diff + kDeadband);
+    return std::clamp(eff * 1.15, -limit, limit);
+}
+
+double compute_large_dock_centerline_walk_angle(
+    double base_fwd_rad,
+    double left_edge_exposure,
+    double right_edge_exposure,
+    double max_bias_rad) noexcept {
+    return base_fwd_rad +
+           compute_large_dock_centerline_bias_rad(left_edge_exposure, right_edge_exposure, max_bias_rad);
+}
+
 }  // namespace petit::coastal
