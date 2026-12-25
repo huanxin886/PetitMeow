@@ -592,9 +592,15 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
                 if (!ctx.should_stop() && std::abs(sent_yaw_dx) >= need_px * 0.85) {
                     apply_locked_side(opp_side);
                     ++res.turnarounds;
-                    detail::emit_info(ctx, "原地直接补转完成 180° 掉头（累计 " +
-                                               std::to_string(res.turnarounds) + " 次，" + format_yaw_note(side) +
-                                               "），当前海面在" + coastal_side_cn(side));
+                    // 当由内陆彻底无海触发（force_inland_180）在多指原地补转完成 180° 折返时，
+                    // 日志同步保留内陆强折返与原地直接补转语义，避免下游观测器漏判首轮折返。
+                    detail::emit_info(
+                        ctx, std::string(force_inland_180
+                                             ? "内陆彻底无海强制完成 180° 折返（原地直接补转完成 180° 掉头，累计 "
+                                             : "原地直接补转完成 180° 掉头（累计 ") +
+                                 std::to_string(res.turnarounds) + " 次，" + format_yaw_note(side) +
+                                 (force_inland_180 ? std::string("），沿新正前方试探返岸……")
+                                                   : (std::string("），当前海面在") + coastal_side_cn(side))));
                     reset_after_turnaround_common(ctx.clock->now_s());
                     stall_ticks = 0;
                     bypass_stage = 0;
