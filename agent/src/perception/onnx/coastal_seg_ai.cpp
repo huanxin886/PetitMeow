@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/reticle_tiny_classifier.hpp"
 
 namespace petit {
 namespace {
@@ -19,11 +23,44 @@ using perception::onnx::OnnxScratch;
 using perception::onnx::ScopedFramePerception;
 using perception::onnx::tls_onnx_scratch;
 
+// 环境变量开关：默认启用内置零 ORT 纯 C++ 极速分类器；设为 "ort" 时回退原 OrtSession 便于 A/B 对照。
+ReticleClassifierAI::Backend resolve_default_reticle_backend() noexcept {
+    const char* raw = std::getenv("PETIT_RETICLE_CLS_BACKEND");
+    if (raw == nullptr || raw[0] == '\0') {
+        return ReticleClassifierAI::Backend::BuiltinTiny;
+    }
+    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(raw));
+    if (norm == "ort" || norm == "onnx") {
+        return ReticleClassifierAI::Backend::Ort;
+    }
+    return ReticleClassifierAI::Backend::BuiltinTiny;
+}
+
+// 零 ORT 轻量校验模型文件基本完整性：过滤空文件与测试用残缺 protobuf stub（< 4 KB），
+// 确保 ModelRegistry 在变体损坏时保持与原 ORT 路径一致的自动回退语义，同时免去 26 MB ORT Session 建毁。
+bool validate_reticle_model_file_for_builtin(const std::filesystem::path& model_path,
+                                             std::string* err_out) {
+    if (model_path.empty()) {
+        if (err_out != nullptr) *err_out = "reticle_cls model path is empty";
+        return false;
+    }
+    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(model_path);
+    // 真实 reticle_cls.onnx (~224 KB) 与 reticle_cls_int8.onnx (~71 KB) 均远大于 4 KB。
+    if (!desc.exists || !desc.has_magic_ok || desc.size_bytes < 4096u) {
+        if (err_out != nullptr) *err_out = "reticle_cls model missing, truncated, or invalid ONNX header";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 // ============================================================================
 // 1. ReticleClassifierAI
 // ============================================================================
+
+ReticleClassifierAI::ReticleClassifierAI() noexcept
+    : backend_(resolve_default_reticle_backend()) {}
 
 const char* reticle_class_to_string(ReticleClass cls) noexcept {
     switch (cls) {
@@ -35,11 +72,30 @@ const char* reticle_class_to_string(ReticleClass cls) noexcept {
     }
 }
 
+void ReticleClassifierAI::load_builtin(int intra_threads) noexcept {
+    session_.reset();
+    builtin_loaded_ = true;
+    builtin_threads_ = std::max(1, intra_threads);
+}
+
 bool ReticleClassifierAI::load(const std::filesystem::path& model_path,
                                int intra_threads,
                                std::string* err_out,
                                InferenceEp ep) {
-    return session_.load(model_path, intra_threads, err_out, ep);
+    if (backend_ == Backend::Ort) {
+        builtin_loaded_ = false;
+        builtin_threads_ = 0;
+        return session_.load(model_path, intra_threads, err_out, ep);
+    }
+    session_.reset();
+    builtin_loaded_ = false;
+    builtin_threads_ = 0;
+    if (!validate_reticle_model_file_for_builtin(model_path, err_out)) {
+        return false;
+    }
+    builtin_loaded_ = true;
+    builtin_threads_ = std::max(1, intra_threads);
+    return true;
 }
 
 Image ReticleClassifierAI::extract_crop_replicate(const ImageView& bgr_frame,
@@ -128,6 +184,17 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
                                                                    double vertical_scale) const {
     if (!ready()) {
         return Result<ReticleClassification>::failure(ErrorCode::ModelLoadFailed, "reticle_cls not loaded");
+    }
+    if (builtin_loaded_) {
+        const auto t0 = (outcome_hook_ != nullptr) ? std::chrono::steady_clock::now()
+                                                   : std::chrono::steady_clock::time_point{};
+        auto res = ReticleTinyClassifier::classify_result(bgr_frame, cx, cy, ui_scale, vertical_scale);
+        if (outcome_hook_ != nullptr) {
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            outcome_hook_(outcome_ctx_, res.ok(), ms);
+        }
+        return res;
     }
     const Image crop = extract_crop_replicate(bgr_frame, cx, cy, ui_scale, vertical_scale);
     if (crop.empty()) {

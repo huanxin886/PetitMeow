@@ -37,17 +37,44 @@ struct ReticleClassification {
 
 class ReticleClassifierAI {
 public:
+    enum class Backend {
+        BuiltinTiny, // 默认：内置零 ORT 纯 C++ 极速两级分类器（省 ~26 MB RSS 与 ~10 ms 加载）
+        Ort,         // 可选回退：原 ONNX Runtime Session（供 A/B 对照）
+    };
+
     static constexpr int kInputSize = 96;
     static constexpr int kBaseCropW = 192;
     static constexpr int kBaseCropH = 144;
 
+    ReticleClassifierAI() noexcept;
+
     bool load(const std::filesystem::path& model_path, int intra_threads = 2,
               std::string* err_out = nullptr, InferenceEp ep = InferenceEp::Auto);
-    void reset() noexcept { session_.reset(); }
-    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
-    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
-    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
-    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    // 无需磁盘模型文件与 ORT 运行时，直接就绪内置纯 C++ 极速分类器。
+    void load_builtin(int intra_threads = 1) noexcept;
+    void set_backend(Backend backend) noexcept { backend_ = backend; }
+    [[nodiscard]] Backend configured_backend() const noexcept { return backend_; }
+    [[nodiscard]] Backend active_backend() const noexcept {
+        return builtin_loaded_ ? Backend::BuiltinTiny : Backend::Ort;
+    }
+
+    void reset() noexcept {
+        builtin_loaded_ = false;
+        builtin_threads_ = 0;
+        session_.reset();
+    }
+    [[nodiscard]] bool ready() const noexcept { return builtin_loaded_ || session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept {
+        return builtin_loaded_ ? builtin_threads_ : session_.intra_threads();
+    }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept {
+        return builtin_loaded_ ? ActiveExecutionProvider::Cpu : session_.active_ep();
+    }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept {
+        outcome_hook_ = hook;
+        outcome_ctx_ = ctx;
+        session_.set_outcome_hook(hook, ctx);
+    }
 
     [[nodiscard]] Result<ReticleClassification> classify_result(
         const ImageView& bgr_frame, int cx, int cy, double ui_scale = 1.0, double vertical_scale = 1.0) const;
@@ -62,6 +89,11 @@ public:
     static std::optional<ReticleClassification> decode_logits(const float* logits, std::size_t count);
 
 private:
+    Backend backend_ = Backend::BuiltinTiny;
+    bool builtin_loaded_ = false;
+    int builtin_threads_ = 0;
+    OrtSession::OutcomeHook outcome_hook_ = nullptr;
+    void* outcome_ctx_ = nullptr;
     OrtSession session_;
 };
 

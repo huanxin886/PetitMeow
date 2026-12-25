@@ -179,6 +179,7 @@ add_library(petit_perception STATIC
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
     src/perception/onnx/coastal_seg_ai.cpp
+    src/perception/reticle_tiny_classifier.cpp
     src/perception/onnx/fish_beach_ai.cpp
     src/perception/onnx/chop_tile_ai.cpp
     src/perception/onnx/chop_viewgen_ai.cpp
@@ -1082,4 +1083,6 @@ if (PETIT_BUILD_TESTS)
     )
     # L3-3 ARM64 异构多簇中核能效亲和性纯 L0 隔离离线单测（仅链接 petit_common）
     petit_add_host_test(test_cpu_affinity LIBS petit_common COST 15)
+    # L1-4 零 ORT 纯 C++ 极速两级准星分类器（独立 Eval 一致性、红叉不误判、微基准与 ORT 回退 A/B）单测（仅链接 petit_perception）
+    petit_add_host_test(test_reticle_tiny_classifier LIBS petit_perception COST 30)
 endif()
