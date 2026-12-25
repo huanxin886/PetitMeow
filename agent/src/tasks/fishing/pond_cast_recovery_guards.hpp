@@ -580,7 +580,7 @@ constexpr double kPondLowTextureDryGroundProgressMad = 2.8;
     return std::isfinite(dry_mad) && dry_mad >= kPondLowTextureDryGroundProgressMad;
 }
 
-// 白线鱼塘 v037/v040 高吞吐运行态默认优化（Shift Left 单一真相源）：
+// 白线鱼塘 v037/v040 高吞吐运行态默认优化（Shift Left 单一真相源，完整对齐 Run 117/120 实测最优包络）：
 // 保持 PondHotTuningProfile{} 全局契约供海钓/河钓与通用单测不变，
 // 仅在白线鱼塘运行期对仍等于全局默认值的字段套用经实机验证的高吞吐参数；
 // 任何在 fishing.json / pond_tuning.json / inline_override 中显式定制的字段均严格保留不被覆盖。
@@ -592,14 +592,21 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
             hot.*m = fast_val;
         }
     };
-    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.14);
-    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.95);
+    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.12);
+    upgrade_d(&PondHotTuningProfile::first_jump_glide_guard_s, 0.28);
+    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
     upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
+    upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
     upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
-    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 555.0);
-    upgrade_d(&PondHotTuningProfile::pre_cast_turn_skip_deg, 26.0);
+    upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
+    upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
+    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
+    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
+    upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
     if (use_v7_fast_route && hot.nn_white_line_fast_path == def.nn_white_line_fast_path) {
         hot.nn_white_line_fast_path = true;
     }

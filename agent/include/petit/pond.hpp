@@ -52,11 +52,11 @@ struct PondTuningConfig {
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.28;           // >0 时覆写直道巡航步长（秒；0.28s 配合 75ms 切片 ONNX 找鱼兼顾连续疾跑与极低分段开销）
+    double cruise_step_s = 0.16;           // >0 时覆写直道巡航步长（秒；0.16s 实测零失线与防弯角红球过冲最优）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 9.0;   // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
-    double wl_knock_silence_s = 5.9;       // 白线高吞吐无碰钩静默提前收竿阈值（秒，缩短空竿止损）
+    double wl_knock_silence_s = 6.8;       // 白线高吞吐无碰钩静默提前收竿阈值（秒；6.8s 覆盖实测 6.0~6.6s 慢鱼首碰/静默咬钩且仍早于 9s 止损）
     bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（保持默认关闭对齐既有默认契约）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒；配合异步渔获结算零卡顿连钓）

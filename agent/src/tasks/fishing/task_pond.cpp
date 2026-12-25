@@ -459,7 +459,9 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " zero_r=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dist_720))) +
                 " zero_dy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dy_720))) +
                 " turn_skip=" + std::to_string(static_cast<int>(std::lround(hot_tuning.pre_cast_turn_skip_deg))) +
+                " up_cy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.upper_bank_min_cy_720))) +
                 " low_cy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.lower_bank_max_cy_720))) +
+                " sil=" + std::to_string(static_cast<int>(std::lround(tuning.wl_knock_silence_s * 10.0))) +
                 " dx_wl=" + std::to_string(static_cast<int>(std::lround(hot_tuning.side_level_max_dx_wl_720))) + ")");
     }
 }

@@ -485,17 +485,25 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
 }
 
 void test_white_line_v040_runtime_defaults_and_override_precedence() {
-    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证高吞吐参数。
+    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证高吞吐参数（对齐 Run 117/120 最优包络）。
     PondHotTuningProfile hot_v7{};
     apply_white_line_v040_runtime_defaults(hot_v7, /*use_v7_fast_route=*/true);
-    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.14) < 1e-6, "v040 runtime cast_hold must upgrade to 0.14");
-    check(std::abs(hot_v7.first_jump_frac_override - 0.95) < 1e-6, "v040 runtime first_jump must upgrade to 0.95");
+    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.12) < 1e-6, "v040 runtime cast_hold must upgrade to 0.12");
+    check(std::abs(hot_v7.first_jump_glide_guard_s - 0.28) < 1e-6, "v040 runtime glide_guard must upgrade to 0.28");
+    check(std::abs(hot_v7.first_jump_frac_override - 0.96) < 1e-6, "v040 runtime first_jump must upgrade to 0.96");
     check(std::abs(hot_v7.v040_inflight_fresh_s - 0.09) < 1e-6, "v040 runtime inflight must upgrade to 0.09");
+    check(std::abs(hot_v7.max_stick_radius_720 - 430.0) < 1e-6, "v040 runtime max_stick_radius must upgrade to 430");
     check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must upgrade to 50");
     check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
     check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
-    check(std::abs(hot_v7.lower_bank_max_cy_720 - 555.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 555");
-    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 26.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must upgrade to 26");
+    check(std::abs(hot_v7.solid_wide_max_dist_720 - 56.0) < 1e-6, "v040 runtime solid_wide must upgrade to 56");
+    check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
+    check(std::abs(hot_v7.upper_bank_min_cy_720 - 225.0) < 1e-6, "v040 runtime upper_bank_min_cy must tighten to 225");
+    check(std::abs(hot_v7.lower_bank_max_cy_720 - 545.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 545");
+    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 20.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must stay at 20");
+    check(std::abs(hot_v7.reel_confirm_min_s - 0.08) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.10) < 1e-6 &&
+              std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6,
+          "v040 runtime reel timings must match verified 0.08/0.10/38ms");
     check(hot_v7.nn_white_line_fast_path, "v7 route must enable nn_white_line_fast_path");
 
     // 2. 非 v7 模型（如 v4/v6/CV）不得启用 nn_white_line_fast_path，且显式自定义字段严禁被覆写。
