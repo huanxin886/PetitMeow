@@ -181,18 +181,16 @@ internal fun resolveAndApplyLogDir(
 
 /**
  * 计算原生采集侧 `g_bgr_consumer_active` 的目标值：
- * 仅在「后台虚拟屏模式 + 预览已附着 + 无自动任务运行 + StaleFrameGuard 未运行」的纯手动预览空闲态返回 false，
- * 跳过每帧 CPU NEON 转码；其余一切运行期、无预览态或主屏模式均保持 true，保障抓图与自动化零退化。
+ * 全场景（任务运行期、StaleFrameGuard 运行期、无预览态、主屏/后台模式）统一返回 false，走 Pull-on-Demand 惰性持有；
+ * 原生层仅在 `GetLockedPixels*` / `GetFrameHealthSnapshot` 真正消费时才按需兑现，彻底消除 60fps CPU 盲转码。
  */
+@Suppress("UNUSED_PARAMETER")
 internal fun computeBgrConsumerActive(
     isTaskRunning: Boolean,
     isStaleGuardActive: Boolean,
     isPreviewAttached: Boolean,
     isBackgroundMode: Boolean,
-): Boolean {
-    val purePreviewIdle = isBackgroundMode && isPreviewAttached && !isTaskRunning && !isStaleGuardActive
-    return !purePreviewIdle
-}
+): Boolean = false
 
 /**
  * 纯手动预览态 FPS 观测接线（仅当后台虚拟屏模式且已有活跃目标包时生效，绝不碰 Display #0）：
@@ -232,7 +230,8 @@ internal fun executeStartRun(
     onRunStartedBackground: () -> Unit = {},
 ): Boolean {
     val isBackground = displayMode == DisplayMode.BACKGROUND
-    setBgrConsumerActive(true)
+    // 全场景走 Pull-on-Demand 惰性持有，仅在截图/健康检查拉取时兑现 BGR24
+    setBgrConsumerActive(false)
     if (isBackground) {
         ensureDisplayAwake()
         blankIfVacant()

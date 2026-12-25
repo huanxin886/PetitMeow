@@ -101,6 +101,14 @@ struct BgrFrameStore {
     std::mutex mutex;
     std::vector<uint8_t> bgr;
     std::vector<uint8_t> scratch;
+    // 惰性 RGBA 引用：由 ScreenCaptureSession.heldNativeImage 保活，保证在下一次 NativePushRgbaFrame 或 NativeClearFrame
+    // 释放 mutex 之前指针持续有效，从而只在 CbScreencap 消费时执行一次 NEON RGBA->BGR24 转码。
+    const uint8_t* deferred_src = nullptr;
+    int32_t deferred_width = 0;
+    int32_t deferred_height = 0;
+    int32_t deferred_row_stride = 0;
+    int32_t deferred_pixel_stride = 0;
+    bool has_deferred_rgba = false;
     int32_t width = 0;
     int32_t height = 0;
     uint64_t seq = 0;
@@ -331,8 +339,26 @@ MaaBool CbStopApp(const char* intent, void* trans_arg) {
 MaaBool CbScreencap(void* trans_arg, MaaImageBuffer* buffer) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
     if (!ctx || !buffer || !ctx->alive.load(std::memory_order_acquire)) return 0;
-    // 直接从 C++ 最新 BGR24 帧缓存拷贝给 MaaFramework，避免逐帧跨 JNI/JNA 分配大数组
+    // 在持有 mutex 期间按需将最新惰性 RGBA 帧转码为 BGR24，确保转码完成前 Kotlin 侧不会 close 对应 Image；
+    // 若无新帧到达则直接复用上次已转码的 BGR24 缓存，零重复转码。
     std::lock_guard<std::mutex> lock(g_frame_store.mutex);
+    if (g_frame_store.has_deferred_rgba && g_frame_store.deferred_src != nullptr) {
+        const size_t dst_size =
+            static_cast<size_t>(g_frame_store.deferred_width) *
+            static_cast<size_t>(g_frame_store.deferred_height) * 3;
+        g_frame_store.bgr.resize(dst_size);
+        ConvertRgbaToBgr24(
+            g_frame_store.deferred_src,
+            g_frame_store.bgr.data(),
+            g_frame_store.deferred_width,
+            g_frame_store.deferred_height,
+            g_frame_store.deferred_row_stride,
+            g_frame_store.deferred_pixel_stride);
+        g_frame_store.width = g_frame_store.deferred_width;
+        g_frame_store.height = g_frame_store.deferred_height;
+        g_frame_store.deferred_src = nullptr;
+        g_frame_store.has_deferred_rgba = false;
+    }
     if (g_frame_store.width <= 0 || g_frame_store.height <= 0 || g_frame_store.bgr.empty()) {
         return 0;
     }
@@ -503,18 +529,15 @@ void NativePushRgbaFrame(
         return;
     }
 
-    const size_t dst_size = static_cast<size_t>(width) * static_cast<size_t>(height) * 3;
-    std::vector<uint8_t> local_bgr;
-    {
-        std::lock_guard<std::mutex> lock(g_frame_store.mutex);
-        local_bgr.swap(g_frame_store.scratch);
-    }
-    local_bgr.resize(dst_size);
-    ConvertRgbaToBgr24(src, local_bgr.data(), width, height, row_stride, pixel_stride);
-
+    // 仅记录最新 DirectByteBuffer 指针与帧元数据（零像素读写/零 NEON 转码），
+    // 待 CbScreencap 真正取帧时再按需转码；mutex 同步保证旧 Image 只有在途 CbScreencap 结束后才被关闭。
     std::lock_guard<std::mutex> lock(g_frame_store.mutex);
-    g_frame_store.bgr.swap(local_bgr);
-    g_frame_store.scratch.swap(local_bgr);
+    g_frame_store.deferred_src = src;
+    g_frame_store.deferred_width = width;
+    g_frame_store.deferred_height = height;
+    g_frame_store.deferred_row_stride = row_stride;
+    g_frame_store.deferred_pixel_stride = pixel_stride;
+    g_frame_store.has_deferred_rgba = true;
     g_frame_store.width = width;
     g_frame_store.height = height;
     g_frame_store.seq += 1;
@@ -537,6 +560,12 @@ void NativePushBgrFrame(JNIEnv* env, jclass, jbyteArray bgr_array, jint width, j
     if (ClearJniException(env, "nativePushBgrFrame")) return;
 
     std::lock_guard<std::mutex> lock(g_frame_store.mutex);
+    g_frame_store.deferred_src = nullptr;
+    g_frame_store.deferred_width = 0;
+    g_frame_store.deferred_height = 0;
+    g_frame_store.deferred_row_stride = 0;
+    g_frame_store.deferred_pixel_stride = 0;
+    g_frame_store.has_deferred_rgba = false;
     g_frame_store.bgr.swap(local_bgr);
     g_frame_store.scratch.swap(local_bgr);
     g_frame_store.width = width;
@@ -547,6 +576,12 @@ void NativePushBgrFrame(JNIEnv* env, jclass, jbyteArray bgr_array, jint width, j
 
 void NativeClearFrame(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_frame_store.mutex);
+    g_frame_store.deferred_src = nullptr;
+    g_frame_store.deferred_width = 0;
+    g_frame_store.deferred_height = 0;
+    g_frame_store.deferred_row_stride = 0;
+    g_frame_store.deferred_pixel_stride = 0;
+    g_frame_store.has_deferred_rgba = false;
     std::vector<uint8_t>().swap(g_frame_store.bgr);
     std::vector<uint8_t>().swap(g_frame_store.scratch);
     g_frame_store.width = 0;

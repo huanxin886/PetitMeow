@@ -36,7 +36,8 @@ import java.util.concurrent.atomic.AtomicReference
  * - [MediaProjection] 只能在带 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION 的前台服务启动后创建。
  * - 先经 [storeConsent] 暂存系统授权弹窗返回的 (resultCode, data)，待 FGS 就绪后调用 [startCapture]。
  * - 注册 [MediaProjection.Callback.onStop] 响应系统回收或用户停止投屏，立刻释放资源并清除可用态。
- * - 每帧 RGBA_8888 同时推送到 native [CustomControllerNative]（NEON 转 BGR24）并保留最新位图快照供校准页抓拍。
+ * - 每帧 RGBA_8888 仅惰性向 native [CustomControllerNative] 交接最新帧引用（及时 close 被覆盖旧 Image），
+ *   由 `CbScreencap` 真正消费时才执行 NEON 转 BGR24；同时按需保留最新位图快照供校准页抓拍。
  */
 object ScreenCaptureSession {
 
@@ -58,15 +59,27 @@ object ScreenCaptureSession {
     private val lock = Any()
     /**
      * 轻量提交锁：仅保护帧时间戳/缓存引用与会话代次的原子更新，绝不包裹像素转换或 Android IPC。
-     * 锁顺序严格为 `lock -> frameCommitLock`，杜绝 `stopCapture` / 旋转重建后的迟到帧写回与死锁。
+     * 锁顺序严格为 `lock -> frameCommitLock` 与 `lock -> heldImageLock`，杜绝 `stopCapture` / 旋转重建后的迟到帧写回与 UAF。
      */
     private val frameCommitLock = Any()
+    private val heldImageLock = Any()
+    private var heldNativeImage: Image? = null
     private val pendingConsent = AtomicReference<ConsentToken?>(null)
     private val latestBgrFrame = AtomicReference<CachedBgrFrame?>(null)
     private val bgrFrameSeq = AtomicLong(0L)
     private val captureGeneration = AtomicLong(0L)
     private val defaultClockMs: () -> Long = { SystemClock.elapsedRealtime() }
     internal var imageReaderFactory: (Int, Int, Int, Int) -> ImageReader = ImageReader::newInstance
+    internal var nativeFramePusher: (java.nio.ByteBuffer, Int, Int, Int, Int) -> Boolean =
+        { buffer, width, height, rowStride, pixelStride ->
+            if (CustomControllerNative.loaded && buffer.isDirect) {
+                CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
+                true
+            } else {
+                false
+            }
+        }
+    internal var nativeFrameClearer: () -> Unit = CustomControllerNative::clearFrame
 
     /** 首帧到达时刻（单调时钟 elapsedRealtime）；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
     @Volatile private var lastFrameAtMs = NO_FRAME_TIMESTAMP
@@ -223,6 +236,8 @@ object ScreenCaptureSession {
             lastFrameAtMs = NO_FRAME_TIMESTAMP
             captureGeneration.incrementAndGet()
         }
+        // 必须先清 native 惰性指针并关闭已持有的 Image，再关闭旧 ImageReader，防止 UAF 与缓冲池句柄泄漏
+        clearHeldNativeImage()
         virtualDisplay?.release()
         virtualDisplay = null
         runCatching { imageReader?.setOnImageAvailableListener(null, null) }
@@ -317,34 +332,70 @@ object ScreenCaptureSession {
     }
 
     private fun onImageAvailable(reader: ImageReader, sessionGen: Long) {
-        var image: Image? = null
+        val acquired = try {
+            reader.acquireLatestImage() ?: return
+        } catch (t: Throwable) {
+            Timber.w(t, "Error acquiring MediaProjection frame")
+            return
+        }
+        processAcquiredImage(acquired, sessionGen)
+    }
+
+    /**
+     * 惰性持有最新 [Image]：向 native 仅登记 DirectByteBuffer 指针（零 60fps 盲转码），
+     * 并立即 close 被替换的旧 Image 防止 ImageReader 缓冲池耗尽。
+     */
+    internal fun processAcquiredImage(
+        acquired: Image,
+        sessionGen: Long,
+        clockMs: () -> Long = defaultClockMs,
+    ) {
+        var imageToClose: Image? = acquired
         try {
-            image = reader.acquireLatestImage() ?: return
             if (captureGeneration.get() != sessionGen) return
-            val plane = image.planes.firstOrNull() ?: return
+            val plane = acquired.planes.firstOrNull() ?: return
             val buffer = plane.buffer ?: return
-            val width = image.width
-            val height = image.height
+            val width = acquired.width
+            val height = acquired.height
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
             if (width <= 0 || height <= 0 || pixelStride < 3) return
 
-            if (CustomControllerNative.loaded && buffer.isDirect) {
-                CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
-            }
+            // Kotlin 侧按需抓拍导出仅在显式开启时执行；此时 acquired 尚未交给 heldNativeImage，独占访问安全
             recordAvailableFrame(
                 width = width,
                 height = height,
-                clockMs = defaultClockMs,
+                clockMs = clockMs,
                 shouldCommit = { captureGeneration.get() == sessionGen },
             ) {
                 rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
             }
+
+            synchronized(heldImageLock) {
+                if (captureGeneration.get() == sessionGen &&
+                    nativeFramePusher(buffer, width, height, rowStride, pixelStride)
+                ) {
+                    val previous = heldNativeImage
+                    heldNativeImage = acquired
+                    imageToClose = previous
+                }
+            }
         } catch (t: Throwable) {
             Timber.w(t, "Error reading MediaProjection frame")
         } finally {
-            runCatching { image?.close() }
+            runCatching { imageToClose?.close() }
         }
+    }
+
+    /** 先经 native mutex 清空惰性 RGBA 指针（等待任何在途 CbScreencap 结束），再在锁外关闭持有的 Image。 */
+    private fun clearHeldNativeImage() {
+        val oldImage = synchronized(heldImageLock) {
+            runCatching { nativeFrameClearer() }
+            val previous = heldNativeImage
+            heldNativeImage = null
+            previous
+        }
+        runCatching { oldImage?.close() }
     }
 
     /**
@@ -385,6 +436,8 @@ object ScreenCaptureSession {
             latestBgrFrame.set(null)
             lastFrameAtMs = NO_FRAME_TIMESTAMP
         }
+        // 在关闭 ImageReader 前先撤销 native 惰性指针并关闭持有的最新 Image，防止 UAF 与缓冲泄漏
+        clearHeldNativeImage()
         // 再注销 DisplayListener 并取消防抖回调，杜绝 stopCapture 后迟到旋转重建与监听器泄漏
         runCatching { rotationWatcher?.stop() }
         rotationWatcher = null
@@ -401,7 +454,6 @@ object ScreenCaptureSession {
         captureHandler = null
         captureWidth = 0
         captureHeight = 0
-        CustomControllerNative.clearFrame()
         if (clearConsent) {
             pendingConsent.set(null)
         }
@@ -458,10 +510,21 @@ object ScreenCaptureSession {
         }
     }
 
+    internal fun currentCaptureGenerationForTest(): Long = captureGeneration.get()
+
     internal fun resetFrameStateForTest() {
         synchronized(lock) {
             imageReaderFactory = ImageReader::newInstance
             releaseLocked(clearConsent = true)
+            nativeFramePusher = { buffer, width, height, rowStride, pixelStride ->
+                if (CustomControllerNative.loaded && buffer.isDirect) {
+                    CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
+                    true
+                } else {
+                    false
+                }
+            }
+            nativeFrameClearer = CustomControllerNative::clearFrame
         }
         synchronized(frameCommitLock) {
             captureGeneration.incrementAndGet()
@@ -635,7 +698,8 @@ object ScreenCaptureSession {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 
-    private const val MAX_IMAGES = 2
+    // 1 槽由 native 惰性引用持有 + 1 槽供 onImageAvailable 抓取 + 2 槽余量给 SurfaceFlinger，防缓冲池耗尽
+    private const val MAX_IMAGES = 4
     private const val NO_FRAME_TIMESTAMP = -1L
 
     /** 抓拍等一期帧的上限：虚拟显示静止时推帧会变慢，500ms 足够一次正常回调 */

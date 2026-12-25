@@ -24,7 +24,7 @@ import org.junit.Test
 class RemoteServicePrimaryIsolationTest {
 
     @Test
-    fun `PRIMARY 模式下 startRun 绝不触发虚拟屏看门狗、静帧守卫与空屏置黑，但先激活 BGR 消费`() {
+    fun `PRIMARY 模式下 startRun 绝不触发虚拟屏看门狗、静帧守卫与空屏置黑，并保持 BGR 惰性兑现`() {
         val events = mutableListOf<String>()
 
         val started = executeStartRun(
@@ -43,13 +43,13 @@ class RemoteServicePrimaryIsolationTest {
 
         assertTrue(started)
         assertEquals(
-            listOf("bgr:true", "runner_start", "sync_keep_alive"),
+            listOf("bgr:false", "runner_start", "sync_keep_alive"),
             events,
         )
     }
 
     @Test
-    fun `BACKGROUND 模式下 startRun 按序激活 BGR、空屏置黑并启动看门狗与静帧守卫`() {
+    fun `BACKGROUND 模式下 startRun 按序保持 BGR 惰性兑现、空屏置黑并启动看门狗与静帧守卫`() {
         val events = mutableListOf<String>()
 
         val started = executeStartRun(
@@ -68,7 +68,7 @@ class RemoteServicePrimaryIsolationTest {
 
         assertTrue(started)
         assertEquals(
-            listOf("bgr:true", "blank", "runner_start", "watchdog_start", "stale_guard_start", "sync_keep_alive"),
+            listOf("bgr:false", "blank", "runner_start", "watchdog_start", "stale_guard_start", "sync_keep_alive"),
             events,
         )
     }
@@ -92,7 +92,7 @@ class RemoteServicePrimaryIsolationTest {
         )
 
         assertFalse(started)
-        assertEquals(listOf("bgr:true", "blank", "runner_reject", "sync_bgr_reject"), events)
+        assertEquals(listOf("bgr:false", "blank", "runner_reject", "sync_bgr_reject"), events)
     }
 
     @Test
@@ -318,47 +318,24 @@ class RemoteServicePrimaryIsolationTest {
     }
 
     @Test
-    fun `computeBgrConsumerActive 仅在后台纯预览空闲态返回 false，运行期、StaleGuard、断预览及主屏恒为 true`() {
-        assertFalse(
-            computeBgrConsumerActive(
-                isTaskRunning = false,
-                isStaleGuardActive = false,
-                isPreviewAttached = true,
-                isBackgroundMode = true,
-            ),
-        )
-        assertTrue(
-            computeBgrConsumerActive(
-                isTaskRunning = true,
-                isStaleGuardActive = false,
-                isPreviewAttached = true,
-                isBackgroundMode = true,
-            ),
-        )
-        assertTrue(
-            computeBgrConsumerActive(
-                isTaskRunning = false,
-                isStaleGuardActive = true,
-                isPreviewAttached = true,
-                isBackgroundMode = true,
-            ),
-        )
-        assertTrue(
-            computeBgrConsumerActive(
-                isTaskRunning = false,
-                isStaleGuardActive = false,
-                isPreviewAttached = false,
-                isBackgroundMode = true,
-            ),
-        )
-        assertTrue(
-            computeBgrConsumerActive(
-                isTaskRunning = false,
-                isStaleGuardActive = false,
-                isPreviewAttached = true,
-                isBackgroundMode = false,
-            ),
-        )
+    fun `computeBgrConsumerActive 全场景统一返回 false 走 Pull-on-Demand 惰性兑现`() {
+        for (running in listOf(false, true)) {
+            for (stale in listOf(false, true)) {
+                for (preview in listOf(false, true)) {
+                    for (bg in listOf(false, true)) {
+                        assertFalse(
+                            "Pull-on-Demand must stay false for running=$running stale=$stale preview=$preview bg=$bg",
+                            computeBgrConsumerActive(
+                                isTaskRunning = running,
+                                isStaleGuardActive = stale,
+                                isPreviewAttached = preview,
+                                isBackgroundMode = bg,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     @Test

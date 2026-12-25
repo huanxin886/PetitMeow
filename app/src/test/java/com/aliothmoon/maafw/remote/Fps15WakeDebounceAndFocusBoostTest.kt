@@ -90,7 +90,7 @@ class Fps15WakeDebounceAndFocusBoostTest {
         )
         assertTrue(startedBg)
         assertEquals(
-            listOf("bgr:true", "ensure_awake", "blank", "runner", "watchdog", "stale", "keepalive"),
+            listOf("bgr:false", "ensure_awake", "blank", "runner", "watchdog", "stale", "keepalive"),
             bgEvents,
         )
 
@@ -131,7 +131,7 @@ class Fps15WakeDebounceAndFocusBoostTest {
         )
         assertFalse(rejected)
         assertFalse("Rejected startRun must never apply focus boost", "focus_boost" in rejectEvents)
-        assertEquals(listOf("bgr:true", "ensure_awake", "blank", "runner_reject", "sync_reject"), rejectEvents)
+        assertEquals(listOf("bgr:false", "ensure_awake", "blank", "runner_reject", "sync_reject"), rejectEvents)
 
         val throwEvents = mutableListOf<String>()
         val thrown = runCatching {

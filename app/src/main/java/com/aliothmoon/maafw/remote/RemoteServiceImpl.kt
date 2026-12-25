@@ -436,7 +436,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             when (virtualDisplayMode.get()) {
                 DisplayMode.PRIMARY -> {
                     PrimaryDisplayManager.stop()
-                    NativeBridgeLib.setBgrConsumerActive(true)
+                    NativeBridgeLib.setBgrConsumerActive(false)
                 }
                 DisplayMode.BACKGROUND -> stopBackgroundDisplay()
             }
@@ -852,7 +852,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             previewSession.pushPreviewGuardStateToNative()
             StaleFrameGuard.stop()
         }
-        step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(true) }
+        step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(false) }
         step("cancel touches") { cancelTouches() }
         step("game fps") { GameFpsMonitor.stop() }
         RecoveryCoordinator.runEmergencyCleanupUnderLease {

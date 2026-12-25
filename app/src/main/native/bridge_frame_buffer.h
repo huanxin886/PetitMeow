@@ -54,9 +54,9 @@ void InitFrameBuffers(int width, int height);
 void ReleaseFrameBuffers();
 std::string DescribeFrameBufferRelease();
 bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer);
-// 采集回调统一入口：始终原子递增帧计数与健康时间；按 BGR 消费者开关决定实时转码或轻量保留最新帧
+// 采集回调统一入口：始终原子递增帧计数与健康时间；默认惰性持有最新 AHardwareBuffer，仅在按需消费时转码
 bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer);
-// 切换 BGR24 消费者活跃态（默认 true）；从 false 切回 true 时立即惰性兑现最新保留帧
+// 切换是否每帧即时转码 BGR24（默认 false，全场景走 Pull-on-Demand 惰性兑现）；从 false 切回 true 时立即兑现最新保留帧
 void SetBgrConsumerActive(bool active);
 bool IsBgrConsumerActive();
 // 若存在未兑现的最新 AHardwareBuffer，则在锁内执行一次 BGR24 转码（不重复递增帧计数）

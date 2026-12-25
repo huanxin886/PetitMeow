@@ -156,7 +156,7 @@ internal class RemotePreviewSessionCoordinator(
             syncUserActivityKeepAliveLocked()
         }
         VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
-        NativeBridgeLib.setBgrConsumerActive(true)
+        NativeBridgeLib.setBgrConsumerActive(false)
     }
 
     fun syncBgrConsumerActive() {

@@ -43,10 +43,11 @@ static NativeFrameHealthSnapshot g_health_state{};
 static std::atomic<int64_t> g_buffer_read_count{0};
 static std::atomic<int64_t> g_display_generation{0};
 
-// BGR24 消费者活跃开关：默认 true 保证旧调用方与自动任务路径零行为变化；
-// 仅在纯手动预览空闲期置 false，跳过每帧同步 CPU NEON 转码并轻量保留最新 1 张 AHardwareBuffer 供惰性兑现。
+// BGR24 即时转码开关：默认 false（全场景 Pull-on-Demand 惰性持有最新 1 张 AHardwareBuffer，
+// 仅在 GetLockedPixels / GetLockedPixelsWithStamp / GetFrameHealthSnapshot 真正消费像素或内容统计时兑现，
+// 消除 60fps 每帧 CPU AHardwareBuffer_lock + NEON RGBA->BGR24 盲转码带宽浪费）。
 // 严格锁序：g_write_mutex -> g_deferred_mutex -> g_health_mutex（禁止反向拿锁）
-static std::atomic<bool> g_bgr_consumer_active{true};
+static std::atomic<bool> g_bgr_consumer_active{false};
 static std::atomic<bool> g_has_deferred_frame{false};
 static std::mutex g_deferred_mutex;
 static AHardwareBuffer *g_deferred_hb = nullptr;
@@ -811,6 +812,10 @@ int64_t GetFrameCount() {
 }
 
 BRIDGE_API NativeFrameHealthSnapshot GetFrameHealthSnapshot() {
+    // 惰性模式下 StaleFrameGuard 等健康查询需要真实亮度/纯白/内容哈希统计，在拿 g_health_mutex 前按需兑现最新帧（保持锁序）
+    if (g_has_deferred_frame.load(std::memory_order_acquire)) {
+        MaterializeDeferredHardwareBuffer();
+    }
     std::lock_guard<std::mutex> hlock(g_health_mutex);
     NativeFrameHealthSnapshot snap = g_health_state;
     snap.buffer_read_count = g_buffer_read_count.load(std::memory_order_acquire);
@@ -886,6 +891,10 @@ bool BlankFrame(int64_t expectedFrameCount) {
     }
     {
         std::lock_guard<std::mutex> hlock(g_health_mutex);
+        // 二次核对帧号未推进，防止惰性采集线程在 ClearDeferred 后新来一帧时被错误标回黑帧
+        if (g_frame_count.load(std::memory_order_acquire) != expectedFrameCount) {
+            return false;
+        }
         g_health_state.is_blank_seeded = true;
     }
     return true;

@@ -60,3 +60,12 @@ if (EXISTS "${NATIVE_DIR}/preview_interpolator.cpp" AND EXISTS "${CMAKE_CURRENT_
     )
     configure_preview_test(test_preview_p3_interpolator)
 endif ()
+
+if (EXISTS "${NATIVE_DIR}/bridge_frame_buffer.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_deferred_frame_buffer.cpp")
+    add_executable(test_deferred_frame_buffer
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_deferred_frame_buffer.cpp"
+        "${NATIVE_DIR}/bridge_frame_buffer.cpp"
+    )
+    target_include_directories(test_deferred_frame_buffer BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+    configure_preview_test(test_deferred_frame_buffer)
+endif ()
