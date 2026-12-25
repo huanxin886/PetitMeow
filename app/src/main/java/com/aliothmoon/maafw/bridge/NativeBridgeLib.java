@@ -60,8 +60,8 @@ public class NativeBridgeLib {
     /** 通知原生采集与帧缓冲切换 displayGeneration，同步作废旧代次缓存帧。 */
     public static native void setCaptureDisplayGeneration(long generation);
 
-    // 与原生层 g_bgr_consumer_active 默认 true 对齐；旧版 .so 缺失符号时回退为 true
-    private static volatile boolean bgrConsumerActive = true;
+    // 与原生层 g_bgr_consumer_active 默认 false（Pull-on-Demand 惰性兑现）对齐；未加载或旧版 .so 缺失符号时于调用侧回退为 true
+    private static volatile boolean bgrConsumerActive = false;
     private static volatile boolean bgrConsumerNativeUnavailable = false;
 
     interface BgrConsumerBridge {
@@ -106,7 +106,7 @@ public class NativeBridgeLib {
     static void setBgrConsumerBridgeForTest(BgrConsumerBridge bridge) {
         bgrConsumerBridge = (bridge != null) ? bridge : DEFAULT_BGR_CONSUMER_BRIDGE;
         bgrConsumerNativeUnavailable = false;
-        bgrConsumerActive = true;
+        bgrConsumerActive = false;
     }
 
     // Default-OFF controls for P0 preview observation and P1-P4 smoothness/interpolation.
