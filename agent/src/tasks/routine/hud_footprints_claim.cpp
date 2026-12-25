@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -9,6 +10,17 @@
 namespace petit::detail {
 
 namespace {
+
+bool resolve_star_order_precedes(const HudFootprintsClaimState& state) {
+    const StarOrderPatrolGate* gate =
+        (state.star_order_gate != nullptr) ? state.star_order_gate : active_star_order_patrol();
+    if (gate == nullptr) {
+        return false;
+    }
+    const double epoch_now =
+        state.epoch_now_fn ? state.epoch_now_fn() : static_cast<double>(std::time(nullptr));
+    return gate->precedes_footprints(epoch_now);
+}
 
 constexpr std::initializer_list<std::string_view> kHudFpEntryKws = {
     "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
@@ -189,6 +201,16 @@ HudFootprintsClaimResult execute_hud_footprints_claim(TaskContext& ctx,
 
 } // namespace
 
+bool is_hud_footprints_claim_due(const HudFootprintsClaimState& state,
+                                 double mono_now_s,
+                                 const WallLocalTime& local,
+                                 FootprintsBoundaryKind boundary) noexcept {
+    if (state.resume_realtime_after_order) {
+        return true;
+    }
+    return state.scheduler.is_due(mono_now_s, local, boundary);
+}
+
 HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
                                                     const ImageView& frame,
                                                     HudFootprintsClaimState& state,
@@ -202,6 +224,16 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
         out.reason = "not_ready";
         return out;
     }
+    // #1514：星订单整点优先，角标检测与冷却计数之前暂缓让路，查单后补领。
+    if (resolve_star_order_precedes(state)) {
+        state.resume_realtime_after_order = true;
+        state.order_deferred = true;
+        out.returned_to_hud = true;
+        out.reason = "order_pending";
+        return out;
+    }
+    state.resume_realtime_after_order = false;
+    state.order_deferred = false;
     if (ctx.clock->now_s() < state.cooldown_until) {
         out.reason = "cooldown";
         return out;
@@ -253,8 +285,12 @@ HudFootprintsClaimResult maybe_claim_hud_footprints_scheduled(TaskContext& ctx,
     }
 
     const WallLocalTime local_now = (wall_override != nullptr) ? *wall_override : WallLocalTime::now_local();
-    const FootprintsDecision dec = state.scheduler.evaluate(now_s, local_now, boundary);
+    const bool order_precedes = resolve_star_order_precedes(state);
+    const FootprintsDecision dec = state.scheduler.evaluate(now_s, local_now, boundary, order_precedes);
+    state.resume_realtime_after_order = state.scheduler.resume_realtime_after_order();
+    state.order_deferred = (dec.reason == "order_pending");
     if (!dec.should_check) {
+        out.returned_to_hud = true;
         out.reason = dec.reason;
         return out;
     }

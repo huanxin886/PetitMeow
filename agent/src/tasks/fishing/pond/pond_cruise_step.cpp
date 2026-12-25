@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <numbers>
 #include <string>
 
@@ -46,18 +47,55 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         release_sprint_hold(TouchReleaseReason::Interact);
         return PondFlow::ContinueTick;
     }
+    // #1514：巡逻空闲边界整点优先查星订单，查单返回主世界后再补领络米足迹，避免先领奖错过整点查单窗口。
+    if (!tuning.running_mode && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+        StarOrderPatrolGate* order_gate =
+            (fp_state.star_order_gate != nullptr) ? fp_state.star_order_gate : active_star_order_patrol();
+        if (order_gate != nullptr) {
+            const double order_epoch_now =
+                fp_state.epoch_now_fn
+                    ? fp_state.epoch_now_fn()
+                    : ((cfg.now_epoch_sec_override > 0)
+                           ? (static_cast<double>(cfg.now_epoch_sec_override) +
+                              std::max(0.0, ctx.clock->now_s() - start_s))
+                           : static_cast<double>(std::time(nullptr)));
+            if (order_gate->pending(order_epoch_now) && ctx.hud_probe->is_idle_hud(step_frame, *ctx.mapper)) {
+                release_sprint_hold(TouchReleaseReason::Interact);
+                const bool checked =
+                    order_gate->check_runner &&
+                    order_gate->check_runner(StarOrderPatrolGate::hour_epoch_of(order_epoch_now));
+                if (checked && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                    if (cfg.auto_lock_pitch && nav_profile.post_fish_pitch_passes_cap > 0) {
+                        (void)lock_top_down_pitch(ctx, stick, nav_profile.post_fish_pitch_passes_cap);
+                    }
+                    fail_skip_zone.clear();
+                    skip_zone_walk_steps = 0;
+                    clear_motion_anchor();
+                }
+                return PondFlow::ContinueTick;
+            }
+        }
+    }
     if (cfg.fishing.auto_claim_footprints && !ctx.should_stop() && !elapsed(ctx, deadline)) {
         const double fp_now = ctx.clock->now_s();
-        if (!pond_startup_fp_checked || (fp_now - last_pond_fp_poll_s) >= 3.0) {
+        const bool resume_deferred_fp = fp_state.order_deferred || fp_state.resume_realtime_after_order;
+        if (!pond_startup_fp_checked || resume_deferred_fp || (fp_now - last_pond_fp_poll_s) >= 3.0) {
             const FootprintsBoundaryKind boundary =
                 pond_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
-            pond_startup_fp_checked = true;
             last_pond_fp_poll_s = fp_now;
             if (stick.is_camera_held()) {
                 stick.release_camera(TouchReleaseReason::Interact);
             }
             const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, step_frame, fp_state, boundary);
             out.footprints_claimed = fp_state.total_claimed;
+            if (fp_r.reason == "order_pending") {
+                if (ctx.hud_probe->is_idle_hud(step_frame, *ctx.mapper)) {
+                    ctx.clock->sleep_s(0.2);
+                    return PondFlow::ContinueTick;
+                }
+            } else {
+                pond_startup_fp_checked = true;
+            }
             if (fp_r.triggered && !ctx.should_stop()) {
                 release_sprint_hold(TouchReleaseReason::Interact);
                 if (!fp_r.returned_to_hud) {

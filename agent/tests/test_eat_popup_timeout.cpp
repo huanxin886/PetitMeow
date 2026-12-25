@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -156,6 +158,82 @@ void test_pond_bank_does_not_trigger_friendship_cue() {
     EXPECT_TRUE(fv.recheck_hunger_zero(recovered_frame.view(), mapper) < petit::FoodVision::kZeroMaskCcThreshold);
 }
 
+void hsv_to_bgr_u8(int h8, int s8, int v8, uint8_t& out_b, uint8_t& out_g, uint8_t& out_r) {
+    const double h = static_cast<double>(h8) * 2.0;
+    const double s = static_cast<double>(s8) / 255.0;
+    const double v = static_cast<double>(v8) / 255.0;
+    const double c = v * s;
+    const double x = c * (1.0 - std::abs(std::fmod(h / 60.0, 2.0) - 1.0));
+    const double m = v - c;
+    double r1 = 0.0, g1 = 0.0, b1 = 0.0;
+    if (h < 60.0) { r1 = c; g1 = x; }
+    else if (h < 120.0) { r1 = x; g1 = c; }
+    else if (h < 180.0) { g1 = c; b1 = x; }
+    else if (h < 240.0) { g1 = x; b1 = c; }
+    else if (h < 300.0) { r1 = x; b1 = c; }
+    else { r1 = c; b1 = x; }
+    out_b = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::lround((b1 + m) * 255.0)), 0, 255));
+    out_g = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::lround((g1 + m) * 255.0)), 0, 255));
+    out_r = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::lround((r1 + m) * 255.0)), 0, 255));
+}
+
+void draw_filled_ellipse_bgr(petit::Image& img, int cx, int cy, int rx, int ry, uint8_t b, uint8_t g, uint8_t r) {
+    for (int y = cy - ry; y <= cy + ry; ++y) {
+        if (y < 0 || y >= img.height()) continue;
+        uint8_t* row = img.row(y);
+        for (int x = cx - rx; x <= cx + rx; ++x) {
+            if (x < 0 || x >= img.width()) continue;
+            const double dx = static_cast<double>(x - cx) / static_cast<double>(std::max(1, rx));
+            const double dy = static_cast<double>(y - cy) / static_cast<double>(std::max(1, ry));
+            if (dx * dx + dy * dy <= 1.0) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+    }
+}
+
+void test_pr1485_sunlit_dirt_cliff_wall_does_not_block_pre_eat() {
+    petit::CoordMapper mapper(1280, 720);
+
+    // #1485：居中 L 形向阳橙棕岸壁（不触及 ROI 边缘且填充率约 0.53）覆盖暗绿水面，绝不可误判为好友完成星标。
+    const int dirt_cases[4][3] = {
+        {19, 176, 198},
+        {19, 168, 228},
+        {20, 175, 205},
+        {22, 175, 198},
+    };
+    for (const auto& hsv_c : dirt_cases) {
+        petit::Image frame(1280, 720, 3, 0);
+        fill_bgr(frame, 0, 0, 1280, 720, 58, 121, 52);
+        uint8_t cb = 0, cg = 0, cr = 0;
+        hsv_to_bgr_u8(hsv_c[0], hsv_c[1], hsv_c[2], cb, cg, cr);
+        // L 形多边形：[589..662, 181..205] ∪ [589..615, 205..238]
+        fill_bgr(frame, 589, 181, 74, 25, cb, cg, cr);
+        fill_bgr(frame, 589, 205, 27, 34, cb, cg, cr);
+        EXPECT_TRUE(!petit::has_friendship_completion_cue(frame.view(), mapper));
+        EXPECT_TRUE(!petit::blocking_popup_cue(frame.view(), mapper).has_value());
+    }
+
+    // 真实暖金黄双星（HSV 23, 200, 230）在压暗模态背景上仍准确命中。
+    petit::Image warm_stars(1280, 720, 3, 0);
+    uint8_t sb = 0, sg = 0, sr = 0;
+    hsv_to_bgr_u8(23, 200, 230, sb, sg, sr);
+    draw_filled_ellipse_bgr(warm_stars, 610, 192, 36, 38, sb, sg, sr);
+    draw_filled_ellipse_bgr(warm_stars, 670, 192, 36, 38, sb, sg, sr);
+    EXPECT_TRUE(petit::has_friendship_completion_cue(warm_stars.view(), mapper));
+    const auto cue = petit::blocking_popup_cue(warm_stars.view(), mapper);
+    EXPECT_TRUE(cue.has_value() && *cue == "好友完成星标");
+
+    // 亮背景上的金星（无压暗弹窗背板）仍被拒绝。
+    petit::Image bright_bg(1280, 720, 3, 0);
+    fill_bgr(bright_bg, 0, 0, 1280, 720, 180, 180, 180);
+    draw_filled_ellipse_bgr(bright_bg, 610, 192, 36, 38, sb, sg, sr);
+    draw_filled_ellipse_bgr(bright_bg, 670, 192, 36, 38, sb, sg, sr);
+    EXPECT_TRUE(!petit::has_friendship_completion_cue(bright_bg.view(), mapper));
+}
+
 void test_miracle_modal_confirms_while_overeat_cancels() {
     petit::CoordMapper mapper(1280, 720);
     FakeClock clock;
@@ -199,6 +277,7 @@ void test_miracle_modal_confirms_while_overeat_cancels() {
 
 int main() {
     test_pond_bank_does_not_trigger_friendship_cue();
+    test_pr1485_sunlit_dirt_cliff_wall_does_not_block_pre_eat();
     test_miracle_modal_confirms_while_overeat_cancels();
     if (g_failed == 0) {
         std::printf("[PASS] test_eat_popup_timeout: all tests passed.\n");

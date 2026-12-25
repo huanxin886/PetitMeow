@@ -294,49 +294,63 @@ bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper
     const int w = r.w;
     const int h = r.h;
     const int sc = frame_bgr.channels();
-    std::vector<std::uint8_t> yellow(static_cast<std::size_t>(w * h), 0);
-    std::vector<int> bg_v;
-    bg_v.reserve(static_cast<std::size_t>(w * h));
+    const std::size_t total_px = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const double area_scale = s * s;
 
+    std::vector<std::uint8_t> yellow(total_px, 0);
+    std::vector<std::uint8_t> hue_buf(total_px, 0);
+    std::vector<std::uint8_t> val_buf(total_px, 0);
+    std::vector<int> bg_v;
+    bg_v.reserve(total_px);
+    int yellow_count = 0;
+
+    // #1485：色相收紧至暖金黄 (H 18..34, S>=140, V>=180) 用于连通域提取，并要求压暗弹窗背景与
+    // 每个候选连通域内部中位色相/亮度达标 (median H >= 21.5, median V >= 215)，防止向阳橙棕岸边土壁误判。
     for (int dy = 0; dy < h; ++dy) {
         const std::uint8_t* row = frame_bgr.row(r.y + dy);
         for (int dx = 0; dx < w; ++dx) {
             const std::uint8_t* p = row + (r.x + dx) * sc;
-            const int b = p[0], g = p[1], rv = p[2];
-            const int mx = std::max({b, g, rv});
-            const int mn = std::min({b, g, rv});
-            const int diff = mx - mn;
-            const int sat = (mx > 0) ? ((diff * 255) / mx) : 0;
-            int hue = 0;
-            if (diff > 0) {
-                double hd = 0.0;
-                if (mx == rv) hd = 60.0 * (static_cast<double>(g - b) / static_cast<double>(diff));
-                else if (mx == g) hd = 120.0 + 60.0 * (static_cast<double>(b - rv) / static_cast<double>(diff));
-                else hd = 240.0 + 60.0 * (static_cast<double>(rv - g) / static_cast<double>(diff));
-                if (hd < 0.0) hd += 360.0;
-                hue = static_cast<int>(std::lround(hd * 0.5));
-            }
-            if (hue >= 12 && hue <= 42 && sat >= 90 && mx >= 140) {
-                yellow[static_cast<std::size_t>(dy * w + dx)] = 1;
+            std::uint8_t hh = 0;
+            std::uint8_t ss = 0;
+            std::uint8_t vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+            const std::size_t idx = static_cast<std::size_t>(dy) * static_cast<std::size_t>(w) +
+                                    static_cast<std::size_t>(dx);
+            hue_buf[idx] = hh;
+            val_buf[idx] = vv;
+            if (hh >= 18u && hh <= 34u && ss >= 140u && vv >= 180u) {
+                yellow[idx] = 1;
+                ++yellow_count;
             } else {
-                bg_v.push_back(mx);
+                bg_v.push_back(static_cast<int>(vv));
             }
         }
     }
-    if (bg_v.empty()) {
+    if (static_cast<double>(yellow_count) / area_scale < 1800.0 || bg_v.empty()) {
         return false;
     }
-    std::nth_element(bg_v.begin(), bg_v.begin() + static_cast<std::ptrdiff_t>(bg_v.size() / 2u), bg_v.end());
-    if (static_cast<double>(bg_v[bg_v.size() / 2u]) > 135.0) {
+    auto exact_median_int = [](std::vector<int>& vals) -> double {
+        const std::size_t n = vals.size();
+        const std::size_t mid = n / 2u;
+        std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
+        const int hi = vals[mid];
+        if ((n & 1u) != 0u) {
+            return static_cast<double>(hi);
+        }
+        const int lo = *std::max_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid));
+        return 0.5 * static_cast<double>(lo + hi);
+    };
+    if (exact_median_int(bg_v) > 135.0) {
         return false;
     }
 
     // 4 邻域连通域标记
-    std::vector<int> labels(static_cast<std::size_t>(w * h), 0);
+    std::vector<int> labels(total_px, 0);
     std::vector<int> q;
     q.reserve(1024);
+    std::vector<int> comp_h;
+    std::vector<int> comp_v;
     int next_label = 0;
-    const double area_scale = s * s;
 
     for (int sy = 0; sy < h; ++sy) {
         for (int sx = 0; sx < w; ++sx) {
@@ -373,16 +387,29 @@ bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper
             }
             const int cw = max_x - min_x + 1;
             const int ch = max_y - min_y + 1;
-            // PR #1025：贴靠 ROI 左右边缘且同时接触上下边缘或宽度不超过 ROI 一半的金色块多为被裁切的鱼塘岸壁/岩石，跳过。
-            const bool touches_side = (min_x == 0 || max_x == w - 1);
-            if (touches_side && (min_y == 0 || max_y == h - 1 || cw <= w / 2)) {
-                continue;
-            }
             const double w_720 = static_cast<double>(cw) / s;
             const double h_720 = static_cast<double>(ch) / s;
             const double a_720 = static_cast<double>(area) / area_scale;
             if (w_720 < 72.0 || w_720 > 170.0 || h_720 < 40.0 || h_720 > 106.0 ||
                 a_720 < 1800.0 || a_720 > 9000.0) {
+                continue;
+            }
+            // #1485：复核连通域内部中位色相 >= 21.5 且中位亮度 >= 215，排除向阳橙棕土壁 (H≈19..22, V≈198..228)。
+            comp_h.clear();
+            comp_v.clear();
+            comp_h.reserve(q.size());
+            comp_v.reserve(q.size());
+            for (const int cur : q) {
+                const std::size_t uidx = static_cast<std::size_t>(cur);
+                comp_h.push_back(static_cast<int>(hue_buf[uidx]));
+                comp_v.push_back(static_cast<int>(val_buf[uidx]));
+            }
+            if (exact_median_int(comp_h) < 21.5 || exact_median_int(comp_v) < 215.0) {
+                continue;
+            }
+            // PR #1025：贴靠 ROI 左右边缘且同时接触上下边缘或宽度不超过 ROI 一半的金色块多为被裁切的鱼塘岸壁/岩石，跳过。
+            const bool touches_side = (min_x == 0 || max_x == w - 1);
+            if (touches_side && (min_y == 0 || max_y == h - 1 || cw <= w / 2)) {
                 continue;
             }
             // PR #847：暗色水面上的平顶金黄鱼塘岸壁顶部 1/5 几乎被实心填满，与星尖轮廓不同，跳过。

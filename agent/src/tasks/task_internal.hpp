@@ -479,11 +479,17 @@ struct HudFootprintsClaimState {
     int total_claimed_daily = 0;
     FootprintsScheduler scheduler{};
     bool scheduler_initialized = false;
+    bool resume_realtime_after_order = false;
+    bool order_deferred = false;
+    StarOrderPatrolGate* star_order_gate = nullptr;
+    std::function<double()> epoch_now_fn;
 
     void configure_scheduler(const FootprintsScheduleConfig& cfg, double start_mono_s) {
         scheduler.configure(cfg);
         scheduler.start_session(start_mono_s);
         scheduler_initialized = true;
+        resume_realtime_after_order = false;
+        order_deferred = false;
     }
 };
 
@@ -497,6 +503,11 @@ struct HudFootprintsClaimResult {
     bool returned_to_hud = true;
     std::string reason;
 };
+
+[[nodiscard]] bool is_hud_footprints_claim_due(const HudFootprintsClaimState& state,
+                                               double mono_now_s,
+                                               const WallLocalTime& local,
+                                               FootprintsBoundaryKind boundary) noexcept;
 
 HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
                                                     const ImageView& frame,

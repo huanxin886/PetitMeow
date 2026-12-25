@@ -59,7 +59,7 @@ bool is_overeat_cancel_text(std::string_view text);
 bool is_miracle_food_confirm_texts(const std::vector<std::string>& texts);
 bool is_miracle_confirm_button_text(std::string_view text);
 
-// PR #806 / #847 / #1025：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁及贴边裁切岸壁误判）。
+// PR #806 / #847 / #1025 / #1485：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁、贴边裁切岸壁及向阳橙棕土壁误判）。
 bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
 // PR #1026：返回当前帧命中的阻塞弹窗视觉线索类型（"友邻摘要" / "好友完成星标" / "友邻来电"），无则返回 nullopt。

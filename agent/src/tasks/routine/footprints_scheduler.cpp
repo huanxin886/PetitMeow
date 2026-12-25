@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -13,6 +14,28 @@
 namespace petit {
 
 namespace {
+
+thread_local StarOrderPatrolGate* g_active_star_order_patrol = nullptr;
+
+bool read_tiny_ascii_file(const std::filesystem::path& p, std::string& out) {
+    out.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec) || ec) {
+        return false;
+    }
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    char buf[65]{};
+    ifs.read(buf, 64);
+    const std::streamsize got = ifs.gcount();
+    if (got <= 0) {
+        return false;
+    }
+    out = common::trim_ascii(std::string_view(buf, static_cast<std::size_t>(got)));
+    return !out.empty();
+}
 
 std::string normalize_ascii_token(std::string_view raw) {
     std::string out = common::to_lower_ascii(common::compact_ascii_ws(raw));
@@ -88,6 +111,87 @@ std::int64_t days_from_civil(int y, int m, int d) noexcept {
 }
 
 } // namespace
+
+std::int64_t StarOrderPatrolGate::hour_epoch_of(double epoch_now_s) noexcept {
+    if (!std::isfinite(epoch_now_s)) {
+        return 0;
+    }
+    return static_cast<std::int64_t>(std::floor(epoch_now_s / 3600.0));
+}
+
+double StarOrderPatrolGate::elapsed_in_hour(double epoch_now_s) noexcept {
+    if (!std::isfinite(epoch_now_s)) {
+        return 3600.0;
+    }
+    const std::int64_t hour = hour_epoch_of(epoch_now_s);
+    return epoch_now_s - static_cast<double>(hour) * 3600.0;
+}
+
+bool StarOrderPatrolGate::is_requested(double epoch_now_s) const {
+    if (owner.empty() || !std::isfinite(epoch_now_s)) {
+        return false;
+    }
+    const std::int64_t hour = hour_epoch_of(epoch_now_s);
+    const double elapsed = epoch_now_s - static_cast<double>(hour) * 3600.0;
+    if (elapsed < 0.0 || elapsed >= kStarOrderResultUntilS) {
+        return false;
+    }
+    if (request_probe) {
+        return request_probe(owner, hour);
+    }
+    if (!mailbox_dir.empty()) {
+        std::string patrol_owner;
+        std::string req_hour;
+        if (!read_tiny_ascii_file(mailbox_dir / "patrol", patrol_owner) || patrol_owner != owner) {
+            return false;
+        }
+        if (!read_tiny_ascii_file(mailbox_dir / owner, req_hour)) {
+            return false;
+        }
+        return req_hour == std::to_string(hour);
+    }
+    return false;
+}
+
+bool StarOrderPatrolGate::precedes_footprints(double epoch_now_s) const {
+    if (owner.empty() || !std::isfinite(epoch_now_s)) {
+        return false;
+    }
+    const std::int64_t hour = hour_epoch_of(epoch_now_s);
+    const double elapsed = epoch_now_s - static_cast<double>(hour) * 3600.0;
+    if (done_hour == hour || elapsed < 0.0 || elapsed >= kStarOrderCheckUntilS) {
+        return false;
+    }
+    // 整点第 1 秒内留出宿主派发竞态保护窗，之后仅在明确存在本巡逻当前整点查单请求时让路。
+    return (elapsed < kStarOrderDispatchGraceS) || is_requested(epoch_now_s);
+}
+
+bool StarOrderPatrolGate::pending(double epoch_now_s) {
+    if (owner.empty() || !std::isfinite(epoch_now_s)) {
+        return false;
+    }
+    const std::int64_t hour = hour_epoch_of(epoch_now_s);
+    const double elapsed = epoch_now_s - static_cast<double>(hour) * 3600.0;
+    if (done_hour == hour || epoch_now_s < retry_until_s ||
+        elapsed < kStarOrderCheckFromS || elapsed >= kStarOrderCheckUntilS) {
+        return false;
+    }
+    retry_until_s = epoch_now_s + 1.0;
+    return is_requested(epoch_now_s);
+}
+
+StarOrderPatrolGate* active_star_order_patrol() noexcept {
+    return g_active_star_order_patrol;
+}
+
+ScopedStarOrderPatrol::ScopedStarOrderPatrol(StarOrderPatrolGate* gate) noexcept
+    : prev_(g_active_star_order_patrol) {
+    g_active_star_order_patrol = gate;
+}
+
+ScopedStarOrderPatrol::~ScopedStarOrderPatrol() noexcept {
+    g_active_star_order_patrol = prev_;
+}
 
 WallLocalTime WallLocalTime::now_local() {
     WallLocalTime out{};
@@ -429,6 +533,15 @@ void FootprintsScheduler::start_session(double mono_now_s) {
     periodic_anchor_initialized_ = false;
     periodic_last_handled_slot_ = -1;
     periodic_retry_until_s_ = -1e9;
+    resume_realtime_after_order_ = false;
+}
+
+void FootprintsScheduler::anchor_periodic_start(const WallLocalTime& local) noexcept {
+    if (!cfg_.uses_periodic() || periodic_anchor_initialized_) {
+        return;
+    }
+    periodic_anchor_initialized_ = true;
+    periodic_last_handled_slot_ = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
 }
 
 bool FootprintsScheduler::consume_invalid_time_warning() {
@@ -444,6 +557,51 @@ bool FootprintsScheduler::allows_boundary(FootprintsBoundaryKind boundary) const
         return boundary == FootprintsBoundaryKind::PatrolGap;
     }
     return true;
+}
+
+bool FootprintsScheduler::is_due(double mono_now_s,
+                                 const WallLocalTime& local,
+                                 FootprintsBoundaryKind boundary) const noexcept {
+    if (!allows_boundary(boundary)) {
+        return false;
+    }
+    const std::string day_key = compute_game_day_key(local, cfg_.daily_reset_hour);
+    const bool same_day = (active_game_day_ == day_key);
+    const bool done_today = same_day && scheduled_done_today_;
+    const int failures_today = same_day ? scheduled_failures_ : 0;
+    const double retry_until = same_day ? scheduled_retry_until_s_ : -1e9;
+
+    auto scheduled_due = [&]() -> bool {
+        return is_scheduled_due_now(local) && !done_today &&
+               failures_today < cfg_.scheduled_max_retries && mono_now_s >= retry_until;
+    };
+    auto interval_due = [&]() -> bool {
+        return session_started_ && mono_now_s >= next_interval_due_s_ &&
+               mono_now_s >= interval_no_badge_retry_until_s_;
+    };
+
+    switch (cfg_.trigger_mode) {
+    case FootprintsTriggerMode::Scheduled:
+        return scheduled_due();
+    case FootprintsTriggerMode::Interval:
+        return interval_due();
+    case FootprintsTriggerMode::Hybrid:
+        return scheduled_due() || interval_due();
+    case FootprintsTriggerMode::Realtime:
+        return resume_realtime_after_order_;
+    case FootprintsTriggerMode::Periodic: {
+        if (is_periodic_prereset_due_now(local) && !done_today &&
+            failures_today < cfg_.scheduled_max_retries && mono_now_s >= retry_until) {
+            return true;
+        }
+        if (!periodic_anchor_initialized_) {
+            return false;
+        }
+        const std::int64_t cur_slot = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
+        return cur_slot > periodic_last_handled_slot_ && mono_now_s >= periodic_retry_until_s_;
+    }
+    }
+    return false;
 }
 
 void FootprintsScheduler::sync_game_day(const WallLocalTime& local) {
@@ -470,7 +628,8 @@ bool FootprintsScheduler::is_periodic_prereset_due_now(const WallLocalTime& loca
 
 FootprintsDecision FootprintsScheduler::evaluate(double mono_now_s,
                                                  const WallLocalTime& local,
-                                                 FootprintsBoundaryKind boundary) {
+                                                 FootprintsBoundaryKind boundary,
+                                                 bool star_order_precedes) {
     FootprintsDecision out{};
     out.daily_only = cfg_.daily_only();
 
@@ -481,6 +640,18 @@ FootprintsDecision FootprintsScheduler::evaluate(double mono_now_s,
         out.reason = "boundary_blocked";
         return out;
     }
+
+    // #1514：整点查星订单优先于络米足迹领取。在角标检测、重试与槽位记账之前暂缓让路，
+    // 实时模式记录 resume_realtime_after_order_ 以便查单返回巡逻后立即补领。
+    if (star_order_precedes) {
+        if (cfg_.trigger_mode == FootprintsTriggerMode::Realtime) {
+            resume_realtime_after_order_ = true;
+        }
+        out.reason = "order_pending";
+        return out;
+    }
+    const bool resuming_realtime = resume_realtime_after_order_;
+    resume_realtime_after_order_ = false;
 
     sync_game_day(local);
 
@@ -545,14 +716,14 @@ FootprintsDecision FootprintsScheduler::evaluate(double mono_now_s,
     }
 
     case FootprintsTriggerMode::Realtime:
-        if (mono_now_s < realtime_cooldown_until_s_) {
+        if (!resuming_realtime && mono_now_s < realtime_cooldown_until_s_) {
             out.reason = "cooldown";
             return out;
         }
         out.should_check = true;
         out.force_open_without_badge = false;
         out.is_scheduled_run = false;
-        out.reason = "realtime_ready";
+        out.reason = resuming_realtime ? "realtime_resume_after_order" : "realtime_ready";
         return out;
 
     case FootprintsTriggerMode::Periodic: {

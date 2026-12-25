@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -998,6 +999,181 @@ PETIT_TEST(FixedFishingPatrolGapOnlyAndZeroTouchEntryNotFoundRetry) {
         EXPECT_EQ(retry_ok.claimed, 1);
         EXPECT_TRUE(state.scheduler.is_scheduled_done_today());
         EXPECT_EQ(state.scheduler.scheduled_failure_count(), 0);
+    }
+}
+
+// 7. #1514：星订单整点优先窗口有界（派发竞态保护/4..38s 查单窗/取消与超时释放）+ 足迹暂缓让路与返回巡逻补领。
+PETIT_TEST(Pr1514StarOrderPriorityBoundedAndFootprintsDeferredResume) {
+    namespace fs = std::filesystem;
+
+    // 7a. StarOrderPatrolGate 邮箱与窗口边界测试（对应上游 test_priority_is_bounded_and_released_on_cancel_or_timeout）。
+    const fs::path tmp_dir = fs::temp_directory_path() / "petit_pr1514_star_order_test";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir, ec);
+    struct DirCleanup {
+        fs::path p;
+        ~DirCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+        }
+    } cleanup{tmp_dir};
+
+    auto write_ascii = [](const fs::path& p, std::string_view s) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+
+    EXPECT_TRUE(petit::active_star_order_patrol() == nullptr);
+    petit::StarOrderPatrolGate gate{};
+    gate.owner = "ocean";
+    gate.mailbox_dir = tmp_dir;
+
+    {
+        petit::ScopedStarOrderPatrol scope(&gate);
+        EXPECT_TRUE(petit::active_star_order_patrol() == &gate);
+        // 整点第 1 秒内（3600.2s）：派发竞态保护窗内默认让路足迹。
+        EXPECT_TRUE(gate.precedes_footprints(3600.2));
+        // 超过第 1 秒且无请求文件（3601.0s）：静默不让路。
+        EXPECT_FALSE(gate.precedes_footprints(3601.0));
+        // 写入过时小时请求（hour=0 vs current hour=1）：拒绝。
+        write_ascii(tmp_dir / "patrol", "ocean");
+        write_ascii(tmp_dir / "ocean", "0");
+        EXPECT_FALSE(gate.precedes_footprints(3601.0));
+        // 写入当前小时请求（hour=1）：precedes_footprints 为 true，但未满 4s 刷新期 pending 为 false。
+        write_ascii(tmp_dir / "ocean", "1");
+        EXPECT_TRUE(gate.precedes_footprints(3601.0));
+        EXPECT_FALSE(gate.pending(3601.0));
+        // 到达 4s 窗口：precedes_footprints 与 pending 均为 true；pending 消耗 1s 节流但 precedes_footprints 不受影响。
+        EXPECT_TRUE(gate.precedes_footprints(3604.0));
+        EXPECT_TRUE(gate.pending(3604.0));
+        EXPECT_FALSE(gate.pending(3604.5));
+        EXPECT_TRUE(gate.precedes_footprints(3604.5));
+        // 删除请求文件（取消）：立即释放让路。
+        fs::remove(tmp_dir / "ocean", ec);
+        EXPECT_FALSE(gate.precedes_footprints(3605.0));
+        // 重新写入请求但到达 38s 上限或半点（5400s）：释放让路。
+        write_ascii(tmp_dir / "ocean", "1");
+        EXPECT_FALSE(gate.precedes_footprints(3638.0));
+        EXPECT_FALSE(gate.precedes_footprints(5400.0));
+    }
+    EXPECT_TRUE(petit::active_star_order_patrol() == nullptr);
+
+    // 7b. Periodic / Scheduled / Realtime 三模式：有星订单请求时在角标与 OCR 前暂缓（order_pending），
+    //     零尝试、零触控、不耗槽位；查单完成后 is_hud_footprints_claim_due 立即就绪并补领清零。
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image world_with_badge(1280, 720, 3);
+    world_with_badge.fill_bgr(110, 150, 120);
+    world_with_badge.fill_rect_bgr({1146, 10, 24, 24}, 45, 115, 245);
+    world_with_badge.fill_rect_bgr({1153, 15, 10, 14}, 246, 246, 246);
+    const petit::Image daily_ready = make_daily_page_frame(true, true, true);
+    const petit::Image daily_clear = make_daily_page_frame(false, false, false);
+
+    for (const petit::FootprintsTriggerMode mode : {
+             petit::FootprintsTriggerMode::Periodic,
+             petit::FootprintsTriggerMode::Scheduled,
+             petit::FootprintsTriggerMode::Realtime,
+         }) {
+        double epoch_now = 3602.0; // hour=1, elapsed=2s
+        petit::StarOrderPatrolGate mode_gate{};
+        mode_gate.owner = "pond";
+        mode_gate.request_probe = [](std::string_view owner, std::int64_t hour) {
+            return owner == "pond" && hour == 1;
+        };
+        petit::ScopedStarOrderPatrol scope(&mode_gate);
+
+        RecordingClock clk;
+        clk.t = 100.0;
+        int phase = 0; // 0=主世界, 1=每日页待领, 2=每日已领待关, 3=回主世界
+        int ocr_calls = 0;
+        RecordingTouch tb;
+        tb.on_click = [&](int x, int y) {
+            if (phase == 0 && x >= 1060 && y <= 100) {
+                phase = 1;
+            } else if (phase == 1 && x >= 1040 && x <= 1245 && y >= 420 && y <= 570) {
+                phase = 2;
+            } else if (phase == 2 && x >= 1150 && y <= 100) {
+                phase = 3;
+            }
+        };
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames{[&](int) {
+            if (phase == 1) return daily_ready.clone();
+            if (phase == 2) return daily_clear.clone();
+            return world_with_badge.clone();
+        }};
+        LambdaOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            if (phase == 0 || phase == 3) {
+                if (roi.x >= 800 && roi.y <= 100) {
+                    return {{"星湾", {1050, 40, 50, 24}, 0.99}, {"络米足迹", {1132, 48, 60, 24}, 0.99}};
+                }
+                return {};
+            }
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) {
+                return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            }
+            if (roi.y >= 80 && roi.y <= 110 && roi.w >= 800) {
+                return {{"今日已走过星球 1圈", {680, 120, 180, 28}, 0.99}};
+            }
+            return {};
+        }};
+        petit::VisionBundle vb;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::FootprintsScheduleConfig scfg{};
+        scfg.trigger_mode = mode;
+        scfg.periodic_interval_minutes = 60;
+        scfg.schedule_time = "09:00";
+        scfg.scope = petit::FootprintsScope::DailyOnly;
+
+        petit::detail::HudFootprintsClaimState state{};
+        state.configure_scheduler(scfg, 0.0);
+        state.epoch_now_fn = [&]() { return epoch_now; };
+        const petit::WallLocalTime start_wall{2026, 12, 23, 8, 56, 0};
+        state.scheduler.anchor_periodic_start(start_wall);
+        const petit::WallLocalTime due_wall{2026, 12, 23, 9, 0, 2};
+
+        // 第 1 次（3602s，星订单请求待办）：返回 order_pending，零 OCR/零点击/零尝试。
+        const auto d1 = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_with_badge.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due_wall);
+        EXPECT_FALSE(d1.triggered);
+        EXPECT_EQ(d1.reason, std::string("order_pending"));
+        EXPECT_TRUE(state.order_deferred);
+        EXPECT_EQ(state.attempts, 0);
+        EXPECT_EQ(ocr_calls, 0);
+        EXPECT_EQ(tb.clicks.size(), 0U);
+
+        // 第 2 次（3614s，pending 节流中）：依旧让路 order_pending，不提前消耗任何状态。
+        epoch_now = 3614.0;
+        mode_gate.retry_until_s = 3618.0;
+        const auto d2 = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_with_badge.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due_wall);
+        EXPECT_FALSE(d2.triggered);
+        EXPECT_EQ(d2.reason, std::string("order_pending"));
+        EXPECT_EQ(state.attempts, 0);
+        EXPECT_EQ(ocr_calls, 0);
+
+        // 星订单查单完成（mark_done(1)）：is_hud_footprints_claim_due 立即返回 true 并成功补领 1 项。
+        mode_gate.mark_done(1);
+        EXPECT_TRUE(petit::detail::is_hud_footprints_claim_due(
+            state, clk.now_s(), due_wall, petit::FootprintsBoundaryKind::PatrolGap));
+        const auto resumed = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_with_badge.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due_wall);
+        EXPECT_TRUE(resumed.triggered);
+        EXPECT_TRUE(resumed.opened);
+        EXPECT_TRUE(resumed.returned_to_hud);
+        EXPECT_EQ(resumed.claimed, 1);
+        EXPECT_FALSE(state.order_deferred);
+        EXPECT_FALSE(state.resume_realtime_after_order);
+        EXPECT_FALSE(petit::detail::is_hud_footprints_claim_due(
+            state, clk.now_s(), due_wall, petit::FootprintsBoundaryKind::PatrolGap));
     }
 }
 
