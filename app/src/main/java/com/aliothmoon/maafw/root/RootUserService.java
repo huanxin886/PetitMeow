@@ -15,6 +15,26 @@ import java.lang.reflect.Method;
 public final class RootUserService {
 
     private static final String TAG = "RootUserService";
+    private static volatile int callerUserId = 0;
+
+    public static int callerUserId() {
+        return callerUserId;
+    }
+
+    /** 本类在 app_process 与业务两个 ClassLoader 里各有一份，[create] 跑在前者，业务代码读的是后者 */
+    public static void setCallerUserId(int userId) {
+        callerUserId = userId;
+    }
+
+    private static void publishCallerUserId(ClassLoader serviceClassLoader, int userId) {
+        try {
+            serviceClassLoader.loadClass(RootUserService.class.getName())
+                    .getMethod("setCallerUserId", int.class)
+                    .invoke(null, userId);
+        } catch (Throwable tr) {
+            Ln.e(TAG + ": publish caller user id failed", tr);
+        }
+    }
 
     private RootUserService() {
     }
@@ -50,6 +70,11 @@ public final class RootUserService {
             Context constructorContext = application != null ? application : packageContext;
             ClassLoader classLoader = constructorContext.getClassLoader();
             Class<?> serviceClass = classLoader.loadClass(parsed.className);
+            callerUserId = userId;
+            ClassLoader serviceClassLoader = serviceClass.getClassLoader();
+            if (serviceClassLoader != null && serviceClassLoader != RootUserService.class.getClassLoader()) {
+                publishCallerUserId(serviceClassLoader, userId);
+            }
             IBinder service = instantiateService(serviceClass, constructorContext);
 
             return new CreatedService(service, parsed.token, parsed.packageName, userId);

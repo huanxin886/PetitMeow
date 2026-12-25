@@ -411,7 +411,7 @@ class AuthObservabilityAndDedupTest {
         override val currentBackend: RemoteBackend? = RemoteBackend.SHIZUKU
         val bindCount = AtomicInteger(0)
 
-        override fun bind() {
+        override fun bind(force: Boolean) {
             bindCount.incrementAndGet()
             // 故意保持 Disconnected 一小会儿（模拟异步绑定尚未切换 Connecting），专门压测 PermissionManager 不重复触发 bind()
         }

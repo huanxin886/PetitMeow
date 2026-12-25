@@ -449,11 +449,11 @@ class FakePrivilegedServicePort(
         _state.value = state
     }
 
-    override val currentBackend: RemoteBackend? = RemoteBackend.SHIZUKU
+    override var currentBackend: RemoteBackend? = RemoteBackend.SHIZUKU
 
     var unbindCount = 0
 
-    override fun bind() = Unit
+    override fun bind(force: Boolean) = Unit
     override fun unbind() {
         unbindCount++
     }

@@ -16,6 +16,7 @@ import com.aliothmoon.maafw.third.Command
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
+import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("BlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi")
 object ActivityUtils {
@@ -109,6 +110,12 @@ object ActivityUtils {
     @Volatile
     private var lastLaunched: Pair<String, Int>? = null
 
+    /** 本进程强停过、之后没再拉起的包 → 停下的时刻（elapsedRealtime） */
+    private val forceStoppedAt = ConcurrentHashMap<String, Long>()
+
+    fun millisSinceForceStop(packageName: String): Long =
+        forceStoppedAt[packageName]?.let { SystemClock.elapsedRealtime() - it } ?: -1L
+
     /**
      * 强杀 [packageName]（可以是 component 全名）；它占着 [displayId] 时等画面停稳并把帧缓冲换成黑帧
      *
@@ -126,6 +133,7 @@ object ActivityUtils {
         }.onFailure {
             Ln.w("forceStop: failed to force-stop $targetPackage", it)
         }.getOrDefault(false)
+        if (stopped) forceStoppedAt[targetPackage] = SystemClock.elapsedRealtime()
         if (stopped && occupiesDisplay) StaleFrameGuard.blankAfterKill(displayId, targetPackage)
         return stopped
     }
@@ -174,6 +182,7 @@ object ActivityUtils {
         return startActivity(intent, displayId).also { started ->
             if (started) {
                 lastLaunched = targetPackage to displayId
+                forceStoppedAt.remove(targetPackage)
                 if (displayId > Display.DEFAULT_DISPLAY) {
                     DisplayPinEnforcer.rememberTargetPackage(targetPackage)
                 }

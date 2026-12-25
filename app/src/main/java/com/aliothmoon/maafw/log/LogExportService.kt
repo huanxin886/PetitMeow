@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.log
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.domain.SECRET_MASK
@@ -34,6 +35,7 @@ import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
 import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -120,33 +122,28 @@ class LogExportService(
     private val devicePropertiesProvider: () -> String? = ::collectSystemProperties,
     /** 可注入的 `petit_agent` 诊断尾日志提供器，默认直连进程级 [AgentDiagTailBus]，导出前统一脱敏并限流 `<= 64 KiB` / 200 行。 */
     private val agentDiagTailProvider: (executionId: String?) -> List<String> = AgentDiagTailBus::snapshotLines,
+    /** 限体积时当前 `maafw.log` 只取末尾这么多，agent 的日志取一半：框架只在任务开始时轮转，长任务可能写出数百 MB */
+    private val logTailBytes: Long = LOG_TAIL_BYTES,
+    /** 打包前刷出待写应用日志 */
+    private val flushAppLog: suspend () -> Unit = {},
+    /** 外置目录不可写时的回退落点，默认内部 cacheDir（provider_paths.xml 已覆盖） */
+    private val fallbackExportDir: () -> File = { File(context.cacheDir, LogExportCollector.EXPORT_DIR_NAME) },
 ) {
 
     /**
-     * 返回 null = 打包失败；没有日志时也保留设备信息快照（保留旧导出行为兼容既有测试）
+     * 返回 null = 打包失败；没有日志时也保留设备信息快照；外置不可写时回退到内部 cacheDir（保留旧导出行为兼容既有测试）
      *
-     * [sizeLimited] = false 不过体积预算，只给存到本机用；7 天窗口照旧
+     * [sizeLimited] = false 不过体积预算也不裁日志，只给存到本机用；7 天窗口照旧
      */
     suspend fun exportZip(sizeLimited: Boolean = true): File? = withContext(MaaDispatchers.IO) {
-        val pi = piLogs()
-        val files = LogExportCollector.collect(roots(), nowProvider(), pi)
-        if (files.isEmpty()) {
-            Timber.w("no log files to export, packing device info only")
-        }
-        runCatching {
-            val dir = File(baseDir(), LogExportCollector.EXPORT_DIR_NAME)
-                .apply { mkdirs() }
-            // 只留最新一份：旧包对用户没用，留着纯占空间
-            dir.listFiles()?.forEach { it.delete() }
-            val zip = File(dir, "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip")
-            writeZip(
-                zip = zip,
-                plan = LogExportCollector.plan(files, pi?.root),
-                secrets = SecretRedaction.redactable(secrets()),
-                limit = if (sizeLimited) maxZipBytes else Long.MAX_VALUE,
-            )
-            zip
-        }.onFailure { Timber.w(it, "export logs failed") }.getOrNull()
+        val prepared = prepareOrNull(sizeLimited) ?: return@withContext null
+        val zipName = suggestedFileName()
+        val primaryDir = File(baseDir(), LogExportCollector.EXPORT_DIR_NAME)
+        val fallbackDir = resolveFallbackDir()
+        cleanupOldExports(primaryDir)
+        fallbackDir?.let(::cleanupOldExports)
+        writeZipToDir(primaryDir, zipName, prepared)
+            ?: fallbackDir?.let { writeZipToDir(it, zipName, prepared) }
     }
 
     /**
@@ -161,7 +158,8 @@ class LogExportService(
         includeEvidence: Boolean = true,
         includeFrameworkLogs: Boolean = true,
     ): File? = withContext(MaaDispatchers.IO) {
-        runCatching {
+        try {
+            flushAppLog()
             val nowMs = nowProvider()
             val dynamicSecrets = SecretRedaction.redactable(secrets())
             val resolved = resolveBundleContext(scope, nowMs)
@@ -199,31 +197,57 @@ class LogExportService(
             val progressJson = DiagnosticExportFormatter.encodeProgressJson(resolved.snapshot)
             val configJson = DiagnosticExportFormatter.encodeConfigJson(redactedConfig)
 
-            val dir = File(baseDir(), LogExportCollector.EXPORT_DIR_NAME)
-                .apply { mkdirs() }
-            val zip = File(dir, "petit_diag_${scope.label}_${STAMP.format(Date(nowMs))}.zip")
-
-            writeUnifiedZip(
-                zip = zip,
-                scope = scope,
-                nowMs = nowMs,
-                snapshot = resolved.snapshot,
-                eventsCount = resolved.events.size,
-                health = resolved.health,
-                summaryText = summaryText,
-                eventsJsonl = eventsJsonl,
-                progressJson = progressJson,
-                displayJson = displayJsonText,
-                configJson = configJson,
-                omittedConfigKeys = redactedConfig.omittedKeyCount,
-                dynamicSecrets = dynamicSecrets,
-                includeEvidence = includeEvidence,
-                includeFrameworkLogs = includeFrameworkLogs,
-                initialMissing = missingFiles,
-            )
-            pruneOldDiagnosticBundles(dir, keepNewestFile = zip, maxKeep = MAX_DIAGNOSTIC_BUNDLES)
-            zip
-        }.onFailure { Timber.w(it, "export diagnostic bundle failed: scope=%s", scope.label) }.getOrNull()
+            val zipName = "petit_diag_${scope.label}_${STAMP.format(Date(nowMs))}.zip"
+            val candidateDirs = buildList {
+                add(File(baseDir(), LogExportCollector.EXPORT_DIR_NAME))
+                resolveFallbackDir()?.let(::add)
+            }
+            for (dir in candidateDirs) {
+                val created = runCatching {
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        error("export dir unavailable: ${dir.absolutePath}")
+                    }
+                    if (!dir.isDirectory) {
+                        error("export dir is not a directory: ${dir.absolutePath}")
+                    }
+                    val zip = File(dir, zipName)
+                    try {
+                        writeUnifiedZip(
+                            zip = zip,
+                            scope = scope,
+                            nowMs = nowMs,
+                            snapshot = resolved.snapshot,
+                            eventsCount = resolved.events.size,
+                            health = resolved.health,
+                            summaryText = summaryText,
+                            eventsJsonl = eventsJsonl,
+                            progressJson = progressJson,
+                            displayJson = displayJsonText,
+                            configJson = configJson,
+                            omittedConfigKeys = redactedConfig.omittedKeyCount,
+                            dynamicSecrets = dynamicSecrets,
+                            includeEvidence = includeEvidence,
+                            includeFrameworkLogs = includeFrameworkLogs,
+                            initialMissing = missingFiles.toList(),
+                        )
+                    } catch (e: Exception) {
+                        runCatching { zip.delete() }
+                        throw e
+                    }
+                    pruneOldDiagnosticBundles(dir, keepNewestFile = zip, maxKeep = MAX_DIAGNOSTIC_BUNDLES)
+                    zip
+                }.onFailure {
+                    Timber.w(it, "export diagnostic bundle failed in %s: scope=%s", dir.absolutePath, scope.label)
+                }.getOrNull()
+                if (created != null) return@withContext created
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "export diagnostic bundle failed: scope=%s", scope.label)
+            null
+        }
     }
 
     /**
@@ -261,17 +285,35 @@ class LogExportService(
     suspend fun shareIntent(): Intent? = shareDiagnosticIntent(resolveDefaultScope())
 
     suspend fun shareDiagnosticIntent(scope: DiagnosticExportScope): Intent? =
-        exportDiagnosticBundle(scope)?.let(::createShareIntent)
+        exportDiagnosticBundle(scope)?.let(::createShareIntentSafe)
 
     /** 真实 UI SAF 导出入口默认走统一诊断导出包；成功返回显示名 */
     suspend fun exportTo(target: Uri): String? = exportDiagnosticTo(target, resolveDefaultScope())
 
+    /** 写进用户经 SAF 选的位置；成功返回显示名。外置与内部缓存皆不可写时直写目标流，写失败时清理半截文件 */
+    suspend fun exportTo(target: Uri, sizeLimited: Boolean): String? = withContext(MaaDispatchers.IO) {
+        val zip = exportZip(sizeLimited)
+        if (zip != null) {
+            return@withContext exportFileToUri(zip, target)
+        }
+        val prepared = prepareOrNull(sizeLimited) ?: return@withContext null
+        val fallbackName = suggestedFileName()
+        runCatching {
+            context.contentResolver.openOutputStream(target)?.use { out ->
+                writeZipToStream(out, prepared.plan, prepared.secrets, prepared.limit)
+            } ?: return@runCatching null
+            context.contentResolver.displayName(target) ?: fallbackName
+        }.onFailure { error ->
+            Timber.w(error, "direct write to export target failed: %s", target)
+            deletePartial(target)
+        }.getOrNull()
+    }
+
     suspend fun exportDiagnosticTo(target: Uri, scope: DiagnosticExportScope): String? =
         exportFileToUri(exportDiagnosticBundle(scope), target)
 
-    /** 跳过体积预算保存全部 7 天日志到用户经 SAF 选的位置；写完立即删除内部临时 zip */
-    suspend fun exportFullLogsTo(target: Uri): String? =
-        exportFileToUri(exportZip(sizeLimited = false), target)
+    /** 跳过体积预算保存全部 7 天日志到用户经 SAF 选的位置；写完立即删除内部临时 zip，两处落盘皆不可用时直写 SAF 流 */
+    suspend fun exportFullLogsTo(target: Uri): String? = exportTo(target, sizeLimited = false)
 
     fun suggestedFileName(): String = "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip"
 
@@ -285,12 +327,93 @@ class LogExportService(
                 archive.inputStream().use { it.copyTo(out) }
             } ?: return@runCatching null
             context.contentResolver.displayName(target) ?: archive.name
-        }.onFailure { Timber.w(it, "write to export target failed: %s", target) }
-            .also {
-                // 已经写到用户选的位置，内部这份没用了；不限体积的包可能上百 MB，别留着占空间
-                archive.delete()
-            }
+        }.onFailure {
+            Timber.w(it, "write to export target failed: %s", target)
+            deletePartial(target)
+        }.also {
+            // 已经写到用户选的位置，内部这份没用了；不限体积的包可能上百 MB，别留着占空间
+            archive.delete()
+        }.getOrNull()
+    }
+
+    /** 半截包打不开，留着会被当成导出成功 */
+    private fun deletePartial(target: Uri) {
+        runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
+            .onFailure { Timber.w(it, "delete partial export failed: %s", target) }
+    }
+
+    private fun createShareIntentSafe(zip: File): Intent? =
+        runCatching { createShareIntent(zip) }
+            .onFailure { Timber.w(it, "create share intent failed: %s", zip.absolutePath) }
             .getOrNull()
+
+    private class PreparedExport(
+        val plan: LogExportCollector.Plan,
+        val secrets: List<String>,
+        val limit: Long,
+    )
+
+    private suspend fun prepareOrNull(sizeLimited: Boolean): PreparedExport? = try {
+        prepareExport(sizeLimited)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.w(e, "prepare log export failed")
+        null
+    }
+
+    private suspend fun prepareExport(sizeLimited: Boolean): PreparedExport {
+        flushAppLog()
+        val pi = piLogs()
+        val files = LogExportCollector.collect(roots(), nowProvider(), pi)
+        if (files.isEmpty()) {
+            Timber.w("no log files to export, packing device info only")
+        }
+        return PreparedExport(
+            plan = LogExportCollector.plan(files, pi?.root),
+            secrets = SecretRedaction.redactable(secrets()),
+            limit = if (sizeLimited) maxZipBytes else Long.MAX_VALUE,
+        )
+    }
+
+    private fun resolveFallbackDir(): File? =
+        runCatching { fallbackExportDir() }
+            .onFailure { Timber.w(it, "resolve fallback export dir failed") }
+            .getOrNull()
+
+    private fun cleanupOldExports(dir: File) {
+        // 只留最新一份旧式日志包：旧包对用户没用，留着纯占空间，同时保留诊断包独立清理策略
+        runCatching {
+            dir.listFiles { file ->
+                file.isFile && file.name.startsWith("maafw_logs_") && file.name.endsWith(".zip")
+            }?.forEach { it.delete() }
+        }
+    }
+
+    private fun writeZipToDir(dir: File, zipName: String, prepared: PreparedExport): File? {
+        return try {
+            if (!dir.exists() && !dir.mkdirs()) {
+                Timber.w("export dir unavailable: %s", dir.absolutePath)
+                return null
+            }
+            if (!dir.isDirectory) {
+                Timber.w("export dir is not a directory: %s", dir.absolutePath)
+                return null
+            }
+            val zip = File(dir, zipName)
+            try {
+                FileOutputStream(zip).use { out ->
+                    writeZipToStream(out, prepared.plan, prepared.secrets, prepared.limit)
+                }
+                zip
+            } catch (e: Exception) {
+                runCatching { zip.delete() }
+                throw e
+            }
+        } catch (e: Exception) {
+            Timber.w(e, "export logs failed in %s", dir.absolutePath)
+            null
+        }
     }
 
     private data class ResolvedBundleContext(
@@ -853,11 +976,16 @@ class LogExportService(
         }
     }
 
-    private fun writeZip(zip: File, plan: LogExportCollector.Plan, secrets: List<String>, limit: Long) {
+    private fun writeZipToStream(
+        targetOut: OutputStream,
+        plan: LogExportCollector.Plan,
+        secrets: List<String>,
+        limit: Long,
+    ) {
         val base = baseDir()
         val includeDebugArtifacts = debugMode()
         // 量的是压缩后的字节
-        val counter = CountingOutputStream(BufferedOutputStream(FileOutputStream(zip)))
+        val counter = CountingOutputStream(BufferedOutputStream(targetOut))
         ZipOutputStream(counter).use { out ->
             if (includeDebugArtifacts) appendDeviceProperties(out, secrets)
             appendDeviceInfo(out, secrets)
@@ -866,40 +994,45 @@ class LogExportService(
             var packedCount = 0
             var packedRawBytes = 0L
             val ratio = CompressionRatio()
-            fun append(file: File) {
-                // 正写着的 maafw.log 拷完会变长，原始大小取拷之前的
-                val length = file.length()
-                val before = counter.count
-                if (appendLogFile(out, file, base, secrets, skipped)) {
-                    packedCount++
-                    packedRawBytes += length
-                    val category = categorizeExportFile(file.relativeTo(base).invariantSeparatorsPath, file.extension)
-                    categoryCounts[category] = (categoryCounts[category] ?: 0) + 1
-                    if (isText(file)) {
-                        ratio.record(length, counter.count - before)
+            val packed = HashSet<File>()
+            val trimmed = limit != Long.MAX_VALUE
+
+            fun pack(files: List<File>, upTo: Long, tailBytes: Long, dropEvents: Boolean = false): List<File> =
+                files.filter { file ->
+                    if (file in packed) return@filter false
+                    val tail = if (trimmed && isText(file)) tailBytes else Long.MAX_VALUE
+                    // 写进去就退不出来，只能先估：文本按已写的压缩比，截图和 .gz 压不动按原大小
+                    val estimate = if (isText(file)) ratio.estimate(minOf(file.length(), tail)) else file.length()
+                    if (counter.count + estimate > upTo) return@filter false
+                    packed += file
+                    val length = file.length()
+                    val noEvents = trimmed && dropEvents && file.name == MAAFW_LOG_NAME
+                    val entry = appendLogFile(out, file, base, secrets, skipped, tail, noEvents)
+                    if (entry != null) {
+                        packedCount++
+                        packedRawBytes += length
+                        val category = categorizeExportFile(file.relativeTo(base).invariantSeparatorsPath, file.extension)
+                        categoryCounts[category] = (categoryCounts[category] ?: 0) + 1
+                        if (isText(file) && entry.size >= 0L && entry.compressedSize >= 0L) {
+                            ratio.record(entry.size, entry.compressedSize)
+                        }
                     }
+                    entry != null
                 }
-            }
-            plan.required.forEach(::append)
-            // 错图是失败现场，先拿剩下预算的一半；另一半留给别的目录
-            val errorShotLimit = if (limit == Long.MAX_VALUE) {
+
+            fun half(): Long = if (limit == Long.MAX_VALUE) {
                 Long.MAX_VALUE
             } else {
                 counter.count + (limit - counter.count).coerceAtLeast(0L) / 2
             }
-            val packed = HashSet<File>()
-            for (file in plan.errorShots) {
-                if (counter.count + file.length() > errorShotLimit) break
-                append(file)
-                packed += file
-            }
-            // 写进去就退不出来，只能先估：文本按已写的压缩比，截图和 .gz 压不动按原大小
-            val dropped = mutableListOf<File>()
-            for (file in plan.optional) {
-                if (file in packed) continue
-                val estimate = if (isText(file)) ratio.estimate(file.length()) else file.length()
-                if (counter.count + estimate > limit) dropped += file else append(file)
-            }
+
+            // 框架把每条事件同时写进外壳与各 agent 的 maafw.log，后者九成是它；外壳那份进了包才能去
+            val hasShellLog = pack(plan.required, Long.MAX_VALUE, logTailBytes).any { it.name == MAAFW_LOG_NAME }
+            pack(plan.texts, half(), logTailBytes / 2, dropEvents = hasShellLog)
+            pack(plan.shellBackups, half(), logTailBytes)
+            pack(plan.errorShots, half(), logTailBytes)
+            pack(plan.optional, limit, logTailBytes / 2, dropEvents = hasShellLog)
+            val dropped = plan.optional.filterNot { it in packed }
             if (dropped.isNotEmpty()) {
                 Timber.i("export size budget reached, dropped %d older files", dropped.size)
                 dropped.forEach { skipped += "${it.relativeTo(base).invariantSeparatorsPath}: $OVER_BUDGET" }
@@ -924,57 +1057,99 @@ class LogExportService(
         }
     }
 
-    /** 提权进程写的文件可能对 App 不可读，逐个跳过，不拖垮整包；返回是否写进去了 */
+    /** 提权进程写的文件可能对 App 不可读，逐个跳过，不拖垮整包；返回 null 就是没写进去 */
     private fun appendLogFile(
         out: ZipOutputStream,
         file: File,
         base: File,
         secrets: List<String>,
         skipped: MutableList<String>,
-    ): Boolean {
+        tailBytes: Long,
+        dropEvents: Boolean,
+    ): ZipEntry? {
         val name = file.relativeTo(base).invariantSeparatorsPath
         return try {
             when {
                 // 无论 secrets 是否为空，.log.gz 均强制解压走 UnifiedRedactor + SecretRedaction 脱敏，严禁原样直拷绕过脱敏
                 GzipLogSupport.isGzippedLog(file) -> {
-                    GzipLogSupport.writeRedactedGzipEntry(file, name.removeSuffix(".gz"), out, secrets)
+                    val entryName = name.removeSuffix(".gz")
+                    GzipLogSupport.writeRedactedGzipEntry(file, entryName, out, secrets)
+                    ZipEntry(entryName).apply { time = file.lastModified() }
                 }
                 else -> {
-                    file.inputStream().use { input ->
-                        val entry = ZipEntry(name).apply { time = file.lastModified() }
+                    val entry = ZipEntry(name).apply { time = file.lastModified() }
+                    val cut = if (isText(file) && tailBytes < Long.MAX_VALUE) {
+                        (file.length() - tailBytes).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    openForExport(file, cut).use { input ->
                         out.putNextEntry(entry)
                         if (isText(file)) {
-                            copyRedacted(input, out, secrets)
+                            val events = copyRedacted(input, out, secrets, dropEvents)
+                            if (events > 0) skipped += "$name: $events event lines $DUPLICATE_EVENTS"
                         } else {
                             input.copyTo(out, BUFFER_SIZE)
                         }
                         out.closeEntry()
                     }
+                    if (cut > 0L) skipped += "$name: first $cut bytes $CUT_HEAD"
+                    entry
                 }
             }
-            true
         } catch (e: IOException) {
             Timber.w(e, "Skip unreadable log file: %s", name)
             skipped += "$name: ${e.message ?: e::class.java.simpleName}"
             runCatching { out.closeEntry() }
-            false
+            null
+        }
+    }
+
+    /** [cut] 之后从下一个整行读起，避免截断在半行 UTF-8 字符中间 */
+    private fun openForExport(file: File, cut: Long): InputStream {
+        val raw = file.inputStream()
+        if (cut <= 0L) return raw
+        return try {
+            raw.channel.position(cut)
+            raw.buffered(BUFFER_SIZE).also { input ->
+                do {
+                    val byte = input.read()
+                } while (byte != -1 && byte != '\n'.code)
+            }
+        } catch (e: IOException) {
+            raw.close()
+            throw e
         }
     }
 
     private fun isText(file: File): Boolean = file.extension.lowercase() in TEXT_EXTENSIONS
 
-    /** 逐行经 [UnifiedRedactor] + 动态密钥脱敏，writer 只 flush 不 close（close 会关闭整个 zip 流） */
-    private fun copyRedacted(input: InputStream, out: ZipOutputStream, secrets: List<String>) {
+    /**
+     * 逐行经 [UnifiedRedactor] + 动态密钥脱敏，writer 只 flush 不 close（close 会关闭整个 zip 流）
+     *
+     * 返回去掉的重复事件行数
+     */
+    private fun copyRedacted(
+        input: InputStream,
+        out: ZipOutputStream,
+        secrets: List<String>,
+        dropEvents: Boolean = false,
+    ): Int {
         val writer = out.bufferedWriter(Charsets.UTF_8)
-        if (secrets.isNotEmpty()) {
+        if (secrets.isNotEmpty() || dropEvents) {
+            var events = 0
             input.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                if (dropEvents && EVENT_MARK in line) {
+                    events++
+                    return@forEachLine
+                }
                 writer.write(redactLocalText(line, secrets))
                 writer.write("\n")
             }
             writer.flush()
-            return
+            return events
         }
-        // secrets 为空时保留原始行尾换行语义，避免给无换行短文本额外追加 LF 破坏既有快照比对
+        // secrets 为空且不丢事件时保留原始行尾换行语义，避免给无换行短文本额外追加 LF 破坏既有快照比对
         val reader = input.bufferedReader(Charsets.UTF_8)
         val lineBuf = StringBuilder()
         var ch = reader.read()
@@ -998,6 +1173,7 @@ class LogExportService(
             writer.write(redactLocalText(lineBuf.toString(), secrets))
         }
         writer.flush()
+        return 0
     }
 
     /** 取不到就跳过：少一份设备属性不该让整个导出失败；内容强制经 [UnifiedRedactor] 脱敏 */
@@ -1099,6 +1275,12 @@ class LogExportService(
         private const val MAX_PRIVILEGED_DEATH_FILES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_LIMIT
         private const val MAX_PRIVILEGED_DEATH_FILE_BYTES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_MAX_BYTES
         const val OVER_BUDGET = "over export size budget"
+        const val DUPLICATE_EVENTS = "left out, duplicates of the shell maafw.log"
+        const val CUT_HEAD = "left out, only the tail is packed"
+        const val LOG_TAIL_BYTES = 128L * 1024 * 1024
+        /** 框架 `EventDispatcher` 每条事件日志的标记 */
+        const val EVENT_MARK = "!!!OnEventNotify!!!"
+        const val MAAFW_LOG_NAME = "maafw.log"
         const val MIN_RATIO_SAMPLE_BYTES = 64L * 1024
 
         /** 还没写过大文本日志时的保守估计；maafw.log 实测压到 5% 上下 */

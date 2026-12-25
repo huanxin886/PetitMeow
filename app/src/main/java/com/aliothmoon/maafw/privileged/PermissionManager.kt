@@ -631,7 +631,7 @@ class PermissionManager internal constructor(
             return ServiceBindResult.AuthRejected(backend)
         }
         return runCatching {
-            val dispatched = dispatchBindOnce(backend = backend, reason = "manual_bind")
+            val dispatched = dispatchBindOnce(backend = backend, reason = "manual_bind", force = true)
             if (!dispatched && serviceState.value == PrivilegedServiceState.Connected) {
                 return ServiceBindResult.AlreadyConnected
             }
@@ -666,6 +666,7 @@ class PermissionManager internal constructor(
         backend: RemoteBackend,
         reason: String,
         attemptId: String? = null,
+        force: Boolean = false,
     ): Boolean {
         if (backend == RemoteBackend.ACCESSIBILITY) return false
 
@@ -717,7 +718,7 @@ class PermissionManager internal constructor(
             critical = true,
         )
         return try {
-            servicePort.bind()
+            servicePort.bind(force = force)
             true
         } catch (e: Throwable) {
             resetBindDispatchGuard()

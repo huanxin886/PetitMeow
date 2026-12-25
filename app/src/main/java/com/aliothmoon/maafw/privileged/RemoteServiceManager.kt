@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -69,6 +70,10 @@ object RemoteServiceManager : PrivilegedServicePort {
 
     // 纯兜底：连接器自带超时先行归因，此处按其最坏时长再放余量
     private const val CONNECT_TIMEOUT_GRACE_MS = 2_000L
+
+    /** 连上后这么快就死算「起来就崩」，连续 [MAX_QUICK_DEATHS] 次停止自动重连 */
+    private const val QUICK_DEATH_MS = 10_000L
+    private const val MAX_QUICK_DEATHS = 3
 
     // 调用方默认等待须晚于兜底：先于连接器超时就只剩裸超时，launcher 日志尾部等根因全被截胡
     private const val CALLER_WAIT_MARGIN_MS = 1_000L
@@ -169,6 +174,7 @@ object RemoteServiceManager : PrivilegedServicePort {
                 currentDeathRecipient = recipient
                 service = RemoteService.Stub.asInterface(binder)
                 _state.value = ServiceState.Connected(service)
+                connectedAtMs = SystemClock.elapsedRealtime()
                 ServiceBootLogger.event("BINDER_CONNECTED", "backend=$backend linkToDeath ok")
                 ServiceBootLogger.record(
                     source = "service_bind",
@@ -202,6 +208,7 @@ object RemoteServiceManager : PrivilegedServicePort {
                 clearCurrentBinderLocked()
                 boundBackend = null
                 if (wasConnected) {
+                    noteDeathLocked(backend)
                     ServiceBootLogger.event("STATE_DIED")
                     ServiceBootLogger.record(
                         source = "service_bind",
@@ -267,6 +274,15 @@ object RemoteServiceManager : PrivilegedServicePort {
         LogcatServiceManager.initialize(context)
     }
 
+    /** 谁发起的连接，排查反复重连 */
+    private fun bindCaller(): String = Throwable().stackTrace
+        .firstOrNull {
+            it.className.substringBefore('$') != RemoteServiceManager::class.java.name &&
+                !it.className.startsWith("kotlin")
+        }
+        ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+        ?: "?"
+
     private fun onBinderDied(recipient: BindingDeathRecipient) {
         val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
         synchronized(lock) {
@@ -284,6 +300,7 @@ object RemoteServiceManager : PrivilegedServicePort {
                 _state.value = ServiceState.Disconnected
                 return
             }
+            noteDeathLocked(prevBackend)
             Timber.w("RemoteService binder died")
             ServiceBootLogger.event("STATE_DIED")
             ServiceBootLogger.record(
@@ -303,6 +320,15 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
     }
 
+    private var connectedAtMs = 0L
+    private var quickDeaths = 0
+    private var quickDeathBackend: RemoteBackend? = null
+
+    private fun noteDeathLocked(backend: RemoteBackend?) {
+        quickDeaths = if (SystemClock.elapsedRealtime() - connectedAtMs < QUICK_DEATH_MS) quickDeaths + 1 else 0
+        quickDeathBackend = backend
+    }
+
     private fun clearCurrentBinderLocked() {
         val binder = currentBinder.getAndSet(null)
         val recipient = currentDeathRecipient
@@ -316,7 +342,8 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
     }
 
-    override fun bind() {
+    /** [force] 为用户手动重连：清掉「起来就崩」的计数再试 */
+    override fun bind(force: Boolean) {
         if (AppShutdownCoordinator.isShuttingDown) {
             ServiceBootLogger.event("BIND_SKIP_SHUTTING_DOWN")
             Timber.i("Skipping RemoteService bind because app is shutting down")
@@ -329,26 +356,45 @@ object RemoteServiceManager : PrivilegedServicePort {
             unbind()
             return
         }
+        synchronized(lock) {
+            // 熔断只针对出事的那个后端，换了后端或手动重连重新计数
+            if (force || backend != quickDeathBackend) {
+                quickDeaths = 0
+            } else if (quickDeaths >= MAX_QUICK_DEATHS) {
+                ServiceBootLogger.event("BIND_REFUSED", "quickDeaths=$quickDeaths caller=${bindCaller()}")
+                Timber.e("Elevated service died right after connecting %d times, auto reconnect stopped", quickDeaths)
+                _state.value = ServiceState.Error(
+                    IllegalStateException("elevated service exited right after connecting $quickDeaths times in a row"),
+                )
+                return
+            }
+        }
         val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
         if (!access.isGranted(backend)) {
-            val exception = RemoteAccessException(backend, access.failureOf(backend))
-            ServiceBootLogger.event("BIND_DENIED", "backend=$backend ${exception.failure}")
-            ServiceBootLogger.record(
-                source = "service_bind",
-                stage = "service_bind",
-                event = "bind_denied",
-                attemptId = activeAttemptId,
-                outcome = "FAILED",
-                errorCode = AuthAndPiErrorCodes.SERVICE_BIND_DENIED,
-                evidence = mapOf(
-                    "backend" to backend.name,
-                    "failure" to exception.failure.name,
-                ),
-                critical = true,
-            )
-            Timber.w(exception)
             synchronized(lock) {
-                boundBackend = null
+                // Shizuku 只负责拉起，运行中的服务有自己的 binder 和死亡监听；Shizuku 停摆时保持已有连接不断开
+                if (backend == RemoteBackend.SHIZUKU && !access.shizukuAvailable &&
+                    boundBackend == backend && _state.value is ServiceState.Connected &&
+                    currentBinder.get()?.isBinderAlive == true
+                ) return
+                val exception = RemoteAccessException(backend, access.failureOf(backend))
+                ServiceBootLogger.event("BIND_DENIED", "backend=$backend ${exception.failure}")
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "bind_denied",
+                    attemptId = activeAttemptId,
+                    outcome = "FAILED",
+                    errorCode = AuthAndPiErrorCodes.SERVICE_BIND_DENIED,
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "failure" to exception.failure.name,
+                    ),
+                    critical = true,
+                )
+                Timber.w(exception)
+                // 已起的进程不收掉就成了孤儿，之后的死亡还会回写状态
+                unbindLocked()
                 _state.value = ServiceState.Error(exception)
             }
             return
@@ -371,10 +417,10 @@ object RemoteServiceManager : PrivilegedServicePort {
                 return
             }
             // Shizuku / su 重启不影响已经拉起的进程；授权一恢复就重绑会把在跑的那一轮打断。
-            // 身份变了（adb 起的 Shizuku 换成 root 起的）才重起，旧进程的权限不对
+            // 身份变了（adb 起的 Shizuku 换成 root 起的）才重起，旧进程的权限不对；Shizuku 停摆导致 identity 为 null 时保持原连接
             if (_state.value is ServiceState.Connected && boundBackend == backend &&
                 currentBinder.get()?.isBinderAlive == true &&
-                identity != null && identity == boundIdentity
+                (identity == null || identity == boundIdentity)
             ) {
                 ServiceBootLogger.event("BIND_SKIP", "already connected backend=$backend role=$identityRole")
                 ServiceBootLogger.record(
@@ -401,7 +447,7 @@ object RemoteServiceManager : PrivilegedServicePort {
             boundBackend = backend
             boundIdentity = identity
             attempt = connectAttempt.incrementAndGet()
-            ServiceBootLogger.event("BIND", "backend=$backend attempt=$attempt role=$identityRole")
+            ServiceBootLogger.event("BIND", "backend=$backend attempt=$attempt role=$identityRole caller=${bindCaller()}")
             ServiceBootLogger.record(
                 source = "service_bind",
                 stage = "service_bind",
@@ -584,12 +630,13 @@ object RemoteServiceManager : PrivilegedServicePort {
             timeoutMs ?: defaultWaitMs(boundBackend ?: RemoteAccessCoordinator.configuredBackend())
         return try {
             withTimeout(waitMs) {
-                _state.first { it is ServiceState.Connected || it is ServiceState.Error }
+                // 连接中进程就死了会落到 Disconnected，不能干等到超时
+                _state.first { it !is ServiceState.Connecting }
                     .let { currentState ->
                         when (currentState) {
                             is ServiceState.Connected -> currentState.service
                             is ServiceState.Error -> throw currentState.exception
-                            else -> error("Unexpected state: $currentState")
+                            else -> throw IllegalStateException("elevated service exited while connecting: $currentState")
                         }
                     }
             }

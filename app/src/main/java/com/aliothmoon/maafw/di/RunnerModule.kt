@@ -138,6 +138,7 @@ val runnerModule = module {
             saveOnError = settings.saveOnError::value,
             scope = scope,
             servicePort = get(),
+            accessPort = get(),
             textInputSink = { get<AccessibilityTextInputSink>() },
             packageName = context.packageName,
             appUid = context.applicationInfo.uid,

@@ -7,9 +7,21 @@ import android.provider.Settings
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.util.userIdOf
+import java.util.concurrent.atomic.AtomicBoolean
 
 object PermissionGrantHelper {
     private const val TAG = "PermissionGrantHelper"
+    private val phantomKillerDisabled = AtomicBoolean(false)
+
+    internal var sdkInt: () -> Int = { Build.VERSION.SDK_INT }
+
+    internal val isPhantomKillerDisabled: Boolean
+        get() = phantomKillerDisabled.get()
+
+    internal fun resetForTest() {
+        phantomKillerDisabled.set(false)
+        sdkInt = { Build.VERSION.SDK_INT }
+    }
     private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
     private const val RESTRICTED_SETTINGS_OP_NAME = "ACCESS_RESTRICTED_SETTINGS"
     private const val WRITE_SECURE_SETTINGS_PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
@@ -309,7 +321,7 @@ object PermissionGrantHelper {
         grantBackgroundUnrestricted(
             packageName = packageName,
             uid = uid,
-            sdkInt = Build.VERSION.SDK_INT,
+            sdkInt = sdkInt(),
             allowBgOps = { pkg, targetUid ->
                 allow(pkg, targetUid, AppOps.RUN_IN_BACKGROUND, AppOps.RUN_ANY_IN_BACKGROUND)
             },
@@ -319,8 +331,8 @@ object PermissionGrantHelper {
 
     /**
      * 放开后台运行限制（纯 JVM 可测）：
-     * 严格校验每条 `am` shell 命令退出码，任意退出码非 0 或 AppOps 未放行时不再输出假成功日志，
-     * 并如实返回 `false` 暴露受限权限（如 uid=2000 缺 `set-bg-restriction-level`）。
+     * 合并 `am` 命令为单次 shell 调用以减少 fork/exec 开销（最多串行两条 5s shell < 15s 判卡），
+     * 同时用子命令状态累加校验每条命令退出码，任意退出码非 0 或 AppOps 未放行时不输出假成功日志并如实返回 `false`。
      */
     internal fun grantBackgroundUnrestricted(
         packageName: String,
@@ -336,30 +348,26 @@ object PermissionGrantHelper {
         }
         val opsAllowed = allowBgOps(packageName, uid)
         return try {
-            val failedCommands = mutableListOf<String>()
-            fun runChecked(label: String, command: String) {
-                val exitCode = shellExec(command)
-                if (exitCode != 0) {
-                    failedCommands += "$label(exit=$exitCode)"
+            // 合并单次 shell 并汇总每条子命令退出码（rc 非 0 即整体非 0，不掩盖前序命令失败）
+            val cmds = buildString {
+                append("rc=0; ")
+                append("am set-standby-bucket ").append(packageName).append(" active || rc=1; ")
+                append("am set-inactive ").append(packageName).append(" false || rc=1")
+                if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    append("; am set-bg-restriction-level ").append(packageName).append(" unrestricted || rc=1")
                 }
+                append("; exit \$rc")
             }
-            runChecked("set-standby-bucket", "am set-standby-bucket $packageName active")
-            runChecked("set-inactive", "am set-inactive $packageName false")
-
-            // set-bg-restriction-level 仅 Android 14+ 可用
-            if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                runChecked("set-bg-restriction-level", "am set-bg-restriction-level $packageName unrestricted")
-            }
-
+            val exitCode = shellExec(cmds)
             val phantomOk = disablePhantom()
-            val shellAllOk = failedCommands.isEmpty()
+            val shellAllOk = exitCode == 0
             val granted = opsAllowed && shellAllOk
             if (granted && phantomOk) {
                 Ln.i("$TAG: Background unrestricted for $packageName")
             } else {
                 Ln.w(
                     "$TAG: Background unrestricted incomplete for $packageName: " +
-                        "opsAllowed=$opsAllowed, phantomOk=$phantomOk, failedShell=$failedCommands",
+                        "opsAllowed=$opsAllowed, phantomOk=$phantomOk, exitCode=$exitCode",
                 )
             }
             granted
@@ -385,11 +393,11 @@ object PermissionGrantHelper {
             .all { it }
 
     /**
-     * 禁用 Android 12+ 的 Phantom Process Killer
+     * 禁用 Android 12+ 的 Phantom Process Killer（进程内幂等防重，失败后复位以便下次重试）
      */
     fun disablePhantomProcessKiller(): Boolean =
         disablePhantomProcessKiller(
-            sdkInt = Build.VERSION.SDK_INT,
+            sdkInt = sdkInt(),
             shellExec = RemoteUtils::shellExec,
         )
 
@@ -400,28 +408,24 @@ object PermissionGrantHelper {
         if (sdkInt < Build.VERSION_CODES.S) {
             return true
         }
+        if (!phantomKillerDisabled.compareAndSet(false, true)) return true
         return try {
-            val failed = mutableListOf<String>()
-            fun runChecked(label: String, command: String) {
-                val exitCode = shellExec(command)
-                if (exitCode != 0) {
-                    failed += "$label(exit=$exitCode)"
-                }
+            val exitCode = shellExec(
+                "rc=0; " +
+                    "device_config put activity_manager max_phantom_processes 2147483647 || rc=1; " +
+                    "settings put global settings_config_disable_monitor_phantom_procs true || rc=1; " +
+                    "settings put global phantom_process_killer_enable false || rc=1; " +
+                    "exit \$rc",
+            )
+            if (exitCode != 0) {
+                phantomKillerDisabled.set(false)
+                Ln.w("$TAG: Disable phantom process killer failed ($exitCode), retry next grant")
+                return false
             }
-            // Android 12L & 13+
-            runChecked("max_phantom_processes", "device_config put activity_manager max_phantom_processes 2147483647")
-            // Android 12 Beta
-            runChecked("disable_monitor_phantom_procs", "settings put global settings_config_disable_monitor_phantom_procs true")
-            // Android 11+
-            runChecked("phantom_process_killer_enable", "settings put global phantom_process_killer_enable false")
-            if (failed.isEmpty()) {
-                Ln.i("$TAG: Phantom process killer disabled")
-                true
-            } else {
-                Ln.w("$TAG: Phantom process killer disable incomplete: failed=$failed")
-                false
-            }
+            Ln.i("$TAG: Phantom process killer disabled")
+            true
         } catch (e: Exception) {
+            phantomKillerDisabled.set(false)
             Ln.e("$TAG: Failed to disable phantom process killer: $e")
             false
         }

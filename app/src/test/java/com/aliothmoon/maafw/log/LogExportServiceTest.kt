@@ -1,11 +1,18 @@
 package com.aliothmoon.maafw.log
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.RunnerEvent
@@ -35,25 +42,33 @@ import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.util.Random
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import kotlin.io.path.createTempDirectory
 
 class LogExportServiceTest {
 
     private lateinit var base: File
+    private lateinit var cacheExportDir: File
 
     @Before
     fun setUp() {
         base = createTempDirectory("log-export-service").toFile()
+        cacheExportDir = createTempDirectory("log-export-cache").toFile()
         mockkObject(MaaDispatchers)
         every { MaaDispatchers.IO } returns Dispatchers.Unconfined
     }
@@ -63,6 +78,7 @@ class LogExportServiceTest {
         AgentDiagTailBus.clear()
         unmockkObject(MaaDispatchers)
         base.deleteRecursively()
+        cacheExportDir.deleteRecursively()
     }
 
     @Test
@@ -752,17 +768,227 @@ class LogExportServiceTest {
             }
         }
 
+    private fun packedText(zip: File, name: String): String? = ZipFile(zip).use { archive ->
+        archive.getEntry(name)?.let { archive.getInputStream(it).readBytes().decodeToString() }
+    }
+
+    private fun frameworkLog(path: String, vararg lines: String) = File(base, path).apply {
+        parentFile!!.mkdirs()
+        writeText(lines.joinToString("\n", postfix = "\n"))
+    }
+
+    private val eventLine =
+        "[2026-12-19 16:10:19.000][INF][EventDispatcher.hpp] !!!OnEventNotify!!! [msg=Node.Recognition.Failed]"
+
+    @Test
+    fun `flushes app log writer before collecting files`() = runTest {
+        var flushed = false
+        val zip = service(
+            flushAppLog = {
+                flushed = true
+                File(base, "log/app.log").apply {
+                    parentFile!!.mkdirs()
+                    writeText("flushed line")
+                }
+            },
+        ).exportZip()
+
+        assertTrue(flushed)
+        assertEquals("flushed line", packedText(zip!!, "log/app.log"))
+    }
+
+    @Test
+    fun `falls back to cache export dir when external export dir is unavailable`() = runTest {
+        // 用同名普通文件占住 export，模拟外置导出目录不可写
+        File(base, LogExportCollector.EXPORT_DIR_NAME).writeText("blocked")
+
+        val zip = service().exportZip()
+
+        assertNotNull(zip)
+        assertEquals(cacheExportDir.canonicalFile, zip!!.parentFile!!.canonicalFile)
+        ZipFile(zip).use { archive ->
+            assertEquals(listOf("device_info.txt"), archive.entries().toList().map { it.name })
+        }
+    }
+
+    @Test
+    fun `streams directly to saf uri when both export directories are unavailable`() = runTest {
+        File(base, LogExportCollector.EXPORT_DIR_NAME).writeText("blocked")
+        val blockedFallback = File(cacheExportDir, "blocked_file").apply { writeText("not a dir") }
+        val output = ByteArrayOutputStream()
+        val uri = mockk<Uri>()
+        val resolver = mockk<ContentResolver> {
+            every { openOutputStream(uri) } returns output
+            every { query(uri, any(), any(), any(), any()) } returns null
+        }
+        val ctx = mockk<Context> {
+            every { contentResolver } returns resolver
+        }
+
+        val name = service(context = ctx, fallbackDir = blockedFallback).exportTo(uri, sizeLimited = true)
+
+        assertNotNull(name)
+        val entries = mutableListOf<String>()
+        ZipInputStream(ByteArrayInputStream(output.toByteArray())).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries += entry.name
+            }
+        }
+        assertEquals(listOf("device_info.txt"), entries)
+    }
+
+    @Test
+    fun `a target that fails halfway is deleted`() = runTest {
+        File(base, "log/app.log").apply { parentFile!!.mkdirs(); writeText("line") }
+        val target = mockk<Uri>()
+        val resolver = mockk<ContentResolver> {
+            every { openOutputStream(target) } returns object : OutputStream() {
+                override fun write(b: Int) = throw IOException("no space left")
+            }
+        }
+        mockkStatic(DocumentsContract::class)
+        try {
+            every { DocumentsContract.deleteDocument(resolver, target) } returns true
+
+            assertNull(service(context = mockk { every { contentResolver } returns resolver }).exportTo(target, sizeLimited = true))
+
+            verify(exactly = 1) { DocumentsContract.deleteDocument(resolver, target) }
+        } finally {
+            unmockkStatic(DocumentsContract::class)
+        }
+    }
+
+    @Test
+    fun `shareIntent returns null when FileProvider throws`() = runTest {
+        val ctx = mockk<Context> {
+            every { packageName } returns "com.example.app"
+        }
+        mockkStatic(FileProvider::class)
+        try {
+            every { FileProvider.getUriForFile(any(), any(), any()) } throws IllegalArgumentException("unmapped path")
+
+            assertNull(service(context = ctx).shareIntent())
+        } finally {
+            unmockkStatic(FileProvider::class)
+        }
+    }
+
+    /** 事件行在外壳与每个 agent 的 maafw.log 里各写一份，限体积时只留外壳那份 */
+    @Test
+    fun `duplicate events are dropped from agent framework logs`() = runTest {
+        frameworkLog("log/maafw.log", eventLine, "shell")
+        frameworkLog("pi/debug/maafw.log", eventLine, "agent custom=secret12", eventLine)
+        frameworkLog("pi/debug/go-service.log", "$eventLine quoted")
+
+        val limited = service(secrets = listOf("secret12"), maxZipBytes = 1_000_000).exportZip()!!
+        assertEquals("$eventLine\nshell\n", packedText(limited, "log/maafw.log"))
+        assertEquals("agent custom=***\n", packedText(limited, "pi/debug/maafw.log"))
+        assertEquals("$eventLine quoted\n", packedText(limited, "pi/debug/go-service.log"))
+        assertEquals(
+            "pi/debug/maafw.log: 2 event lines left out, duplicates of the shell maafw.log",
+            packedText(limited, "export_skipped.txt"),
+        )
+
+        val full = service(maxZipBytes = 1_000_000).exportZip(sizeLimited = false)!!
+        assertEquals("$eventLine\nagent custom=secret12\n$eventLine\n", packedText(full, "pi/debug/maafw.log"))
+        assertNull(packedText(full, "export_skipped.txt"))
+    }
+
+    @Test
+    fun `agent events stay when the shell framework log is missing`() = runTest {
+        frameworkLog("pi/debug/maafw.log", eventLine, "agent")
+
+        val zip = service(maxZipBytes = 1_000_000).exportZip()!!
+
+        assertEquals("$eventLine\nagent\n", packedText(zip, "pi/debug/maafw.log"))
+    }
+
+    @Test
+    fun `oversized logs keep only whole lines from the tail`() = runTest {
+        val lines = (100..199).map { "line $it" }.toTypedArray()
+        frameworkLog("log/maafw.log", *lines)
+        frameworkLog("pi/debug/go-service.log", *lines)
+
+        // 每行 9 字节，切点落在行中间
+        val zip = service(maxZipBytes = 1_000_000, logTailBytes = 40).exportZip()!!
+
+        assertEquals("line 196\nline 197\nline 198\nline 199\n", packedText(zip, "log/maafw.log"))
+        assertEquals("line 198\nline 199\n", packedText(zip, "pi/debug/go-service.log"))
+        assertEquals(
+            setOf(
+                "log/maafw.log: first 860 bytes left out, only the tail is packed",
+                "pi/debug/go-service.log: first 880 bytes left out, only the tail is packed",
+            ),
+            packedText(zip, "export_skipped.txt")!!.lines().toSet(),
+        )
+
+        val full = service(logTailBytes = 40).exportZip(sizeLimited = false)!!
+        assertEquals(900, packedText(full, "log/maafw.log")!!.length)
+    }
+
+    /** 截图再多，运行记录、agent 日志与最近一份主日志备份也得在包里 */
+    @Test
+    fun `run records agent logs and the newest backup survive a flood of screenshots`() = runTest {
+        val now = System.currentTimeMillis()
+        fun randomPng(path: String, size: Int, ageMs: Long) = File(base, path).apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(size).also { Random(path.hashCode().toLong()).nextBytes(it) })
+            setLastModified(now - ageMs)
+        }
+        fun gzipLog(path: String, approxCompressedBytes: Int, ageMs: Long) = File(base, path).apply {
+            parentFile!!.mkdirs()
+            // 构造难以压缩的高熵 ASCII 行，确保合法 gzip 且文件体积满足预算占位
+            val rng = Random(path.hashCode().toLong())
+            val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            GZIPOutputStream(outputStream()).bufferedWriter(Charsets.UTF_8).use { writer ->
+                val line = CharArray(120)
+                val lineCount = (approxCompressedBytes / 90).coerceAtLeast(1)
+                repeat(lineCount) {
+                    for (i in line.indices) line[i] = alphabet[rng.nextInt(alphabet.length)]
+                    writer.write(line)
+                    writer.write("\n")
+                }
+            }
+            setLastModified(now - ageMs)
+        }
+        frameworkLog("log/maafw.log", "shell")
+        frameworkLog("log/run/run_a.jsonl", "run").setLastModified(now - 3_600_000L)
+        frameworkLog("pi/debug/go-service.log", "agent").setLastModified(now - 3_600_000L)
+        gzipLog("log/maafw.bak.2026.12.19-16.10.20.077.log.gz", 100_000, 3_000_000L)
+        gzipLog("log/maafw.bak.2026.12.19-14.21.38.903.log.gz", 100_000, 9_000_000L)
+        gzipLog("pi/debug/maafw.bak.2026.12.19-14.21.38.903.log.gz", 100_000, 1_000L)
+        for (i in 1..20) randomPng("log/on_error/e$i.png", 40_000, i * 1_000L)
+
+        ZipFile(service(maxZipBytes = 300_000).exportZip()!!).use { archive ->
+            val names = archive.entries().toList().map { it.name }.toSet()
+            assertTrue("log/run/run_a.jsonl" in names)
+            assertTrue("pi/debug/go-service.log" in names)
+            assertTrue("log/maafw.bak.2026.12.19-16.10.20.077.log" in names)
+            assertTrue("log/on_error/e1.png" in names)
+            assertFalse("pi/debug/maafw.bak.2026.12.19-14.21.38.903.log" in names)
+        }
+    }
+
     private fun service(
+        context: Context = mockk<Context>(),
         secrets: List<String> = emptyList(),
         maxZipBytes: Long = Long.MAX_VALUE,
         debugMode: Boolean = false,
+        flushAppLog: suspend () -> Unit = {},
+        fallbackDir: File = cacheExportDir,
+        logTailBytes: Long = Long.MAX_VALUE,
     ) = LogExportService(
-        context = mockk<Context>(),
+        context = context,
         baseDir = { base },
         roots = { listOf(File(base, "log"), File(base, "debug")) },
+        piLogs = { LogExportCollector.PiLogs(File(base, "pi"), listOf("debug/**/*.log")) },
         debugMode = { debugMode },
         deviceInfo = { "device snapshot" },
         secrets = { secrets },
         maxZipBytes = maxZipBytes,
+        logTailBytes = logTailBytes,
+        flushAppLog = flushAppLog,
+        fallbackExportDir = { fallbackDir },
     )
 }

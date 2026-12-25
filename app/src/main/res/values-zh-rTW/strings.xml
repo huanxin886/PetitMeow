@@ -513,7 +513,7 @@
     <string name="common_with_detail">%1$s：%2$s</string>
     <string name="schedule_missed_many">%1$d 次定時沒有執行，最近一次：%2$s</string>
     <string name="notification_shizuku_down_after_boot">手機重启后需要重新啟動 Shizuku，否則定時任務無法執行</string>
-    <string name="notification_shizuku_down_stopped">Shizuku 已停止，重新啟動前定時任務無法執行</string>
+    <string name="notification_shizuku_down_stopped">Shizuku 已停止。已連接的特權服務可繼續執行，重新連線前請先啟動 Shizuku</string>
     <string name="msg_bind_service_failed">連線特權進程失敗：%1$s</string>
     <string name="msg_no_executable_tasks">沒有可用的任務</string>
     <string name="msg_template_not_found">模板“%1$s”不存在</string>
@@ -544,6 +544,7 @@
     <string name="msg_fail_agent_launch_any">Agent 啟動失敗</string>
     <string name="msg_fail_debug_hint">%1$s。在設定里打開除錯模式后重試，可紀錄失敗原因</string>
     <string name="msg_fail_privileged_exited">特權進程已退出</string>
+    <string name="service_died_shizuku_stopped">特權進程已退出，Shizuku 也已停止。請先啟動 Shizuku 再重新連線</string>
     <string name="msg_fail_privileged_stuck">特權進程無響應，已自動重启，請重新開始</string>
     <string name="msg_fail_privileged_reported_finished">特權進程報告本輪已結束</string>
     <string name="msg_reject_already_running">已有執行在進行中</string>

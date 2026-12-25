@@ -245,6 +245,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
     }
 
+    /**
+     * 查询距本进程上次主动强停该包经过了多少毫秒（未停过或停完又拉起来了返回 -1）。
+     * 本阶段严格不改动 `RemoteService.aidl`，待 Wave 3 分配新 transaction id 后升级为 `override`。
+     */
+    fun millisSinceForceStop(packageName: String?): Long =
+        packageName?.let(ActivityUtils::millisSinceForceStop) ?: -1L
+
     override fun heartbeat(pid: Int) { appPid.set(pid) }
 
     // ── 初始化与系统诊断 ──
@@ -272,7 +279,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         this.piRoot = piRoot
         runner.setProjectRoot(piRoot)
-        PermissionGrantHelper.disablePhantomProcessKiller()
+        // Android 12 起子进程会被 phantom process killer 收割，在后台线程关闭；
+        // 同步跑会拖住不限时的 setup binder 直调，命令卡住整轮就起不来
+        if (!PermissionGrantHelper.isPhantomKillerDisabled) {
+            Thread({ PermissionGrantHelper.disablePhantomProcessKiller() }, "phantom-killer-setup").apply {
+                isDaemon = true
+                start()
+            }
+        }
         runCatching(StaleAgentReaper::reapOnce).onFailure { Ln.w("$TAG: reap stale agents failed: ${it.message}") }
         val resolvedLogDir = resolveAndApplyLogDir(
             requestedLogDir = logDir,

@@ -91,8 +91,13 @@ public final class RootServiceStarter {
         }
     }
 
+    /** 只转发 destroy：两个 ClassLoader 各有一份 exiting，这边也去抢会截断业务侧的清理；转发不出去才自己退 */
     private static void onAppGone(String reason, IBinder service) {
-        ProcessExit.exit(reason, () -> destroyService(service));
+        Ln.i(TAG + ": " + reason);
+        if (!destroyService(service)) {
+            ProcessExit.exit(reason, () -> {
+            });
+        }
     }
 
     /**
@@ -104,9 +109,10 @@ public final class RootServiceStarter {
             return;
         }
         try {
-            if (service.queryLocalInterface(RemoteService.class.getName()) instanceof RemoteService remote) {
-                remote.heartbeat(appPid);
-            }
+            // 业务侧的 RemoteService 来自另一个 ClassLoader，instanceof 认不出来
+            service.getClass().getMethod("heartbeat", int.class).invoke(service, appPid);
+        } catch (NoSuchMethodException ignored) {
+            // logcat 等非 RemoteService 子服务没有 heartbeat 方法，静默跳过
         } catch (Throwable tr) {
             Ln.w(TAG + ": prime heartbeat failed", tr);
         }
@@ -123,9 +129,9 @@ public final class RootServiceStarter {
         }
     }
 
-    private static void destroyService(IBinder service) {
+    private static boolean destroyService(IBinder service) {
         if (service == null || !service.pingBinder()) {
-            return;
+            return false;
         }
 
         Parcel data = Parcel.obtain();
@@ -135,9 +141,10 @@ public final class RootServiceStarter {
             if (descriptor != null) {
                 data.writeInterfaceToken(descriptor);
             }
-            service.transact(DESTROY_TRANSACTION_CODE, data, reply, Binder.FLAG_ONEWAY);
+            return service.transact(DESTROY_TRANSACTION_CODE, data, reply, Binder.FLAG_ONEWAY);
         } catch (Throwable tr) {
             Ln.w(TAG + ": destroy root remote service failed", tr);
+            return false;
         } finally {
             data.recycle();
             reply.recycle();

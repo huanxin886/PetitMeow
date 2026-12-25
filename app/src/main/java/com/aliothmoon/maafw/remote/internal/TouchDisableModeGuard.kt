@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.remote.internal
 
 import android.provider.Settings
 import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.root.RootUserService
 import com.aliothmoon.maafw.third.Command
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
@@ -133,7 +134,9 @@ internal object TouchDisableModeGuard {
     internal var port: TouchDisableModePort = SystemTouchDisableModePort
 
     private val defaultRestoreStore = FileTouchDisableRestoreStore {
-        File("/data/local/tmp/maa_touch_disable_restore_${BuildConfig.APPLICATION_ID}")
+        val userId = RootUserService.callerUserId()
+        val suffix = if (userId > 0) "_u$userId" else ""
+        File("/data/local/tmp/maa_touch_disable_restore_${BuildConfig.APPLICATION_ID}$suffix")
     }
 
     internal var restoreStore: TouchDisableRestoreStore = defaultRestoreStore

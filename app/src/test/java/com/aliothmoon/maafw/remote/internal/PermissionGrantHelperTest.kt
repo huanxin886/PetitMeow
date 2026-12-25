@@ -4,8 +4,10 @@ import android.os.Build
 import com.aliothmoon.maafw.third.Ln
 import io.mockk.every
 import io.mockk.just
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
+import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** 验证 [PermissionGrantHelper.grantStoragePermission] 的 binder 快路径与 `appops` shell 回退核验。 */
+/** 验证 [PermissionGrantHelper] 的 binder/shell 回退、合并单次 shell 与防重幂等行为。 */
 class PermissionGrantHelperTest {
 
     private val pkg = "io.github.huanxin886.petitmeow"
@@ -22,6 +24,7 @@ class PermissionGrantHelperTest {
 
     @Before
     fun setUp() {
+        PermissionGrantHelper.resetForTest()
         mockkStatic(Ln::class)
         every { Ln.i(any()) } just runs
         every { Ln.w(any()) } just runs
@@ -29,7 +32,10 @@ class PermissionGrantHelperTest {
     }
 
     @After
-    fun tearDown() = unmockkStatic(Ln::class)
+    fun tearDown() {
+        PermissionGrantHelper.resetForTest()
+        unmockkStatic(Ln::class)
+    }
 
     @Test
     fun android11Plus_binderSuccess_skipsShellFallback() {
@@ -264,7 +270,7 @@ class PermissionGrantHelperTest {
         )
         assertTrue(
             "应记录包含退出码的警告日志, got warnLogs=$warnLogs",
-            warnLogs.any { it.contains("set-bg-restriction-level(exit=255)") },
+            warnLogs.any { it.contains("exitCode=255") },
         )
     }
 
@@ -299,8 +305,69 @@ class PermissionGrantHelperTest {
         )
 
         assertFalse(ok)
+        assertFalse(PermissionGrantHelper.isPhantomKillerDisabled)
         assertTrue(infoLogs.none { it.contains("Phantom process killer disabled") })
-        assertTrue(warnLogs.any { it.contains("max_phantom_processes(exit=255)") })
+        assertTrue(warnLogs.any { it.contains("failed (255)") })
+    }
+
+    @Test
+    fun grantBackgroundUnrestricted_batchesCommandsIntoSingleShellPlusCachedPhantomKiller() {
+        val commands = mutableListOf<String>()
+        PermissionGrantHelper.sdkInt = { Build.VERSION_CODES.UPSIDE_DOWN_CAKE }
+        mockkObject(RemoteUtils, AppOpsHelper)
+        try {
+            every { AppOpsHelper.set(any(), any(), any(), any()) } returns true
+            every { RemoteUtils.shellExec(any(), any()) } answers {
+                commands += firstArg<String>()
+                0
+            }
+
+            assertTrue(PermissionGrantHelper.grantBackgroundUnrestricted(pkg, uid))
+            assertEquals(2, commands.size)
+            assertTrue(commands[0].contains("am set-standby-bucket $pkg active"))
+            assertTrue(commands[0].contains("am set-inactive $pkg false"))
+            assertTrue(commands[0].contains("am set-bg-restriction-level $pkg unrestricted"))
+            assertTrue(commands[1].contains("max_phantom_processes"))
+
+            // 第二次不再重复跑 phantom killer 命令
+            commands.clear()
+            assertTrue(PermissionGrantHelper.grantBackgroundUnrestricted(pkg, uid))
+            assertEquals(1, commands.size)
+        } finally {
+            unmockkObject(RemoteUtils, AppOpsHelper)
+        }
+    }
+
+    @Test
+    fun disablePhantomProcessKiller_retriesAfterNonZeroExitAndCachesOnSuccess() {
+        var attempt = 0
+        val exits = listOf(1, -1, 0)
+        val exec: (String) -> Int = { exits[attempt++] }
+
+        assertFalse(PermissionGrantHelper.disablePhantomProcessKiller(Build.VERSION_CODES.S, exec))
+        assertFalse(PermissionGrantHelper.isPhantomKillerDisabled)
+
+        assertFalse(PermissionGrantHelper.disablePhantomProcessKiller(Build.VERSION_CODES.S, exec))
+        assertFalse(PermissionGrantHelper.isPhantomKillerDisabled)
+
+        assertTrue(PermissionGrantHelper.disablePhantomProcessKiller(Build.VERSION_CODES.S, exec))
+        assertTrue(PermissionGrantHelper.isPhantomKillerDisabled)
+
+        // 成功后幂等命中缓存，不再触发 shell
+        assertTrue(
+            PermissionGrantHelper.disablePhantomProcessKiller(Build.VERSION_CODES.S) {
+                throw AssertionError("should stay cached")
+            },
+        )
+    }
+
+    @Test
+    fun disablePhantomProcessKiller_skipsShellBelowAndroid12() {
+        assertTrue(
+            PermissionGrantHelper.disablePhantomProcessKiller(Build.VERSION_CODES.R) {
+                throw AssertionError("must not exec below API 31")
+            },
+        )
     }
 
     @Test

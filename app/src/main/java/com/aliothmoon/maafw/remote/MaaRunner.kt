@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.AgentResultChannel
+import com.aliothmoon.maafw.runner.CallbackFilter
 import com.aliothmoon.maafw.runner.DispatchTaskSpec
 import com.aliothmoon.maafw.runner.MaaNativeHelpers
 import com.aliothmoon.maafw.project.HotfixOverlayManager
@@ -230,7 +231,9 @@ class MaaRunner(
     private val eventSink = MaaFrameworkLibrary.MaaEventCallback { _, message, detailsJson, _ ->
         Ln.i("MaaEventCallback on $message")
         runCatching {
-            callbackRef.get()?.onEvent(message.orEmpty(), detailsJson.orEmpty())
+            val msg = message.orEmpty()
+            val details = detailsJson.orEmpty()
+            if (CallbackFilter.isConsumed(msg, details)) callbackRef.get()?.onEvent(msg, details)
         }.onFailure {
             // 回调穿回 native 会直接崩进程
             Ln.w("MaaRunner: event dispatch failed: ${it.message}")

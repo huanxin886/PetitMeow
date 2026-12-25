@@ -5,6 +5,7 @@ import android.util.Log
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -33,8 +35,13 @@ class AppLogWriter internal constructor(
         queueCapacity = QUEUE_CAPACITY,
     )
 
+    private sealed interface LogEvent {
+        class Entry(val text: String) : LogEvent
+        class Flush(val ack: CompletableDeferred<Unit>) : LogEvent
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val channel = Channel<String>(capacity = queueCapacity.coerceAtLeast(1))
+    private val channel = Channel<LogEvent>(capacity = queueCapacity.coerceAtLeast(1))
 
     private val timestampFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     private val droppedTotal = AtomicLong(0L)
@@ -47,16 +54,28 @@ class AppLogWriter internal constructor(
 
     init {
         scope.launch {
-            for (entry in channel) {
-                flushDroppedSummaryIfNeeded()
-                append(entry)
+            for (event in channel) {
+                handle(event)
                 // 逐条 flush 等于每行一次 write 系统调用，下面那个 BufferedOutputStream 就白设了
                 while (true) {
                     val next = channel.tryReceive().getOrNull() ?: break
-                    flushDroppedSummaryIfNeeded()
-                    append(next)
+                    handle(next)
                 }
-                flush()
+                flushStream()
+            }
+        }
+    }
+
+    private fun handle(event: LogEvent) {
+        when (event) {
+            is LogEvent.Entry -> {
+                flushDroppedSummaryIfNeeded()
+                append(event.text)
+            }
+            is LogEvent.Flush -> {
+                flushDroppedSummaryIfNeeded()
+                flushStream()
+                event.ack.complete(Unit)
             }
         }
     }
@@ -66,6 +85,15 @@ class AppLogWriter internal constructor(
 
     fun submit(priority: Int, tag: String?, message: String) {
         enqueue(format(priority, tag, message))
+    }
+
+    /** 等待通道内待写日志落盘，供日志导出前刷出最新错误 */
+    suspend fun flush(timeoutMs: Long = FLUSH_TIMEOUT_MS) {
+        val ack = CompletableDeferred<Unit>()
+        if (channel.trySend(LogEvent.Flush(ack)).isFailure) {
+            runCatching { withTimeoutOrNull(timeoutMs) { channel.send(LogEvent.Flush(ack)) } }
+        }
+        withTimeoutOrNull(timeoutMs) { ack.await() }
     }
 
     fun setup() {
@@ -92,7 +120,7 @@ class AppLogWriter internal constructor(
     }
 
     private fun enqueue(entry: String) {
-        if (!channel.trySend(entry).isSuccess) {
+        if (!channel.trySend(LogEvent.Entry(entry)).isSuccess) {
             droppedTotal.incrementAndGet()
             pendingDroppedNotice.incrementAndGet()
         }
@@ -123,7 +151,7 @@ class AppLogWriter internal constructor(
         }
     }
 
-    private fun flush() {
+    private fun flushStream() {
         runCatching { stream?.flush() }.onFailure {
             runCatching { Log.w(TAG, "Failed to flush app log", it) }
             closeStream()
@@ -219,6 +247,7 @@ class AppLogWriter internal constructor(
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_FILES = 5
         const val QUEUE_CAPACITY = 512
+        const val FLUSH_TIMEOUT_MS = 2_000L
 
         /** `app.log` 与 `app.<n>.log`；与 [rotatedName] 是一对，改一处要改两处 */
         val FILE_PATTERN = Regex("""app(\.\d+)?\.log""")

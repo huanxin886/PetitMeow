@@ -121,11 +121,18 @@ class RunLogComposer(
 
         // 资源多路径逐条发同样的通知，合成后文案一模一样；连着重复只留第一条
         // （MXU 靠 res_id 的 isFirst/isLast 做同一件事）
-        if (composed.kind == lastKind && composed.text == lastText) return null
+        if (!event.mayRepeat() && composed.kind == lastKind && composed.text == lastText) return null
         lastKind = composed.kind
         lastText = composed.text
 
         return RunLogEntry(id, atMillis, composed.kind, composed.text, composed.detail, composed.task)
+    }
+
+    /** 挂在识别回调上的 focus 每识别一次就来一条，放开会刷屏；agent 行与节点/动作级 focus 须逐条保留 */
+    private fun RunnerEvent.mayRepeat(): Boolean = when (this) {
+        is RunnerEvent.AgentOutput -> true
+        is RunnerEvent.Focus -> REPEATABLE_FOCUS_PREFIXES.any(focus.message::startsWith)
+        else -> false
     }
 
     /**
@@ -420,6 +427,8 @@ class RunLogComposer(
         /** 队列无显式启动任务时自动投递的只读主世界探针入口 */
         const val WORLD_PROBE_ENTRY = "PetitStartGame"
         val TASK_MESSAGES = setOf(TASK_STARTING, TASK_SUCCEEDED, TASK_FAILED)
+
+        val REPEATABLE_FOCUS_PREFIXES = listOf("Node.PipelineNode.", "Node.Action.")
 
         fun isImplicitWorldProbe(context: RunLogContext, details: JsonObject?): Boolean =
             context.currentTaskName.isNullOrBlank() && details.string("entry") == WORLD_PROBE_ENTRY

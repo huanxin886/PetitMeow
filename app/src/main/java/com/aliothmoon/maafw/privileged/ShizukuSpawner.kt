@@ -15,6 +15,9 @@ import rikka.shizuku.Shizuku
  */
 object ShizukuSpawner : ProcessSpawner {
 
+    // adb 模式下 Shizuku 自身就是 uid 2000，跳过 uid 0 修复命令且绝不误写完成标记；读不出时保守放行由 shell 侧 id -u 判定
+    override fun mayRunAsRoot(): Boolean = runCatching { Shizuku.getUid() == 0 }.getOrDefault(true)
+
     // test -x：DAC 层不可执行直接 126 退出，不白等超时
     // uid=0（云手机/root 模式 Shizuku）可能继承孤立挂载命名空间，优先经 nsenter 切入 init 挂载视图，
     // 不可用时平滑回退；普通 uid!=0（adb 模式）跳过 nsenter 走原快速路径，全程前台 exec 保持 IRemoteProcess 秒级探活
@@ -26,12 +29,14 @@ object ShizukuSpawner : ProcessSpawner {
             "else exec $invocation </dev/null >/dev/null 2>&1; fi"
 
     override fun spawn(command: String): SpawnHandle =
-        RemoteProcessHandle(requireServer().newProcess(arrayOf("sh", "-c", command), null, null))
+        RemoteProcessHandle(newProcess(command))
 
     override fun run(command: String): List<String> {
-        val process = requireServer().newProcess(arrayOf("sh", "-c", command), null, null)
+        val process = newProcess(command)
         try {
-            val out = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+            val stream = process.inputStream
+                ?: throw IllegalStateException("Shizuku remote process inputStream is null")
+            val out = ParcelFileDescriptor.AutoCloseInputStream(stream)
                 .bufferedReader().use { it.readLines() }
             runCatching { process.waitFor() }
             return out
@@ -39,6 +44,10 @@ object ShizukuSpawner : ProcessSpawner {
             runCatching { process.destroy() }
         }
     }
+
+    private fun newProcess(command: String): IRemoteProcess =
+        requireServer().newProcess(arrayOf("sh", "-c", command), null, null)
+            ?: throw IllegalStateException("Shizuku newProcess returned null")
 
     private fun requireServer(): IShizukuService {
         val binder = Shizuku.getBinder() ?: error("Shizuku binder unavailable")

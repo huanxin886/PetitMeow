@@ -17,6 +17,8 @@ import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.LogcatServiceManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
+import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
+import com.aliothmoon.maafw.privileged.RemoteAccessPort
 import com.aliothmoon.maafw.privileged.RemoteCallStuckException
 import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
@@ -37,7 +39,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -82,6 +83,8 @@ class MaaFrameworkRunnerPort(
     private val saveOnError: () -> Boolean,
     private val scope: CoroutineScope,
     private val servicePort: PrivilegedServicePort,
+    /** 特权进程异常死亡时确认 Shizuku 是否同步停止，用于给出精准重连提示 */
+    private val accessPort: RemoteAccessPort = RemoteAccessCoordinator,
     /** 取值函数而不是实例：sink → RunJournal → FocusDispatcher → RunnerPort 成环，构造时解析会栈溢出 */
     private val textInputSink: () -> ITextInputSink,
     /** 开跑前刷新本应用省电白名单与后台不受限用 */
@@ -125,10 +128,8 @@ class MaaFrameworkRunnerPort(
 
     private val pendingFailureStop = java.util.concurrent.atomic.AtomicReference<PendingFailureStop?>(null)
 
-    private val _events = MutableSharedFlow<RunnerEventEnvelope>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
+    // binder 线程上只能 tryEmit，有限容量在 app 被后台节流时会丢 focus 与 agent 行；缓冲按需增长
+    private val _events = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = Int.MAX_VALUE)
     override val events: Flow<RunnerEventEnvelope> = _events.asSharedFlow()
 
     /**
@@ -169,8 +170,24 @@ class MaaFrameworkRunnerPort(
         // 都会 destroy 远端，而死亡通知在那之前就解绑了，状态只落到 Disconnected / Connecting
         scope.launch {
             servicePort.serviceState.collect { serviceState ->
-                if (remoteGone(serviceState)) {
-                    abortRun(uiTextOf(R.string.msg_fail_privileged_exited), "privileged process gone mid-run ($serviceState), forcing abort")
+                val current = _state.value
+                val executionId = current.activeExecution?.executionId ?: return@collect
+                if (current.phase.isBusy && remoteGoneDuring(serviceState, current.phase)) {
+                    // 只认独立特权进程的断连。它已退出时，才额外确认 Shizuku 是否也停了，供提示重连。
+                    // 问配置的后端：发 Died 之前 currentBackend 已清掉
+                    val shizukuGone = serviceState == PrivilegedServiceState.Died &&
+                        accessPort.state.value.configuredBackend == RemoteBackend.SHIZUKU &&
+                        accessPort.awaitShizukuGone()
+                    val reason = if (shizukuGone) {
+                        uiTextOf(R.string.service_died_shizuku_stopped)
+                    } else {
+                        uiTextOf(R.string.msg_fail_privileged_exited)
+                    }
+                    abortRun(
+                        executionId = executionId,
+                        resultReason = reason,
+                        logMessage = "privileged process gone mid-run ($serviceState, shizukuGone=$shizukuGone), forcing abort",
+                    )
                 }
             }
         }
@@ -188,22 +205,23 @@ class MaaFrameworkRunnerPort(
      * Stopping 也要问：PostStop 之后 onFinished 丢了，phase 会永远停在 Stopping
      */
     private suspend fun reconcileWhileRunning() {
-        _state.map { it.phase }.distinctUntilChanged().collectLatest { phase ->
-            if (phase != RunnerPhase.Running && phase != RunnerPhase.Stopping) return@collectLatest
+        _state.map { it.phase to it.activeExecution?.executionId }.distinctUntilChanged().collectLatest { (phase, executionId) ->
+            if (executionId == null || (phase != RunnerPhase.Running && phase != RunnerPhase.Stopping)) return@collectLatest
             while (true) {
                 delay(RECONCILE_INTERVAL_MS)
                 if (remoteRunning() != false) continue
                 delay(RECONCILE_GRACE_MS)
                 // onFinished 在宽限期内落地了，一切正常
-                if (!_state.value.phase.isBusy) return@collectLatest
+                val latest = _state.value
+                if (!latest.phase.isBusy || latest.activeExecution?.executionId != executionId) return@collectLatest
                 if (remoteRunning() != false) continue
-                val execId = _state.value.activeExecution?.executionId
-                if (execId != null && tryRecoverAuthoritativeSummary(execId)) {
+                if (tryRecoverAuthoritativeSummary(executionId)) {
                     return@collectLatest
                 }
                 abortRun(
-                    uiTextOf(R.string.msg_fail_privileged_reported_finished),
-                    "reconciliation found run already finished but result missing, forcing abort",
+                    executionId = executionId,
+                    resultReason = uiTextOf(R.string.msg_fail_privileged_reported_finished),
+                    logMessage = "reconciliation found run already finished but result missing, forcing abort",
                     errorCode = RunErrorCode.RUN_RESULT_MISSING,
                     stopOrigin = StopOrigin.REMOTE_GONE,
                 )
@@ -213,14 +231,6 @@ class MaaFrameworkRunnerPort(
     }
 
     /** null = 问不出来（没连上或调用失败），不能据此判定，只有明确的 false 才算数 */
-    /**
-     * Preparing 里 `start` 自己在连：换后端时 `connect` 会先 unbind 再重绑，冒出来的
-     * Disconnected / Connecting 是正常过程，那时收回执行态会让 `start` 在新进程上投出孤儿轮；
-     * 这段的失败由 `start` 自己的错误路径收。投出去之后再见到它们，只能是远端被 destroy 了
-     */
-    private fun remoteGone(serviceState: PrivilegedServiceState): Boolean =
-        remoteGoneDuring(serviceState, _state.value.phase)
-
     private suspend fun remoteRunning(): Boolean? = withContext(MaaDispatchers.IO) {
         runCatching { servicePort.serviceOrNull()?.isRunning() }.getOrNull()
     }
@@ -272,43 +282,30 @@ class MaaFrameworkRunnerPort(
     }
 
     /**
-     * 用 getAndUpdate 原子判并换：真正的 onFinished 可能刚好抢在前头落地，
-     * 那一份结果比这里编的准，不能覆盖
+     * 死讯诊断和对账都可能挂起，回来时只能收回原来那轮 [executionId]，且只有 CAS 抢到终态才做收尾
      */
     private fun abortRun(
+        executionId: String,
         resultReason: UiText,
         logMessage: String,
         errorCode: String = RunErrorCode.REMOTE_GONE,
         stopOrigin: StopOrigin = StopOrigin.REMOTE_GONE,
     ) {
-        val previous = _state.getAndUpdate { current ->
-            if (!current.phase.isBusy) {
-                current
-            } else {
-                RunnerState(
-                    phase = RunnerPhase.Idle,
-                    latestResult = ExecutionResult.Failed(
-                        reason = resultReason,
-                        taskResults = current.activeExecution?.taskResults.orEmpty(),
-                        errorCode = current.activeExecution?.primaryErrorCode ?: errorCode,
-                        causeEventId = current.activeExecution?.primaryCauseEventId,
-                        stopOrigin = stopOrigin,
-                    ),
-                )
-            }
-        }
-        if (previous.phase.isBusy) {
-            previous.activeExecution?.let {
-                val result = ExecutionResult.Failed(
-                    reason = resultReason,
-                    taskResults = it.taskResults,
-                    errorCode = it.primaryErrorCode ?: errorCode,
-                    causeEventId = it.primaryCauseEventId,
-                    stopOrigin = stopOrigin,
-                )
-                _events.tryEmit(RunnerEventEnvelope(it.executionId, it.currentTaskLabel, RunnerEvent.ExecutionFinished(result)))
-            }
+        while (true) {
+            val current = _state.value
+            val execution = current.activeExecution ?: return
+            if (!current.phase.isBusy || execution.executionId != executionId) return
+            val result = ExecutionResult.Failed(
+                reason = resultReason,
+                taskResults = execution.taskResults,
+                errorCode = execution.primaryErrorCode ?: errorCode,
+                causeEventId = execution.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+            if (!_state.compareAndSet(current, RunnerState(phase = RunnerPhase.Idle, latestResult = result))) continue
+            _events.tryEmit(RunnerEventEnvelope(executionId, execution.currentTaskLabel, RunnerEvent.ExecutionFinished(result)))
             Timber.w(logMessage)
+            return
         }
     }
 
@@ -613,7 +610,7 @@ class MaaFrameworkRunnerPort(
                 // Stop 可能在 Preparing 窗口里已经把 phase 打成 Stopping，甚至 onFinished 已收回 Idle
                 // 无条件写成 Running 会把停止意图丢掉，任务继续跑到结束
                 val accepted = _state.updateAndGet { current ->
-                    if (current.phase == RunnerPhase.Preparing) {
+                    if (current.phase == RunnerPhase.Preparing && current.activeExecution?.executionId == executionId) {
                         current.copy(phase = RunnerPhase.Running)
                     } else {
                         current
@@ -648,12 +645,12 @@ class MaaFrameworkRunnerPort(
     }
 
     override suspend fun stop(): RunnerCommandResult {
-        val phase = _state.value.phase
-        if (!phase.isBusy) {
-            // 幂等：没在跑也算受理，UI 不必先查状态
-            return RunnerCommandResult.Accepted
+        // 判断与改写必须同一次原子更新：onFinished 插在中间会留下没有 activeExecution 的 Stopping，对账与死讯都收不回
+        val next = _state.updateAndGet { current ->
+            if (current.phase.isBusy) current.copy(phase = RunnerPhase.Stopping) else current
         }
-        _state.update { it.copy(phase = RunnerPhase.Stopping) }
+        // 幂等：没在跑也算受理，UI 不必先查状态
+        if (!next.phase.isBusy) return RunnerCommandResult.Accepted
         return withContext(MaaDispatchers.IO) {
             runCatching { servicePort.serviceOrNull()?.stopRun() }
                 .fold(
@@ -1050,7 +1047,7 @@ class MaaFrameworkRunnerPort(
      */
     private fun failPreparation(reason: UiText, executionId: String, error: Throwable? = null): RunnerCommandResult {
         val next = _state.updateAndGet { current ->
-            if (current.phase == RunnerPhase.Preparing) {
+            if (current.phase == RunnerPhase.Preparing && current.activeExecution?.executionId == executionId) {
                 RunnerState(phase = RunnerPhase.Idle, latestResult = ExecutionResult.Failed(reason))
             } else if (current.phase == RunnerPhase.Stopping &&
                 current.activeExecution?.executionId == executionId
