@@ -304,7 +304,7 @@ public final class DriverClass {
             SystemClock.sleep(40);
             result = InputControlUtils.down(x, y, contact, displayId);
         }
-        if (result == InputControlUtils.TouchResult.DELIVERED && InputControlUtils.hasActiveSlot(contact)) {
+        if (result == InputControlUtils.TouchResult.DELIVERED && InputControlUtils.hasActiveSlot(displayId, contact)) {
             attempt.acceptedDown = true;
             attempt.downUptimeMs = SystemClock.uptimeMillis();
             return true;
@@ -366,7 +366,7 @@ public final class DriverClass {
             attempt.acceptedMoves++;
             return true;
         }
-        if (attempt.failed || !attempt.acceptedDown || !InputControlUtils.hasActiveSlot(contact)) {
+        if (attempt.failed || !attempt.acceptedDown || !InputControlUtils.hasActiveSlot(displayId, contact)) {
             attempt.failed = true;
             return false;
         }

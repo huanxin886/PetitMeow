@@ -76,6 +76,7 @@ internal class RemotePreviewSessionCoordinator(
     private val vdInputRecoverer = VirtualDisplayInputRecoverer(
         abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
         cancelVirtualDisplayTouches = InputControlUtils::cancelWithResult,
+        clearStuckVerifierPointers = InputControlUtils::clearStuckVerifierPointers,
         releaseAutomationLease = { inputLease.releaseByOwner(InputLeaseOwner.AUTOMATION) },
         sendUserActivity = { vdId ->
             runCatching {

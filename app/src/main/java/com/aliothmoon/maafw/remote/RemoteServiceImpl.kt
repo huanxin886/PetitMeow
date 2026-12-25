@@ -610,7 +610,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
             displayId = displayId,
             leaseManager = previewSession.inputLease,
             abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
-            hasActiveContacts = InputControlUtils::hasActiveContacts,
+            hasActiveContacts = {
+                if (displayId >= Display.DEFAULT_DISPLAY) {
+                    InputControlUtils.hasActiveContacts(displayId)
+                } else {
+                    InputControlUtils.hasAnyActiveContacts()
+                }
+            },
             releaseContact = { contact, targetDisplayId -> InputControlUtils.releaseContact(contact, targetDisplayId) },
             cancelDisplay = { targetDisplayId -> InputControlUtils.cancelWithResult(targetDisplayId) },
         )

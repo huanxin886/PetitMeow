@@ -439,4 +439,107 @@ class InputControlUtilsTest {
             unmockkStatic(com.aliothmoon.maafw.remote.internal.GameFpsMonitor::class)
         }
     }
+
+    @Test
+    fun `slots are strictly isolated per displayId and onVirtualDisplayReset never clears Display 0`() {
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(100, 100, 0, 2))
+        assertTrue(InputControlUtils.hasActiveContacts(2))
+        assertTrue(InputControlUtils.hasActiveSlot(2, 0))
+        assertFalse(InputControlUtils.hasActiveContacts(0))
+        assertFalse(InputControlUtils.hasActiveContacts())
+        assertFalse(InputControlUtils.hasActiveSlot(0, 0))
+
+        // Display #0 独立按下同一 contact=0 互不触发 cancelFirst，互不覆盖
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(200, 200, 0, 0))
+        assertEquals(0L, InputControlUtils.getCancelFirstCount())
+        assertTrue(InputControlUtils.hasActiveContacts(0))
+        assertTrue(InputControlUtils.hasActiveContacts(2))
+
+        // 释放虚拟屏 2 只清屏 2 的槽位与状态，绝不影响主屏 0
+        InputControlUtils.onVirtualDisplayReset(2)
+        assertFalse(InputControlUtils.hasActiveContacts(2))
+        assertTrue(InputControlUtils.hasActiveContacts(0))
+        assertTrue(InputControlUtils.hasActiveSlot(0, 0))
+
+        assertTrue(InputControlUtils.cancelWithResult(0))
+        assertFalse(InputControlUtils.hasActiveContacts(0))
+        assertFalse(InputControlUtils.hasAnyActiveContacts())
+    }
+
+    @Test
+    fun `Android 14+ InputVerifier stuck pointer recovers via FLAG_CANCELED cancel and retry on virtual display`() {
+        InputControlUtils.sdkIntProvider = InputControlUtils.SdkIntProvider { 34 }
+        InputControlUtils.stuckPointerQuery = InputControlUtils.StuckPointerQuery { emptyList() }
+        val recorded = mutableListOf<Triple<Int, Int, Int>>() // (actionMasked, flags, mode)
+        InputControlUtils.eventFactory = object : InputControlUtils.EventFactory {
+            override fun obtain(
+                downTime: Long,
+                eventTime: Long,
+                action: Int,
+                pointerCount: Int,
+                props: Array<MotionEvent.PointerProperties>,
+                coords: Array<MotionEvent.PointerCoords>,
+            ): MotionEvent = obtain(downTime, eventTime, action, pointerCount, props, coords, 0)
+
+            override fun obtain(
+                downTime: Long,
+                eventTime: Long,
+                action: Int,
+                pointerCount: Int,
+                props: Array<MotionEvent.PointerProperties>,
+                coords: Array<MotionEvent.PointerCoords>,
+                flags: Int,
+            ): MotionEvent = mockk(relaxed = true) {
+                every { getX(any()) } returns coords[0].x
+                every { getY(any()) } returns coords[0].y
+                every { actionMasked } returns (action and MotionEvent.ACTION_MASK)
+                every { getPointerId(any()) } returns props[0].id
+                every { getFlags() } returns flags
+            }
+        }
+        var call = 0
+        every { inputManager.injectInputEvent(any(), any()) } answers {
+            val ev = firstArg<MotionEvent>()
+            val mode = secondArg<Int>()
+            recorded += Triple(ev.actionMasked, ev.flags, mode)
+            call++
+            call != 1 // 首次 DOWN 因卡死指针返回 false，随后 CANCEL 与重试 DOWN 均成功
+        }
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
+        every { inputManager.lastFailureReason } returns InputManager.FAILURE_DISPATCHER_DROPPED
+
+        InputControlUtils.resetDisplayDiagnostics(5)
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(320, 480, 0, 5))
+        assertTrue(InputControlUtils.hasActiveSlot(5, 0))
+        assertFalse(InputControlUtils.hasActiveContacts(0))
+        assertEquals(0, InputControlUtils.getConsecutiveDirectFailures())
+
+        assertEquals(
+            listOf(
+                Triple(MotionEvent.ACTION_DOWN, 0, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH),
+                Triple(MotionEvent.ACTION_CANCEL, TouchInjectionSession.FLAG_CANCELED, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC),
+                Triple(MotionEvent.ACTION_DOWN, 0, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH),
+            ),
+            recorded,
+        )
+        val diag = InputControlUtils.consumeDisplayDiagnostics(5)
+        assertTrue(diag.recovered)
+        assertEquals("cancel_single", diag.recoveryKind)
+    }
+
+    @Test
+    fun `Android 14+ failed internal recovery CANCEL never inflates consecutiveDirectFailures`() {
+        InputControlUtils.sdkIntProvider = InputControlUtils.SdkIntProvider { 34 }
+        InputControlUtils.stuckPointerQuery = InputControlUtils.StuckPointerQuery { emptyList() }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
+        every { inputManager.lastFailureReason } returns InputManager.FAILURE_DISPATCHER_DROPPED
+
+        assertEquals(InputControlUtils.TouchResult.DROPPED, InputControlUtils.down(100, 100, 0, 5))
+        // 内部自愈探测 CANCEL 失败不计入连续丢弃计数，确保单次点击不会被误判为连续 2 次失败
+        assertEquals(1, InputControlUtils.getConsecutiveDirectFailures())
+        assertEquals(1L, InputControlUtils.getDiagnostics().injectDropCount)
+    }
 }

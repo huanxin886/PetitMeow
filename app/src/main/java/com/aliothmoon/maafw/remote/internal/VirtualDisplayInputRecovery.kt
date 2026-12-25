@@ -23,6 +23,7 @@ data class VirtualDisplayInputRecoveryResult(
     val totalThrottledCount: Long = 0L,
     val totalCircuitBreakCount: Long = 0L,
     val l1SlotCleaned: Boolean = false,
+    val l1VerifierStuckClearedCount: Int = 0,
     val l1ReleasedAutomationContacts: Int = 0,
     val l2UserActivityInvoked: Boolean = false,
     val l2TaskFocused: Boolean = false,
@@ -50,6 +51,7 @@ data class VirtualDisplayInputRecoveryResult(
         append(",\"totalThrottledCount\":").append(totalThrottledCount)
         append(",\"totalCircuitBreakCount\":").append(totalCircuitBreakCount)
         append(",\"l1SlotCleaned\":").append(l1SlotCleaned)
+        append(",\"l1VerifierStuckClearedCount\":").append(l1VerifierStuckClearedCount)
         append(",\"l1ReleasedAutomationContacts\":").append(l1ReleasedAutomationContacts)
         append(",\"l2UserActivityInvoked\":").append(l2UserActivityInvoked)
         append(",\"l2TaskFocused\":").append(l2TaskFocused)
@@ -108,6 +110,7 @@ internal class VirtualDisplayInputRecoverer(
     private val maxRecoveriesPerWindow: Int = MAX_RECOVERIES_PER_WINDOW,
     private val abortPendingAutomationAttempts: () -> Unit,
     private val cancelVirtualDisplayTouches: (displayId: Int) -> Boolean,
+    private val clearStuckVerifierPointers: (displayId: Int) -> Int = { 0 },
     private val releaseAutomationLease: () -> Set<Int>,
     private val sendUserActivity: (displayId: Int) -> Boolean,
     private val focusTargetTaskOrRepin: (displayId: Int) -> Boolean,
@@ -261,6 +264,13 @@ internal class VirtualDisplayInputRecoverer(
             steps += STEP_L1_CANCEL_SLOTS
             val l1CancelOk = runCatching { cancelVirtualDisplayTouches(displayId) }.getOrDefault(false)
 
+            // Android 14+ InputVerifier 若残留卡死注入指针（即使本地槽位已空），在 L1 同步以 FLAG_CANCELED 清洗（仅 displayId > 0）
+            val l1VerifierCleared = runCatching { clearStuckVerifierPointers(displayId) }.getOrDefault(0).coerceAtLeast(0)
+            if (l1VerifierCleared > 0) {
+                steps += STEP_L1_CLEAR_VERIFIER_STUCK
+            }
+            val l1Cleaned = l1CancelOk || l1VerifierCleared > 0
+
             steps += STEP_L1_RELEASE_LEASE
             val releasedContacts = runCatching { releaseAutomationLease() }.getOrDefault(emptySet())
 
@@ -318,7 +328,7 @@ internal class VirtualDisplayInputRecoverer(
             }
 
             val l2AnyOk = l2TaskFocused || l2WmFocused || l2ImFocused || l2SyncOk
-            val recovered = l1CancelOk && (l2AnyOk || l3Succeeded)
+            val recovered = l1Cleaned && (l2AnyOk || l3Succeeded)
             val counters = snapshotCounters()
             val result = VirtualDisplayInputRecoveryResult(
                 displayId = displayId,
@@ -329,7 +339,8 @@ internal class VirtualDisplayInputRecoverer(
                 totalRecoveryCount = counters.totalRecoveries,
                 totalThrottledCount = counters.totalThrottled,
                 totalCircuitBreakCount = counters.totalCircuitBreaks,
-                l1SlotCleaned = l1CancelOk,
+                l1SlotCleaned = l1Cleaned,
+                l1VerifierStuckClearedCount = l1VerifierCleared,
                 l1ReleasedAutomationContacts = releasedContacts.size,
                 l2UserActivityInvoked = l2UserActivityOk,
                 l2TaskFocused = l2TaskFocused,
@@ -345,7 +356,8 @@ internal class VirtualDisplayInputRecoverer(
             logInfo(
                 "$TAG: executed displayId=$displayId reason=$cleanReason recovered=$recovered " +
                     "window=${result.windowRecoveryCount}/$effectiveLimit l1Cancel=$l1CancelOk " +
-                    "l1LeaseReleased=${releasedContacts.size} l2=(ua=$l2UserActivityOk,task=$l2TaskFocused," +
+                    "l1VerifierCleared=$l1VerifierCleared l1LeaseReleased=${releasedContacts.size} " +
+                    "l2=(ua=$l2UserActivityOk,task=$l2TaskFocused," +
                     "wm=$l2WmFocused,im=$l2ImFocused,sync=$l2SyncOk,primaryProtected=$primaryProtected) " +
                     "l3=(attempted=$l3Attempted,ok=$l3Succeeded,stickyPolluted=$stickyPolluted)",
             )
@@ -417,6 +429,7 @@ internal class VirtualDisplayInputRecoverer(
 
         const val STEP_L1_ABORT_ATTEMPTS = "L1_ABORT_ATTEMPTS"
         const val STEP_L1_CANCEL_SLOTS = "L1_CANCEL_SLOTS"
+        const val STEP_L1_CLEAR_VERIFIER_STUCK = "L1_CLEAR_VERIFIER_STUCK"
         const val STEP_L1_RELEASE_LEASE = "L1_RELEASE_AUTOMATION_LEASE"
         const val STEP_L2_USER_ACTIVITY = "L2_USER_ACTIVITY"
         const val STEP_L2_FOCUS_TASK = "L2_FOCUS_TASK_OR_REPIN"

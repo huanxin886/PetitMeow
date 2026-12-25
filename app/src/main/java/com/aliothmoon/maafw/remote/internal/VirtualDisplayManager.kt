@@ -709,6 +709,7 @@ object VirtualDisplayManager {
 
     private fun releaseResources() {
         // 先还原主屏焦点并让代次失效，避免退屏/拆屏后主屏失焦或残留过期触控
+        val releasedDisplayId = displayId.get()
         restoreMainDisplayFocusIfNeeded()
         generationTracker.deactivate()
         notifyNativeGeneration(0L)
@@ -721,7 +722,7 @@ object VirtualDisplayManager {
         flagTier.set(FLAG_TIER_NONE)
         lastRequestedFlags.set(0)
         lastRuntimeDiagnostics.set(null)
-        InputControlUtils.onVirtualDisplayReset()
+        InputControlUtils.onVirtualDisplayReset(releasedDisplayId)
     }
 
     private fun createVirtualDisplay(

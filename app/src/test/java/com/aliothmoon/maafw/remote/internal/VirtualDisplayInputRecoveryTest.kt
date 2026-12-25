@@ -443,4 +443,47 @@ class VirtualDisplayInputRecoveryTest {
         assertTrue(outcome.detail.contains("inputRecovered=true"))
         assertTrue(outcome.detail.contains("syncTx=true"))
     }
+
+    @Test
+    fun `L1 原地自愈融合 Android 14+ InputVerifier 卡死触点清洗且严禁触碰 Display 0`() {
+        val clearedDisplays = mutableListOf<Int>()
+        val recoverer = VirtualDisplayInputRecoverer(
+            nowElapsedMs = { 30_000L },
+            abortPendingAutomationAttempts = {},
+            cancelVirtualDisplayTouches = { false }, // 模拟本地槽位失步导致普通 cancel 未送达
+            clearStuckVerifierPointers = { vd ->
+                clearedDisplays += vd
+                2
+            },
+            releaseAutomationLease = { emptySet() },
+            sendUserActivity = { true },
+            focusTargetTaskOrRepin = { true },
+            setWindowFocusedDisplay = { true },
+            setInputFocusedDisplay = { true },
+            syncInputTransactions = { true },
+            shouldProtectPrimaryFocus = { true },
+            isStickyDisplay = { false },
+            clearStickyDisplayIfMatches = {},
+            dispatchNonStickyProbe = { true },
+            markVirtualDisplayNeedsRecreate = {},
+            logInfo = {},
+            logWarn = {},
+        )
+
+        // Display #0 必须被硬护栏拦截，绝不调用 InputVerifier 清洗
+        val primary = recoverer.recoverVirtualDisplayInputInPlace(0, "manual_probe")
+        assertFalse(primary.executed)
+        assertEquals(VirtualDisplayInputRecoverer.REJECT_INVALID_DISPLAY_ID, primary.rejectedReason)
+        assertTrue(clearedDisplays.isEmpty())
+
+        // 虚拟屏 #8 在 L1 执行卡死指针清洗并记入步骤与 JSON 诊断
+        val vdRes = recoverer.recoverVirtualDisplayInputInPlace(8, "silent_touch_unresponsive")
+        assertTrue(vdRes.executed)
+        assertTrue(vdRes.recovered)
+        assertTrue(vdRes.l1SlotCleaned)
+        assertEquals(2, vdRes.l1VerifierStuckClearedCount)
+        assertEquals(listOf(8), clearedDisplays)
+        assertTrue(vdRes.steps.contains(VirtualDisplayInputRecoverer.STEP_L1_CLEAR_VERIFIER_STUCK))
+        assertTrue(vdRes.toJson().contains("\"l1VerifierStuckClearedCount\":2"))
+    }
 }
