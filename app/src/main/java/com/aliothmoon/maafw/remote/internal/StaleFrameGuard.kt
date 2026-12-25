@@ -24,7 +24,12 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object StaleFrameGuard {
 
-    private const val TICK_MS = 500L
+    internal const val TICK_MS = 500L
+    /** 单帧瞬态纯黑/纯白宽限期缩短复检间隔，避免 1 帧渲染抖动将业务触控平白阻塞满 500ms。 */
+    internal const val TRANSIENT_SOLID_RECHECK_MS = 80L
+
+    internal fun nextTickDelayMs(status: FrameHealthStatus?): Long =
+        if (status == FrameHealthStatus.SINGLE_SOLID_TOLERATED) TRANSIENT_SOLID_RECHECK_MS else TICK_MS
 
     /** 进程探活指数退避区间：首检与死亡复核保持 1s 快速响应，静止存活期逐步退避至 15s 降杂波 */
     internal const val LIVENESS_INITIAL_INTERVAL_MS = 1_000L
@@ -156,7 +161,7 @@ object StaleFrameGuard {
             lastObservedFrameCount = -1L
             try {
                 while (isActive && activeSessionSeq.get() == sessionToken && checkRunActiveGuarded(isRunActive)) {
-                    delay(TICK_MS)
+                    delay(nextTickDelayMs(lastVerdict?.status))
                     if (activeSessionSeq.get() != sessionToken) break
                     PrivilegedCoroutineGuard.runGuardedStep("StaleFrameGuard.tick") {
                         tick(
