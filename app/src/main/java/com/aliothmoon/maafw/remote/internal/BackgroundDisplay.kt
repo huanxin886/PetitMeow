@@ -110,9 +110,11 @@ object BackgroundDisplay {
     @Volatile
     private var activeBackend = ActiveBackend.NONE
 
-    fun start(): Int = when (effectiveMode()) {
-        VirtualDisplayBackendMode.VDM -> startVdmStrict()
-        else -> startLegacy()
+    fun start(): Int = synchronized(DisplayLifecycle.lock) {
+        when (effectiveMode()) {
+            VirtualDisplayBackendMode.VDM -> startVdmStrict()
+            else -> startLegacy()
+        }
     }
 
     fun ensureConfiguredDisplay(
@@ -121,20 +123,22 @@ object BackgroundDisplay {
         dpi: Int,
         strictMatch: Boolean = true,
         verifyComposing: Boolean = true,
-    ): DisplayConfirmationResult = when (effectiveMode()) {
-        VirtualDisplayBackendMode.VDM -> ensureVdmDisplayStrict(width, height, dpi, strictMatch, verifyComposing)
-        else -> {
-            val result = VirtualDisplayManager.ensureConfiguredDisplay(width, height, dpi, strictMatch, verifyComposing)
-            activeBackend = if (result.ok && result.displayId > Display.DEFAULT_DISPLAY) {
-                ActiveBackend.LEGACY
-            } else {
-                ActiveBackend.NONE
+    ): DisplayConfirmationResult = synchronized(DisplayLifecycle.lock) {
+        when (effectiveMode()) {
+            VirtualDisplayBackendMode.VDM -> ensureVdmDisplayStrict(width, height, dpi, strictMatch, verifyComposing)
+            else -> {
+                val result = VirtualDisplayManager.ensureConfiguredDisplay(width, height, dpi, strictMatch, verifyComposing)
+                activeBackend = if (result.ok && result.displayId > Display.DEFAULT_DISPLAY) {
+                    ActiveBackend.LEGACY
+                } else {
+                    ActiveBackend.NONE
+                }
+                result
             }
-            result
         }
     }
 
-    fun stop() {
+    fun stop(): Unit = synchronized(DisplayLifecycle.lock) {
         ops.stopLegacy()
         if (canUseVdmApi()) {
             ops.stopVdm()
@@ -143,27 +147,27 @@ object BackgroundDisplay {
     }
 
     /** Android 14 以下只接受 LEGACY；14+ 旧屏还在时拒绝切换，由 App 侧先关屏再重试 */
-    fun setBackendMode(mode: Int): Boolean {
-        val label = backendModeLabel(mode) ?: return false
-        if (mode == VirtualDisplayBackendMode.VDM && !canUseVdmApi()) return false
+    fun setBackendMode(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
+        val label = backendModeLabel(mode) ?: return@synchronized false
+        if (mode == VirtualDisplayBackendMode.VDM && !canUseVdmApi()) return@synchronized false
         val target = if (canUseVdmApi()) mode else VirtualDisplayBackendMode.LEGACY
         val current = effectiveMode()
         if (current == target) {
             backendMode = target
-            return true
+            return@synchronized true
         }
         val activeId = displayId()
         if (activeId != DefaultDisplayConfig.DISPLAY_NONE) {
             Ln.w("$TAG: refuse backend switch ${backendModeLabel(current)} -> $label while displayId=$activeId is active")
-            return false
+            return@synchronized false
         }
         stop()
         backendMode = target
         Ln.i("$TAG: virtual display backend=$label")
-        return true
+        true
     }
 
-    fun setResolution(width: Int, height: Int, dpi: Int) {
+    fun setResolution(width: Int, height: Int, dpi: Int): Unit = synchronized(DisplayLifecycle.lock) {
         ops.setLegacyResolution(width, height, dpi)
         if (canUseVdmApi()) {
             ops.setVdmResolution(width, height, dpi)

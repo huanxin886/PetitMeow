@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -139,7 +140,37 @@ struct ControllerContext {
     jmethodID mid_input_text = nullptr;
     jmethodID mid_inactive = nullptr;
     std::atomic<bool> alive{true};
+    // seq_cst 与 alive 构成 Dekker 屏障，防止 NativeReleaseControllerContext 在途释放 JNI GlobalRef / Context
+    std::atomic<int> callbacks_in_flight{0};
     MaaCustomControllerCallbacks callbacks{};
+};
+
+constexpr int kCallbackDrainTimeoutMs = 1000;
+
+class ScopedCallbackGuard {
+public:
+    explicit ScopedCallbackGuard(ControllerContext* ctx) : ctx_(ctx) {
+        if (!ctx_) return;
+        ctx_->callbacks_in_flight.fetch_add(1, std::memory_order_seq_cst);
+        if (!ctx_->alive.load(std::memory_order_seq_cst)) {
+            ctx_->callbacks_in_flight.fetch_sub(1, std::memory_order_seq_cst);
+            ctx_ = nullptr;
+        }
+    }
+
+    ~ScopedCallbackGuard() {
+        if (ctx_) {
+            ctx_->callbacks_in_flight.fetch_sub(1, std::memory_order_seq_cst);
+        }
+    }
+
+    ScopedCallbackGuard(const ScopedCallbackGuard&) = delete;
+    ScopedCallbackGuard& operator=(const ScopedCallbackGuard&) = delete;
+
+    bool engaged() const { return ctx_ != nullptr; }
+
+private:
+    ControllerContext* ctx_ = nullptr;
 };
 
 std::mutex g_ctx_mutex;
@@ -260,7 +291,8 @@ void ConvertRgbaToBgr24(
 
 MaaBool CbConnect(void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -270,7 +302,8 @@ MaaBool CbConnect(void* trans_arg) {
 
 MaaBool CbConnected(void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -280,7 +313,9 @@ MaaBool CbConnected(void* trans_arg) {
 
 MaaBool CbRequestUuid(void* trans_arg, MaaStringBuffer* buffer) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !buffer || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    if (!buffer) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -306,7 +341,8 @@ MaaControllerFeature CbGetFeatures(void* trans_arg) {
 
 MaaBool CbStartApp(const char* intent, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -322,7 +358,8 @@ MaaBool CbStartApp(const char* intent, void* trans_arg) {
 
 MaaBool CbStopApp(const char* intent, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -338,7 +375,9 @@ MaaBool CbStopApp(const char* intent, void* trans_arg) {
 
 MaaBool CbScreencap(void* trans_arg, MaaImageBuffer* buffer) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !buffer || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    if (!buffer) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     // 在持有 mutex 期间按需将最新惰性 RGBA 帧转码为 BGR24，确保转码完成前 Kotlin 侧不会 close 对应 Image；
     // 若无新帧到达则直接复用上次已转码的 BGR24 缓存，零重复转码。
     std::lock_guard<std::mutex> lock(g_frame_store.mutex);
@@ -372,7 +411,8 @@ MaaBool CbScreencap(void* trans_arg, MaaImageBuffer* buffer) {
 
 MaaBool CbClick(int32_t x, int32_t y, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -382,7 +422,8 @@ MaaBool CbClick(int32_t x, int32_t y, void* trans_arg) {
 
 MaaBool CbSwipe(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t duration, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -392,7 +433,8 @@ MaaBool CbSwipe(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t duration
 
 MaaBool CbTouchDown(int32_t contact, int32_t x, int32_t y, int32_t pressure, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -402,7 +444,8 @@ MaaBool CbTouchDown(int32_t contact, int32_t x, int32_t y, int32_t pressure, voi
 
 MaaBool CbTouchMove(int32_t contact, int32_t x, int32_t y, int32_t pressure, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -412,7 +455,8 @@ MaaBool CbTouchMove(int32_t contact, int32_t x, int32_t y, int32_t pressure, voi
 
 MaaBool CbTouchUp(int32_t contact, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -422,7 +466,8 @@ MaaBool CbTouchUp(int32_t contact, void* trans_arg) {
 
 MaaBool CbClickKey(int32_t keycode, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -434,7 +479,8 @@ MaaBool CbClickKey(int32_t keycode, void* trans_arg) {
 // 遇到 4 字节 UTF-8（如 emoji / 扩展汉字）在 ART CheckJNI 下会直接触发 abort（参照 bridge_input.cpp）。
 MaaBool CbInputText(const char* text, void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 0;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 0;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 0;
@@ -479,7 +525,8 @@ MaaBool CbUnsupportedShell(const char*, int64_t, void*, MaaStringBuffer*) {
 
 MaaBool CbInactive(void* trans_arg) {
     auto* ctx = static_cast<ControllerContext*>(trans_arg);
-    if (!ctx || !ctx->alive.load(std::memory_order_acquire)) return 1;
+    ScopedCallbackGuard guard(ctx);
+    if (!guard.engaged()) return 1;
     ScopedJniEnv jni;
     JNIEnv* env = jni.get();
     if (!env) return 1;
@@ -677,12 +724,24 @@ void NativeReleaseControllerContext(JNIEnv* env, jclass, jlong controller_handle
         std::lock_guard<std::mutex> lock(g_ctx_mutex);
         const auto it = g_contexts.find(static_cast<uintptr_t>(controller_handle));
         if (it != g_contexts.end()) {
-            it->second->alive.store(false, std::memory_order_release);
+            it->second->alive.store(false, std::memory_order_seq_cst);
             removed = std::move(it->second);
             g_contexts.erase(it);
         }
     }
-    if (removed && removed->bridge_ref) {
+    if (!removed) return;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCallbackDrainTimeoutMs);
+    while (removed->callbacks_in_flight.load(std::memory_order_seq_cst) != 0) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            LOGE("NativeReleaseControllerContext: %d callback(s) still in flight after %dms, isolating context to prevent UAF",
+                 removed->callbacks_in_flight.load(std::memory_order_seq_cst), kCallbackDrainTimeoutMs);
+            (void)removed.release();
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (removed->bridge_ref) {
         env->DeleteGlobalRef(removed->bridge_ref);
         removed->bridge_ref = nullptr;
     }

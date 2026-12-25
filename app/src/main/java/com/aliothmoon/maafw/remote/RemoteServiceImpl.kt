@@ -327,6 +327,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getVirtualDisplayStatusJson(): String = BackgroundDisplay.status().toWireJson()
 
     override fun setVirtualDisplayBackend(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
+        if (destroyed.get()) return@synchronized false
         BackgroundDisplay.setBackendMode(mode)
     }
 
@@ -343,6 +344,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // ── 显示管理 ──
 
     override fun setVirtualDisplayMode(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
+        if (destroyed.get()) return@synchronized false
         when (mode) {
             DisplayMode.PRIMARY -> {
                 virtualDisplayMode.set(mode)
@@ -360,11 +362,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setVirtualDisplayResolution(width: Int, height: Int, dpi: Int) = synchronized(DisplayLifecycle.lock) {
+        if (destroyed.get()) return@synchronized
         BackgroundDisplay.setResolution(width, height, dpi)
         previewSession.syncUserActivityKeepAlive()
     }
 
     override fun startVirtualDisplay(): Int = synchronized(DisplayLifecycle.lock) {
+        if (destroyed.get()) return@synchronized DefaultDisplayConfig.DISPLAY_NONE
         when (virtualDisplayMode.get()) {
             DisplayMode.PRIMARY -> PrimaryDisplayManager.start()
             DisplayMode.BACKGROUND -> startBackgroundDisplay()
@@ -463,6 +467,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun migrateAppToPrimaryDisplay(packageName: String?): Boolean = synchronized(DisplayLifecycle.lock) {
+        if (destroyed.get()) return@synchronized false
         executeMigrateAppToPrimaryDisplay(
             requestedPackage = packageName,
             watchdogTargetPackage = AppWatchdog.targetPackage,
@@ -845,6 +850,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun cleanup() {
+        destroyed.set(true)
         step("display pin") { DisplayPinEnforcer.stop() }
         step("watchdog") { AppWatchdog.stopWatching() }
         step("stale frame") {
@@ -852,7 +858,6 @@ class RemoteServiceImpl : RemoteService.Stub() {
             previewSession.pushPreviewGuardStateToNative()
             StaleFrameGuard.stop()
         }
-        step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(false) }
         step("cancel touches") { cancelTouches() }
         step("game fps") { GameFpsMonitor.stop() }
         RecoveryCoordinator.runEmergencyCleanupUnderLease {
@@ -861,8 +866,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
             step("xmsf") { XmsfFirewall.restoreIfNeeded() }
         }
         step("touch disable mode") { TouchDisableModeGuard.restoreIfNeeded() }
-        step("primary display") { PrimaryDisplayManager.stop() }
-        step("virtual display") { BackgroundDisplay.stop() }
+        // 在 DisplayLifecycle.lock 下串行停止采集与重置 BGR 消费标志，防止关闭钩子与迟到 Binder 线程交错触发 NativeCapturer UAF
+        synchronized(DisplayLifecycle.lock) {
+            step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(false) }
+            step("primary display") { PrimaryDisplayManager.stop() }
+            step("virtual display") { BackgroundDisplay.stop() }
+        }
         step("preview") { previewSession.shutdownPreview() }
     }
 

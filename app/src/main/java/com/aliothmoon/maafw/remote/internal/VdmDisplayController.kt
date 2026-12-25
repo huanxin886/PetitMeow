@@ -124,32 +124,29 @@ object VdmDisplayController {
             ServiceManager.hasVdmServices()
 
     /** 检测当前复用中的 VDM 虚拟屏是否仍在向原生采集 Surface 正常合成出帧 */
-    @Synchronized
-    fun stillComposes(): Boolean {
-        val active = session ?: return false
+    fun stillComposes(): Boolean = synchronized(DisplayLifecycle.lock) {
+        val active = session ?: return@synchronized false
         val cfg = config.get()
-        return DisplayFrameProbe.stillComposes(active.display, active.surface, cfg.width, cfg.height)
+        DisplayFrameProbe.stillComposes(active.display, active.surface, cfg.width, cfg.height)
     }
 
     /** 分辨率变了只拆显示、留关联，紧接着的 [start] / [ensureConfiguredDisplay] 按新配置重建 */
-    @Synchronized
-    fun setResolution(width: Int, height: Int, dpi: Int) {
+    fun setResolution(width: Int, height: Int, dpi: Int): Unit = synchronized(DisplayLifecycle.lock) {
         val validation = DisplayResolutionValidator.validate(width, height, dpi)
         if (validation is DisplayResolutionValidationResult.Invalid) {
             Ln.e("$TAG: setResolution rejected (${validation.code}): ${validation.message}")
-            return
+            return@synchronized
         }
         val newConfig = DisplayConfig(width, height, dpi)
-        if (config.getAndSet(newConfig) == newConfig) return
-        val active = session ?: return
+        if (config.getAndSet(newConfig) == newConfig) return@synchronized
+        val active = session ?: return@synchronized
         Ln.i("$TAG: resolution changed to ${width}x${height}@$dpi, release displayId=${displayId.get()}")
         close(active)
     }
 
-    @Synchronized
-    fun start(): Int {
+    fun start(): Int = synchronized(DisplayLifecycle.lock) {
         val cfg = config.get()
-        return ensureConfiguredDisplayInternal(
+        ensureConfiguredDisplayInternal(
             width = cfg.width,
             height = cfg.height,
             dpi = cfg.dpi,
@@ -164,29 +161,29 @@ object VdmDisplayController {
      * - 仅当活跃 VDM 会话存活、displayId > 0、尺寸/DPI/旋转一致且仍在正常合成出帧时复用；
      * - 否则释放旧显示并递增全局共享 `displayGeneration` 重建，绝不返回 Display #0。
      */
-    @Synchronized
     fun ensureConfiguredDisplay(
         width: Int,
         height: Int,
         dpi: Int,
         strictMatch: Boolean = true,
         verifyComposing: Boolean = true,
-    ): DisplayConfirmationResult = ensureConfiguredDisplayInternal(
-        width = width,
-        height = height,
-        dpi = dpi,
-        strictMatch = strictMatch,
-        verifyComposing = verifyComposing,
-        rethrowFailure = false,
-    )
+    ): DisplayConfirmationResult = synchronized(DisplayLifecycle.lock) {
+        ensureConfiguredDisplayInternal(
+            width = width,
+            height = height,
+            dpi = dpi,
+            strictMatch = strictMatch,
+            verifyComposing = verifyComposing,
+            rethrowFailure = false,
+        )
+    }
 
-    @Synchronized
-    fun refreshReadback(strictMatch: Boolean = true): DisplayConfirmationResult? {
-        val active = session ?: return null
+    fun refreshReadback(strictMatch: Boolean = true): DisplayConfirmationResult? = synchronized(DisplayLifecycle.lock) {
+        val active = session ?: return@synchronized null
         val currentGen = VirtualDisplayManager.getDisplayGeneration()
-        if (currentGen <= 0L) return null
+        if (currentGen <= 0L) return@synchronized null
         val prev = lastConfirmation.get()
-        val probe = readbackExistingDisplay(active, currentGen, config.get(), strictMatch) ?: return null
+        val probe = readbackExistingDisplay(active, currentGen, config.get(), strictMatch) ?: return@synchronized null
         val finalResult = if (
             VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(
                 prev,
@@ -206,7 +203,7 @@ object VdmDisplayController {
             probe
         }
         lastConfirmation.set(finalResult)
-        return finalResult
+        finalResult
     }
 
     private fun ensureConfiguredDisplayInternal(
@@ -319,12 +316,11 @@ object VdmDisplayController {
     }
 
     /** 按 display → device → association 逆序释放 */
-    @Synchronized
-    fun stop() {
+    fun stop(): Unit = synchronized(DisplayLifecycle.lock) {
         session?.let(::close)
         if (!associated) {
             VirtualDisplayManager.deactivateGeneration()
-            return
+            return@synchronized
         }
         associated = false
         runCatching { removeAssociation() }

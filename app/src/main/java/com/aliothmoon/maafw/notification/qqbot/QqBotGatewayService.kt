@@ -32,32 +32,42 @@ class QqBotGatewayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val labels = BotForegroundLabels.resolve(textRenderer::render)
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, labels.channelName, NotificationManager.IMPORTANCE_LOW).apply {
-                description = labels.channelDesc
-                setShowBadge(false)
-            },
-        )
-        val placeholder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(labels.title)
-            .setContentText(BotForegroundCoordinator.formatNotificationBody(coordinator.state.value, labels))
-            .setSilent(true)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+        if (manager != null) {
+            runCatching {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, labels.channelName, NotificationManager.IMPORTANCE_LOW).apply {
+                        description = labels.channelDesc
+                        setShowBadge(false)
+                    },
+                )
+            }.onFailure { Timber.w(it, "QqBotGatewayService: createNotificationChannel failed") }
+        }
+        val placeholder = runCatching {
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(labels.title)
+                .setContentText(BotForegroundCoordinator.formatNotificationBody(coordinator.state.value, labels))
+                .setSilent(true)
+                .setOngoing(true)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build()
+        }.onFailure { Timber.w(it, "QqBotGatewayService: build placeholder notification failed") }.getOrNull()
 
-        val enteredForeground = try {
-            SpecialUseFgsGate.startForeground(
-                service = this,
-                id = LEGACY_FORWARD_NOTIFICATION_ID,
-                notification = placeholder,
-                includeMediaProjection = false,
-            )
-            true
-        } catch (e: RuntimeException) {
-            Timber.w(e, "QqBotGatewayService: placeholder startForeground denied")
+        val enteredForeground = if (placeholder != null) {
+            try {
+                SpecialUseFgsGate.startForeground(
+                    service = this,
+                    id = LEGACY_FORWARD_NOTIFICATION_ID,
+                    notification = placeholder,
+                    includeMediaProjection = false,
+                )
+                true
+            } catch (e: RuntimeException) {
+                Timber.w(e, "QqBotGatewayService: placeholder startForeground denied")
+                false
+            }
+        } else {
             false
         }
 
