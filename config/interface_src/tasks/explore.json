@@ -46,6 +46,7 @@
       "Explore_EnableDialogue",
       "Explore_EnableAutoEat",
       "Explore_EnableAutoReel",
+      "Explore_AutoReelUseKnockAudio",
       "Explore_EnablePickup",
       "Explore_EnableAutoJump",
       "Explore_AutoSprint",

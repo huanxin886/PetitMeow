@@ -205,9 +205,20 @@
   "Explore_EnableAutoReel": {
     "$kind": "switch",
     "label": "自动提竿收线",
-    "description": "手动抛竿后自动识别黄钩咬钩图标并脉冲控线收竿。",
+    "description": "手动抛竿后自动识别黄钩咬钩图标与碰钩声音并脉冲控线收竿。",
     "node": "PetitExplorationAssist",
     "param": "enable_auto_reel"
+  },
+  "Explore_AutoReelUseKnockAudio": {
+    "$kind": "switch",
+    "label": "自动收线碰钩声辅助判咬",
+    "description": "手动抛竿时融合碰钩/咬钩大水花声与黄钩气泡图标，水花遮挡时可在非空闲 HUD 下兜底提竿（绝不因静默自动收竿，空闲 HUD 下自动屏蔽杂音）；无音频采集或静音时无感降级为纯视觉。",
+    "node": "PetitExplorationAssist",
+    "param": "auto_reel_use_knock_audio",
+    "labels": [
+      "开启（推荐）",
+      "关闭（纯视觉）"
+    ]
   },
   "Explore_EnablePickup": {
     "$kind": "switch",

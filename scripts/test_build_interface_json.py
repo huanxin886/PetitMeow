@@ -354,10 +354,13 @@ EXPECTED_ADDED_OPTIONS = {
     "SixPond_BiteTimeoutS",
     "SixPond_ReelTimeoutS",
     "SixPond_EnableSprint",
+    "SixPond_UseKnockAudio",
     "SixPond_UseOnnx",
     "SixPond_Debug",
     "SixPondCal_Mode",
     "SixPondCal_Debug",
+    "AutoReel_UseKnockAudio",
+    "Explore_AutoReelUseKnockAudio",
     "ShopBuy_AutoNavigate",
     "GlenSell_QuotaMode",
     "GlenSell_ExcludeUndonated",
@@ -471,7 +474,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 365})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 368})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -519,7 +522,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 365)
+        self.assertEqual(len(disk_opts), 368)
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
@@ -926,6 +929,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
         del reverted_auto_reel["maturity"]
         reverted_auto_reel["group"] = copy.deepcopy(base_by_name["PetitAutoReel"]["group"])
         reverted_auto_reel["description"] = base_by_name["PetitAutoReel"]["description"]
+        self.assertIn("AutoReel_UseKnockAudio", reverted_auto_reel["option"])
+        reverted_auto_reel["option"] = [o for o in reverted_auto_reel["option"] if o != "AutoReel_UseKnockAudio"]
         self.assertEqual(reverted_auto_reel, base_by_name["PetitAutoReel"])
 
         # 校验原有 5 项新增任务与 7 项拆分扩展日常实验任务的核心结构、标签与选项列表
@@ -989,6 +994,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "SixPond_BiteTimeoutS",
                     "SixPond_ReelTimeoutS",
                     "SixPond_EnableSprint",
+                    "SixPond_UseKnockAudio",
                     "SixPond_UseOnnx",
                     "SixPond_Debug",
                 ],
@@ -1121,7 +1127,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitAutoTongs": (None, ["Tongs_MaxCatches", "Tongs_AutoEat", "Tongs_MaxMinutes"]),
             "PetitAutoNavigate": (None, ["Nav_TargetType", "Nav_TargetName", "Nav_TimeoutS", "Nav_AllowSprint", "Nav_AllowJump", "Nav_CheckpointDensity"]),
             "PetitNpcChat": (None, ["NpcChat_Target", "NpcChat_TargetName", "NpcChat_NavMode", "NpcChat_Rounds"]),
-            "PetitExplorationAssist": (["Explore_EnableRhythmAudio"], None),
+            "PetitExplorationAssist": (["Explore_EnableRhythmAudio", "Explore_AutoReelUseKnockAudio"], None),
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
             "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
             "PetitAutoWoodcutting": (None, ["Wood_RouteStyle", "Wood_MapNavToStart"]),

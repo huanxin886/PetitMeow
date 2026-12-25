@@ -669,6 +669,17 @@
     },
     "description": "鱼线变红时立即松手并采用脉冲点按缓钓，无障碍模式自动降级保守节奏。"
   },
+  "AutoReel_UseKnockAudio": {
+    "$kind": "switch",
+    "label": "碰钩声辅助判咬（含视觉兜底）",
+    "description": "监听游戏内碰钩与咬钩大水花声并与黄钩图标双通道融合，水花遮挡时可在非空闲 HUD 下兜底提竿（绝不因静默自动收竿，空闲 HUD 下自动屏蔽杂音）；无音频采集权限或静音时自动降级为纯视觉。",
+    "node": "PetitAutoReel",
+    "param": "use_knock_audio",
+    "labels": [
+      "开启（推荐）",
+      "关闭（纯视觉）"
+    ]
+  },
   "CoastalFish_VisitUnstuck": {
     "$use": "visit_unstuck",
     "$vars": {

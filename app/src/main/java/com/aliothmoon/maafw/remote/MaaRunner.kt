@@ -951,7 +951,7 @@ class MaaRunner(
         lib: MaaFrameworkLibrary,
         payload: RunPlanPayload,
         displayId: Int,
-        primaryCaptureSizeProvider: () -> Pair<Int, Int>? = PrimaryDisplayManager::getCaptureSize,
+        primaryCaptureSizeProvider: () -> Pair<Int, Int>? = PrimaryDisplayManager::refreshIfDisplayChanged,
     ): PrepareFailure? {
         val currentPrimaryResolution = if (payload.displayMode == DisplayMode.PRIMARY) {
             primaryCaptureSizeProvider()
@@ -1037,7 +1037,7 @@ class MaaRunner(
         payload: RunPlanPayload,
         activeTasker: Pointer,
     ): Pointer? {
-        val currentPrimaryResolution = PrimaryDisplayManager.getCaptureSize()
+        val currentPrimaryResolution = PrimaryDisplayManager.refreshIfDisplayChanged()
         val isConnected = controller != null && lib.MaaControllerConnected(controller).toInt() != 0
         if (!shouldRebuildController(
                 hasController = controller != null,

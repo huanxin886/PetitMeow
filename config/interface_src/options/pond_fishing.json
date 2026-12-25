@@ -350,6 +350,17 @@
       "node": "PetitSixPondFishing"
     }
   },
+  "SixPond_UseKnockAudio": {
+    "$kind": "switch",
+    "label": "碰钩声辅助判咬（防误收）",
+    "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 7.5 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+    "node": "PetitSixPondFishing",
+    "param": "use_knock_audio",
+    "labels": [
+      "开启（推荐）",
+      "关闭（纯视觉等咬）"
+    ]
+  },
   "SixPond_Debug": {
     "$kind": "switch",
     "label": "六池详细调试日志",

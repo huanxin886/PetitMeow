@@ -182,6 +182,7 @@
       "SixPond_BiteTimeoutS",
       "SixPond_ReelTimeoutS",
       "SixPond_EnableSprint",
+      "SixPond_UseKnockAudio",
       "SixPond_UseOnnx",
       "SixPond_Debug"
     ]
@@ -208,7 +209,7 @@
     "name": "PetitAutoReel",
     "entry": "PetitAutoReel",
     "label": "手动抛竿自动收线",
-    "description": "由玩家自行选点抛竿，自动监测黄钩咬钩图标并执行温和红线脉冲控线、关闭新图鉴气泡与统计渔获名称。",
+    "description": "由玩家自行选点抛竿，双通道监测黄钩咬钩图标与碰钩声音并执行温和红线脉冲控线、关闭新图鉴气泡与统计渔获名称。",
     "group": [
       "assist"
     ],
@@ -222,7 +223,8 @@
       "AutoReel_ReelTimeoutS",
       "AutoReel_AutoEat",
       "AutoReel_OcrCatchName",
-      "AutoReel_GentleRedline"
+      "AutoReel_GentleRedline",
+      "AutoReel_UseKnockAudio"
     ]
   }
 ]
