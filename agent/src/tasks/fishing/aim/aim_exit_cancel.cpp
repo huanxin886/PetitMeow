@@ -81,6 +81,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 bool reaches_dry = false;
             };
             std::vector<CancelRayCand> cands;
+            std::optional<CancelRayCand> best_far_dry;
             const bool has_water_mask =
                 !canal_mask_small.empty() && canal_mask_small.channels() == 1 && frame_w > 0 && frame_h > 0;
             if (has_water_mask) {
@@ -151,9 +152,19 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     double abs_proj_720 = 0.0;
                     const Point pt = make_clamped_pt(ux, uy, req_abs_r, clipped, abs_proj_720);
                     if (abs_proj_720 < 100.0) continue;
-                    // 若角色脚岸主方向（i==0）当前可用行程足以越过干岸沿，不因右下屏幕空间窄而重罚压到水侧方向之后。
-                    const bool ray_reaches_dry = (abs_proj_720 * k_est >= dry_dist + 30.0);
-                    const bool feet_ray_reaches_dry = (i == 0) && ray_reaches_dry;
+                    // 仅当屏边截断未明显偏折原射线方向（<=10°）且实际可用拉杆行程足以越过干岸沿时，才确认可达干岸；
+                    // 防止东北/东南斜向射线被右缘截断偏折回北/南深水后仍伪报 ray_reaches_dry=true 屏蔽远岸真干岸补扫。
+                    const double actual_len_720 = std::hypot(
+                        static_cast<double>(pt.x - cast_pt.x),
+                        static_cast<double>(pt.y - cast_pt.y)) / s;
+                    const double actual_ang = std::atan2(
+                        static_cast<double>(pt.y - cast_pt.y),
+                        static_cast<double>(pt.x - cast_pt.x));
+                    const double ang_deflect = std::abs(std::remainder(actual_ang - cand_ang, 2.0 * kPi));
+                    const bool ray_reaches_dry =
+                        !clipped && (ang_deflect <= 0.18) && (actual_len_720 * k_est >= dry_dist + 30.0);
+                    const bool feet_ray_reaches_dry =
+                        (i == 0) && (ang_deflect <= 0.18) && (actual_len_720 * k_est >= dry_dist + 30.0);
                     const double clip_penalty = feet_ray_reaches_dry
                                                     ? (clipped ? 40.0 : 0.0)
                                                     : ((abs_proj_720 < 230.0) ? 220.0 : (clipped ? 80.0 : 0.0));
@@ -165,7 +176,6 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 const bool has_reachable_dry = std::any_of(
                     cands.begin(), cands.end(), [](const CancelRayCand& c) { return c.reaches_dry; });
                 if (!has_reachable_dry) {
-                    std::optional<CancelRayCand> best_far_dry;
                     for (int i = 0; i < 8; ++i) {
                         const double cand_ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
                         const double ux = std::cos(cand_ang);
@@ -186,16 +196,22 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         bool clipped = false;
                         double abs_proj_720 = 0.0;
                         const Point pt = make_clamped_pt(ux, uy, req_abs_r, clipped, abs_proj_720);
-                        if (abs_proj_720 * k_est < far_dry_dist + 15.0) continue;
+                        const double actual_len_720 = std::hypot(
+                            static_cast<double>(pt.x - cast_pt.x),
+                            static_cast<double>(pt.y - cast_pt.y)) / s;
+                        const double actual_ang = std::atan2(
+                            static_cast<double>(pt.y - cast_pt.y),
+                            static_cast<double>(pt.x - cast_pt.x));
+                        const double ang_deflect = std::abs(std::remainder(actual_ang - cand_ang, 2.0 * kPi));
+                        if (ang_deflect > 0.18 || actual_len_720 * k_est < far_dry_dist + 15.0) continue;
                         const double fscore = far_dry_dist + (clipped ? 60.0 : 0.0);
                         if (!best_far_dry.has_value() || fscore < best_far_dry->score) {
                             best_far_dry = CancelRayCand{fscore, cand_ang, pt, i, true};
                         }
                     }
-                    if (best_far_dry.has_value()) {
-                        // 放进高分队尾（不抢占已通过既有单测的主方向），作为首个兜底备选直拉真干岸变红球。
-                        best_far_dry->score += 500.0;
+                    if (cands.empty() && best_far_dry.has_value()) {
                         cands.push_back(*best_far_dry);
+                        best_far_dry.reset();
                     }
                 }
             }
@@ -221,11 +237,25 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 std::sort(cands.begin(), cands.end(),
                           [](const CancelRayCand& a, const CancelRayCand& b) { return a.score < b.score; });
                 cancel_pt = cands.front().pt;
+                bool appended_verified_reachable_extra = false;
+                // Run 116：近岸射线全不可达时，优先把已验证远岸干岸点放入 extra_cancel_pts 首位，
+                // 防止多条不可达近岸射线占满 2 个槽位后静默丢弃 best_far_dry 退化为 3.4s 落水收竿。
+                if (best_far_dry.has_value()) {
+                    const std::size_t before_sz = extra_cancel_pts.size();
+                    try_append_extra(best_far_dry->pt, 70.0);
+                    if (extra_cancel_pts.size() > before_sz) {
+                        appended_verified_reachable_extra = true;
+                    }
+                }
                 for (std::size_t idx = 1; idx < cands.size(); ++idx) {
                     const double ang_diff =
                         std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
                     if (ang_diff >= 0.75) {
+                        const std::size_t before_sz = extra_cancel_pts.size();
                         try_append_extra(cands[idx].pt, 70.0);
+                        if (extra_cancel_pts.size() > before_sz && cands[idx].reaches_dry) {
+                            appended_verified_reachable_extra = true;
+                        }
                     }
                 }
                 // 确保角色脚下背水干岸（base_ang）也在最多 3 段干岸序列内（前提是行程足够），避免放弃真实脚岸。
@@ -242,9 +272,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 }
                 // 若主取消点被右下屏边顶死（保水左侧右缘仅 +132px 行程常拉不到干岸致 3.2s 落水收竿），
                 // 仅当备选队列中尚无已验证可达长行程干岸点时，才插入右上干岸点 (drag_x1, cast_pt.y - 105)。
-                const bool has_verified_reachable_extra = std::any_of(
-                    cands.begin() + 1, cands.end(), [](const CancelRayCand& c) { return c.reaches_dry; });
-                if (!has_verified_reachable_extra &&
+                if (!appended_verified_reachable_extra &&
                     cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) &&
                     cancel_pt.y > cast_pt.y - static_cast<int>(std::lround(40.0 * s))) {
                     const Point right_up_pt{

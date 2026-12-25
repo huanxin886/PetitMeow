@@ -307,6 +307,48 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
     check(evaluate_pond_low_texture_stall(9, 8, 0, 2, 6) == PondLowTextureStallAction::FailUnverified,
           "low_texture_steps exceeding max_steps must still safely terminate");
 
+    // 4b. Run 116 回归：夜间/雪地纯直道低纹理行走纯陆地 MAD 检验（剔除水面波纹与角色呼吸框）
+    {
+        Image f_prev(320, 180, 3);
+        f_prev.fill_bgr(40, 45, 50);
+        Image wmask(80, 45, 1, 0);
+        for (int y = 0; y < 45; ++y) {
+            for (int x = 0; x < 40; ++x) wmask.ptr(x, y)[0] = 255; // 左半水体
+        }
+        // 子例 A：真卡路缘 + 水面剧烈波纹 + 角色框剧烈抖动 -> 纯陆地 MAD 必须为 0（不误判推进）
+        Image f_stuck = f_prev.clone();
+        for (int y = 0; y < 180; ++y) {
+            for (int x = 0; x < 160; ++x) f_stuck.set_bgr(x, y, 160, 150, 140);
+        }
+        for (int y = 68; y <= 112; ++y) {
+            for (int x = 138; x <= 182; ++x) f_stuck.set_bgr(x, y, 220, 220, 220);
+        }
+        const double mad_stuck = compute_pond_dry_ground_motion_mad(f_prev.view(), f_stuck.view(), wmask.view());
+        check(mad_stuck >= 0.0 && mad_stuck < 0.5 && !pond_low_texture_dry_ground_progressed(mad_stuck),
+              "stuck frame with wild water ripples and avatar motion must NOT count as dry-ground progress");
+
+        // 子例 B：夜间纯直道前行（右侧低纹理砖缝向下滚动，微弱亮度变化）-> 确认推进
+        Image f_road0 = f_prev.clone();
+        Image f_road1 = f_prev.clone();
+        for (int y = 0; y < 180; ++y) {
+            const std::uint8_t b0 = ((y / 12) % 2 == 0) ? 40 : 54;
+            const std::uint8_t b1 = (((y + 6) / 12) % 2 == 0) ? 40 : 54;
+            for (int x = 160; x < 320; ++x) {
+                f_road0.set_bgr(x, y, b0, b0, b0);
+                f_road1.set_bgr(x, y, b1, b1, b1);
+            }
+        }
+        const double mad_move = compute_pond_dry_ground_motion_mad(f_road0.view(), f_road1.view(), wmask.view());
+        check(pond_low_texture_dry_ground_progressed(mad_move),
+              "straight-line low-texture night road scrolling must count as dry-ground progress");
+
+        // 子例 C：空帧/尺寸不匹配必须安全返回 -1.0 且不判推进
+        Image f_small(160, 90, 3);
+        const double mad_bad = compute_pond_dry_ground_motion_mad(f_prev.view(), f_small.view(), wmask.view());
+        check(mad_bad < 0.0 && !pond_low_texture_dry_ground_progressed(mad_bad),
+              "mismatched frame dimensions must return invalid MAD and not report progress");
+    }
+
     // 5. Run 67 回归：预对准原鱼失联同帧切鱼内盲环护栏 + 白线退离后干侧斜绕两步闭环
     const Point feet420{640, 420};
     check(!is_pond_reacquire_switch_outside_inner_blind(Point{562, 441}, feet420, 1.0),

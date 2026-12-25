@@ -1762,6 +1762,93 @@ PETIT_TEST(Run115_PondRightEdgeClippedCancel_FindsVerifiedNorthDryBank) {
     EXPECT_TRUE(pulled_to_verified_north_dry);
 }
 
+// Run 116 回归：右缘存在多条不可达近岸射线（东/东北/东南均被 +131px 右缘截断）占满 2 个备选槽位时，
+// 远岸已验证北侧真干岸仍必须排入 extra_cancel_pts 首位执行拉红速退，绝不能被不可达近岸射线挤掉。
+PETIT_TEST(Run116_PondRightEdgeClippedCancel_MultipleUnreachableNearRaysStillKeepsVerifiedFarDry) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 水陆掩膜（320x180 对应 1280x720）：
+    // - 浮漂在 (440, 380)，右岸在 x >= 596（距浮漂 156px，使东/东北/东南 3 条近岸射线全入 cands 且全不可达）；
+    // - 底部干岸在 y >= 556（距浮漂 176px，使南侧射线也因下缘 +120px 行程不足不可达）；
+    // - 北侧石岸在 y <= 112（距浮漂 268px，唯一具备充足行程的已验证远岸真干岸）。
+    Image water_mask(320, 180, 1, 255);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 149; x < 320; ++x) water_mask.ptr(x, y)[0] = 0; // 东/东北/东南近岸干岸（均不可达）
+    }
+    for (int y = 139; y < 180; ++y) {
+        for (int x = 105; x < 320; ++x) water_mask.ptr(x, y)[0] = 0; // 南/东南近岸干岸（右下角行程受限，西南为开阔池水）
+    }
+    for (int y = 0; y <= 28; ++y) {
+        std::fill_n(water_mask.row(y), 320, std::uint8_t{0}); // 北侧已验证远岸真干岸（唯一可达）
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{440, 380});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 440;
+        f.cy = 380;
+        f.score = 72.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.02);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        int last_y = cast_pt.y;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") last_y = ev.y;
+        }
+        if (last_y < cast_pt.y - 220) {
+            draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{440, 380}, 0.20, 0.35, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 380});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+
+    bool pulled_to_verified_north_dry = false;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move" && ev.y < cast_pt.y - 220) {
+            pulled_to_verified_north_dry = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(pulled_to_verified_north_dry);
+}
+
 } // namespace
 
 int main() {

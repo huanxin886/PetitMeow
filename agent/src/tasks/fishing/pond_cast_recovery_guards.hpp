@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <optional>
 #include <string_view>
 #include <vector>
 
+#include "petit/image.hpp"
 #include "aim/aim_r24_guards.hpp"
 #include "pond_cast_reach.hpp"
 
@@ -497,6 +499,85 @@ struct PondLocalSyncCandidate {
         return std::nullopt;
     }
     return find_best(/*require_same_gold=*/false);
+}
+
+// 低纹理直道纯陆地帧差推进检验（Shift Left 纯函数）：
+// 夜间/雪地纯色砖道上直线疾跑时，白线最近点与航向均不变且 VO 易报 LowTexture；
+// 在中景地面带（x∈[18%,82%], y∈[18%,84%]）剔除角色自身框与水体掩膜像素，计算纯陆地 Rec.601 亮度 MAD：
+// - 真卡路缘时，即便水波荡漾或角色原地呼吸，纯陆地像素几乎静止（MAD < 1.2），正常累计绕障脱困；
+// - 直线推进时，石坎砖缝、草边与光影整体滚动（MAD >= 2.8），确认推进并清零低纹理误绕障计数。
+constexpr double kPondLowTextureDryGroundProgressMad = 2.8;
+
+[[nodiscard]] inline double compute_pond_dry_ground_motion_mad(
+    const ImageView& prev,
+    const ImageView& cur,
+    const ImageView& water_mask = {}) noexcept {
+    if (prev.empty() || cur.empty() ||
+        prev.width() != cur.width() || prev.height() != cur.height() ||
+        prev.channels() != cur.channels() || prev.channels() <= 0) {
+        return -1.0;
+    }
+    const int w = prev.width();
+    const int h = prev.height();
+    const int ch = prev.channels();
+    const int x0 = (w * 18) / 100;
+    const int x1 = (w * 82) / 100;
+    const int y0 = (h * 18) / 100;
+    const int y1 = (h * 84) / 100;
+    const int ax0 = (w * 42) / 100;
+    const int ax1 = (w * 58) / 100;
+    const int ay0 = (h * 36) / 100;
+    const int ay1 = (h * 64) / 100;
+    const bool use_mask = !water_mask.empty() && water_mask.channels() == 1 &&
+                          water_mask.width() > 0 && water_mask.height() > 0;
+    const int mw = use_mask ? water_mask.width() : 0;
+    const int mh = use_mask ? water_mask.height() : 0;
+    constexpr int kStep = 4;
+    std::int64_t diff_sum = 0;
+    std::int64_t sample_cnt = 0;
+    for (int y = y0; y < y1; y += kStep) {
+        const auto* prow = prev.row(y);
+        const auto* crow = cur.row(y);
+        const std::uint8_t* mrow = nullptr;
+        if (use_mask) {
+            const int my = std::clamp((y * mh) / h, 0, mh - 1);
+            mrow = water_mask.row(my);
+        }
+        const bool in_ay = (y >= ay0 && y <= ay1);
+        for (int x = x0; x < x1; x += kStep) {
+            if (in_ay && x >= ax0 && x <= ax1) {
+                continue;
+            }
+            if (use_mask) {
+                const int mx = std::clamp((x * mw) / w, 0, mw - 1);
+                if (mrow[mx] > 0u) {
+                    continue;
+                }
+            }
+            int yp = 0;
+            int yc = 0;
+            const int off = x * ch;
+            if (ch >= 3) {
+                yp = (29 * static_cast<int>(prow[off]) + 150 * static_cast<int>(prow[off + 1]) +
+                      77 * static_cast<int>(prow[off + 2])) >> 8;
+                yc = (29 * static_cast<int>(crow[off]) + 150 * static_cast<int>(crow[off + 1]) +
+                      77 * static_cast<int>(crow[off + 2])) >> 8;
+            } else {
+                yp = static_cast<int>(prow[off]);
+                yc = static_cast<int>(crow[off]);
+            }
+            diff_sum += std::abs(yc - yp);
+            ++sample_cnt;
+        }
+    }
+    if (sample_cnt < 40) {
+        return -1.0;
+    }
+    return static_cast<double>(diff_sum) / static_cast<double>(sample_cnt);
+}
+
+[[nodiscard]] inline bool pond_low_texture_dry_ground_progressed(double dry_mad) noexcept {
+    return std::isfinite(dry_mad) && dry_mad >= kPondLowTextureDryGroundProgressMad;
 }
 
 }  // namespace petit

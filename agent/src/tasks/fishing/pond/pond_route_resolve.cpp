@@ -673,10 +673,13 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
 
     if (pending_low_texture_verify) {
         const double scale = ctx.mapper->scale();
+        const bool dry_ground_progressed =
+            pond_low_texture_dry_ground_progressed(ts.low_texture_dry_ground_mad);
         const bool route_progressed =
-            has_prev_route &&
-            (distance(route.nearest, prev_nearest) >= 2.0 * scale ||
-             std::abs(std::remainder(route.heading - prev_heading, 2.0 * std::numbers::pi)) >= 0.03);
+            dry_ground_progressed ||
+            (has_prev_route &&
+             (distance(route.nearest, prev_nearest) >= 2.0 * scale ||
+              std::abs(std::remainder(route.heading - prev_heading, 2.0 * std::numbers::pi)) >= 0.03));
         if (route_progressed) {
             low_texture_steps = 0;
             if (stall_heal_stage != StallHealStage::None && stall_bypass_remaining == 0) {

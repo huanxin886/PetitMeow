@@ -208,6 +208,7 @@ struct PondTickState {
     bool reused_seg_this_tick = false;
     bool main_frame_fresh = false;
     bool pending_low_texture_verify = false;
+    double low_texture_dry_ground_mad = -1.0;
     std::optional<bool> frame_rod_equipped;
     detail::PondSceneSegment scene{};
     Image frame_cv_wl_cache;

@@ -65,6 +65,7 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     }
 
     ts.pending_low_texture_verify = false;
+    ts.low_texture_dry_ground_mad = -1.0;
     bool& pending_low_texture_verify = ts.pending_low_texture_verify;
     double tick_motion_px = 0.0;
     if (before_step.empty()) {
@@ -91,11 +92,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         const double anchor_elapsed_s =
             (before_step_s > -1e8) ? std::max(0.0, observed_s - before_step_s) : 0.35;
         if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
-            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性，避免 3 帧直接误熔断 ([H-05])；
+            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性与纯陆地帧差 MAD，避免 3 帧直接误熔断 ([H-05])；
             // 同时清零旧步位移，防止低纹理卡死期间旧位移反复刷新 85s 看门狗。
             last_motion_sample = {};
             reliable_still = 0;
             pending_low_texture_verify = true;
+            ts.low_texture_dry_ground_mad =
+                compute_pond_dry_ground_motion_mad(before_step.view(), frame, before_step_water_mask.view());
             if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.55) {
                 clear_motion_anchor();
             }
