@@ -40,6 +40,7 @@ import com.aliothmoon.maafw.remote.internal.ScreenManager
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
 import com.aliothmoon.maafw.remote.internal.ThreadDump
+import com.aliothmoon.maafw.remote.internal.TouchDisableModeGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
@@ -182,14 +183,43 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     // ── 亮屏、解锁与手势录制 ──
 
-    override fun unlock(credential: String?): Int = WakeUnlockController.unlock(credential.orEmpty())
-    override fun testUnlock(credential: String?): Int = WakeUnlockController.testUnlock(credential.orEmpty())
+    override fun unlock(credential: String?): Int {
+        TouchDisableModeGuard.restoreIfNeeded()
+        return WakeUnlockController.unlock(credential.orEmpty())
+    }
+
+    override fun testUnlock(credential: String?): Int {
+        TouchDisableModeGuard.restoreIfNeeded()
+        return WakeUnlockController.testUnlock(credential.orEmpty())
+    }
+
     override fun lockAndSleep(): Int = WakeUnlockController.lockAndSleep()
-    override fun startGestureRecord(timeoutMs: Int) = GestureRecorder.start(timeoutMs)
+
+    override fun startGestureRecord(timeoutMs: Int) {
+        TouchDisableModeGuard.restoreIfNeeded()
+        GestureRecorder.start(timeoutMs)
+    }
+
     override fun pollGestureRecord(): String = GestureRecorder.poll()
     override fun cancelGestureRecord() = GestureRecorder.cancel()
-    override fun unlockWithGesture(gestureJson: String?): Int = WakeUnlockController.unlockWithGesture(gestureJson.orEmpty())
-    override fun testUnlockGesture(gestureJson: String?): Int = WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
+
+    override fun unlockWithGesture(gestureJson: String?): Int {
+        TouchDisableModeGuard.restoreIfNeeded()
+        return WakeUnlockController.unlockWithGesture(gestureJson.orEmpty())
+    }
+
+    override fun testUnlockGesture(gestureJson: String?): Int {
+        TouchDisableModeGuard.restoreIfNeeded()
+        return WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
+    }
+
+    /**
+     * App 侧软件屏保主屏常亮态同步入口（HyperOS 防变暗保活）。
+     * 本阶段严格不改动 `RemoteService.aidl`，待 Wave 3 分配新 transaction id 后升级为 `override`。
+     */
+    fun setPrimaryScreenKeepOn(enabled: Boolean) {
+        PowerController.setPrimaryScreenKeepOn(enabled)
+    }
 
     override fun isScreenOn(): Boolean =
         !PowerController.isPoweredOff() &&
@@ -770,6 +800,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         step("game fps") { GameFpsMonitor.stop() }
         step("screen size") { ScreenManager.destroy() }
         step("power") { PowerController.destroy() }
+        step("touch disable mode") { TouchDisableModeGuard.restoreIfNeeded() }
         step("xmsf") { XmsfFirewall.restoreIfNeeded() }
         step("primary display") { PrimaryDisplayManager.stop() }
         step("virtual display") { VirtualDisplayManager.stop() }

@@ -12,12 +12,16 @@ import com.aliothmoon.maafw.third.wrappers.DisplayManager
 import com.aliothmoon.maafw.third.wrappers.PowerManager
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import com.aliothmoon.maafw.third.wrappers.SurfaceControl
+import com.aliothmoon.maafw.util.Rom
+import com.aliothmoon.maafw.util.RomDetector
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 object PowerController {
     private const val TAG = "PowerController"
     private const val USER_ACTIVITY_INTERVAL_MS = 4_000L
+    // HyperOS 持主屏常亮约 180 秒后自动降级进 POLICY_DIM 并屏蔽触控，每 32 秒刷新主屏活动时间
+    private const val PRIMARY_ANTI_DIM_INTERVAL_TICKS = 8
     private const val SETTINGS_CMD_TIMEOUT_SEC = 2L
 
     const val KEEP_ALIVE_MODE_NONE = "none"
@@ -49,6 +53,15 @@ object PowerController {
     private var keepAliveExpiresAtMs = NO_EXPIRY
     private var keepAliveMode = KEEP_ALIVE_MODE_NONE
     private var keepAliveThread: Thread? = null
+
+    @Volatile
+    private var primaryScreenKeepOn = false
+
+    @VisibleForTesting
+    internal var romProvider: () -> Rom = { RomDetector.current }
+
+    @VisibleForTesting
+    internal var sleepMs: (Long) -> Unit = { SystemClock.sleep(it) }
 
     @VisibleForTesting
     internal var displayManager: () -> DisplayManager = { ServiceManager.getDisplayManager() }
@@ -296,6 +309,21 @@ object PowerController {
         }
     }
 
+    /** 记录 App 侧是否正通过软件屏保持有主屏 FLAG_KEEP_SCREEN_ON，供 HyperOS 防变暗保活判断 */
+    fun setPrimaryScreenKeepOn(enabled: Boolean) {
+        val changed = synchronized(keepAliveLock) {
+            if (primaryScreenKeepOn == enabled) {
+                false
+            } else {
+                primaryScreenKeepOn = enabled
+                true
+            }
+        }
+        if (changed) {
+            Ln.i("$TAG: primary screen keep-on -> $enabled")
+        }
+    }
+
     // 退出与清零 keepAliveThread 同锁，防停后立刻重启撞上线程收尾
     private fun nextKeepAliveTick(): KeepAliveTick? = synchronized(keepAliveLock) {
         val id = keepAliveDisplayId
@@ -334,17 +362,58 @@ object PowerController {
     }
 
     private fun runKeepAlive() {
+        var lastDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+        var primaryAntiDimActive = false
+        var primaryAntiDimTick = 0
         while (true) {
             val tick = nextKeepAliveTick() ?: break
+            if (tick.displayId != lastDisplayId) {
+                lastDisplayId = tick.displayId
+                primaryAntiDimActive = false
+                primaryAntiDimTick = 0
+            }
             if (tick.checkSystemAwake && !systemAwake()) {
                 if (stopBoundedKeepAliveOnSleep()) break
                 continue
             }
             runCatching { powerManager().userActivity(tick.displayId) }
                 .onFailure { Ln.e("$TAG: userActivity failed", it) }
-            SystemClock.sleep(USER_ACTIVITY_INTERVAL_MS)
+            if (shouldPreventPrimaryDim(tick.displayId)) {
+                if (!primaryAntiDimActive) {
+                    primaryAntiDimActive = true
+                    primaryAntiDimTick = 0
+                    Ln.i("$TAG: primary anti-dim active for displayId=${tick.displayId}")
+                }
+                if (primaryAntiDimTick % PRIMARY_ANTI_DIM_INTERVAL_TICKS == 0) {
+                    pokePrimaryIfAwake()
+                }
+                primaryAntiDimTick++
+            } else if (primaryAntiDimActive) {
+                primaryAntiDimActive = false
+                primaryAntiDimTick = 0
+                Ln.i("$TAG: primary anti-dim paused for displayId=${tick.displayId}")
+            }
+            sleepMs(USER_ACTIVITY_INTERVAL_MS)
         }
         Ln.i("$TAG: userActivity keep-alive stopped")
+    }
+
+    /** 独立电源组续命不经过 group 0，小米机型持主屏常亮时需定期刷新主屏防掉入 POLICY_DIM */
+    private fun shouldPreventPrimaryDim(displayId: Int): Boolean {
+        if (!primaryScreenKeepOn || !romProvider().isXiaomi) return false
+        if (displayId == PrimaryDisplayManager.DISPLAY_ID) return false
+        return runCatching { hasOwnPowerGroup(displayId) }.getOrDefault(false)
+    }
+
+    /** 仅当主屏确实亮着时刷新活动时间，绝不唤醒用户已手动息屏的主屏 */
+    private fun pokePrimaryIfAwake() {
+        val pm = runCatching { powerManager() }.getOrNull() ?: return
+        val primaryAwake = runCatching {
+            pm.isScreenOnOrNull(PrimaryDisplayManager.DISPLAY_ID)
+        }.getOrNull()
+        if (primaryAwake != true) return
+        runCatching { pm.userActivity(PrimaryDisplayManager.DISPLAY_ID) }
+            .onFailure { Ln.e("$TAG: primary userActivity failed", it) }
     }
 
     // 仅管独立电源组（同主屏组唤醒会点亮主屏）；14+ 可按屏查交互态，16+ 可按屏唤醒
@@ -382,6 +451,7 @@ object PowerController {
 
     fun destroy() {
         stopUserActivityKeepAlive()
+        setPrimaryScreenKeepOn(false)
         synchronized(displayPowerLock) {
             if (poweredOff.get()) {
                 // 系统已休眠就别点亮：用户关了屏走开，进程这时退出不该把屏点亮；下次唤醒由系统恢复面板

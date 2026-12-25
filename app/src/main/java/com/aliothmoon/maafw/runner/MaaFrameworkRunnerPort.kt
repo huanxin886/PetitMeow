@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
+import com.aliothmoon.maafw.constant.PrivilegedGrant
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.UiText
@@ -83,6 +84,9 @@ class MaaFrameworkRunnerPort(
     private val servicePort: PrivilegedServicePort,
     /** 取值函数而不是实例：sink → RunJournal → FocusDispatcher → RunnerPort 成环，构造时解析会栈溢出 */
     private val textInputSink: () -> ITextInputSink,
+    /** 开跑前刷新本应用省电白名单与后台不受限用 */
+    private val packageName: String = "",
+    private val appUid: Int = 0,
     /** 前台主屏安全区物理像素（用于注入 PETIT_SAFE_INSETS；虚拟屏固定 0,0,0,0） */
     private val foregroundSafeInsets: () -> PetitAgentEnv.SafeInsets = { PetitAgentEnv.SafeInsets.ZERO },
     /** 前台主屏真实 DPI（用于注入 PETIT_DISPLAY_DPI；后台虚拟屏优先读取建屏确认 actualDpi/dpi） */
@@ -800,6 +804,7 @@ class MaaFrameworkRunnerPort(
                 }.onFailure { Timber.w(it, "LogcatService startCapture failed") }
             }
         }
+        grantSelfBatteryExemption(service)
         var effectivePiRoot = piRoot
         val saltSynced = PetitAgentEnv.syncAccountSaltToPiRoot(
             piRoot = piRoot,
@@ -1012,6 +1017,22 @@ class MaaFrameworkRunnerPort(
         return null
     }
 
+    /** 开跑前经 15s bounded 刷新本应用省电白名单与后台不受限，避免长时间跑任务被 ROM 杀后台 */
+    private suspend fun grantSelfBatteryExemption(service: RemoteService) {
+        if (packageName.isEmpty() || appUid <= 0) return
+        try {
+            service.bounded("grantSelfBatteryExemption", PERMISSION_GRANT_TIMEOUT_MS) {
+                it.grantPermissions(packageName, appUid, PrivilegedGrant.BATTERY or PrivilegedGrant.BACKGROUND)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteCallStuckException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Failed to refresh battery exemption for self")
+        }
+    }
+
     private suspend fun <R> RemoteService.bounded(
         call: String,
         timeoutMs: Long = DISPLAY_CALL_TIMEOUT_MS,
@@ -1123,6 +1144,9 @@ class MaaFrameworkRunnerPort(
 
         /** 采集截帧的单次期限：一帧写盘就几毫秒，拖到 2s 已属特权进程出事，丢掉这一张就是 */
         val FRAME_SAVE_TIMEOUT = 2.seconds
+
+        /** 开跑前刷新省电与后台权限上限：后台权限最多串行两条 5s shell，15s 留足正常慢机余量 */
+        const val PERMISSION_GRANT_TIMEOUT_MS = 15_000L
     }
 }
 

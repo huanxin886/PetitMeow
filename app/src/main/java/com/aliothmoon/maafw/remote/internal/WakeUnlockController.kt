@@ -227,7 +227,16 @@ object WakeUnlockController {
     private fun doUnlock(credential: String): Int {
         val pm = ServiceManager.getPowerManager()
         val wm = ServiceManager.getWindowManager()
+        return withColdWakeProximityGuard(pm) {
+            doUnlockGuarded(credential, pm, wm)
+        }
+    }
 
+    private fun doUnlockGuarded(
+        credential: String,
+        pm: PowerManager,
+        wm: WindowManager,
+    ): Int {
         val wakeStartMs = SystemClock.elapsedRealtime()
         wakeAndRequireKeyguard(pm, wm)?.let { return it }
         val wakeCostMs = SystemClock.elapsedRealtime() - wakeStartMs
@@ -326,6 +335,16 @@ object WakeUnlockController {
         val pm = ServiceManager.getPowerManager()
         val wm = ServiceManager.getWindowManager()
 
+        return withColdWakeProximityGuard(pm) {
+            doUnlockWithGestureGuarded(gesture, pm, wm)
+        }
+    }
+
+    private fun doUnlockWithGestureGuarded(
+        gesture: UnlockGesture,
+        pm: PowerManager,
+        wm: WindowManager,
+    ): Int {
         wakeAndRequireKeyguard(pm, wm)?.let { return it }
 
         // 与录制一致，在 keyguard 还在时采样
@@ -386,8 +405,33 @@ object WakeUnlockController {
         }
     }
 
+    /**
+     * 冷唤醒（息屏/AOD）期间临时压制荣耀/华为系 touch_disable_mode，覆盖整个解锁流程后在 finally 恢复；
+     * 已亮屏时不动系统设置，避免干扰正常使用
+     */
+    private inline fun <T> withColdWakeProximityGuard(
+        pm: PowerManager,
+        block: () -> T,
+    ): T {
+        val token = if (pm.isScreenOnOrNull(0) == false) {
+            TouchDisableModeGuard.suppress(onInfo = ::logI, onWarn = ::logW)
+        } else {
+            TouchDisableModeGuard.SuppressToken.NOOP
+        }
+        return try {
+            block()
+        } finally {
+            TouchDisableModeGuard.release(token, onInfo = ::logI, onWarn = ::logW)
+        }
+    }
+
     /** 只亮屏，不碰 keyguard；录制手势时用，和回放走同一条唤醒路径 */
-    fun wakeScreen(): Boolean = ensureScreenOn(ServiceManager.getPowerManager())
+    fun wakeScreen(): Boolean {
+        val pm = ServiceManager.getPowerManager()
+        return withColdWakeProximityGuard(pm) {
+            ensureScreenOn(pm)
+        }
+    }
 
     internal fun ensureScreenOn(pm: PowerManager): Boolean {
         // 物理面板被本进程 POWER_MODE_OFF 硬断电时，系统 PowerManager.isScreenOn(0) 仍为 true；
