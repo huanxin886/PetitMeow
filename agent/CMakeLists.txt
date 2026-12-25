@@ -46,7 +46,8 @@ if (NOT MSVC)
     add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
 endif()
 
-# Android Release 专属优化（默认 -Os + ThinLTO + 隐藏内部符号可见性），热路径库可传 -O3 覆盖，严禁作用于宿主机构建。
+# Android Release 专属优化（默认 -Os + -g0 + -fno-rtti + ThinLTO + 隐藏内部符号可见性），
+# 热路径库可传 -O3 覆盖；严禁作用于宿主机构建，且保留 C++ 异常支持（不启用 -fno-exceptions）。
 function(petit_apply_android_release_lto target_name)
     if (ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
         set(_opt_flag "-Os")
@@ -55,6 +56,8 @@ function(petit_apply_android_release_lto target_name)
         endif()
         target_compile_options("${target_name}" PRIVATE
             ${_opt_flag}
+            -g0
+            -fno-rtti
             -flto=thin
             -fvisibility=hidden
             -fvisibility-inlines-hidden
@@ -617,7 +620,7 @@ if (PETIT_BUILD_AGENT_BIN)
                 -flto=thin
                 -Wl,--icf=safe
                 -Wl,--exclude-libs,ALL
-                -Wl,--strip-debug
+                -Wl,--strip-all
             )
         endif()
     endif()
@@ -641,6 +644,9 @@ if (PETIT_BUILD_AGENT_BIN)
     endif()
 
     if (ANDROID)
+        if (CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_compile_options(petit_agent PRIVATE -Os -g0 -fno-rtti)
+        endif()
         target_link_options(petit_agent PRIVATE
             -Wl,-z,max-page-size=16384
             -Wl,-rpath,$ORIGIN
@@ -649,7 +655,7 @@ if (PETIT_BUILD_AGENT_BIN)
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
             target_link_options(petit_agent PRIVATE
                 -Os
-                -Wl,--strip-debug
+                -Wl,--strip-all
             )
         endif()
     endif()
@@ -660,6 +666,32 @@ if (PETIT_BUILD_TESTS)
     set(PETIT_AGENT_TEST_SHARDS 16 CACHE STRING "Number of CTest shards for petit_agent_tests")
     get_filename_component(PETIT_REPO_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource" ABSOLUTE)
     get_filename_component(PETIT_REPO_RESOURCE_1080P_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource_1080p" ABSOLUTE)
+
+    # 宿主机离线单测在 Release（非 Sanitizer）下以 -O1 覆盖 CMake 默认 -O3，加速测试文件编译链接；
+    # 核心生产静态库仍保持 -O2，绝不削弱任何断言、数值精度或测试覆盖。
+    function(petit_apply_host_test_compile_options target_name)
+        if (MSVC)
+            target_compile_options("${target_name}" PRIVATE /W4 /utf-8)
+        else()
+            target_compile_options("${target_name}" PRIVATE -Wall -Wextra -Wpedantic)
+            if (NOT ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PETIT_ENABLE_SANITIZERS)
+                target_compile_options("${target_name}" PRIVATE -O1)
+            endif()
+        endif()
+    endfunction()
+
+    # 宿主机离线单测共享的进程内 Agent 桥接 OBJECT 库（PETIT_INPROC_AGENT_STATIC=1）：
+    # 供多个桥接/遥测/缓存/策略单测共同链接，避免 5 个 maa_*.cpp 跨测试目标重复编译。
+    add_library(petit_inproc_agent_test_objs OBJECT
+        src/maa_api_dispatch.cpp
+        src/maa_agent_adapters.cpp
+        src/maa_agent_runtime.cpp
+        src/maa_agent_actions.cpp
+        src/maa_agent_recognitions.cpp
+    )
+    target_compile_definitions(petit_inproc_agent_test_objs PUBLIC PETIT_INPROC_AGENT_STATIC=1)
+    target_link_libraries(petit_inproc_agent_test_objs PUBLIC petit_core)
+    petit_apply_host_test_compile_options(petit_inproc_agent_test_objs)
 
     # 通过 CTest 运行期环境变量注入资源路径而非编译期宏，防止 worktree 绝对路径破坏 ccache 跨目录复用；
     # 统一设置 PETIT_ORT_THREADS=2，防止多进程并发跑测时 ONNX Runtime 线程池过订阅抢核。
@@ -717,9 +749,7 @@ if (PETIT_BUILD_TESTS)
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(petit_agent_tests PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+    petit_apply_host_test_compile_options(petit_agent_tests)
     if (MINGW)
         # 避免宿主机 PATH 中其他软件携带的旧版 libstdc++-6.dll 导致 STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)。
         target_link_options(petit_agent_tests PRIVATE -static-libgcc -static-libstdc++ -static)
@@ -741,9 +771,7 @@ if (PETIT_BUILD_TESTS)
     # 宿主机离线探针 CLI 包装，便于直接以 `--probe` 命令行实测 PNG 样本（不链接 MaaAgentServer）。
     add_executable(petit_probe tests/probe_main.cpp)
     target_link_libraries(petit_probe PRIVATE petit_core)
-    if (NOT MSVC)
-        target_compile_options(petit_probe PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+    petit_apply_host_test_compile_options(petit_probe)
     if (MINGW)
         target_link_options(petit_probe PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
@@ -763,9 +791,7 @@ if (PETIT_BUILD_TESTS)
         if (ARG_DEFINES)
             target_compile_definitions(${target_name} PRIVATE ${ARG_DEFINES})
         endif()
-        if (NOT MSVC)
-            target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
-        endif()
+        petit_apply_host_test_compile_options(${target_name})
         if (MINGW)
             target_link_options(${target_name} PRIVATE -static-libgcc -static-libstdc++ -static)
         endif()
@@ -823,14 +849,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_star_visit_intl COST 40)
     # 进程内 Agent 动态符号派发、46 Action + 3 Recognition 注册/回滚与生命周期离线单测
     petit_add_host_test(test_inproc_agent
-        SOURCES
-            tests/test_inproc_agent.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
     )
     # Astra 09-N 跨框架帧代次透传与旧帧拒绝离线单测
     petit_add_host_test(test_frame_stamp COST 40)
@@ -876,14 +895,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_common_io_dedup LIBS petit_common COST 20)
     # M1-A 全量基座单测：common 全模块、resize_area 精度对比、ErrorCode/Result/LogRateLimiter 与 37 Action TASK_RESULT
     petit_add_host_test(test_m1_common_base
-        SOURCES
-            tests/test_m1_common_base.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 60
     )
     # M2 L1 感知缓存与单一真源词表单测（仅链接 petit_perception，物理验证 L1 零向上依赖）
@@ -938,15 +950,8 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_rhythm_challenge INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # Phase U1 统一日志上下文、协议发射器收口与敏感参数递归脱敏回归单测
     petit_add_host_test(test_u1_logging_redaction
-        SOURCES
-            tests/test_u1_logging_redaction.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
+        LIBS petit_inproc_agent_test_objs petit_core
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 40
     )
     # Phase U2 L0 零堆分配每轮每项操作耗时追踪引擎纯 L0 链接隔离单测（仅链接 petit_common）
@@ -960,12 +965,7 @@ if (PETIT_BUILD_TESTS)
         SOURCES
             tests/test_u2_op_tracer.cpp
             tests/test_u2_op_tracer_integration.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 40
     )
     # Phase U5 L0 原语补齐（binary_le / checked_math / timing UTC+8 & 日照解析）纯 L0 链接隔离单测
@@ -981,15 +981,8 @@ if (PETIT_BUILD_TESTS)
     )
     # Phase U6 运行期动态日志级别、跨端 Trace/Span 上下文贯通与 L0 右下角 UID 涂黑规范回归单测
     petit_add_host_test(test_u6_log_trace_uid_mask
-        SOURCES
-            tests/test_u6_log_trace_uid_mask.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
+        LIBS petit_inproc_agent_test_objs petit_core
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 30
     )
     # Phase U7 统一模型加载层生命周期耗时日志、ModelLoad 遥测、推理保活与真按需懒加载回归单测
@@ -1021,14 +1014,7 @@ if (PETIT_BUILD_TESTS)
     )
     # Phase H3 声明式 Pipeline 3 个薄 CustomRecognition 与 2 个薄 CustomAction 叶子回归单测
     petit_add_host_test(test_h3_pipeline_leaves
-        SOURCES
-            tests/test_h3_pipeline_leaves.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 30
     )
     # 鱼塘高吞吐移植 Commit A：统一 TaskProfile 44 项热调参/越界诊断、Lab LUT、圆形摇杆 HUD、pre_fused 白线去重离线单测
@@ -1063,26 +1049,12 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_fg_reel_and_bite_audio COST 25)
     # L0-3 EP 策略与 V-01 MaaFramework CPU EP 显式锁定离线单测
     petit_add_host_test(test_ep_policy
-        SOURCES
-            tests/test_ep_policy.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 20
     )
     # L0-4 & L1-1 同帧/跨帧 ROI 像素指纹 OCR 短路缓存与 ops.cpp TLS 膨胀复用离线单测
     petit_add_host_test(test_ocr_roi_cache
-        SOURCES
-            tests/test_ocr_roi_cache.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 20
     )
     # L3-3 ARM64 异构多簇中核能效亲和性纯 L0 隔离离线单测（仅链接 petit_common）
@@ -1095,14 +1067,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_vision_telemetry_observer LIBS petit_perception COST 25)
     # Phase 3 NCNN 纯动态 C-API 双轨后端、coastal_unified_seg 五类直通管线与手游极速模型灰度开关离线单测
     petit_add_host_test(test_ncnn_mobile_exp
-        SOURCES
-            tests/test_ncnn_mobile_exp.cpp
-            src/maa_api_dispatch.cpp
-            src/maa_agent_adapters.cpp
-            src/maa_agent_runtime.cpp
-            src/maa_agent_actions.cpp
-            src/maa_agent_recognitions.cpp
-        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        LIBS petit_inproc_agent_test_objs petit_core
         COST 25
     )
 endif()

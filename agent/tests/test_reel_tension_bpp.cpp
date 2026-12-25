@@ -805,6 +805,91 @@ PETIT_TEST(RunReelLoopEndToEnd_HysteresisYellowPreemptNoCrossRoundLeakAndOrdinar
     }
 }
 
+// 8. 行主序 Van Herk / Gil-Werman 1D 行/列形态学与朴素滑动窗口 100% 逐像素等价回归 + 暗夜/Tier2 零召回退化校验。
+PETIT_TEST(RedLineMorph1DRowMajorParityAndTier2DarkNightRecall) {
+    auto ref_rows = [](const std::vector<std::int16_t>& src, int w, int h, int k, bool is_max) {
+        std::vector<std::int16_t> dst(src.size(), 0);
+        const int r = k / 2;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                std::int16_t acc = src[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                                       static_cast<std::size_t>(std::clamp(x - r, 0, w - 1))];
+                for (int d = -r + 1; d <= r; ++d) {
+                    const int cx = std::clamp(x + d, 0, w - 1);
+                    const std::int16_t v =
+                        src[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(cx)];
+                    acc = is_max ? std::max(acc, v) : std::min(acc, v);
+                }
+                dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] = acc;
+            }
+        }
+        return dst;
+    };
+    auto ref_cols = [](const std::vector<std::int16_t>& src, int w, int h, int k, bool is_max) {
+        std::vector<std::int16_t> dst(src.size(), 0);
+        const int r = k / 2;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                std::int16_t acc = src[static_cast<std::size_t>(std::clamp(y - r, 0, h - 1)) *
+                                           static_cast<std::size_t>(w) +
+                                       static_cast<std::size_t>(x)];
+                for (int d = -r + 1; d <= r; ++d) {
+                    const int cy = std::clamp(y + d, 0, h - 1);
+                    const std::int16_t v =
+                        src[static_cast<std::size_t>(cy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+                    acc = is_max ? std::max(acc, v) : std::min(acc, v);
+                }
+                dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] = acc;
+            }
+        }
+        return dst;
+    };
+
+    const int dims[] = {1, 2, 3, 7, 10, 11, 12, 20, 22, 25, 47};
+    const int ks[] = {1, 3, 7, 9, 11, 13, 17};
+    std::uint32_t seed = 0x9E3779B9u;
+    auto next_i16 = [&]() -> std::int16_t {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<std::int16_t>(static_cast<int>((seed >> 16) & 511u) - 255);
+    };
+
+    for (int h : dims) {
+        for (int w : dims) {
+            const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+            std::vector<std::int16_t> src(n);
+            for (std::size_t i = 0u; i < n; ++i) {
+                src[i] = next_i16();
+            }
+            std::vector<std::int16_t> got(n, 0);
+            for (int k : ks) {
+                for (bool is_max : {false, true}) {
+                    petit::detail::morph_1d_rows_i16(src.data(), got.data(), w, h, k, is_max);
+                    const auto exp_r = ref_rows(src, w, h, k, is_max);
+                    EXPECT_TRUE(got == exp_r);
+
+                    petit::detail::morph_1d_cols_i16(src.data(), got.data(), w, h, k, is_max);
+                    const auto exp_c = ref_cols(src, w, h, k, is_max);
+                    EXPECT_TRUE(got == exp_c);
+                }
+            }
+        }
+    }
+
+    // 暗夜低亮度红线（R=135 < Tier1 184 门限，必须无条件穿透至 Tier2 detect_strict_red_in_roi 检出，零召回退化！）
+    CoordMapper mapper(1280, 720);
+    IlluminantEstimate dark_night{};
+    dark_night.cast = IlluminantCast::DarkNight;
+    dark_night.is_strong_sunset = false;
+
+    Image dark_frame(1280, 720, PixelFormat::BGR24);
+    dark_frame.fill_bgr(45, 25, 18);
+    draw_line_bgr(dark_frame, 430, 220, 860, 410, 22, 20, 135, 1);
+
+    const TensionLineHit hit = RedLineDetector::detect_tension(dark_frame.view(), mapper, dark_night);
+    EXPECT_TRUE(hit.is_red_danger());
+    EXPECT_TRUE(hit.from_strict_red);
+}
+
 } // namespace
 
 int main() {

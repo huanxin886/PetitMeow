@@ -560,6 +560,7 @@ void test_coord_mapper_720_and_custom_sequence_regression() {
 struct FakeMaaState {
     std::vector<std::uint8_t> frame_bgr;
     std::string controller_info_json;
+    int ctrl_info_calls = 0;
     bool return_controller = false;
     int fake_tasker_dummy = 1;
     int fake_ctrl_dummy = 2;
@@ -581,6 +582,7 @@ MaaBool MAA_CALL m_ctrl_res(const MaaController*, int32_t* w, int32_t* h) {
     return 1;
 }
 MaaBool MAA_CALL m_ctrl_info(const MaaController*, MaaStringBuffer*) {
+    ++g_maa.ctrl_info_calls;
     return g_maa.controller_info_json.empty() ? 0 : 1;
 }
 MaaImageBuffer* MAA_CALL m_img_create(void) { return reinterpret_cast<MaaImageBuffer*>(&g_maa.frame_bgr); }
@@ -689,6 +691,78 @@ void test_frame_source_log_routing() {
     src.flush_suppressed_logs();
     expect_true(logs.size() == 3u && logs[2].find("suppressed_repeat_count=2") != std::string::npos,
                 "MaaFrameSource flush_suppressed_logs emits remaining suppressed count");
+}
+
+void test_frame_source_capture_hotpath_and_pool() {
+    const petit::MaaApiTable api = make_mock_api();
+    g_maa.frame_bgr.assign(16u * 16u * 3u, 64u);
+    g_maa.ctrl_info_calls = 0;
+
+    petit::FrameStamp valid_stamp{};
+    valid_stamp.protocol_version = petit::kFrameStampProtocolVersion;
+    valid_stamp.generation = 7;
+    valid_stamp.monotonic_ns = 2'000'000'000LL;
+    valid_stamp.frame_seq = 123;
+    valid_stamp.blank_seeded = false;
+    g_maa.controller_info_json = petit::serialize_frame_stamp_json(valid_stamp);
+
+    auto* ctrl = reinterpret_cast<MaaController*>(&g_maa.fake_ctrl_dummy);
+    petit::Image surviving_after_source_destroy;
+    {
+        petit::agent_rt::MaaFrameSource src(api, ctrl);
+        int observer_calls = 0;
+        src.set_frame_observer([&](const petit::ImageView& v) {
+            if (v.width() == 16 && v.height() == 16 && v.channels() == 3) {
+                ++observer_calls;
+            }
+        });
+
+        // 1. capture() 不得调用 ControllerGetInfo 解析后丢弃 FrameStamp，且单帧释放后复用缓冲地址。
+        const std::uint8_t* first_buf_addr = nullptr;
+        {
+            auto r1 = src.capture();
+            expect_true(r1.ok(), "MaaFrameSource::capture succeeds");
+            expect_true(g_maa.ctrl_info_calls == 0,
+                        "MaaFrameSource::capture skips ControllerGetInfo JSON query");
+            expect_true(observer_calls == 1, "MaaFrameSource::capture triggers frame observer");
+            first_buf_addr = r1.value.data();
+            expect_true(first_buf_addr != g_maa.frame_bgr.data(),
+                        "MaaFrameSource::capture returns owned Image rather than raw MaaImageBuffer view");
+        }
+
+        // 第 2 帧应在缓冲归还后复用同一块内存，同时支持多帧并发持有且互不覆写。
+        g_maa.frame_bgr[0] = 11u;
+        auto r2 = src.capture();
+        expect_true(r2.ok() && g_maa.ctrl_info_calls == 0,
+                    "second capture succeeds without ControllerGetInfo");
+        expect_true(r2.value.data() == first_buf_addr,
+                    "MaaFrameSource reuses recycled frame buffer after prior Image destruction");
+        expect_true(r2.value.data()[0] == 11u, "second capture has updated pixel data");
+
+        g_maa.frame_bgr[0] = 22u;
+        auto r3 = src.capture();
+        expect_true(r3.ok(), "concurrent third capture succeeds");
+        expect_true(r3.value.data() != r2.value.data(),
+                    "concurrently live frames own distinct buffers without cross-frame overwrite");
+        expect_true(r2.value.data()[0] == 11u && r3.value.data()[0] == 22u,
+                    "prior live frame remains intact after next capture");
+
+        // 2. capture_stamped() 保留完整 FrameStamp 解析语义。
+        g_maa.frame_bgr[0] = 33u;
+        auto rs = src.capture_stamped();
+        expect_true(rs.ok(), "MaaFrameSource::capture_stamped succeeds");
+        expect_true(g_maa.ctrl_info_calls == 1,
+                    "MaaFrameSource::capture_stamped queries ControllerGetInfo once");
+        expect_true(rs.value.stamp.is_known() && rs.value.stamp.generation == 7 &&
+                        rs.value.stamp.frame_seq == 123,
+                    "MaaFrameSource::capture_stamped parses FrameStamp accurately");
+        surviving_after_source_destroy = std::move(rs.value.image);
+    }
+
+    // 3. MaaFrameSource 销毁后，此前返回的池化 Image 仍完整可读且析构安全（零 UAF）。
+    expect_true(!surviving_after_source_destroy.empty() &&
+                    surviving_after_source_destroy.data()[0] == 33u,
+                "captured Image remains valid after MaaFrameSource destruction");
 }
 
 void test_all_37_actions_emit_task_result() {
@@ -882,6 +956,7 @@ int main() {
     test_log_rate_limiter();
     test_coord_mapper_720_and_custom_sequence_regression();
     test_frame_source_log_routing();
+    test_frame_source_capture_hotpath_and_pool();
     test_all_37_actions_emit_task_result();
 
     if (g_failures > 0) {
