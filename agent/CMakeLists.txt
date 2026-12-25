@@ -518,6 +518,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/route_planner.cpp
     src/tasks/nav/session_obstacle_overlay.cpp
     src/tasks/nav/dock_departure.cpp
+    src/tasks/nav/spot_tour_planner.cpp
     src/tasks/nav/mobile_map_io.cpp
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
@@ -1050,4 +1051,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_bpp_session_obstacles COST 25)
     # BPP P0 大码头桥面中心线 Dijkstra 脱困、摊位避让、4 格安全围裙禁停/加罚与视觉中心线离线单测
     petit_add_host_test(test_bpp_dock_departure COST 25)
+    # BPP P1 SpotTour 加权集合覆盖（1-for-k / 3-for-2 / 小池单点）与有向 2-opt/Or-opt 闭环路径优化离线单测
+    petit_add_host_test(test_bpp_spot_tour COST 25)
 endif()

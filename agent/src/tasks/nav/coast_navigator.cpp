@@ -17,6 +17,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/nav/camera_control.hpp"
+#include "petit/nav/spot_tour_planner.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/task_recovery.hpp"
@@ -1042,6 +1043,69 @@ std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_
     for (std::size_t i = 0; i < limit; ++i) {
         out.push_back(cands[std::min(static_cast<std::size_t>(std::lround(step * static_cast<double>(i))),
                                      cands.size() - 1u)]);
+    }
+    return out;
+}
+
+std::vector<TileCoord> NavSession::build_optimized_patrol_tour(std::string_view task_tag,
+                                                               int stride_tiles,
+                                                               int max_points,
+                                                               bool closed_cycle) const {
+    auto raw_wps = build_patrol_waypoints(task_tag, stride_tiles, max_points);
+    if (raw_wps.size() < 2u || !active_ || grid_.empty()) {
+        return raw_wps;
+    }
+
+    const std::string_view tag = effective_task_tag(task_tag);
+    const NavTaskProfile prof = nav_profile_from_tag(tag);
+    const bool coastal_profile =
+        (prof == NavTaskProfile::CoastalFishing || prof == NavTaskProfile::CoastalPickup ||
+         prof == NavTaskProfile::TongsCatch || prof == NavTaskProfile::NavigateToCoast);
+
+    std::vector<FishingSpotCandidate> cands;
+    cands.reserve(raw_wps.size());
+    for (std::size_t i = 0; i < raw_wps.size(); ++i) {
+        const auto& cur = raw_wps[i];
+        const auto& nxt = raw_wps[(i + 1u) % raw_wps.size()];
+        FishingSpotCandidate sp{};
+        sp.id = "wp_" + std::to_string(cur.gx) + "_" + std::to_string(cur.gy);
+        sp.kind = FishingSpotKind::Point;
+        sp.stand = cur.to_point();
+        sp.layer = grid_.has_elevation() ? static_cast<int>(grid_.elevation_at(cur.gx, cur.gy)) : 0;
+        // 移动端虚拟摇杆采用连续切向角，绝不强绑 PC 8 向键盘转向。
+        const double dx = nxt.center_x() - cur.center_x();
+        const double dy = nxt.center_y() - cur.center_y();
+        if (std::hypot(dx, dy) > 1e-6) {
+            sp.body_yaw_deg = normalize_angle_deg(std::atan2(dx, -dy) * kRadToDeg);
+            sp.view_yaw_deg = sp.body_yaw_deg;
+        }
+        cands.push_back(std::move(sp));
+    }
+
+    SpotTourPlanConfig plan_cfg{};
+    plan_cfg.closed_cycle = closed_cycle;
+    plan_cfg.selector.meters_per_cell = 0.6;
+    plan_cfg.selector.walk_mps =
+        (std::isfinite(calib_.v_walk) && calib_.v_walk > 0.2) ? (calib_.v_walk * 0.6) : 2.895;
+
+    DockDepartureResult dock_dep{};
+    const DockDepartureResult* dep_ptr = nullptr;
+    if (coastal_profile) {
+        dock_dep = plan_dock_departure();
+        if (!dock_dep.forbidden_dock.empty()) {
+            dep_ptr = &dock_dep;
+        }
+    }
+
+    const Pose2D p = pose_.pose();
+    const auto plan = plan_spot_tour(grid_, Vec2d{p.x, p.y}, cands, /*bodies=*/{}, plan_cfg, dep_ptr);
+    if (plan.ordered_spots.empty()) {
+        return raw_wps;
+    }
+    std::vector<TileCoord> out;
+    out.reserve(plan.ordered_spots.size());
+    for (const auto& sp : plan.ordered_spots) {
+        out.push_back(TileCoord{sp.stand.x, sp.stand.y});
     }
     return out;
 }

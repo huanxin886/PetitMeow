@@ -380,12 +380,19 @@ public:
     std::optional<TileCoord> find_nearest_building_approach_tile(TileCoord near) const;
 
     // 按 NavTaskProfile 生成巡逻路点：
-    // - CoastalFishing / CoastalPickup / TongsCatch：外海沿岸 Walkable 环带（避内陆塘与悬崖）；
+    // - CoastalFishing / CoastalPickup / TongsCatch：外海沿岸 Walkable 环带（避内陆塘、悬崖与大码头 4 格安全围裙）；
     // - RiverFishing：内陆河/窄河岸边环带（优先木桥落点）；
     // - BugCatch / Woodcutting / 其他：平地蛇形安全巡逻网。
     std::vector<TileCoord> build_patrol_waypoints(std::string_view task_tag = {},
                                                   int stride_tiles = 6,
                                                   int max_points = 32) const;
+
+    // 基于 SpotTour 有向闭环优化器（2-opt + 1..4 Or-opt + 首圈最优切入点旋转）规划多点巡航环线：
+    // 自动遵循高程上下坡不对称、有向步进封禁与 4 格码头围裙加罚，并保持移动端连续向量转向特性。
+    std::vector<TileCoord> build_optimized_patrol_tour(std::string_view task_tag = {},
+                                                       int stride_tiles = 6,
+                                                       int max_points = 32,
+                                                       bool closed_cycle = true) const;
 
     // 大码头桥面中心线 Dijkstra 脱困与 4 格安全围裙接口（仅复用离线地图栅格，零新增缓存读取）。
     void set_dock_mask(std::vector<std::uint8_t> dock_mask);
