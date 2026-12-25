@@ -62,9 +62,19 @@ import timber.log.Timber
  * **凡是在启动早期同步读 `.value` 的调用方都必须先等 [loaded]**：早读一步拿到的是
  * 默认值，Root 用户会被当成 Shizuku。启动首屏与 `MaaFwApp.postCreate` 都挂在这上面
  */
-class AppSettingsManager(private val context: Context) : AppSettingsGateway {
+class AppSettingsManager internal constructor(
+    private val context: Context,
+    private val credentialCipher: CredentialCipher,
+    private val scope: CoroutineScope,
+    settingsFlowOverride: Flow<AppSettings>?,
+) : AppSettingsGateway {
 
-    private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO)
+    constructor(context: Context) : this(
+        context = context,
+        credentialCipher = CredentialCipher.default(),
+        scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO),
+        settingsFlowOverride = null,
+    )
 
     companion object {
         // 文件坏了不兜就抛 CorruptionException，init 里的 collect 没人接，进程每次启动都崩；
@@ -169,9 +179,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         ): CredentialCipher.DecryptResult = cipher.decryptDetailed(stored)
     }
 
-    private val credentialCipher: CredentialCipher = CredentialCipher.default()
-
-    val settings: Flow<AppSettings> = with(AppSettingsSchema) { context.dataStore.flow }
+    val settings: Flow<AppSettings> =
+        settingsFlowOverride ?: with(AppSettingsSchema) { context.dataStore.flow }
 
     private val defaults = AppSettings()
 
@@ -442,6 +451,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _autoFetchAnnouncements = MutableStateFlow(defaults.autoFetchAnnouncements.toBoolean())
     override val autoFetchAnnouncements: StateFlow<Boolean> = _autoFetchAnnouncements.asStateFlow()
 
+    private val snapshotLock = Any()
+    private var lastAppliedSnapshot: AppSettings? = null
+    // 仅在密文变化时才调用 Keystore AES-GCM 解密，避免任意无关开关写入都触发跨进程 Keystore 解密
+    private var cachedWakeCiphertext: String? = null
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -454,168 +468,338 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         }
     }
 
-    /** 将一份 [AppSettings] 快照同步铺入全部内存 StateFlow；供启动 collect 与 [resetAllDefaults] 共用，防止漏项。 */
-    private fun applySnapshotToFlows(s: AppSettings, allowSelfHeal: Boolean) {
-        _startupBackend.value = parseBackend(s.startupBackend)
-        _skipShizukuCheck.value = s.skipShizukuCheck.toBoolean()
-        _shizukuLaunchPackage.value = s.shizukuLaunchPackage
-        _shizukuShortcutEnabled.value = s.shizukuShortcutEnabled.toBoolean()
-        _runMode.value = parseRunMode(s.runMode)
-        _overlayControlMode.value = parseOverlayMode(s.overlayControlMode)
-        _screenSaverEnabled.value = s.screenSaverEnabled.toBoolean()
-        _volumeKeyEmergencyStop.value = s.volumeKeyEmergencyStop.toBoolean()
-        _blackScreensaverAutoEnabled.value = s.blackScreensaverAutoEnabled.toBoolean()
-        _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
-        _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
-        _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
-        _virtualDisplayBackend.value = VirtualDisplayBackend.resolve(s.virtualDisplayBackend)
-        _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
-        _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
-        _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
-        _debugMode.value = s.debugMode.toBoolean()
-        _saveOnError.value = s.saveOnError.toBoolean()
-        val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
-        _themeStyle.value = resolvedThemeStyle
-        _customThemeConfig.value = com.aliothmoon.maafw.theme.CustomThemeConfig.decode(s.customThemeConfig)
-        if (allowSelfHeal) {
-            themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
-                // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
-                scope.launch {
+    /**
+     * 将一份 [AppSettings] 快照按字段差异增量铺入内存 StateFlow；供启动 collect 与 [resetAllDefaults] 共用。
+     * 仅对相对上一次已应用快照发生变化的字段执行反序列化、StateFlow 赋值与自愈，
+     * 尤其是 `wakeCredential` 仅在密文实际变动时才触发 Android Keystore AES 解密。
+     */
+    internal fun applySnapshotToFlows(s: AppSettings, allowSelfHeal: Boolean) {
+        synchronized(snapshotLock) {
+            val prev = lastAppliedSnapshot
+            if (prev == s) return
+
+            if (prev == null || prev.startupBackend != s.startupBackend) {
+                _startupBackend.value = parseBackend(s.startupBackend)
+            }
+            if (prev == null || prev.skipShizukuCheck != s.skipShizukuCheck) {
+                _skipShizukuCheck.value = s.skipShizukuCheck.toBoolean()
+            }
+            if (prev == null || prev.shizukuLaunchPackage != s.shizukuLaunchPackage) {
+                _shizukuLaunchPackage.value = s.shizukuLaunchPackage
+            }
+            if (prev == null || prev.shizukuShortcutEnabled != s.shizukuShortcutEnabled) {
+                _shizukuShortcutEnabled.value = s.shizukuShortcutEnabled.toBoolean()
+            }
+            if (prev == null || prev.runMode != s.runMode) {
+                _runMode.value = parseRunMode(s.runMode)
+            }
+            if (prev == null || prev.overlayControlMode != s.overlayControlMode) {
+                _overlayControlMode.value = parseOverlayMode(s.overlayControlMode)
+            }
+            if (prev == null || prev.screenSaverEnabled != s.screenSaverEnabled) {
+                _screenSaverEnabled.value = s.screenSaverEnabled.toBoolean()
+            }
+            if (prev == null || prev.volumeKeyEmergencyStop != s.volumeKeyEmergencyStop) {
+                _volumeKeyEmergencyStop.value = s.volumeKeyEmergencyStop.toBoolean()
+            }
+            if (prev == null || prev.blackScreensaverAutoEnabled != s.blackScreensaverAutoEnabled) {
+                _blackScreensaverAutoEnabled.value = s.blackScreensaverAutoEnabled.toBoolean()
+            }
+            if (prev == null || prev.closeAppAfterTask != s.closeAppAfterTask) {
+                _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
+            }
+            if (prev == null || prev.touchPreviewEnabled != s.touchPreviewEnabled) {
+                _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
+            }
+            if (prev == null || prev.resolutionPreset != s.resolutionPreset) {
+                _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
+            }
+            if (prev == null || prev.virtualDisplayBackend != s.virtualDisplayBackend) {
+                _virtualDisplayBackend.value = VirtualDisplayBackend.resolve(s.virtualDisplayBackend)
+            }
+            if (prev == null || prev.resolutionPolicy != s.resolutionPolicy) {
+                _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
+            }
+            if (prev == null || prev.lastVerifiedResolutionPreset != s.lastVerifiedResolutionPreset) {
+                _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
+            }
+            if (prev == null || prev.runLogLevels != s.runLogLevels || prev.debugMode != s.debugMode) {
+                _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
+            }
+            if (prev == null || prev.debugMode != s.debugMode) {
+                _debugMode.value = s.debugMode.toBoolean()
+            }
+            if (prev == null || prev.saveOnError != s.saveOnError) {
+                _saveOnError.value = s.saveOnError.toBoolean()
+            }
+            if (prev == null || prev.themeStyle != s.themeStyle) {
+                val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
+                _themeStyle.value = resolvedThemeStyle
+                if (allowSelfHeal) {
+                    themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
+                        // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
+                        scope.launch {
+                            runCatching {
+                                context.dataStore.edit { prefs ->
+                                    if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
+                                        prefs[AppSettingsSchema.themeStyle] = healed
+                                    }
+                                }
+                            }.onFailure {
+                                Timber.w(it, "Failed to self-heal retired themeStyle")
+                            }
+                        }
+                    }
+                }
+            }
+            if (prev == null || prev.customThemeConfig != s.customThemeConfig) {
+                _customThemeConfig.value = com.aliothmoon.maafw.theme.CustomThemeConfig.decode(s.customThemeConfig)
+            }
+            if (prev == null || prev.uiScale != s.uiScale) {
+                _uiScale.value = UiScale.parse(s.uiScale)
+            }
+            if (prev == null ||
+                prev.wallpaperEnabled != s.wallpaperEnabled ||
+                prev.wallpaperToken != s.wallpaperToken ||
+                prev.wallpaperImageAlpha != s.wallpaperImageAlpha ||
+                prev.wallpaperScrim != s.wallpaperScrim ||
+                prev.wallpaperBlur != s.wallpaperBlur
+            ) {
+                _wallpaper.value = parseWallpaper(s)
+            }
+            if (prev == null || prev.eventNotificationLevel != s.eventNotificationLevel) {
+                _eventNotificationLevel.value = parseEventNotificationLevel(s.eventNotificationLevel)
+            }
+            if (prev == null || prev.liveBackend != s.liveBackend) {
+                _liveBackend.value = parseLiveBackend(s.liveBackend)
+            }
+            if (prev == null ||
+                prev.liveChipContent != s.liveChipContent ||
+                prev.liveColorScheme != s.liveColorScheme ||
+                prev.liveCustomColor != s.liveCustomColor ||
+                prev.liveTrackerIcon != s.liveTrackerIcon ||
+                prev.liveCustomTrackerPath != s.liveCustomTrackerPath
+            ) {
+                _liveStyle.value = parseLiveStyle(s)
+            }
+            if (prev == null || prev.wakeUnlockType != s.wakeUnlockType) {
+                _wakeUnlockType.value = parseWakeUnlockType(s.wakeUnlockType)
+            }
+            // 05-08：经 CredentialCipher 解密锁屏凭据；仅凭据密文变化时才调用 Keystore，遇到历史明文时异步透明回写密文
+            if (prev == null || s.wakeCredential != cachedWakeCiphertext) {
+                val wakeResult = if (s.wakeCredential.isEmpty()) {
+                    null
+                } else {
                     runCatching {
-                        context.dataStore.edit { prefs ->
-                            if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
-                                prefs[AppSettingsSchema.themeStyle] = healed
-                            }
-                        }
+                        decryptWakeCredential(s.wakeCredential, credentialCipher)
                     }.onFailure {
-                        Timber.w(it, "Failed to self-heal retired themeStyle")
-                    }
+                        Timber.w(it, "Failed to decrypt wakeCredential; falling back to empty")
+                    }.getOrNull()
                 }
-            }
-        }
-        _uiScale.value = UiScale.parse(s.uiScale)
-        _wallpaper.value = parseWallpaper(s)
-        _eventNotificationLevel.value = parseEventNotificationLevel(s.eventNotificationLevel)
-        _liveBackend.value = parseLiveBackend(s.liveBackend)
-        _liveStyle.value = parseLiveStyle(s)
-        _wakeUnlockType.value = parseWakeUnlockType(s.wakeUnlockType)
-        // 05-08：经 CredentialCipher 解密锁屏凭据；遇到历史明文时异步透明回写密文
-        val wakeResult = if (s.wakeCredential.isEmpty()) {
-            null
-        } else {
-            runCatching {
-                decryptWakeCredential(s.wakeCredential, credentialCipher)
-            }.onFailure {
-                Timber.w(it, "Failed to decrypt wakeCredential; falling back to empty")
-            }.getOrNull()
-        }
-        val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
-        _wakeCredential.value = resolvedWakePlain
-        if (allowSelfHeal && wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
-            val encryptedWake = runCatching {
-                encryptWakeCredential(resolvedWakePlain, credentialCipher)
-            }.getOrNull()
-            if (!encryptedWake.isNullOrEmpty()) {
-                scope.launch {
-                    try {
-                        context.dataStore.edit { prefs ->
-                            if (prefs[AppSettingsSchema.wakeCredential] == s.wakeCredential) {
-                                prefs[AppSettingsSchema.wakeCredential] = encryptedWake
+                val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
+                _wakeCredential.value = resolvedWakePlain
+                cachedWakeCiphertext = s.wakeCredential
+                if (allowSelfHeal && wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
+                    val encryptedWake = runCatching {
+                        encryptWakeCredential(resolvedWakePlain, credentialCipher)
+                    }.getOrNull()
+                    if (!encryptedWake.isNullOrEmpty()) {
+                        scope.launch {
+                            try {
+                                context.dataStore.edit { prefs ->
+                                    if (prefs[AppSettingsSchema.wakeCredential] == s.wakeCredential) {
+                                        prefs[AppSettingsSchema.wakeCredential] = encryptedWake
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.w(e, "Failed to migrate legacy plaintext wakeCredential")
                             }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "Failed to migrate legacy plaintext wakeCredential")
                     }
                 }
             }
-        }
-        _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
-        _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
-        _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
-        _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
-        val mainTelemetry = s.telemetryEnabled.toBoolean()
-        val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
-        _telemetryEnabled.value = mainTelemetry
-        _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
-        if (allowSelfHeal && !mainTelemetry && rawAttachScreenshots) {
-            // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
-            scope.launch {
-                runCatching {
-                    context.dataStore.edit { prefs ->
-                        if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
-                            prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+            if (prev == null || prev.runDurationLimitEnabled != s.runDurationLimitEnabled) {
+                _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
+            }
+            if (prev == null || prev.runDurationLimitMinutes != s.runDurationLimitMinutes) {
+                _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
+            }
+            if (prev == null || prev.continueOnTaskFailure != s.continueOnTaskFailure) {
+                _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
+            }
+            if (prev == null || prev.maxConsecutiveTaskFailures != s.maxConsecutiveTaskFailures) {
+                _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
+            }
+            if (prev == null ||
+                prev.telemetryEnabled != s.telemetryEnabled ||
+                prev.telemetryAttachScreenshots != s.telemetryAttachScreenshots
+            ) {
+                val mainTelemetry = s.telemetryEnabled.toBoolean()
+                val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
+                _telemetryEnabled.value = mainTelemetry
+                _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
+                if (allowSelfHeal && !mainTelemetry && rawAttachScreenshots) {
+                    // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
+                    scope.launch {
+                        runCatching {
+                            context.dataStore.edit { prefs ->
+                                if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
+                                    prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+                                }
+                            }
+                        }.onFailure {
+                            Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
                         }
                     }
-                }.onFailure {
-                    Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
                 }
             }
-        }
-        _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
-        _autoDownloadPolicy.value = AutoDownloadPolicy.fromStored(s.autoDownloadUpdate)
-        _updateChannel.value = parseUpdateChannel(s.updateChannel)
-        _updateSource.value = parseUpdateSource(s.updateSource)
-        _pipOnHome.value = s.pipOnHome.toBoolean()
-        _mirrorchyanCdk.value = s.mirrorchyanCdk
-        _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
-        _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
-        _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
-        _aiInferenceThreads.value =
-            CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
-        val effectiveEp = InferenceEp.fromWire(s.aiInferenceEp)
-        _aiInferenceEp.value = effectiveEp
-        _experimentalMobileModels.value = s.experimentalMobileModels
-        val writeBackEp = inferenceEpSelfHealTarget(s.aiInferenceEp)
-        if (allowSelfHeal && writeBackEp != null) {
-            // 读取旧配置遇 nnapi/xnnpack/ncnn 或非规范值时自动归一化并写回 "auto" / "cpu"，
-            // edit 内复检原值防止覆盖用户刚切的新档位。
-            scope.launch {
-                try {
-                    context.dataStore.edit { prefs ->
-                        val currentStoredEp = prefs[AppSettingsSchema.aiInferenceEp]
-                        if (currentStoredEp == s.aiInferenceEp) {
-                            prefs[AppSettingsSchema.aiInferenceEp] = writeBackEp
+            if (prev == null || prev.autoCheckUpdate != s.autoCheckUpdate) {
+                _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
+            }
+            if (prev == null || prev.autoDownloadUpdate != s.autoDownloadUpdate) {
+                _autoDownloadPolicy.value = AutoDownloadPolicy.fromStored(s.autoDownloadUpdate)
+            }
+            if (prev == null || prev.updateChannel != s.updateChannel) {
+                _updateChannel.value = parseUpdateChannel(s.updateChannel)
+            }
+            if (prev == null || prev.updateSource != s.updateSource) {
+                _updateSource.value = parseUpdateSource(s.updateSource)
+            }
+            if (prev == null || prev.pipOnHome != s.pipOnHome) {
+                _pipOnHome.value = s.pipOnHome.toBoolean()
+            }
+            if (prev == null || prev.mirrorchyanCdk != s.mirrorchyanCdk) {
+                _mirrorchyanCdk.value = s.mirrorchyanCdk
+            }
+            if (prev == null || prev.scheduleAppBlacklist != s.scheduleAppBlacklist) {
+                _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
+            }
+            if (prev == null || prev.thermalGuardEnabled != s.thermalGuardEnabled) {
+                _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
+            }
+            if (prev == null || prev.developerModeEnabled != s.developerModeEnabled) {
+                _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
+            }
+            if (prev == null || prev.aiInferenceThreads != s.aiInferenceThreads) {
+                _aiInferenceThreads.value =
+                    CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
+            }
+            if (prev == null || prev.aiInferenceEp != s.aiInferenceEp) {
+                val effectiveEp = InferenceEp.fromWire(s.aiInferenceEp)
+                _aiInferenceEp.value = effectiveEp
+                val writeBackEp = inferenceEpSelfHealTarget(s.aiInferenceEp)
+                if (allowSelfHeal && writeBackEp != null) {
+                    // 读取旧配置遇 nnapi/xnnpack/ncnn 或非规范值时自动归一化并写回 "auto" / "cpu"，
+                    // edit 内复检原值防止覆盖用户刚切的新档位。
+                    scope.launch {
+                        try {
+                            context.dataStore.edit { prefs ->
+                                val currentStoredEp = prefs[AppSettingsSchema.aiInferenceEp]
+                                if (currentStoredEp == s.aiInferenceEp) {
+                                    prefs[AppSettingsSchema.aiInferenceEp] = writeBackEp
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Timber.w(e, "Failed to self-heal aiInferenceEp")
                         }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.w(e, "Failed to self-heal aiInferenceEp")
                 }
             }
+            if (prev == null || prev.experimentalMobileModels != s.experimentalMobileModels) {
+                _experimentalMobileModels.value = s.experimentalMobileModels
+            }
+            if (prev == null || prev.aiPrecisionCoastalSeg != s.aiPrecisionCoastalSeg) {
+                _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
+            }
+            if (prev == null || prev.aiPrecisionFishDet != s.aiPrecisionFishDet) {
+                _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
+            }
+            if (prev == null || prev.aiPrecisionReticleCls != s.aiPrecisionReticleCls) {
+                _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
+            }
+            if (prev == null || prev.aiPrecisionInlandSeg != s.aiPrecisionInlandSeg) {
+                _aiPrecisionInlandSeg.value = ModelPrecision.fromWire(s.aiPrecisionInlandSeg)
+            }
+            if (prev == null || prev.aiPrecisionBeachSeg != s.aiPrecisionBeachSeg) {
+                _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
+            }
+            if (prev == null || prev.aiPrecisionBeachcombingDet != s.aiPrecisionBeachcombingDet) {
+                _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
+            }
+            if (prev == null || prev.aiPrecisionBeachcombingDetCrop != s.aiPrecisionBeachcombingDetCrop) {
+                _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
+            }
+            if (prev == null || prev.aiPrecisionChopTileSeg != s.aiPrecisionChopTileSeg) {
+                _aiPrecisionChopTileSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopTileSeg)
+            }
+            if (prev == null || prev.aiPrecisionChopViewgenSeg != s.aiPrecisionChopViewgenSeg) {
+                _aiPrecisionChopViewgenSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopViewgenSeg)
+            }
+            if (prev == null || prev.suppressDeviceConfigWarning != s.suppressDeviceConfigWarning) {
+                _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
+            }
+            if (prev == null || prev.redeemAutoSyncBeforeRun != s.redeemAutoSyncBeforeRun) {
+                _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
+            }
+            if (prev == null || prev.redeemSelectedAccountHash != s.redeemSelectedAccountHash) {
+                _redeemSelectedAccountHash.value =
+                    RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
+            }
+            if (prev == null || prev.preserveRootPrivilege != s.preserveRootPrivilege) {
+                _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
+            }
+            if (prev == null || prev.virtualDisplayFocusBoost != s.virtualDisplayFocusBoost) {
+                _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
+            }
+            if (prev == null || prev.previewSmoothnessMode != s.previewSmoothnessMode) {
+                _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
+            }
+            if (prev == null || prev.multiAccountStatsEnabled != s.multiAccountStatsEnabled) {
+                _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
+            }
+            if (prev == null || prev.fishDetLutEnabled != s.fishDetLutEnabled) {
+                _fishDetLutEnabled.value = s.fishDetLutEnabled.toBoolean()
+            }
+            if (prev == null || prev.fishDetLutMode != s.fishDetLutMode) {
+                _fishDetLutMode.value = FishDetLutConfig.sanitizeMode(s.fishDetLutMode)
+            }
+            if (prev == null || prev.fishDetLutDarkLumaThresholdPct != s.fishDetLutDarkLumaThresholdPct) {
+                _fishDetLutDarkLumaThresholdPct.value =
+                    FishDetLutConfig.parseDarkLumaThresholdPct(s.fishDetLutDarkLumaThresholdPct)
+            }
+            if (prev == null || prev.fishDetLutGammaMinPct != s.fishDetLutGammaMinPct) {
+                _fishDetLutGammaMinPct.value = FishDetLutConfig.parseGammaMinPct(s.fishDetLutGammaMinPct)
+            }
+            if (prev == null || prev.fishDetLutWbEnabled != s.fishDetLutWbEnabled) {
+                _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
+            }
+            if (prev == null || prev.fishDetLutGainMaxPct != s.fishDetLutGainMaxPct) {
+                _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
+            }
+            if (prev == null || prev.fishDetLutUpdateInterval != s.fishDetLutUpdateInterval) {
+                _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
+            }
+            if (prev == null || prev.experimentalTasksEnabled != s.experimentalTasksEnabled) {
+                _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
+            }
+            if (prev == null || prev.shutdownAfterTaskEnabled != s.shutdownAfterTaskEnabled) {
+                _shutdownAfterTaskEnabled.value = s.shutdownAfterTaskEnabled.toBoolean()
+            }
+            if (prev == null || prev.shutdownOnTaskEnd != s.shutdownOnTaskEnd) {
+                _shutdownOnTaskEnd.value = parseShutdownOnTaskEnd(s.shutdownOnTaskEnd)
+            }
+            if (prev == null || prev.autoCheckHotfix != s.autoCheckHotfix) {
+                _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
+            }
+            if (prev == null || prev.autoFetchAnnouncements != s.autoFetchAnnouncements) {
+                _autoFetchAnnouncements.value = s.autoFetchAnnouncements.toBoolean()
+            }
+            lastAppliedSnapshot = s
         }
-        _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
-        _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
-        _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
-        _aiPrecisionInlandSeg.value = ModelPrecision.fromWire(s.aiPrecisionInlandSeg)
-        _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
-        _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
-        _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
-        _aiPrecisionChopTileSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopTileSeg)
-        _aiPrecisionChopViewgenSeg.value = ModelPrecision.fromWire(s.aiPrecisionChopViewgenSeg)
-        _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
-        _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
-        _redeemSelectedAccountHash.value =
-            RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
-        _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
-        _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
-        _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
-        _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
-        _fishDetLutEnabled.value = s.fishDetLutEnabled.toBoolean()
-        _fishDetLutMode.value = FishDetLutConfig.sanitizeMode(s.fishDetLutMode)
-        _fishDetLutDarkLumaThresholdPct.value =
-            FishDetLutConfig.parseDarkLumaThresholdPct(s.fishDetLutDarkLumaThresholdPct)
-        _fishDetLutGammaMinPct.value = FishDetLutConfig.parseGammaMinPct(s.fishDetLutGammaMinPct)
-        _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
-        _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
-        _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
-        _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
-        _shutdownAfterTaskEnabled.value = s.shutdownAfterTaskEnabled.toBoolean()
-        _shutdownOnTaskEnd.value = parseShutdownOnTaskEnd(s.shutdownOnTaskEnd)
-        _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
-        _autoFetchAnnouncements.value = s.autoFetchAnnouncements.toBoolean()
     }
 
     suspend fun setStartupBackend(backend: RemoteBackend) = with(AppSettingsSchema) {
