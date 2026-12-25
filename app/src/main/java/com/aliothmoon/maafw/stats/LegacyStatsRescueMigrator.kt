@@ -41,12 +41,32 @@ data class LegacyStatsRescueReport(
             repairedIndexActiveKey
 }
 
+/** 一次性默认账号分裂目录（`pickup/`、`daily_todo/`、`neighbors/` → `*_default/`）无损合并报告（P1-11 / V26）。 */
+data class SplitDefaultDirsMergeReport(
+    val mergedPickup: Boolean = false,
+    val mergedDailyTodo: Boolean = false,
+    val mergedNeighbors: Boolean = false,
+    val backupDir: File? = null,
+) {
+    val didMergeAny: Boolean get() = mergedPickup || mergedDailyTodo || mergedNeighbors
+}
+
 @Serializable
 private data class RescueHistoryFile(
     val schemaVersion: Int = 1,
     val mergedLegacyIntoAccountKey: String? = null,
     val appliedSourceFingerprints: List<String> = emptyList(),
+    val completedLegacySources: List<String> = emptyList(),
     val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+private data class LegacySourceMigratedMarker(
+    val schemaVersion: Int = 1,
+    val sourceRelPath: String,
+    val targetAccountKey: String,
+    val sourceSha256: String,
+    val migratedAtMs: Long,
 )
 
 /**
@@ -95,9 +115,13 @@ object LegacyStatsRescueMigrator {
         clock: () -> Long = System::currentTimeMillis,
     ): LegacyStatsRescueReport {
         val nowMs = clock()
-        var index = readChecked(layout.accountIndexFile, nowMs, AccountStatsJson, AccountIndexFile.serializer()) {
-            require(it.schemaVersion > 0)
-        }.valueOrNull()
+        var index = readExistingOrThrow(
+            file = layout.accountIndexFile,
+            nowMs = nowMs,
+            json = AccountStatsJson,
+            serializer = AccountIndexFile.serializer(),
+            label = "account_index",
+        ) { require(it.schemaVersion > 0) }
         var repairedIndexActiveKey = false
         val targetKey = resolveTargetAccountKey(index = index, overrideKey = targetAccountKeyOverride)
 
@@ -116,10 +140,15 @@ object LegacyStatsRescueMigrator {
             repairedIndexActiveKey = true
         }
 
-        val history = readChecked(layout.rescueHistoryFile, nowMs, prettyJson, RescueHistoryFile.serializer()) {
-            require(it.schemaVersion > 0)
-        }.valueOrNull() ?: RescueHistoryFile()
+        val history = readExistingOrThrow(
+            file = layout.rescueHistoryFile,
+            nowMs = nowMs,
+            json = prettyJson,
+            serializer = RescueHistoryFile.serializer(),
+            label = "rescue_history",
+        ) { require(it.schemaVersion > 0) } ?: RescueHistoryFile()
         val appliedFingerprints = LinkedHashSet(history.appliedSourceFingerprints)
+        val completedLegacySources = LinkedHashSet(history.completedLegacySources)
         var mergedLegacyOwner = history.mergedLegacyIntoAccountKey
 
         val targetFishingFile = scopedFile(layout, targetKey, "fishing", FishingStatsStore.LEDGER_FILE_NAME, layout.legacyFishingStatsDir)
@@ -171,8 +200,8 @@ object LegacyStatsRescueMigrator {
             }
         }
 
-        var unrescuedUnrecognizedCorrupt = false
         var legacySourceCommitted = false
+        val legacySourcesToMark = LinkedHashMap<String, File>()
 
         fun <T> readSourceStrict(rel: String, file: File, json: Json, serializer: KSerializer<T>, check: (T) -> Unit): T? {
             return when (val res = readChecked(file, nowMs, json, serializer, check)) {
@@ -181,10 +210,7 @@ object LegacyStatsRescueMigrator {
                 is AtomicReadResult.RecoveredFromBackup -> res.value
                 is AtomicReadResult.Corrupted -> {
                     Timber.e(res.primaryError, "Rescue source corrupted (%s): %s", rel, res.message)
-                    if (rel.startsWith("accounts/unrecognized/")) {
-                        unrescuedUnrecognizedCorrupt = true
-                    }
-                    null
+                    throw rescueFailure("Rescue aborted due to corrupted source ($rel): ${res.message}", res.primaryError)
                 }
             }
         }
@@ -193,14 +219,19 @@ object LegacyStatsRescueMigrator {
         var rescuedFishing = 0
         val fishingSources = collectSources(
             includeLegacyRoot = includeLegacyRoot,
+            completedLegacySources = completedLegacySources,
             legacyEntry = "fishing_stats/ledger.json" to File(layout.legacyFishingStatsDir, FishingStatsStore.LEDGER_FILE_NAME),
             unrecEntry = "accounts/unrecognized/fishing/ledger.json" to File(File(unrecDir, "fishing"), FishingStatsStore.LEDGER_FILE_NAME),
             target = targetFishingFile,
         )
         if (fishingSources.isNotEmpty()) {
-            val currentTarget = readChecked(targetFishingFile, nowMs, FishingStatsJson, FishingLedgerFile.serializer()) {
-                require(it.schemaVersion > 0)
-            }.valueOrNull()
+            val currentTarget = readExistingOrThrow(
+                file = targetFishingFile,
+                nowMs = nowMs,
+                json = FishingStatsJson,
+                serializer = FishingLedgerFile.serializer(),
+                label = "fishing_ledger",
+            ) { require(it.schemaVersion > 0) }
             val merged = LinkedHashMap<String, FishingSessionRecord>()
             currentTarget?.sessions.orEmpty().forEach { rec ->
                 if (rec.sessionId.isNotBlank() && rec.dayKey.isNotBlank()) {
@@ -223,6 +254,9 @@ object LegacyStatsRescueMigrator {
                         srcAdded++
                     }
                 }
+                if (rel.startsWith("fishing_stats/")) {
+                    legacySourcesToMark[rel] = srcFile
+                }
                 if (srcAdded > 0) {
                     backupFileStrict("sources/$rel", srcFile)
                     backupFileStrict("target_before/fishing_$targetKey.json", targetFishingFile)
@@ -243,14 +277,19 @@ object LegacyStatsRescueMigrator {
         var rescuedHarvestUnrec = 0
         val harvestSources = collectSources(
             includeLegacyRoot = includeLegacyRoot,
+            completedLegacySources = completedLegacySources,
             legacyEntry = "harvest_stats/harvest_ledger.json" to File(layout.legacyHarvestStatsDir, HarvestStatsStore.LEDGER_FILE_NAME),
             unrecEntry = "accounts/unrecognized/harvest/harvest_ledger.json" to File(File(unrecDir, "harvest"), HarvestStatsStore.LEDGER_FILE_NAME),
             target = targetHarvestFile,
         )
         if (harvestSources.isNotEmpty()) {
-            val currentTarget = readChecked(targetHarvestFile, nowMs, HarvestStatsJson, HarvestLedgerFile.serializer()) {
-                require(it.schemaVersion > 0)
-            }.valueOrNull()
+            val currentTarget = readExistingOrThrow(
+                file = targetHarvestFile,
+                nowMs = nowMs,
+                json = HarvestStatsJson,
+                serializer = HarvestLedgerFile.serializer(),
+                label = "harvest_ledger",
+            ) { require(it.schemaVersion > 0) }
             val mergedSessions = LinkedHashMap<String, HarvestSessionRecord>()
             val mergedUnrec = LinkedHashMap<String, UnrecognizedHarvestEntry>()
             val initialTargetAtUs = currentTarget?.lastAcceptedAtUs?.coerceAtLeast(0L) ?: 0L
@@ -299,6 +338,9 @@ object LegacyStatsRescueMigrator {
                         srcUnrec++
                     }
                 }
+                if (rel.startsWith("harvest_stats/")) {
+                    legacySourcesToMark[rel] = srcFile
+                }
                 val srcChanged = srcSessions > 0 || srcUnrec > 0 || srcWatermarkAdvanced
                 if (srcChanged) {
                     backupFileStrict("sources/$rel", srcFile)
@@ -328,14 +370,19 @@ object LegacyStatsRescueMigrator {
         var rescuedAlbum = 0
         val albumSources = collectSources(
             includeLegacyRoot = includeLegacyRoot,
+            completedLegacySources = completedLegacySources,
             legacyEntry = "account_stats/album_default/album_progress.json" to File(layout.defaultAlbumDir, AlbumProgressStore.PROGRESS_FILE_NAME),
             unrecEntry = "accounts/unrecognized/album/album_progress.json" to File(File(unrecDir, "album"), AlbumProgressStore.PROGRESS_FILE_NAME),
             target = targetAlbumFile,
         )
         if (albumSources.isNotEmpty()) {
-            val currentTarget = readChecked(targetAlbumFile, nowMs, prettyJson, AlbumProgressFile.serializer()) {
-                require(it.schemaVersion > 0)
-            }.valueOrNull()
+            val currentTarget = readExistingOrThrow(
+                file = targetAlbumFile,
+                nowMs = nowMs,
+                json = prettyJson,
+                serializer = AlbumProgressFile.serializer(),
+                label = "album_progress",
+            ) { require(it.schemaVersion > 0) }
             val mergedIds = LinkedHashSet<String>(currentTarget?.collectedIds.orEmpty())
             val mergedExtended = LinkedHashMap<String, AlbumMajorCategoryRecord>(currentTarget?.extendedCategories.orEmpty())
             var lastSyncAt = currentTarget?.lastSyncAtMs ?: 0L
@@ -352,6 +399,9 @@ object LegacyStatsRescueMigrator {
                     if (id.isNotBlank() && mergedIds.add(id)) addedHere++
                 }
                 val addedExtendedHere = mergeExtendedAlbumCategories(mergedExtended, src.extendedCategories)
+                if (rel.startsWith("account_stats/album_default/")) {
+                    legacySourcesToMark[rel] = srcFile
+                }
                 if (addedHere > 0 || addedExtendedHere > 0) {
                     backupFileStrict("sources/$rel", srcFile)
                     backupFileStrict("target_before/album_$targetKey.json", targetAlbumFile)
@@ -384,14 +434,19 @@ object LegacyStatsRescueMigrator {
         var rescuedHourly = 0
         val hourlySources = collectSources(
             includeLegacyRoot = includeLegacyRoot,
+            completedLegacySources = completedLegacySources,
             legacyEntry = "account_stats/hourly_stats.json" to layout.defaultHourlyStatsFile,
             unrecEntry = "accounts/unrecognized/hourly_stats.json" to File(unrecDir, AccountScopedStats.HOURLY_FILE_NAME),
             target = targetHourlyFile,
         )
         if (hourlySources.isNotEmpty()) {
-            val currentTarget = readChecked(targetHourlyFile, nowMs, AccountStatsJson, FishingHourlyFile.serializer()) {
-                require(it.schemaVersion > 0)
-            }.valueOrNull() ?: FishingHourlyFile()
+            val currentTarget = readExistingOrThrow(
+                file = targetHourlyFile,
+                nowMs = nowMs,
+                json = AccountStatsJson,
+                serializer = FishingHourlyFile.serializer(),
+                label = "hourly_stats",
+            ) { require(it.schemaVersion > 0) } ?: FishingHourlyFile()
             val buckets = IntArray(24) { idx -> currentTarget.hourlyCounts.getOrNull(idx) ?: 0 }
             var bestLastCatch = currentTarget.lastCatch
             val pendingFingerprints = ArrayList<String>()
@@ -400,6 +455,9 @@ object LegacyStatsRescueMigrator {
                 val src = readSourceStrict(rel, srcFile, AccountStatsJson, FishingHourlyFile.serializer()) {
                     require(it.schemaVersion > 0)
                 } ?: continue
+                if (rel.startsWith("account_stats/hourly_stats.json")) {
+                    legacySourcesToMark[rel] = srcFile
+                }
                 if (!src.hourlyCounts.any { it > 0 } && src.lastCatch == null) continue
                 val hash = sha256FileOrNull(srcFile)
                     ?: throw rescueFailure("Failed to compute SHA-256 for hourly source: ${srcFile.path}")
@@ -434,22 +492,30 @@ object LegacyStatsRescueMigrator {
             }
         }
 
-        // 若 unrecognized/ 下存在损坏未能救回的源，严禁删除原目录并上抛显式错误码
-        if (unrescuedUnrecognizedCorrupt) {
-            throw rescueFailure("Aborted cleaning accounts/unrecognized because one or more source files were corrupted")
+        // 先落盘已迁移 legacy 源完成标记与 rescue_history.json，彻底防止清空目标账本后历史 legacy 数据重复复活（P1-14）
+        if (legacySourcesToMark.isNotEmpty()) {
+            for ((rel, srcFile) in legacySourcesToMark) {
+                writeLegacyMigratedMarkerOrThrow(
+                    sourceRelPath = rel,
+                    sourceFile = srcFile,
+                    targetAccountKey = targetKey,
+                    nowMs = nowMs,
+                )
+                completedLegacySources.add(rel)
+            }
         }
-
-        // 先落盘 rescue_history.json（确保 hourly 指纹先持久化，失败立即中止且不删 unrecognized/）
-        if (legacySourceCommitted && mergedLegacyOwner == null) {
+        if ((legacySourceCommitted || legacySourcesToMark.isNotEmpty()) && mergedLegacyOwner == null) {
             mergedLegacyOwner = targetKey
         }
         if (mergedLegacyOwner != history.mergedLegacyIntoAccountKey ||
-            appliedFingerprints.size != history.appliedSourceFingerprints.size
+            appliedFingerprints.size != history.appliedSourceFingerprints.size ||
+            completedLegacySources.size != history.completedLegacySources.size
         ) {
             val nextHistory = RescueHistoryFile(
                 schemaVersion = 1,
                 mergedLegacyIntoAccountKey = mergedLegacyOwner,
                 appliedSourceFingerprints = appliedFingerprints.toList(),
+                completedLegacySources = completedLegacySources.toList(),
                 updatedAtMs = nowMs,
             )
             persistOrThrow(
@@ -500,15 +566,411 @@ object LegacyStatsRescueMigrator {
         return report
     }
 
+    /**
+     * 一次性无损合并默认账号历史分裂目录（P1-11 / V26）：
+     * 历史版本在 `MaaFwApp` 中通过 `albumDir.parentFile` 推导目录，误将默认账号的拾取、每日待办、居民图鉴
+     * 写入 `account_stats/{pickup,daily_todo,neighbors}/`，与 `FullDataBackupSupport` 的 `*_default` 白名单分裂。
+     * 本方法在启动初始化各 Bus 前幂等合并旧数据回 `*_default`，遇任何损坏立即 Fail-Closed 抛异常中止不覆盖。
+     */
+    @Throws(StorageMigrationException::class)
+    fun mergeSplitDefaultStatsDirsIfNeeded(
+        layout: StorageLayout,
+        clock: () -> Long = System::currentTimeMillis,
+    ): SplitDefaultDirsMergeReport {
+        val nowMs = clock()
+        val statsRoot = layout.accountStatsDir
+        val splitPickupFile = File(File(statsRoot, "pickup"), PickupStatsStore.LEDGER_FILE_NAME)
+        val defaultPickupFile = File(File(statsRoot, AccountScopedStats.DEFAULT_PICKUP_DIR_NAME), PickupStatsStore.LEDGER_FILE_NAME)
+
+        val splitTodoFile = File(File(statsRoot, "daily_todo"), DailyTodoStore.FILE_NAME)
+        val defaultTodoFile = File(File(statsRoot, AccountScopedStats.DEFAULT_DAILY_TODO_DIR_NAME), DailyTodoStore.FILE_NAME)
+
+        val splitNeighborsFile = File(File(statsRoot, "neighbors"), SettledNeighborsStore.FILE_NAME)
+        val defaultNeighborsFile = File(File(statsRoot, AccountScopedStats.DEFAULT_NEIGHBORS_DIR_NAME), SettledNeighborsStore.FILE_NAME)
+
+        val hasPickup = splitPickupFile.isFile || AtomicFileStore.backupFileFor(splitPickupFile).isFile
+        val hasTodo = splitTodoFile.isFile || AtomicFileStore.backupFileFor(splitTodoFile).isFile
+        val hasNeighbors = splitNeighborsFile.isFile || AtomicFileStore.backupFileFor(splitNeighborsFile).isFile
+        if (!hasPickup && !hasTodo && !hasNeighbors) {
+            return SplitDefaultDirsMergeReport()
+        }
+
+        var backupDir: File? = null
+        fun ensureBackupDir(): File {
+            backupDir?.let { return it }
+            var candidate = File(layout.rescueBackupsDir, "split_default_$nowMs")
+            var seq = 1
+            while (candidate.exists()) {
+                candidate = File(layout.rescueBackupsDir, "split_default_${nowMs}_$seq")
+                seq++
+            }
+            if (!candidate.mkdirs() && !candidate.isDirectory) {
+                throw rescueFailure("Failed to create split-default merge backup directory: ${candidate.path}")
+            }
+            backupDir = candidate
+            return candidate
+        }
+
+        fun backupStrict(relPath: String, file: File) {
+            if (!file.isFile) return
+            val dst = File(ensureBackupDir(), relPath)
+            val parent = dst.parentFile
+            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                throw rescueFailure("Failed to create backup parent directory: ${parent.path}")
+            }
+            if (!dst.exists()) {
+                try {
+                    Files.copy(file.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    if (!dst.isFile || dst.length() != file.length()) {
+                        throw IOException("Backup size mismatch for ${file.name}")
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    throw rescueFailure("Failed to back up ${file.path}: ${e.message ?: e::class.simpleName}", e)
+                }
+            }
+        }
+
+        fun finalizeSplitSource(relPath: String, srcFile: File) {
+            AtomicFileStore.deleteWithBackup(srcFile)
+            val stillExists = srcFile.exists() || AtomicFileStore.backupFileFor(srcFile).exists()
+            if (stillExists) {
+                writeLegacyMigratedMarkerOrThrow(
+                    sourceRelPath = relPath,
+                    sourceFile = srcFile,
+                    targetAccountKey = AccountScopedStats.DEFAULT_ACCOUNT_KEY,
+                    nowMs = nowMs,
+                )
+            } else {
+                val parent = srcFile.parentFile
+                if (parent != null && parent.isDirectory && parent.listFiles().orEmpty().isEmpty()) {
+                    parent.delete()
+                }
+            }
+        }
+
+        var mergedPickup = false
+        if (hasPickup && !isLegacySourceMarkedMigrated(splitPickupFile)) {
+            val src = readExistingOrThrow(
+                file = splitPickupFile,
+                nowMs = nowMs,
+                json = PickupStatsJson,
+                serializer = PickupLedgerFile.serializer(),
+                label = "split_pickup_ledger",
+            ) { require(it.schemaVersion > 0) }
+            if (src != null) {
+                val dst = readExistingOrThrow(
+                    file = defaultPickupFile,
+                    nowMs = nowMs,
+                    json = PickupStatsJson,
+                    serializer = PickupLedgerFile.serializer(),
+                    label = "default_pickup_ledger",
+                ) { require(it.schemaVersion > 0) }
+                backupStrict("sources/pickup/${splitPickupFile.name}", splitPickupFile)
+                backupStrict("target_before/pickup_default/${defaultPickupFile.name}", defaultPickupFile)
+                val merged = mergePickupLedgers(target = dst, incoming = src, nowMs = nowMs)
+                persistOrThrow(
+                    target = defaultPickupFile,
+                    model = merged,
+                    json = PickupStatsJson,
+                    serializer = PickupLedgerFile.serializer(),
+                    validator = { it.schemaVersion > 0 },
+                    label = "default_pickup_ledger",
+                )
+                finalizeSplitSource("account_stats/pickup/${splitPickupFile.name}", splitPickupFile)
+                mergedPickup = true
+            }
+        }
+
+        var mergedTodo = false
+        if (hasTodo && !isLegacySourceMarkedMigrated(splitTodoFile)) {
+            val src = readExistingOrThrow(
+                file = splitTodoFile,
+                nowMs = nowMs,
+                json = DailyTodoJson,
+                serializer = DailyTodoFile.serializer(),
+                label = "split_daily_todo",
+            ) { require(it.schemaVersion > 0) }
+            if (src != null) {
+                val dst = readExistingOrThrow(
+                    file = defaultTodoFile,
+                    nowMs = nowMs,
+                    json = DailyTodoJson,
+                    serializer = DailyTodoFile.serializer(),
+                    label = "default_daily_todo",
+                ) { require(it.schemaVersion > 0) }
+                backupStrict("sources/daily_todo/${splitTodoFile.name}", splitTodoFile)
+                backupStrict("target_before/daily_todo_default/${defaultTodoFile.name}", defaultTodoFile)
+                val merged = mergeDailyTodos(target = dst, incoming = src, nowMs = nowMs)
+                persistOrThrow(
+                    target = defaultTodoFile,
+                    model = merged,
+                    json = DailyTodoJson,
+                    serializer = DailyTodoFile.serializer(),
+                    validator = { it.schemaVersion > 0 },
+                    label = "default_daily_todo",
+                )
+                finalizeSplitSource("account_stats/daily_todo/${splitTodoFile.name}", splitTodoFile)
+                mergedTodo = true
+            }
+        }
+
+        var mergedNeighbors = false
+        if (hasNeighbors && !isLegacySourceMarkedMigrated(splitNeighborsFile)) {
+            val src = readExistingOrThrow(
+                file = splitNeighborsFile,
+                nowMs = nowMs,
+                json = NeighborStoreJson,
+                serializer = SettledNeighborsFile.serializer(),
+                label = "split_settled_neighbors",
+            ) { require(it.schemaVersion > 0) }
+            if (src != null) {
+                val dst = readExistingOrThrow(
+                    file = defaultNeighborsFile,
+                    nowMs = nowMs,
+                    json = NeighborStoreJson,
+                    serializer = SettledNeighborsFile.serializer(),
+                    label = "default_settled_neighbors",
+                ) { require(it.schemaVersion > 0) }
+                backupStrict("sources/neighbors/${splitNeighborsFile.name}", splitNeighborsFile)
+                backupStrict("target_before/neighbors_default/${defaultNeighborsFile.name}", defaultNeighborsFile)
+                val merged = mergeSettledNeighbors(target = dst, incoming = src, nowMs = nowMs)
+                persistOrThrow(
+                    target = defaultNeighborsFile,
+                    model = merged,
+                    json = NeighborStoreJson,
+                    serializer = SettledNeighborsFile.serializer(),
+                    validator = { it.schemaVersion > 0 },
+                    label = "default_settled_neighbors",
+                )
+                finalizeSplitSource("account_stats/neighbors/${splitNeighborsFile.name}", splitNeighborsFile)
+                mergedNeighbors = true
+            }
+        }
+
+        val report = SplitDefaultDirsMergeReport(
+            mergedPickup = mergedPickup,
+            mergedDailyTodo = mergedTodo,
+            mergedNeighbors = mergedNeighbors,
+            backupDir = backupDir,
+        )
+        if (report.didMergeAny) {
+            Timber.i(
+                "Merged split default stats directories into *_default: pickup=%s, dailyTodo=%s, neighbors=%s",
+                report.mergedPickup,
+                report.mergedDailyTodo,
+                report.mergedNeighbors,
+            )
+        }
+        return report
+    }
+
+    internal fun legacyMigratedMarkerFileFor(sourceFile: File): File =
+        File(sourceFile.parentFile ?: sourceFile.absoluteFile.parentFile, "${sourceFile.name}.migrated")
+
+    private fun isLegacySourceMarkedMigrated(sourceFile: File): Boolean =
+        legacyMigratedMarkerFileFor(sourceFile).isFile
+
+    private fun writeLegacyMigratedMarkerOrThrow(
+        sourceRelPath: String,
+        sourceFile: File,
+        targetAccountKey: String,
+        nowMs: Long,
+    ) {
+        val markerFile = legacyMigratedMarkerFileFor(sourceFile)
+        val hash = if (sourceFile.isFile) sha256FileOrNull(sourceFile).orEmpty() else ""
+        val marker = LegacySourceMigratedMarker(
+            schemaVersion = 1,
+            sourceRelPath = sourceRelPath,
+            targetAccountKey = targetAccountKey,
+            sourceSha256 = hash,
+            migratedAtMs = nowMs,
+        )
+        val encoded = prettyJson.encodeToString(LegacySourceMigratedMarker.serializer(), marker)
+        val res = AtomicFileStore.writeTextAtomic(
+            target = markerFile,
+            content = encoded,
+            maintainBackup = false,
+        )
+        if (!res.ok) {
+            throw rescueFailure(
+                "Failed to persist legacy migration completion marker for $sourceRelPath: ${res.errorMessage}",
+                res.cause,
+            )
+        }
+    }
+
+    private fun mergePickupLedgers(
+        target: PickupLedgerFile?,
+        incoming: PickupLedgerFile,
+        nowMs: Long,
+    ): PickupLedgerFile {
+        if (target == null) {
+            return incoming.copy(
+                schemaVersion = PICKUP_STATS_SCHEMA_VERSION,
+                updatedAtMs = maxOf(incoming.updatedAtMs, nowMs),
+            )
+        }
+        val mergedDays = LinkedHashMap<String, LinkedHashMap<Pair<String, String>, PickupItemRecord>>()
+        fun addDay(dayKey: String, records: List<PickupItemRecord>) {
+            if (dayKey.isBlank()) return
+            val bucket = mergedDays.getOrPut(dayKey) { LinkedHashMap() }
+            for (rec in records) {
+                val name = rec.itemName.trim()
+                if (name.isEmpty() || rec.count <= 0) continue
+                val src = PickupSource.fromWire(rec.source).wire
+                val key = name to src
+                val prev = bucket[key]
+                bucket[key] = if (prev == null) {
+                    rec.copy(itemName = name, source = src)
+                } else {
+                    prev.copy(
+                        count = prev.count + rec.count,
+                        lastSeenAtMs = maxOf(prev.lastSeenAtMs, rec.lastSeenAtMs),
+                    )
+                }
+            }
+        }
+        target.dailyByDay.forEach { (day, list) -> addDay(day, list) }
+        incoming.dailyByDay.forEach { (day, list) -> addDay(day, list) }
+
+        val mergedAllTime = LinkedHashMap<Pair<String, String>, PickupItemRecord>()
+        fun addAllTime(records: List<PickupItemRecord>) {
+            for (rec in records) {
+                val name = rec.itemName.trim()
+                if (name.isEmpty() || rec.count <= 0) continue
+                val src = PickupSource.fromWire(rec.source).wire
+                val key = name to src
+                val prev = mergedAllTime[key]
+                mergedAllTime[key] = if (prev == null) {
+                    rec.copy(itemName = name, source = src)
+                } else {
+                    prev.copy(
+                        count = prev.count + rec.count,
+                        lastSeenAtMs = maxOf(prev.lastSeenAtMs, rec.lastSeenAtMs),
+                    )
+                }
+            }
+        }
+        addAllTime(target.allTime)
+        addAllTime(incoming.allTime)
+
+        return PickupLedgerFile(
+            schemaVersion = PICKUP_STATS_SCHEMA_VERSION,
+            updatedAtMs = maxOf(target.updatedAtMs, incoming.updatedAtMs, nowMs),
+            dailyByDay = mergedDays.mapValues { (_, v) -> v.values.toList() },
+            allTime = mergedAllTime.values.toList(),
+        )
+    }
+
+    private fun mergeDailyTodos(
+        target: DailyTodoFile?,
+        incoming: DailyTodoFile,
+        nowMs: Long,
+    ): DailyTodoFile {
+        if (target == null) {
+            return incoming.copy(
+                schemaVersion = DAILY_TODO_SCHEMA_VERSION,
+                updatedAtMs = maxOf(incoming.updatedAtMs, nowMs),
+            )
+        }
+        val incomingIsNewerDay = incoming.dayKey > target.dayKey ||
+            (incoming.dayKey == target.dayKey && incoming.updatedAtMs >= target.updatedAtMs)
+        val mergedDayKey = if (incomingIsNewerDay) incoming.dayKey.ifBlank { target.dayKey } else target.dayKey.ifBlank { incoming.dayKey }
+        val mergedWeekKey = maxOf(target.weekKey, incoming.weekKey)
+
+        val neighborMap = LinkedHashMap<String, NeighborDailyProgress>()
+        val primaryNeighbors = if (incomingIsNewerDay) incoming.neighborProgress else target.neighborProgress
+        val secondaryNeighbors = if (incomingIsNewerDay) target.neighborProgress else incoming.neighborProgress
+        val sameDay = target.dayKey.isNotBlank() && target.dayKey == incoming.dayKey
+        for (n in primaryNeighbors) {
+            if (n.neighborId.isNotBlank()) neighborMap[n.neighborId] = n
+        }
+        for (n in secondaryNeighbors) {
+            if (n.neighborId.isBlank()) continue
+            val prev = neighborMap[n.neighborId]
+            neighborMap[n.neighborId] = when {
+                prev == null -> if (sameDay) n else n.copy(talked = false, gifted = false)
+                sameDay -> prev.copy(talked = prev.talked || n.talked, gifted = prev.gifted || n.gifted)
+                else -> prev
+            }
+        }
+
+        val itemMap = LinkedHashMap<String, CustomTodoItem>()
+        val sameWeek = target.weekKey.isNotBlank() && target.weekKey == incoming.weekKey
+        val primaryItems = if (incomingIsNewerDay) incoming.items else target.items
+        val secondaryItems = if (incomingIsNewerDay) target.items else incoming.items
+        for (item in primaryItems) {
+            if (item.id.isNotBlank()) itemMap[item.id] = item
+        }
+        for (item in secondaryItems) {
+            if (item.id.isBlank()) continue
+            val prev = itemMap[item.id]
+            val samePeriod = if (item.todoCadence == TodoCadence.WEEKLY) sameWeek else sameDay
+            itemMap[item.id] = when {
+                prev == null -> if (samePeriod) item else item.copy(completed = false)
+                samePeriod -> prev.copy(
+                    title = prev.title.ifBlank { item.title },
+                    completed = prev.completed || item.completed,
+                )
+                else -> prev
+            }
+        }
+
+        return DailyTodoFile(
+            schemaVersion = DAILY_TODO_SCHEMA_VERSION,
+            updatedAtMs = maxOf(target.updatedAtMs, incoming.updatedAtMs, nowMs),
+            dayKey = mergedDayKey,
+            weekKey = mergedWeekKey,
+            neighborProgress = neighborMap.values.toList(),
+            items = itemMap.values.toList(),
+        )
+    }
+
+    private fun mergeSettledNeighbors(
+        target: SettledNeighborsFile?,
+        incoming: SettledNeighborsFile,
+        nowMs: Long,
+    ): SettledNeighborsFile {
+        if (target == null) {
+            val settled = incoming.settledIds.filter(String::isNotBlank).distinct()
+            val met = (incoming.metIds.filter(String::isNotBlank) + settled).distinct()
+            return SettledNeighborsFile(
+                schemaVersion = NEIGHBOR_STORE_SCHEMA_VERSION,
+                updatedAtMs = maxOf(incoming.updatedAtMs, nowMs),
+                metIds = met,
+                settledIds = settled,
+            )
+        }
+        val settled = (target.settledIds + incoming.settledIds).filter(String::isNotBlank).distinct()
+        val met = (target.metIds + incoming.metIds + settled).filter(String::isNotBlank).distinct()
+        return SettledNeighborsFile(
+            schemaVersion = NEIGHBOR_STORE_SCHEMA_VERSION,
+            updatedAtMs = maxOf(target.updatedAtMs, incoming.updatedAtMs, nowMs),
+            metIds = met,
+            settledIds = settled,
+        )
+    }
+
     private fun collectSources(
         includeLegacyRoot: Boolean,
+        completedLegacySources: Set<String>,
         legacyEntry: Pair<String, File>,
         unrecEntry: Pair<String, File>,
         target: File,
     ): List<Pair<String, File>> = buildList {
-        if (includeLegacyRoot) add(legacyEntry)
+        val (legacyRel, legacyFile) = legacyEntry
+        if (includeLegacyRoot &&
+            legacyRel !in completedLegacySources &&
+            !isLegacySourceMarkedMigrated(legacyFile)
+        ) {
+            add(legacyEntry)
+        }
         add(unrecEntry)
-    }.filter { (_, file) -> file.isFile && !AtomicFileStore.sameCanonicalPath(file, target) }
+    }.filter { (_, file) ->
+        (file.isFile || AtomicFileStore.backupFileFor(file).isFile) &&
+            !AtomicFileStore.sameCanonicalPath(file, target)
+    }
 
     private fun mergeExtendedAlbumCategories(
         target: MutableMap<String, AlbumMajorCategoryRecord>,
@@ -587,10 +1049,43 @@ object LegacyStatsRescueMigrator {
         decoder = { raw -> json.decodeFromString(serializer, raw).also(check) },
     )
 
-    private fun <T> AtomicReadResult<T>.valueOrNull(): T? = when (this) {
-        is AtomicReadResult.Loaded -> value
-        is AtomicReadResult.RecoveredFromBackup -> value
-        AtomicReadResult.NotFound, is AtomicReadResult.Corrupted -> null
+    private fun hasQuarantinedArtifacts(file: File): Boolean {
+        val parent = file.parentFile ?: return false
+        if (!parent.isDirectory) return false
+        val primaryPrefix = "${file.name}.corrupt."
+        val bakPrefix = "${file.name}.bak.corrupt."
+        return parent.listFiles { f ->
+            f.isFile && (f.name.startsWith(primaryPrefix) || f.name.startsWith(bakPrefix))
+        }.orEmpty().isNotEmpty()
+    }
+
+    /**
+     * 严检读取已有元数据或目标账本（P1-14 / V27e）：
+     * 遇 `Corrupted` 或目录内已有 `.corrupt.*` 隔离证物时立即抛出 [StorageMigrationException] 中止迁移，
+     * 彻底杜绝把损坏文件当作空文件覆写覆盖用户历史数据。
+     */
+    private fun <T> readExistingOrThrow(
+        file: File,
+        nowMs: Long,
+        json: Json,
+        serializer: KSerializer<T>,
+        label: String,
+        check: (T) -> Unit,
+    ): T? = when (val res = readChecked(file, nowMs, json, serializer, check)) {
+        AtomicReadResult.NotFound -> {
+            if (hasQuarantinedArtifacts(file)) {
+                throw rescueFailure(
+                    "Aborted rescue because $label (${file.path}) has unresolved quarantined corrupt artifacts",
+                )
+            }
+            null
+        }
+        is AtomicReadResult.Loaded -> res.value
+        is AtomicReadResult.RecoveredFromBackup -> res.value
+        is AtomicReadResult.Corrupted -> {
+            Timber.e(res.primaryError, "Rescue aborted due to corrupted %s (%s): %s", label, file.path, res.message)
+            throw rescueFailure("Aborted rescue due to corrupted $label (${file.path}): ${res.message}", res.primaryError)
+        }
     }
 
     private fun <T> persistOrThrow(

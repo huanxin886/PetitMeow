@@ -35,6 +35,7 @@ class AccountScopedStats(
     private val zoneId: ZoneId = ZoneId.systemDefault(),
     private val isRunActive: () -> Boolean = { false },
     private val onSwitchAccountDirs: (fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _ -> },
+    private val onSwitchAccountScopedDirs: (AccountScopedDirs) -> Unit = {},
     private val onFirstRealAccountCreated: (accountKey: String, fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _, _ -> },
 ) {
     private val lock = Any()
@@ -47,7 +48,7 @@ class AccountScopedStats(
     private var nextSlotNumber: Int = 1
     private val accountsByKey = LinkedHashMap<String, AccountProfileEntry>()
     private var currentHourly = FishingHourlyFile()
-    private var lastDispatchedDirs: Triple<File, File, File>? = null
+    private var lastDispatchedDirs: AccountScopedDirs? = null
     @Volatile
     private var saltCorrupted: Boolean = false
 
@@ -109,10 +110,42 @@ class AccountScopedStats(
 
     fun albumDirFor(accountKey: String): File =
         if (accountKey == DEFAULT_ACCOUNT_KEY) {
-            File(statsRootDir, "album_default")
+            File(statsRootDir, DEFAULT_ALBUM_DIR_NAME)
         } else {
             File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "album")
         }
+
+    fun pickupDirFor(accountKey: String): File =
+        if (accountKey == DEFAULT_ACCOUNT_KEY) {
+            File(statsRootDir, DEFAULT_PICKUP_DIR_NAME)
+        } else {
+            File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "pickup")
+        }
+
+    fun dailyTodoDirFor(accountKey: String): File =
+        if (accountKey == DEFAULT_ACCOUNT_KEY) {
+            File(statsRootDir, DEFAULT_DAILY_TODO_DIR_NAME)
+        } else {
+            File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "daily_todo")
+        }
+
+    fun neighborsDirFor(accountKey: String): File =
+        if (accountKey == DEFAULT_ACCOUNT_KEY) {
+            File(statsRootDir, DEFAULT_NEIGHBORS_DIR_NAME)
+        } else {
+            File(File(File(statsRootDir, "accounts"), sanitizeKey(accountKey)), "neighbors")
+        }
+
+    /** 一次性导出指定账号的全量分账目录（与全量备份白名单 `FullDataBackupSupport` 100% 对齐）。 */
+    fun dirsFor(accountKey: String): AccountScopedDirs = AccountScopedDirs(
+        accountKey = accountKey,
+        fishingDir = fishingDirFor(accountKey),
+        harvestDir = harvestDirFor(accountKey),
+        albumDir = albumDirFor(accountKey),
+        pickupDir = pickupDirFor(accountKey),
+        dailyTodoDir = dailyTodoDirFor(accountKey),
+        neighborsDir = neighborsDirFor(accountKey),
+    )
 
     fun hourlyFileFor(accountKey: String): File =
         if (accountKey == DEFAULT_ACCOUNT_KEY) {
@@ -319,30 +352,70 @@ class AccountScopedStats(
 
     /**
      * 移除指定账号并清理其全部统计与图鉴账本（对齐上游 #731）。
-     * 若移除的是当前活跃账号，清空当前绑定并切回默认档案，等待下次识别自动重建。
+     * 安全红线（P1-15）：先持久化更新后的账号索引成功再删除磁盘目录；索引落盘失败时完整回滚内存状态，
+     * 防止目录已被不可逆删除而重启后旧索引依然指向已删目录。
      */
     fun removeAccount(accountKey: String): Boolean = synchronized(lock) {
         if (accountKey == DEFAULT_ACCOUNT_KEY) return false
         if (isRunActive() && accountKey == activeAccountKey) return false
         val isUnrecognized = accountKey == UNRECOGNIZED_ACCOUNT_KEY
-        val existed = if (isUnrecognized) {
-            File(File(statsRootDir, "accounts"), UNRECOGNIZED_ACCOUNT_KEY).exists()
-        } else {
-            accountsByKey.remove(accountKey) != null
-        }
         val accountDir = File(File(statsRootDir, "accounts"), sanitizeKey(accountKey))
-        val deletedDir = if (accountDir.exists()) accountDir.deleteRecursively() else false
-        AccountAvatarStore.evictAccount(accountKey)
+        if (isUnrecognized) {
+            val dirExists = accountDir.exists()
+            val wasActive = activeAccountKey == UNRECOGNIZED_ACCOUNT_KEY
+            if (!dirExists && !wasActive) return false
+            val prevActive = activeAccountKey
+            if (wasActive) {
+                activeAccountKey = DEFAULT_ACCOUNT_KEY
+                if (!persistIndexLocked()) {
+                    activeAccountKey = prevActive
+                    Timber.w("Aborted removeAccount(%s): failed to persist account index; rolled back activeAccountKey", accountKey)
+                    return false
+                }
+            }
+            val deletedDir = if (dirExists) accountDir.deleteRecursively() else false
+            AccountAvatarStore.evictAccount(accountKey)
+            if (wasActive) {
+                val effective = effectiveAccountKeyLocked()
+                currentHourly = readHourlyOrEmpty(hourlyFileFor(effective))
+                dispatchAccountDirsIfChangedLocked(effective)
+            }
+            publishLocked()
+            return dirExists || deletedDir || wasActive
+        }
 
+        val removedEntry = accountsByKey[accountKey]
+        val dirExists = accountDir.exists()
+        if (removedEntry == null && !dirExists) return false
+
+        val prevActive = activeAccountKey
+        val prevEntries = LinkedHashMap(accountsByKey)
+        if (removedEntry != null) {
+            accountsByKey.remove(accountKey)
+        }
         if (activeAccountKey == accountKey) {
             activeAccountKey = DEFAULT_ACCOUNT_KEY
+        }
+
+        if (removedEntry != null || prevActive != activeAccountKey) {
+            if (!persistIndexLocked()) {
+                accountsByKey.clear()
+                accountsByKey.putAll(prevEntries)
+                activeAccountKey = prevActive
+                Timber.w("Aborted removeAccount(%s): failed to persist account index; rolled back memory state", accountKey)
+                return false
+            }
+        }
+
+        val deletedDir = if (dirExists) accountDir.deleteRecursively() else false
+        AccountAvatarStore.evictAccount(accountKey)
+        if (prevActive == accountKey) {
             val effective = effectiveAccountKeyLocked()
             currentHourly = readHourlyOrEmpty(hourlyFileFor(effective))
             dispatchAccountDirsIfChangedLocked(effective)
         }
-        persistIndexLocked()
         publishLocked()
-        existed || deletedDir
+        return removedEntry != null || deletedDir
     }
 
     /** 记录一条渔获至当前账号的 24 小时时段桶与最近渔获（独立于 FishingStatsStore）。 */
@@ -475,19 +548,21 @@ class AccountScopedStats(
     }
 
     private fun dispatchAccountDirsIfChangedLocked(accountKey: String) {
-        val fishingDir = fishingDirFor(accountKey)
-        val harvestDir = harvestDirFor(accountKey)
-        val albumDir = albumDirFor(accountKey)
+        val dirs = dirsFor(accountKey)
         val prev = lastDispatchedDirs
         if (prev != null &&
-            AtomicFileStore.sameCanonicalPath(prev.first, fishingDir) &&
-            AtomicFileStore.sameCanonicalPath(prev.second, harvestDir) &&
-            AtomicFileStore.sameCanonicalPath(prev.third, albumDir)
+            AtomicFileStore.sameCanonicalPath(prev.fishingDir, dirs.fishingDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.harvestDir, dirs.harvestDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.albumDir, dirs.albumDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.pickupDir, dirs.pickupDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.dailyTodoDir, dirs.dailyTodoDir) &&
+            AtomicFileStore.sameCanonicalPath(prev.neighborsDir, dirs.neighborsDir)
         ) {
             return
         }
-        lastDispatchedDirs = Triple(fishingDir, harvestDir, albumDir)
-        onSwitchAccountDirs(fishingDir, harvestDir, albumDir)
+        lastDispatchedDirs = dirs
+        onSwitchAccountDirs(dirs.fishingDir, dirs.harvestDir, dirs.albumDir)
+        onSwitchAccountScopedDirs(dirs)
     }
 
     private fun effectiveAccountKeyLocked(): String =
@@ -556,8 +631,9 @@ class AccountScopedStats(
                     existingValidator = { raw -> runCatching { decodeValidSalt(raw) }.isSuccess },
                 )
                 if (!writeRes.ok) {
-                    Timber.w(writeRes.cause, "Failed to persist local account salt [%s]: %s", writeRes.errorCode, writeRes.errorMessage)
+                    Timber.e(writeRes.cause, "Failed to persist local account salt [%s]: %s", writeRes.errorCode, writeRes.errorMessage)
                     _lastStorageError.value = writeRes.toErrorInfo(nowMs)
+                    return null
                 }
                 hex
             }
@@ -633,6 +709,10 @@ class AccountScopedStats(
     companion object {
         const val DEFAULT_ACCOUNT_KEY = "default"
         const val UNRECOGNIZED_ACCOUNT_KEY = "unrecognized"
+        const val DEFAULT_ALBUM_DIR_NAME = "album_default"
+        const val DEFAULT_PICKUP_DIR_NAME = "pickup_default"
+        const val DEFAULT_DAILY_TODO_DIR_NAME = "daily_todo_default"
+        const val DEFAULT_NEIGHBORS_DIR_NAME = "neighbors_default"
         const val INDEX_FILE_NAME = "account_index.json"
         const val SALT_FILE_NAME = "account_salt.bin"
         const val HOURLY_FILE_NAME = "hourly_stats.json"

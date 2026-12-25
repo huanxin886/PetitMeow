@@ -52,6 +52,18 @@ class OverrideRevisionConflictException(
 )
 
 /**
+ * `user_overrides.json` 主备双损（或存在尚未处理的损坏隔离证物 `.corrupt.*`）时的写保护异常（P1-13 / V27c）。
+ * 严禁静默回退空对象并覆写覆盖用户既有岛屿标注。
+ */
+class OverridesCorruptedWriteProtectedException(
+    val islandId: String,
+    val targetPath: String,
+    val quarantinePaths: List<String>,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+/**
  * 岛屿全景缓存轻量校验戳（仅读取 `pano_meta.json` 与 `pano_rect.png` 文件元信息，不解码像素）。
  */
 data class PanoCacheStamp(
@@ -447,11 +459,7 @@ class IslandMapRepository(
                 throw IOException("Failed to create island cache directory: ${dir.name}")
             }
             val target = File(dir, FILE_USER_OVERRIDES)
-            val currentDisk = if (target.isFile || AtomicFileStore.backupFileFor(target).isFile) {
-                readOverridesFile(target, fallbackId = islandId)
-            } else {
-                UserMapOverrides(islandId = islandId, revision = 0L)
-            }
+            val currentDisk = readOverridesForWriteLocked(dir = dir, target = target, islandId = islandId)
             val diskRevision = currentDisk.revision.coerceAtLeast(0L)
             if (expectedRevision != null && diskRevision != expectedRevision) {
                 throw OverrideRevisionConflictException(
@@ -1017,6 +1025,85 @@ class IslandMapRepository(
             if (decoded.islandId.isBlank()) decoded.copy(islandId = fallbackId) else decoded
         } ?: UserMapOverrides(islandId = fallbackId)
 
+    /**
+     * 写路径专用 `user_overrides.json` 严检读取（P1-13 / V27c）：
+     * - 主文件完好或成功从 `.bak` 恢复时返回磁盘基线；
+     * - 遇 `Corrupted`（主备双损或单文件损坏）立即抛 [OverridesCorruptedWriteProtectedException]，绝不回退空对象覆写；
+     * - 主备均不在位时同步检查同目录是否存在此前读路径隔离出的 `.corrupt.*` 证物，存在时同样触发写保护拒绝清空覆盖。
+     */
+    @Throws(OverridesCorruptedWriteProtectedException::class)
+    private fun readOverridesForWriteLocked(
+        dir: File,
+        target: File,
+        islandId: String,
+    ): UserMapOverrides {
+        val read = AtomicFileStore.readText(primaryFile = target) { raw ->
+            val decoded = json.decodeFromString(UserMapOverrides.serializer(), raw)
+            if (decoded.islandId.isBlank()) decoded.copy(islandId = islandId) else decoded
+        }
+        return when (read) {
+            is AtomicReadResult.Loaded -> read.value
+            is AtomicReadResult.RecoveredFromBackup -> {
+                Timber.w(
+                    read.primaryError,
+                    "Recovered %s from .bak before save for island %s: %s",
+                    FILE_USER_OVERRIDES,
+                    islandId,
+                    read.message,
+                )
+                read.value
+            }
+            is AtomicReadResult.Corrupted -> {
+                val quarantined = listOfNotNull(
+                    read.primaryQuarantineFile?.absolutePath,
+                    read.backupQuarantineFile?.absolutePath,
+                )
+                Timber.e(
+                    read.primaryError,
+                    "Blocked saveOverrides for island %s due to corrupted %s (dual=%s, quarantined=%s)",
+                    islandId,
+                    FILE_USER_OVERRIDES,
+                    read.isDualCorruption,
+                    quarantined,
+                )
+                throw OverridesCorruptedWriteProtectedException(
+                    islandId = islandId,
+                    targetPath = target.absolutePath,
+                    quarantinePaths = quarantined,
+                    message = "Refused to overwrite corrupted $FILE_USER_OVERRIDES for island '$islandId': ${read.message}",
+                    cause = read.primaryError,
+                )
+            }
+            AtomicReadResult.NotFound -> {
+                val quarantined = findOverridesQuarantineFiles(dir)
+                if (quarantined.isNotEmpty()) {
+                    val paths = quarantined.map { it.absolutePath }
+                    Timber.e(
+                        "Blocked saveOverrides for island %s because quarantined corrupt %s artifacts exist: %s",
+                        islandId,
+                        FILE_USER_OVERRIDES,
+                        paths,
+                    )
+                    throw OverridesCorruptedWriteProtectedException(
+                        islandId = islandId,
+                        targetPath = target.absolutePath,
+                        quarantinePaths = paths,
+                        message = "Refused to overwrite $FILE_USER_OVERRIDES for island '$islandId' while quarantined corrupt artifacts exist (${quarantined.joinToString { it.name }})",
+                    )
+                }
+                UserMapOverrides(islandId = islandId, revision = 0L)
+            }
+        }
+    }
+
+    private fun findOverridesQuarantineFiles(dir: File): List<File> =
+        dir.listFiles { f ->
+            f.isFile && (
+                f.name.startsWith("$FILE_USER_OVERRIDES.corrupt.") ||
+                    f.name.startsWith("$FILE_USER_OVERRIDES.bak.corrupt.")
+                )
+        }.orEmpty().sortedBy { it.name }
+
     /** 统一经 [AtomicFileStore.readText] 安全读取岛屿 JSON：主文件损坏时自动回退 `.bak` 并记录告警，双损坏隔离留证。 */
     private fun <T> readAtomicJsonOrNull(
         file: File,
@@ -1075,11 +1162,12 @@ class IslandMapRepository(
             FILE_DAILY_PROGRESS,
         )
 
-        /** 依赖 pano_meta.json 坐标系定义的地图几何/底图文件，不允许脱离 pano_meta.json 单独覆写 */
+        /** 依赖 pano_meta.json 坐标系定义的地图几何/底图与整代清单文件，不允许脱离 pano_meta.json 单独覆写且全量换图须同步清理旧代次文件 */
         private val BASE_MAP_FILES: Set<String> = setOf(
             FILE_PANO_RECT,
             FILE_GRID_BIN,
             FILE_ELEVATION_BIN,
+            FILE_GENERATION,
             FILE_OBJECTS,
             FILE_CALIBRATION,
         )

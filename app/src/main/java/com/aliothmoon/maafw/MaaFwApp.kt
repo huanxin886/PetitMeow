@@ -211,6 +211,8 @@ class MaaFwApp : Application() {
                 }
                 // 幂等补救：即使版本已是最新，仍扫描可能由旧备份恢复或异常中断遗留的孤儿账本与 unrecognized/
                 LegacyStatsRescueMigrator.rescueIfNeeded(layout)
+                // 一次性无损合并：将历史版本误写入 account_stats/{pickup,daily_todo,neighbors}/ 的默认账号数据合回 *_default
+                LegacyStatsRescueMigrator.mergeSplitDefaultStatsDirsIfNeeded(layout)
             }.onFailure { Timber.w(it, "storage migration or legacy stats rescue failed") }
 
             val legacyFishingDir = layout.legacyFishingStatsDir
@@ -237,16 +239,16 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "album progress init failed") }
             runCatching {
                 com.aliothmoon.maafw.stats.PickupStatsBus.initialize(
-                    storageDir = File(statsRootDir, "pickup_default"),
+                    storageDir = File(statsRootDir, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_PICKUP_DIR_NAME),
                     normalizerProvider = { pickupNormalizer },
                 )
             }.onFailure { Timber.w(it, "pickup stats init failed") }
             runCatching {
                 com.aliothmoon.maafw.stats.DailyTodoBus.initialize(
-                    storageDir = File(statsRootDir, "daily_todo_default"),
+                    storageDir = File(statsRootDir, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_DAILY_TODO_DIR_NAME),
                 )
                 com.aliothmoon.maafw.stats.NeighborHandbookBus.initialize(
-                    storageDir = File(statsRootDir, "neighbors_default"),
+                    storageDir = File(statsRootDir, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_NEIGHBORS_DIR_NAME),
                 )
             }.onFailure { Timber.w(it, "neighbor/todo store init failed") }
             settings.loaded.first { it }
@@ -256,14 +258,13 @@ class MaaFwApp : Application() {
                     legacyFishingDir = legacyFishingDir,
                     legacyHarvestDir = legacyHarvestDir,
                     isRunActive = { LiveRunMetricsBus.state.value.runId != null },
-                    onSwitchAccountDirs = { fishingDir, harvestDir, albumDir ->
-                        FishingStatsBus.switchStorageDir(fishingDir)
-                        HarvestStatsBus.switchStorageDir(harvestDir)
-                        AlbumProgressBus.switchStorageDir(albumDir)
-                        val acctDir = albumDir.parentFile ?: statsRootDir
-                        com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(File(acctDir, "pickup"))
-                        com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(File(acctDir, "daily_todo"))
-                        com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(File(acctDir, "neighbors"))
+                    onSwitchAccountScopedDirs = { dirs ->
+                        FishingStatsBus.switchStorageDir(dirs.fishingDir)
+                        HarvestStatsBus.switchStorageDir(dirs.harvestDir)
+                        AlbumProgressBus.switchStorageDir(dirs.albumDir)
+                        com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(dirs.pickupDir)
+                        com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(dirs.dailyTodoDir)
+                        com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(dirs.neighborsDir)
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零

@@ -69,6 +69,16 @@ data class FishingHourlySnapshot(
     }
 }
 
+data class AccountScopedDirs(
+    val accountKey: String,
+    val fishingDir: File,
+    val harvestDir: File,
+    val albumDir: File,
+    val pickupDir: File,
+    val dailyTodoDir: File,
+    val neighborsDir: File,
+)
+
 data class AccountRegistrySnapshot(
     val multiAccountEnabled: Boolean = true,
     val activeAccountKey: String = AccountScopedStats.DEFAULT_ACCOUNT_KEY,
@@ -95,6 +105,7 @@ object AccountScopedStatsBus {
         zoneId: ZoneId = ZoneId.systemDefault(),
         isRunActive: () -> Boolean = { false },
         onSwitchAccountDirs: (fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _ -> },
+        onSwitchAccountScopedDirs: (AccountScopedDirs) -> Unit = {},
         onFirstRealAccountCreated: (accountKey: String, fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _, _ -> },
     ): AccountScopedStats {
         val created = AccountScopedStats(
@@ -105,6 +116,7 @@ object AccountScopedStatsBus {
             zoneId = zoneId,
             isRunActive = isRunActive,
             onSwitchAccountDirs = onSwitchAccountDirs,
+            onSwitchAccountScopedDirs = onSwitchAccountScopedDirs,
             onFirstRealAccountCreated = onFirstRealAccountCreated,
         )
         synchronized(lock) {
