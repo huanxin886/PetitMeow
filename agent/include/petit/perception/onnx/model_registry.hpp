@@ -167,6 +167,8 @@ struct ModelRegistryConfig {
     bool auto_touch_on_inference = false;
     // 全模型统一视觉遥测采图开关：默认严格关闭，仅当主遥测与二级优化开关均开启时通过环境变量启用。
     bool vision_telemetry_capture = false;
+    // 保守并存灰度开关（严格默认 false）：开启后对 coastal_seg / inland_seg / fish_det 优先尝试 mobile_exp/ 轻量模型（NCNN -> ORT -> 经典模型安全回退）。
+    bool experimental_mobile_models = false;
     std::array<std::string, kActiveModelCount> precision_prefs = {
         "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
@@ -184,6 +186,8 @@ struct ModelSlotStatus {
     std::string rel_path;
     int intra_threads = 0;
     bool ready = false;
+    bool used_mobile_exp = false;
+    bool attempted_mobile_exp = false;
     bool fell_back = false;
     std::string fallback_reason;
     std::string load_error;

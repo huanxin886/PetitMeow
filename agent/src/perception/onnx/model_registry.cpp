@@ -10,6 +10,7 @@
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
+#include "petit/perception/onnx/mobile_exp_models.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 #include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
@@ -32,7 +33,7 @@ void dispatch_session_outcome(void* ctx, bool ok, double elapsed_ms) {
 }
 
 const char* upper_ep_tag(ActiveExecutionProvider ep) noexcept {
-    return (ep == ActiveExecutionProvider::Xnnpack) ? "XNNPACK" : "CPU";
+    return active_ep_to_upper_string(ep);
 }
 
 std::string format_ms_1(double ms) {
@@ -88,8 +89,9 @@ ModelRegistry::ModelRegistry(BoundModels bound)
 }
 
 ModelRegistry::~ModelRegistry() {
-    unbind_outcome_hooks();
+    // 先等待常驻工作线程安全退出，再解绑各模型槽位回调与观测器指针，从结构上杜绝并发析构竞态。
     worker_.shutdown();
+    unbind_outcome_hooks();
 }
 
 void ModelRegistry::bind_outcome_hooks() noexcept {
@@ -230,6 +232,8 @@ void ModelRegistry::reset_model_slot(ModelId id) noexcept {
 void ModelRegistry::clear_slot_metadata_locked(ModelId id) noexcept {
     const std::size_t idx = model_id_index(id);
     statuses_[idx].ready = false;
+    statuses_[idx].used_mobile_exp = false;
+    statuses_[idx].attempted_mobile_exp = false;
     statuses_[idx].intra_threads = 0;
     statuses_[idx].active_ep = ActiveExecutionProvider::Cpu;
     // 卸载释放后复位 load_attempted，允许后续按需任务重新加载；失败场景会紧随其后覆写为 true。
@@ -344,7 +348,8 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         const ModelPrecision desired_prec = parse_model_precision(cfg_snap.precision_prefs[idx]);
         if (is_model_ready_slot(id) &&
             model_threads_slot(id) == target_threads &&
-            statuses_[idx].requested == desired_prec) {
+            statuses_[idx].requested == desired_prec &&
+            statuses_[idx].attempted_mobile_exp == cfg_snap.experimental_mobile_models) {
             statuses_[idx].last_used_s = effective_now_s;
             ++statuses_[idx].reuse_count;
             const ActiveExecutionProvider reused_ep = statuses_[idx].active_ep;
@@ -376,12 +381,71 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
     st.requested = parse_model_precision(raw_pref);
     st.intra_threads = target_threads;
     st.load_attempted = true;
+    st.attempted_mobile_exp = cfg_snap.experimental_mobile_models;
     st.last_used_s = effective_now_s;
     st.load_count = prev_load_count;
     st.reuse_count = prev_reuse_count;
     st.evict_count = prev_evict_count;
 
     const auto fb_dirs = make_fallback_dirs(desc);
+
+    // 保守并存灰度分支：默认 experimental_mobile_models == false 时完全跳过，100% 保持原现网经典路径零改动。
+    bool fell_back_from_mobile_exp = false;
+    std::string mobile_exp_fallback_detail;
+    if (cfg_snap.experimental_mobile_models && is_mobile_exp_eligible_model(id)) {
+        const MobileExpSlotTargets exp_targets{slots_.coastal_seg, slots_.inland_seg, slots_.fish_det};
+        const MobileExpLoadOutcome exp = try_load_mobile_exp_slot(
+            id, exp_targets, *active_resolver, target_threads, cfg_snap.inference_ep, diag_warnings);
+        if (exp.loaded) {
+            const double total_load_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_t0).count();
+            st.resolved = exp.resolved;
+            st.active_ep = exp.active_ep;
+            st.filename = exp.filename;
+            st.rel_path = exp.rel_path;
+            st.ready = true;
+            st.used_mobile_exp = true;
+            st.fell_back = exp.fell_back;
+            st.fallback_reason = exp.fallback_reason;
+            st.last_load_ms = total_load_ms;
+            st.load_count = prev_load_count + 1u;
+            {
+                std::lock_guard<std::mutex> meta_lock(mutex_);
+                statuses_[idx] = st;
+            }
+            load_span.set_inference_meta(upper_ep_tag(exp.active_ep), /*cold=*/true);
+            ModelLoadTelemetry telem{};
+            telem.load_ms = total_load_ms;
+            telem.session_ms = exp.session_ms;
+            telem.reused = false;
+            ModelDiagnostics::instance().emit_ep_summary(desc.name, cfg_snap.inference_ep, exp.active_ep,
+                                                         target_threads, exp.filename, &telem);
+            const common::LogLevel log_lvl = st.fell_back ? common::LogLevel::Warn : common::LogLevel::Info;
+            if (common::is_log_enabled(log_lvl)) {
+                std::string log_msg = "手游极速模型加载完成: " + std::string(desc.name) + " (" + exp.filename +
+                                      ") ep=" + active_ep_to_string(exp.active_ep) +
+                                      " threads=" + std::to_string(target_threads) +
+                                      " load=" + format_ms_1(total_load_ms) + "ms session=" +
+                                      format_ms_1(exp.session_ms) + "ms";
+                if (st.fell_back && !st.fallback_reason.empty()) {
+                    log_msg += " fallback=" + st.fallback_reason;
+                }
+                ModelDiagnostics::instance().emit_log(log_lvl, log_msg);
+            }
+            return Result<void>::success();
+        }
+        fell_back_from_mobile_exp = true;
+        mobile_exp_fallback_detail = exp.detail.empty() ? std::string("mobile_exp_unavailable") : exp.detail;
+        if (diag_warnings != nullptr) {
+            diag_warnings->push_back(std::string(desc.name) + " 手游极速模型(" +
+                                     std::string(mobile_exp_stem_for_model(id)) +
+                                     ")不可用(" + mobile_exp_fallback_detail + ")，已安全回退经典模型");
+        }
+        ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Warn,
+            "手游极速模型回退经典路径: " + std::string(desc.name) + " detail=" + mobile_exp_fallback_detail);
+    }
+
     std::string_view effective_pref = raw_pref;
     if (desc.auto_budget_aware && st.requested == ModelPrecision::Auto) {
         const auto int8_probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "int8");
@@ -453,7 +517,7 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         st.filename = variant.filename;
         st.rel_path = variant.rel_path;
         st.ready = true;
-        st.fell_back = is_fallback_variant || variant.fell_back;
+        st.fell_back = is_fallback_variant || variant.fell_back || fell_back_from_mobile_exp;
         st.last_load_ms = total_load_ms;
         st.load_count = prev_load_count + 1u;
         if (is_fallback_variant) {
@@ -467,6 +531,8 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             ModelDiagnostics::instance().report_model_error(
                 desc.name, ErrorCode::ModelLoadFailed,
                 "primary variant " + primary.filename + " failed, fell back to " + variant.filename + ": " + err_accum);
+        } else if (fell_back_from_mobile_exp) {
+            st.fallback_reason = "mobile_exp_fallback_to_classic";
         } else {
             st.fallback_reason = variant.fallback_reason;
         }

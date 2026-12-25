@@ -1,4 +1,5 @@
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/perception/onnx/coastal_models.hpp"
 #include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 #include <algorithm>
@@ -263,6 +264,7 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
     cfg.inference_ep = read_inference_ep_from_env();
     cfg.auto_touch_on_inference = true;
     cfg.vision_telemetry_capture = read_vision_telemetry_capture_from_env();
+    cfg.experimental_mobile_models = read_experimental_mobile_models_from_env();
     cfg.precision_prefs[model_id_index(ModelId::ReticleCls)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
     cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] =
@@ -509,6 +511,11 @@ void ModelRegistry::prepare_for_action(std::string_view action_name,
     std::size_t reused = 0u;
     std::size_t failed = 0u;
     for (ModelId id : needed) {
+        if (id == ModelId::BeachSeg && slots_.coastal_seg != nullptr && slots_.coastal_seg->is_unified_5class()) {
+            // 5 类合并海岸模型已同步输出深海/浅滩/沙滩/木码头，跳过冗余 beach_seg 冷加载并释放旧会话。
+            (void)release(ModelId::BeachSeg);
+            continue;
+        }
         int threads = 0;
         if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model() &&
             (id == ModelId::CoastalSeg || id == ModelId::FishDet)) {

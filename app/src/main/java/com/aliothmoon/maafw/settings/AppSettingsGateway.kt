@@ -163,6 +163,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_INFERENCE_EP_FLOW
     suspend fun setAiInferenceEp(ep: InferenceEp) = Unit
 
+    /** 保守并存灰度开关：手机极速模型（`PETIT_EXPERIMENTAL_MOBILE_MODELS`，默认关闭，绝不跨机导入导出） */
+    val experimentalMobileModels: StateFlow<Boolean>
+        get() = DEFAULT_EXPERIMENTAL_MOBILE_MODELS_FLOW
+    suspend fun setExperimentalMobileModels(enabled: Boolean) = Unit
+
     /** 各受管本地模型的持久化精度偏好（未命中实存变体时由扫描层与 C++ 自动回退） */
     val aiPrecisionCoastalSeg: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
@@ -314,6 +319,7 @@ interface AppSettingsGateway {
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
         private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.AUTO)
+        private val DEFAULT_EXPERIMENTAL_MOBILE_MODELS_FLOW = MutableStateFlow(false)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)

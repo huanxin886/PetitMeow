@@ -13,7 +13,9 @@
 #include "petit/common/runtime/error.hpp"
 #include "petit/fish_det_lut.hpp"
 #include "petit/image.hpp"
+#include "petit/ncnn_session.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/onnx/mobile_exp_models.hpp"
 #include "petit/types.hpp"
 
 namespace petit {
@@ -119,6 +121,10 @@ struct CoastalSegResult {
     int grid_width = 0;
     int grid_height = 0;
     bool from_onnx = false;
+    // 5 类合并轻分割（coastal_unified_seg）直通产物：true 时同步携带浅滩与沙滩掩膜，供上游零二次推理构造场景。
+    bool is_unified_5class = false;
+    Image shallow_shoal_mask;
+    Image beach_sand_mask;
 };
 
 class CoastalSegmenterAI {
@@ -128,13 +134,37 @@ public:
 
     bool load(const std::filesystem::path& model_path, int intra_threads = 2,
               std::string* err_out = nullptr, InferenceEp ep = InferenceEp::Auto);
-    void reset() noexcept { session_.reset(); }
-    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
-    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
-    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
-    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    bool load_unified_ncnn(const std::filesystem::path& param_path,
+                           const std::filesystem::path& bin_path,
+                           int intra_threads = 2,
+                           std::string* err_out = nullptr);
+    bool load_unified_onnx(const std::filesystem::path& model_path,
+                           int intra_threads = 2,
+                           std::string* err_out = nullptr,
+                           InferenceEp ep = InferenceEp::Auto);
+
+    void reset() noexcept {
+        session_.reset();
+        unified_.reset();
+    }
+    [[nodiscard]] bool ready() const noexcept { return unified_.ready() || session_.loaded(); }
+    [[nodiscard]] bool is_unified_5class() const noexcept { return unified_.ready(); }
+    [[nodiscard]] const CoastalUnifiedSegmenterAI* unified_segmenter() const noexcept {
+        return unified_.ready() ? &unified_ : nullptr;
+    }
+    [[nodiscard]] int intra_threads() const noexcept {
+        return unified_.ready() ? unified_.intra_threads() : session_.intra_threads();
+    }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept {
+        return unified_.ready() ? unified_.active_ep() : session_.active_ep();
+    }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept {
+        session_.set_outcome_hook(hook, ctx);
+        unified_.set_outcome_hook(hook, ctx);
+    }
     void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
         telemetry_observer_ = observer;
+        unified_.set_telemetry_observer(observer);
     }
 
     [[nodiscard]] Result<CoastalSegResult> segment_result(
@@ -155,6 +185,7 @@ public:
 
 private:
     OrtSession session_;
+    CoastalUnifiedSegmenterAI unified_;
     perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
@@ -202,15 +233,27 @@ public:
 
     bool load(const std::filesystem::path& model_path, int intra_threads = 1,
               std::string* err_out = nullptr, InferenceEp ep = InferenceEp::Auto);
+    bool load_ncnn(const std::filesystem::path& param_path,
+                   const std::filesystem::path& bin_path,
+                   int intra_threads = 1,
+                   std::string* err_out = nullptr);
     void reset() noexcept {
         session_.reset();
+        ncnn_session_.reset();
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
     }
-    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
-    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
-    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
-    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    [[nodiscard]] bool ready() const noexcept { return ncnn_session_.loaded() || session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept {
+        return ncnn_session_.loaded() ? ncnn_session_.intra_threads() : session_.intra_threads();
+    }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept {
+        return ncnn_session_.loaded() ? ncnn_session_.active_ep() : session_.active_ep();
+    }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept {
+        session_.set_outcome_hook(hook, ctx);
+        ncnn_session_.set_outcome_hook(hook, ctx);
+    }
     void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
         telemetry_observer_ = observer;
     }
@@ -240,6 +283,7 @@ public:
 
 private:
     OrtSession session_;
+    NcnnSession ncnn_session_;
     int default_input_w_ = kInputW;
     int default_input_h_ = kInputH;
     int input_w_ = kInputW;
@@ -379,20 +423,34 @@ public:
 
     bool load(const std::filesystem::path& model_path, int intra_threads = 2,
               std::string* err_out = nullptr, InferenceEp ep = InferenceEp::Auto);
+    bool load_ncnn(const std::filesystem::path& param_path,
+                   const std::filesystem::path& bin_path,
+                   int intra_threads = 2,
+                   std::string* err_out = nullptr,
+                   int expected_w = 480,
+                   int expected_h = 288);
     void reset() noexcept {
         session_.reset();
+        ncnn_session_.reset();
         lut_controller_.reset();
         input_w_ = kInputW;
         input_h_ = kInputH;
         is_multiclass_6_ = false;
     }
-    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] bool ready() const noexcept { return ncnn_session_.loaded() || session_.loaded(); }
     [[nodiscard]] int input_w() const noexcept { return input_w_; }
     [[nodiscard]] int input_h() const noexcept { return input_h_; }
     [[nodiscard]] bool is_multiclass_6() const noexcept { return is_multiclass_6_; }
-    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
-    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
-    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    [[nodiscard]] int intra_threads() const noexcept {
+        return ncnn_session_.loaded() ? ncnn_session_.intra_threads() : session_.intra_threads();
+    }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept {
+        return ncnn_session_.loaded() ? ncnn_session_.active_ep() : session_.active_ep();
+    }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept {
+        session_.set_outcome_hook(hook, ctx);
+        ncnn_session_.set_outcome_hook(hook, ctx);
+    }
     void set_telemetry_observer(perception::onnx::VisionTelemetryObserver* observer) noexcept {
         telemetry_observer_ = observer;
     }
@@ -461,6 +519,7 @@ public:
 
 private:
     OrtSession session_;
+    NcnnSession ncnn_session_;
     mutable FishDetLutController lut_controller_;
     int input_w_ = kInputW;
     int input_h_ = kInputH;

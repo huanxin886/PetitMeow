@@ -107,6 +107,8 @@ class MaaFrameworkRunnerPort(
     private val inferenceThreadsProvider: () -> Int? = { null },
     /** 本地视觉推理计算后端（auto/cpu；null 表示保持兼容不注入） */
     private val inferenceEpProvider: () -> InferenceEp? = { null },
+    /** 保守并存灰度开关：手机极速模型（PETIT_EXPERIMENTAL_MOBILE_MODELS，默认关闭） */
+    private val experimentalMobileModelsProvider: () -> Boolean = { false },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
     /** 鱼影暗夜 LUT 预处理配置快照（默认关闭不注入环境变量） */
@@ -1000,6 +1002,7 @@ class MaaFrameworkRunnerPort(
                 foregroundSafeInsets = foregroundSafeInsets(),
                 inferenceThreads = inferenceThreadsProvider(),
                 inferenceEp = inferenceEpProvider(),
+                experimentalMobileModels = experimentalMobileModelsProvider(),
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,
                 displayShortSide = effectiveDisplayShortSide,

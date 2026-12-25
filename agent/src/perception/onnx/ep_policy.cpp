@@ -61,6 +61,7 @@ MaaEpDispatchPlan resolve_maa_ep_dispatch_plan(InferenceEp requested_ep,
 const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept {
     switch (ep) {
     case ActiveExecutionProvider::Xnnpack: return "xnnpack";
+    case ActiveExecutionProvider::Ncnn: return "ncnn";
     case ActiveExecutionProvider::Cpu:
     default: return "cpu";
     }
@@ -69,6 +70,7 @@ const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept {
 const char* active_ep_to_upper_string(ActiveExecutionProvider ep) noexcept {
     switch (ep) {
     case ActiveExecutionProvider::Xnnpack: return "XNNPACK";
+    case ActiveExecutionProvider::Ncnn: return "NCNN";
     case ActiveExecutionProvider::Cpu:
     default: return "CPU";
     }
@@ -82,7 +84,25 @@ ActiveExecutionProvider parse_active_ep(std::string_view text, ActiveExecutionPr
     const std::string low = common::to_lower_ascii(trimmed);
     if (low == "cpu") return ActiveExecutionProvider::Cpu;
     if (low == "xnnpack") return ActiveExecutionProvider::Xnnpack;
+    if (low == "ncnn") return ActiveExecutionProvider::Ncnn;
     return fallback;
+}
+
+bool parse_experimental_mobile_models_flag(std::string_view text) noexcept {
+    const std::string_view trimmed = common::trim_ascii_view(text);
+    if (trimmed.empty()) {
+        return false;
+    }
+    const std::string low = common::to_lower_ascii(trimmed);
+    return (low == "1" || low == "true" || low == "on");
+}
+
+bool read_experimental_mobile_models_from_env() noexcept {
+    const char* raw = std::getenv("PETIT_EXPERIMENTAL_MOBILE_MODELS");
+    if (raw == nullptr || raw[0] == '\0') {
+        return false;
+    }
+    return parse_experimental_mobile_models_flag(raw);
 }
 
 namespace perception::onnx {
