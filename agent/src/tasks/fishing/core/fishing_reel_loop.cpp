@@ -88,6 +88,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
 
     fishing_core::ReelModeState mode_state{};
     fishing_core::ReelToastPauseState toast_pause_state{};
+    fishing_core::ReelOrdinaryWatchdogState ordinary_watchdog{};
+    double ordinary_entered_s = -1e9;
     [[maybe_unused]] double reel_cap_ms_sum = 0.0;
     [[maybe_unused]] int reel_frames = 0;
     [[maybe_unused]] int reel_none_frames = 0;
@@ -356,6 +358,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     idle_streak = 0;
                     pull_no_spool_streak = 0;
                     toast_pause_state = {};
+                    ordinary_watchdog = {};
                     reset_tension_trackers();
                     ensure_hold();
                     continue;
@@ -415,6 +418,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (mode_ev == fishing_core::ReelModeLogEvent::SwitchedToPull) {
             detail::emit_info(ctx, "识别到拉线鱼状态（渔轮无黄色波动），启用持续拉线 + 红线延迟放拉控线");
         } else if (mode_ev == fishing_core::ReelModeLogEvent::SwitchedToOrdinary) {
+            ordinary_entered_s = post_cap_s;
             detail::emit_info(ctx, "识别到普通鱼按钮黄色波动，切换高频连续点击收竿");
         }
         if (btn_vis.has_reel_spool) {
@@ -437,7 +441,41 @@ ReelResult run_reel_loop(TaskContext& ctx,
             detail::emit_info(ctx, "吐司暂止超限仍未返回空闲界面，已自动解除暂止恢复收线");
         }
 
-        if (idle_streak > 0 || toast_pause_state.paused) {
+        // 普通鱼超时静默探针看门狗：仅在已进入探针的 1.6s 内按需探测黄/红张力线，平时零开销。
+        bool probe_active_tension = false;
+        if (ordinary_watchdog.probing && !toast_pause_state.paused && cfg.gentle_redline &&
+            !btn_vis.has_reel_spool && !btn_vis.has_yellow_ripple) {
+            const auto& probe_illum = illum_cache.get(fv, post_cap_s);
+            const TensionLineHit probe_hit = RedLineDetector::detect_tension(
+                fv, *ctx.mapper, probe_illum, nullptr, &bg_model, LineTensionLevel::None);
+            probe_active_tension =
+                (probe_hit.level == LineTensionLevel::YellowCaution || probe_hit.is_red_danger());
+        }
+        const auto watchdog_ev = fishing_core::step_reel_ordinary_watchdog(
+            ordinary_watchdog, btn_vis, mode_state.ordinary_ripple_mode,
+            mode_state.line_pull_confirmed, toast_pause_state.paused,
+            probe_active_tension, post_elapsed, post_cap_s,
+            (ordinary_entered_s > -1e8) ? ordinary_entered_s : start_s);
+        if (watchdog_ev == fishing_core::ReelOrdinaryWatchdogEvent::EnteredProbe) {
+            detail::emit_info(ctx, "普通鱼连点持续无黄波超时，暂止点击 1.6s 探查空闲结算/拉线切换……");
+        } else if (watchdog_ev == fishing_core::ReelOrdinaryWatchdogEvent::ResumedByYellow) {
+            detail::emit_info(ctx, "静默探针复现普通鱼黄波，抬高按压时长恢复连点收竿");
+        } else if (watchdog_ev == fishing_core::ReelOrdinaryWatchdogEvent::SwitchedToPullByTension) {
+            mode_state.line_pull_confirmed = true;
+            mode_state.ordinary_ripple_mode = false;
+            mode_state.ordinary_ripple_streak = 0;
+            mode_state.logged_pull_mode = true;
+            reset_tension_trackers();
+            detail::emit_info(ctx, "静默探针检出活跃张力鱼线，自动由普通鱼连点切入持续拉线控线");
+        } else if (watchdog_ev == fishing_core::ReelOrdinaryWatchdogEvent::AbortedDeadLoop) {
+            ensure_release();
+            res.outcome = ReelOutcome::Timeout;
+            res.red_events = pulser.red_event_count();
+            detail::emit_warn(ctx, "普通鱼连点长时间无黄波且静默探查无战斗/空闲信号，提前结束收线避免 60s 空转死锁");
+            return res;
+        }
+
+        if (idle_streak > 0 || toast_pause_state.paused || ordinary_watchdog.probing) {
             ensure_release();
             last_ordinary_tap_up_s = -1.0;
             ctx.clock->sleep_s(fishing_core::kReelIdlePopSleepS);
@@ -460,8 +498,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     }
                 }
             }
+            const double eff_pulse_hold_s =
+                fishing_core::resolve_ordinary_tap_hold_s(hot_reel.pulse_hold_s, post_elapsed, raw_cap_ms);
             if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) holding = true;
-            ctx.clock->sleep_s(hot_reel.pulse_hold_s);
+            ctx.clock->sleep_s(eff_pulse_hold_s);
             ensure_release();
             ++res.pulse_taps;
             last_ordinary_tap_up_s = ctx.clock->now_s();

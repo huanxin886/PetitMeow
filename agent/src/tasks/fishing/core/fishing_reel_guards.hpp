@@ -16,6 +16,18 @@ inline constexpr int kReelToastPauseConfirmFrames = 3;
 inline constexpr int kReelToastPauseNoFightBtnFrames = 3;
 inline constexpr double kReelToastPauseMaxDurationS = 3.2;
 inline constexpr double kReelToastPauseRecoveryCooldownS = 2.0;
+// 普通鱼连点看门狗与低帧率按压护栏：
+// 实测正常普通鱼均在 4.5–7.5s 内结算；若超 9.5s 且连续无黄波 >= 4.5s，
+// 执行 1.6s 停点静默探查（兼容收竿回空闲自愈、漏检渔轮切拉线、以及空线死循环 11.5s 极速止损，杜绝 60s 空转）。
+inline constexpr double kReelOrdinaryLowFpsBoostAfterS = 6.5;
+inline constexpr double kReelOrdinaryLowFpsCapMs = 38.0;
+inline constexpr double kReelOrdinaryBoostedHoldS = 0.052;
+inline constexpr double kReelOrdinarySilenceProbeMinElapsedS = 9.5;
+inline constexpr double kReelOrdinarySilenceProbeNoYellowS = 4.5;
+inline constexpr double kReelOrdinarySilenceProbeDurationS = 1.6;
+inline constexpr double kReelOrdinarySilenceProbeCooldownS = 4.0;
+inline constexpr int kReelOrdinarySilenceProbeResumeYellowFrames = 2;
+inline constexpr int kReelOrdinarySilenceProbeTensionFrames = 2;
 
 // 收线确认窗与普通鱼连点拍频有效参数（热调参作用域优先，兼顾 fishing.json 覆写兼容）。
 struct EffectiveReelHotParams {
@@ -184,6 +196,116 @@ enum class ReelToastPauseEvent {
         return ReelToastPauseEvent::EnteredPause;
     }
     return ReelToastPauseEvent::None;
+}
+
+// 计算普通鱼单次连点有效按压时长：
+// 正常 30 FPS 且 6.5s 内保持原极速拍频（40ms）；若进入低帧率卡顿（抓帧 >= 38ms）或普通鱼超 6.5s 仍未结束，
+// 自动抬高至 >= 52ms 防止低帧率吞点。
+[[nodiscard]] inline double resolve_ordinary_tap_hold_s(double base_pulse_hold_s,
+                                                        double post_elapsed,
+                                                        double raw_cap_ms) noexcept {
+    if (post_elapsed >= kReelOrdinaryLowFpsBoostAfterS || raw_cap_ms >= kReelOrdinaryLowFpsCapMs) {
+        return std::max(base_pulse_hold_s, kReelOrdinaryBoostedHoldS);
+    }
+    return base_pulse_hold_s;
+}
+
+struct ReelOrdinaryWatchdogState {
+    bool probing = false;
+    double last_yellow_seen_s = -1e9;
+    double probe_started_s = -1e9;
+    double cooldown_until_s = -1e9;
+    int probe_yellow_streak = 0;
+    int probe_tension_streak = 0;
+    int probes_completed = 0;
+};
+
+enum class ReelOrdinaryWatchdogEvent {
+    None,
+    EnteredProbe,
+    ResumedByYellow,
+    SwitchedToPullByTension,
+    AbortedDeadLoop,
+};
+
+// 推进「普通鱼连点无黄波超时静默探针」看门狗状态机：
+// 1) 正常普通鱼 4.5–7.5s 即结算；仅在 ordinary_ripple_mode 且 post_elapsed >= 9.5s 且连续无黄波 >= 4.5s 时启动；
+// 2) 停点静默探查 1.6s：
+//    - 若期间 is_idle_hud 连续 2 帧成立，外层循环直接按 Caught 结算（破除吐司漏检后的抛竿↔收竿死循环）；
+//    - 若期间出现白色渔轮，step_reel_mode_state 立即接管拉线；若无渔轮但连续 2 帧检出黄/红活跃张力鱼线，切回拉线控线；
+//    - 若期间连续 2 帧复现黄波，视为真实慢普通鱼并带 4s 冷却恢复连点；
+//    - 若 1.6s 结束仍无任何战斗/空闲信号，立即返回 AbortedDeadLoop 提前退环（~11.5s 止损而非白烧 60s）。
+[[nodiscard]] inline ReelOrdinaryWatchdogEvent step_reel_ordinary_watchdog(
+    ReelOrdinaryWatchdogState& st,
+    const ReelButtonVisual& btn_vis,
+    bool ordinary_ripple_mode,
+    bool line_pull_confirmed,
+    bool toast_paused,
+    bool probe_active_tension,
+    double post_elapsed,
+    double post_cap_s,
+    double ordinary_entered_s) noexcept {
+    if (!ordinary_ripple_mode || line_pull_confirmed || btn_vis.has_reel_spool) {
+        st.probing = false;
+        st.probe_yellow_streak = 0;
+        st.probe_tension_streak = 0;
+        return ReelOrdinaryWatchdogEvent::None;
+    }
+
+    if (btn_vis.has_yellow_ripple) {
+        st.last_yellow_seen_s = post_cap_s;
+        st.probe_tension_streak = 0;
+        if (st.probing) {
+            ++st.probe_yellow_streak;
+            if (st.probe_yellow_streak >= kReelOrdinarySilenceProbeResumeYellowFrames) {
+                st.probing = false;
+                st.probe_yellow_streak = 0;
+                st.cooldown_until_s = post_cap_s + kReelOrdinarySilenceProbeCooldownS;
+                return ReelOrdinaryWatchdogEvent::ResumedByYellow;
+            }
+        }
+        return ReelOrdinaryWatchdogEvent::None;
+    }
+
+    st.probe_yellow_streak = 0;
+    if (toast_paused) {
+        st.probing = false;
+        st.probe_tension_streak = 0;
+        return ReelOrdinaryWatchdogEvent::None;
+    }
+
+    if (st.probing) {
+        if (probe_active_tension) {
+            ++st.probe_tension_streak;
+            if (st.probe_tension_streak >= kReelOrdinarySilenceProbeTensionFrames) {
+                st.probing = false;
+                st.probe_tension_streak = 0;
+                return ReelOrdinaryWatchdogEvent::SwitchedToPullByTension;
+            }
+        } else {
+            st.probe_tension_streak = 0;
+        }
+        if ((post_cap_s - st.probe_started_s) >= kReelOrdinarySilenceProbeDurationS) {
+            st.probing = false;
+            st.probe_tension_streak = 0;
+            ++st.probes_completed;
+            return ReelOrdinaryWatchdogEvent::AbortedDeadLoop;
+        }
+        return ReelOrdinaryWatchdogEvent::None;
+    }
+
+    const double yellow_ref_s = (st.last_yellow_seen_s > -1e8) ? st.last_yellow_seen_s : ordinary_entered_s;
+    const double silent_s = std::max(0.0, post_cap_s - yellow_ref_s);
+    if (post_elapsed >= kReelOrdinarySilenceProbeMinElapsedS &&
+        silent_s >= kReelOrdinarySilenceProbeNoYellowS &&
+        post_cap_s >= st.cooldown_until_s) {
+        st.probing = true;
+        st.probe_started_s = post_cap_s;
+        st.probe_yellow_streak = 0;
+        st.probe_tension_streak = 0;
+        return ReelOrdinaryWatchdogEvent::EnteredProbe;
+    }
+    return ReelOrdinaryWatchdogEvent::None;
 }
 
 } // namespace petit::fishing_core
