@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 #include "petit/types.hpp"
@@ -85,6 +87,31 @@ private:
     int stride_ = 0;
 };
 
+class Image;
+
+// 线程安全可复用帧缓冲池：供高频截屏等热路径复用大块像素存储，消除每帧 MB 级堆分配与零填充开销。
+// 所有权不变量：
+// 1) 从池借出的 Image 仍完整保持值语义独占所有权，多帧同时存活各自拥有独立缓冲，绝不跨帧覆写；
+// 2) Image 通过 shared_ptr 保活池内部状态，即使 FrameBufferPool 先于 Image 析构也零 UAF；
+// 3) Image 析构或被覆写时自动将底层 vector 归还池中；拷贝/clone 始终分配独立内存。
+class FrameBufferPool {
+public:
+    static constexpr std::size_t kDefaultMaxSlots = 4;
+    static constexpr std::size_t kDefaultMaxBufferBytes = 32u * 1024u * 1024u;
+
+    explicit FrameBufferPool(std::size_t max_slots = kDefaultMaxSlots,
+                             std::size_t max_buffer_bytes = kDefaultMaxBufferBytes);
+
+    [[nodiscard]] std::size_t cached_count() const noexcept;
+    void clear() noexcept;
+
+    struct State;
+
+private:
+    friend class Image;
+    std::shared_ptr<State> state_;
+};
+
 // 自有紧凑行存储图像（支持 Gray8 / BGR24 / BGRA32，行步长 = width * channels）。
 class Image {
 public:
@@ -92,9 +119,21 @@ public:
     Image(int width, int height, int channels, std::uint8_t fill_value = 0);
     Image(int width, int height, PixelFormat fmt, std::uint8_t fill_value = 0)
         : Image(width, height, static_cast<int>(fmt), fill_value) {}
+    ~Image();
+    Image(const Image& other);
+    Image& operator=(const Image& other);
+    Image(Image&& other) noexcept;
+    Image& operator=(Image&& other) noexcept;
 
     static Image from_view(const ImageView& view);
     static Image from_raw(const std::uint8_t* data, int width, int height, int channels, int stride_bytes = 0);
+    static Image from_view_pooled(FrameBufferPool& pool, const ImageView& view);
+    static Image from_raw_pooled(FrameBufferPool& pool,
+                                 const std::uint8_t* data,
+                                 int width,
+                                 int height,
+                                 int channels,
+                                 int stride_bytes = 0);
 
     bool empty() const { return data_.empty() || width_ <= 0 || height_ <= 0 || channels_ <= 0; }
     int width() const { return width_; }
@@ -131,10 +170,41 @@ public:
     Image crop(const Rect& roi) const { return from_view(subview(roi)); }
 
 private:
+    Image(int width,
+          int height,
+          int channels,
+          std::vector<std::uint8_t>&& data,
+          std::shared_ptr<FrameBufferPool::State> pool_state = {}) noexcept;
+    void release_to_pool() noexcept;
+
     int width_ = 0;
     int height_ = 0;
     int channels_ = 0;
     std::vector<std::uint8_t> data_;
+    std::shared_ptr<FrameBufferPool::State> pool_state_;
+};
+
+// 只读 BGR24 零拷贝借用/按需转换守卫：
+// 当源 ImageView 已为 3 通道（且在 require_contiguous=true 时满足 stride == width * 3）时直接借用零拷贝；
+// 否则按需转换至内部自有 owned_ 缓冲。
+// 所有权不变量：调用方必须保证源 ImageView 底层内存在本对象存活期间保持有效且不被覆写；
+// 禁止拷贝以防止只读借用逸出当前作用域，移动安全（view() 动态指向新对象的 owned_ 或 borrowed_）。
+class Bgr24View {
+public:
+    Bgr24View() = default;
+    explicit Bgr24View(const ImageView& src, bool require_contiguous = false);
+    Bgr24View(const Bgr24View&) = delete;
+    Bgr24View& operator=(const Bgr24View&) = delete;
+    Bgr24View(Bgr24View&& other) noexcept = default;
+    Bgr24View& operator=(Bgr24View&& other) noexcept = default;
+
+    [[nodiscard]] ImageView view() const noexcept { return owned_.empty() ? borrowed_ : owned_.view(); }
+    [[nodiscard]] bool is_borrowed() const noexcept { return owned_.empty() && !borrowed_.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return owned_.empty() && borrowed_.empty(); }
+
+private:
+    ImageView borrowed_{};
+    Image owned_{};
 };
 
 // 颜色转换（HSV 遵循 OpenCV 8-bit 惯例：H ∈ [0, 179], S ∈ [0, 255], V ∈ [0, 255]）。
@@ -142,6 +212,8 @@ void bgr_to_hsv_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r,
                       std::uint8_t& out_h, std::uint8_t& out_s, std::uint8_t& out_v);
 Image bgr_to_hsv(const ImageView& src);
 Image to_bgr24(const ImageView& src);
+// 值语义右值快路径：若 src 已为 BGR24（3 通道）则直接移动返回（零拷贝），保持完整独占所有权。
+Image to_bgr24(Image&& src);
 Image to_gray8(const ImageView& src);
 Image extract_alpha_channel(const ImageView& src);
 

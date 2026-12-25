@@ -1,8 +1,12 @@
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 // 物理验证 L0 独立静态库 petit_common 零向上依赖 petit_core（本测试仅链接 petit_common）。
@@ -157,6 +161,189 @@ void test_vision_l0() {
     }
 }
 
+void ref_bgr_to_hsv_pixel_double(std::uint8_t b, std::uint8_t g, std::uint8_t r,
+                                 std::uint8_t& out_h, std::uint8_t& out_s, std::uint8_t& out_v) {
+    const int max_v = std::max({static_cast<int>(b), static_cast<int>(g), static_cast<int>(r)});
+    const int min_v = std::min({static_cast<int>(b), static_cast<int>(g), static_cast<int>(r)});
+    const int diff = max_v - min_v;
+    out_v = static_cast<std::uint8_t>(max_v);
+    if (max_v == 0 || diff == 0) {
+        out_s = 0u;
+        out_h = 0u;
+        return;
+    }
+    const double s_d = 255.0 * static_cast<double>(diff) / static_cast<double>(max_v);
+    out_s = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(s_d)), 0, 255));
+    double h = 0.0;
+    if (max_v == r) {
+        h = 60.0 * static_cast<double>(static_cast<int>(g) - static_cast<int>(b)) / static_cast<double>(diff);
+    } else if (max_v == g) {
+        h = 120.0 + 60.0 * static_cast<double>(static_cast<int>(b) - static_cast<int>(r)) / static_cast<double>(diff);
+    } else {
+        h = 240.0 + 60.0 * static_cast<double>(static_cast<int>(r) - static_cast<int>(g)) / static_cast<double>(diff);
+    }
+    if (h < 0.0) h += 360.0;
+    int h8 = static_cast<int>(std::lround(h * 0.5));
+    if (h8 >= 180) h8 -= 180;
+    out_h = static_cast<std::uint8_t>(std::clamp(h8, 0, 179));
+}
+
+void test_image_hsv_lut_to_bgr24_and_pool() {
+    // 1. 全 256^3 色域（16,777,216 像素）穷举验证定点 LUT HSV 与 double 参考实现误差严格 <= 1。
+    int max_dh = 0;
+    int max_ds = 0;
+    int max_dv = 0;
+    std::uint64_t diff_pixels = 0u;
+    for (int r = 0; r < 256; ++r) {
+        for (int g = 0; g < 256; ++g) {
+            for (int b = 0; b < 256; ++b) {
+                std::uint8_t fh = 0, fs = 0, fv = 0;
+                std::uint8_t rh = 0, rs = 0, rv = 0;
+                petit::bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                                        static_cast<std::uint8_t>(g),
+                                        static_cast<std::uint8_t>(r),
+                                        fh, fs, fv);
+                ref_bgr_to_hsv_pixel_double(static_cast<std::uint8_t>(b),
+                                            static_cast<std::uint8_t>(g),
+                                            static_cast<std::uint8_t>(r),
+                                            rh, rs, rv);
+                const int raw_dh = std::abs(static_cast<int>(fh) - static_cast<int>(rh));
+                const int dh = std::min(raw_dh, 180 - raw_dh);
+                const int ds = std::abs(static_cast<int>(fs) - static_cast<int>(rs));
+                const int dv = std::abs(static_cast<int>(fv) - static_cast<int>(rv));
+                if (dh > max_dh) max_dh = dh;
+                if (ds > max_ds) max_ds = ds;
+                if (dv > max_dv) max_dv = dv;
+                if (dh != 0 || ds != 0 || dv != 0) ++diff_pixels;
+            }
+        }
+    }
+    std::cout << "  [HSV 256^3 exhaustive] max_dh=" << max_dh << " max_ds=" << max_ds
+              << " max_dv=" << max_dv << " diff_pixels=" << diff_pixels << "/16777216\n";
+    expect_true(max_dh == 0 && max_ds == 0 && max_dv == 0 && diff_pixels == 0u,
+                "bgr_to_hsv_pixel fixed-point LUT bit-exact across all 16,777,216 BGR values");
+
+    // 2. bgr_to_hsv 整图 BGR24 与 BGRA32（含非紧凑 subview）逐像素一致。
+    petit::Image bgr(32, 16, petit::PixelFormat::BGR24);
+    petit::Image bgra(32, 16, petit::PixelFormat::BGRA32);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            const auto bv = static_cast<std::uint8_t>((x * 7 + y * 13) & 255);
+            const auto gv = static_cast<std::uint8_t>((x * 11 + y * 5) & 255);
+            const auto rv = static_cast<std::uint8_t>((x * 3 + y * 17) & 255);
+            bgr.set_bgr(x, y, bv, gv, rv);
+            bgra.set_bgra(x, y, bv, gv, rv, 200u);
+        }
+    }
+    const petit::Image hsv3 = petit::bgr_to_hsv(bgr.subview({4, 2, 20, 10}));
+    const petit::Image hsv4 = petit::bgr_to_hsv(bgra.subview({4, 2, 20, 10}));
+    expect_true(hsv3.width() == 20 && hsv3.height() == 10 && hsv3.channels() == 3, "hsv3 shape");
+    expect_true(hsv3.byte_size() == hsv4.byte_size() &&
+                    std::equal(hsv3.data(), hsv3.data() + hsv3.byte_size(), hsv4.data()),
+                "bgr_to_hsv BGR24 vs BGRA32 subview exact match");
+
+    // 3. to_bgr24(Image&&) 3 通道零拷贝移动 + Bgr24View 零拷贝借用/按需转换守卫。
+    {
+        petit::Image tmp(16, 12, petit::PixelFormat::BGR24, 42u);
+        const std::uint8_t* orig_ptr = tmp.data();
+        petit::Image moved = petit::to_bgr24(std::move(tmp));
+        expect_true(moved.data() == orig_ptr && moved.channels() == 3,
+                    "to_bgr24(Image&&) moves 3-channel Image without reallocation");
+    }
+    {
+        const petit::Bgr24View borrowed_full(bgr.view(), /*require_contiguous=*/true);
+        expect_true(borrowed_full.is_borrowed() && borrowed_full.view().data() == bgr.data(),
+                    "Bgr24View borrows contiguous BGR24 zero-copy");
+
+        const petit::ImageView sub = bgr.subview({2, 2, 10, 8});
+        const petit::Bgr24View borrowed_sub(sub, /*require_contiguous=*/false);
+        expect_true(borrowed_sub.is_borrowed() && borrowed_sub.view().data() == sub.data(),
+                    "Bgr24View borrows strided BGR24 subview when contiguous not required");
+
+        const petit::Bgr24View owned_sub(sub, /*require_contiguous=*/true);
+        expect_true(!owned_sub.is_borrowed() && owned_sub.view().stride() == 10 * 3,
+                    "Bgr24View materializes contiguous copy when required");
+
+        petit::Bgr24View from_bgra(bgra.view(), /*require_contiguous=*/true);
+        expect_true(!from_bgra.is_borrowed() && from_bgra.view().channels() == 3,
+                    "Bgr24View converts BGRA32 into owned BGR24");
+        const std::uint8_t* owned_ptr = from_bgra.view().data();
+        petit::Bgr24View moved_guard(std::move(from_bgra));
+        expect_true(moved_guard.view().data() == owned_ptr &&
+                        moved_guard.view().ptr(3, 5)[2] == bgr.ptr(3, 5)[2],
+                    "Bgr24View move keeps valid view without dangling");
+    }
+
+    // 4. FrameBufferPool：单帧复用、多帧独立值语义、池先销毁零 UAF 与多线程并发安全。
+    {
+        petit::FrameBufferPool pool(2);
+        const std::uint8_t* first_addr = nullptr;
+        {
+            petit::Image f1 = petit::Image::from_view_pooled(pool, bgr.view());
+            first_addr = f1.data();
+            expect_true(pool.cached_count() == 0u, "pool empty while first frame alive");
+            expect_true(std::equal(f1.data(), f1.data() + f1.byte_size(), bgr.data()),
+                        "pooled frame pixel exact match");
+        }
+        expect_true(pool.cached_count() == 1u, "released frame returned to pool");
+
+        petit::Image f2 = petit::Image::from_view_pooled(pool, bgr.view());
+        expect_true(f2.data() == first_addr, "subsequent capture reuses pooled buffer address");
+        expect_true(pool.cached_count() == 0u, "pool slot checked out");
+
+        // 多帧同时存活：各自独立内存，改写 f3 绝不污染 f2；clone 同样独立。
+        petit::Image f3 = petit::Image::from_view_pooled(pool, bgr.view());
+        expect_true(f3.data() != f2.data(), "concurrent live pooled frames own distinct buffers");
+        f3.set_bgr(0, 0, 1u, 2u, 3u);
+        expect_true(f2.ptr(0, 0)[0] == bgr.ptr(0, 0)[0], "mutating f3 never mutates f2");
+
+        petit::Image f2_copy = f2.clone();
+        expect_true(f2_copy.data() != f2.data(), "clone of pooled image allocates independent buffer");
+        f2_copy.set_bgr(0, 0, 9u, 8u, 7u);
+        expect_true(f2.ptr(0, 0)[0] == bgr.ptr(0, 0)[0], "mutating clone never mutates pooled original");
+    }
+    {
+        // FrameBufferPool 先于 Image 析构时，已返回 Image 依然完全有效且析构安全。
+        petit::Image surviving;
+        {
+            auto temp_pool = std::make_unique<petit::FrameBufferPool>(2);
+            surviving = petit::Image::from_view_pooled(*temp_pool, bgr.view());
+        }
+        expect_true(!surviving.empty() &&
+                        std::equal(surviving.data(), surviving.data() + surviving.byte_size(), bgr.data()),
+                    "pooled image outlives FrameBufferPool safely");
+    }
+    {
+        // 多线程并发借还压测。
+        petit::FrameBufferPool shared_pool(4);
+        constexpr int kThreads = 6;
+        std::array<bool, kThreads> ok{};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                bool good = true;
+                for (int i = 0; i < 64; ++i) {
+                    petit::Image img = petit::Image::from_view_pooled(shared_pool, bgr.view());
+                    const auto tag = static_cast<std::uint8_t>((t * 31 + i) & 255);
+                    img.set_bgr(0, 0, tag, tag, tag);
+                    if (img.ptr(0, 0)[0] != tag || img.ptr(5, 5)[2] != bgr.ptr(5, 5)[2]) {
+                        good = false;
+                        break;
+                    }
+                }
+                ok[static_cast<std::size_t>(t)] = good;
+            });
+        }
+        for (auto& th : workers) {
+            th.join();
+        }
+        for (int t = 0; t < kThreads; ++t) {
+            expect_true(ok[static_cast<std::size_t>(t)], "concurrent FrameBufferPool borrow/recycle intact");
+        }
+        expect_true(shared_pool.cached_count() <= 4u, "pool honors max_slots bound");
+    }
+}
+
 void test_runtime_and_input_l0() {
     using namespace petit::common;
     MockClock clk;
@@ -224,6 +411,7 @@ void test_runtime_and_input_l0() {
 int main() {
     test_text_math_json();
     test_vision_l0();
+    test_image_hsv_lut_to_bgr24_and_pool();
     test_runtime_and_input_l0();
     if (g_failures > 0) {
         std::cerr << "[SUMMARY] test_m1_common_l0 FAILED (" << g_failures << " failures)\n";
