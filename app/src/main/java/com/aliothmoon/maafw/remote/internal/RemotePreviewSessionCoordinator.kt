@@ -41,6 +41,7 @@ internal class RemotePreviewSessionCoordinator(
     private val tag = RemoteServiceImpl.TAG
     private val keepAliveLock = Any()
     private var previewKeepAlive = false
+    private var previewHeld = false
     private var previewSurfaceAttached = false
     private var ownGroupDetachGraceUntilMs = 0L
     private var compatDetachGraceUntilMs = 0L
@@ -178,7 +179,7 @@ internal class RemotePreviewSessionCoordinator(
         val decision = PowerController.resolveKeepAliveDecision(
             displayId = backgroundDisplayId(),
             taskKeepAlive = isTaskRunning(),
-            previewKeepAlive = previewKeepAlive,
+            previewKeepAlive = previewKeepAlive || previewHeld,
             manualControlActive = leaseActive,
             manualLeaseExpiresAtMs = leaseExpiry,
             detachGraceExpiresAtMs = ownGroupDetachGraceUntilMs,
@@ -189,6 +190,12 @@ internal class RemotePreviewSessionCoordinator(
         } else {
             PowerController.stopUserActivityKeepAlive()
         }
+    }
+
+    /** App 前台持有空闲虚拟屏续命开关（停投离页期间避免 Android 14/15 独立显示组休眠后叫不醒） */
+    fun setPreviewHeld(held: Boolean) = synchronized(keepAliveLock) {
+        previewHeld = held
+        syncUserActivityKeepAliveLocked()
     }
 
     private fun noteManualTouchInteraction() {
@@ -286,7 +293,7 @@ internal class RemotePreviewSessionCoordinator(
     private fun commitDebouncedPreviewDetach(expectedSeq: Long) {
         val vdId = backgroundDisplayId()
         val hasLiveGame = vdId != null && !isTaskRunning() && resolveActiveVirtualDisplayPackage(vdId) != null
-        val groupId = if (hasLiveGame && vdId != null) PowerController.queryDisplayGroupId(vdId) else -1
+        val groupId = if (hasLiveGame) PowerController.queryDisplayGroupId(vdId) else -1
         val graceDurationMs = if (hasLiveGame && !destroyed.get()) {
             VirtualDisplayManager.resolveDetachGraceDurationMs(groupId)
         } else {

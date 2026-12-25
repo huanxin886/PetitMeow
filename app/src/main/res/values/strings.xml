@@ -4133,4 +4133,5 @@
     <string name="settings_virtual_display_backend_legacy">Legacy</string>
     <string name="settings_virtual_display_backend_vdm">VDM（实验性）</string>
     <string name="search_keywords_virtual_display_backend">虚拟屏 vdm legacy 显示组 独立屏</string>
+    <string name="run_log_virtual_display_group0">当前虚拟屏未能获得独立显示组（落入主屏组 0）：熄屏或锁屏时任务会暂停，运行期间请保持屏幕常亮或使用硬件熄屏</string>
 </resources>

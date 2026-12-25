@@ -2,8 +2,11 @@ package com.aliothmoon.maafw.runner
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
+import android.os.Build
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.constant.AndroidVersions
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.uiTextFormatted
 import com.aliothmoon.maafw.i18n.uiTextOf
@@ -271,6 +274,8 @@ class DisplayHazardPrecheck(private val probe: DisplayHazardProbe) : RunPrecheck
 class DisplayHazardNoticeHook(
     private val probe: DisplayHazardProbe,
     private val journal: RunJournal,
+    private val virtualDisplayStatus: suspend () -> VirtualDisplayStatus? = { null },
+    private val sdkInt: () -> Int = { Build.VERSION.SDK_INT },
 ) : RunEnvHook {
 
     override val id: String = "display-hazard-notice"
@@ -286,13 +291,23 @@ class DisplayHazardNoticeHook(
             hazards.virtualDisplaySummary?.let(journal::updateDisplaySummary)
         }
         val smartResolution = hazards.smartResolution && ctx.runMode == RunMode.BACKGROUND
-        val compatDisplay = hazards.virtualDisplayCompat && ctx.runMode == RunMode.BACKGROUND
-        if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null && !compatDisplay) {
+        val vdStatus = if (ctx.runMode == RunMode.BACKGROUND) virtualDisplayStatus() else null
+        val compatDisplay = ctx.runMode == RunMode.BACKGROUND &&
+            (hazards.virtualDisplayCompat || (vdStatus?.flagTier ?: -1) > 0)
+        val group0Display = !compatDisplay &&
+            ctx.runMode == RunMode.BACKGROUND &&
+            sdkInt() >= AndroidVersions.API_33_ANDROID_13 &&
+            vdStatus != null &&
+            vdStatus.displayId >= 0 &&
+            vdStatus.displayGroupId == 0
+        if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null && !compatDisplay && !group0Display) {
             return EngageResult.Skipped()
         }
 
         if (compatDisplay) {
             journal.warn(ctx.executionId, uiTextOf(R.string.run_log_virtual_display_compat))
+        } else if (group0Display) {
+            journal.warn(ctx.executionId, uiTextOf(R.string.run_log_virtual_display_group0))
         }
         if (hazards.adbInputRestricted) {
             journal.warn(ctx.executionId, uiTextOf(R.string.run_log_adb_input_restricted))

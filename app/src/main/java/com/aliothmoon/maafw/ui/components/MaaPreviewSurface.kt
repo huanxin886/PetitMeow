@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.isInvisible
 import com.aliothmoon.maafw.runner.DisplayResolution
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,6 +89,8 @@ fun MaaPreviewSurface(
     resolution: DisplayResolution,
     /** 变了就丢掉这个 SurfaceView 重建一个：旧 Surface 还连着上一个特权进程，新进程接不上 */
     surfaceEpoch: Int,
+    /** 离页或软件屏保遮盖时为 true，隐藏 SurfaceView 触发 surfaceDestroyed 让远端停投屏 */
+    hidePreview: () -> Boolean = { false },
     onSurfaceCreated: () -> Unit,
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
@@ -96,6 +99,7 @@ fun MaaPreviewSurface(
     overlay: @Composable () -> Unit = {},
 ) {
     val currentResolution by rememberUpdatedState(resolution)
+    val currentHidePreview by rememberUpdatedState(hidePreview)
     val currentCreated by rememberUpdatedState(onSurfaceCreated)
     val currentAvailable by rememberUpdatedState(onSurfaceAvailable)
     val currentDestroyed by rememberUpdatedState(onSurfaceDestroyed)
@@ -105,6 +109,8 @@ fun MaaPreviewSurface(
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.aspectRatio(resolution.aspectRatio)) {
             key(surfaceEpoch) {
+                // 组合体内读状态，避开 movableContent 进出画中画后 AndroidViewHolder 快照订阅被清空
+                val hidden = currentHidePreview()
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -141,6 +147,7 @@ fun MaaPreviewSurface(
                         }
                     },
                     update = { surfaceView ->
+                        surfaceView.isInvisible = hidden
                         applyPreviewFrameRateHint(surfaceView.holder.surface, currentTargetFrameRateHz)
                     },
                 )

@@ -50,6 +50,7 @@ static std::atomic<bool> g_bgr_consumer_active{true};
 static std::atomic<bool> g_has_deferred_frame{false};
 static std::mutex g_deferred_mutex;
 static AHardwareBuffer *g_deferred_hb = nullptr;
+static AHardwareBuffer *g_latest_preview_hb = nullptr;
 static int64_t g_deferred_frame_seq = 0;
 static int64_t g_deferred_frame_ms = 0;
 static int64_t g_deferred_generation = 0;
@@ -363,30 +364,71 @@ static void FillBlankFrame(FrameBuffer *buf) {
     buf->is_blank_seeded = true;
 }
 
-static bool ClearDeferredHardwareBufferInternal(bool checkExpectedCount, int64_t expectedFrameCount) {
-    AHardwareBuffer *toRelease = nullptr;
+static bool ClearDeferredHardwareBufferInternal(
+        bool checkExpectedCount,
+        int64_t expectedFrameCount,
+        bool clearPreviewCache) {
+    AHardwareBuffer *toReleaseDeferred = nullptr;
+    AHardwareBuffer *toReleasePreview = nullptr;
     {
         std::lock_guard<std::mutex> dlock(g_deferred_mutex);
         if (checkExpectedCount &&
             g_frame_count.load(std::memory_order_acquire) != expectedFrameCount) {
             return false;
         }
-        toRelease = g_deferred_hb;
+        toReleaseDeferred = g_deferred_hb;
         g_deferred_hb = nullptr;
         g_deferred_frame_seq = 0;
         g_deferred_frame_ms = 0;
         g_deferred_generation = 0;
         g_has_deferred_frame.store(false, std::memory_order_release);
+        if (clearPreviewCache) {
+            toReleasePreview = g_latest_preview_hb;
+            g_latest_preview_hb = nullptr;
+        }
     }
-    if (toRelease) {
-        AHardwareBuffer_release(toRelease);
-        return true;
+    if (toReleaseDeferred) {
+        AHardwareBuffer_release(toReleaseDeferred);
     }
-    return false;
+    if (toReleasePreview) {
+        AHardwareBuffer_release(toReleasePreview);
+    }
+    return toReleaseDeferred != nullptr;
+}
+
+static void UpdateLatestPreviewHardwareBuffer(AHardwareBuffer *buffer) {
+    if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+    AHardwareBuffer *previous = nullptr;
+    {
+        std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+        if (!g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+            return;
+        }
+        AHardwareBuffer_acquire(buffer);
+        previous = g_latest_preview_hb;
+        g_latest_preview_hb = buffer;
+    }
+    if (previous) {
+        AHardwareBuffer_release(previous);
+    }
 }
 
 void ClearDeferredHardwareBuffer() {
-    ClearDeferredHardwareBufferInternal(false, 0);
+    ClearDeferredHardwareBufferInternal(false, 0, true);
+}
+
+AHardwareBuffer *AcquireLatestPreviewHardwareBuffer() {
+    if (!g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+    if (!g_frame_buffers_initialized.load(std::memory_order_acquire) || !g_latest_preview_hb) {
+        return nullptr;
+    }
+    AHardwareBuffer_acquire(g_latest_preview_hb);
+    return g_latest_preview_hb;
 }
 
 void InitFrameBuffers(int width, int height) {
@@ -646,9 +688,13 @@ bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
     }
 
     std::lock_guard<std::mutex> lock(g_write_mutex);
-    // 正在实时写入最新帧，顺手释放任何残留的旧惰性缓冲，避免后续误兑现旧画面
-    ClearDeferredHardwareBuffer();
-    return ConvertHardwareBufferToFrameLocked(buffer, true, 0, 0, -1);
+    // 正在实时写入最新帧，顺手释放任何残留的旧惰性缓冲并刷新预览静止帧缓存
+    ClearDeferredHardwareBufferInternal(false, 0, false);
+    const bool written = ConvertHardwareBufferToFrameLocked(buffer, true, 0, 0, -1);
+    if (written) {
+        UpdateLatestPreviewHardwareBuffer(buffer);
+    }
+    return written;
 }
 
 bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer) {
@@ -660,6 +706,7 @@ bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer) {
     }
 
     AHardwareBuffer *previous = nullptr;
+    AHardwareBuffer *previousPreview = nullptr;
     int64_t seq = 0;
     int64_t nowMs = 0;
     int64_t gen = 0;
@@ -675,10 +722,13 @@ bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer) {
         } else {
             AHardwareBuffer_acquire(buffer);
             previous = g_deferred_hb;
+            AHardwareBuffer_acquire(buffer);
+            previousPreview = g_latest_preview_hb;
             seq = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             nowMs = MonotonicNowMs();
             gen = g_display_generation.load(std::memory_order_acquire);
             g_deferred_hb = buffer;
+            g_latest_preview_hb = buffer;
             g_deferred_frame_seq = seq;
             g_deferred_frame_ms = nowMs;
             g_deferred_generation = gen;
@@ -688,6 +738,9 @@ bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer) {
 
     if (previous) {
         AHardwareBuffer_release(previous);
+    }
+    if (previousPreview) {
+        AHardwareBuffer_release(previousPreview);
     }
     if (switchedToActive) {
         return WriteHardwareBufferToFrame(buffer);
@@ -811,8 +864,8 @@ bool BlankFrame(int64_t expectedFrameCount) {
     UnlockFrame(current);
 
     // 纯预览跳过转码时三缓冲仍停在初始黑帧，但 g_deferred_hb 可能持有真帧；
-    // 需在校验帧计数未变的前提下同步清掉它，否则后续截图会吐出旧帧且预览不会被画黑
-    const bool hadDeferred = ClearDeferredHardwareBufferInternal(true, expectedFrameCount);
+    // 需在校验帧计数未变的前提下同步清掉它与预览静止帧缓存，否则后续截图或新挂载 Surface 会吐出旧帧
+    const bool hadDeferred = ClearDeferredHardwareBufferInternal(true, expectedFrameCount, true);
     if (g_frame_count.load(std::memory_order_acquire) != expectedFrameCount) {
         return false;
     }

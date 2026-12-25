@@ -19,9 +19,9 @@ GlEndQueryExtFn g_glEndQueryEXT = nullptr;
 GlGetQueryObjectivExtFn g_glGetQueryObjectivEXT = nullptr;
 GlGetQueryObjectui64vExtFn g_glGetQueryObjectui64vEXT = nullptr;
 
-jobject g_previewSurfaceObj = nullptr;
 std::mutex g_previewMutex;
 std::atomic<bool> g_hasPreview{false};
+std::atomic<int32_t> g_previewMinIntervalMs{16};
 
 // Session / epoch tracking (all enhanced features default strictly OFF).
 std::atomic<uint64_t> g_runId{0};
@@ -167,6 +167,17 @@ void SyncTelemetryDefaultLocked(bool surfaceAttached) {
     SyncTelemetryStateLocked(surfaceAttached, resolved.effective_mode, resolved.effective_reason);
 }
 
+void ReleaseQueuedPreviewItem(QueuedPreviewItem &item) {
+    if (item.image) {
+        ReleasePreviewImage(item.image);
+        item.image = nullptr;
+    }
+    if (item.borrowedHb) {
+        AHardwareBuffer_release(item.borrowedHb);
+        item.borrowedHb = nullptr;
+    }
+}
+
 void DrainPreviewQueueLocked(DropReason reason) {
     auto &telemetry = GetPreviewTelemetry();
     const bool telemetryOn = telemetry.IsEnabled();
@@ -178,7 +189,7 @@ void DrainPreviewQueueLocked(DropReason reason) {
             telemetry.OnPreviewDropped(reason);
             telemetry.RecordFrame(item.record);
         }
-        ReleasePreviewImage(item.image);
+        ReleaseQueuedPreviewItem(item);
     }
 }
 
@@ -190,21 +201,10 @@ using namespace preview_internal;
 void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
     std::lock_guard<std::mutex> lock(g_previewMutex);
 
-    if (g_previewSurfaceObj && env && env->IsSameObject(jSurface, g_previewSurfaceObj)) {
-        return;
-    }
-
-    if (g_previewSurfaceObj && env) {
-        env->DeleteGlobalRef(g_previewSurfaceObj);
-        g_previewSurfaceObj = nullptr;
-    }
-
     ANativeWindow *window = nullptr;
     if (jSurface && env) {
         window = ANativeWindow_fromSurface(env, jSurface);
-        if (window) {
-            g_previewSurfaceObj = env->NewGlobalRef(jSurface);
-        } else {
+        if (!window) {
             LOGE("SetPreviewSurface: ANativeWindow_fromSurface failed");
         }
     }
@@ -216,6 +216,17 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
     {
         std::lock_guard<std::mutex> queueLock(g_renderMutex);
         DrainPreviewQueueLocked(DropReason::kDrainOrShutdown);
+        // 静止画面没有新合成就没有回调，换上新窗口时拿最新已采集的硬件缓冲补画一帧，否则一直黑到应用自己重绘；
+        // 持着队列锁入队，迟到的旧帧才不会盖掉刚入队的新帧
+        if (window) {
+            AHardwareBuffer *latestHb = AcquireLatestPreviewHardwareBuffer();
+            if (latestHb) {
+                QueuedPreviewItem redraw{};
+                redraw.borrowedHb = latestHb;
+                redraw.hasRecord = false;
+                g_renderQueue.push(redraw);
+            }
+        }
         if (g_pendingWindow) {
             ANativeWindow_release(g_pendingWindow);
         }
@@ -236,15 +247,24 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
     g_renderCv.notify_all();
 }
 
+void SetPreviewMinIntervalMs(int32_t intervalMs) {
+    const int32_t clamped = (intervalMs < 16) ? 16 : (intervalMs > 1000 ? 1000 : intervalMs);
+    const int32_t prev = g_previewMinIntervalMs.exchange(clamped, std::memory_order_acq_rel);
+    if (prev != clamped) {
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            ++g_controlRevision;
+        }
+        g_renderCv.notify_all();
+    }
+}
+
 void ShutdownPreview(JNIEnv *env) {
     std::lock_guard<std::mutex> lock(g_previewMutex);
+    (void) env;
     g_hasPreview.store(false, std::memory_order_release);
     g_surfaceEpoch.fetch_add(1, std::memory_order_acq_rel);
     g_vsyncMonitor.Shutdown();
-    if (g_previewSurfaceObj && env) {
-        env->DeleteGlobalRef(g_previewSurfaceObj);
-        g_previewSurfaceObj = nullptr;
-    }
     bool wasRunning = false;
     {
         std::lock_guard<std::mutex> queueLock(g_renderMutex);
@@ -318,13 +338,13 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
     if (telemetryOn) {
         telemetry.OnPreviewEnqueued();
     }
-    if (overwritten.image) {
+    if (overwritten.image || overwritten.borrowedHb) {
         if (telemetryOn && overwritten.hasRecord) {
             overwritten.record.drop_reason = DropReason::kQueueOverwritten;
             telemetry.OnPreviewQueueOverwritten();
             telemetry.RecordFrame(overwritten.record);
         }
-        ReleasePreviewImage(overwritten.image);
+        ReleaseQueuedPreviewItem(overwritten);
     }
     g_renderCv.notify_one();
     return true;

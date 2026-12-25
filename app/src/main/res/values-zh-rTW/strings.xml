@@ -4112,4 +4112,5 @@
     <string name="settings_virtual_display_backend_legacy">Legacy</string>
     <string name="settings_virtual_display_backend_vdm">VDM（實驗性）</string>
     <string name="search_keywords_virtual_display_backend">虛擬螢幕 vdm legacy 顯示群組 獨立螢幕</string>
+    <string name="run_log_virtual_display_group0">目前虛擬螢幕未能取得獨立顯示群組（落入主螢幕組 0）：熄屏或鎖屏時任務會暫停，執行期間請保持螢幕常亮或使用硬體熄屏</string>
 </resources>

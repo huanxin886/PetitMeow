@@ -1143,10 +1143,13 @@ object VirtualDisplayManager {
                 ", renderHz=${runtimeDiag.renderFrameRate}" +
                 ", flags=${describeDisplayFlags(displayFlags, requested)}",
         )
-        if (requested and VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP != 0 && groupId == 0) {
+        if (isOwnDisplayGroupMissed(requested, groupId)) {
             Ln.w("VD requested OWN_DISPLAY_GROUP but landed in group 0, it will follow the main screen power state")
         }
     }
+
+    internal fun isOwnDisplayGroupMissed(requested: Int, groupId: Int): Boolean =
+        requested and VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP != 0 && groupId == 0
 
     /**
      * 格式化虚拟屏标志位描述：

@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.constant.AndroidVersions
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
@@ -151,6 +153,43 @@ class DisplayHazardsTest {
 
         journal.notes.clear()
         assertTrue(hook.engage(context(RunMode.FOREGROUND, journal = journal)) is EngageResult.Skipped)
+        assertTrue(journal.notes.isEmpty())
+    }
+
+    @Test
+    fun `notice hook warns when full-tier virtual display lands in group 0 on Android 13+`() = runTest {
+        val journal = RecordingRunJournal()
+        val group0Status = VirtualDisplayStatus(displayId = 2, flagTier = 0, displayGroupId = 0)
+        val hookApi33 = DisplayHazardNoticeHook(
+            probe = { DisplayHazards() },
+            journal = journal,
+            virtualDisplayStatus = { group0Status },
+            sdkInt = { AndroidVersions.API_33_ANDROID_13 },
+        )
+
+        assertTrue(hookApi33.engage(context(RunMode.BACKGROUND, journal = journal)) is EngageResult.Engaged)
+        assertEquals(1, journal.notes.size)
+        assertTrue(journal.notes.single().second.isResource(R.string.run_log_virtual_display_group0))
+
+        // API 32 及以下没有 OWN_DISPLAY_GROUP，落入组 0 是正常态不告警
+        journal.notes.clear()
+        val hookApi32 = DisplayHazardNoticeHook(
+            probe = { DisplayHazards() },
+            journal = journal,
+            virtualDisplayStatus = { group0Status },
+            sdkInt = { AndroidVersions.API_32_ANDROID_12L },
+        )
+        assertTrue(hookApi32.engage(context(RunMode.BACKGROUND, journal = journal)) is EngageResult.Skipped)
+        assertTrue(journal.notes.isEmpty())
+
+        // 独立显示组不告警
+        val hookOwnGroup = DisplayHazardNoticeHook(
+            probe = { DisplayHazards() },
+            journal = journal,
+            virtualDisplayStatus = { VirtualDisplayStatus(displayId = 2, flagTier = 0, displayGroupId = 2) },
+            sdkInt = { AndroidVersions.API_34_ANDROID_14 },
+        )
+        assertTrue(hookOwnGroup.engage(context(RunMode.BACKGROUND, journal = journal)) is EngageResult.Skipped)
         assertTrue(journal.notes.isEmpty())
     }
 

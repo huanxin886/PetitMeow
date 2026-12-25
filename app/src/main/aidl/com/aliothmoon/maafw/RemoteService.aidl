@@ -357,4 +357,15 @@ interface RemoteService {
 
     /** 切换后台虚拟屏后端（VirtualDisplayBackendMode.LEGACY / VDM）；已有活跃虚拟屏时拒绝返回 false */
     boolean setVirtualDisplayBackend(int mode) = 126;
+
+    // ── 虚拟屏状态快照、PiP 预览限频与空闲保活（127..129，严格只增不改） ──
+
+    /** 后台虚拟屏状态快照，VirtualDisplayStatus 的 JSON（含 displayId / usingVdm / flagTier / displayGroupId / hasOwnFocus） */
+    String getVirtualDisplayStatusJson() = 127;
+
+    /** 预览渲染最小帧间隔（ms）；画中画小窗限频到 20 FPS（50ms），默认 16ms */
+    oneway void setPreviewMinIntervalMs(int intervalMs) = 128;
+
+    /** App 在前台时置 true：预览停投期间仍给空闲虚拟屏续命，Android 14 / 15 上睡了叫不醒 */
+    oneway void setPreviewHeld(boolean held) = 129;
 }

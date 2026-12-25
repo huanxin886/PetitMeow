@@ -152,7 +152,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override val wakeCredential = MutableStateFlow("")
 
     override suspend fun setWakeCredential(credential: String) {
-        wakeCredential.value = credential.filter(Char::isDigit)
+        wakeCredential.value = credential.filter { it in '0'..'9' }
     }
 
     override val runDurationLimitEnabled = MutableStateFlow(false)

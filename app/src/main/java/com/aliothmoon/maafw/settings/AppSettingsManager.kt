@@ -151,12 +151,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         internal fun sanitizePortableImportValue(key: Preferences.Key<String>, raw: String): String =
             if (key == AppSettingsSchema.themeStyle) resolveThemeStyle(raw).name else raw
 
-        /** 05-08：锁屏唤醒凭据加密写盘辅助（只保留数字并经 CredentialCipher 加密）。 */
+        /** 05-08：锁屏唤醒凭据加密写盘辅助（只保留 ASCII 数字并经 CredentialCipher 加密）。 */
         internal fun encryptWakeCredential(
             rawCredential: String,
             cipher: CredentialCipher = CredentialCipher.default(),
         ): String {
-            val digits = rawCredential.filter(Char::isDigit)
+            val digits = rawCredential.filter { it in '0'..'9' }
             if (digits.isEmpty()) return ""
             return cipher.encrypt(digits)
         }

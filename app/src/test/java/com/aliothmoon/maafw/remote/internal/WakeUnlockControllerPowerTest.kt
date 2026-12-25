@@ -1,7 +1,10 @@
 package com.aliothmoon.maafw.remote.internal
 
+import com.aliothmoon.maafw.constant.WakeUnlockResult
+import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.PowerManager
+import com.aliothmoon.maafw.third.wrappers.WindowManager
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -87,5 +90,22 @@ class WakeUnlockControllerPowerTest {
 
         assertTrue(WakeUnlockController.ensureScreenOn(pm))
         assertEquals(0, restoreCalls)
+    }
+
+    @Test
+    fun v19_nonAsciiUnicodeDigitsAreRejectedForPinUnlockAndCredentialEncryption() {
+        // V19: 阿拉伯文数字 '٠١٢٣' 与全角数字 '１２３４' 在 Char.isDigit() 下为 true，必须被 ASCII '0'..'9' 过滤/拒绝
+        assertEquals("", AppSettingsManager.encryptWakeCredential("٠١٢٣１２３４"))
+
+        val pm = mockk<PowerManager>()
+        val wm = mockk<WindowManager>()
+        every { pm.isScreenOn(0) } returns true
+        every { wm.isKeyguardLocked } returns true
+        every { wm.isKeyguardSecure(0) } returns true
+        every { wm.dismissKeyguard() } returns true
+        WakeUnlockController.isHardwarePanelPoweredOff = { false }
+
+        assertEquals(WakeUnlockResult.CREDENTIAL_REQUIRED, WakeUnlockController.doUnlockGuarded("١٢٣٤", pm, wm))
+        assertEquals(WakeUnlockResult.CREDENTIAL_REQUIRED, WakeUnlockController.doUnlockGuarded("１２３４", pm, wm))
     }
 }

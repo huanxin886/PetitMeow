@@ -12,6 +12,8 @@ void RenderLoop() {
     SourceClockDomainCalibrator clockCalibrator;
     int32_t lastRequestedMode = g_requestedMode.load(std::memory_order_acquire);
     int32_t lastRefreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+    std::chrono::steady_clock::time_point lastPresentedSteady{};
+    bool hasLastPresented = false;
 
     while (g_renderThreadRunning.load(std::memory_order_acquire)) {
         const int32_t requestedModeRaw = g_requestedMode.load(std::memory_order_acquire);
@@ -154,14 +156,25 @@ void RenderLoop() {
                             PreviewTelemetryCollector::MonotonicNowNs());
                 interpolator.Reset();
                 clockCalibrator.Reset();
+                hasLastPresented = false;
             }
             if (blank) {
                 pacer.Reset(ResetTrigger::kBlank, PreviewTelemetryCollector::MonotonicNowNs());
                 interpolator.Reset();
                 clockCalibrator.Reset();
+                hasLastPresented = false;
             }
 
-            if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
+            const bool frontIsStaticRedraw =
+                    !g_renderQueue.empty() &&
+                    g_renderQueue.front().image == nullptr &&
+                    g_renderQueue.front().borrowedHb != nullptr;
+
+            if (frontIsStaticRedraw && !blank) {
+                // Surface 新挂接补画静止帧：不进 MEMC 历史池与节拍等待，直接紧随 AttachWindow 渲染
+                item = g_renderQueue.front();
+                g_renderQueue.pop();
+            } else if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
                 // 只要当前有效模式退出历史帧路径（含温控/GPU预算/Shader失败降级至 kRealFramePacing），立即失效旧历史对防恢复时残影
                 const bool keepHistory =
                         (IsOpticalFlowMode(guarded.effective_mode) ||
@@ -171,6 +184,22 @@ void RenderLoop() {
                     interpolator.Reset();
                 }
                 if (!wakeEnhanced) {
+                    // PiP 小窗限频（>16ms）仅作用于直通态，避免干扰 60/120fps 平滑/MEMC 路径
+                    const int32_t minIntervalMs = g_previewMinIntervalMs.load(std::memory_order_acquire);
+                    if (minIntervalMs > 16 && hasLastPresented) {
+                        const auto nextAllowed = lastPresentedSteady + std::chrono::milliseconds(minIntervalMs);
+                        if (std::chrono::steady_clock::now() < nextAllowed) {
+                            g_renderCv.wait_until(lock, nextAllowed, [&] {
+                                return !g_renderThreadRunning.load(std::memory_order_acquire) ||
+                                       g_pendingWindow != nullptr ||
+                                       g_pendingDetach ||
+                                       g_pendingBlank ||
+                                       g_previewMinIntervalMs.load(std::memory_order_acquire) != minIntervalMs ||
+                                       CurrentRequestedMode() != wakeRequested;
+                            });
+                            continue;
+                        }
+                    }
                     // Default OFF or guard-preempted passthrough: immediate latest-wins, zero wait.
                     SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire),
                                              guarded.effective_mode,
@@ -288,13 +317,13 @@ void RenderLoop() {
             continue;
         }
 
-        if (droppedItem.image) {
+        if (droppedItem.image || droppedItem.borrowedHb) {
             if (telemetry.IsEnabled() && droppedItem.hasRecord) {
                 droppedItem.record.drop_reason = droppedReason;
                 telemetry.OnPreviewDropped(droppedReason);
                 telemetry.RecordFrame(droppedItem.record);
             }
-            ReleasePreviewImage(droppedItem.image);
+            ReleaseQueuedPreviewItem(droppedItem);
             continue;
         }
 
@@ -366,6 +395,8 @@ void RenderLoop() {
                             item.image, hb, useHistoryCopy, item.record,
                             telemetryOn, &frameId, &imageAlreadyReleased);
                     if (res.submitted) {
+                        lastPresentedSteady = std::chrono::steady_clock::now();
+                        hasLastPresented = true;
                         const int64_t presentedNs = (res.swapEndNs != kUnknownInt64)
                                 ? res.swapEndNs
                                 : PreviewTelemetryCollector::MonotonicNowNs();
@@ -415,6 +446,15 @@ void RenderLoop() {
                 g_renderingImage = nullptr;
             }
             g_renderDoneCv.notify_all();
+        } else if (item.borrowedHb) {
+            const RenderResult res = RenderPreview(
+                    nullptr, item.borrowedHb, /*useHistoryCopy=*/false,
+                    item.record, /*trackTelemetry=*/false, nullptr, nullptr);
+            if (res.submitted) {
+                lastPresentedSteady = std::chrono::steady_clock::now();
+                hasLastPresented = true;
+            }
+            ReleaseQueuedPreviewItem(item);
         }
     }
 

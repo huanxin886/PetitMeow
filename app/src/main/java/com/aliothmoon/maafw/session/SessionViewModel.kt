@@ -668,6 +668,10 @@ class SessionViewModel(
                 previewTouchDispatcher.clearActiveContacts()
                 previewPort.detachSurface()
             }
+            is SessionIntent.SetPreviewHeld -> previewPort.setHeld(intent.held)
+            is SessionIntent.SetPreviewPipMode -> previewPort.setMinIntervalMs(
+                if (intent.inPip) PreviewPort.PIP_MIN_INTERVAL_MS else PreviewPort.DEFAULT_MIN_INTERVAL_MS,
+            )
 
             is SessionIntent.PreviewTouch -> previewTouchDispatcher.enqueue(intent)
 
@@ -706,5 +710,11 @@ class SessionViewModel(
         localeReloadPending.set(true)
         // 记账与这一轮落回 Idle 可能前后脚：收集器已经过去了的话，这里自己补
         if (!locked() && localeReloadPending.compareAndSet(true, false)) projectRepository.reload()
+    }
+
+    override fun onCleared() {
+        previewPort.setMinIntervalMs(PreviewPort.DEFAULT_MIN_INTERVAL_MS)
+        previewPort.setHeld(false)
+        super.onCleared()
     }
 }

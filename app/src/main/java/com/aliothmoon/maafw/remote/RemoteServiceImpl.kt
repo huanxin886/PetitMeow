@@ -308,6 +308,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun getVirtualDisplayFlagTier(): Int = BackgroundDisplay.flagTier()
 
+    override fun getVirtualDisplayStatusJson(): String = BackgroundDisplay.status().toWireJson()
+
     override fun setVirtualDisplayBackend(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
         BackgroundDisplay.setBackendMode(mode)
     }
@@ -496,6 +498,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // ── 预览与手动触控 ──
 
     override fun setMonitorSurface(surface: Surface?) = previewSession.setMonitorSurface(surface)
+    override fun setPreviewMinIntervalMs(intervalMs: Int) {
+        if (NativeBridgeLib.LOADED) {
+            NativeBridgeLib.setPreviewMinIntervalMs(intervalMs)
+        }
+    }
+    override fun setPreviewHeld(held: Boolean) = previewSession.setPreviewHeld(held)
     override fun setTouchCallback(callback: ITouchEventCallback?) { InputControlUtils.setTouchCallback(callback) }
     override fun setPreviewSmoothnessMode(mode: Int) { NativeBridgeLib.setPreviewSmoothnessMode(mode) }
     override fun setPreviewDisplayRefreshRateHz(refreshHz: Float) { NativeBridgeLib.setPreviewDisplayRefreshRateHz(refreshHz) }

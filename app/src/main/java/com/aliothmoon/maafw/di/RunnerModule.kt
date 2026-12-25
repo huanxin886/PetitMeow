@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.RedeemCodeStore
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
@@ -78,6 +79,7 @@ import com.aliothmoon.maafw.runner.WakeUnlockHook
 import com.aliothmoon.maafw.runner.WatchdogNoticeHook
 import com.aliothmoon.maafw.service.AccessibilityTextInputSink
 import com.aliothmoon.maafw.service.ForegroundRunKeepAlive
+import com.aliothmoon.maafw.service.RunWakeLock
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.LauncherApps
 import kotlinx.coroutines.CoroutineScope
@@ -248,7 +250,9 @@ val runnerModule = module {
         )
     }
 
-    single<RunKeepAlive> { ForegroundRunKeepAlive(androidContext()) }
+    single { RunWakeLock(androidContext()) }
+
+    single<RunKeepAlive> { ForegroundRunKeepAlive(androidContext(), get()) }
 
     single<RunScreenSaver> {
         val manager = get<ScreenSaverOverlayManager>()
@@ -379,7 +383,20 @@ val runnerModule = module {
                     settings = get<AppSettingsManager>(),
                 ),
                 GameFpsHook(get()),
-                DisplayHazardNoticeHook(get(), get()),
+                DisplayHazardNoticeHook(
+                    probe = get(),
+                    journal = get(),
+                    virtualDisplayStatus = {
+                        val service = get<PrivilegedServicePort>().serviceOrNull()
+                            ?: return@DisplayHazardNoticeHook null
+                        withContext(MaaDispatchers.IO) {
+                            val raw = runCatching { service.virtualDisplayStatusJson }.getOrNull()
+                            VirtualDisplayStatus.fromWireJson(raw)
+                                ?: runCatching { VirtualDisplayStatus(flagTier = service.virtualDisplayFlagTier) }
+                                    .getOrNull()
+                        }
+                    },
+                ),
                 WatchdogNoticeHook(
                     watchdogState = get<PermissionGateway>().watchdogState,
                     servicePort = get(),

@@ -180,6 +180,8 @@ class RunLauncherTest {
 
         assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
         assertEquals(1, keepAlive.startCount)
+        advanceUntilIdle()
+        assertEquals(1, keepAlive.stopCount)
     }
 
     @Test

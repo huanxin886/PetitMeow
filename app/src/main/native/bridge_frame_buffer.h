@@ -63,6 +63,8 @@ bool IsBgrConsumerActive();
 bool MaterializeDeferredHardwareBuffer();
 // 主动释放尚未兑现的 AHardwareBuffer 引用（如采集器销毁前），防泄漏与悬挂引用
 void ClearDeferredHardwareBuffer();
+// 增持并返回最近一帧有效采集的 AHardwareBuffer（供新预览 Surface 挂载时补画静止画面）；调用方负责 AHardwareBuffer_release
+AHardwareBuffer *AcquireLatestPreviewHardwareBuffer();
 jobject CreateFrameBufferBitmap(JNIEnv *env);
 int64_t GetFrameCount();
 

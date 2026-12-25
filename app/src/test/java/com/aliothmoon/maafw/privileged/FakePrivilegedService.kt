@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.IMaaRunnerCallback
 import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.ITouchEventCallback
 import com.aliothmoon.maafw.RemoteService
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.constant.WakeUnlockResult
 import com.aliothmoon.maafw.domain.RemoteBackend
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,6 +140,14 @@ open class FakePrivilegedService : RemoteService {
     override fun setForcedDisplaySize(width: Int, height: Int): Boolean = true
     override fun clearForcedDisplaySize(): Boolean = true
     override fun setMonitorSurface(surface: Surface?) = Unit
+    val previewMinIntervals = mutableListOf<Int>()
+    override fun setPreviewMinIntervalMs(intervalMs: Int) {
+        previewMinIntervals += intervalMs
+    }
+    val previewHeldCalls = mutableListOf<Boolean>()
+    override fun setPreviewHeld(held: Boolean) {
+        previewHeldCalls += held
+    }
     override fun setTouchCallback(callback: ITouchEventCallback?) = Unit
     override fun touchDown(x: Int, y: Int, contact: Int) = Unit
     override fun touchMove(x: Int, y: Int, contact: Int) = Unit
@@ -200,7 +209,10 @@ open class FakePrivilegedService : RemoteService {
     override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String = ""
 
     var flagTier: Int = -1
+    var virtualDisplayStatus: VirtualDisplayStatus? = null
     override fun getVirtualDisplayFlagTier(): Int = flagTier
+    override fun getVirtualDisplayStatusJson(): String = (virtualDisplayStatus
+        ?: VirtualDisplayStatus(displayId = if (flagTier >= 0) 1 else -1, flagTier = flagTier)).toWireJson()
     override fun dumpThreads(): String = ""
 
     var displayPowerSyncResult: Boolean = true

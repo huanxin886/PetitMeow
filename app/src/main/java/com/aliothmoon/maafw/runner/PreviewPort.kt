@@ -88,6 +88,10 @@ interface PreviewPort {
 
     fun attachSurface(surface: Surface)
     fun detachSurface()
+    fun setMinIntervalMs(intervalMs: Int) {}
+
+    /** 界面在前台时置 true：停投期间空闲的虚拟屏照样续命 */
+    fun setHeld(held: Boolean) {}
 
     /**
      * 用户在预览上的手动操作，坐标已换算到虚拟屏坐标系
@@ -152,6 +156,8 @@ interface PreviewPort {
     suspend fun inputText(text: String): Boolean = false
 
     companion object {
+        const val DEFAULT_MIN_INTERVAL_MS = 16
+        const val PIP_MIN_INTERVAL_MS = 50
         private val DEFAULT_COORDINATE_SOURCE = MutableStateFlow(PreviewCoordinateSource())
     }
 }
@@ -180,6 +186,10 @@ class RemotePreviewPort(
 
     /** [current] 交给过的特权进程；按代理对象认，每次连上都是新的 */
     private var handedTo: RemoteService? = null
+    @Volatile private var held: Boolean = false
+    private var minIntervalMs: Int = PreviewPort.DEFAULT_MIN_INTERVAL_MS
+    private var intervalSyncedTo: RemoteService? = null
+    private var intervalSyncedValue: Int = -1
     private val previewActive = AtomicBoolean(false)
 
     @Volatile private var cachedSmoothnessMode: Int = 0
@@ -228,6 +238,8 @@ class RemotePreviewPort(
         scope.launch {
             servicePort.serviceState.collect { state ->
                 if (state == PrivilegedServiceState.Connected) {
+                    pushMinInterval()
+                    pushHeld()
                     push(current.get())
                     syncPreviewControlState()
                     // 08-D: 异步原子重同步后台虚拟屏坐标源，避免阻塞 serviceState 断连事件响应
@@ -295,6 +307,42 @@ class RemotePreviewPort(
         }
         push(null)
         clearMarkers()
+    }
+
+    override fun setMinIntervalMs(intervalMs: Int) {
+        val clamped = intervalMs.coerceAtLeast(PreviewPort.DEFAULT_MIN_INTERVAL_MS)
+        synchronized(this) {
+            minIntervalMs = clamped
+        }
+        pushMinInterval()
+    }
+
+    override fun setHeld(held: Boolean) {
+        this.held = held
+        pushHeld()
+    }
+
+    private fun pushHeld() {
+        val service = servicePort.serviceOrNull() ?: return
+        runCatching { service.setPreviewHeld(held) }
+            .onFailure { Timber.w(it, "setPreviewHeld failed") }
+    }
+
+    private fun pushMinInterval() {
+        val service = servicePort.serviceOrNull() ?: return
+        val interval = synchronized(this) {
+            if (intervalSyncedTo === service && intervalSyncedValue == minIntervalMs) return
+            intervalSyncedTo = service
+            intervalSyncedValue = minIntervalMs
+            minIntervalMs
+        }
+        runCatching { service.setPreviewMinIntervalMs(interval) }
+            .onFailure {
+                synchronized(this) {
+                    if (intervalSyncedTo === service) intervalSyncedValue = -1
+                }
+                Timber.w(it, "setPreviewMinIntervalMs failed")
+            }
     }
 
     override fun touchDown(x: Int, y: Int, contact: Int, displayGeneration: Long) {

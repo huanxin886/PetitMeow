@@ -19,6 +19,12 @@ static void nativeSetPreviewSurface(JNIEnv *env, jclass clazz, jobject jSurface)
     SetPreviewSurface(env, jSurface);
 }
 
+static void nativeSetPreviewMinIntervalMs(JNIEnv *env, jclass clazz, jint intervalMs) {
+    (void) env;
+    (void) clazz;
+    SetPreviewMinIntervalMs(static_cast<int32_t>(intervalMs));
+}
+
 static void nativeShutdownPreview(JNIEnv *env, jclass clazz) {
     (void) clazz;
     ShutdownPreview(env);
@@ -169,6 +175,7 @@ static JNINativeMethod gOptionalPreviewMethods[] = {
         {"nativeSetPreviewSmoothnessMode",          "(I)V",                  reinterpret_cast<void *>(nativeSetPreviewSmoothnessMode)},
         {"nativeSetPreviewGuardState",              "(ZZZZ)V",               reinterpret_cast<void *>(nativeSetPreviewGuardState)},
         {"nativeGetPreviewStatusJson",              "()Ljava/lang/String;",  reinterpret_cast<void *>(nativeGetPreviewStatusJson)},
+        {"nativeSetPreviewMinIntervalMs",           "(I)V",                  reinterpret_cast<void *>(nativeSetPreviewMinIntervalMs)},
 };
 
 static void RegisterOptionalNatives(JNIEnv *env, jclass clazz, const JNINativeMethod *methods, size_t count) {

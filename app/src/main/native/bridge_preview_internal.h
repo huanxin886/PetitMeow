@@ -138,6 +138,8 @@ struct EGLState {
 
 struct QueuedPreviewItem {
     AImage *image = nullptr;
+    // 仅在 Surface 新挂接补画静止画面时持有（image == nullptr）；消费或丢弃时必须 AHardwareBuffer_release
+    AHardwareBuffer *borrowedHb = nullptr;
     PreviewFrameRecord record{};
     bool hasRecord = false;
 };
@@ -151,9 +153,9 @@ struct RenderResult {
     int64_t actualPresentNs = kUnknownInt64;
 };
 
-extern jobject g_previewSurfaceObj;
 extern std::mutex g_previewMutex;
 extern std::atomic<bool> g_hasPreview;
+extern std::atomic<int32_t> g_previewMinIntervalMs;
 
 extern std::atomic<uint64_t> g_runId;
 extern std::atomic<int64_t> g_displayGeneration;
@@ -203,6 +205,7 @@ PacerConfig BuildCurrentPacerConfig();
 void SyncTelemetryStateLocked(bool surfaceAttached, PreviewMode effectiveMode, ActiveModeReason effectiveReason);
 void SyncTelemetryDefaultLocked(bool surfaceAttached);
 void DrainPreviewQueueLocked(DropReason reason);
+void ReleaseQueuedPreviewItem(QueuedPreviewItem &item);
 
 // EGL / GL lifecycle & timestamps (bridge_preview_egl.cpp)
 bool HasExtension(const char *extensions, const char *target);

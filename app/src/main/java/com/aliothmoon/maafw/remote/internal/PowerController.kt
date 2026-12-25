@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object PowerController {
     private const val TAG = "PowerController"
     private const val USER_ACTIVITY_INTERVAL_MS = 4_000L
+    private const val AWAKE_CHECK_INTERVAL_TICKS = 3
     // HyperOS 持主屏常亮约 180 秒后自动降级进 POLICY_DIM 并屏蔽触控，每 32 秒刷新主屏活动时间
     private const val PRIMARY_ANTI_DIM_INTERVAL_TICKS = 8
     private const val SETTINGS_CMD_TIMEOUT_SEC = 2L
@@ -62,6 +63,9 @@ object PowerController {
 
     @VisibleForTesting
     internal var sleepMs: (Long) -> Unit = { SystemClock.sleep(it) }
+
+    @VisibleForTesting
+    internal var sdkInt: () -> Int = { Build.VERSION.SDK_INT }
 
     @VisibleForTesting
     internal var displayManager: () -> DisplayManager = { ServiceManager.getDisplayManager() }
@@ -363,12 +367,16 @@ object PowerController {
 
     private fun runKeepAlive() {
         var lastDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+        var awakeCheckTick = 0
+        var asleepReported = false
         var primaryAntiDimActive = false
         var primaryAntiDimTick = 0
         while (true) {
             val tick = nextKeepAliveTick() ?: break
             if (tick.displayId != lastDisplayId) {
                 lastDisplayId = tick.displayId
+                awakeCheckTick = 0
+                asleepReported = false
                 primaryAntiDimActive = false
                 primaryAntiDimTick = 0
             }
@@ -378,6 +386,10 @@ object PowerController {
             }
             runCatching { powerManager().userActivity(tick.displayId) }
                 .onFailure { Ln.e("$TAG: userActivity failed", it) }
+            if (awakeCheckTick > 0 && awakeCheckTick % AWAKE_CHECK_INTERVAL_TICKS == 0) {
+                asleepReported = !ensureKeepAliveDisplayAwake(tick.displayId, asleepReported)
+            }
+            awakeCheckTick++
             if (shouldPreventPrimaryDim(tick.displayId)) {
                 if (!primaryAntiDimActive) {
                     primaryAntiDimActive = true
@@ -397,6 +409,32 @@ object PowerController {
         }
         Ln.i("$TAG: userActivity keep-alive stopped")
     }
+
+    /** 仅巡检独立电源组；单次熄屏周期内失败后不重复唤醒 */
+    private fun ensureKeepAliveDisplayAwake(displayId: Int, alreadyReportedAsleep: Boolean): Boolean {
+        val sdk = sdkInt()
+        if (sdk < AndroidVersions.API_34_ANDROID_14) return true
+        val ownGroup = runCatching { hasOwnPowerGroup(displayId) }.getOrDefault(false)
+        if (!ownGroup) return true
+        val pm = runCatching { powerManager() }.getOrNull() ?: return true
+        val interactive = runCatching { pm.isScreenOnOrNull(displayId) }.getOrNull()
+        if (interactive != false) return true
+        if (alreadyReportedAsleep) return false
+        if (sdk >= AndroidVersions.API_36_ANDROID_16) {
+            val woke = runCatching { tryWakeDisplay(pm, displayId) }.getOrDefault(false)
+            if (woke) {
+                Ln.w("$TAG: display $displayId fell asleep during keep-alive, woke ok")
+                return true
+            }
+            Ln.w("$TAG: display $displayId fell asleep during keep-alive, wake failed")
+            return false
+        }
+        Ln.w("$TAG: display $displayId asleep during keep-alive (sdk=$sdk cannot per-display wake)")
+        return false
+    }
+
+    private fun tryWakeDisplay(pm: PowerManager, displayId: Int): Boolean =
+        pm.wakeUp(displayId) && pm.isScreenOnOrNull(displayId) == true
 
     /** 独立电源组续命不经过 group 0，小米机型持主屏常亮时需定期刷新主屏防掉入 POLICY_DIM */
     private fun shouldPreventPrimaryDim(displayId: Int): Boolean {
@@ -418,7 +456,7 @@ object PowerController {
 
     // 仅管独立电源组（同主屏组唤醒会点亮主屏）；14+ 可按屏查交互态，16+ 可按屏唤醒
     fun ensureDisplayAwake(displayId: Int): Boolean =
-        ensureDisplayAwake(displayId, Build.VERSION.SDK_INT)
+        ensureDisplayAwake(displayId, sdkInt())
 
     /**
      * 只读查询虚拟屏唤醒状态（不唤醒屏幕、绝不触碰 Display #0）：
@@ -442,9 +480,7 @@ object PowerController {
         if (sdkInt < AndroidVersions.API_34_ANDROID_14 || !hasOwnPowerGroup(displayId)) return true
         val pm = runCatching { powerManager() }.getOrNull() ?: return true
         if (pm.isScreenOnOrNull(displayId) != false) return true
-        val woke = sdkInt >= AndroidVersions.API_36_ANDROID_16
-            && pm.wakeUp(displayId)
-            && pm.isScreenOnOrNull(displayId) == true
+        val woke = sdkInt >= AndroidVersions.API_36_ANDROID_16 && tryWakeDisplay(pm, displayId)
         Ln.i("$TAG: display $displayId asleep, wake ${if (woke) "ok" else "failed"}")
         return woke
     }

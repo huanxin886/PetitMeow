@@ -143,6 +143,7 @@ internal fun rememberMovablePreview(
     markers: () -> List<PreviewTouchMarker>,
     fps: () -> Float?,
     surfaceEpoch: () -> Int,
+    hidePreview: () -> Boolean = { false },
     onSurfaceCreated: () -> Unit,
     onSurfaceAvailable: (PlatformSurface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
@@ -153,6 +154,7 @@ internal fun rememberMovablePreview(
     val currentFps by rememberUpdatedState(fps)
     val currentFpsSource by rememberUpdatedState(fpsSource)
     val currentSurfaceEpoch by rememberUpdatedState(surfaceEpoch)
+    val currentHidePreview by rememberUpdatedState(hidePreview)
     val currentCreated by rememberUpdatedState(onSurfaceCreated)
     val currentAvailable by rememberUpdatedState(onSurfaceAvailable)
     val currentDestroyed by rememberUpdatedState(onSurfaceDestroyed)
@@ -170,6 +172,7 @@ internal fun rememberMovablePreview(
             MaaPreviewSurface(
                 resolution = currentResolution,
                 surfaceEpoch = currentSurfaceEpoch(),
+                hidePreview = { currentHidePreview() },
                 onSurfaceCreated = { currentCreated() },
                 onSurfaceAvailable = { surface ->
                     // surfaceChanged 会重复触发，同一个 Surface 不重复跨进程上报

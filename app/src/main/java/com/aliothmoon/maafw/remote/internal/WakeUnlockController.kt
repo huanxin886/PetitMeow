@@ -232,7 +232,8 @@ object WakeUnlockController {
         }
     }
 
-    private fun doUnlockGuarded(
+    @VisibleForTesting
+    internal fun doUnlockGuarded(
         credential: String,
         pm: PowerManager,
         wm: WindowManager,
@@ -264,7 +265,8 @@ object WakeUnlockController {
             logW("secure keyguard but no credential configured")
             return WakeUnlockResult.CREDENTIAL_REQUIRED
         }
-        if (credential.any { !it.isDigit() }) {
+        // V19: 严格仅接受 ASCII '0'..'9'，拒绝阿拉伯文等非 ASCII Unicode 数字绕过并导致 KEYCODE 越界
+        if (credential.any { it !in '0'..'9' }) {
             logW("only numeric PIN is supported")
             return WakeUnlockResult.CREDENTIAL_REQUIRED
         }

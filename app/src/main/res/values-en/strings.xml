@@ -4147,4 +4147,5 @@
     <string name="settings_virtual_display_backend_legacy">Legacy</string>
     <string name="settings_virtual_display_backend_vdm">VDM (experimental)</string>
     <string name="search_keywords_virtual_display_backend">virtual display vdm legacy display group</string>
+    <string name="run_log_virtual_display_group0">The virtual display could not obtain an independent display group (landed in main group 0): tasks will pause while the screen is off or locked. Keep the screen awake or use hardware screen-off during runs</string>
 </resources>

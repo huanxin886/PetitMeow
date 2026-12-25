@@ -31,6 +31,16 @@ class RecordingPreviewPort : PreviewPort {
         detachCount++
     }
 
+    val minIntervals = mutableListOf<Int>()
+    override fun setMinIntervalMs(intervalMs: Int) {
+        minIntervals += intervalMs
+    }
+
+    val heldStates = mutableListOf<Boolean>()
+    override fun setHeld(held: Boolean) {
+        heldStates += held
+    }
+
     /** 预览上的手动触摸，按调用顺序记 */
     data class Touch(
         val x: Int,

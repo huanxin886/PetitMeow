@@ -149,6 +149,9 @@ public class NativeBridgeLib {
         default String getStatusJson() {
             return "";
         }
+
+        default void setMinIntervalMs(int intervalMs) {
+        }
     }
 
     private static final PreviewDebugBridge DEFAULT_PREVIEW_DEBUG_BRIDGE = new PreviewDebugBridge() {
@@ -200,6 +203,11 @@ public class NativeBridgeLib {
         public String getStatusJson() {
             return nativeGetPreviewStatusJson();
         }
+
+        @Override
+        public void setMinIntervalMs(int intervalMs) {
+            nativeSetPreviewMinIntervalMs(intervalMs);
+        }
     };
 
     private static volatile PreviewDebugBridge previewDebugBridge = DEFAULT_PREVIEW_DEBUG_BRIDGE;
@@ -225,6 +233,8 @@ public class NativeBridgeLib {
             boolean staleGuardBlocked);
 
     private static native String nativeGetPreviewStatusJson();
+
+    private static native void nativeSetPreviewMinIntervalMs(int intervalMs);
 
     private static boolean isPreviewDebugBridgeAvailable(PreviewDebugBridge bridge) {
         boolean usingDefault = (bridge == DEFAULT_PREVIEW_DEBUG_BRIDGE);
@@ -377,6 +387,19 @@ public class NativeBridgeLib {
             bridge.setDisplayRefreshRateHz(refreshHz);
         } catch (UnsatisfiedLinkError e) {
             markPreviewDebugUnavailable("setPreviewDisplayRefreshRateHz", e);
+        }
+    }
+
+    /** 设置预览渲染最小帧间隔（ms）；画中画小窗限频至 20 FPS（50ms），默认 16ms */
+    public static void setPreviewMinIntervalMs(int intervalMs) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return;
+        }
+        try {
+            bridge.setMinIntervalMs(intervalMs);
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewMinIntervalMs", e);
         }
     }
 

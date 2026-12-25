@@ -77,6 +77,8 @@ fun TasksScreen(
     previewContent: (@Composable () -> Unit)?,
     /** 用户停留的页是否是本页；画中画只在该页武装（pager 会预组合相邻页，组合≠可见） */
     isActivePage: Boolean,
+    /** 软件屏保盖着时禁用画中画，免得误弹小窗 */
+    screenSaverShowing: Boolean = false,
     /** 本页的面板该不该接返回键：除了停在本页，还得没有二级页盖在上面 */
     backEnabled: Boolean,
     pipOnHome: Boolean,
@@ -133,6 +135,7 @@ fun TasksScreen(
                 previewSurfaceReady = previewSurfaceReady,
                 previewContent = previewContent,
                 isActivePage = isActivePage,
+                screenSaverShowing = screenSaverShowing,
                 backEnabled = backEnabled,
                 pipOnHome = pipOnHome,
                 runLog = runLog,
@@ -162,6 +165,7 @@ private fun TasksContent(
     previewSurfaceReady: Boolean,
     previewContent: (@Composable () -> Unit)?,
     isActivePage: Boolean,
+    screenSaverShowing: Boolean,
     backEnabled: Boolean,
     pipOnHome: Boolean,
     runLog: () -> RunLogSnapshot,
@@ -214,6 +218,7 @@ private fun TasksContent(
     val previewBounds = remember { mutableStateOf<Rect?>(null) }
     val pipEligible = pipOnHome &&
         isActivePage &&
+        !screenSaverShowing &&
         previewContent != null &&
         previewResolution != null &&
         state.runMode == RunMode.BACKGROUND &&
