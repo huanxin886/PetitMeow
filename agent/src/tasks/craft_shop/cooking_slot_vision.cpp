@@ -32,6 +32,19 @@ int hue_sector_5(int h) {
 
 // ---- MobileCookingVision 份数「+」几何检测与右侧食材槽品质安全检测 ----
 
+double MobileCookingVision::compute_right_hud_shift_px(
+    const CoordMapper& mapper,
+    const std::optional<CookStartButtonHit>& cook_btn) noexcept {
+    if (!cook_btn.has_value() || cook_btn->box.w <= 0) return 0.0;
+    const double s = std::max(0.25, mapper.scale());
+    const double expected_center =
+        static_cast<double>(mapper.map_point({Anchor::BottomRight, kStartBtnRefCenterX720, -60.0}).x);
+    const double actual_center =
+        static_cast<double>(cook_btn->box.x) + 0.5 * static_cast<double>(cook_btn->box.w);
+    const double shift = actual_center - expected_center;
+    return std::clamp(shift, kRightHudShiftMin720 * s, kRightHudShiftMax720 * s);
+}
+
 std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_button(
     const ImageView& frame,
     const CoordMapper& mapper,
@@ -48,13 +61,16 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
     const bool need_desquash = (h_scale < 0.999);
     const int bx = btn->box.x;
     const int bcy = btn->click_pt.y;
-    // #759/#1311：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点；
+    // #759/#1311/#423：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点；
+    // 叠加同帧按钮限幅水平平移量以对齐折叠屏安全区右 HUD 整体左移；
     // 超宽屏横向压缩帧（h_scale < 1.0）按 h_scale 收缩横向 ROI 并在反拉伸（desquash）后保持圆形与十字对比度校验。
+    const double hud_shift = compute_right_hud_shift_px(mapper, btn);
     const Point hud_plus = mapper.map_point(kQuantityPlusPoint720);
+    const double shifted_hud_plus_x = static_cast<double>(hud_plus.x) + hud_shift * h_scale;
     const int rel_x0 = static_cast<int>(std::lround(bx - 148.0 * s * h_scale));
     const int rel_x1 = static_cast<int>(std::lround(bx - 74.0 * s * h_scale));
-    const int hud_x0 = static_cast<int>(std::lround(hud_plus.x - 32.0 * s * h_scale));
-    const int hud_x1 = static_cast<int>(std::lround(hud_plus.x + 32.0 * s * h_scale));
+    const int hud_x0 = static_cast<int>(std::lround(shifted_hud_plus_x - 32.0 * s * h_scale));
+    const int hud_x1 = static_cast<int>(std::lround(shifted_hud_plus_x + 32.0 * s * h_scale));
     const int x0 = std::clamp(std::min(rel_x0, hud_x0), 0, frame.width());
     const int x1 = std::clamp(std::max(rel_x1, hud_x1), 0, frame.width());
     const int y0 = std::clamp(static_cast<int>(std::lround(bcy - 26.0 * s)), 0, frame.height());
@@ -226,11 +242,14 @@ std::optional<QuantityBubbleHit> MobileCookingVision::detect_quantity_bubble(
 
     const double s = std::max(0.25, mapper.scale());
     const int cy = btn->click_pt.y;
+    const int hud_shift_px = static_cast<int>(std::lround(compute_right_hud_shift_px(mapper, btn)));
     const Point minus_pt = mapper.map_point(kQuantityMinusPoint720);
     const Point plus_pt = mapper.map_point(kQuantityPlusPoint720);
+    const int shifted_minus_x = minus_pt.x + hud_shift_px;
+    const int shifted_plus_x = plus_pt.x + hud_shift_px;
     const int pad_x = static_cast<int>(std::lround(16.0 * s));
-    const int x0 = std::clamp(std::min(minus_pt.x, plus_pt.x) - pad_x, 0, frame.width());
-    const int x1 = std::clamp(std::min(btn->box.x, std::max(minus_pt.x, plus_pt.x) + pad_x), x0, frame.width());
+    const int x0 = std::clamp(std::min(shifted_minus_x, shifted_plus_x) - pad_x, 0, frame.width());
+    const int x1 = std::clamp(std::min(btn->box.x, std::max(shifted_minus_x, shifted_plus_x) + pad_x), x0, frame.width());
     const int y0 = std::clamp(cy - static_cast<int>(std::lround(50.0 * s)), 0, frame.height());
     const int y1 = std::clamp(cy - static_cast<int>(std::lround(10.0 * s)), y0, frame.height());
     const int band_w = x1 - x0;
@@ -421,9 +440,11 @@ MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
     return out;
 }
 
-MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame_bgr,
-                                                          const CoordMapper& mapper,
-                                                          CookMaxQuality max_quality) {
+MobileSlotSafetyReport MobileCookingVision::inspect_slots(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    CookMaxQuality max_quality,
+    const std::optional<CookStartButtonHit>& cook_btn) {
     MobileSlotSafetyReport rep{};
     rep.max_quality = max_quality;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
@@ -440,7 +461,7 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
     constexpr double kRimMinContrast = 24.0;
     constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
 
-    // 移动端实机标定左弧采样环：r_rim = 38..41, r_bg = 31..35（非 16:9 窄屏按 vs 适配椭圆纵轴）。
+    // 移动端实机标定左弧采样环：r_rim = 38..41, r_bg = 29..33（非 16:9 窄屏按 vs 适配椭圆纵轴）。
     std::vector<std::pair<int, int>> rim_offs;
     std::vector<std::pair<int, int>> bg_offs;
     const double r_rim_lo = kSlotRimRadiusLo720 * s;
@@ -461,12 +482,48 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
         return rep;
     }
 
-    // 在实测首槽参考点 (-87, 317) 采样 p0 原始 BGR，供 no_slots 时快速判别亮度淡入/通道序/偏移问题。
+    // 构造 x 候选列：始终保留 0dbfbf43 标定 9 点扫描带 [-95, -79]；
+    // 仅当同帧已命中真实「开始烹饪」按钮时，叠加基于按钮水平位置与右缘的限幅紧凑候选带，兼容折叠屏安全区右 HUD 整体左移且大世界零误报。
+    std::vector<int> scan_xs;
+    scan_xs.reserve(24);
+    auto push_scan_x = [&](int x) {
+        if (x - rad < 0 || x + rad >= frame_bgr.width()) return;
+        if (std::find(scan_xs.begin(), scan_xs.end(), x) == scan_xs.end()) {
+            scan_xs.push_back(x);
+        }
+    };
+    for (double rdx : kSlotRightDxCandidates720) {
+        push_scan_x(mapper.map_point({Anchor::TopRight, rdx, 317.0}).x);
+    }
+
+    const double hud_shift = compute_right_hud_shift_px(mapper, cook_btn);
+    if (cook_btn.has_value() && cook_btn->box.w > 0) {
+        const double nominal_x = static_cast<double>(mapper.map_point({Anchor::TopRight, -87.0, 317.0}).x);
+        const double min_dyn_x = nominal_x + kRightHudShiftMin720 * s;
+        const double max_dyn_x = nominal_x + kRightHudShiftMax720 * s;
+        static constexpr std::array<double, 7> kDynBandOffsets720{0.0, -2.0, 2.0, -4.0, 4.0, -6.0, 6.0};
+
+        const std::array<double, 3> anchors = {
+            static_cast<double>(cook_btn->box.x) + kSlotFromBtnLeftDx720 * s,
+            static_cast<double>(cook_btn->box.x + cook_btn->box.w) + kSlotFromBtnRightDx720 * s,
+            nominal_x + hud_shift,
+        };
+        for (double anchor_x : anchors) {
+            if (anchor_x < min_dyn_x || anchor_x > max_dyn_x) continue;
+            for (double off720 : kDynBandOffsets720) {
+                push_scan_x(static_cast<int>(std::lround(anchor_x + off720 * s)));
+            }
+        }
+    }
+
+    // 在实测首槽参考点 (-87 + shift, 317) 采样 p0 原始 BGR，供 no_slots 时快速判别亮度淡入/通道序/偏移问题。
     {
-        const Point ref_c = mapper.map_point({Anchor::TopRight, -87.0, 317.0});
-        const int ref_px = ref_c.x - probe_dx;
-        if (ref_px >= 0 && ref_px < frame_bgr.width() && ref_c.y >= 0 && ref_c.y < frame_bgr.height()) {
-            const std::uint8_t* rp0 = frame_bgr.ptr(ref_px, ref_c.y);
+        const Point base_ref = mapper.map_point({Anchor::TopRight, -87.0, 317.0});
+        const int ref_x = std::clamp(
+            base_ref.x + static_cast<int>(std::lround(hud_shift)), 0, std::max(0, frame_bgr.width() - 1));
+        const int ref_px = ref_x - probe_dx;
+        if (ref_px >= 0 && ref_px < frame_bgr.width() && base_ref.y >= 0 && base_ref.y < frame_bgr.height()) {
+            const std::uint8_t* rp0 = frame_bgr.ptr(ref_px, base_ref.y);
             rep.sample_p0_bgr = {static_cast<int>(rp0[0]), static_cast<int>(rp0[1]), static_cast<int>(rp0[2])};
         }
     }
@@ -474,15 +531,13 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
     struct SlotCand { double score; int cx; int cy; };
     std::vector<SlotCand> cands;
     for (int y720 = kSlotScanYMin720; y720 <= kSlotScanYMax720; y720 += 2) {
+        const int cy = mapper.map_point({Anchor::TopRight, -87.0, static_cast<double>(y720)}).y;
+        if (cy - rad < 0 || cy + rad >= frame_bgr.height()) continue;
         double best_sc = 0.0;
         int best_cx = 0;
         int best_cy = 0;
-        for (double rdx : kSlotRightDxCandidates720) {
-            const Point c = mapper.map_point({Anchor::TopRight, rdx, static_cast<double>(y720)});
-            if (c.x - rad < 0 || c.x + rad >= frame_bgr.width() ||
-                c.y - rad < 0 || c.y + rad >= frame_bgr.height()) {
-                continue;
-            }
+        for (int cx : scan_xs) {
+            const Point c{cx, cy};
             // 3 点抗抖探针（probe_dx 及 ±1px 任一点命中高白奶油描边即进入完整左弧校验），消除 1~2px 圆心抖动漏检。
             bool p0_ok = false;
             for (int jitter : {0, 1, -1}) {

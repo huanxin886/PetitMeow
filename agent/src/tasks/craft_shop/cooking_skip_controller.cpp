@@ -338,8 +338,13 @@ MaximizeBatchOutcome set_batch_quantity(TaskContext& ctx,
             }
         }
 
+        const int hud_shift_px = static_cast<int>(std::lround(
+            MobileCookingVision::compute_right_hud_shift_px(*ctx.mapper, out.btn)));
+        const int max_x = std::max(0, out.frame.width() - 1);
         Point minus_pt = ctx.mapper->map_point(MobileCookingVision::kQuantityMinusPoint720);
         Point plus_pt = ctx.mapper->map_point(MobileCookingVision::kQuantityPlusPoint720);
+        minus_pt.x = std::clamp(minus_pt.x + hud_shift_px, 0, max_x);
+        plus_pt.x = std::clamp(plus_pt.x + hud_shift_px, 0, max_x);
         if (const auto plus_hit = vision.detect_quantity_plus_button(out.frame.view(), *ctx.mapper, out.btn);
             plus_hit.has_value()) {
             plus_pt = plus_hit->click_pt;

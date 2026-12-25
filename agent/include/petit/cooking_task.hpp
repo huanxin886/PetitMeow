@@ -266,6 +266,15 @@ public:
     static constexpr double kCountBubbleReadArea720 = 120.0;
     static constexpr double kCountBubbleMaxWidth720 = 90.0;
 
+    // #423(0.4.3 折叠屏/自带安全区设备)：右安全区容器整组左移 18~20px 时，槽位与滑块相对开始烹饪按钮刚性同步平移。
+    static constexpr double kStartBtnRefLeft720 = -228.0;
+    static constexpr double kStartBtnRefRight720 = -48.0;
+    static constexpr double kStartBtnRefCenterX720 = -138.0;
+    static constexpr double kSlotFromBtnLeftDx720 = 141.0;
+    static constexpr double kSlotFromBtnRightDx720 = -39.0;
+    static constexpr double kRightHudShiftMin720 = -40.0;
+    static constexpr double kRightHudShiftMax720 = 20.0;
+
     // 以 1280x720 实机拟合圆心 right_dx ≈ -87.0 为中心对称覆盖 ±8px 受控安全带（已实测大世界零误报），
     // 兼容真机轻度安全区/比例微偏移；内背景环收至 29..33px，距内描边(~35.9)与食材图标(~26..27)均留 >=2.5px 缓冲。
     static constexpr std::array<double, 9> kSlotRightDxCandidates720{
@@ -370,11 +379,16 @@ public:
     std::optional<double> detect_reward_title(const ImageView& frame, const CoordMapper& mapper) const;
     std::optional<CookHit> detect_showcase(const ImageView& frame, const CoordMapper& mapper) const;
 
+    // 基于同帧命中的开始烹饪按钮估算右侧 HUD 安全区水平平移量（限幅 [-40*s, +20*s]，无按钮时为 0）。
+    static double compute_right_hud_shift_px(const CoordMapper& mapper,
+                                             const std::optional<CookStartButtonHit>& cook_btn) noexcept;
+
     static MobileIngredientSlot classify_slot_bg_pixels(
         const std::vector<std::array<double, 3>>& bgr_pixels);
     static MobileSlotSafetyReport inspect_slots(const ImageView& frame_bgr,
                                                 const CoordMapper& mapper,
-                                                CookMaxQuality max_quality = CookMaxQuality::Blue);
+                                                CookMaxQuality max_quality = CookMaxQuality::Blue,
+                                                const std::optional<CookStartButtonHit>& cook_btn = std::nullopt);
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
     // #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（排除等级锁与背景杂色）。

@@ -396,7 +396,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         const int desired_batch = (cfg.target_batch > 0) ? cfg.target_batch : MobileCookingVision::kCookMaxBatch;
 
         while (!ctx.should_stop()) {
-            const auto report = MobileCookingVision::inspect_slots(frame1.view(), *ctx.mapper, cfg.max_quality);
+            const auto report = MobileCookingVision::inspect_slots(frame1.view(), *ctx.mapper, cfg.max_quality, btn1);
             for (const auto& sl : report.slots) {
                 const bool seen = std::any_of(expected_rows.begin(), expected_rows.end(), [&](int prev_y) {
                     return std::abs(sl.center.y - prev_y) <= row_tol;
@@ -714,7 +714,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 disabled_since = std::nullopt;
                 if ((now - click_started) >= cfg.retry_after_s) {
                     if (click_retries < 1) {
-                        const auto recheck = MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality);
+                        const auto recheck = MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality, btn);
                         if (!recheck.allowed) {
                             res.stop_reason = recheck.blocked_reason;
                             if (recheck.blocked_reason == "no_slots") {

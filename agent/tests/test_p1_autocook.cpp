@@ -2158,6 +2158,114 @@ PETIT_TEST(AutoCookQuantityBubbleYellowBrownAndMissingReadNoRepeatPr1687) {
     }
 }
 
+PETIT_TEST(AutoCookFoldableRightHudShiftAlignsSlotsAndSlider) {
+    // 0.4.3 现网回归（vivo V2337A 等折叠屏/自带安全区设备，1280x720 + safe_insets=0）：
+    // 游戏对右侧 HUD 整体左移 20px（btn.x: 1052->1032，槽位 cx: 1193->1174/1175，+ 为 921.5，- 为 654.0），
+    // 超出 0dbfbf43 固定扫描带 [-95,-79]；基于同帧开始烹饪按钮动态校准后，须检出双槽、normal_ratio>=0.85 且滑块对齐，
+    // 未传按钮时大世界仍保持零误报。
+    const auto assets720 = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::Image shifted(1280, 720, petit::PixelFormat::BGR24, 0);
+    shifted.fill_bgr(46, 52, 58);
+    blit_image(shifted, assets720.start_btn, 1032, 632); // -20px
+    draw_mobile_slot(shifted, 1174.0, 316.5, 1.0, petit::CookingDetector::kSlotSwatchNormalBgr);
+    draw_mobile_slot(shifted, 1175.0, 423.5, 1.0, petit::CookingDetector::kSlotSwatchNormalBgr);
+    draw_quantity_plus(shifted, 921.5, 662.1, 1.0, /*enabled=*/true);
+    // 左移后位于旧扫描带左缘外侧（x=644..676）的 1 份黄色气泡，校验气泡扫描带同步左移 20px。
+    shifted.fill_rect_bgr(petit::Rect{644, 616, 32, 24}, 40, 225, 250);
+
+    // 1. 未传同帧 cook_btn（模拟大世界或无按钮画面）-> 保持 0dbfbf43 固定扫描带，零误报。
+    const auto no_btn_rep = petit::MobileCookingVision::inspect_slots(
+        shifted.view(), mapper, petit::CookMaxQuality::Blue);
+    EXPECT_FALSE(no_btn_rep.allowed);
+    EXPECT_EQ(no_btn_rep.blocked_reason, std::string("no_slots"));
+    EXPECT_TRUE(no_btn_rep.slots.empty());
+
+    // 2. 传入同帧命中的开始烹饪按钮 -> 动态叠加围绕 btn.x+141 / btn.right-39 的紧凑带，检出双槽且允许烹饪。
+    const auto btn = assets720.vision.detect_cook_button(shifted.view(), mapper);
+    EXPECT_TRUE(btn.has_value());
+    EXPECT_EQ(btn->box.x, 1032);
+    EXPECT_NEAR(petit::MobileCookingVision::compute_right_hud_shift_px(mapper, btn), -20.0, 1.5);
+
+    const auto shifted_rep = petit::MobileCookingVision::inspect_slots(
+        shifted.view(), mapper, petit::CookMaxQuality::Blue, btn);
+    EXPECT_TRUE(shifted_rep.allowed);
+    EXPECT_TRUE(shifted_rep.blocked_reason.empty());
+    EXPECT_EQ(shifted_rep.slots.size(), std::size_t{2});
+    EXPECT_TRUE(shifted_rep.slots[0].rarity == petit::MobileCookSlotRarity::Normal);
+    EXPECT_TRUE(shifted_rep.slots[1].rarity == petit::MobileCookSlotRarity::Normal);
+    EXPECT_TRUE(shifted_rep.slots[0].normal_ratio >= 0.85);
+    EXPECT_TRUE(shifted_rep.slots[1].normal_ratio >= 0.85);
+    EXPECT_TRUE(std::abs(shifted_rep.slots[0].center.x - 1174) <= 2);
+    EXPECT_TRUE(std::abs(shifted_rep.slots[1].center.x - 1175) <= 2);
+
+    // 3. 滑块 `+` 视觉检出与黄色份数气泡扫描带同步左移 20px，且 set_batch_quantity 的 `-` 点击落在 654±2px。
+    const auto plus_hit = assets720.vision.detect_quantity_plus_button(shifted.view(), mapper, btn);
+    EXPECT_TRUE(plus_hit.has_value());
+    EXPECT_TRUE(std::abs(plus_hit->click_pt.x - 922) <= 3);
+
+    const auto bubble_hit = assets720.vision.detect_quantity_bubble(shifted.view(), mapper, btn);
+    EXPECT_TRUE(bubble_hit.has_value());
+    EXPECT_TRUE(bubble_hit->readable);
+    EXPECT_TRUE(std::abs(bubble_hit->box.x - 644) <= 2);
+
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames([&]() { return shifted.clone(); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        int read_calls = 0;
+        const auto qty_res = petit::detail::cook::set_batch_quantity(
+            ctx, assets720.vision, shifted.clone(), *btn, /*target=*/2, /*click_delay_s=*/0.02,
+            [&](const petit::ImageView&, const petit::CookStartButtonHit&) {
+                return std::optional<int>(read_calls++ == 0 ? 3 : 2);
+            },
+            [](const petit::ImageView&, const petit::CookStartButtonHit&) { return true; });
+        EXPECT_EQ(qty_res.clicks, 1);
+        EXPECT_EQ(touch_backend.clicks.size(), std::size_t{1});
+        EXPECT_TRUE(std::abs(touch_backend.clicks[0].x - 654) <= 2);
+    }
+
+    // 4. 端到端 run_auto_cook_task 在整组左移 20px 的折叠屏画面上顺畅完成 1 轮烹饪。
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image reward_frame = make_reward_frame(assets720);
+
+        enum class Scene { Main, Reward };
+        Scene scene = Scene::Main;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main && near_pt({x, y}, 1122, 653, 80)) {
+                scene = Scene::Reward;
+            } else if (scene == Scene::Reward) {
+                scene = Scene::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() { return (scene == Scene::Main) ? shifted.clone() : reward_frame.clone(); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets720.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+    }
+}
+
 } // namespace
 
 int main() {
