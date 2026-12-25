@@ -421,6 +421,19 @@ object FlowerCatalog {
                     ((shopEl as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
                 }
                 .orEmpty()
+            val giftsObj = (obj["uses"] as? JsonObject)?.get("gifts") as? JsonObject
+            val loveNeighbors = (giftsObj?.get("love") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .orEmpty()
+            val likeNeighbors = (giftsObj?.get("like") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .orEmpty()
+            val hasDisputedRule = (obj["ruleMeta"] as? JsonArray).orEmpty().any { metaEl ->
+                val metaObj = metaEl as? JsonObject ?: return@any false
+                val conf = (metaObj["confidence"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val dispute = (metaObj["dispute"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                conf.equals("candidate", ignoreCase = true) || dispute.isNotBlank()
+            }
             result[name] = FlowerDetailEntry(
                 name = name,
                 family = familyId,
@@ -430,6 +443,9 @@ object FlowerCatalog {
                 price = (obj["price"] as? JsonPrimitive)?.intOrNull ?: 0,
                 description = (obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 seedShopNames = seedShops,
+                giftLoveNeighborIds = loveNeighbors,
+                giftLikeNeighborIds = likeNeighbors,
+                hasDisputedRule = hasDisputedRule,
             )
         }
         return result

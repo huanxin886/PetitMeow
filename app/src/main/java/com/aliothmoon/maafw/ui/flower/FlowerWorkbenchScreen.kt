@@ -39,6 +39,8 @@ import com.aliothmoon.maafw.flower.FlowerColorId
 import com.aliothmoon.maafw.flower.FlowerDetailEntry
 import com.aliothmoon.maafw.flower.FlowerFamilyId
 import com.aliothmoon.maafw.flower.FlowerHybrid
+import com.aliothmoon.maafw.flower.FlowerPlacementLayout
+import com.aliothmoon.maafw.flower.FlowerScanSyncCoordinator
 import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
 import com.aliothmoon.maafw.flower.GardenEvaluation
 import com.aliothmoon.maafw.flower.GardenEvaluationOptions
@@ -149,6 +151,7 @@ private enum class FlowerTab(@param:StringRes val labelRes: Int) {
 
 internal data class SolvedUiBundle(
     val result: SolveMultiRecipeResult,
+    val placementLayout: FlowerPlacementLayout,
     val evaluation: GardenEvaluation,
     val yieldEstimate: YieldEstimate,
 )
@@ -158,12 +161,17 @@ internal data class SolvedUiBundle(
 fun FlowerWorkbenchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    scanSyncCoordinator: FlowerScanSyncCoordinator? = null,
 ) {
     val context = LocalContext.current
     val store = remember(context) { FlowerWorkbenchStore(context.applicationContext) }
+    val effectiveScanCoordinator = remember(scanSyncCoordinator) {
+        scanSyncCoordinator ?: FlowerScanSyncCoordinator()
+    }
 
     var activeTab by remember { mutableStateOf(FlowerTab.PLANNER) }
-    var selectedFamily by remember { mutableStateOf(FlowerFamilyId.DAISY) }
+    var filterState by remember { mutableStateOf(FlowerWorkbenchFilterState()) }
+    val selectedFamily = filterState.selectedFamily
     val familyRecipes = remember(selectedFamily) {
         FlowerCatalog.getFamilyRecipes(selectedFamily)
     }
@@ -192,12 +200,30 @@ fun FlowerWorkbenchScreen(
     var hasLocalEdits by remember { mutableStateOf(false) }
     var flowerDetails by remember { mutableStateOf<Map<String, FlowerDetailEntry>>(emptyMap()) }
 
-    LaunchedEffect(store) {
+    LaunchedEffect(store, effectiveScanCoordinator) {
+        effectiveScanCoordinator.onWorkbenchOpened()
         val (loadedState, loadedDetails) = withContext(Dispatchers.IO) {
             FlowerWorkbenchPersistExecutor.loadLatest(store) to store.loadDetails()
         }
-        persistedState = loadedState
         flowerDetails = loadedDetails
+        // PR #1639：严格在最新持久化库存载入完成后再消费待合并扫描，防止旧内存覆盖最新库存。
+        effectiveScanCoordinator.onLatestStateLoaded()
+        val pendingMerge = effectiveScanCoordinator.consumeIfReady(loadedState)
+        if (pendingMerge != null) {
+            val (mergedState, mergeReport) = pendingMerge
+            persistedState = mergedState
+            if (mergeReport.seen.isNotEmpty() && !store.isPersistBlocked) {
+                hasLocalEdits = true
+                FlowerWorkbenchPersistExecutor.enqueue(store, mergedState)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.flower_workbench_scan_synced_fmt, mergeReport.seen.size),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        } else {
+            persistedState = loadedState
+        }
         stateLoaded = true
     }
 
@@ -205,8 +231,9 @@ fun FlowerWorkbenchScreen(
     val latestStateLoaded by rememberUpdatedState(stateLoaded)
     val latestHasLocalEdits by rememberUpdatedState(hasLocalEdits)
 
-    DisposableEffect(store) {
+    DisposableEffect(store, effectiveScanCoordinator) {
         onDispose {
+            effectiveScanCoordinator.onWorkbenchClosed()
             if (latestStateLoaded && latestHasLocalEdits && !store.isPersistBlocked) {
                 FlowerWorkbenchPersistExecutor.enqueue(store, latestPersistedState)
             }
@@ -259,23 +286,30 @@ fun FlowerWorkbenchScreen(
                     effectiveRate = effectiveRate,
                 ),
             )
+            // PR #1638：不限空间无障碍开放草地阵型裁剪外围空行列后再做展示与自动摆放尺寸校验。
+            val placementLayout = FlowerBoardAndJournal.flowerPlacementLayout(spaceMode, res)
             val evalOpts = GardenEvaluationOptions(
-                obstacles = res.obstacles,
-                boundaryMode = res.boundaryMode,
+                obstacles = placementLayout.obstacles,
+                boundaryMode = placementLayout.boundaryMode,
                 targetFamily = selectedFamily,
                 targetColors = selectedRecipes.map { it.result }.distinct(),
             )
-            val evaluation = FlowerHybrid.evaluateGarden(res.rows, res.cols, res.cells, evalOpts)
+            val evaluation = FlowerHybrid.evaluateGarden(
+                placementLayout.rows,
+                placementLayout.cols,
+                placementLayout.cells,
+                evalOpts,
+            )
             val yieldEstimate = FlowerHybrid.estimateYieldDistribution(
-                rows = res.rows,
-                cols = res.cols,
-                cells = res.cells,
+                rows = placementLayout.rows,
+                cols = placementLayout.cols,
+                cells = placementLayout.cells,
                 options = evalOpts,
                 baseRate = 0.08,
                 guestWaterCount = guestWaterCount,
                 npcWaterCount = npcWaterCount,
             )
-            SolvedUiBundle(res, evaluation, yieldEstimate)
+            SolvedUiBundle(res, placementLayout, evaluation, yieldEstimate)
         }
         solvedBundle = bundle
         solving = false
@@ -306,6 +340,28 @@ fun FlowerWorkbenchScreen(
         persistedState = nextState
         hasLocalEdits = true
         FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
+    }
+
+    fun importScanJson(rawJson: String) {
+        if (!stateLoaded || store.isPersistBlocked) return
+        val counts = FlowerBoardAndJournal.parseFlowerScanPayload(rawJson)
+        val (nextState, merged) = FlowerWorkbenchStore.applyFlowerScanResult(persistedState, counts)
+        if (merged.seen.isEmpty()) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.flower_workbench_scan_no_match),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        persistedState = nextState
+        hasLocalEdits = true
+        FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
+        Toast.makeText(
+            context,
+            context.getString(R.string.flower_workbench_scan_synced_fmt, merged.seen.size),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     Scaffold(
@@ -354,7 +410,7 @@ fun FlowerWorkbenchScreen(
                     selectedFamily = selectedFamily,
                     onSelectFamily = { fam ->
                         if (fam != selectedFamily) {
-                            selectedFamily = fam
+                            filterState = filterState.selectFamily(fam)
                             selectedRecipeIds = FlowerCatalog.getFamilyRecipes(fam).firstOrNull()?.let { listOf(it.id) }
                                 ?: emptyList()
                             blockedCells = emptySet()
@@ -362,6 +418,10 @@ fun FlowerWorkbenchScreen(
                     },
                     familyRecipes = familyRecipes,
                     selectedRecipeIds = selectedRecipeIds,
+                    recipeFilter = filterState.recipeFilter,
+                    onRecipeFilterChange = { next -> filterState = filterState.copy(recipeFilter = next) },
+                    inventory = persistedState.inventory,
+                    collected = persistedState.collected,
                     onToggleRecipe = { recipe ->
                         val next = if (recipe.id in selectedRecipeIds) {
                             selectedRecipeIds.filterNot { it == recipe.id }
@@ -371,6 +431,11 @@ fun FlowerWorkbenchScreen(
                             listOf(recipe.id)
                         }
                         selectedRecipeIds = next
+                    },
+                    onJumpToFillStock = {
+                        // PR #1640：从排阵跳转填写库存时清除图鉴三类筛选，避免看不到目标亲本花色。
+                        filterState = filterState.resetForInventoryJump(selectedFamily)
+                        activeTab = FlowerTab.STOCK
                     },
                     rows = rows,
                     cols = cols,
@@ -406,11 +471,12 @@ fun FlowerWorkbenchScreen(
                     details = flowerDetails,
                     onCopyPlacementJson = {
                         val bundle = solvedBundle ?: return@PlannerTabContent
-                        val cells = FlowerBoardAndJournal.placementCells(bundle.result.cells, bundle.result.obstacles)
+                        val placement = bundle.placementLayout
+                        val cells = FlowerBoardAndJournal.placementCells(placement.cells, placement.obstacles)
                         val payload = FlowerBoardAndJournal.buildPlacementActionJson(
                             action = "place",
-                            rows = bundle.result.rows,
-                            cols = bundle.result.cols,
+                            rows = placement.rows,
+                            cols = placement.cols,
                             cells = cells,
                         )
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -425,12 +491,13 @@ fun FlowerWorkbenchScreen(
 
                 FlowerTab.STOCK -> StockTabContent(
                     selectedFamily = selectedFamily,
-                    onSelectFamily = { selectedFamily = it },
+                    onSelectFamily = { fam -> filterState = filterState.selectFamily(fam) },
                     inventory = persistedState.inventory,
                     details = flowerDetails,
                     onUpdateInventory = ::updateInventory,
+                    onImportScanJson = ::importScanJson,
                     onOpenRecipeInPlanner = { recipe ->
-                        selectedFamily = recipe.family
+                        filterState = filterState.selectFamily(recipe.family)
                         selectedRecipeIds = listOf(recipe.id)
                         activeTab = FlowerTab.PLANNER
                     },
@@ -438,11 +505,28 @@ fun FlowerWorkbenchScreen(
 
                 FlowerTab.HANDBOOK -> HandbookTabContent(
                     selectedFamily = selectedFamily,
-                    onSelectFamily = { selectedFamily = it },
+                    onSelectFamily = { fam -> filterState = filterState.selectFamily(fam) },
+                    roadmapTargetColor = filterState.roadmapTargetColor,
+                    onSelectRoadmapTarget = { color ->
+                        filterState = filterState.copy(roadmapTargetColor = color)
+                    },
+                    handbookFilter = filterState.handbookFilter,
+                    onHandbookFilterChange = { next ->
+                        filterState = filterState.copy(handbookFilter = next)
+                    },
                     inventory = persistedState.inventory,
                     collected = persistedState.collected,
                     details = flowerDetails,
                     onToggleCollected = ::toggleCollected,
+                    onImportScanJson = ::importScanJson,
+                    onOpenRecipeInPlanner = { recipe ->
+                        filterState = filterState.copy(
+                            selectedFamily = recipe.family,
+                            recipeFilter = filterState.recipeFilter.copy(highlightColor = recipe.result),
+                        )
+                        selectedRecipeIds = listOf(recipe.id)
+                        activeTab = FlowerTab.PLANNER
+                    },
                 )
             }
         }

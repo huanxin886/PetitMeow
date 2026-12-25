@@ -296,7 +296,27 @@ data class FlowerDetailEntry(
     val price: Int,
     val description: String,
     val seedShopNames: List<String> = emptyList(),
+    val giftLoveNeighborIds: List<String> = emptyList(),
+    val giftLikeNeighborIds: List<String> = emptyList(),
+    val hasDisputedRule: Boolean = false,
 )
+
+/** PR #1638：裁剪不限空间外围空行列后的自动摆放与展示画布。 */
+data class FlowerPlacementLayout(
+    val rows: Int,
+    val cols: Int,
+    val cells: List<FlowerPlantCell?>,
+    val obstacles: BooleanArray,
+    val boundaryMode: BoundaryMode,
+    val originalRows: Int = rows,
+    val originalCols: Int = cols,
+) {
+    val wasTrimmed: Boolean
+        get() = rows != originalRows || cols != originalCols
+
+    val fitsPlacementLimit: Boolean
+        get() = rows <= MAX_PLACEMENT_SIDE && cols <= MAX_PLACEMENT_SIDE
+}
 
 @Serializable
 data class StockNote(

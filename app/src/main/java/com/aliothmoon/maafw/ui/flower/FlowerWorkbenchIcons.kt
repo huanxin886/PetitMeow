@@ -329,7 +329,7 @@ internal fun FlowerFamilySelectorChips(
     }
 }
 
-/** 杂交配方「亲本 A × 亲本 B → 子代」真实花朵图标选择芯片。 */
+/** 杂交配方「亲本 A × 亲本 B → 子代」真实花朵图标选择芯片（支持 Wave 4C 路线图高亮边框）。 */
 @Composable
 internal fun FlowerRecipeFormulaChip(
     recipe: FlowerRecipe,
@@ -337,21 +337,30 @@ internal fun FlowerRecipeFormulaChip(
     details: Map<String, FlowerDetailEntry>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    highlightKind: FlowerRecipeHighlightKind = FlowerRecipeHighlightKind.NONE,
 ) {
     val parentAName = remember(recipe) { FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.parentA) }
     val parentBName = remember(recipe) { FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.parentB) }
     val targetName = remember(recipe) { FlowerCatalog.getFlowerZhColorName(recipe.family, recipe.result) }
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-    } else {
-        MaterialTheme.colorScheme.surface
+    val containerColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        highlightKind == FlowerRecipeHighlightKind.DIRECT_MATCH ->
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.52f)
+        highlightKind == FlowerRecipeHighlightKind.ANCESTOR_PATH ->
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+        else -> MaterialTheme.colorScheme.surface
     }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val borderColor = when {
+        selected -> MaterialTheme.colorScheme.primary
+        highlightKind == FlowerRecipeHighlightKind.DIRECT_MATCH -> MaterialTheme.colorScheme.tertiary
+        highlightKind == FlowerRecipeHighlightKind.ANCESTOR_PATH -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
-    val borderWidth = if (selected) 1.5.dp else 1.dp
+    val borderWidth = when {
+        selected || highlightKind == FlowerRecipeHighlightKind.DIRECT_MATCH -> 1.5.dp
+        highlightKind == FlowerRecipeHighlightKind.ANCESTOR_PATH -> 1.25.dp
+        else -> 1.dp
+    }
     val contentColor = if (selected) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {

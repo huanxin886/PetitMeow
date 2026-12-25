@@ -31,6 +31,35 @@ object FlowerHybrid {
     internal const val EXPANDED_SEARCH_SIDE = 48
     internal fun customSide(side: Int): Int = side.coerceIn(CUSTOM_GARDEN_MIN_SIZE, CUSTOM_GARDEN_MAX_SIZE)
 
+    /**
+     * PR #1638：开放草地外仍有出苗位，仅不限空间的无障碍自动阵型可按实际花株占地外接框判断是否在 15×15 自动摆放上限内。
+     */
+    fun canTrimForPlacement(
+        spaceMode: SpaceMode,
+        boundaryMode: BoundaryMode,
+        obstacleCount: Int,
+        boundingBoxRows: Int,
+        boundingBoxCols: Int,
+    ): Boolean =
+        spaceMode == SpaceMode.UNBOUNDED &&
+            boundaryMode == BoundaryMode.OPEN_GRASS &&
+            obstacleCount == 0 &&
+            boundingBoxRows > 0 &&
+            boundingBoxCols > 0 &&
+            max(boundingBoxRows, boundingBoxCols) <= MAX_PLACEMENT_SIDE
+
+    fun canTrimForPlacement(
+        spaceMode: SpaceMode,
+        boundaryMode: BoundaryMode,
+        evaluation: GardenEvaluation,
+    ): Boolean = canTrimForPlacement(
+        spaceMode = spaceMode,
+        boundaryMode = boundaryMode,
+        obstacleCount = evaluation.obstacleCount,
+        boundingBoxRows = evaluation.boundingBoxRows,
+        boundingBoxCols = evaluation.boundingBoxCols,
+    )
+
     internal fun preferredSpawnMask(empty: Int): Int = if ((empty and 15) != 0) (empty and 15) else empty
 
     internal inline fun resolveSpawnMask(r: Int, c: Int, isEmpty: (Int, Int) -> Boolean): Int {

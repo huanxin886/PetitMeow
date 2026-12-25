@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,10 +34,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,7 +80,12 @@ internal fun PlannerTabContent(
     onSelectFamily: (FlowerFamilyId) -> Unit,
     familyRecipes: List<FlowerRecipe>,
     selectedRecipeIds: List<String>,
+    recipeFilter: FlowerRecipeFilter,
+    onRecipeFilterChange: (FlowerRecipeFilter) -> Unit,
+    inventory: Map<String, Int>,
+    collected: Set<String>,
     onToggleRecipe: (FlowerRecipe) -> Unit,
+    onJumpToFillStock: () -> Unit,
     rows: Int,
     cols: Int,
     onRowsChange: (Int) -> Unit,
@@ -103,6 +114,28 @@ internal fun PlannerTabContent(
     }
     val primaryTargetColor = remember(familyRecipes, selectedRecipeIds, representativeColor) {
         familyRecipes.firstOrNull { it.id in selectedRecipeIds }?.result ?: representativeColor
+    }
+    val shopKeys = remember(details) { FlowerCatalog.shopFlowerKeys(details) }
+    val effectiveFilter = remember(recipeFilter, primaryTargetColor) {
+        if (recipeFilter.highlightColor == null) {
+            recipeFilter.copy(highlightColor = primaryTargetColor)
+        } else {
+            recipeFilter
+        }
+    }
+    val filteredRecipes = remember(selectedFamily, familyRecipes, inventory, collected, shopKeys, effectiveFilter) {
+        filterAndHighlightRecipes(
+            family = selectedFamily,
+            recipes = familyRecipes,
+            inventory = inventory,
+            collected = collected,
+            shopFlowerKeys = shopKeys,
+            filter = effectiveFilter,
+        )
+    }
+    val availableGenerations = remember(selectedFamily, familyRecipes) {
+        val tiers = FlowerCatalog.getFamilyColorTiers(selectedFamily).toMap()
+        familyRecipes.mapNotNull { tiers[it.result] }.distinct().sorted()
     }
 
     LazyColumn(
@@ -142,17 +175,81 @@ internal fun PlannerTabContent(
                     )
                 },
             ) {
+                // Wave 4C：配方多维筛选（可配对 / 未收集 / 代数）与路线图高亮提示
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    familyRecipes.forEach { recipe ->
-                        FlowerRecipeFormulaChip(
-                            recipe = recipe,
-                            selected = recipe.id in selectedRecipeIds,
-                            details = details,
-                            onClick = { onToggleRecipe(recipe) },
+                    FilterChip(
+                        selected = !recipeFilter.craftableOnly && !recipeFilter.uncollectedTargetOnly && recipeFilter.generation == null,
+                        onClick = { onRecipeFilterChange(FlowerRecipeFilter()) },
+                        label = { Text(stringResource(R.string.flower_workbench_recipe_filter_all)) },
+                    )
+                    FilterChip(
+                        selected = recipeFilter.craftableOnly,
+                        onClick = { onRecipeFilterChange(recipeFilter.copy(craftableOnly = !recipeFilter.craftableOnly)) },
+                        label = { Text(stringResource(R.string.flower_workbench_recipe_filter_craftable)) },
+                    )
+                    FilterChip(
+                        selected = recipeFilter.uncollectedTargetOnly,
+                        onClick = {
+                            onRecipeFilterChange(
+                                recipeFilter.copy(uncollectedTargetOnly = !recipeFilter.uncollectedTargetOnly),
+                            )
+                        },
+                        label = { Text(stringResource(R.string.flower_workbench_recipe_filter_uncollected)) },
+                    )
+                    availableGenerations.forEach { gen ->
+                        FilterChip(
+                            selected = recipeFilter.generation == gen,
+                            onClick = {
+                                onRecipeFilterChange(
+                                    recipeFilter.copy(generation = if (recipeFilter.generation == gen) null else gen),
+                                )
+                            },
+                            label = { Text(stringResource(R.string.flower_workbench_recipe_gen_fmt, gen)) },
                         )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                if (filteredRecipes.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.flower_workbench_recipe_filter_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        filteredRecipes.forEach { item ->
+                            FlowerRecipeFormulaChip(
+                                recipe = item.recipe,
+                                selected = item.recipe.id in selectedRecipeIds,
+                                details = details,
+                                highlightKind = item.highlightKind,
+                                onClick = { onToggleRecipe(item.recipe) },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.flower_workbench_recipe_highlight_fmt,
+                            FlowerCatalog.getFlowerZhColorName(selectedFamily, primaryTargetColor),
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onJumpToFillStock) {
+                        Text(stringResource(R.string.flower_workbench_jump_fill_stock))
                     }
                 }
             }
@@ -246,7 +343,7 @@ internal fun PlannerTabContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    val res = solvedBundle.result
+                    val placement = solvedBundle.placementLayout
                     val eval = solvedBundle.evaluation
                     val y = solvedBundle.yieldEstimate
                     val methodTag = when (y.estimationMethod) {
@@ -278,6 +375,31 @@ internal fun PlannerTabContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (placement.wasTrimmed) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.flower_workbench_placement_trimmed_fmt,
+                                placement.originalRows,
+                                placement.originalCols,
+                                placement.rows,
+                                placement.cols,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (!placement.fitsPlacementLimit) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.flower_workbench_placement_exceeds_fmt,
+                                placement.rows,
+                                placement.cols,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (eval.byproductJudgments > 0) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -288,19 +410,19 @@ internal fun PlannerTabContent(
                     }
                     Spacer(Modifier.height(10.dp))
 
-                    // Garden Grid
+                    // Garden Grid (PR #1638: uses trimmed placement layout when outer empty border removed)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        for (r in 0 until res.rows) {
+                        for (r in 0 until placement.rows) {
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                for (c in 0 until res.cols) {
-                                    val idx = r * res.cols + c
-                                    val isBlocked = res.obstacles.getOrElse(idx) { false }
-                                    val cell = res.cells.getOrNull(idx)
+                                for (c in 0 until placement.cols) {
+                                    val idx = r * placement.cols + c
+                                    val isBlocked = placement.obstacles.getOrElse(idx) { false }
+                                    val cell = placement.cells.getOrNull(idx)
                                     val comp = eval.spawnCompetition.getOrElse(idx) { 0 }
                                     val isSpawn = cell == null && !isBlocked && comp > 0
                                     GardenGridCell(
@@ -480,6 +602,7 @@ internal fun StockTabContent(
     inventory: Map<String, Int>,
     details: Map<String, FlowerDetailEntry>,
     onUpdateInventory: (FlowerFamilyId, FlowerColorId, Int) -> Unit,
+    onImportScanJson: (String) -> Unit,
     onOpenRecipeInPlanner: (FlowerRecipe) -> Unit,
 ) {
     val recommendations = remember(inventory) {
@@ -490,12 +613,21 @@ internal fun StockTabContent(
             .groupBy { it.second }
             .toSortedMap()
     }
+    var showImportDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            MaaOutlinedButton(
+                onClick = { showImportDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.flower_workbench_scan_import_action))
+            }
+        }
         item {
             SectionCard(title = stringResource(R.string.flower_workbench_recommend_title)) {
                 if (recommendations.isEmpty()) {
@@ -614,6 +746,57 @@ internal fun StockTabContent(
             }
         }
     }
+
+    if (showImportDialog) {
+        FlowerScanImportDialog(
+            onDismiss = { showImportDialog = false },
+            onConfirm = { raw ->
+                showImportDialog = false
+                onImportScanJson(raw)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun FlowerScanImportDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var payload by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.flower_workbench_scan_import_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.flower_workbench_scan_import_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { payload = it },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(payload) },
+                enabled = payload.isNotBlank(),
+            ) {
+                Text(stringResource(R.string.flower_workbench_scan_import_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.flower_workbench_scan_import_cancel))
+            }
+        },
+    )
 }
 
 @Composable

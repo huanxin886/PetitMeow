@@ -1,9 +1,12 @@
 package com.aliothmoon.maafw.flower
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -91,24 +94,58 @@ object FlowerBoardAndJournal {
         val next: FlowerInventory,
         val matched: Int,
         val capped: List<String>,
+        val seen: List<String> = emptyList(),
     )
 
-    /** 合并 C++ Agent 背包扫描结果（键为语言无关的标准中文图标名） */
+    /** 合并 C++ Agent 背包扫描结果（键为语言无关的标准中文图标名，同步记录已读到的花朵键供 #1590 自动标为已收集）。 */
     fun mergeFlowerScan(inventory: FlowerInventory, counts: Map<String, Int>): MergeScanResult {
         val next = LinkedHashMap(inventory)
         val capped = ArrayList<String>()
-        var matched = 0
+        val seen = ArrayList<String>()
         for (family in FlowerCatalog.FAMILIES) {
             for ((color, _) in FlowerCatalog.getFamilyColorTiers(family)) {
                 val name = FlowerCatalog.getFlowerIconName(family, color)
                 val qty = counts[name] ?: continue
                 if (qty <= 0) continue
-                next[FlowerCatalog.flowerKey(family, color)] = clampQty(qty)
+                val key = FlowerCatalog.flowerKey(family, color)
+                next[key] = clampQty(qty)
+                seen.add(key)
                 if (qty > MAX_FLOWER_STOCK) capped.add("$name ×$qty")
-                matched++
             }
         }
-        return MergeScanResult(next, matched, capped)
+        return MergeScanResult(next = next, matched = seen.size, capped = capped, seen = seen)
+    }
+
+    /**
+     * PR #1590：手头有的花一定收集过，把扫描读到的花加进已收集集合；没有新增时原样返回原集合实例，避免无意义写盘。
+     */
+    fun collectFlowers(owned: Set<String>, keys: Collection<String>): Set<String> {
+        if (keys.isEmpty() || keys.all { it in owned }) return owned
+        val merged = LinkedHashSet<String>(owned.size + keys.size)
+        merged.addAll(owned)
+        merged.addAll(keys)
+        return merged
+    }
+
+    /**
+     * 解析花朵背包扫描 JSON 载荷（支持 `{"白雏菊": 5, ...}` 或 `{"counts": {"白雏菊": 5}}` 两种格式），
+     * 非法 JSON 或负值条目自动忽略（fail-closed 返回空映射）。
+     */
+    fun parseFlowerScanPayload(rawJson: String): Map<String, Int> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyMap()
+        val root = runCatching { AppJson.Lenient.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+            ?: return emptyMap()
+        val countsObj = (root["counts"] as? JsonObject) ?: root
+        val parsed = LinkedHashMap<String, Int>()
+        for ((name, el) in countsObj) {
+            val cleanName = name.trim()
+            val qty = (el as? JsonPrimitive)?.intOrNull ?: continue
+            if (cleanName.isNotEmpty() && qty > 0) {
+                parsed[cleanName] = qty
+            }
+        }
+        return parsed
     }
 
     private fun hasParents(recipe: FlowerRecipe, a: Int, b: Int): Boolean =
@@ -364,6 +401,78 @@ object FlowerBoardAndJournal {
 
     fun exceedsPlacementLimit(rows: Int, cols: Int): Boolean =
         rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE
+
+    /**
+     * PR #1638：排除不限空间阵型的外围空行列后判断自动摆放与展示尺寸。
+     * 仅在不限空间 + 开放草地 + 无障碍且实际花株外接框 <= 15×15 时裁剪，
+     * 窄阵至少保留到 [CUSTOM_GARDEN_MIN_SIZE] 且绝不扩大原阵。
+     */
+    fun flowerPlacementLayout(
+        spaceMode: SpaceMode,
+        layout: SolveMultiRecipeResult,
+    ): FlowerPlacementLayout {
+        val rows = layout.rows
+        val cols = layout.cols
+        val cells = layout.cells
+        val obstacles = layout.obstacles
+        val boundaryMode = layout.boundaryMode
+        val passthrough = FlowerPlacementLayout(
+            rows = rows,
+            cols = cols,
+            cells = cells,
+            obstacles = obstacles,
+            boundaryMode = boundaryMode,
+            originalRows = rows,
+            originalCols = cols,
+        )
+        if (!exceedsPlacementLimit(rows, cols) ||
+            spaceMode != SpaceMode.UNBOUNDED ||
+            cells.size != rows * cols ||
+            obstacles.size != cells.size
+        ) {
+            return passthrough
+        }
+
+        var top = rows
+        var left = cols
+        var bottom = -1
+        var right = -1
+        var obstacleCount = 0
+        for (i in cells.indices) {
+            if (obstacles[i]) obstacleCount++
+            if (cells[i] == null) continue
+            val r = i / cols
+            val c = i % cols
+            top = min(top, r)
+            bottom = max(bottom, r)
+            left = min(left, c)
+            right = max(right, c)
+        }
+        val boundingBoxRows = bottom - top + 1
+        val boundingBoxCols = right - left + 1
+        if (!FlowerHybrid.canTrimForPlacement(spaceMode, boundaryMode, obstacleCount, boundingBoxRows, boundingBoxCols)) {
+            return passthrough
+        }
+
+        val height = min(rows, max(CUSTOM_GARDEN_MIN_SIZE, boundingBoxRows))
+        val width = min(cols, max(CUSTOM_GARDEN_MIN_SIZE, boundingBoxCols))
+        top = min(top, rows - height)
+        left = min(left, cols - width)
+        val trimmedCells = List(height * width) { idx ->
+            val r = top + (idx / width)
+            val c = left + (idx % width)
+            cells[r * cols + c]
+        }
+        return FlowerPlacementLayout(
+            rows = height,
+            cols = width,
+            cells = trimmedCells,
+            obstacles = BooleanArray(trimmedCells.size),
+            boundaryMode = boundaryMode,
+            originalRows = rows,
+            originalCols = cols,
+        )
+    }
 
     fun placementCells(cells: List<FlowerPlantCell?>, obstacles: BooleanArray): List<String?> =
         cells.mapIndexed { idx, cell ->
