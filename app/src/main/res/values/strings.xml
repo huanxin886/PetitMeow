@@ -1057,6 +1057,8 @@
     <string name="notification_label_bot_token">Bot Token</string>
     <string name="notification_label_chat_id">Chat ID</string>
     <string name="notification_label_topic_id">Topic ID</string>
+    <string name="notification_label_admin_user_id">管理员用户 ID 白名单</string>
+    <string name="notification_placeholder_admin_user_id">群组/频道模式必填，多个用逗号分隔（发 /信息 获取）</string>
     <string name="notification_label_user_id">User ID</string>
     <string name="notification_label_access_token">Access Token</string>
     <string name="notification_label_secret">加签密钥</string>
@@ -3162,9 +3164,9 @@
     <string name="notification_remote_listener_status_running">监听状态：运行中</string>
     <string name="notification_remote_listener_status_waiting">监听状态：已开启（等待凭据或重连）</string>
     <string name="notification_remote_listener_status_off">监听状态：未开启</string>
-    <string name="notification_telegram_listener_hint">开启后使用 getUpdates 长轮询接收指令与快捷按钮，支持 /菜单、/方案、/任务流、/开始自动流 等；仅响应已填 Chat ID，未填时可先发 /信息 获取。默认关闭。</string>
+    <string name="notification_telegram_listener_hint">开启后使用 getUpdates 长轮询接收指令与快捷按钮，支持 /菜单、/方案、/任务流、/开始自动流 等；私聊兼容 Chat ID，群组/话题模式必须填写管理员用户 ID 白名单（未填默认拒绝控制指令，可先发 /信息 获取）。默认关闭。</string>
     <string name="notification_discord_listener_hint">开启后连接 Discord Gateway 接收指令与交互按钮，回复采用 Rich Embed 卡片；仅响应已填 User ID，未填时可先发 /信息 获取。默认关闭。</string>
-    <string name="notification_kook_listener_hint">开启后连接 KOOK WebSocket 接收指令与卡片按钮，回复采用 CardMessage 卡片；仅响应已填目标 ID，未填时可先发 /信息 获取。默认关闭。</string>
+    <string name="notification_kook_listener_hint">开启后连接 KOOK WebSocket 接收指令与卡片按钮，回复采用 CardMessage 卡片；私聊兼容目标 ID，频道模式必须填写管理员用户 ID 白名单（未填默认拒绝控制指令，可先发 /信息 获取）。默认关闭。</string>
 
     <!-- 内置预览稳帧与光流补帧（全局危险性设置） -->
     <string name="settings_dangerous_badge">危险设置</string>

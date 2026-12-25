@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.notification.remote
 
 import com.aliothmoon.maafw.bot.BotBridge
 import com.aliothmoon.maafw.bot.BotCapabilities
+import com.aliothmoon.maafw.bot.BotCommandRouter
 import com.aliothmoon.maafw.bot.BotPlatformIds
 import com.aliothmoon.maafw.bot.BotSessionSnapshot
 import com.aliothmoon.maafw.bot.BotSessionState
@@ -9,6 +10,7 @@ import com.aliothmoon.maafw.bot.BotTransportMode
 import com.aliothmoon.maafw.bot.BotWebSocketConnector
 import com.aliothmoon.maafw.bot.BotWebSocketSession
 import com.aliothmoon.maafw.bot.NotificationSecretStore
+import com.aliothmoon.maafw.bot.constantTimeEquals
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
@@ -74,6 +76,7 @@ class KookCommandListener(
         val botToken: String,
         val ownerTargetId: String,
         val directMessage: Boolean,
+        val adminUserId: String,
         val generation: Long,
     )
 
@@ -121,6 +124,7 @@ class KookCommandListener(
                             botToken = token,
                             ownerTargetId = settings.kookTargetId.trim(),
                             directMessage = settings.kookDirectMessage.toPrefBoolean(),
+                            adminUserId = settings.kookAdminUserId.trim(),
                             generation = gen,
                         )
                     }
@@ -274,7 +278,13 @@ class KookCommandListener(
                 SIGNAL_EVENT -> {
                     val data = root["d"] as? JsonObject ?: return@awaitWebSocketSession
                     sessionScope.launch {
-                        handleEventPayload(data, config.botToken, config.ownerTargetId, config.directMessage)
+                        handleEventPayload(
+                            data = data,
+                            botToken = config.botToken,
+                            ownerTargetId = config.ownerTargetId,
+                            directMessage = config.directMessage,
+                            adminUserId = config.adminUserId,
+                        )
                     }
                 }
             }
@@ -309,36 +319,61 @@ class KookCommandListener(
         return ListenerStepOutcome.RETRY_WITH_BACKOFF
     }
 
-    /** 单条 KOOK 事件载荷分发入口（文本/KMarkdown 与 `message_btn_click` 按钮点击，纯协程可离线单测）。 */
+    /**
+     * 单条 KOOK 事件载荷分发入口（文本/KMarkdown 与 `message_btn_click` 按钮点击，纯协程可离线单测）。
+     *
+     * 安全红线（P1-08）：
+     * - 文本与按钮事件始终以真实用户 ID（`author_id` / `user_id`）作为 `senderId`，绝不回退为频道 `target_id`；
+     * - 按钮回调显式解析 `body.user_info.bot`（及 `extra.author.bot` 兜底），拒绝其他机器人触发；
+     * - 频道模式未配置 `adminUserId` 白名单时默认 Fail-Closed 拒绝控制指令（仅保留 `/info` 返回自身用户 ID 引导绑定）。
+     */
     suspend fun handleEventPayload(
         data: JsonObject,
         botToken: String,
         ownerTargetId: String,
         directMessage: Boolean,
+        adminUserId: String = "",
     ): RemoteCommandReply? {
         val type = data["type"]?.jsonPrimitive?.intOrNull ?: return null
         val channelType = data["channel_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val isPerson = channelType.equals("PERSON", ignoreCase = true)
+        val trimmedOwnerTarget = ownerTargetId.trim()
+        val effectiveOwnerId = resolveEffectiveAdminIds(trimmedOwnerTarget, directMessage, adminUserId)
 
         if (type == MSG_TYPE_SYSTEM) {
             val extra = data["extra"] as? JsonObject ?: return null
             if (extra["type"]?.jsonPrimitive?.contentOrNull != "message_btn_click") return null
             val body = extra["body"] as? JsonObject ?: return null
             val value = body["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val userId = body["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val userId = body["user_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val msgId = body["msg_id"]?.jsonPrimitive?.contentOrNull
                 ?: data["msg_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val targetId = body["target_id"]?.jsonPrimitive?.contentOrNull
-                ?: data["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (value.isBlank() || userId.isEmpty()) return null
-            val effectiveSender = if (directMessage || isPerson) userId else targetId
+            val targetId = (
+                body["target_id"]?.jsonPrimitive?.contentOrNull
+                    ?: data["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                ).trim()
+            val isBot = (body["user_info"] as? JsonObject)?.get("bot")?.jsonPrimitive?.booleanOrNull == true ||
+                (extra["author"] as? JsonObject)?.get("bot")?.jsonPrimitive?.booleanOrNull == true
+            if (value.isBlank() || userId.isEmpty() || isBot) return null
+            if (!isPerson && !directMessage && trimmedOwnerTarget.isNotEmpty() && targetId.isNotEmpty() &&
+                !constantTimeEquals(trimmedOwnerTarget, targetId)
+            ) {
+                return null
+            }
+            if (!directMessage && effectiveOwnerId.isEmpty() &&
+                BotCommandRouter.parseCommand(value).token in BotCommandRouter.PRIVILEGED_COMMANDS
+            ) {
+                Timber.w(
+                    "KookCommandListener: channel mode has no kookAdminUserId configured; denying button command (fail-closed)",
+                )
+            }
             val reply = engine.handle(
                 RemoteCommandRequest(
                     messageId = "kook_btn_${msgId}_$value",
-                    senderId = effectiveSender,
-                    ownerId = ownerTargetId,
+                    senderId = userId,
+                    ownerId = effectiveOwnerId,
                     rawContent = value,
-                    isBotSender = false,
+                    isBotSender = isBot,
                     channelOnline = true,
                     platformId = BotPlatformIds.KOOK,
                 ),
@@ -348,27 +383,43 @@ class KookCommandListener(
                 _statusFlow.update { it.copy(receivedCommands = total) }
             }
             val replyDirect = directMessage || isPerson
-            val replyTarget = if (replyDirect) userId else targetId.ifBlank { ownerTargetId }
-            sendReply(botToken, replyTarget, replyDirect, reply)
+            val replyTarget = if (replyDirect) userId else targetId.ifBlank { trimmedOwnerTarget }
+            if (replyTarget.isNotEmpty()) {
+                sendReply(botToken, replyTarget, replyDirect, reply)
+            }
             return reply
         }
 
         if (type != MSG_TYPE_TEXT && type != MSG_TYPE_KMARKDOWN) return null
-        val msgId = data["msg_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val authorId = data["author_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val targetId = data["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val msgId = data["msg_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val authorId = data["author_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val targetId = data["target_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val content = data["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val isBot = data["extra"]?.jsonObject?.get("author")?.jsonObject?.get("bot")
-            ?.jsonPrimitive?.booleanOrNull == true
-        if (msgId.isEmpty() || authorId.isEmpty() || content.isBlank()) return null
+        val isBot = ((data["extra"] as? JsonObject)?.get("author") as? JsonObject)
+            ?.get("bot")?.jsonPrimitive?.booleanOrNull == true
+        if (msgId.isEmpty() || authorId.isEmpty() || content.isBlank() || isBot) return null
+        if (!isPerson && !directMessage && trimmedOwnerTarget.isNotEmpty() && targetId.isNotEmpty() &&
+            !constantTimeEquals(trimmedOwnerTarget, targetId)
+        ) {
+            return null
+        }
 
         val replyDirect = directMessage || isPerson
-        val effectiveSender = if (replyDirect) authorId else targetId
+        if (!directMessage && effectiveOwnerId.isEmpty()) {
+            if (!isPerson && !BotCommandRouter.isRecognizedCommand(content)) {
+                return null
+            }
+            if (BotCommandRouter.parseCommand(content).token in BotCommandRouter.PRIVILEGED_COMMANDS) {
+                Timber.w(
+                    "KookCommandListener: channel mode has no kookAdminUserId configured; denying command (fail-closed)",
+                )
+            }
+        }
         val reply = engine.handle(
             RemoteCommandRequest(
                 messageId = "kook_msg_$msgId",
-                senderId = effectiveSender,
-                ownerId = ownerTargetId,
+                senderId = authorId,
+                ownerId = effectiveOwnerId,
                 rawContent = content,
                 isBotSender = isBot,
                 channelOnline = true,
@@ -379,8 +430,10 @@ class KookCommandListener(
             val total = commandCounter.incrementAndGet()
             _statusFlow.update { it.copy(receivedCommands = total) }
         }
-        val replyTarget = if (replyDirect) authorId else targetId
-        sendReply(botToken, replyTarget, replyDirect, reply)
+        val replyTarget = if (replyDirect) authorId else targetId.ifBlank { trimmedOwnerTarget }
+        if (replyTarget.isNotEmpty()) {
+            sendReply(botToken, replyTarget, replyDirect, reply)
+        }
         return reply
     }
 
@@ -455,6 +508,23 @@ class KookCommandListener(
         fun shouldListen(settings: NotificationSettings, hasStoredToken: Boolean = false): Boolean =
             settings.kookCommandListenerEnabled.toPrefBoolean() &&
                 (hasStoredToken || settings.kookBotToken.isNotBlank())
+
+        /**
+         * 解析 KOOK 有效管理员用户 ID 白名单：
+         * - 显式配置了 `kookAdminUserId` 时优先使用；
+         * - 未配置时仅在私聊模式（`directMessage == true`）下向后兼容沿用 `ownerTargetId`（此时其本身是用户 ID）；
+         * - 频道模式未配置 `kookAdminUserId` 一律返回空串（Fail-Closed），绝不把频道 ID 当管理员。
+         */
+        internal fun resolveEffectiveAdminIds(
+            ownerTargetId: String,
+            directMessage: Boolean,
+            adminUserId: String,
+        ): String {
+            if (BotCommandRouter.parseOwnerAllowlist(adminUserId).isNotEmpty()) {
+                return adminUserId.trim()
+            }
+            return if (directMessage) ownerTargetId.trim() else ""
+        }
 
         private fun authHeaders(botToken: String): Map<String, String> = mapOf(
             "Authorization" to "Bot $botToken",

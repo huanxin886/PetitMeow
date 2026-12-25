@@ -1061,6 +1061,8 @@
     <string name="notification_label_bot_token">Bot Token</string>
     <string name="notification_label_chat_id">Chat ID</string>
     <string name="notification_label_topic_id">Topic ID</string>
+    <string name="notification_label_admin_user_id">Admin User ID Allowlist</string>
+    <string name="notification_placeholder_admin_user_id">Required for group/channel mode, comma-separated (send /info to inspect)</string>
     <string name="notification_label_user_id">User ID</string>
     <string name="notification_label_access_token">Access Token</string>
     <string name="notification_label_secret">Signing secret</string>
@@ -3176,9 +3178,9 @@
     <string name="notification_remote_listener_status_running">Listener status: Running</string>
     <string name="notification_remote_listener_status_waiting">Listener status: Enabled (waiting for credentials or reconnect)</string>
     <string name="notification_remote_listener_status_off">Listener status: Off</string>
-    <string name="notification_telegram_listener_hint">Uses getUpdates long-polling for commands &amp; inline buttons (/menu, /profiles, /flow, /start, etc.). Restricted to the configured Chat ID (send /info to inspect ID). Off by default.</string>
+    <string name="notification_telegram_listener_hint">Uses getUpdates long-polling for commands &amp; inline buttons (/menu, /profiles, /flow, /start, etc.). Direct chat falls back to Chat ID; group/forum mode requires the Admin User ID Allowlist (fail-closed if unset; send /info to inspect ID). Off by default.</string>
     <string name="notification_discord_listener_hint">Connects to Discord Gateway for commands &amp; ActionRow buttons with Rich Embed replies. Restricted to the configured User ID (send /info to inspect ID). Off by default.</string>
-    <string name="notification_kook_listener_hint">Connects to KOOK WebSocket for commands &amp; CardMessage buttons. Restricted to the configured Target ID (send /info to inspect ID). Off by default.</string>
+    <string name="notification_kook_listener_hint">Connects to KOOK WebSocket for commands &amp; CardMessage buttons. Direct message falls back to Target ID; channel mode requires the Admin User ID Allowlist (fail-closed if unset; send /info to inspect ID). Off by default.</string>
 
     <!-- Built-in preview frame pacing and optical-flow interpolation (Global Dangerous Setting) -->
     <string name="settings_dangerous_badge">Dangerous</string>

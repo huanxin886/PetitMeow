@@ -125,13 +125,14 @@ class BotCommandRouter(
 
         val parsed = parseCommand(request.rawContent)
         val ownerId = request.ownerId.trim()
+        val hasConfiguredOwner = parseOwnerAllowlist(ownerId).isNotEmpty()
         val isBoundOwner = isAuthorizedSender(ownerId, senderId)
         val labels = renderText?.let(BotCommandLabels::resolve) ?: BotCommandLabels()
 
         // /info (/信息) 开放绑定引导，仅返回发送者自身 ID，绝不向未授权账号泄露任何运行状态
         if (parsed.token in INFO_COMMANDS) {
             val bindingState = when {
-                ownerId.isEmpty() -> BotInfoSnapshot.BindingState.NOT_CONFIGURED
+                !hasConfiguredOwner -> BotInfoSnapshot.BindingState.NOT_CONFIGURED
                 isBoundOwner -> BotInfoSnapshot.BindingState.BOUND_MATCHED
                 else -> BotInfoSnapshot.BindingState.UNAUTHORIZED
             }
@@ -159,7 +160,7 @@ class BotCommandRouter(
         }
 
         // 未绑定管理员 ID 时，任何消息均礼貌提醒查看绑定帮助并附 /info 按钮，严禁泄露内部状态
-        if (ownerId.isEmpty()) {
+        if (!hasConfiguredOwner) {
             val rendered = BotCommandFormatter.formatAccessDeniedReply(notConfigured = true, labels = labels)
             return replied(
                 outcome = BotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED,
@@ -694,9 +695,34 @@ class BotCommandRouter(
             return tokens.map { it.toIntOrNull() ?: return null }
         }
 
-        /** 统一委托 [constantTimeEquals] 执行管理员身份恒定时间校验。 */
-        fun isAuthorizedSender(ownerId: String, senderId: String): Boolean =
-            constantTimeEquals(ownerId, senderId)
+        /**
+         * 解析管理员白名单（支持单个 ID，或以逗号/分号分隔的多个管理员用户 ID）。
+         */
+        fun parseOwnerAllowlist(rawOwnerIds: String): List<String> =
+            rawOwnerIds.split(',', '\uFF0C', ';', '\uFF1B')
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+
+        /** 统一委托 [constantTimeEquals] 执行管理员身份恒定时间校验（全量遍历白名单无短路）。 */
+        fun isAuthorizedSender(ownerId: String, senderId: String): Boolean {
+            val trimmedSender = senderId.trim()
+            if (trimmedSender.isEmpty()) return false
+            val allowlist = parseOwnerAllowlist(ownerId)
+            if (allowlist.isEmpty()) return false
+            var matched = false
+            for (candidate in allowlist) {
+                if (constantTimeEquals(candidate, trimmedSender)) {
+                    matched = true
+                }
+            }
+            return matched
+        }
+
+        /** 判断原始文本是否为已识别指令（含 /info 与受保护指令，用于群聊/频道未配置白名单时过滤闲聊）。 */
+        fun isRecognizedCommand(rawContent: String): Boolean {
+            val token = parseCommand(rawContent).token
+            return token in INFO_COMMANDS || token in PRIVILEGED_COMMANDS
+        }
 
         /** 清洗文本（含全角空格与全角斜杠归一化）、剥离残留提及前缀并提取首个指令词。 */
         fun extractCommandToken(rawContent: String): String = parseCommand(rawContent).token

@@ -74,11 +74,15 @@ data class NotificationSettings(
     @PrefKey(default = "") val telegramBotToken: String = "",
     @PrefKey(default = "") val telegramChatId: String = "",
     @PrefKey(default = "") val telegramTopicId: String = "",
+    /** Telegram 群组/Forum 远控管理员用户 ID 白名单（逗号分隔）；群组/Forum 未配置时默认 Fail-Closed，私聊留空兼容沿用 telegramChatId */
+    @PrefKey(default = "") val telegramAdminUserId: String = "",
     @PrefKey(default = "") val dingTalkAccessToken: String = "",
     @PrefKey(default = "") val dingTalkSecret: String = "",
     @PrefKey(default = "") val kookBotToken: String = "",
     @PrefKey(default = "") val kookTargetId: String = "",
     @PrefKey(default = "false") val kookDirectMessage: String = "false",
+    /** KOOK 远控管理员用户 ID 白名单（逗号分隔）；频道模式未配置时默认 Fail-Closed，私聊模式留空兼容沿用 kookTargetId */
+    @PrefKey(default = "") val kookAdminUserId: String = "",
     @PrefKey(default = "") val qmsgServer: String = "",
     @PrefKey(default = "") val qmsgKey: String = "",
     @PrefKey(default = "") val qmsgUser: String = "",

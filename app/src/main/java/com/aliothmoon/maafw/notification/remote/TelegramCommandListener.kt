@@ -2,11 +2,14 @@ package com.aliothmoon.maafw.notification.remote
 
 import com.aliothmoon.maafw.bot.BotBridge
 import com.aliothmoon.maafw.bot.BotCapabilities
+import com.aliothmoon.maafw.bot.BotCommandOutcome
+import com.aliothmoon.maafw.bot.BotCommandRouter
 import com.aliothmoon.maafw.bot.BotPlatformIds
 import com.aliothmoon.maafw.bot.BotSessionSnapshot
 import com.aliothmoon.maafw.bot.BotSessionState
 import com.aliothmoon.maafw.bot.BotTransportMode
 import com.aliothmoon.maafw.bot.NotificationSecretStore
+import com.aliothmoon.maafw.bot.constantTimeEquals
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
@@ -68,6 +71,7 @@ class TelegramCommandListener(
         val botToken: String,
         val ownerChatId: String,
         val topicId: String?,
+        val adminUserId: String,
         val generation: Long,
         var nextOffset: Long = 0L,
     )
@@ -115,6 +119,7 @@ class TelegramCommandListener(
                             botToken = token,
                             ownerChatId = settings.telegramChatId.trim(),
                             topicId = settings.telegramTopicId.trim().takeIf(String::isNotEmpty),
+                            adminUserId = settings.telegramAdminUserId.trim(),
                             generation = gen,
                         )
                     }
@@ -285,63 +290,142 @@ class TelegramCommandListener(
                 botToken = config.botToken,
                 ownerChatId = config.ownerChatId,
                 topicId = config.topicId,
+                adminUserId = config.adminUserId,
             )
         }
         return ListenerStepOutcome.CONTINUE_IMMEDIATELY
     }
 
-    /** 单条 Update 处理入口（纯协程可离线单测）。 */
+    /**
+     * 单条 Update 处理入口（纯协程可离线单测）。
+     *
+     * 安全红线（P1-09）：
+     * - 文本与按钮回调始终以真实发送者 `from.id` 鉴权，绝不把群组 `chat.id` 当作 `senderId`；
+     * - 私聊场景保持向后兼容（未填 `adminUserId` 时沿用正数私聊 `ownerChatId`），
+     *   群组 / Supergroup / Forum 必须校验 `adminUserId` 白名单，未配置时默认 Fail-Closed；
+     * - `answerCallbackQuery` 严格后移至参数判空与管理员鉴权通过之后调用，未授权绝不响应。
+     */
     suspend fun processUpdate(
         update: JsonObject,
         botToken: String,
         ownerChatId: String,
         topicId: String? = null,
+        adminUserId: String = "",
     ): RemoteCommandReply? {
+        val trimmedOwnerChat = ownerChatId.trim()
         val callback = update["callback_query"] as? JsonObject
         if (callback != null) {
-            val callbackId = callback["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val callbackId = callback["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val data = callback["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val msg = callback["message"] as? JsonObject
-            val chatId = msg?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
-                ?: callback["from"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val isBot = callback["from"]?.jsonObject?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
-            if (callbackId.isNotEmpty()) {
-                answerCallbackQuery(botToken, callbackId)
+            val chatObj = msg?.get("chat") as? JsonObject
+            val chatId = chatObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val fromObj = callback["from"] as? JsonObject
+            val fromUserId = fromObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val isBot = fromObj?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
+            val hasThreadId = msg?.get("message_thread_id") != null ||
+                msg?.get("is_topic_message")?.jsonPrimitive?.booleanOrNull == true
+            if (callbackId.isEmpty() || chatId.isEmpty() || fromUserId.isEmpty() || data.isBlank() || isBot) {
+                return null
             }
-            if (chatId.isEmpty() || data.isBlank()) return null
+
+            val isPrivateChat = isPrivateChatContext(
+                chatObj = chatObj,
+                chatId = chatId,
+                fromUserId = fromUserId,
+                ownerChatId = trimmedOwnerChat,
+                topicId = topicId,
+                hasThreadId = hasThreadId,
+            )
+            if (!isPrivateChat && trimmedOwnerChat.isNotEmpty() && !constantTimeEquals(trimmedOwnerChat, chatId)) {
+                return null
+            }
+            val effectiveOwnerId = resolveEffectiveAdminIds(
+                ownerChatId = trimmedOwnerChat,
+                adminUserId = adminUserId,
+                isPrivateChat = isPrivateChat,
+                topicId = topicId,
+            )
+            if (!isPrivateChat && effectiveOwnerId.isEmpty() &&
+                BotCommandRouter.parseCommand(data).token in BotCommandRouter.PRIVILEGED_COMMANDS
+            ) {
+                Timber.w(
+                    "TelegramCommandListener: group/forum callback requires telegramAdminUserId whitelist; denying (fail-closed)",
+                )
+            }
             val reply = engine.handle(
                 RemoteCommandRequest(
                     messageId = "tg_cb_$callbackId",
-                    senderId = chatId,
-                    ownerId = ownerChatId,
+                    senderId = fromUserId,
+                    ownerId = effectiveOwnerId,
                     rawContent = data,
                     isBotSender = isBot,
                     channelOnline = true,
                     platformId = BotPlatformIds.TELEGRAM,
                 ),
             ) ?: return null
+
+            val isAuthorizedCallback = BotCommandRouter.isAuthorizedSender(effectiveOwnerId, fromUserId) &&
+                reply.outcome != BotCommandOutcome.REPLIED_DENIED_UNAUTHORIZED &&
+                reply.outcome != BotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED
+            if (isAuthorizedCallback) {
+                answerCallbackQuery(botToken, callbackId)
+            }
             if (reply.outcome.countsAsHandledCommand) {
                 val total = commandCounter.incrementAndGet()
                 _statusFlow.update { it.copy(receivedCommands = total) }
             }
-            sendHtmlReply(botToken, chatId, topicId, reply)
+            sendHtmlReply(botToken, chatId, if (isPrivateChat) null else topicId, reply)
             return reply
         }
 
         val message = update["message"] as? JsonObject ?: return null
         val text = message["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (text.isBlank()) return null
-        val messageId = message["message_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val chatId = message["chat"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val isBot = message["from"]?.jsonObject?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
-        if (messageId.isEmpty() || chatId.isEmpty()) return null
+        val messageId = message["message_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val chatObj = message["chat"] as? JsonObject
+        val chatId = chatObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val fromObj = message["from"] as? JsonObject
+        val fromUserId = fromObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val isBot = fromObj?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true
+        val hasThreadId = message["message_thread_id"] != null ||
+            message["is_topic_message"]?.jsonPrimitive?.booleanOrNull == true
+        if (messageId.isEmpty() || chatId.isEmpty() || fromUserId.isEmpty() || isBot) return null
+
+        val isPrivateChat = isPrivateChatContext(
+            chatObj = chatObj,
+            chatId = chatId,
+            fromUserId = fromUserId,
+            ownerChatId = trimmedOwnerChat,
+            topicId = topicId,
+            hasThreadId = hasThreadId,
+        )
+        if (!isPrivateChat && trimmedOwnerChat.isNotEmpty() && !constantTimeEquals(trimmedOwnerChat, chatId)) {
+            return null
+        }
 
         val normalizedText = stripBotMention(text)
+        val effectiveOwnerId = resolveEffectiveAdminIds(
+            ownerChatId = trimmedOwnerChat,
+            adminUserId = adminUserId,
+            isPrivateChat = isPrivateChat,
+            topicId = topicId,
+        )
+        if (!isPrivateChat && effectiveOwnerId.isEmpty()) {
+            if (!BotCommandRouter.isRecognizedCommand(normalizedText)) {
+                return null
+            }
+            if (BotCommandRouter.parseCommand(normalizedText).token in BotCommandRouter.PRIVILEGED_COMMANDS) {
+                Timber.w(
+                    "TelegramCommandListener: group/forum command requires telegramAdminUserId whitelist; denying (fail-closed)",
+                )
+            }
+        }
         val reply = engine.handle(
             RemoteCommandRequest(
                 messageId = "tg_msg_${chatId}_$messageId",
-                senderId = chatId,
-                ownerId = ownerChatId,
+                senderId = fromUserId,
+                ownerId = effectiveOwnerId,
                 rawContent = normalizedText,
                 isBotSender = isBot,
                 channelOnline = true,
@@ -352,7 +436,7 @@ class TelegramCommandListener(
             val total = commandCounter.incrementAndGet()
             _statusFlow.update { it.copy(receivedCommands = total) }
         }
-        sendHtmlReply(botToken, chatId, topicId, reply)
+        sendHtmlReply(botToken, chatId, if (isPrivateChat) null else topicId, reply)
         return reply
     }
 
@@ -417,6 +501,52 @@ class TelegramCommandListener(
 
         internal fun stripBotMention(raw: String): String =
             raw.trim().replace(BOT_MENTION_RE, "$1")
+
+        internal fun isGroupChatId(chatId: String): Boolean =
+            chatId.trim().startsWith("-")
+
+        internal fun isPrivateChatContext(
+            chatObj: JsonObject?,
+            chatId: String,
+            fromUserId: String,
+            ownerChatId: String,
+            topicId: String?,
+            hasThreadId: Boolean,
+        ): Boolean {
+            val chatType = chatObj?.get("type")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (chatType.isNotEmpty()) {
+                return chatType.equals("private", ignoreCase = true) && !isGroupChatId(chatId) && !hasThreadId
+            }
+            // 未携带 chat.type 时保守判定：仅正数 chatId == fromUserId 且非 Forum 话题才视为私聊
+            return !isGroupChatId(chatId) &&
+                !isGroupChatId(ownerChatId) &&
+                topicId.isNullOrBlank() &&
+                !hasThreadId &&
+                constantTimeEquals(chatId, fromUserId)
+        }
+
+        /**
+         * 解析 Telegram 有效管理员用户 ID 白名单：
+         * - 显式配置了 `telegramAdminUserId` 时始终优先使用；
+         * - 私聊场景且 `ownerChatId` 为正数非 Forum 群 ID 时，向后兼容沿用 `ownerChatId`；
+         * - 群组 / Supergroup / Forum 未配置 `telegramAdminUserId` 时返回空串（Fail-Closed）。
+         */
+        internal fun resolveEffectiveAdminIds(
+            ownerChatId: String,
+            adminUserId: String,
+            isPrivateChat: Boolean,
+            topicId: String?,
+        ): String {
+            if (BotCommandRouter.parseOwnerAllowlist(adminUserId).isNotEmpty()) {
+                return adminUserId.trim()
+            }
+            val trimmedChat = ownerChatId.trim()
+            return if (isPrivateChat && trimmedChat.isNotEmpty() && !isGroupChatId(trimmedChat) && topicId.isNullOrBlank()) {
+                trimmedChat
+            } else {
+                ""
+            }
+        }
 
         fun buildSetMyCommandsJson(): String = buildJsonObject {
             putJsonArray("commands") {

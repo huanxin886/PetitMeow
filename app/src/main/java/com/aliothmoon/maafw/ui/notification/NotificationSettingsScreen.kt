@@ -439,6 +439,12 @@ private fun ProviderConfig(
                 placeholder = stringResource(R.string.notification_placeholder_optional),
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(telegramTopicId = v) }) },
             )
+            Field(
+                value = settings.telegramAdminUserId,
+                label = stringResource(R.string.notification_label_admin_user_id),
+                placeholder = stringResource(R.string.notification_placeholder_admin_user_id),
+                onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(telegramAdminUserId = v) }) },
+            )
             RemoteListenerSwitchBlock(
                 checked = settings.telegramCommandListenerEnabled.toPrefBoolean(),
                 running = state.telegramListenerRunning,
@@ -502,6 +508,12 @@ private fun ProviderConfig(
                 label = stringResource(R.string.notification_kook_direct_message),
                 checked = settings.kookDirectMessage.toPrefBoolean(),
                 onCheckedChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(kookDirectMessage = v.toString()) }) },
+            )
+            Field(
+                value = settings.kookAdminUserId,
+                label = stringResource(R.string.notification_label_admin_user_id),
+                placeholder = stringResource(R.string.notification_placeholder_admin_user_id),
+                onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(kookAdminUserId = v) }) },
             )
             RemoteListenerSwitchBlock(
                 checked = settings.kookCommandListenerEnabled.toPrefBoolean(),

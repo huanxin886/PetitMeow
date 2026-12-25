@@ -1040,6 +1040,8 @@
     <string name="notification_label_bot_token">Bot Token</string>
     <string name="notification_label_chat_id">Chat ID</string>
     <string name="notification_label_topic_id">Topic ID</string>
+    <string name="notification_label_admin_user_id">管理員用戶 ID 白名單</string>
+    <string name="notification_placeholder_admin_user_id">群組/頻道模式必填，多個以逗號分隔（發 /資訊 獲取）</string>
     <string name="notification_label_user_id">User ID</string>
     <string name="notification_label_access_token">Access Token</string>
     <string name="notification_label_secret">加签密鑰</string>
@@ -3117,9 +3119,9 @@
     <string name="notification_remote_listener_status_running">監聽狀態：運行中</string>
     <string name="notification_remote_listener_status_waiting">監聽狀態：已開啟（等待憑據或重連）</string>
     <string name="notification_remote_listener_status_off">監聽狀態：未開啟</string>
-    <string name="notification_telegram_listener_hint">開啟后使用 getUpdates 長輪詢接收指令與快捷按鈕，支持 /選單、/方案、/任務流、/開始自動流 等；僅響應已填 Chat ID，未填時可先发 /資訊 获取。預設關閉。</string>
+    <string name="notification_telegram_listener_hint">開啟后使用 getUpdates 長輪詢接收指令與快捷按鈕，支持 /選單、/方案、/任務流、/開始自動流 等；私聊相容 Chat ID，群組/話題模式必須填寫管理員用戶 ID 白名單（未填預設拒絕控制指令，可先发 /資訊 获取）。預設關閉。</string>
     <string name="notification_discord_listener_hint">開啟后連線 Discord Gateway 接收指令與交互按鈕，回复採用 Rich Embed 卡片；僅響應已填 User ID，未填時可先发 /資訊 获取。預設關閉。</string>
-    <string name="notification_kook_listener_hint">開啟后連線 KOOK WebSocket 接收指令與卡片按鈕，回复採用 CardMessage 卡片；僅響應已填目标 ID，未填時可先发 /資訊 获取。預設關閉。</string>
+    <string name="notification_kook_listener_hint">開啟后連線 KOOK WebSocket 接收指令與卡片按鈕，回复採用 CardMessage 卡片；私聊相容目标 ID，頻道模式必須填寫管理員用戶 ID 白名單（未填預設拒絕控制指令，可先发 /資訊 获取）。預設關閉。</string>
 
     <!-- 内置预览稳帧与光流补帧（全局危险性设置） -->
     <string name="settings_dangerous_badge">危險設定</string>
