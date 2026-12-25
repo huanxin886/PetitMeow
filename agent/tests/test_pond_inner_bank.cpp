@@ -264,6 +264,16 @@ void test_run88_pre_cast_shore_approach() {
           "Run88: steps straight left toward water curb (pi rad)");
     check(p_inland.step_dur_s >= 0.14 && p_inland.step_dur_s <= 0.44,
           "Run88: step duration bounded in [0.14, 0.44]s");
+    check(p_inland.step_mag >= 0.90,
+          "Run110: shore approach uses brisk 0.92 stick mag to reach curb in one shot");
+
+    // 1b. Run 109 回归：距水岸 128px 深内陆、目标 24px 时，单步时长需 >=0.55s 一步直抵石坎防二次起手红球
+    Image wm_deep_inland = make_small_water();
+    fill_rect(wm_deep_inland, 10, 35, 128, 155, 255);  // x<=512px -> 距脚 128px
+    const auto p_deep = petit::detail::plan_pond_pre_cast_shore_approach(
+        feet, left_fish, wm_deep_inland.view(), fsz, 1.0, std::numbers::pi, 56.0, 24.0);
+    check(p_deep.needs_step && p_deep.step_dur_s >= 0.55 && p_deep.step_dur_s <= 0.72,
+          "Run110: deep inland (128px -> 24px) plans one-shot >=0.55s curb approach");
 
     // 2. 角色已踩上临水白石坎（距水面 36px <= 58px）-> 0 步零开销直抛
     Image wm_curb = make_small_water();

@@ -473,8 +473,8 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                         confirmed_scene.size, ctx.mapper->scale(), water_norm,
                         /*trigger_px_720=*/42.0, /*target_px_720=*/24.0);
                     if (shore_plan.needs_step) {
-                        const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
-                        if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {
+                        const double step_dur = std::clamp(shore_plan.step_dur_s, 0.28, 0.68);
+                        if (stick.step_move(shore_plan.step_angle, shore_plan.step_mag, step_dur, /*release_after=*/true)) {
                             stepped_to_shore_retry = true;
                             last_move_angle = shore_plan.step_angle;
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.06);

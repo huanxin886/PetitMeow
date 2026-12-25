@@ -381,9 +381,10 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const bool visible_origin_geom_ok =
                     (nearby_d_720 <= hot.solid_wide_max_dist_720) && (nearby_dy_720 <= 36.0);
                 const bool zero_nudge_dy_ok = (nearby_dy_720 <= hot.solid_zero_nudge_max_dy_720);
-                // 高速游动鱼（>=25px/s）在零微调直放前同时校验预测落点距，避免在鱼尾后方放空钩浪费 9.7s 等咬超时。
+                // 真实高速游动鱼（>=55px/s，避开静态鱼单帧 YOLO 框微抖伪速度）在零微调直放前同时校验预测落点距，
+                // 避免在游离鱼尾后方放空钩浪费 9.7s 等咬超时。
                 const double zero_nudge_check_d =
-                    (valid_lead_speed && v_sp_720 >= 25.0) ? std::max(nearby_d_720, pred_d_720) : nearby_d_720;
+                    (valid_lead_speed && v_sp_720 >= 55.0) ? std::max(nearby_d_720, pred_d_720) : nearby_d_720;
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
                     nudge_edge_saturated || is_stick_pinned_at_drag_edge() ||
@@ -479,8 +480,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         const double step_frac = (edge_dist_720 > 1e-3)
                             ? std::min(nudge_gain, max_step_720 / edge_dist_720)
                             : nudge_gain;
-                        const double kx = std::clamp(active_kx(), 0.75, 1.35);
-                        const double ky = std::clamp(active_ky(), 0.60, 1.35);
+                        // 放宽实测 kx/ky 钳制区间 [0.65,2.40]/[0.55,2.40]，避免 kx=1.75–1.93 被硬压至 1.35 致收心微调过冲反复横跳。
+                        const double kx = std::clamp(active_kx(), 0.65, 2.40);
+                        const double ky = std::clamp(active_ky(), 0.55, 2.40);
                         const AntiWindupStickStep aw = compute_reticle_anti_windup_step(
                             stick_x, stick_y, edge_dx_720 * step_frac, edge_dy_720 * step_frac,
                             1.0 / kx, 1.0 / ky, max_step_720, max_stick_radius_720);
