@@ -46,6 +46,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                           : ctx.mapper->map_pt_720(1136.0, 360.0);
     std::vector<Point> extra_cancel_pts;
     bool dynamic_dry_shore_cancel = false;
+    const int orig_ax = cur_ax;
+    const int orig_ay = cur_ay;
+    std::optional<Point> feet_exact_pt_opt;
+    double feet_base_ang = 0.0;
+    double feet_delta_r_720 = 0.0;
     if (player_feet.has_value() && (res.final_bobber.x != 0 || res.final_bobber.y != 0)) {
         const double raw_dx = static_cast<double>(player_feet->x - res.final_bobber.x);
         const double raw_dy = static_cast<double>(player_feet->y - res.final_bobber.y);
@@ -262,8 +267,21 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             double base_ach = 0.0;
             const Point base_feet_pt = make_clamped_pt(
                 std::cos(base_ang), std::sin(base_ang), 360.0, base_clipped, base_ach);
-            auto try_append_extra = [&](Point pt, double min_sep_720 = 65.0) {
-                if (extra_cancel_pts.size() >= 2u) return;
+            // Run 127：多塘窄白线隔堤上 360px 满幅拉杆常跨过脚下隔堤甩入邻塘（red_ok=0 -> 3.4s 落水收竿）；
+            // 角色自身脚位 player_feet 几何上必为干地，计算精确落脚杆位作为防跨堤兜底与包络扫红基准。
+            feet_base_ang = base_ang;
+            feet_delta_r_720 = std::clamp((raw_len / s) / k_est, 45.0, max_stick_radius_720);
+            const Point feet_exact_pt{
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) +
+                                                        std::cos(base_ang) * feet_delta_r_720 * s)),
+                           drag_x0, drag_x1),
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) +
+                                                        std::sin(base_ang) * feet_delta_r_720 * s)),
+                           drag_y0, drag_y1),
+            };
+            feet_exact_pt_opt = feet_exact_pt;
+            auto try_append_extra = [&](Point pt, double min_sep_720 = 65.0, std::size_t max_slots = 2u) {
+                if (extra_cancel_pts.size() >= max_slots) return;
                 if (std::hypot(static_cast<double>(pt.x - cancel_pt.x),
                                static_cast<double>(pt.y - cancel_pt.y)) < min_sep_720 * s) {
                     return;
@@ -340,8 +358,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     };
                     try_append_extra(open_north_pt, 80.0);
                 }
+                // 追加精确脚位落点至第 3 备选槽位：前两槽正常命中零开销，窄堤跨塘 red_ok=0 时精准回落脚底干堤。
+                try_append_extra(feet_exact_pt, 48.0, 3u);
             } else {
                 cancel_pt = base_feet_pt;
+                try_append_extra(feet_exact_pt, 48.0, 2u);
                 const bool near_corner =
                     cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) ||
                     cancel_pt.y >= drag_y1 - static_cast<int>(std::lround(24.0 * s));
@@ -476,6 +497,30 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             }
             ++fallback_drag_count;
             drag_ok = drag_and_confirm_red(alt_pt);
+        }
+        // Run 127 终极防落水收竿：若前序干岸点仍未变红（k_est 误差导致刚好擦过窄堤边缘），
+        // 沿「浮漂 -> 脚底」连线做 0.65x / 1.35x 双向短距包络扫红（绝不偏离脚岸方向进入开阔水域）。
+        if (dynamic_dry_shore_cancel && drag_ok && !cancel_red_confirmed &&
+            feet_exact_pt_opt.has_value() && feet_delta_r_720 >= 45.0 && !ctx.should_stop()) {
+            const double cos_b = std::cos(feet_base_ang);
+            const double sin_b = std::sin(feet_base_ang);
+            constexpr double kBracketScales[2] = {0.65, 1.35};
+            for (const double sc : kBracketScales) {
+                if (!drag_ok || cancel_red_confirmed || ctx.should_stop()) break;
+                const double r_b = std::clamp(feet_delta_r_720 * sc, 35.0, max_stick_radius_720);
+                const Point bracket_pt{
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) + cos_b * r_b * s)),
+                               drag_x0, drag_x1),
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) + sin_b * r_b * s)),
+                               drag_y0, drag_y1),
+                };
+                if (std::hypot(static_cast<double>(bracket_pt.x - cur_ax),
+                               static_cast<double>(bracket_pt.y - cur_ay)) < 28.0 * s) {
+                    continue;
+                }
+                ++fallback_drag_count;
+                drag_ok = drag_and_confirm_red(bracket_pt);
+            }
         }
     }
 

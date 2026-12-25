@@ -2097,6 +2097,80 @@ PETIT_TEST(Run124_FarDryCancel_StopsAtNarrowDikeMidpointWithoutOvershoot) {
     EXPECT_TRUE(landed_on_dike_midpoint);
 }
 
+// Run 127 回归测试：浮漂距窄白线隔堤上的脚位仅 90px（两侧皆水域），主取消点与远距点均跨堤未变红时，
+// 必须自动回落至精确脚位/脚向短距包络点命中红球并零落水退出，杜绝 3.4s 落水收竿。
+PETIT_TEST(Run127_NarrowDikeCancel_LandsOnPlayerFeetWithoutOvershoot) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 窄白线隔堤在 x=612..668 (mx=153..167)，两侧均为水域；浮漂在 (730, 340)，脚位在 (640, 340)（仅距 90px）。
+    Image water_mask(320, 180, 1, 255);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 153; x <= 167; ++x) water_mask.ptr(x, y)[0] = 0;
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{730, 340});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 730;
+        f.cy = 340;
+        f.score = 84.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+
+    // 仅当左拉距离精准落在窄堤区间 [45..135]px（不跨堤冲入西侧邻塘）时亮出红球。
+    bool saw_narrow_dike_red = false;
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.02);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        int last_x = cast_pt.x;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") last_x = ev.x;
+        }
+        const int pull_left = cast_pt.x - last_x;
+        if (pull_left >= 45 && pull_left <= 135) {
+            saw_narrow_dike_red = true;
+            draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{730, 340}, 0.20, 0.35, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 340});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(saw_narrow_dike_red);
+}
+
 } // namespace
 
 int main() {
