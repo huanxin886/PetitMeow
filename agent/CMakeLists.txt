@@ -173,6 +173,7 @@ add_library(petit_perception STATIC
     src/perception/onnx/fish_fusion.cpp
     src/perception/onnx/model_executor.cpp
     src/perception/onnx/model_registry.cpp
+    src/perception/onnx/ort_cache.cpp
     src/perception/onnx/ort_session.cpp
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
@@ -879,7 +880,7 @@ if (PETIT_BUILD_TESTS)
     # M2 L1 感知缓存与单一真源词表单测（仅链接 petit_perception，物理验证 L1 零向上依赖）
     petit_add_host_test(test_m2_perception_cache LIBS petit_perception COST 30)
     # M2 L1 统一模型推理引擎、算子等价性、懒加载/空闲释放与 XNNPACK/CPU EP 策略单测（仅链接 petit_perception）
-    petit_add_host_test(test_m2_perception_engine LIBS petit_perception COST 60)
+    petit_add_host_test(test_m2_perception_engine LIBS petit_perception INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 60)
     # M3-A L2 统一服务与 GuardPolicy / GuardArbiter / 对话 / 弹窗断网守卫 / 手机菜单离线单测（仅链接 petit_services，物理验证零向上依赖）
     petit_add_host_test(test_m3_services LIBS petit_services COST 30)
     # M3-A L2 工具识别管理与统一进食策略服务离线单测（仅链接 petit_services，物理验证零向上依赖）

@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "perception/onnx/ort_cache.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/perception/frame_perception.hpp"
@@ -571,6 +572,8 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     EXPECT_TRUE(s1.load_result(reticle_path, 2, InferenceEp::Auto).ok());
     EXPECT_EQ(s1.active_ep(), ActiveExecutionProvider::Cpu);
     EXPECT_FALSE(s1.using_xnnpack());
+    EXPECT_FALSE(s1.loaded_from_opt_cache());
+    EXPECT_EQ(s1.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::GenerateFromRawModel));
     std::size_t ort_files = 0;
     fs::path created_cache;
     for (const auto& entry : fs::directory_iterator(cache_dir)) {
@@ -581,11 +584,16 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
         }
     }
     EXPECT_EQ(ort_files, std::size_t{1});
+    const std::string created_fname = created_cache.filename().string();
+    EXPECT_TRUE(created_fname.find(std::string(detect_ort_runtime_abi_tag())) != std::string::npos);
+    EXPECT_TRUE(created_fname.find(sanitize_ort_cache_token(detect_ort_cpu_isa_fingerprint(), 40u)) != std::string::npos);
     const auto mtime_after_s1 = fs::last_write_time(created_cache);
 
     OrtSession s2;
     EXPECT_TRUE(s2.load_result(reticle_path, 2, InferenceEp::Auto).ok());
-    // 第二次加载必须直接命中现有缓存（不重建覆写）。
+    // 第二次加载必须直接命中现有缓存（不重建覆写），并严格以 ORT_DISABLE_ALL 跳过重复图优化。
+    EXPECT_TRUE(s2.loaded_from_opt_cache());
+    EXPECT_EQ(s2.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache));
     EXPECT_EQ(fs::last_write_time(created_cache), mtime_after_s1);
     const std::vector<float> inp(3u * 96u * 96u, 0.25f);
     std::vector<float> out1, out2;
@@ -630,7 +638,7 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     }
     EXPECT_EQ(mid_cache_files, std::size_t{2});
 
-    // 破坏缓存内容 -> 必须安全回退加载原模型并覆盖写回有效缓存。
+    // 破坏缓存内容 -> 必须安全回退加载原模型（恢复 ORT_ENABLE_ALL）并覆盖写回有效缓存，后续再次加载恢复 ORT_DISABLE_ALL 命中。
     {
         std::ofstream corrupt(created_cache, std::ios::binary | std::ios::trunc);
         const char junk[] = {0x08, 0x08, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F};
@@ -638,6 +646,13 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     }
     OrtSession s3;
     EXPECT_TRUE(s3.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_FALSE(s3.loaded_from_opt_cache());
+    EXPECT_EQ(s3.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::GenerateFromRawModel));
+
+    OrtSession s4;
+    EXPECT_TRUE(s4.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s4.loaded_from_opt_cache());
+    EXPECT_EQ(s4.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache));
 
     // 8 个 S8S8 *_int8.onnx 均须保留 s8s8 标记并通过探针，且多核 Auto 下 auto_budget_aware 自动选用 S8S8（fish_det_int8 保持 640x384 #1339 INT8）。
     const std::vector<fs::path> all_s8s8 = {
@@ -796,6 +811,145 @@ PETIT_TEST(M2ModelDiagnosticsClearEmitterDrainsInFlightAndReentrancySafe) {
 
     diag.clear_emitter();
     diag.reset_rate_limiter_for_tests();
+}
+
+PETIT_TEST(M2OrtCacheKeyAbiIsaAndBoundedEviction) {
+    using namespace petit;
+    using namespace petit::perception::onnx;
+
+    // 1. 强类型加载模式与 ORT 优化级别契约：命中缓存严格 ORT_DISABLE_ALL (0)，首次生成使用 ORT_ENABLE_ALL (99)。
+    EXPECT_EQ(ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache), 0);
+    EXPECT_EQ(ort_graph_opt_level_for_mode(OrtCacheLoadMode::GenerateFromRawModel), 99);
+
+    // 2. 运行期 ABI 与 CPU ISA 探测非空，且纯函数 ISA 格式化可区分关键指令集组合。
+    EXPECT_FALSE(detect_ort_runtime_abi_tag().empty());
+    EXPECT_FALSE(detect_ort_cpu_isa_fingerprint().empty());
+
+    Arm64IsaFlags arm_base{};
+    Arm64IsaFlags arm_s8g3{};
+    arm_s8g3.asimddp = true;
+    arm_s8g3.i8mm = true;
+    arm_s8g3.asimdhp = true;
+    arm_s8g3.bf16 = true;
+    EXPECT_EQ(format_arm64_isa_fingerprint(arm_base), std::string("neon"));
+    EXPECT_EQ(format_arm64_isa_fingerprint(arm_s8g3), std::string("dp-i8mm-fp16-bf16"));
+
+    X86IsaFlags mumu_no_vnni{};
+    mumu_no_vnni.sse42 = true;
+    mumu_no_vnni.avx = true;
+    mumu_no_vnni.avx2 = true;
+    mumu_no_vnni.fma = true;
+    mumu_no_vnni.f16c = true;
+    X86IsaFlags pc_vnni = mumu_no_vnni;
+    pc_vnni.avx512f = true;
+    pc_vnni.avx512vnni = true;
+    EXPECT_EQ(format_x86_isa_fingerprint(mumu_no_vnni), std::string("avx2-fma-f16c"));
+    EXPECT_EQ(format_x86_isa_fingerprint(pc_vnni), std::string("avx512-vnni512-fma-f16c"));
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path tmp_dir = fs::temp_directory_path() / ("petit_ort_cache_unit_" + std::to_string(stamp));
+    fs::create_directories(tmp_dir);
+    struct TempCleanup {
+        fs::path dir;
+        ~TempCleanup() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } cleanup{tmp_dir};
+
+    // 3. 同模型不同 ABI / 不同 ISA 必须产出不同缓存键，防止跨架构或跨 SIMD 特征复用脏 .opt.onnx。
+    const fs::path dummy_model = tmp_dir / "beach_seg_int8.onnx";
+    {
+        std::ofstream ofs(dummy_model, std::ios::binary | std::ios::trunc);
+        const char stub[16] = {0x08, 0x08, 0x12, 0x04, 't', 'e', 's', 't', 0x28, 0x01, 0, 0, 0, 0, 0, 0};
+        ofs.write(stub, sizeof(stub));
+    }
+
+    const fs::path cache_dir = tmp_dir / "cache";
+    fs::create_directories(cache_dir);
+    const OrtCacheContext ctx_mumu{cache_dir, "x86_64", format_x86_isa_fingerprint(mumu_no_vnni)};
+    const OrtCacheContext ctx_pc{cache_dir, "x86_64", format_x86_isa_fingerprint(pc_vnni)};
+    const OrtCacheContext ctx_arm{cache_dir, "arm64-v8a", format_arm64_isa_fingerprint(arm_s8g3)};
+
+    const fs::path p_mumu = resolve_ort_opt_cache_path_with_context(
+        dummy_model, ActiveExecutionProvider::Cpu, "1.29.0", ctx_mumu);
+    const fs::path p_mumu_again = resolve_ort_opt_cache_path_with_context(
+        dummy_model, ActiveExecutionProvider::Cpu, "1.29.0", ctx_mumu);
+    const fs::path p_pc = resolve_ort_opt_cache_path_with_context(
+        dummy_model, ActiveExecutionProvider::Cpu, "1.29.0", ctx_pc);
+    const fs::path p_arm = resolve_ort_opt_cache_path_with_context(
+        dummy_model, ActiveExecutionProvider::Cpu, "1.29.0", ctx_arm);
+
+    EXPECT_FALSE(p_mumu.empty());
+    EXPECT_EQ(p_mumu, p_mumu_again);
+    EXPECT_TRUE(p_mumu.filename() != p_pc.filename());
+    EXPECT_TRUE(p_mumu.filename() != p_arm.filename());
+    EXPECT_TRUE(p_pc.filename() != p_arm.filename());
+    EXPECT_TRUE(p_mumu.filename().string().find("avx2-fma-f16c") != std::string::npos);
+    EXPECT_TRUE(p_pc.filename().string().find("avx512-vnni512-fma-f16c") != std::string::npos);
+    EXPECT_TRUE(p_arm.filename().string().find("arm64-v8a") != std::string::npos);
+    EXPECT_TRUE(p_arm.filename().string().find("dp-i8mm-fp16-bf16") != std::string::npos);
+
+    // 4. 文件数上限淘汰：5 个 .opt.onnx 设 max_files=3 时淘汰最旧 2 个，绝不碰非缓存文件，
+    //    并同步清理过期孤立 .tmp 文件、保留新鲜并发 .tmp 文件。
+    const fs::path prune_dir = tmp_dir / "prune";
+    fs::create_directories(prune_dir);
+    const auto now_ft = fs::file_time_type::clock::now();
+    auto write_sized = [&](const fs::path& p, std::size_t nbytes, std::chrono::seconds age) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        std::string payload(nbytes, 'A');
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.close();
+        fs::last_write_time(p, now_ft - age);
+    };
+
+    const fs::path c0 = prune_dir / "m0_old.opt.onnx";
+    const fs::path c1 = prune_dir / "m1_old.opt.onnx";
+    const fs::path c2 = prune_dir / "m2_mid.opt.onnx";
+    const fs::path c3 = prune_dir / "m3_new.opt.onnx";
+    const fs::path c4 = prune_dir / "m4_newest.opt.onnx";
+    const fs::path unrelated = prune_dir / "keep_me.txt";
+    const fs::path stale_tmp = prune_dir / "m_crash.opt.onnx.tmp.123.1";
+    const fs::path fresh_tmp = prune_dir / "m_active.opt.onnx.tmp.456.2";
+
+    write_sized(c0, 1000u, std::chrono::seconds(500));
+    write_sized(c1, 1000u, std::chrono::seconds(400));
+    write_sized(c2, 1000u, std::chrono::seconds(300));
+    write_sized(c3, 1000u, std::chrono::seconds(200));
+    write_sized(c4, 1000u, std::chrono::seconds(100));
+    write_sized(unrelated, 4096u, std::chrono::seconds(900));
+    write_sized(stale_tmp, 512u, std::chrono::seconds(600));
+    write_sized(fresh_tmp, 512u, std::chrono::seconds(10));
+
+    OrtCachePruneLimits file_limits{};
+    file_limits.max_files = 3u;
+    file_limits.max_total_bytes = 1024ull * 1024ull;
+    file_limits.stale_tmp_max_age_sec = 300;
+    const OrtCachePruneStats st_files = prune_ort_cache_dir(prune_dir, c4, file_limits);
+    EXPECT_EQ(st_files.removed_cache_files, std::size_t{2});
+    EXPECT_EQ(st_files.removed_stale_tmp_files, std::size_t{1});
+    EXPECT_EQ(st_files.remaining_cache_files, std::size_t{3});
+    EXPECT_FALSE(fs::exists(c0));
+    EXPECT_FALSE(fs::exists(c1));
+    EXPECT_TRUE(fs::exists(c2));
+    EXPECT_TRUE(fs::exists(c3));
+    EXPECT_TRUE(fs::exists(c4));
+    EXPECT_TRUE(fs::exists(unrelated));
+    EXPECT_FALSE(fs::exists(stale_tmp));
+    EXPECT_TRUE(fs::exists(fresh_tmp));
+
+    // 5. 总字节数上限淘汰 + 受保护文件免删校验：保护最旧的 c2，触发 max_total_bytes=2200 时应跳过 c2 淘汰次旧 c3。
+    OrtCachePruneLimits byte_limits{};
+    byte_limits.max_files = 10u;
+    byte_limits.max_total_bytes = 2200u;
+    byte_limits.stale_tmp_max_age_sec = 300;
+    const OrtCachePruneStats st_bytes = prune_ort_cache_dir(prune_dir, c2, byte_limits);
+    EXPECT_EQ(st_bytes.removed_cache_files, std::size_t{1});
+    EXPECT_EQ(st_bytes.remaining_cache_files, std::size_t{2});
+    EXPECT_EQ(st_bytes.remaining_bytes, std::uint64_t{2000});
+    EXPECT_TRUE(fs::exists(c2));  // protected_file 即使最旧也绝不被淘汰
+    EXPECT_FALSE(fs::exists(c3)); // 淘汰次旧非受保护文件
+    EXPECT_TRUE(fs::exists(c4));
 }
 
 int main() {

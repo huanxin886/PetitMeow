@@ -12,13 +12,13 @@
 #include <thread>
 #include <utility>
 
+#include "ort_cache.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 
 #ifdef _WIN32
-#include <process.h>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -31,7 +31,6 @@
 #endif
 #else
 #include <dlfcn.h>
-#include <unistd.h>
 #endif
 
 #include "onnxruntime_c_api.h"
@@ -41,6 +40,12 @@ namespace petit {
 namespace {
 
 static_assert(ORT_API_VERSION == 17, "onnxruntime_c_api.h must target ORT_API_VERSION 17");
+static_assert(perception::onnx::ort_graph_opt_level_for_mode(
+                  perception::onnx::OrtCacheLoadMode::LoadPreOptimizedCache) == static_cast<int>(ORT_DISABLE_ALL),
+              "LoadPreOptimizedCache must map strictly to ORT_DISABLE_ALL");
+static_assert(perception::onnx::ort_graph_opt_level_for_mode(
+                  perception::onnx::OrtCacheLoadMode::GenerateFromRawModel) == static_cast<int>(ORT_ENABLE_ALL),
+              "GenerateFromRawModel must map strictly to ORT_ENABLE_ALL");
 constexpr std::uint32_t kTargetOrtApiVersion = 17u;
 
 using OrtGetApiBaseFn = const ::OrtApiBase*(ORT_API_CALL*)();
@@ -278,102 +283,6 @@ bool is_xnnpack_disabled_by_env() noexcept {
     return !(en != nullptr && std::strcmp(en, "1") == 0);
 }
 
-std::string sanitize_cache_token(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char c : raw) {
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('_');
-        }
-    }
-    return out.empty() ? std::string("unknown") : out;
-}
-
-std::uint64_t fnv1a_update(std::uint64_t hash, const void* data, std::size_t n) noexcept {
-    const auto* bytes = static_cast<const std::uint8_t*>(data);
-    for (std::size_t i = 0; i < n; ++i) {
-        hash ^= static_cast<std::uint64_t>(bytes[i]);
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
-// 全文件流式 FNV-1a 指纹（64KiB 分块，3MB 模型 <1ms）+ EP + ORT 版本，避免原位同大小热更命中脏缓存。
-std::filesystem::path resolve_ort_opt_cache_path(const std::filesystem::path& model_path,
-                                                 ActiveExecutionProvider ep,
-                                                 std::string_view ort_version) {
-    std::filesystem::path cache_dir;
-    if (const char* env_dir = std::getenv("PETIT_ORT_CACHE_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
-        cache_dir = std::filesystem::path(env_dir);
-    } else {
-        std::error_code tec;
-        cache_dir = std::filesystem::temp_directory_path(tec) / "petit_ort_opt_cache";
-        if (tec) return {};
-    }
-    std::error_code ec;
-    const auto fsize = static_cast<std::uint64_t>(std::filesystem::file_size(model_path, ec));
-    if (ec || fsize < 8u) return {};
-
-    std::ifstream ifs(model_path, std::ios::binary);
-    if (!ifs.is_open()) return {};
-    constexpr std::size_t kChunk = 65536u;
-    std::vector<std::uint8_t> buf(static_cast<std::size_t>(std::min<std::uint64_t>(fsize, kChunk)));
-    std::uint64_t hash = 14695981039346656037ull;
-    hash = fnv1a_update(hash, &fsize, sizeof(fsize));
-    std::uint64_t total_read = 0u;
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        const std::streamsize got = ifs.gcount();
-        if (got <= 0) break;
-        hash = fnv1a_update(hash, buf.data(), static_cast<std::size_t>(got));
-        total_read += static_cast<std::uint64_t>(got);
-    }
-    if (total_read != fsize) return {};
-    const char* ep_str = active_ep_to_string(ep);
-    hash = fnv1a_update(hash, ep_str, std::strlen(ep_str));
-    hash = fnv1a_update(hash, ort_version.data(), ort_version.size());
-
-    char hex[17];
-    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
-    const auto stem_u8 = model_path.stem().u8string();
-    const std::string stem = sanitize_cache_token(std::string_view(reinterpret_cast<const char*>(stem_u8.data()), stem_u8.size()));
-    const std::string ver = sanitize_cache_token(ort_version);
-    // SetOptimizedModelFilePath 在 ORT_ENABLE_ALL 下写出的是 ONNX protobuf（非 FlatBuffer .ort），用 .opt.onnx 后缀避免误解析。
-    return cache_dir / (stem + "_" + hex + "_" + ep_str + "_" + ver + ".opt.onnx");
-}
-
-std::filesystem::path make_ort_cache_tmp_path(const std::filesystem::path& cache_file) {
-    static std::atomic<std::uint64_t> seq{0};
-#ifdef _WIN32
-    const auto pid = static_cast<std::uint64_t>(::_getpid());
-#else
-    const auto pid = static_cast<std::uint64_t>(::getpid());
-#endif
-    const auto n = seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
-    std::filesystem::path tmp = cache_file;
-    tmp += ".tmp." + std::to_string(pid) + "." + std::to_string(n);
-    return tmp;
-}
-
-bool replace_file_atomic(const std::filesystem::path& src, const std::filesystem::path& dst) noexcept {
-#ifdef _WIN32
-    return ::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::error_code ec;
-    std::filesystem::rename(src, dst, ec);
-    return !ec;
-#endif
-}
-
-bool is_valid_ort_cache_file(const std::filesystem::path& cache_file) {
-    if (cache_file.empty()) return false;
-    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(cache_file);
-    return desc.exists && desc.size_bytes >= 8u && desc.has_magic_ok;
-}
-
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
     if (text.empty()) return std::nullopt;
     int value = 0;
@@ -517,6 +426,8 @@ struct OrtSession::Impl {
     ::OrtSession* session = nullptr;
     ActiveExecutionProvider active_ep = ActiveExecutionProvider::Cpu;
     bool allow_spinning_disabled = false;
+    bool loaded_from_opt_cache = false;
+    int graph_opt_level = -1;
     bool has_run_once = false;
     int intra_threads = 0;
     std::string model_name;
@@ -533,6 +444,8 @@ struct OrtSession::Impl {
         api = nullptr;
         active_ep = ActiveExecutionProvider::Cpu;
         allow_spinning_disabled = false;
+        loaded_from_opt_cache = false;
+        graph_opt_level = -1;
         has_run_once = false;
         intra_threads = 0;
         model_name.clear();
@@ -652,6 +565,16 @@ void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept {
 bool OrtSession::allow_spinning_disabled() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return impl_ && impl_->session != nullptr && impl_->allow_spinning_disabled;
+}
+
+bool OrtSession::loaded_from_opt_cache() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return impl_ && impl_->session != nullptr && impl_->loaded_from_opt_cache;
+}
+
+int OrtSession::graph_optimization_level() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return (impl_ && impl_->session != nullptr) ? impl_->graph_opt_level : -1;
 }
 
 ActiveExecutionProvider OrtSession::active_ep() const noexcept {
@@ -775,10 +698,12 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
     const int threads = std::max(1, intra_threads);
 
     auto try_create = [&](ActiveExecutionProvider target_ep, std::string& err) -> std::unique_ptr<Impl> {
+        using perception::onnx::OrtCacheLoadMode;
         const std::filesystem::path cache_file =
-            resolve_ort_opt_cache_path(model_path, target_ep, runtime.version_string());
+            perception::onnx::resolve_ort_opt_cache_path(model_path, target_ep, runtime.version_string());
         auto build_session = [&](const std::filesystem::path& src_path,
                                  const std::filesystem::path& write_opt_tmp_path,
+                                 OrtCacheLoadMode cache_mode,
                                  std::string& local_err) -> std::unique_ptr<Impl> {
             SessionOptionsGuard opts(api);
             if (!consume_status(api, api->CreateSessionOptions(opts.out_ptr()), &local_err)) {
@@ -824,14 +749,18 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
                 attached_ep = ActiveExecutionProvider::Xnnpack;
             }
 
+            // 命中已优化缓存文件必须使用 ORT_DISABLE_ALL 跳过重复图优化；仅首次从原始 .onnx 编译缓存时启用 ORT_ENABLE_ALL。
+            const int opt_level_val = perception::onnx::ort_graph_opt_level_for_mode(cache_mode);
+            const auto opt_level = static_cast<::GraphOptimizationLevel>(opt_level_val);
             const int ort_intra_threads = (attached_ep == ActiveExecutionProvider::Xnnpack) ? 1 : threads;
             if (!consume_status(api, api->SetIntraOpNumThreads(opts.get(), ort_intra_threads), &local_err) ||
                 !consume_status(api, api->SetInterOpNumThreads(opts.get(), 1), &local_err) ||
                 !consume_status(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), &local_err) ||
-                !consume_status(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), &local_err)) {
+                !consume_status(api, api->SetSessionGraphOptimizationLevel(opts.get(), opt_level), &local_err)) {
                 return nullptr;
             }
-            if (!write_opt_tmp_path.empty() && api->SetOptimizedModelFilePath != nullptr) {
+            if (cache_mode == OrtCacheLoadMode::GenerateFromRawModel &&
+                !write_opt_tmp_path.empty() && api->SetOptimizedModelFilePath != nullptr) {
                 std::string opt_path_err;
 #ifdef _WIN32
                 const std::wstring wtmp = write_opt_tmp_path.wstring();
@@ -865,14 +794,17 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
             next->session = new_session.release();
             next->active_ep = attached_ep;
             next->allow_spinning_disabled = spin_disabled;
+            next->loaded_from_opt_cache = (cache_mode == OrtCacheLoadMode::LoadPreOptimizedCache);
+            next->graph_opt_level = opt_level_val;
             next->intra_threads = threads;
             return next;
         };
 
-        // 命中已验证的优化图缓存时直接加载（不覆写自身）；加载异常则清理坏缓存、打日志并无感回退原模型。
-        if (!cache_file.empty() && is_valid_ort_cache_file(cache_file)) {
+        // 命中已验证的优化图缓存时以 ORT_DISABLE_ALL 直接加载（不覆写自身）；加载异常则清理坏缓存、打日志并无感回退原模型。
+        if (!cache_file.empty() && perception::onnx::is_valid_ort_cache_file(cache_file)) {
             std::string cache_err;
-            if (auto cached_impl = build_session(cache_file, {}, cache_err); cached_impl != nullptr) {
+            if (auto cached_impl = build_session(cache_file, {}, OrtCacheLoadMode::LoadPreOptimizedCache, cache_err);
+                cached_impl != nullptr) {
                 return cached_impl;
             }
             perception::onnx::ModelDiagnostics::instance().emit_log(
@@ -883,20 +815,22 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
             std::filesystem::remove(cache_file, rec);
         }
 
-        // 未命中缓存时写入临时文件并原子 rename，避免并发/强杀留下半截 .ort 文件污染后续启动。
+        // 未命中缓存时写入临时文件并原子 rename，避免并发/强杀留下半截缓存文件污染后续启动。
         std::filesystem::path tmp_path;
         if (!cache_file.empty()) {
             std::error_code dec;
             std::filesystem::create_directories(cache_file.parent_path(), dec);
             if (!dec) {
-                tmp_path = make_ort_cache_tmp_path(cache_file);
+                tmp_path = perception::onnx::make_ort_cache_tmp_path(cache_file);
             }
         }
-        auto built = build_session(model_path, tmp_path, err);
+        auto built = build_session(model_path, tmp_path, OrtCacheLoadMode::GenerateFromRawModel, err);
         if (!tmp_path.empty()) {
             std::error_code rec;
-            if (built != nullptr && is_valid_ort_cache_file(tmp_path)) {
-                if (!replace_file_atomic(tmp_path, cache_file)) {
+            if (built != nullptr && perception::onnx::is_valid_ort_cache_file(tmp_path)) {
+                if (perception::onnx::replace_ort_cache_file_atomic(tmp_path, cache_file)) {
+                    (void)perception::onnx::prune_ort_cache_dir(cache_file.parent_path(), cache_file);
+                } else {
                     std::filesystem::remove(tmp_path, rec);
                 }
             } else {

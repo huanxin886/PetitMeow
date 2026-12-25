@@ -132,6 +132,8 @@ public:
     [[nodiscard]] bool loaded() const noexcept;
     [[nodiscard]] bool using_xnnpack() const noexcept;
     [[nodiscard]] bool allow_spinning_disabled() const noexcept;
+    [[nodiscard]] bool loaded_from_opt_cache() const noexcept;
+    [[nodiscard]] int graph_optimization_level() const noexcept;
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept;
     [[nodiscard]] int intra_threads() const noexcept;
     [[nodiscard]] const std::string& model_name() const noexcept;
