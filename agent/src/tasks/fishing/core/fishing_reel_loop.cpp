@@ -35,9 +35,29 @@ ReelResult run_reel_loop(TaskContext& ctx,
 
     const Point cast_pt = ctx.mapper->point("cast_button");
     const double start_s = ctx.clock->now_s();
-    RedLinePulser pulser(ctx.touch->capability(), rp.redline_clear_confirm_frames, rp.redline_event_debounce_s);
+    ReelTensionConfig tension_cfg{};
+    tension_cfg.round1_red_min_grace_s = rp.round1_red_min_grace_s;
+    tension_cfg.round1_red_max_grace_s = rp.round1_red_max_grace_s;
+    tension_cfg.late_red_min_grace_s = rp.late_red_min_grace_s;
+    tension_cfg.late_red_max_grace_s = rp.late_red_max_grace_s;
+    tension_cfg.yellow_preempt_s = rp.yellow_preempt_s;
+    tension_cfg.missing_line_release_s = rp.missing_line_release_s;
+    tension_cfg.late_pulse_tap_scale = rp.late_pulse_tap_scale;
+    RedLinePulser pulser(ctx.touch->capability(),
+                         rp.redline_clear_confirm_frames,
+                         rp.redline_event_debounce_s,
+                         tension_cfg);
     RoundLineLock line_lock(ctx.mapper->roi("red_line"), ctx.mapper->scale(), rp.round_lock_pad_x_720, rp.round_lock_pad_y_720);
     ReelBackgroundModel bg_model(ctx.mapper->roi("red_line"), ctx.mapper->scale());
+    ReelLineProgressTracker progress_tracker(rp.approach_min_vel_720);
+    LineTensionLevel prev_tension_level = LineTensionLevel::None;
+    auto reset_tension_trackers = [&]() {
+        pulser.reset();
+        line_lock.reset();
+        bg_model.reset();
+        progress_tracker.reset();
+        prev_tension_level = LineTensionLevel::None;
+    };
 
     bool holding = false;
     auto ensure_hold = [&]() {
@@ -323,9 +343,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     idle_streak = 0;
                     pull_no_spool_streak = 0;
                     toast_pause_state = {};
-                    pulser.reset();
-                    line_lock.reset();
-                    bg_model.reset();
+                    reset_tension_trackers();
                     ensure_hold();
                     continue;
                 }
@@ -413,9 +431,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         if (mode_state.ordinary_ripple_mode && !in_first_hold_guard) {
-            pulser.reset();
-            line_lock.reset();
-            bg_model.reset();
+            reset_tension_trackers();
             ensure_release();
             if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) holding = true;
             ctx.clock->sleep_s(hot_reel.pulse_hold_s);
@@ -462,38 +478,70 @@ ReelResult run_reel_loop(TaskContext& ctx,
         } else if (cfg.gentle_redline && post_elapsed >= eff_initial_lift_hold_s) {
             const auto& illum = illum_cache.get(fv, post_cap_s);
             const auto pre_lock = line_lock.region();
-            auto red_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, &line_lock, &bg_model);
-            if (red_hit.has_value() && !bg_ignore_segments.empty()) {
+            TensionLineHit tension_hit = RedLineDetector::detect_tension(
+                fv, *ctx.mapper, illum, &line_lock, &bg_model, prev_tension_level);
+            if (tension_hit.is_red_danger() && !bg_ignore_segments.empty()) {
                 for (const auto& bg_seg : bg_ignore_segments) {
-                    if (red_lines_compatible(red_hit->segment, bg_seg, 18.0, 28.0)) {
-                        red_hit.reset();
+                    if (red_lines_compatible(tension_hit.segment, bg_seg, 18.0, 28.0)) {
+                        tension_hit = TensionLineHit{};
                         line_lock.reset();
                         break;
                     }
                 }
             }
+            prev_tension_level = tension_hit.level;
+            const bool is_fish_stalled = progress_tracker.observe(post_cap_s, tension_hit, ctx.mapper->scale());
             const bool was_in_red_mode = pulser.in_red_mode();
-            const PulseAction act = pulser.update(red_hit.has_value(), post_cap_s);
-            if ((red_hit.has_value() || pulser.in_red_mode()) &&
+            const TensionStepInput step_in{
+                tension_hit.level,
+                post_cap_s,
+                is_fish_stalled,
+                tension_hit.has_line_evidence(),
+            };
+            const PulseAction act = pulser.update_tension(step_in);
+            const bool has_red_danger = tension_hit.is_red_danger();
+            const bool in_true_red_tension =
+                has_red_danger || pulser.red_latched() ||
+                (pulser.in_red_mode() && !pulser.yellow_preempt_active());
+            if (in_true_red_tension &&
                 !(mode_state.line_pull_confirmed && pull_no_spool_streak >= 2)) {
                 last_red_tension_t = post_cap_s;
             }
-            if (!red_hit.has_value() && !was_in_red_mode && !pulser.in_red_mode()) {
+            if (!has_red_danger && !was_in_red_mode && !pulser.in_red_mode() && !pulser.red_latched()) {
                 (void)bg_model.observe_safe(post_cap_s, fv);
             }
             const bool emit_event = (act == PulseAction::PulseTapNow) ||
-                                    (red_hit.has_value() && !pre_lock.has_value() && line_lock.region().has_value());
+                                    (has_red_danger && !pre_lock.has_value() && line_lock.region().has_value());
             if (emit_event || (post_cap_s - last_reel_metric_t) >= 2.0) {
                 last_reel_metric_t = post_cap_s;
                 const double fps = base_fps(ActivityPhase::Reel);
                 const int active_px = pre_lock.has_value() ? pre_lock->area() : full_red_roi_px;
-                fishing_core::emit_reel_metric(ctx, line_lock.region().has_value(), active_px, red_hit.has_value(), fps);
+                fishing_core::emit_reel_metric(ctx, line_lock.region().has_value(), active_px, has_red_danger, fps);
             }
             if (act == PulseAction::HoldContinuous) {
                 ensure_hold();
+            } else if (act == PulseAction::RedGraceHold) {
+                // 保持红线抓帧期零按压不变量：仅在当前已按住时于单帧内走完当轮剩余宽限前冲，
+                // 随后立刻抬指并切入红线冷却，杜绝带按压进入下一次抓帧。
+                if (holding) {
+                    const double grace_s = pulser.remaining_red_grace_s(post_cap_s, is_fish_stalled);
+                    if (grace_s > 0.0) {
+                        ctx.clock->sleep_s(grace_s);
+                    }
+                }
+                ensure_release();
+                const double grace_end_s = ctx.clock->now_s();
+                pulser.finish_red_grace(grace_end_s);
+                const double remain_s = pulser.next_tap_at() - grace_end_s;
+                if (remain_s > 0.0) {
+                    const double wait_s = std::clamp(
+                        remain_s - cap_cost_s, 0.005, base_frame_interval_s(ActivityPhase::Reel));
+                    ctx.clock->sleep_s(wait_s);
+                    continue;
+                }
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
-                if (pulser.in_red_mode() && pulser.clear_streak() == 0) {
+                if (pulser.in_red_mode() && pulser.safe_streak() == 0) {
                     const double remain_s = pulser.next_tap_at() - ctx.clock->now_s();
                     if (remain_s > 0.0) {
                         const double wait_s = std::clamp(

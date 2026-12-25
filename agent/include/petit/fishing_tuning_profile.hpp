@@ -77,6 +77,15 @@ struct ReelTuningProfile {
     double toast_diff_mean_l1_min = 12.0;
     int toast_xor_px_min = 12;
     double toast_xor_ratio_min = 0.22;
+    // 轮次自适应张力控线（YellowPreempt + _redLatched + 失线安全松手）参数，默认值对齐实测最优基线。
+    double round1_red_min_grace_s = 0.060;
+    double round1_red_max_grace_s = 0.220;
+    double late_red_min_grace_s = 0.020;
+    double late_red_max_grace_s = 0.065;
+    double yellow_preempt_s = 0.280;
+    double missing_line_release_s = 0.080;
+    double approach_min_vel_720 = 12.0;
+    double late_pulse_tap_scale = 0.85;
 };
 
 // 瞄准实线复核与微调参数（对应 fishing.json:cast_aim.aim_verify_step）。

@@ -14,6 +14,16 @@ namespace {
 
 using common::kPi;
 
+inline int tension_level_rank(LineTensionLevel level) noexcept {
+    switch (level) {
+    case LineTensionLevel::RedDanger: return 3;
+    case LineTensionLevel::YellowCaution: return 2;
+    case LineTensionLevel::WhiteSafe: return 1;
+    case LineTensionLevel::None: return 0;
+    }
+    return 0;
+}
+
 inline bool is_red_pixel_hsv(std::uint8_t h,
                              std::uint8_t s,
                              std::uint8_t v,
@@ -163,127 +173,389 @@ RednessMaps compute_signed_redness_tophat(const ImageView& crop, int ksize) {
     return out;
 }
 
-} // namespace
-
-bool red_lines_compatible(const Segment& a, const Segment& b,
-                          double max_angle_deg, double max_perp_px) {
-    const double avx = static_cast<double>(a.x2 - a.x1);
-    const double avy = static_cast<double>(a.y2 - a.y1);
-    const double bvx = static_cast<double>(b.x2 - b.x1);
-    const double bvy = static_cast<double>(b.y2 - b.y1);
-    const double alen = std::hypot(avx, avy);
-    const double blen = std::hypot(bvx, bvy);
-    if (alen < 1e-6 || blen < 1e-6) {
-        return false;
-    }
-    const double cos_ang = std::clamp(std::abs(avx * bvx + avy * bvy) / (alen * blen), 0.0, 1.0);
-    const double angle_deg = std::acos(cos_ang) * (180.0 / kPi);
-    if (angle_deg >= max_angle_deg) {
-        return false;
-    }
-    const double amx = (a.x1 + a.x2) * 0.5;
-    const double amy = (a.y1 + a.y2) * 0.5;
-    const double bmx = (b.x1 + b.x2) * 0.5;
-    const double bmy = (b.y1 + b.y2) * 0.5;
-    const double perp = std::abs(avx * (bmy - amy) - avy * (bmx - amx)) / alen;
-    return perp <= max_perp_px;
+bool is_aligned_bg_valid_for_roi(const AlignedReelBackground* aligned_bg, const Rect& rc) noexcept {
+    return aligned_bg != nullptr && !aligned_bg->bg_red.empty() && !aligned_bg->bg_rg.empty() &&
+           rc.x >= aligned_bg->bounds.x && rc.y >= aligned_bg->bounds.y &&
+           rc.right() <= aligned_bg->bounds.right() && rc.bottom() <= aligned_bg->bounds.bottom() &&
+           aligned_bg->bg_red.width() == aligned_bg->bounds.w &&
+           aligned_bg->bg_red.height() == aligned_bg->bounds.h &&
+           aligned_bg->bg_rg.width() == aligned_bg->bounds.w &&
+           aligned_bg->bg_rg.height() == aligned_bg->bounds.h;
 }
 
-RoundLineLock::RoundLineLock(Rect bounds, double scale, double pad_x_720, double pad_y_720)
-    : bounds_(bounds),
-      scale_(std::max(0.25, scale)),
-      pad_x_720_(std::clamp(pad_x_720, 32.0, 240.0)),
-      pad_y_720_(std::clamp(pad_y_720, 24.0, 180.0)) {}
-
-void RoundLineLock::set_bounds(Rect bounds, double scale) {
-    bounds_ = bounds;
-    scale_ = std::max(0.25, scale);
-}
-
-void RoundLineLock::reset() {
-    region_.reset();
-    anchor_.reset();
-    union_box_.reset();
-    samples_ = 0;
-}
-
-int RoundLineLock::pad_x() const {
-    return static_cast<int>(std::lround(pad_x_720_ * scale_));
-}
-
-int RoundLineLock::pad_y() const {
-    return static_cast<int>(std::lround(pad_y_720_ * scale_));
-}
-
-std::optional<Rect> RoundLineLock::build_window_for_box(const Rect& box) const {
-    const int px = pad_x();
-    const int py = pad_y();
-    const int min_w = static_cast<int>(std::lround(140.0 * scale_));
-    const int min_h = static_cast<int>(std::lround(60.0 * scale_));
-    const int x0 = std::max(bounds_.x, box.x - px);
-    const int y0 = std::max(bounds_.y, box.y - py);
-    const int x1 = std::min(bounds_.right(), box.right() + px);
-    const int y1 = std::min(bounds_.bottom(), box.bottom() + py);
-    if ((x1 - x0) >= min_w && (y1 - y0) >= min_h) {
-        return Rect{x0, y0, x1 - x0, y1 - y0};
-    }
-    return std::nullopt;
-}
-
-std::optional<Rect> RoundLineLock::observe(const std::optional<Segment>& line) {
-    if (!line.has_value()) {
-        return region_;
-    }
-    const int sx0 = std::min(line->x1, line->x2);
-    const int sy0 = std::min(line->y1, line->y2);
-    const int sx1 = std::max(line->x1, line->x2);
-    const int sy1 = std::max(line->y1, line->y2);
-    const Rect seg_box{sx0, sy0, sx1 - sx0, sy1 - sy0};
-
-    // 已锁定状态下：围绕当前活跃红线动态重居中 (±96*s, ±64*s)，紧跟鱼线横移而不掉锁。
-    if (region_.has_value()) {
-        anchor_ = *line;
-        union_box_ = seg_box;
-        ++samples_;
-        if (const auto updated = build_window_for_box(seg_box); updated.has_value()) {
-            region_ = updated;
-        }
-        return region_;
-    }
-
-    if (anchor_.has_value() && red_lines_compatible(*anchor_, *line, 18.0, 24.0 * scale_)) {
-        const Rect base = union_box_.value_or(seg_box);
-        const int ux0 = std::min(base.x, sx0);
-        const int uy0 = std::min(base.y, sy0);
-        const int ux1 = std::max(base.right(), sx1);
-        const int uy1 = std::max(base.bottom(), sy1);
-        union_box_ = Rect{ux0, uy0, ux1 - ux0, uy1 - uy0};
-        anchor_ = *line;
-        ++samples_;
-    } else {
-        anchor_ = *line;
-        union_box_ = seg_box;
-        samples_ = 1;
-    }
-
-    if (samples_ >= 2 && union_box_.has_value()) {
-        region_ = build_window_for_box(*union_box_);
-    }
-    return region_;
-}
-
-std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
-                                                         const Rect& roi,
-                                                         const IlluminantEstimate& illum,
-                                                         double scale,
-                                                         bool from_lock,
-                                                         const AlignedReelBackground* aligned_bg) {
+// Tier 1：亮红通道脊线多级张力检测（对照 FishingTensionDetector.cs:143-286）。
+// 白/黄/琥珀/粉/红鱼线在 R 通道上均呈细亮脊线；通过 1D 竖向/横向 Top-Hat + 2x max-pool Hough
+// + 法向双侧对比度与中位 RGB 分类，实现纯 CPU 轻量全色级鱼线检测与帧间色相滞回。
+TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
+                                           const Rect& roi,
+                                           const IlluminantEstimate& illum,
+                                           double scale,
+                                           bool from_lock,
+                                           const AlignedReelBackground* aligned_bg,
+                                           LineTensionLevel prev_level) {
+    TensionLineHit best{};
     if (frame.empty() || frame.channels() < 3) {
-        return std::nullopt;
+        return best;
     }
     const Rect rc = roi.clamped(frame.width(), frame.height());
     if (rc.w < 16 || rc.h < 16) {
-        return std::nullopt;
+        return best;
+    }
+    const double s = std::max(0.25, scale);
+    const ImageView crop = frame.subview(rc);
+    const int rw = crop.width();
+    const int rh = crop.height();
+    const int sc = crop.channels();
+    const std::size_t n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
+
+    std::vector<std::int16_t> r_plane(n, 0);
+    for (int y = 0; y < rh; ++y) {
+        const std::uint8_t* srow = crop.row(y);
+        std::int16_t* rrow = r_plane.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        for (int x = 0; x < rw; ++x) {
+            rrow[x] = static_cast<std::int16_t>(srow[x * sc + 2]);
+        }
+    }
+
+    const int k = std::max(7, static_cast<int>(std::lround(11.0 * s)) | 1);
+    std::vector<std::int16_t> eroded(n, 0);
+    std::vector<std::int16_t> open_v(n, 0);
+    std::vector<std::int16_t> open_h(n, 0);
+    morph_1d_cols_i16(r_plane.data(), eroded.data(), rw, rh, k, /*is_max=*/false);
+    morph_1d_cols_i16(eroded.data(), open_v.data(), rw, rh, k, /*is_max=*/true);
+    morph_1d_rows_i16(r_plane.data(), eroded.data(), rw, rh, k, /*is_max=*/false);
+    morph_1d_rows_i16(eroded.data(), open_h.data(), rw, rh, k, /*is_max=*/true);
+
+    const int w2 = rw / 2;
+    const int h2 = rh / 2;
+    if (w2 < 8 || h2 < 8) {
+        return best;
+    }
+    Image small_mask(w2, h2, 1, 0);
+    int ridge_count = 0;
+    for (int y = 0; y < rh; ++y) {
+        const int sy = y / 2;
+        std::uint8_t* smrow = (sy < h2) ? small_mask.row(sy) : nullptr;
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        for (int x = 0; x < rw; ++x) {
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            const int rv = static_cast<int>(r_plane[idx]);
+            if (rv < 184) {
+                continue;
+            }
+            const int th_v = rv - static_cast<int>(open_v[idx]);
+            const int th_h = rv - static_cast<int>(open_h[idx]);
+            if (std::max(th_v, th_h) < 21) {
+                continue;
+            }
+            ++ridge_count;
+            if (smrow != nullptr) {
+                const int sx = x / 2;
+                if (sx < w2) {
+                    smrow[sx] = 255;
+                }
+            }
+        }
+    }
+
+    const int min_ridge_px = std::max(24, static_cast<int>(std::lround(55.0 * s * s)));
+    if (ridge_count < min_ridge_px) {
+        return best;
+    }
+
+    const int hough_thresh = std::max(10, static_cast<int>(std::lround(15.0 * s)));
+    const double hough_min_len_small = 35.0 * s;
+    const double max_gap_small = 8.0 * s;
+    auto lines = hough_lines_p(small_mask.view(), 1.0, kPi / 180.0,
+                               hough_thresh, hough_min_len_small, max_gap_small);
+    if (lines.empty()) {
+        return best;
+    }
+
+    std::sort(lines.begin(), lines.end(),
+              [](const Segment& a, const Segment& b) { return a.length() > b.length(); });
+
+    const bool use_aligned_bg = is_aligned_bg_valid_for_roi(aligned_bg, rc);
+    const int bg_ox = use_aligned_bg ? (rc.x - aligned_bg->bounds.x) : 0;
+    const int bg_oy = use_aligned_bg ? (rc.y - aligned_bg->bounds.y) : 0;
+    const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
+
+    constexpr int kStations = 48;
+    constexpr int kMinSupport = 29; // >= 60% 站位连续支撑（对齐 62/96）
+    constexpr int kBins = 9;
+    constexpr int kMaxCandidates = 8;
+    const double min_euclid_len = 75.0 * s;
+    const int radius = std::max(2, static_cast<int>(std::lround(3.0 * s)));
+    const int near = std::max(3, static_cast<int>(std::lround(4.0 * s)));
+    const int far = std::max(near + 2, static_cast<int>(std::lround(10.0 * s)));
+    const int max_walk = std::max(6, static_cast<int>(std::lround(10.0 * s)));
+
+    int best_rank = 0;
+    int best_support = 0;
+    int checked = 0;
+
+    for (const Segment& sseg : lines) {
+        if (checked >= kMaxCandidates) {
+            break;
+        }
+        Segment seg{
+            std::clamp(sseg.x1 * 2, 0, rw - 1),
+            std::clamp(sseg.y1 * 2, 0, rh - 1),
+            std::clamp(sseg.x2 * 2, 0, rw - 1),
+            std::clamp(sseg.y2 * 2, 0, rh - 1),
+        };
+        const double len = seg.length();
+        if (len < min_euclid_len) {
+            break;
+        }
+        ++checked;
+
+        const double ux = static_cast<double>(seg.x2 - seg.x1) / len;
+        const double uy = static_cast<double>(seg.y2 - seg.y1) / len;
+        const double nx = -uy;
+        const double ny = ux;
+
+        std::vector<double> blues;
+        std::vector<double> greens;
+        std::vector<double> reds;
+        std::vector<double> thicknesses;
+        std::vector<Point> station_pts;
+        blues.reserve(kStations);
+        greens.reserve(kStations);
+        reds.reserve(kStations);
+        thicknesses.reserve(kStations);
+        station_pts.reserve(kStations);
+        std::array<int, kBins> bin_hits{};
+        int flank_bright_hits = 0;
+        int flank_total_samples = 0;
+
+        for (int i = 0; i < kStations; ++i) {
+            const double frac = 0.04 + 0.92 * static_cast<double>(i) / static_cast<double>(kStations - 1);
+            const double cx = seg.x1 + static_cast<double>(seg.x2 - seg.x1) * frac;
+            const double cy = seg.y1 + static_cast<double>(seg.y2 - seg.y1) * frac;
+
+            int peak_r = -1;
+            for (int d = -radius; d <= radius; ++d) {
+                const int px = static_cast<int>(std::lround(cx + nx * d));
+                const int py = static_cast<int>(std::lround(cy + ny * d));
+                if (px >= 0 && px < rw && py >= 0 && py < rh) {
+                    const int rv = static_cast<int>(crop.row(py)[px * sc + 2]);
+                    if (rv > peak_r) {
+                        peak_r = rv;
+                    }
+                }
+            }
+            if (peak_r < 185) {
+                continue;
+            }
+
+            int d_sum = 0;
+            int d_cnt = 0;
+            for (int d = -radius; d <= radius; ++d) {
+                const int px = static_cast<int>(std::lround(cx + nx * d));
+                const int py = static_cast<int>(std::lround(cy + ny * d));
+                if (px >= 0 && px < rw && py >= 0 && py < rh) {
+                    if (static_cast<int>(crop.row(py)[px * sc + 2]) >= peak_r - 8) {
+                        d_sum += d;
+                        ++d_cnt;
+                    }
+                }
+            }
+            if (d_cnt <= 0) {
+                continue;
+            }
+            const int center_d = static_cast<int>(std::lround(static_cast<double>(d_sum) / static_cast<double>(d_cnt)));
+            const int pcx = static_cast<int>(std::lround(cx + nx * center_d));
+            const int pcy = static_cast<int>(std::lround(cy + ny * center_d));
+            if (pcx < 0 || pcx >= rw || pcy < 0 || pcy >= rh) {
+                continue;
+            }
+            const std::uint8_t* cp = crop.row(pcy) + pcx * sc;
+            const int cb = static_cast<int>(cp[0]);
+            const int cg = static_cast<int>(cp[1]);
+            const int cr = static_cast<int>(cp[2]);
+            if (cr < 185) {
+                continue;
+            }
+
+            int pos_sum = 0;
+            int pos_cnt = 0;
+            int neg_sum = 0;
+            int neg_cnt = 0;
+            for (int d = near; d <= far; ++d) {
+                const int px1 = static_cast<int>(std::lround(cx + nx * (center_d + d)));
+                const int py1 = static_cast<int>(std::lround(cy + ny * (center_d + d)));
+                if (px1 >= 0 && px1 < rw && py1 >= 0 && py1 < rh) {
+                    const int rv = static_cast<int>(crop.row(py1)[px1 * sc + 2]);
+                    pos_sum += rv;
+                    ++pos_cnt;
+                    ++flank_total_samples;
+                    if (rv >= cr - 18) ++flank_bright_hits;
+                }
+                const int px2 = static_cast<int>(std::lround(cx + nx * (center_d - d)));
+                const int py2 = static_cast<int>(std::lround(cy + ny * (center_d - d)));
+                if (px2 >= 0 && px2 < rw && py2 >= 0 && py2 < rh) {
+                    const int rv = static_cast<int>(crop.row(py2)[px2 * sc + 2]);
+                    neg_sum += rv;
+                    ++neg_cnt;
+                    ++flank_total_samples;
+                    if (rv >= cr - 18) ++flank_bright_hits;
+                }
+            }
+            if (pos_cnt <= 0 || neg_cnt <= 0) {
+                continue;
+            }
+            const double mean_pos = static_cast<double>(pos_sum) / static_cast<double>(pos_cnt);
+            const double mean_neg = static_cast<double>(neg_sum) / static_cast<double>(neg_cnt);
+            if (static_cast<double>(cr) - std::max(mean_pos, mean_neg) < 18.0) {
+                continue;
+            }
+
+            const int line_r_floor = std::max(175, cr - 25);
+            int width = 1;
+            for (int step = 1; step <= max_walk; ++step) {
+                const int px = static_cast<int>(std::lround(cx + nx * (center_d + step)));
+                const int py = static_cast<int>(std::lround(cy + ny * (center_d + step)));
+                if (px >= 0 && px < rw && py >= 0 && py < rh &&
+                    static_cast<int>(crop.row(py)[px * sc + 2]) >= line_r_floor) {
+                    ++width;
+                } else {
+                    break;
+                }
+            }
+            for (int step = 1; step <= max_walk; ++step) {
+                const int px = static_cast<int>(std::lround(cx + nx * (center_d - step)));
+                const int py = static_cast<int>(std::lround(cy + ny * (center_d - step)));
+                if (px >= 0 && px < rw && py >= 0 && py < rh &&
+                    static_cast<int>(crop.row(py)[px * sc + 2]) >= line_r_floor) {
+                    ++width;
+                } else {
+                    break;
+                }
+            }
+
+            blues.push_back(static_cast<double>(cb));
+            greens.push_back(static_cast<double>(cg));
+            reds.push_back(static_cast<double>(cr));
+            thicknesses.push_back(static_cast<double>(width));
+            station_pts.push_back({pcx, pcy});
+            const int b = std::clamp(static_cast<int>(frac * kBins), 0, kBins - 1);
+            ++bin_hits[static_cast<std::size_t>(b)];
+        }
+
+        const int support = static_cast<int>(reds.size());
+        if (support < kMinSupport) {
+            continue;
+        }
+        const double med_thick = median(std::move(thicknesses));
+        if (med_thick > 7.0 * s) {
+            continue;
+        }
+        int active_bins = 0;
+        for (int cnt : bin_hits) {
+            if (cnt >= 2) {
+                ++active_bins;
+            }
+        }
+        if (active_bins < 5) {
+            continue;
+        }
+
+        const double med_b = median(std::move(blues));
+        const double med_g = median(std::move(greens));
+        const double med_r = median(std::move(reds));
+        const double rg = med_r - med_g;
+        const double gb = med_g - med_b;
+
+        const LineTensionLevel raw = classify_line_tension_raw(med_r, med_g, med_b);
+        if (raw == LineTensionLevel::None) {
+            continue;
+        }
+        LineTensionLevel level = apply_tension_hysteresis(raw, rg, gb, prev_level);
+        const bool promoted = (level != raw);
+
+        // 强日落未进入红线滞回时，抑制低饱和橘粉反光误判为原始红线（仅放行 R-G>=95 的高饱和真红线）。
+        if (illum.is_strong_sunset && level == LineTensionLevel::RedDanger && !promoted && rg < 95.0) {
+            continue;
+        }
+
+        // 若启用了相机对齐静态红度背景模型，红线候选必须相对静态红柱/栈桥具备足够正向红度增量。
+        if (level == LineTensionLevel::RedDanger && use_aligned_bg) {
+            int bg_pass = 0;
+            for (const Point& pt : station_pts) {
+                const std::uint8_t* sp = crop.row(pt.y) + pt.x * sc;
+                const int bv = static_cast<int>(sp[0]);
+                const int gv = static_cast<int>(sp[1]);
+                const int rv = static_cast<int>(sp[2]);
+                const int red_pos = std::max(0, rv - std::max(gv, bv));
+                const int bg_r = static_cast<int>(aligned_bg->bg_red.row(bg_oy + pt.y)[bg_ox + pt.x]);
+                bool ok = (red_pos - bg_r) >= min_delta_red;
+                if (!ok && (promoted || (gv - bv) < 0)) {
+                    const int rg_pos = std::max(0, rv - gv);
+                    const int bg_rg_v = static_cast<int>(aligned_bg->bg_rg.row(bg_oy + pt.y)[bg_ox + pt.x]);
+                    ok = (rg_pos - bg_rg_v) >= min_delta_red;
+                }
+                if (ok) {
+                    ++bg_pass;
+                }
+            }
+            if (bg_pass * 2 < support) {
+                continue;
+            }
+        }
+
+        if (seg.y1 > seg.y2) {
+            std::swap(seg.x1, seg.x2);
+            std::swap(seg.y1, seg.y2);
+        }
+
+        TensionLineHit cand{};
+        cand.level = level;
+        cand.raw_level = raw;
+        cand.segment = {rc.x + seg.x1, rc.y + seg.y1, rc.x + seg.x2, rc.y + seg.y2};
+        cand.length = len;
+        cand.median_thickness = med_thick;
+        cand.flank_ratio = static_cast<double>(flank_bright_hits) /
+                           static_cast<double>(std::max(1, flank_total_samples));
+        cand.active_bins = active_bins;
+        cand.median_r = med_r;
+        cand.median_g = med_g;
+        cand.median_b = med_b;
+        cand.r_minus_g = rg;
+        cand.g_minus_b = gb;
+        cand.strong_sunset_mode = illum.is_strong_sunset;
+        cand.from_lock_region = from_lock;
+        cand.promoted_by_hysteresis = promoted;
+        cand.from_strict_red = false;
+
+        const int rank = tension_level_rank(level);
+        if (rank > best_rank || (rank == best_rank && (support > best_support || (support == best_support && len > best.length)))) {
+            best = cand;
+            best_rank = rank;
+            best_support = support;
+            if (level == LineTensionLevel::RedDanger) {
+                break;
+            }
+        }
+    }
+
+    return best;
+}
+
+// Tier 2：严格有符号红度 Top-Hat + 光照感知 HSV 安全网（覆盖暗夜低 V 红线与短红线段）。
+TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
+                                        const Rect& roi,
+                                        const IlluminantEstimate& illum,
+                                        double scale,
+                                        bool from_lock,
+                                        const AlignedReelBackground* aligned_bg) {
+    TensionLineHit empty_hit{};
+    if (frame.empty() || frame.channels() < 3) {
+        return empty_hit;
+    }
+    const Rect rc = roi.clamped(frame.width(), frame.height());
+    if (rc.w < 16 || rc.h < 16) {
+        return empty_hit;
     }
     const double s = std::max(0.25, scale);
     const ImageView crop = frame.subview(rc);
@@ -291,20 +563,11 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     const int rh = crop.height();
     const int sc = crop.channels();
 
-    // 同步电脑端 MaaPetit：11x11 有符号红度 Top-Hat (>=28) + 双侧连续红度脊对比度 (>=45) + Top-12 候选校验，
-    // 彻底杜绝夕阳粉红沙滩白线被误判为红线脉冲连点，同时满检真实紧绷细红线。
     const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
     const RednessMaps rmaps = compute_signed_redness_tophat(crop, tophat_k);
     constexpr int kMinTophat = 28;
 
-    const bool use_aligned_bg =
-        aligned_bg != nullptr && !aligned_bg->bg_red.empty() && !aligned_bg->bg_rg.empty() &&
-        rc.x >= aligned_bg->bounds.x && rc.y >= aligned_bg->bounds.y &&
-        rc.right() <= aligned_bg->bounds.right() && rc.bottom() <= aligned_bg->bounds.bottom() &&
-        aligned_bg->bg_red.width() == aligned_bg->bounds.w &&
-        aligned_bg->bg_red.height() == aligned_bg->bounds.h &&
-        aligned_bg->bg_rg.width() == aligned_bg->bounds.w &&
-        aligned_bg->bg_rg.height() == aligned_bg->bounds.h;
+    const bool use_aligned_bg = is_aligned_bg_valid_for_roi(aligned_bg, rc);
     const int bg_ox = use_aligned_bg ? (rc.x - aligned_bg->bounds.x) : 0;
     const int bg_oy = use_aligned_bg ? (rc.y - aligned_bg->bounds.y) : 0;
     const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
@@ -357,7 +620,7 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
 
     const int min_red_px = std::max(24, static_cast<int>(std::lround(60.0 * s * s)));
     if (red_count < min_red_px) {
-        return std::nullopt;
+        return empty_hit;
     }
 
     static const Image kKernel3x3 = make_rect_kernel(3, 3);
@@ -369,7 +632,7 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     auto lines = hough_lines_p(dilated.view(), 1.0, kPi / 180.0,
                                hough_thresh, hough_min_len, max_line_gap);
     if (lines.empty()) {
-        return std::nullopt;
+        return empty_hit;
     }
 
     std::sort(lines.begin(), lines.end(),
@@ -405,8 +668,14 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
 
         std::vector<double> thicknesses;
         std::vector<double> ridges;
+        std::vector<double> blues;
+        std::vector<double> greens;
+        std::vector<double> reds;
         thicknesses.reserve(kSampleCount);
         ridges.reserve(kSampleCount);
+        blues.reserve(kSampleCount);
+        greens.reserve(kSampleCount);
+        reds.reserve(kSampleCount);
         int hit_samples = 0;
         int flank_red_hits = 0;
 
@@ -444,6 +713,13 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
 
             const double pcx = cx + nx * peak_d;
             const double pcy = cy + ny * peak_d;
+            const int ipcx = std::clamp(static_cast<int>(std::lround(pcx)), 0, rw - 1);
+            const int ipcy = std::clamp(static_cast<int>(std::lround(pcy)), 0, rh - 1);
+            const std::uint8_t* cp = crop.row(ipcy) + ipcx * sc;
+            blues.push_back(static_cast<double>(cp[0]));
+            greens.push_back(static_cast<double>(cp[1]));
+            reds.push_back(static_cast<double>(cp[2]));
+
             int width = 1;
             for (int step = 1; step <= max_walk; ++step) {
                 if (is_red_at(static_cast<int>(std::lround(pcx + nx * step)),
@@ -538,98 +814,580 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
             continue;
         }
 
-        RedLineHit hit{};
-        hit.segment = {rc.x + cand_seg.x1, rc.y + cand_seg.y1, rc.x + cand_seg.x2, rc.y + cand_seg.y2};
+        Segment out_seg{rc.x + cand_seg.x1, rc.y + cand_seg.y1, rc.x + cand_seg.x2, rc.y + cand_seg.y2};
+        if (out_seg.y1 > out_seg.y2) {
+            std::swap(out_seg.x1, out_seg.x2);
+            std::swap(out_seg.y1, out_seg.y2);
+        }
+
+        const double med_b = blues.empty() ? 0.0 : median(std::move(blues));
+        const double med_g = greens.empty() ? 0.0 : median(std::move(greens));
+        const double med_r = reds.empty() ? 0.0 : median(std::move(reds));
+
+        TensionLineHit hit{};
+        hit.level = LineTensionLevel::RedDanger;
+        hit.raw_level = LineTensionLevel::RedDanger;
+        hit.segment = out_seg;
         hit.length = best_len;
         hit.median_thickness = med_thick;
         hit.flank_ratio = flank_ratio;
         hit.active_bins = active_bins;
+        hit.median_r = med_r;
+        hit.median_g = med_g;
+        hit.median_b = med_b;
+        hit.r_minus_g = med_r - med_g;
+        hit.g_minus_b = med_g - med_b;
         hit.strong_sunset_mode = illum.is_strong_sunset;
         hit.from_lock_region = from_lock;
+        hit.promoted_by_hysteresis = false;
+        hit.from_strict_red = true;
         return hit;
+    }
+    return empty_hit;
+}
+
+} // namespace
+
+LineTensionLevel classify_line_tension_raw(double median_r, double median_g, double median_b) noexcept {
+    const double r_minus_g = median_r - median_g;
+    const double g_minus_b = median_g - median_b;
+    if (r_minus_g >= 95.0 || (r_minus_g >= 55.0 && g_minus_b < 25.0)) {
+        return LineTensionLevel::RedDanger;
+    }
+    // 要求 R 与 G 同步高于 B 且 R 不显著低于 G，防止浅绿/青白安全线被误判为黄线。
+    if (g_minus_b >= 42.0 && (median_r - median_b) >= 42.0 && median_r >= (median_g - 15.0)) {
+        return LineTensionLevel::YellowCaution;
+    }
+    if (median_g >= 165.0 && median_b >= 155.0) {
+        return LineTensionLevel::WhiteSafe;
+    }
+    return LineTensionLevel::None;
+}
+
+LineTensionLevel apply_tension_hysteresis(LineTensionLevel raw_level,
+                                          double r_minus_g,
+                                          double g_minus_b,
+                                          LineTensionLevel prev_level) noexcept {
+    if (raw_level == LineTensionLevel::None || raw_level == LineTensionLevel::RedDanger) {
+        return raw_level;
+    }
+    if (prev_level == LineTensionLevel::YellowCaution && r_minus_g >= 85.0) {
+        return LineTensionLevel::RedDanger;
+    }
+    // 维持红线单调滞回：兼顾退色粉红（R-G>=40 && G-B<0）与持续琥珀过渡帧（R-G>=85），杜绝 Red/Yellow 来回振荡。
+    if (prev_level == LineTensionLevel::RedDanger &&
+        (r_minus_g >= 85.0 || (r_minus_g >= 40.0 && g_minus_b < 0.0))) {
+        return LineTensionLevel::RedDanger;
+    }
+    return raw_level;
+}
+
+bool red_lines_compatible(const Segment& a, const Segment& b,
+                          double max_angle_deg, double max_perp_px) {
+    const double avx = static_cast<double>(a.x2 - a.x1);
+    const double avy = static_cast<double>(a.y2 - a.y1);
+    const double bvx = static_cast<double>(b.x2 - b.x1);
+    const double bvy = static_cast<double>(b.y2 - b.y1);
+    const double alen = std::hypot(avx, avy);
+    const double blen = std::hypot(bvx, bvy);
+    if (alen < 1e-6 || blen < 1e-6) {
+        return false;
+    }
+    const double cos_ang = std::clamp(std::abs(avx * bvx + avy * bvy) / (alen * blen), 0.0, 1.0);
+    const double angle_deg = std::acos(cos_ang) * (180.0 / kPi);
+    if (angle_deg >= max_angle_deg) {
+        return false;
+    }
+    const double amx = (a.x1 + a.x2) * 0.5;
+    const double amy = (a.y1 + a.y2) * 0.5;
+    const double bmx = (b.x1 + b.x2) * 0.5;
+    const double bmy = (b.y1 + b.y2) * 0.5;
+    const double perp = std::abs(avx * (bmy - amy) - avy * (bmx - amx)) / alen;
+    return perp <= max_perp_px;
+}
+
+RoundLineLock::RoundLineLock(Rect bounds, double scale, double pad_x_720, double pad_y_720)
+    : bounds_(bounds),
+      scale_(std::max(0.25, scale)),
+      pad_x_720_(std::clamp(pad_x_720, 32.0, 240.0)),
+      pad_y_720_(std::clamp(pad_y_720, 24.0, 180.0)) {}
+
+void RoundLineLock::set_bounds(Rect bounds, double scale) {
+    bounds_ = bounds;
+    scale_ = std::max(0.25, scale);
+}
+
+void RoundLineLock::reset() {
+    region_.reset();
+    anchor_.reset();
+    union_box_.reset();
+    last_level_ = LineTensionLevel::None;
+    samples_ = 0;
+}
+
+int RoundLineLock::pad_x() const {
+    return static_cast<int>(std::lround(pad_x_720_ * scale_));
+}
+
+int RoundLineLock::pad_y() const {
+    return static_cast<int>(std::lround(pad_y_720_ * scale_));
+}
+
+std::optional<Rect> RoundLineLock::build_window_for_box(const Rect& box) const {
+    const int px = pad_x();
+    const int py = pad_y();
+    const int min_w = static_cast<int>(std::lround(140.0 * scale_));
+    const int min_h = static_cast<int>(std::lround(60.0 * scale_));
+    const int x0 = std::max(bounds_.x, box.x - px);
+    const int y0 = std::max(bounds_.y, box.y - py);
+    const int x1 = std::min(bounds_.right(), box.right() + px);
+    const int y1 = std::min(bounds_.bottom(), box.bottom() + py);
+    if ((x1 - x0) >= min_w && (y1 - y0) >= min_h) {
+        return Rect{x0, y0, x1 - x0, y1 - y0};
     }
     return std::nullopt;
 }
 
-std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,
-                                                  const CoordMapper& mapper,
-                                                  const IlluminantEstimate& illum,
-                                                  RoundLineLock* lock,
-                                                  ReelBackgroundModel* bg_model) {
+std::optional<Rect> RoundLineLock::observe(const std::optional<Segment>& line) {
+    if (!line.has_value()) {
+        return region_;
+    }
+    const int sx0 = std::min(line->x1, line->x2);
+    const int sy0 = std::min(line->y1, line->y2);
+    const int sx1 = std::max(line->x1, line->x2);
+    const int sy1 = std::max(line->y1, line->y2);
+    const Rect seg_box{sx0, sy0, sx1 - sx0, sy1 - sy0};
+
+    // 已锁定状态下：围绕当前活跃线段动态重居中 (±96*s, ±64*s)，紧跟鱼线横移而不掉锁。
+    if (region_.has_value()) {
+        anchor_ = *line;
+        union_box_ = seg_box;
+        ++samples_;
+        if (const auto updated = build_window_for_box(seg_box); updated.has_value()) {
+            region_ = updated;
+        }
+        return region_;
+    }
+
+    if (anchor_.has_value() && red_lines_compatible(*anchor_, *line, 18.0, 24.0 * scale_)) {
+        const Rect base = union_box_.value_or(seg_box);
+        const int ux0 = std::min(base.x, sx0);
+        const int uy0 = std::min(base.y, sy0);
+        const int ux1 = std::max(base.right(), sx1);
+        const int uy1 = std::max(base.bottom(), sy1);
+        union_box_ = Rect{ux0, uy0, ux1 - ux0, uy1 - uy0};
+        anchor_ = *line;
+        ++samples_;
+    } else {
+        anchor_ = *line;
+        union_box_ = seg_box;
+        samples_ = 1;
+    }
+
+    if (samples_ >= 2 && union_box_.has_value()) {
+        region_ = build_window_for_box(*union_box_);
+    }
+    return region_;
+}
+
+TensionLineHit RedLineDetector::detect_tension_in_roi(const ImageView& frame,
+                                                      const Rect& roi,
+                                                      const IlluminantEstimate& illum,
+                                                      double scale,
+                                                      bool from_lock,
+                                                      const AlignedReelBackground* aligned_bg,
+                                                      LineTensionLevel prev_level) {
+    TensionLineHit hit = detect_ridge_tension_in_roi(frame, roi, illum, scale, from_lock, aligned_bg, prev_level);
+    if (!hit.is_red_danger()) {
+        TensionLineHit strict = detect_strict_red_in_roi(frame, roi, illum, scale, from_lock, aligned_bg);
+        if (strict.is_red_danger()) {
+            return strict;
+        }
+    }
+    return hit;
+}
+
+TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
+                                               const CoordMapper& mapper,
+                                               const IlluminantEstimate& illum,
+                                               RoundLineLock* lock,
+                                               ReelBackgroundModel* bg_model,
+                                               std::optional<LineTensionLevel> prev_level_override) {
     const Rect full_roi = mapper.roi("red_line").clamped(frame.width(), frame.height());
     const double s = std::max(0.25, mapper.scale());
+    const LineTensionLevel effective_prev =
+        prev_level_override.value_or(lock != nullptr ? lock->last_level() : LineTensionLevel::None);
+
     std::optional<AlignedReelBackground> aligned_bg;
     if (bg_model != nullptr) {
         bg_model->set_bounds(full_roi, s);
         aligned_bg = bg_model->aligned_bg(frame);
     }
     const AlignedReelBackground* bg_ptr = aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
+
     if (lock != nullptr) {
         lock->set_bounds(full_roi, s);
         if (const auto locked = lock->region(); locked.has_value()) {
-            if (auto hit = detect_in_roi(frame, *locked, illum, s, true, bg_ptr); hit.has_value()) {
-                // 锁定命中后随活跃线段动态平移窗口，持续跟踪移动鱼线。
-                (void)lock->observe(hit->segment);
-                return hit;
+            TensionLineHit locked_hit =
+                detect_tension_in_roi(frame, *locked, illum, s, /*from_lock=*/true, bg_ptr, effective_prev);
+            if (locked_hit.is_red_danger()) {
+                (void)lock->observe(locked_hit.segment);
+                lock->set_last_level(locked_hit.level);
+                return locked_hit;
             }
-            // 锁定框内漏检时当帧立即回退全 ROI 并重置锁定，避免鱼大幅横移后漏防断线。
+            if (locked_hit.has_line_evidence()) {
+                // 锁定区仅命中白/黄线时，仍需全 ROI 严格红线安全网校验，防止背景白/黄边锁死掩盖别处真实红线。
+                TensionLineHit strict_full =
+                    detect_strict_red_in_roi(frame, full_roi, illum, s, /*from_lock=*/false, bg_ptr);
+                if (strict_full.is_red_danger()) {
+                    lock->reset();
+                    (void)lock->observe(strict_full.segment);
+                    lock->set_last_level(strict_full.level);
+                    return strict_full;
+                }
+                (void)lock->observe(locked_hit.segment);
+                lock->set_last_level(locked_hit.level);
+                return locked_hit;
+            }
+            // 锁定框内漏检时当帧立即回退全 ROI 并重置几何锁定（保留 effective_prev 供回退帧滞回）。
             lock->reset();
         }
     }
-    auto hit = detect_in_roi(frame, full_roi, illum, s, false, bg_ptr);
-    if (lock != nullptr && hit.has_value()) {
-        (void)lock->observe(hit->segment);
+
+    TensionLineHit hit =
+        detect_tension_in_roi(frame, full_roi, illum, s, /*from_lock=*/false, bg_ptr, effective_prev);
+    if (lock != nullptr) {
+        if (hit.has_line_evidence()) {
+            (void)lock->observe(hit.segment);
+        }
+        lock->set_last_level(hit.level);
     }
     return hit;
 }
 
+std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
+                                                         const Rect& roi,
+                                                         const IlluminantEstimate& illum,
+                                                         double scale,
+                                                         bool from_lock,
+                                                         const AlignedReelBackground* aligned_bg,
+                                                         LineTensionLevel prev_level) {
+    const TensionLineHit hit = detect_tension_in_roi(frame, roi, illum, scale, from_lock, aligned_bg, prev_level);
+    if (!hit.is_red_danger()) {
+        return std::nullopt;
+    }
+    return hit.to_red_hit();
+}
+
+std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,
+                                                  const CoordMapper& mapper,
+                                                  const IlluminantEstimate& illum,
+                                                  RoundLineLock* lock,
+                                                  ReelBackgroundModel* bg_model,
+                                                  std::optional<LineTensionLevel> prev_level_override) {
+    const TensionLineHit hit = detect_tension(frame, mapper, illum, lock, bg_model, prev_level_override);
+    if (!hit.is_red_danger()) {
+        return std::nullopt;
+    }
+    return hit.to_red_hit();
+}
+
+ReelLineProgressTracker::ReelLineProgressTracker(double min_approach_vel_720) noexcept
+    : min_approach_vel_720_(std::clamp(min_approach_vel_720, 2.0, 120.0)) {}
+
+void ReelLineProgressTracker::reset() noexcept {
+    count_ = 0;
+    has_motion_evidence_ = false;
+    is_stalled_ = true;
+    approach_vel_720_ = 0.0;
+}
+
+bool ReelLineProgressTracker::observe(double now_s, const TensionLineHit& hit, double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    if (!hit.has_line_evidence()) {
+        reset();
+        return true;
+    }
+    const double len_720 = hit.length / s;
+    if (len_720 < kMinLineLen720) {
+        reset();
+        return true;
+    }
+    if (count_ > 0) {
+        const Sample& prev = samples_[count_ - 1];
+        if (now_s < prev.ts_s || std::abs(len_720 - prev.length_720) > kMaxStepJump720) {
+            reset();
+        }
+    }
+
+    // 清理滑窗外陈旧样本（保持时间递增顺序）。
+    std::size_t drop = 0;
+    while (drop < count_ && (now_s - samples_[drop].ts_s) > kWindowS) {
+        ++drop;
+    }
+    if (drop > 0) {
+        for (std::size_t i = drop; i < count_; ++i) {
+            samples_[i - drop] = samples_[i];
+        }
+        count_ -= drop;
+    }
+
+    if (count_ == kMaxSamples) {
+        for (std::size_t i = 1; i < kMaxSamples; ++i) {
+            samples_[i - 1] = samples_[i];
+        }
+        --count_;
+    }
+    samples_[count_++] = Sample{now_s, len_720};
+
+    const double dt = (count_ >= 2) ? (samples_[count_ - 1].ts_s - samples_[0].ts_s) : 0.0;
+    if (count_ >= 2 && dt >= kMinSpanS) {
+        approach_vel_720_ = (samples_[0].length_720 - samples_[count_ - 1].length_720) / dt;
+        has_motion_evidence_ = true;
+        is_stalled_ = (approach_vel_720_ < min_approach_vel_720_);
+    } else {
+        approach_vel_720_ = 0.0;
+        has_motion_evidence_ = false;
+        is_stalled_ = true;
+    }
+    return is_stalled_;
+}
+
 RedLinePulser::RedLinePulser(const BackendCapability& cap,
                              int clear_confirm_frames,
-                             double event_debounce_s)
+                             double event_debounce_s,
+                             ReelTensionConfig tension_cfg)
     : cap_(cap),
       clear_confirm_frames_(std::clamp(clear_confirm_frames, 1, 6)),
-      event_debounce_s_(std::clamp(event_debounce_s, 0.05, 2.0)) {}
+      event_debounce_s_(std::clamp(event_debounce_s, 0.05, 2.0)),
+      tension_cfg_(tension_cfg) {
+    tension_cfg_.round1_red_min_grace_s = std::clamp(tension_cfg_.round1_red_min_grace_s, 0.0, 0.25);
+    tension_cfg_.round1_red_max_grace_s =
+        std::clamp(tension_cfg_.round1_red_max_grace_s, tension_cfg_.round1_red_min_grace_s, 0.40);
+    tension_cfg_.late_red_min_grace_s = std::clamp(tension_cfg_.late_red_min_grace_s, 0.0, 0.15);
+    tension_cfg_.late_red_max_grace_s =
+        std::clamp(tension_cfg_.late_red_max_grace_s, tension_cfg_.late_red_min_grace_s, 0.25);
+    tension_cfg_.yellow_preempt_s = std::clamp(tension_cfg_.yellow_preempt_s, 0.08, 1.50);
+    tension_cfg_.missing_line_release_s = std::clamp(tension_cfg_.missing_line_release_s, 0.02, 0.40);
+    tension_cfg_.late_pulse_tap_scale = std::clamp(tension_cfg_.late_pulse_tap_scale, 0.50, 1.00);
+}
 
 void RedLinePulser::reset() {
     in_red_mode_ = false;
+    red_latched_ = false;
+    yellow_preempt_active_ = false;
+    saw_line_evidence_ = false;
+    missed_prev_ = false;
     clear_streak_ = 0;
+    safe_streak_ = 0;
+    round_count_ = 1;
+    red_since_s_.reset();
+    yellow_since_s_.reset();
+    last_evidence_s_.reset();
     next_tap_at_ = 0.0;
     last_event_s_ = -1e9;
     red_event_count_ = 0;
+    yellow_preempt_count_ = 0;
     hold_heartbeat_at_ = 0.0;
+}
+
+double RedLinePulser::effective_red_grace_s(bool is_fish_stalled) const noexcept {
+    if (round_count_ <= 1) {
+        return is_fish_stalled ? tension_cfg_.round1_red_min_grace_s : tension_cfg_.round1_red_max_grace_s;
+    }
+    return is_fish_stalled ? tension_cfg_.late_red_min_grace_s : tension_cfg_.late_red_max_grace_s;
+}
+
+double RedLinePulser::remaining_red_grace_s(double now_s, bool is_fish_stalled) const noexcept {
+    if (!red_since_s_.has_value() || in_red_mode_) {
+        return 0.0;
+    }
+    const double target = effective_red_grace_s(is_fish_stalled);
+    const double elapsed = std::max(0.0, now_s - *red_since_s_);
+    return std::max(0.0, target - elapsed);
+}
+
+double RedLinePulser::pulse_duration_s() const {
+    const double scale = (round_count_ >= 2) ? tension_cfg_.late_pulse_tap_scale : 1.0;
+    return std::max(0.02, cap_.red_tap_pulse_s * scale);
+}
+
+void RedLinePulser::enter_red_recovery(double now_s, bool count_red_event) {
+    in_red_mode_ = true;
+    clear_streak_ = 0;
+    safe_streak_ = 0;
+    if (count_red_event && (now_s - last_event_s_) >= event_debounce_s_) {
+        ++red_event_count_;
+        last_event_s_ = now_s;
+    }
+    next_tap_at_ = now_s + std::max(0.0, cap_.red_initial_delay_s);
+}
+
+void RedLinePulser::finish_red_grace(double finish_now_s) {
+    if (!in_red_mode_) {
+        red_latched_ = true;
+        enter_red_recovery(finish_now_s, /*count_red_event=*/true);
+    }
 }
 
 PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
     if (has_red_line) {
         clear_streak_ = 0;
+        safe_streak_ = 0;
+        red_latched_ = true;
         if (!in_red_mode_) {
-            in_red_mode_ = true;
-            if ((now_s - last_event_s_) >= event_debounce_s_) {
-                ++red_event_count_;
-                last_event_s_ = now_s;
-            }
-            // 初见红线首帧立即松线卸除瞬时尖峰张力，经过 red_initial_delay_s (~60ms) 后进入
-            // 同步电脑端的「一收一顿」脉冲点拉（~155ms 稳拉 + ~45ms 松线），既不断线也不因纯松手被鱼拖远。
-            next_tap_at_ = now_s + std::max(0.0, cap_.red_initial_delay_s);
+            enter_red_recovery(now_s, /*count_red_event=*/true);
             return PulseAction::ReleaseAndWait;
         }
         if (now_s + 1e-9 >= next_tap_at_) {
-            next_tap_at_ = now_s + std::max(0.02, cap_.red_tap_pulse_s) + std::max(0.02, cap_.red_release_s);
+            next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
             return PulseAction::PulseTapNow;
         }
         return PulseAction::ReleaseAndWait;
     }
 
     if (!in_red_mode_) {
+        red_latched_ = false;
         return PulseAction::HoldContinuous;
     }
     ++clear_streak_;
+    safe_streak_ = clear_streak_;
     if (clear_streak_ >= clear_confirm_frames_) {
         in_red_mode_ = false;
+        red_latched_ = false;
+        yellow_preempt_active_ = false;
         clear_streak_ = 0;
+        safe_streak_ = 0;
+        red_since_s_.reset();
+        yellow_since_s_.reset();
+        ++round_count_;
         return PulseAction::HoldContinuous;
     }
     // 仅 1 帧无红线仍处于确认期，保持松键防抖。
+    return PulseAction::ReleaseAndWait;
+}
+
+PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
+    const double now_s = input.now_s;
+    const bool has_evidence = input.has_line_evidence && input.level != LineTensionLevel::None;
+
+    // 1. 失线/水花遮挡分支（对照 IFishingTensionAlgorithm.cs:53-65）：
+    //    - 失线绝不可计作安全确认帧（safe_streak 清零），且严禁解除 red_latched 或重置 red_since；
+    //    - 若已处于红线恢复或早红防抖锁，立即松手保护；
+    //    - 若本轮曾观测到有效鱼线且连续失线或超时 >= missing_line_release_s，同样松手保护。
+    if (!has_evidence) {
+        safe_streak_ = 0;
+        clear_streak_ = 0;
+        yellow_since_s_.reset();
+        const bool lost_after_evidence =
+            saw_line_evidence_ &&
+            (missed_prev_ || !last_evidence_s_.has_value() ||
+             (now_s - *last_evidence_s_) + 1e-9 >= tension_cfg_.missing_line_release_s);
+        const bool must_release = in_red_mode_ || red_latched_ || lost_after_evidence;
+        missed_prev_ = true;
+        return must_release ? PulseAction::ReleaseAndWait : PulseAction::HoldContinuous;
+    }
+
+    saw_line_evidence_ = true;
+    missed_prev_ = false;
+    last_evidence_s_ = now_s;
+
+    if (input.level == LineTensionLevel::YellowCaution) {
+        if (!yellow_since_s_.has_value()) {
+            yellow_since_s_ = now_s;
+        }
+    } else {
+        yellow_since_s_.reset();
+    }
+
+    // 2. 安全白/绿态确认计数：仅连续 >= clear_confirm_frames（默认 2 帧）有证据 Safe 才解锁。
+    if (input.level == LineTensionLevel::WhiteSafe) {
+        ++safe_streak_;
+        clear_streak_ = safe_streak_;
+    } else {
+        safe_streak_ = 0;
+        clear_streak_ = 0;
+    }
+    const bool confirmed_safe = (safe_streak_ >= clear_confirm_frames_);
+
+    // 3. 早红防抖锁置位/解锁（对照 IFishingTensionAlgorithm.cs:69-77）：
+    //    一旦检出 RedDanger 立即置位 red_latched，未连续确认 Safe 前若出现单帧跌落，
+    //    严禁重置 red_since_s_ 宽限计时或恢复满拉，必须保持松手防断线。
+    if (input.level == LineTensionLevel::RedDanger) {
+        red_latched_ = true;
+    } else if (confirmed_safe) {
+        red_latched_ = false;
+        red_since_s_.reset();
+    }
+
+    if (red_latched_ && !in_red_mode_ && input.level != LineTensionLevel::RedDanger) {
+        return PulseAction::ReleaseAndWait;
+    }
+
+    // 4. 红线危险态：轮次自适应宽限窗（第 1 轮 60~220ms，第 2+ 轮收紧至 20~65ms）+ 脉冲点放。
+    if (input.level == LineTensionLevel::RedDanger) {
+        if (!in_red_mode_) {
+            if (!red_since_s_.has_value()) {
+                red_since_s_ = now_s;
+            }
+            const double red_elapsed = std::max(0.0, now_s - *red_since_s_);
+            const double grace_s = effective_red_grace_s(input.is_fish_stalled);
+            if (red_elapsed + 1e-9 >= grace_s) {
+                enter_red_recovery(now_s, /*count_red_event=*/true);
+                return PulseAction::ReleaseAndWait;
+            }
+            return PulseAction::RedGraceHold;
+        }
+        // 已在黄线预泄压中升级为真红线时，补记一次红线事件（受防抖窗保护）。
+        if (yellow_preempt_active_) {
+            yellow_preempt_active_ = false;
+            if ((now_s - last_event_s_) >= event_debounce_s_) {
+                ++red_event_count_;
+                last_event_s_ = now_s;
+            }
+        }
+        if (now_s + 1e-9 >= next_tap_at_) {
+            next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
+            return PulseAction::PulseTapNow;
+        }
+        return PulseAction::ReleaseAndWait;
+    }
+
+    // 5. 黄线警告态（对照 YellowPreemptAlgorithm.cs:64-72）：
+    //    第 2 轮起若持续黄线停滞 >= yellow_preempt_s，主动提前松手进入脉冲预泄压；
+    //    若已处于恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
+    if (input.level == LineTensionLevel::YellowCaution) {
+        if (!in_red_mode_) {
+            if (round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
+                (now_s - *yellow_since_s_) + 1e-9 >= tension_cfg_.yellow_preempt_s) {
+                in_red_mode_ = true;
+                yellow_preempt_active_ = true;
+                ++yellow_preempt_count_;
+                next_tap_at_ = now_s + std::max(0.0, cap_.red_release_s);
+                return PulseAction::ReleaseAndWait;
+            }
+            return PulseAction::HoldContinuous;
+        }
+        if (now_s + 1e-9 >= next_tap_at_) {
+            next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
+            return PulseAction::PulseTapNow;
+        }
+        return PulseAction::ReleaseAndWait;
+    }
+
+    // 6. 安全白/绿态：未进入恢复直接连续拉线；恢复中需连续确认 Safe 才解锁并推进拉扯轮次。
+    if (!in_red_mode_) {
+        return PulseAction::HoldContinuous;
+    }
+    if (confirmed_safe) {
+        in_red_mode_ = false;
+        yellow_preempt_active_ = false;
+        clear_streak_ = 0;
+        safe_streak_ = 0;
+        red_since_s_.reset();
+        ++round_count_;
+        return PulseAction::HoldContinuous;
+    }
     return PulseAction::ReleaseAndWait;
 }
 

@@ -199,7 +199,15 @@
     "toast_white_ratio_max": 0.48,
     "toast_diff_mean_l1_min": 12.0,
     "toast_xor_px_min": 12,
-    "toast_xor_ratio_min": 0.22
+    "toast_xor_ratio_min": 0.22,
+    "round1_red_min_grace_s": 0.060,
+    "round1_red_max_grace_s": 0.220,
+    "late_red_min_grace_s": 0.020,
+    "late_red_max_grace_s": 0.065,
+    "yellow_preempt_s": 0.280,
+    "missing_line_release_s": 0.080,
+    "approach_min_vel_720": 12.0,
+    "late_pulse_tap_scale": 0.85
   },
   "cast_aim": {
     "aim_verify_step": {

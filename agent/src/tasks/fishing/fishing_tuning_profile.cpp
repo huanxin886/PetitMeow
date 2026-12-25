@@ -158,6 +158,18 @@ void parse_reel(TaskProfileView sec, ReelTuningProfile& dst) {
     dst.toast_diff_mean_l1_min = sec.read_double("toast_diff_mean_l1_min", dst.toast_diff_mean_l1_min, 2.0, 60.0);
     dst.toast_xor_px_min = sec.read_int("toast_xor_px_min", dst.toast_xor_px_min, 2, 120);
     dst.toast_xor_ratio_min = sec.read_double("toast_xor_ratio_min", dst.toast_xor_ratio_min, 0.05, 0.80);
+    dst.round1_red_min_grace_s = sec.read_double("round1_red_min_grace_s", dst.round1_red_min_grace_s, 0.0, 0.25);
+    dst.round1_red_max_grace_s = std::max(
+        dst.round1_red_min_grace_s,
+        sec.read_double("round1_red_max_grace_s", dst.round1_red_max_grace_s, 0.0, 0.40));
+    dst.late_red_min_grace_s = sec.read_double("late_red_min_grace_s", dst.late_red_min_grace_s, 0.0, 0.15);
+    dst.late_red_max_grace_s = std::max(
+        dst.late_red_min_grace_s,
+        sec.read_double("late_red_max_grace_s", dst.late_red_max_grace_s, 0.0, 0.25));
+    dst.yellow_preempt_s = sec.read_double("yellow_preempt_s", dst.yellow_preempt_s, 0.08, 1.50);
+    dst.missing_line_release_s = sec.read_double("missing_line_release_s", dst.missing_line_release_s, 0.02, 0.40);
+    dst.approach_min_vel_720 = sec.read_double("approach_min_vel_720", dst.approach_min_vel_720, 2.0, 120.0);
+    dst.late_pulse_tap_scale = sec.read_double("late_pulse_tap_scale", dst.late_pulse_tap_scale, 0.50, 1.00);
 }
 
 void parse_cast_strategy_entry(TaskProfileView sec, CastStrategyProfile& p) {
