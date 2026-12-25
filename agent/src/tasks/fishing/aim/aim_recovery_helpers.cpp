@@ -58,7 +58,13 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
     knob_red_ever_seen = true;
     last_knob_red_pixels_720 = knob_red.red_pixels_720;
 
-    if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
+    // Run 110 实测：连续红球观察窗内每帧硬跑同步 PP-OCR 会白耗 50ms×5-9 帧；
+    // 节流为每 >=0.65s 跑一次 OCR（首帧必跑，100% 保留体力耗尽弹窗瞬检，零冗余主线程阻塞）。
+    const bool allow_red_ocr = (now - last_stamina_ocr_t) >= 0.65;
+    if (allow_red_ocr) {
+        last_stamina_ocr_t = now;
+    }
+    if (check_aim_toasts(fv, allow_red_ocr, nullptr)) {
         res = abort_stamina(ts.frame);
         return AimFlow::ReturnOutcome;
     }

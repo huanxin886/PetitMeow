@@ -199,7 +199,23 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         dummy_clip, dummy_ach);
                     try_append_extra(deeper, 36.0);
                 }
-                // 若主取消点被右下屏边顶死导致无独立备选（如低 kx 下右缘 +135px 拉不到岸），补一条无裁边北侧长行程兜底。
+                // 若主取消点被右下屏边顶死（保水左侧右缘仅 +132px 行程常拉不到干岸致 3.2s 落水收竿），
+                // 优先插入右上干岸点 (drag_x1, cast_pt.y - 105) 与北侧长行程兜底（Run 110 r=60 实证 1.0s 红球速退）。
+                if (cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) &&
+                    cancel_pt.y > cast_pt.y - static_cast<int>(std::lround(40.0 * s))) {
+                    const Point right_up_pt{
+                        drag_x1,
+                        std::clamp(cast_pt.y - static_cast<int>(std::lround(105.0 * s)), drag_y0, drag_y1),
+                    };
+                    if (std::hypot(static_cast<double>(right_up_pt.x - cancel_pt.x),
+                                   static_cast<double>(right_up_pt.y - cancel_pt.y)) >= 55.0 * s) {
+                        if (extra_cancel_pts.size() >= 2u) {
+                            extra_cancel_pts.back() = right_up_pt;
+                        } else {
+                            extra_cancel_pts.insert(extra_cancel_pts.begin(), right_up_pt);
+                        }
+                    }
+                }
                 if (extra_cancel_pts.empty() &&
                     (cancel_pt.x >= drag_x1 - static_cast<int>(std::lround(24.0 * s)) ||
                      cancel_pt.y >= drag_y1 - static_cast<int>(std::lround(24.0 * s)))) {

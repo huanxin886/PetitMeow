@@ -286,10 +286,8 @@ detail::PondPreCastShoreApproachPlan detail::plan_pond_pre_cast_shore_approach(
         const double delta = std::max(0.0, d720 - target_px_720);
         plan.needs_step = true;
         plan.step_angle = best_ang;
-        // Run 109 实测：0.74 档起步含转身惯性有效移速仅 ~100-130px/s，0.36-0.44s 仅移 32-40px 致连续起手红球；
-        // 提升至 0.92 档并按 ~185px/s + 0.11s 起步惯性标定，一步直抵临水石坎（防落水空气墙天然限位）。
-        plan.step_mag = 0.92;
-        plan.step_dur_s = std::clamp(delta / 200.0 + 0.10, 0.16, 0.72);
+        plan.step_mag = 0.74;
+        plan.step_dur_s = std::clamp(delta / 280.0 + 0.06, 0.14, 0.54);
     }
     return plan;
 }
