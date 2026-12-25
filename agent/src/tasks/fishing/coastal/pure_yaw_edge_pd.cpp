@@ -12,6 +12,7 @@ void PureYawEdgePDController::reset() noexcept {
     ema_aw_ = 0.0;
     prev_aw_ = 0.0;
     prev_bearing_deg_ = 0.0;
+    filt_bearing_deg_ = 0.0;
     prev_db_dt_ = 0.0;
     prev_yaw_dx_ = 0.0;
     wall_pivot_streak_ = 0;
@@ -29,47 +30,80 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     }
 
     const double sea_sign = (in.ocean_side == OceanSide::Left) ? -1.0 : 1.0;
-    const double dt_s = std::clamp(in.dt_s, 0.04, 0.50);
+    const double dt_s = std::clamp(in.dt_s, 0.04, 0.75);
     const double raw_deep = std::clamp(in.raw_deep_ocean_ratio, 0.0, 1.0);
     const double raw_aw = std::clamp(in.raw_ahead_water_ratio, 0.0, 1.0);
     const double b_raw = std::clamp(in.contour_bearing_deg, -135.0, 135.0);
     const double pb = std::clamp(in.preview_bearing_deg, -135.0, 135.0);
 
-    const bool fresh_window = (!initialized_ || dt_s >= 0.35);
+    // 1. 双向连续预瞄混合：
+    //    - 内弯（pb 向陆 >22° 且深海 >=25%）：提前 1~1.5s 柔和入弯防撞深海墙；
+    //    - 外弯凸角（pb 向海 >22° 且前方无深海墙）：高速巡航提前跟弯贴岸，防止沿切线飘上干沙滩丢海。
+    double w_pb = 0.0;
+    const double pb_inland_deg = -pb * sea_sign;
+    const double pb_seaward_deg = pb * sea_sign;
+    if (raw_deep >= 0.25 && pb_inland_deg > cfg_.preview_inland_min_deg) {
+        w_pb = std::clamp((pb_inland_deg - cfg_.preview_inland_min_deg) / 36.0, 0.0, 1.0) *
+               cfg_.preview_inland_max_weight;
+    } else if (raw_aw < cfg_.aw_safe && pb_seaward_deg > cfg_.preview_seaward_min_deg) {
+        w_pb = std::clamp((pb_seaward_deg - cfg_.preview_seaward_min_deg) / 38.0, 0.0, 1.0) *
+               cfg_.preview_seaward_max_weight;
+    }
+    const double b_eff = (1.0 - w_pb) * b_raw + w_pb * pb;
+
+    // dt_s 归一化一阶低通系数：消除手机端帧率抖动导致的滤波与微分增益漂移。
+    auto lpf_alpha = [&](double tau_s) noexcept -> double {
+        return 1.0 - std::exp(-dt_s / std::max(0.015, tau_s));
+    };
+
+    const bool fresh_window = (!initialized_ || dt_s >= cfg_.fresh_window_s);
     if (fresh_window) {
         ema_deep_oc_ = raw_deep;
         ema_aw_ = raw_aw;
         prev_aw_ = raw_aw;
-        prev_bearing_deg_ = b_raw;
+        prev_bearing_deg_ = b_eff;
+        filt_bearing_deg_ = b_eff;
         prev_db_dt_ = 0.0;
         prev_yaw_dx_ = 0.0;
         wall_pivot_streak_ = 0;
     } else {
-        ema_deep_oc_ = 0.55 * raw_deep + 0.45 * ema_deep_oc_;
-        ema_aw_ = 0.60 * raw_aw + 0.40 * ema_aw_;
+        const double a_env = lpf_alpha(cfg_.env_filter_tau_s);
+        ema_deep_oc_ = a_env * raw_deep + (1.0 - a_env) * ema_deep_oc_;
+        ema_aw_ = a_env * raw_aw + (1.0 - a_env) * ema_aw_;
+        const double a_b = lpf_alpha(cfg_.bearing_filter_tau_s);
+        filt_bearing_deg_ = a_b * b_eff + (1.0 - a_b) * filt_bearing_deg_;
     }
 
-    // 1. 连续预瞄混合：深海充足 (>=25%) 且远距预瞄发现前方 90° 内弯 (pb 向陆 >24°) 时，
-    //    平滑线性混入最多 38% 远距预瞄，提前 1~1.5s 柔和入弯（无布尔跳变）。
-    double w_pb = 0.0;
-    const double pb_inland_deg = -pb * sea_sign;
-    if (raw_deep >= 0.25 && pb_inland_deg > 24.0) {
-        w_pb = std::clamp((pb_inland_deg - 24.0) / 36.0, 0.0, 1.0) * 0.38;
-    }
-    const double b_eff = (1.0 - w_pb) * b_raw + w_pb * pb;
-
-    // 2. 航向跟踪 PD 项（向海/向陆对称，保证 90° 内弯有足够转向速率；过零反号自动降增益防 S 形）。
+    // 2. 航向跟踪 PD 项：
+    //    - 对低通后的 filt_bearing_deg_ 差分并做 dt_s 归一化阻尼滤波，抑制分割单帧毛刺；
+    //    - 过零反号时自动切换低增益 kp_reverse 并屏蔽同向助推微分脉冲，防止画龙振荡；
+    //    - 舒适带边界 [deadband, deadband + 8°] 采用 C0 软斜坡过渡，消除 ±6.5° 硬开关微振。
     const bool zero_crossed = (!fresh_window) && (prev_bearing_deg_ * b_eff < 0.0) &&
                               (std::abs(prev_bearing_deg_) < 40.0);
     const double kp_b = zero_crossed ? cfg_.kp_reverse : cfg_.kp_heading;
     double db_dt_filt = 0.0;
     double d_heading = 0.0;
-    if (!fresh_window && !zero_crossed) {
-        const double raw_db_dt = std::clamp((b_eff - prev_bearing_deg_) / dt_s, -180.0, 180.0);
-        db_dt_filt = 0.50 * raw_db_dt + 0.50 * prev_db_dt_;
-        d_heading = std::clamp(cfg_.kd_heading * db_dt_filt, -10.0, 10.0);
+    if (!fresh_window) {
+        const double raw_db_dt = std::clamp((filt_bearing_deg_ - prev_bearing_deg_) / dt_s, -160.0, 160.0);
+        const double a_d = lpf_alpha(cfg_.deriv_filter_tau_s);
+        db_dt_filt = a_d * raw_db_dt + (1.0 - a_d) * prev_db_dt_;
+        d_heading = std::clamp(cfg_.kd_heading * db_dt_filt, -11.0, 11.0);
+        if (zero_crossed && (d_heading * b_eff > 0.0)) {
+            d_heading = 0.0;
+        }
     }
-    const double u_heading = kp_b * b_eff + d_heading;
+    const double abs_b = std::abs(b_eff);
+    double b_prop_soft = b_eff;
+    if (abs_b <= cfg_.bearing_deadband_deg) {
+        b_prop_soft = 0.0;
+    } else {
+        constexpr double kSoftRampDeg = 8.0;
+        const double ramp_frac = std::clamp((abs_b - cfg_.bearing_deadband_deg) / kSoftRampDeg, 0.0, 1.0);
+        const double subtracted = cfg_.bearing_deadband_deg * (1.0 - ramp_frac);
+        b_prop_soft = std::copysign(std::max(0.0, abs_b - subtracted), b_eff);
+    }
+    const double u_heading_full = kp_b * b_eff + d_heading;
+    const double u_heading_soft = kp_b * b_prop_soft + d_heading;
 
     // 3. 深海边缘碰撞排斥 PD 项：正前方深海超过安全阈值 aw_safe (0.18) 即产生连续光滑向陆排斥，
     //    逼近速率越快 D 项越强，直接沿深海碰撞体切线滑出 90° 直角。
@@ -103,17 +137,19 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     const double u_grass_soft =
         sea_sign * w_safe * std::clamp(grass_ex * 190.0 + snow_ex * 120.0, 0.0, 36.0);
 
-    // 5. 单通道连续求和 + 舒适直道零滑屏 + 低深海无水墙防甩海保护。
-    const bool in_comfort_band =
-        (std::abs(b_eff) <= cfg_.bearing_deadband_deg) &&
+    // 5. 单通道连续求和 + 舒适直道零滑屏 + 软死区防 ±6.5° 边界微振 + 低深海无水墙防甩海保护。
+    const bool pure_heading_zone =
         (raw_aw < cfg_.aw_safe) &&
         (in.dist_to_lane_px <= cfg_.lane_comfort_hi_px) &&
         (std::abs(u_dist) < 1e-6) &&
         (std::abs(u_ocean) < 1e-6) &&
         (std::abs(u_grass_soft) < 3.0);
+    const bool in_comfort_band =
+        (std::abs(b_eff) <= cfg_.bearing_deadband_deg) && pure_heading_zone;
 
     double target_yaw = 0.0;
     if (!in_comfort_band) {
+        const double u_heading = pure_heading_zone ? u_heading_soft : u_heading_full;
         target_yaw = u_heading + u_collide + u_dist + u_ocean + u_grass_soft;
         // 低深海 (<24%) 且前方无水墙 (<22%) 时，绝不放行净向陆甩镜把海面甩出视野。
         if (raw_deep < 0.24 && raw_aw < 0.22 && (target_yaw * sea_sign < 0.0)) {
@@ -156,7 +192,7 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     }
 
     prev_aw_ = raw_aw;
-    prev_bearing_deg_ = b_eff;
+    prev_bearing_deg_ = filt_bearing_deg_;
     prev_db_dt_ = db_dt_filt;
     initialized_ = true;
 

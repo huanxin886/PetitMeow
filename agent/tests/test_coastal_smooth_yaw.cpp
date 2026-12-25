@@ -5,6 +5,7 @@
 
 #include "petit/coastal/large_dock_escape.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
+#include "petit/coastal_contour.hpp"
 
 namespace {
 
@@ -745,6 +746,84 @@ PETIT_TEST(pure_yaw_edge_pd_r142_closed_loop_regressions_and_narrow_grass_corner
             EXPECT_TRUE(so.need_pivot);
         }
     }
+}
+
+PETIT_TEST(pure_yaw_edge_pd_outer_convex_preview_soft_deadzone_and_slow_frame_memory) {
+    // 1) 外弯凸角前瞻（pb 向海 +56°, b=0°, aw=0.08）：高速巡航提前向海跟弯防飘上干沙，L/R 严格对称。
+    PureYawEdgePDController ctrl_r;
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDInput out_r{};
+    out_r.ocean_side = OceanSide::Right;
+    out_r.contour_bearing_deg = 0.0;
+    out_r.preview_bearing_deg = 56.0;
+    out_r.dist_to_lane_px = 40.0;
+    out_r.ctrl_ocean_dist_px = 40.0;
+    out_r.raw_deep_ocean_ratio = 0.36;
+    out_r.raw_ahead_water_ratio = 0.08;
+    out_r.dt_s = 0.10;
+
+    PureYawEdgePDInput out_l = out_r;
+    out_l.ocean_side = OceanSide::Left;
+    out_l.preview_bearing_deg = -56.0;
+
+    const auto res_r = ctrl_r.step(out_r);
+    const auto res_l = ctrl_l.step(out_l);
+    EXPECT_TRUE(res_r.yaw_dx_px > 5.0);
+    EXPECT_TRUE(res_l.yaw_dx_px < -5.0);
+    EXPECT_TRUE(std::abs(res_r.yaw_dx_px + res_l.yaw_dx_px) < 1e-6);
+
+    // 2) C0 软死区防 ±6.5° 边界阶跃跳变：7.0° 仅微小平滑过渡，绝不突跳 >= 4px。
+    PureYawEdgePDController ctrl_dz;
+    PureYawEdgePDInput dz = out_r;
+    dz.preview_bearing_deg = 0.0;
+    dz.contour_bearing_deg = 6.5;
+    EXPECT_TRUE(std::abs(ctrl_dz.step(dz).yaw_dx_px) < 1e-6);
+    dz.contour_bearing_deg = 7.2;
+    const auto dz_edge = ctrl_dz.step(dz);
+    EXPECT_TRUE(std::abs(dz_edge.yaw_dx_px) < 3.1);
+
+    // 3) 慢帧记忆保持（dt_s = 0.45s < fresh_window_s=0.65s）：第 2 拍贴墙仍累积 wall_pivot_streak_。
+    PureYawEdgePDController ctrl_slow;
+    PureYawEdgePDInput w = out_r;
+    w.contour_bearing_deg = -60.0;
+    w.preview_bearing_deg = -60.0;
+    w.raw_ahead_water_ratio = 0.66;
+    w.dt_s = 0.10;
+    EXPECT_FALSE(ctrl_slow.step(w).need_pivot);
+    w.dt_s = 0.45;
+    EXPECT_TRUE(ctrl_slow.step(w).need_pivot);
+}
+
+PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_side) {
+    petit::PierObstacleState tail_behind{};
+    tail_behind.total_px = 9500;
+    tail_behind.ahead_px = 800;
+    tail_behind.side_front_px = 400;
+    tail_behind.near_feet_px = 300;
+    tail_behind.under_feet_px = 0;
+    tail_behind.pier_top_y_720 = 460.0;
+    tail_behind.pier_bottom_y_720 = 660.0;
+    tail_behind.pier_right_x_720 = 420.0;
+
+    const auto d_ok = petit::evaluate_pier_phase1_step(
+        OceanSide::Left, tail_behind, /*prev_shifting_inland=*/false, /*seen_pier_beside=*/true, 1.2, 0);
+    EXPECT_TRUE(d_ok.pier_visibly_behind);
+    EXPECT_TRUE(petit::is_pier_phase1_truly_clear(d_ok, tail_behind, 1500, 5000));
+
+    // 侧前仍有木斜坡残留时严禁提前放行。
+    auto side_blocked = tail_behind;
+    side_blocked.side_front_px = 1800;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, side_blocked, 1500, 5000));
+
+    // 脚底仍踩板时严禁提前放行。
+    auto feet_blocked = tail_behind;
+    feet_blocked.under_feet_px = 900;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, feet_blocked, 1500, 5000));
+
+    // 桥体仍高悬屏幕上半部（top_y < 420）且 total_px 超 5k 时严禁提前放行。
+    auto still_high = tail_behind;
+    still_high.pier_top_y_720 = 360.0;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, still_high, 1500, 5000));
 }
 
 } // namespace

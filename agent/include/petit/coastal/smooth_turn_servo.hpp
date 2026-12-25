@@ -531,6 +531,14 @@ struct PureYawEdgePDConfig {
     double pivot_aw_thr = 0.55;           // 触发极端贴墙原地转出的前方深海阈值
     double pivot_bearing_deg = 52.0;      // 触发极端贴墙原地转出的急内弯角阈值
     int pivot_confirm_ticks = 2;          // 连续确认拍数（常规 90° 弯预瞄即可滑过，仅真贴墙才停步）
+    double preview_inland_min_deg = 22.0; // 内弯远距预瞄起混角（度）
+    double preview_inland_max_weight = 0.42; // 内弯远距预瞄最大权重
+    double preview_seaward_min_deg = 22.0;   // 外弯凸角远距预瞄起混角（度），防高速外飘上干沙
+    double preview_seaward_max_weight = 0.34; // 外弯凸角远距预瞄最大权重
+    double bearing_filter_tau_s = 0.08;   // 航向角一阶低通时间常数（秒，按 dt_s 归一化）
+    double deriv_filter_tau_s = 0.09;     // 微分项一阶低通时间常数（秒，按 dt_s 归一化）
+    double env_filter_tau_s = 0.12;       // 深海/前水占比 EMA 时间常数（秒）
+    double fresh_window_s = 0.65;         // 超时重置滤波记忆的帧间阈值（秒，覆盖偶发慢帧）
 };
 
 struct PureYawEdgePDInput {
@@ -575,6 +583,7 @@ private:
     double ema_aw_ = 0.0;
     double prev_aw_ = 0.0;
     double prev_bearing_deg_ = 0.0;
+    double filt_bearing_deg_ = 0.0;
     double prev_db_dt_ = 0.0;
     double prev_yaw_dx_ = 0.0;
     int wall_pivot_streak_ = 0;
