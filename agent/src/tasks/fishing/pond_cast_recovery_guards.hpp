@@ -604,9 +604,8 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
-    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
-    upgrade_d(&PondHotTuningProfile::pre_cast_turn_large_dur_s, 0.115);
-    upgrade_d(&PondHotTuningProfile::pre_cast_turn_settle_s, 0.020);
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 108.0);
+    upgrade_d(&PondHotTuningProfile::shore_approach_target_px_720, 38.0);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
     upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
@@ -624,6 +623,35 @@ inline constexpr double kPondTransientTouchRetryBackoffS = 0.22;
     int consecutive_failures,
     int max_retries = kPondMaxTransientTouchRetries) noexcept {
     return consecutive_failures > 0 && consecutive_failures <= max_retries;
+}
+
+// 停滞自愈绕障微步的最小有效持杆时长（秒）：
+// 正交 ±90° 或背水 180° 绕障步的 turn_delta_deg 恒 >=40°，若不优先于 sharp_steering 分支，
+// 会被压扁至 sharp_bend_dur_s (0.08s，含斜坡仅 ~180ms 原地转体、零位移 vo_px=0) 导致 2.3s 内耗尽绕障预算误停。
+inline constexpr double kPondObstacleBypassStepSliceS = 0.28;
+
+[[nodiscard]] inline double resolve_pond_cruise_step_slice_s(bool guiding_back,
+                                                             bool bypass_step_active,
+                                                             bool sharp_steering,
+                                                             bool gentle_mode,
+                                                             double guide_back_slice_s,
+                                                             double sharp_bend_dur_s,
+                                                             double gentle_slice_s,
+                                                             double cruise_step_s,
+                                                             double sprint_dur_s) noexcept {
+    if (guiding_back) {
+        return guide_back_slice_s;
+    }
+    if (bypass_step_active) {
+        return std::max(kPondObstacleBypassStepSliceS, gentle_slice_s);
+    }
+    if (sharp_steering) {
+        return sharp_bend_dur_s;
+    }
+    if (gentle_mode) {
+        return gentle_slice_s;
+    }
+    return (cruise_step_s > 0.0) ? cruise_step_s : sprint_dur_s;
 }
 
 }  // namespace petit

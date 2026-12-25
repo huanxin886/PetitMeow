@@ -500,10 +500,11 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
     check(std::abs(hot_v7.upper_bank_min_cy_720 - 225.0) < 1e-6, "v040 runtime upper_bank_min_cy must tighten to 225");
     check(std::abs(hot_v7.lower_bank_max_cy_720 - 545.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 545");
-    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must upgrade to 95");
-    check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.115) < 1e-6 &&
-              std::abs(hot_v7.pre_cast_turn_settle_s - 0.020) < 1e-6,
-          "v040 runtime pre-turn duration/settle must upgrade to 0.115/0.020");
+    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 108.0) < 1e-6, "v040 runtime shore trigger must upgrade to 108");
+    check(std::abs(hot_v7.shore_approach_target_px_720 - 38.0) < 1e-6, "v040 runtime shore target must upgrade to 38");
+    check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
+              std::abs(hot_v7.pre_cast_turn_settle_s - 0.025) < 1e-6,
+          "v040 runtime pre-turn duration/settle must preserve verified 0.160/0.025");
     check(std::abs(hot_v7.pre_cast_turn_skip_deg - 20.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must stay at 20");
     check(std::abs(hot_v7.reel_confirm_min_s - 0.08) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.10) < 1e-6 &&
               std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6,
@@ -529,6 +530,23 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(!should_retry_pond_cruise_touch_failure(0), "0 failures must not enter retry path");
     check(kPondMaxTransientTouchRetries * kPondTransientTouchRetryBackoffS > 0.50,
           "retry backoff window must exceed StaleFrameGuard 500ms tick");
+
+    // 4. 绕障脱困微步时长不被 sharp_steering 压扁至 0.08s（Run 129 t=565s 贴坎 vo_px=0 回归锁死）
+    const double bypass_slice = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/false, /*bypass_step_active=*/true, /*sharp_steering=*/true, /*gentle_mode=*/true,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(bypass_slice >= 0.28 - 1e-6, "bypass step must not be crushed to 0.08s sharp_bend_dur_s");
+    const double normal_sharp = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/false, /*bypass_step_active=*/false, /*sharp_steering=*/true, /*gentle_mode=*/false,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(std::abs(normal_sharp - 0.08) < 1e-6, "normal sharp steering must still use sharp_bend_dur_s");
+    const double gb_slice = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/true, /*bypass_step_active=*/false, /*sharp_steering=*/true, /*gentle_mode=*/true,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(std::abs(gb_slice - 0.26) < 1e-6, "guiding_back must preserve guide_back_slice_s");
 }
 
 }  // namespace

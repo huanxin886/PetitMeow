@@ -558,13 +558,10 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 : ((cfg.route_material == "white_line" && tuning.water_watch_enabled)
                        ? std::max(bend_dur_s, 0.28)
                        : bend_dur_s);
-        const double step_slice_s =
-            guiding_back
-                ? guide_back_slice_s
-                : (sharp_steering
-                       ? sharp_bend_dur_s
-                       : (gentle_mode ? gentle_slice_s
-                                      : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : sprint_dur_s)));
+        const double step_slice_s = resolve_pond_cruise_step_slice_s(
+            guiding_back, bypass_step_active, sharp_steering, gentle_mode,
+            guide_back_slice_s, sharp_bend_dur_s, gentle_slice_s,
+            tuning.cruise_step_s, sprint_dur_s);
         const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
         if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
             const double slice_end_s = ctx.clock->now_s() + rem_slice_s;
