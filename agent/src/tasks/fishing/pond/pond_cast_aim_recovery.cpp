@@ -12,6 +12,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                                  AimCastOutcome& aim,
                                                  double aim_t0,
                                                  double aim_budget_s) {
+    recovery_walked_this_tick = false;
     auto& confirmed_scene = ac.cc.confirmed_scene;
     auto& confirmed_route = ac.cc.confirmed_route;
     auto& confirmed_fish = ac.cc.confirmed_fish;
@@ -414,6 +415,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
         const double step_dur = wl_soft_near_clamp ? 0.32 : 0.26;
         if (stick.step_move(heading, step_mag, step_dur, /*release_after=*/true)) {
             last_move_angle = heading;
+            recovery_walked_this_tick = true;
         }
         const std::string step_desc =
             std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
@@ -448,11 +450,13 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             if (!aim.invalid_knob_early_abort) {
                 if (stick.step_move(heading, 0.68, 0.38, /*release_after=*/true)) {
                     last_move_angle = heading;
+                    recovery_walked_this_tick = true;
                 }
                 detail::emit_info(ctx, "白线不可抛区/浅滩拒抛，沿巡逻方向前推 380ms@0.68 换位继续巡逻");
             } else if (wl_force_skip_red) {
                 if (stick.step_move(heading, 0.80, 0.75, /*release_after=*/true)) {
                     last_move_angle = heading;
+                    recovery_walked_this_tick = true;
                 }
                 detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向大步 750ms@0.80 脱困并拉黑当前阻挡鱼位");
             } else {
@@ -495,11 +499,14 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
                     if (stick.step_move(heading, 0.75, 0.52, /*release_after=*/true)) {
                         last_move_angle = heading;
+                        recovery_walked_this_tick = true;
                     }
                     red_retry_protect_ticks = 0;
                     detail::emit_info(ctx, is_corner_red
                                                ? "白线砖角处红球早停，沿巡逻方向前推 520ms@0.75 绕角继续巡逻"
                                                : "白线直岸红球早停，沿巡逻方向前推 520ms@0.75 绕离石埂");
+                } else if (!aim.cast_released && stepped_to_shore_retry) {
+                    recovery_walked_this_tick = true;
                 }
             }
         } else {

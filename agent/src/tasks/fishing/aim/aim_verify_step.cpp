@@ -60,6 +60,17 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
 
         for (int verify_pass = 0; verify_pass < verify_max_passes && !ctx.should_stop(); ++verify_pass) {
             ++telem.verify2_passes;
+            // 外层已稳停高置信实线直接计第 1 帧时，仅补齐距外层帧剩余的渲染帧间隔（~8-14ms），
+            // 确保第 2 帧实测为独立 30 FPS 渲染帧而非同帧被清零重跑整轮检测。
+            if (verify_pass == 0 && seed_outer_solid_frame1 && !ctx.should_stop()) {
+                const double elapsed_since_outer = ctx.clock->now_s() - now;
+                if (elapsed_since_outer < solid_confirm_sleep_s) {
+                    ctx.clock->sleep_s(solid_confirm_sleep_s - elapsed_since_outer);
+                }
+                if (ctx.should_stop()) {
+                    break;
+                }
+            }
             auto rcap = capture_aim_frame();
             if (!rcap.ok()) {
                 capture_aborted = true;

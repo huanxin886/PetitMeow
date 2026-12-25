@@ -366,6 +366,10 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
           "mismatched frame size must run fresh segmentation");
     check(!should_reuse_post_catch_cached_scene(true, true, true, false, true, true, true),
           "pending camera realign must run fresh segmentation");
+    check(should_chain_after_aim_cancel(false),
+          "stationary aim cancel may keep post-cancel chain reuse");
+    check(!should_chain_after_aim_cancel(true),
+          "recovery walk after aim cancel must disable stale cached scene reuse");
 
     // 10. Run 81 回归：多核设备 ONNX 分割前预刹与钓后复扫门控（单核低配机 allow_parallel=false 自动回退轻量 CV）
     check(should_use_onnx_pre_seg_fish_check(true, true, true, true),

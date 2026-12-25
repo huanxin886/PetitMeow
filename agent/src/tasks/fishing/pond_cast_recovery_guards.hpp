@@ -417,6 +417,12 @@ enum class PondBypassStepMode {
            has_valid_cached_scene && same_frame_size && !need_water_cam_realign;
 }
 
+// 瞄准取消后是否允许原地连钓复用缓存场景（Shift Left 纯函数）：
+// 若取消阶段已执行移步脱困/绕角/靠岸位移，角色位置与水域掩膜已失效，严禁复用旧场景。
+[[nodiscard]] inline bool should_chain_after_aim_cancel(bool recovery_walked) noexcept {
+    return !recovery_walked;
+}
+
 // 多核设备分割前预刹与钓后复扫 ONNX 鱼影门控（Shift Left 纯函数）：
 // 必须以 allow_parallel 为门控，单核低配设备自动回退轻量 CV 兜底。
 [[nodiscard]] inline bool should_use_onnx_pre_seg_fish_check(

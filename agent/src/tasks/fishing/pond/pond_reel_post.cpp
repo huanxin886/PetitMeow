@@ -365,8 +365,16 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                    !blind_aim_cancel &&
                    pond_scene_water_valid(confirmed_scene)) {
             skip_pitch_for_chain = true;
-            // 单鱼瞄准取消或等咬超时后仍留在同池干燥岸位，立刻保留原地连钓复检通道避免直接走开漏掉同池其余真鱼。
-            chain_fish_ready = true;
+            // 仅原地未移步时保留连钓缓存场景复用；若取消阶段已执行绕角/前推脱困，
+            // 必须清空旧水域缓存让下一帧重跑一次新鲜分割，严禁复用移步前旧掩膜连撞红球。
+            if (should_chain_after_aim_cancel(recovery_walked_this_tick)) {
+                chain_fish_ready = true;
+            } else {
+                chain_fish_ready = false;
+                invalidate_pond_seg_reuse();
+                last_valid_water_scene.reset();
+                last_valid_route_mask = Image{};
+            }
         } else if (cfg.route_material == "white_line" &&
                    tuning.post_fish_pitch_passes == 0 &&
                    reel == detail::PondReelOutcome::Caught) {

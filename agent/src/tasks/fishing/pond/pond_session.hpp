@@ -341,6 +341,7 @@ struct PondPatrolSession {
     std::string tuning_file_path;
     std::filesystem::file_time_type tuning_last_mtime{};
     bool has_tuning_mtime = false, early_water_fish_braked = false, last_cast_released_here = false;
+    bool recovery_walked_this_tick = false;
     double next_tuning_reload_s = -1e9, water_watch_false_brake_until_s = -1e9;
     std::optional<detail::PondSceneSegment> last_valid_water_scene;
     Image last_valid_route_mask;
