@@ -286,4 +286,12 @@ private:
     double hold_heartbeat_at_ = 0.0;
 };
 
+namespace detail {
+
+// 供离线单测验证行主序 Van Herk / Gil-Werman 1D 形态学与原算法逐像素等价。
+void morph_1d_rows_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max);
+void morph_1d_cols_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max);
+
+} // namespace detail
+
 } // namespace petit

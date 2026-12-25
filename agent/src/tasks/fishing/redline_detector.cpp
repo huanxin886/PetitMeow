@@ -3,10 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <deque>
+#include <cstring>
 #include <vector>
 
 #include "petit/common/math/angle.hpp"
+#include "petit/common/math/stats.hpp"
 
 namespace petit {
 
@@ -65,112 +66,269 @@ inline bool is_red_pixel_hsv(std::uint8_t h,
     return high_vivid || pure_vivid || warm_vivid || high_aa || pure_aa || cool_pink;
 }
 
-// O(W*H) 可分离 1D 滑动单调队列有符号红度腐蚀/膨胀（对齐 MaaPetit 11x11 连续有符号红度 Top-Hat，
-// 使用 int16 避免正红度+128 截断，彻底扣除夕阳粉沙滩/红礁石大块背景红度，仅保留细红线峰值）。
-void morph_1d_rows_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
-    const int r = k / 2;
-    std::vector<int> q(static_cast<std::size_t>(w + k + 2));
-    for (int y = 0; y < h; ++y) {
-        const std::int16_t* srow = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-        std::int16_t* drow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-        int head = 0;
-        int tail = 0;
-        auto push_idx = [&](int idx) {
-            const int clamped = std::clamp(idx, 0, w - 1);
-            const std::int16_t val = srow[clamped];
-            while (tail > head) {
-                const std::int16_t back_v = srow[std::clamp(q[static_cast<std::size_t>(tail - 1)], 0, w - 1)];
-                if (is_max ? (back_v <= val) : (back_v >= val)) {
-                    --tail;
-                } else {
-                    break;
-                }
-            }
-            q[static_cast<std::size_t>(tail++)] = idx;
-        };
-        for (int i = -r; i < r; ++i) {
-            push_idx(i);
-        }
-        for (int x = 0; x < w; ++x) {
-            push_idx(x + r);
-            while (head < tail && q[static_cast<std::size_t>(head)] < x - r) {
-                ++head;
-            }
-            drow[x] = srow[std::clamp(q[static_cast<std::size_t>(head)], 0, w - 1)];
-        }
-    }
-}
+// 线程局部可复用工作区：消除 26 FPS 红线检测每帧重复分配大块 int16 / uint8 临时数组。
+// Tier 1 与 Tier 2 在同一调用链上顺序执行、不重入，多线程各自持有独立 scratch，零锁零竞态。
+struct RedlineScratch {
+    std::vector<std::int16_t> morph_row_g;
+    std::vector<std::int16_t> morph_row_h;
+    std::vector<std::int16_t> morph_g_cur;
+    std::vector<std::int16_t> morph_h_cur;
+    std::vector<std::int16_t> morph_h_prev;
 
-void morph_1d_cols_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
-    const int r = k / 2;
-    std::vector<int> q(static_cast<std::size_t>(h + k + 2));
-    for (int x = 0; x < w; ++x) {
-        int head = 0;
-        int tail = 0;
-        auto val_at = [&](int y) -> std::int16_t {
-            const int cy = std::clamp(y, 0, h - 1);
-            return src[static_cast<std::size_t>(cy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
-        };
-        auto push_idx = [&](int idx) {
-            const std::int16_t val = val_at(idx);
-            while (tail > head) {
-                const std::int16_t back_v = val_at(q[static_cast<std::size_t>(tail - 1)]);
-                if (is_max ? (back_v <= val) : (back_v >= val)) {
-                    --tail;
-                } else {
-                    break;
-                }
-            }
-            q[static_cast<std::size_t>(tail++)] = idx;
-        };
-        for (int i = -r; i < r; ++i) {
-            push_idx(i);
-        }
-        for (int y = 0; y < h; ++y) {
-            push_idx(y + r);
-            while (head < tail && q[static_cast<std::size_t>(head)] < y - r) {
-                ++head;
-            }
-            dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
-                val_at(q[static_cast<std::size_t>(head)]);
-        }
-    }
-}
+    std::vector<std::int16_t> r_plane;
+    std::vector<std::int16_t> buf_a;
+    std::vector<std::int16_t> buf_b;
+    std::vector<std::int16_t> buf_c;
+    std::vector<std::uint8_t> small_mask_buf;
 
-struct RednessMaps {
     std::vector<std::int16_t> redness;
     std::vector<std::int16_t> tophat;
+    std::vector<std::uint8_t> red_mask_buf;
+    std::vector<Point> red_pts;
 };
 
-RednessMaps compute_signed_redness_tophat(const ImageView& crop, int ksize) {
+RedlineScratch& get_redline_scratch() noexcept {
+    thread_local RedlineScratch scratch;
+    return scratch;
+}
+
+inline double median_upto3(const std::array<double, 3>& a, int n) noexcept {
+    if (n <= 0) {
+        return 0.0;
+    }
+    if (n == 1) {
+        return a[0];
+    }
+    if (n == 2) {
+        return 0.5 * (a[0] + a[1]);
+    }
+    double x = a[0];
+    double y = a[1];
+    double z = a[2];
+    if (x > y) std::swap(x, y);
+    if (y > z) std::swap(y, z);
+    if (x > y) std::swap(x, y);
+    return y;
+}
+
+template <bool IsMax>
+inline std::int16_t morph_op_i16(std::int16_t a, std::int16_t b) noexcept {
+    if constexpr (IsMax) {
+        return a > b ? a : b;
+    } else {
+        return a < b ? a : b;
+    }
+}
+
+template <bool IsMax>
+inline void morph_combine_row_i16(const std::int16_t* __restrict a,
+                                  const std::int16_t* __restrict b,
+                                  std::int16_t* __restrict dst,
+                                  int w) noexcept {
+    for (int x = 0; x < w; ++x) {
+        dst[x] = morph_op_i16<IsMax>(a[x], b[x]);
+    }
+}
+
+// O(W*H) 行主序 Van Herk / Gil-Werman 1D 水平滑动窗口腐蚀/膨胀（复用 scratch 缓冲，零堆分配、无队列分支，
+// 与原边界 replicate 单调队列逐像素数学等价）。
+template <bool IsMax>
+void morph_1d_rows_i16_impl(const std::int16_t* src,
+                            std::int16_t* dst,
+                            int w,
+                            int h,
+                            int k,
+                            RedlineScratch& scratch) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    const int r = k / 2;
+    if (r <= 0) {
+        std::memcpy(dst, src, static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::int16_t));
+        return;
+    }
+    const int win = 2 * r + 1;
+    const std::size_t uw = static_cast<std::size_t>(w);
+    scratch.morph_row_g.resize(uw);
+    scratch.morph_row_h.resize(uw);
+    std::int16_t* g = scratch.morph_row_g.data();
+    std::int16_t* h_arr = scratch.morph_row_h.data();
+    const int last_b0 = ((w - 1) / win) * win;
+    const int left_end = std::min(w, r + 1);
+    const int mid_end = std::max(left_end, w - r);
+
+    for (int y = 0; y < h; ++y) {
+        const std::int16_t* srow = src + static_cast<std::size_t>(y) * uw;
+        std::int16_t* drow = dst + static_cast<std::size_t>(y) * uw;
+
+        for (int b0 = 0; b0 < w; b0 += win) {
+            const int b1 = std::min(w, b0 + win);
+            g[b0] = srow[b0];
+            for (int x = b0 + 1; x < b1; ++x) {
+                g[x] = morph_op_i16<IsMax>(g[x - 1], srow[x]);
+            }
+            h_arr[b1 - 1] = srow[b1 - 1];
+            for (int x = b1 - 2; x >= b0; --x) {
+                h_arr[x] = morph_op_i16<IsMax>(h_arr[x + 1], srow[x]);
+            }
+        }
+
+        // 左边界：lo = 0 恒为块 0 起点，[0, hi] 由前缀 g[hi] 直接给出。
+        for (int x = 0; x < left_end; ++x) {
+            const int hi = std::min(w - 1, x + r);
+            drow[x] = g[hi];
+        }
+        // 中间完整窗口：[x-r, x+r] 恰长 win；跨块时组合 h[lo] 与 g[hi]，整块对齐时幂等成立，零分支。
+        for (int x = left_end; x < mid_end; ++x) {
+            drow[x] = morph_op_i16<IsMax>(h_arr[x - r], g[x + r]);
+        }
+        // 右边界：hi = w - 1 落于末块，按 lo 是否跨越末块起点选择 h[lo] 或 op(h[lo], g[w-1])。
+        for (int x = mid_end; x < w; ++x) {
+            const int lo = std::max(0, x - r);
+            drow[x] = (lo < last_b0) ? morph_op_i16<IsMax>(h_arr[lo], g[w - 1]) : h_arr[lo];
+        }
+    }
+}
+
+// O(W*H) 行主序滚动块 Van Herk / Gil-Werman 1D 垂直滑动窗口腐蚀/膨胀：
+// 彻底消灭按列内循环的跨步 Cache 颠簸，全部读写按行连续 stride-1 遍历以触发自动 SIMD 向量化，
+// 工作集仅 3 * (2r+1) * w 个 int16 常驻 L1/L2 Cache，并与原边界 replicate 逐像素数学精确等价。
+template <bool IsMax>
+void morph_1d_cols_i16_impl(const std::int16_t* src,
+                            std::int16_t* dst,
+                            int w,
+                            int h,
+                            int k,
+                            RedlineScratch& scratch) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    const int r = k / 2;
+    if (r <= 0) {
+        std::memcpy(dst, src, static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::int16_t));
+        return;
+    }
+    const int win = 2 * r + 1;
+    const std::size_t uw = static_cast<std::size_t>(w);
+    const std::size_t row_bytes = uw * sizeof(std::int16_t);
+    const std::size_t block_elems = static_cast<std::size_t>(win) * uw;
+    scratch.morph_g_cur.resize(block_elems);
+    scratch.morph_h_cur.resize(block_elems);
+    scratch.morph_h_prev.resize(block_elems);
+
+    for (int b0 = 0; b0 < h; b0 += win) {
+        const int b1 = std::min(h, b0 + win);
+        const int blen = b1 - b0;
+        const bool is_last = (b1 == h);
+
+        std::int16_t* g_cur = scratch.morph_g_cur.data();
+        std::int16_t* h_cur = scratch.morph_h_cur.data();
+        const std::int16_t* h_prev = scratch.morph_h_prev.data();
+
+        // 当前块行主序前缀 g_cur（覆盖 [b0, b0 + j]）。
+        std::memcpy(g_cur, src + static_cast<std::size_t>(b0) * uw, row_bytes);
+        for (int j = 1; j < blen; ++j) {
+            const std::int16_t* prev_row = g_cur + static_cast<std::size_t>(j - 1) * uw;
+            const std::int16_t* src_row = src + static_cast<std::size_t>(b0 + j) * uw;
+            std::int16_t* cur_row = g_cur + static_cast<std::size_t>(j) * uw;
+            morph_combine_row_i16<IsMax>(prev_row, src_row, cur_row, w);
+        }
+
+        // 当前块行主序后缀 h_cur（覆盖 [b0 + j, b1 - 1]）。
+        std::memcpy(h_cur + static_cast<std::size_t>(blen - 1) * uw,
+                    src + static_cast<std::size_t>(b1 - 1) * uw,
+                    row_bytes);
+        for (int j = blen - 2; j >= 0; --j) {
+            const std::int16_t* next_row = h_cur + static_cast<std::size_t>(j + 1) * uw;
+            const std::int16_t* src_row = src + static_cast<std::size_t>(b0 + j) * uw;
+            std::int16_t* cur_row = h_cur + static_cast<std::size_t>(j) * uw;
+            morph_combine_row_i16<IsMax>(next_row, src_row, cur_row, w);
+        }
+
+        // 输出全部右端 hi 落入当前块（含末块右端触底 h-1）的行。
+        const int y_start = std::max(0, b0 - r);
+        const int y_end = is_last ? h : (b1 - r);
+        const int prev_b0 = b0 - win;
+        for (int y = y_start; y < y_end; ++y) {
+            const int lo = std::max(0, y - r);
+            const int hi = std::min(h - 1, y + r);
+            std::int16_t* drow = dst + static_cast<std::size_t>(y) * uw;
+            if (lo < b0) {
+                const std::int16_t* suf_row = h_prev + static_cast<std::size_t>(lo - prev_b0) * uw;
+                const std::int16_t* pre_row = g_cur + static_cast<std::size_t>(hi - b0) * uw;
+                morph_combine_row_i16<IsMax>(suf_row, pre_row, drow, w);
+            } else if (lo == b0) {
+                std::memcpy(drow, g_cur + static_cast<std::size_t>(hi - b0) * uw, row_bytes);
+            } else {
+                // 仅末块尾部可能出现 lo > b0，此时必有 hi == b1 - 1 == h - 1。
+                std::memcpy(drow, h_cur + static_cast<std::size_t>(lo - b0) * uw, row_bytes);
+            }
+        }
+
+        if (!is_last) {
+            scratch.morph_h_prev.swap(scratch.morph_h_cur);
+        }
+    }
+}
+
+void morph_1d_rows_i16(const std::int16_t* src,
+                       std::int16_t* dst,
+                       int w,
+                       int h,
+                       int k,
+                       bool is_max,
+                       RedlineScratch& scratch) {
+    if (is_max) {
+        morph_1d_rows_i16_impl<true>(src, dst, w, h, k, scratch);
+    } else {
+        morph_1d_rows_i16_impl<false>(src, dst, w, h, k, scratch);
+    }
+}
+
+void morph_1d_cols_i16(const std::int16_t* src,
+                       std::int16_t* dst,
+                       int w,
+                       int h,
+                       int k,
+                       bool is_max,
+                       RedlineScratch& scratch) {
+    if (is_max) {
+        morph_1d_cols_i16_impl<true>(src, dst, w, h, k, scratch);
+    } else {
+        morph_1d_cols_i16_impl<false>(src, dst, w, h, k, scratch);
+    }
+}
+
+void compute_signed_redness_tophat(const ImageView& crop, int ksize, RedlineScratch& scratch) {
     const int rw = crop.width();
     const int rh = crop.height();
     const int sc = crop.channels();
     const std::size_t n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
-    RednessMaps out;
-    out.redness.resize(n, 0);
-    out.tophat.resize(n, 0);
+    scratch.redness.resize(n);
+    scratch.tophat.resize(n);
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
-        std::int16_t* rrow = out.redness.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        std::int16_t* rrow = scratch.redness.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         for (int x = 0; x < rw; ++x) {
-            const std::uint8_t* p = srow + x * sc;
+            const std::uint8_t* p = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
             const int diff = static_cast<int>(p[2]) - std::max(static_cast<int>(p[0]), static_cast<int>(p[1]));
             rrow[x] = static_cast<std::int16_t>(diff);
         }
     }
-    std::vector<std::int16_t> tmp(n, 0);
-    std::vector<std::int16_t> eroded(n, 0);
-    std::vector<std::int16_t> opened(n, 0);
-    morph_1d_rows_i16(out.redness.data(), tmp.data(), rw, rh, ksize, /*is_max=*/false);
-    morph_1d_cols_i16(tmp.data(), eroded.data(), rw, rh, ksize, /*is_max=*/false);
-    morph_1d_rows_i16(eroded.data(), tmp.data(), rw, rh, ksize, /*is_max=*/true);
-    morph_1d_cols_i16(tmp.data(), opened.data(), rw, rh, ksize, /*is_max=*/true);
-    for (std::size_t i = 0; i < n; ++i) {
-        const int th = static_cast<int>(out.redness[i]) - static_cast<int>(opened[i]);
-        out.tophat[i] = static_cast<std::int16_t>(std::max(0, th));
+    scratch.buf_a.resize(n);
+    scratch.buf_b.resize(n);
+    scratch.buf_c.resize(n);
+    morph_1d_rows_i16(scratch.redness.data(), scratch.buf_a.data(), rw, rh, ksize, /*is_max=*/false, scratch);
+    morph_1d_cols_i16(scratch.buf_a.data(), scratch.buf_b.data(), rw, rh, ksize, /*is_max=*/false, scratch);
+    morph_1d_rows_i16(scratch.buf_b.data(), scratch.buf_a.data(), rw, rh, ksize, /*is_max=*/true, scratch);
+    morph_1d_cols_i16(scratch.buf_a.data(), scratch.buf_c.data(), rw, rh, ksize, /*is_max=*/true, scratch);
+    const std::int16_t* red_ptr = scratch.redness.data();
+    const std::int16_t* open_ptr = scratch.buf_c.data();
+    std::int16_t* th_ptr = scratch.tophat.data();
+    for (std::size_t i = 0u; i < n; ++i) {
+        const int th = static_cast<int>(red_ptr[i]) - static_cast<int>(open_ptr[i]);
+        th_ptr[i] = static_cast<std::int16_t>(th > 0 ? th : 0);
     }
-    return out;
 }
 
 bool is_aligned_bg_valid_for_roi(const AlignedReelBackground* aligned_bg, const Rect& rc) noexcept {
@@ -208,34 +366,43 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
     const int sc = crop.channels();
     const std::size_t n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
 
-    std::vector<std::int16_t> r_plane(n, 0);
-    for (int y = 0; y < rh; ++y) {
-        const std::uint8_t* srow = crop.row(y);
-        std::int16_t* rrow = r_plane.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
-        for (int x = 0; x < rw; ++x) {
-            rrow[x] = static_cast<std::int16_t>(srow[x * sc + 2]);
-        }
-    }
-
-    const int k = std::max(7, static_cast<int>(std::lround(11.0 * s)) | 1);
-    std::vector<std::int16_t> eroded(n, 0);
-    std::vector<std::int16_t> open_v(n, 0);
-    std::vector<std::int16_t> open_h(n, 0);
-    morph_1d_cols_i16(r_plane.data(), eroded.data(), rw, rh, k, /*is_max=*/false);
-    morph_1d_cols_i16(eroded.data(), open_v.data(), rw, rh, k, /*is_max=*/true);
-    morph_1d_rows_i16(r_plane.data(), eroded.data(), rw, rh, k, /*is_max=*/false);
-    morph_1d_rows_i16(eroded.data(), open_h.data(), rw, rh, k, /*is_max=*/true);
-
     const int w2 = rw / 2;
     const int h2 = rh / 2;
     if (w2 < 8 || h2 < 8) {
         return best;
     }
-    Image small_mask(w2, h2, 1, 0);
+
+    RedlineScratch& scratch = get_redline_scratch();
+    scratch.r_plane.resize(n);
+    std::int16_t* r_plane = scratch.r_plane.data();
+    for (int y = 0; y < rh; ++y) {
+        const std::uint8_t* srow = crop.row(y);
+        std::int16_t* rrow = r_plane + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        for (int x = 0; x < rw; ++x) {
+            rrow[x] = static_cast<std::int16_t>(srow[static_cast<std::size_t>(x) * static_cast<std::size_t>(sc) + 2u]);
+        }
+    }
+
+    const int k = std::max(7, static_cast<int>(std::lround(11.0 * s)) | 1);
+    scratch.buf_a.resize(n);
+    scratch.buf_b.resize(n);
+    scratch.buf_c.resize(n);
+    std::int16_t* eroded = scratch.buf_a.data();
+    std::int16_t* open_v = scratch.buf_b.data();
+    std::int16_t* open_h = scratch.buf_c.data();
+    morph_1d_cols_i16(r_plane, eroded, rw, rh, k, /*is_max=*/false, scratch);
+    morph_1d_cols_i16(eroded, open_v, rw, rh, k, /*is_max=*/true, scratch);
+    morph_1d_rows_i16(r_plane, eroded, rw, rh, k, /*is_max=*/false, scratch);
+    morph_1d_rows_i16(eroded, open_h, rw, rh, k, /*is_max=*/true, scratch);
+
+    const std::size_t small_n = static_cast<std::size_t>(w2) * static_cast<std::size_t>(h2);
+    scratch.small_mask_buf.resize(small_n);
+    std::memset(scratch.small_mask_buf.data(), 0, small_n);
+    std::uint8_t* small_mask_data = scratch.small_mask_buf.data();
     int ridge_count = 0;
     for (int y = 0; y < rh; ++y) {
         const int sy = y / 2;
-        std::uint8_t* smrow = (sy < h2) ? small_mask.row(sy) : nullptr;
+        std::uint8_t* smrow = (sy < h2) ? (small_mask_data + static_cast<std::size_t>(sy) * static_cast<std::size_t>(w2)) : nullptr;
         const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         for (int x = 0; x < rw; ++x) {
             const std::size_t idx = row_off + static_cast<std::size_t>(x);
@@ -266,7 +433,7 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
     const int hough_thresh = std::max(10, static_cast<int>(std::lround(15.0 * s)));
     const double hough_min_len_small = 35.0 * s;
     const double max_gap_small = 8.0 * s;
-    auto lines = hough_lines_p(small_mask.view(), 1.0, kPi / 180.0,
+    auto lines = hough_lines_p(ImageView(small_mask_data, w2, h2, 1, w2), 1.0, kPi / 180.0,
                                hough_thresh, hough_min_len_small, max_gap_small);
     if (lines.empty()) {
         return best;
@@ -315,16 +482,12 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
         const double nx = -uy;
         const double ny = ux;
 
-        std::vector<double> blues;
-        std::vector<double> greens;
-        std::vector<double> reds;
-        std::vector<double> thicknesses;
-        std::vector<Point> station_pts;
-        blues.reserve(kStations);
-        greens.reserve(kStations);
-        reds.reserve(kStations);
-        thicknesses.reserve(kStations);
-        station_pts.reserve(kStations);
+        std::array<double, kStations> blues{};
+        std::array<double, kStations> greens{};
+        std::array<double, kStations> reds{};
+        std::array<double, kStations> thicknesses{};
+        std::array<Point, kStations> station_pts{};
+        std::size_t support_cnt = 0u;
         std::array<int, kBins> bin_hits{};
         int flank_bright_hits = 0;
         int flank_total_samples = 0;
@@ -434,20 +597,21 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
                 }
             }
 
-            blues.push_back(static_cast<double>(cb));
-            greens.push_back(static_cast<double>(cg));
-            reds.push_back(static_cast<double>(cr));
-            thicknesses.push_back(static_cast<double>(width));
-            station_pts.push_back({pcx, pcy});
+            blues[support_cnt] = static_cast<double>(cb);
+            greens[support_cnt] = static_cast<double>(cg);
+            reds[support_cnt] = static_cast<double>(cr);
+            thicknesses[support_cnt] = static_cast<double>(width);
+            station_pts[support_cnt] = {pcx, pcy};
+            ++support_cnt;
             const int b = std::clamp(static_cast<int>(frac * kBins), 0, kBins - 1);
             ++bin_hits[static_cast<std::size_t>(b)];
         }
 
-        const int support = static_cast<int>(reds.size());
+        const int support = static_cast<int>(support_cnt);
         if (support < kMinSupport) {
             continue;
         }
-        const double med_thick = median(std::move(thicknesses));
+        const double med_thick = common::median_small(thicknesses.data(), support_cnt);
         if (med_thick > 7.0 * s) {
             continue;
         }
@@ -461,9 +625,9 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
             continue;
         }
 
-        const double med_b = median(std::move(blues));
-        const double med_g = median(std::move(greens));
-        const double med_r = median(std::move(reds));
+        const double med_b = common::median_small(blues.data(), support_cnt);
+        const double med_g = common::median_small(greens.data(), support_cnt);
+        const double med_r = common::median_small(reds.data(), support_cnt);
         const double rg = med_r - med_g;
         const double gb = med_g - med_b;
 
@@ -482,7 +646,8 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
         // 若启用了相机对齐静态红度背景模型，红线候选必须相对静态红柱/栈桥具备足够正向红度增量。
         if (level == LineTensionLevel::RedDanger && use_aligned_bg) {
             int bg_pass = 0;
-            for (const Point& pt : station_pts) {
+            for (std::size_t si = 0u; si < support_cnt; ++si) {
+                const Point& pt = station_pts[si];
                 const std::uint8_t* sp = crop.row(pt.y) + pt.x * sc;
                 const int bv = static_cast<int>(sp[0]);
                 const int gv = static_cast<int>(sp[1]);
@@ -564,7 +729,8 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
     const int sc = crop.channels();
 
     const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
-    const RednessMaps rmaps = compute_signed_redness_tophat(crop, tophat_k);
+    RedlineScratch& scratch = get_redline_scratch();
+    compute_signed_redness_tophat(crop, tophat_k, scratch);
     constexpr int kMinTophat = 28;
 
     const bool use_aligned_bg = is_aligned_bg_valid_for_roi(aligned_bg, rc);
@@ -572,9 +738,13 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
     const int bg_oy = use_aligned_bg ? (rc.y - aligned_bg->bounds.y) : 0;
     const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
 
-    Image red_mask(rw, rh, 1, 0);
+    const std::size_t mask_n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
+    scratch.red_mask_buf.resize(mask_n);
+    std::memset(scratch.red_mask_buf.data(), 0, mask_n);
+    std::uint8_t* red_mask_data = scratch.red_mask_buf.data();
     int red_count = 0;
-    std::vector<Point> red_pts;
+    scratch.red_pts.clear();
+    auto& red_pts = scratch.red_pts;
     const int min_r_fast = illum.is_strong_sunset
                                ? 150
                                : (illum.cast == IlluminantCast::DarkNight
@@ -583,8 +753,8 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
     const int min_rb_span = (illum.cast == IlluminantCast::DarkNight) ? 30 : 36;
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
-        const std::int16_t* trow = rmaps.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
-        std::uint8_t* mrow = red_mask.row(y);
+        const std::int16_t* trow = scratch.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        std::uint8_t* mrow = red_mask_data + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         const std::uint8_t* bg_red_row = use_aligned_bg ? (aligned_bg->bg_red.row(bg_oy + y) + bg_ox) : nullptr;
         const std::uint8_t* bg_rg_row = use_aligned_bg ? (aligned_bg->bg_rg.row(bg_oy + y) + bg_ox) : nullptr;
         for (int x = 0; x < rw; ++x) {
@@ -624,7 +794,7 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
     }
 
     static const Image kKernel3x3 = make_rect_kernel(3, 3);
-    const Image dilated = dilate_binary(red_mask.view(), kKernel3x3.view(), 1);
+    const Image dilated = dilate_binary(ImageView(red_mask_data, rw, rh, 1, rw), kKernel3x3.view(), 1);
     const int hough_thresh = std::max(12, static_cast<int>(std::lround(22.0 * s)));
     const double hough_min_len = 55.0 * s;
     const double min_euclid_len = 75.0 * s;
@@ -639,11 +809,13 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
               [](const Segment& a, const Segment& b) { return a.length() > b.length(); });
 
     auto is_red_at = [&](int x, int y) -> bool {
-        return x >= 0 && x < rw && y >= 0 && y < rh && red_mask.row(y)[x] != 0;
+        return x >= 0 && x < rw && y >= 0 && y < rh &&
+               red_mask_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) + static_cast<std::size_t>(x)] != 0u;
     };
+    const std::int16_t* redness_data = scratch.redness.data();
     auto redness_at = [&](int x, int y) -> int {
-        return static_cast<int>(rmaps.redness[static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
-                                              static_cast<std::size_t>(x)]);
+        return static_cast<int>(redness_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
+                                             static_cast<std::size_t>(x)]);
     };
 
     constexpr int kSampleCount = 40;
@@ -666,16 +838,13 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
         const double nx = -uy;
         const double ny = ux;
 
-        std::vector<double> thicknesses;
-        std::vector<double> ridges;
-        std::vector<double> blues;
-        std::vector<double> greens;
-        std::vector<double> reds;
-        thicknesses.reserve(kSampleCount);
-        ridges.reserve(kSampleCount);
-        blues.reserve(kSampleCount);
-        greens.reserve(kSampleCount);
-        reds.reserve(kSampleCount);
+        std::array<double, kSampleCount> thicknesses{};
+        std::array<double, kSampleCount> ridges{};
+        std::array<double, kSampleCount> blues{};
+        std::array<double, kSampleCount> greens{};
+        std::array<double, kSampleCount> reds{};
+        std::size_t sample_cnt = 0u;
+        std::size_t ridge_cnt = 0u;
         int hit_samples = 0;
         int flank_red_hits = 0;
 
@@ -701,7 +870,8 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
                         center_red = rv;
                         peak_d = d;
                     }
-                    if (red_mask.row(py)[px] != 0) {
+                    if (red_mask_data[static_cast<std::size_t>(py) * static_cast<std::size_t>(rw) +
+                                      static_cast<std::size_t>(px)] != 0u) {
                         found_center = true;
                     }
                 }
@@ -716,9 +886,9 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
             const int ipcx = std::clamp(static_cast<int>(std::lround(pcx)), 0, rw - 1);
             const int ipcy = std::clamp(static_cast<int>(std::lround(pcy)), 0, rh - 1);
             const std::uint8_t* cp = crop.row(ipcy) + ipcx * sc;
-            blues.push_back(static_cast<double>(cp[0]));
-            greens.push_back(static_cast<double>(cp[1]));
-            reds.push_back(static_cast<double>(cp[2]));
+            blues[sample_cnt] = static_cast<double>(cp[0]);
+            greens[sample_cnt] = static_cast<double>(cp[1]);
+            reds[sample_cnt] = static_cast<double>(cp[2]);
 
             int width = 1;
             for (int step = 1; step <= max_walk; ++step) {
@@ -737,38 +907,46 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
                     break;
                 }
             }
-            thicknesses.push_back(static_cast<double>(width));
+            thicknesses[sample_cnt] = static_cast<double>(width);
+            ++sample_cnt;
 
-            std::vector<double> pos_flank;
-            std::vector<double> neg_flank;
-            pos_flank.reserve(3);
-            neg_flank.reserve(3);
+            // 定长栈数组替换 std::vector<double>，消除 12 候选 × 40 站位 × 2 侧 ≈ 960 次/帧堆分配。
+            std::array<double, 3> pos_flank{};
+            std::array<double, 3> neg_flank{};
+            int pos_flank_cnt = 0;
+            int neg_flank_cnt = 0;
             for (double off : kFlankAbsOffsets) {
                 const int px1 = static_cast<int>(std::lround(pcx + nx * (off * s)));
                 const int py1 = static_cast<int>(std::lround(pcy + ny * (off * s)));
                 if (px1 >= 0 && px1 < rw && py1 >= 0 && py1 < rh) {
-                    if (red_mask.row(py1)[px1] != 0) ++flank_red_hits;
-                    pos_flank.push_back(static_cast<double>(redness_at(px1, py1)));
+                    if (red_mask_data[static_cast<std::size_t>(py1) * static_cast<std::size_t>(rw) +
+                                      static_cast<std::size_t>(px1)] != 0u) {
+                        ++flank_red_hits;
+                    }
+                    pos_flank[static_cast<std::size_t>(pos_flank_cnt++)] = static_cast<double>(redness_at(px1, py1));
                 }
                 const int px2 = static_cast<int>(std::lround(pcx - nx * (off * s)));
                 const int py2 = static_cast<int>(std::lround(pcy - ny * (off * s)));
                 if (px2 >= 0 && px2 < rw && py2 >= 0 && py2 < rh) {
-                    if (red_mask.row(py2)[px2] != 0) ++flank_red_hits;
-                    neg_flank.push_back(static_cast<double>(redness_at(px2, py2)));
+                    if (red_mask_data[static_cast<std::size_t>(py2) * static_cast<std::size_t>(rw) +
+                                      static_cast<std::size_t>(px2)] != 0u) {
+                        ++flank_red_hits;
+                    }
+                    neg_flank[static_cast<std::size_t>(neg_flank_cnt++)] = static_cast<double>(redness_at(px2, py2));
                 }
             }
-            if (!pos_flank.empty() && !neg_flank.empty()) {
-                const double med_pos = median(std::move(pos_flank));
-                const double med_neg = median(std::move(neg_flank));
-                ridges.push_back(std::min(static_cast<double>(center_red) - med_pos,
-                                          static_cast<double>(center_red) - med_neg));
+            if (pos_flank_cnt > 0 && neg_flank_cnt > 0) {
+                const double med_pos = median_upto3(pos_flank, pos_flank_cnt);
+                const double med_neg = median_upto3(neg_flank, neg_flank_cnt);
+                ridges[ridge_cnt++] = std::min(static_cast<double>(center_red) - med_pos,
+                                               static_cast<double>(center_red) - med_neg);
             }
         }
 
-        if (hit_samples < 26 || thicknesses.empty() || ridges.empty()) {
+        if (hit_samples < 26 || sample_cnt == 0u || ridge_cnt == 0u) {
             continue;
         }
-        const double med_thick = median(std::move(thicknesses));
+        const double med_thick = common::median_small(thicknesses.data(), sample_cnt);
         if (med_thick > 6.5 * s) {
             continue;
         }
@@ -777,7 +955,7 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
         if (flank_ratio > 0.18) {
             continue;
         }
-        const double med_ridge = median(std::move(ridges));
+        const double med_ridge = common::median_small(ridges.data(), ridge_cnt);
         if (med_ridge < 45.0) {
             continue;
         }
@@ -820,9 +998,9 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
             std::swap(out_seg.y1, out_seg.y2);
         }
 
-        const double med_b = blues.empty() ? 0.0 : median(std::move(blues));
-        const double med_g = greens.empty() ? 0.0 : median(std::move(greens));
-        const double med_r = reds.empty() ? 0.0 : median(std::move(reds));
+        const double med_b = (sample_cnt == 0u) ? 0.0 : common::median_small(blues.data(), sample_cnt);
+        const double med_g = (sample_cnt == 0u) ? 0.0 : common::median_small(greens.data(), sample_cnt);
+        const double med_r = (sample_cnt == 0u) ? 0.0 : common::median_small(reds.data(), sample_cnt);
 
         TensionLineHit hit{};
         hit.level = LineTensionLevel::RedDanger;
@@ -1394,5 +1572,17 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
 void RedLinePulser::mark_pulse_finished(double finish_now_s) {
     next_tap_at_ = finish_now_s + cap_.red_release_s;
 }
+
+namespace detail {
+
+void morph_1d_rows_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
+    petit::morph_1d_rows_i16(src, dst, w, h, k, is_max, get_redline_scratch());
+}
+
+void morph_1d_cols_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
+    petit::morph_1d_cols_i16(src, dst, w, h, k, is_max, get_redline_scratch());
+}
+
+} // namespace detail
 
 } // namespace petit
