@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -201,11 +203,25 @@ public:
                 std::span<const OcrHit>(cached->data(), cached->size()));
         }
         ++stats_.ocr_cache_misses;
+        // 标记正在执行底层 OCR 拉取，避免底层 Provider（如 MaaOcrProvider）反查同帧
+        // ScopedFramePerception 时产生二次计数或重复写入同一 ROI 槽位。
+        struct ScopedFetchFlag {
+            bool& flag;
+            explicit ScopedFetchFlag(bool& f) noexcept : flag(f) { flag = true; }
+            ~ScopedFetchFlag() noexcept { flag = false; }
+        } fetch_guard(in_ocr_fetch_);
         std::vector<OcrHit> hits = ocr.recognize(frame_, clamped);
         const auto& stored = store_ocr_roi_cache(clamped, std::move(hits));
         return Result<std::span<const OcrHit>>::success(
             std::span<const OcrHit>(stored.data(), stored.size()));
     }
+
+    // 供底层 OCR Provider（如 MaaOcrProvider::recognize）自动接通同帧 ROI 缓存：
+    // - 命中时直接返回缓存结果并累加 ocr_cache_hits，同帧零重复调用 PP-OCRv6；
+    // - 若当前正处于 get_ocr_roi_view 内部穿透拉取期，自动旁路以避免重入双计数。
+    [[nodiscard]] const std::vector<OcrHit>* try_hit_ocr_roi_cache(const Rect& roi,
+                                                                   int tolerance_px = 0) noexcept;
+    void record_external_ocr_roi_result(const Rect& roi, std::vector<OcrHit> hits);
 
     // 槽位 C：轻量结构化感知槽位（严格懒求值，仅在请求时执行一次 compute 并缓存至换帧；
     // 调用方应先 reset_for_frame 绑定有效帧，未绑定时 compute 将收到空 ImageView）。
@@ -315,12 +331,107 @@ private:
     std::deque<ResizeSlot> resize_slots_;
     std::deque<OcrSlot> ocr_slots_;
     std::size_t active_ocr_count_ = 0;
+    bool in_ocr_fetch_ = false;
 
     std::optional<DialoguePerception> dialogue_slot_;
     std::optional<OverlayPerception> overlay_slot_;
     std::optional<HudPerception> hud_slot_;
     std::optional<ToolPerception> tool_slot_;
     std::optional<FoodPerception> food_slot_;
+};
+
+// ============================================================================
+// 跨帧 ROI 像素感知指纹短路缓存（L1 通用组件，供 MaaOcrProvider 跳过静态重复 PP-OCRv6）
+// ============================================================================
+
+// 8x8 灰度均值缩略指纹（Q4 定点精度 0..4080，分辨率 1/16 灰阶，零堆分配）。
+struct OcrRoiFingerprint {
+    static constexpr int kGridW = 8;
+    static constexpr int kGridH = 8;
+    static constexpr std::size_t kCellCount = static_cast<std::size_t>(kGridW * kGridH);
+
+    std::array<std::uint16_t, kCellCount> cells_q4{};
+    int width = 0;
+    int height = 0;
+    bool valid = false;
+};
+
+struct OcrRoiDiffMetrics {
+    double mad = 255.0;           // 全 64 格平均绝对灰阶差 [0..255]
+    double max_cell_diff = 255.0; // 单格最大绝对灰阶差 [0..255]（防范局部单字/数字变化被全 ROI 平均稀释）
+};
+
+struct OcrRoiCacheConfig {
+    std::size_t max_slots = 32u;
+    double ttl_s = 2.5;
+    double max_mad = 1.2;
+    double max_cell_diff = 12.0;
+};
+
+struct OcrRoiCacheStats {
+    std::uint64_t lookups = 0;
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t ttl_expirations = 0;
+    std::uint64_t evictions = 0;
+};
+
+// 直接在只读 frame 视图的 clamped_roi 子区域计算 8x8 灰度均值指纹（每格自适应子采样，零堆分配，< 0.01ms）。
+[[nodiscard]] OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
+                                                            const Rect& clamped_roi) noexcept;
+
+// 计算两个 8x8 灰度指纹的全 ROI 平均绝对差与单格最大绝对差；尺寸不一致或无效时返回 {255, 255}。
+[[nodiscard]] OcrRoiDiffMetrics compare_ocr_roi_fingerprints(const OcrRoiFingerprint& a,
+                                                             const OcrRoiFingerprint& b) noexcept;
+
+// 查询跨帧 OCR 指纹缓存环境开关（默认开启；设置 PETIT_OCR_CACHE=0/off/false/disable 时关闭）。
+[[nodiscard]] bool is_ocr_cross_frame_cache_enabled_by_env() noexcept;
+
+// 线程安全、有界 LRU 的跨帧 OCR ROI 像素指纹短路缓存：
+// 严格要求 (region, frame_w, frame_h) 坐标与尺寸完全一致（避免命中后点击框偏移）、未超过 TTL 且指纹差异过线。
+class OcrRoiFingerprintCache {
+public:
+    explicit OcrRoiFingerprintCache(OcrRoiCacheConfig cfg = {});
+
+    // 查询跨帧缓存：命中时将上次识别结果拷贝到 out_hits、刷新 LRU 热度并返回 true；
+    // 未命中或超时返回 false（自动失效过期槽位）。
+    [[nodiscard]] bool lookup(const Rect& clamped_roi,
+                              int frame_w,
+                              int frame_h,
+                              const OcrRoiFingerprint& fp,
+                              double now_s,
+                              std::vector<OcrHit>& out_hits);
+
+    // 写入一次已确认成功的 OCR 识别结果（允许合法空列表以短路静态无弹窗帧；调用失败严禁写入）。
+    void store(const Rect& clamped_roi,
+               int frame_w,
+               int frame_h,
+               const OcrRoiFingerprint& fp,
+               std::vector<OcrHit> hits,
+               double now_s);
+
+    void clear() noexcept;
+    [[nodiscard]] OcrRoiCacheStats stats() const noexcept;
+    [[nodiscard]] std::size_t active_slot_count() const noexcept;
+    [[nodiscard]] const OcrRoiCacheConfig& config() const noexcept { return cfg_; }
+
+private:
+    struct Slot {
+        bool valid = false;
+        Rect region{};
+        int frame_w = 0;
+        int frame_h = 0;
+        OcrRoiFingerprint fingerprint{};
+        std::vector<OcrHit> hits;
+        double stored_at_s = 0.0;
+        std::uint64_t last_access_seq = 0;
+    };
+
+    OcrRoiCacheConfig cfg_{};
+    mutable std::mutex mu_;
+    std::vector<Slot> slots_;
+    std::uint64_t access_seq_ = 0;
+    OcrRoiCacheStats stats_{};
 };
 
 } // namespace petit::perception

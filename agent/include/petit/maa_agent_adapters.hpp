@@ -7,6 +7,7 @@
 #include "petit/common/runtime/log.hpp"
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
+#include "petit/perception/frame_perception.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit::agent_rt {
@@ -88,14 +89,33 @@ private:
 
 class MaaOcrProvider final : public petit::IOcrProvider {
 public:
-    MaaOcrProvider(const MaaApiTable& api, MaaContext* ctx, MaaTasker* tasker)
-        : api_(api), ctx_(ctx), tasker_(tasker) {}
+    using ClockFn = double (*)(void*) noexcept;
+
+    MaaOcrProvider(const MaaApiTable& api,
+                   MaaContext* ctx,
+                   MaaTasker* tasker,
+                   petit::perception::OcrRoiCacheConfig cache_cfg = {})
+        : api_(api), ctx_(ctx), tasker_(tasker), cross_frame_cache_(cache_cfg) {}
     std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override;
 
+    void set_clock_for_test(ClockFn fn, void* ctx) noexcept {
+        clock_fn_ = fn;
+        clock_ctx_ = ctx;
+    }
+    void clear_cache() noexcept { cross_frame_cache_.clear(); }
+    [[nodiscard]] petit::perception::OcrRoiCacheStats cross_frame_cache_stats() const noexcept {
+        return cross_frame_cache_.stats();
+    }
+
 private:
+    [[nodiscard]] double now_s() const noexcept;
+
     const MaaApiTable& api_;
     MaaContext* ctx_ = nullptr;
     MaaTasker* tasker_ = nullptr;
+    petit::perception::OcrRoiFingerprintCache cross_frame_cache_;
+    ClockFn clock_fn_ = nullptr;
+    void* clock_ctx_ = nullptr;
 };
 
 } // namespace petit::agent_rt

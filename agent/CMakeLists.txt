@@ -1067,4 +1067,16 @@ if (PETIT_BUILD_TESTS)
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 20
     )
+    # L0-4 & L1-1 同帧/跨帧 ROI 像素指纹 OCR 短路缓存与 ops.cpp TLS 膨胀复用离线单测
+    petit_add_host_test(test_ocr_roi_cache
+        SOURCES
+            tests/test_ocr_roi_cache.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 20
+    )
 endif()

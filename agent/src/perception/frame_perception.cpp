@@ -1,8 +1,11 @@
 #include "petit/perception/frame_perception.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <limits>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/resize_area.hpp"
 
 namespace petit::perception {
@@ -349,6 +352,13 @@ const std::vector<OcrHit>* FramePerception::lookup_ocr_roi_cache(const Rect& cla
 
 const std::vector<OcrHit>& FramePerception::store_ocr_roi_cache(const Rect& clamped_roi,
                                                                 std::vector<OcrHit> hits) {
+    // 若同帧内已存在完全相同的 clamped_roi，原地更新以防重复追加同键槽位。
+    for (std::size_t i = 0; i < active_ocr_count_; ++i) {
+        if (ocr_slots_[i].roi == clamped_roi) {
+            ocr_slots_[i].hits = std::move(hits);
+            return ocr_slots_[i].hits;
+        }
+    }
     if (active_ocr_count_ < ocr_slots_.size()) {
         OcrSlot& slot = ocr_slots_[active_ocr_count_++];
         slot.roi = clamped_roi;
@@ -358,6 +368,285 @@ const std::vector<OcrHit>& FramePerception::store_ocr_roi_cache(const Rect& clam
     ocr_slots_.push_back(OcrSlot{clamped_roi, std::move(hits)});
     active_ocr_count_ = ocr_slots_.size();
     return ocr_slots_.back().hits;
+}
+
+const std::vector<OcrHit>* FramePerception::try_hit_ocr_roi_cache(const Rect& roi,
+                                                                  int tolerance_px) noexcept {
+    if (in_ocr_fetch_ || !has_frame() || roi.empty()) {
+        return nullptr;
+    }
+    const Rect clamped = roi.clamped(frame_.width(), frame_.height());
+    if (clamped.empty()) {
+        return nullptr;
+    }
+    const auto* cached = lookup_ocr_roi_cache(clamped, tolerance_px);
+    if (cached != nullptr) {
+        ++stats_.ocr_cache_hits;
+    }
+    return cached;
+}
+
+void FramePerception::record_external_ocr_roi_result(const Rect& roi, std::vector<OcrHit> hits) {
+    if (in_ocr_fetch_ || !has_frame() || roi.empty()) {
+        return;
+    }
+    const Rect clamped = roi.clamped(frame_.width(), frame_.height());
+    if (clamped.empty()) {
+        return;
+    }
+    ++stats_.ocr_cache_misses;
+    (void)store_ocr_roi_cache(clamped, std::move(hits));
+}
+
+OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
+                                              const Rect& clamped_roi) noexcept {
+    OcrRoiFingerprint fp{};
+    if (frame.empty() || clamped_roi.empty()) {
+        return fp;
+    }
+    const int ch = frame.channels();
+    if (ch != 1 && ch != 3 && ch != 4) {
+        return fp;
+    }
+    if (clamped_roi.x < 0 || clamped_roi.y < 0 ||
+        clamped_roi.x > frame.width() - clamped_roi.w ||
+        clamped_roi.y > frame.height() - clamped_roi.h) {
+        return fp;
+    }
+
+    const int rw = clamped_roi.w;
+    const int rh = clamped_roi.h;
+    const int base_x = clamped_roi.x;
+    const int base_y = clamped_roi.y;
+
+    for (int by = 0; by < OcrRoiFingerprint::kGridH; ++by) {
+        const int y0 = (by * rh) / OcrRoiFingerprint::kGridH;
+        int y1 = ((by + 1) * rh) / OcrRoiFingerprint::kGridH;
+        if (y1 <= y0) {
+            y1 = std::min(rh, y0 + 1);
+        }
+        // 每格按最多 ~4x4 均匀步长子采样，保证全屏 ROI 也能稳定在 < 0.01ms 完成。
+        const int step_y = std::max(1, (y1 - y0) / 4);
+
+        for (int bx = 0; bx < OcrRoiFingerprint::kGridW; ++bx) {
+            const int x0 = (bx * rw) / OcrRoiFingerprint::kGridW;
+            int x1 = ((bx + 1) * rw) / OcrRoiFingerprint::kGridW;
+            if (x1 <= x0) {
+                x1 = std::min(rw, x0 + 1);
+            }
+            const int step_x = std::max(1, (x1 - x0) / 4);
+
+            std::uint64_t luma_sum = 0;
+            std::uint32_t sample_cnt = 0;
+            for (int y = y0; y < y1; y += step_y) {
+                const std::uint8_t* row = frame.row(base_y + y);
+                if (ch == 1) {
+                    for (int x = x0; x < x1; x += step_x) {
+                        luma_sum += row[base_x + x];
+                        ++sample_cnt;
+                    }
+                } else {
+                    for (int x = x0; x < x1; x += step_x) {
+                        const std::uint8_t* p =
+                            row + static_cast<std::size_t>(base_x + x) * static_cast<std::size_t>(ch);
+                        // 快速整数亮度近似（0.25B + 0.5G + 0.25R），零浮点转换。
+                        luma_sum += (static_cast<std::uint32_t>(p[0]) +
+                                     (static_cast<std::uint32_t>(p[1]) << 1u) +
+                                     static_cast<std::uint32_t>(p[2])) >> 2u;
+                        ++sample_cnt;
+                    }
+                }
+            }
+            const std::size_t cell_idx =
+                static_cast<std::size_t>(by * OcrRoiFingerprint::kGridW + bx);
+            const std::uint64_t q4 = (sample_cnt > 0u)
+                                         ? (((luma_sum << 4u) + (sample_cnt >> 1u)) / sample_cnt)
+                                         : 0u;
+            fp.cells_q4[cell_idx] = static_cast<std::uint16_t>(std::min<std::uint64_t>(q4, 4080u));
+        }
+    }
+
+    fp.width = rw;
+    fp.height = rh;
+    fp.valid = true;
+    return fp;
+}
+
+OcrRoiDiffMetrics compare_ocr_roi_fingerprints(const OcrRoiFingerprint& a,
+                                               const OcrRoiFingerprint& b) noexcept {
+    if (!a.valid || !b.valid || a.width != b.width || a.height != b.height) {
+        return OcrRoiDiffMetrics{255.0, 255.0};
+    }
+    std::uint32_t sum_diff_q4 = 0;
+    std::uint32_t max_diff_q4 = 0;
+    for (std::size_t i = 0; i < OcrRoiFingerprint::kCellCount; ++i) {
+        const std::uint16_t va = a.cells_q4[i];
+        const std::uint16_t vb = b.cells_q4[i];
+        const std::uint32_t d = (va >= vb) ? static_cast<std::uint32_t>(va - vb)
+                                           : static_cast<std::uint32_t>(vb - va);
+        sum_diff_q4 += d;
+        if (d > max_diff_q4) {
+            max_diff_q4 = d;
+        }
+    }
+    return OcrRoiDiffMetrics{
+        static_cast<double>(sum_diff_q4) / (16.0 * static_cast<double>(OcrRoiFingerprint::kCellCount)),
+        static_cast<double>(max_diff_q4) / 16.0,
+    };
+}
+
+bool is_ocr_cross_frame_cache_enabled_by_env() noexcept {
+    const char* raw = std::getenv("PETIT_OCR_CACHE");
+    if (raw == nullptr || raw[0] == '\0') {
+        return true;
+    }
+    const std::string low = common::to_lower_ascii(common::trim_ascii_view(raw));
+    if (low == "0" || low == "off" || low == "false" || low == "disable" || low == "disabled") {
+        return false;
+    }
+    return true;
+}
+
+OcrRoiFingerprintCache::OcrRoiFingerprintCache(OcrRoiCacheConfig cfg)
+    : cfg_(cfg), slots_(cfg.max_slots) {
+    if (!std::isfinite(cfg_.ttl_s) || cfg_.ttl_s < 0.0) {
+        cfg_.ttl_s = 2.5;
+    }
+    if (!std::isfinite(cfg_.max_mad) || cfg_.max_mad < 0.0) {
+        cfg_.max_mad = 1.2;
+    }
+    if (!std::isfinite(cfg_.max_cell_diff) || cfg_.max_cell_diff < 0.0) {
+        cfg_.max_cell_diff = 12.0;
+    }
+}
+
+bool OcrRoiFingerprintCache::lookup(const Rect& clamped_roi,
+                                    int frame_w,
+                                    int frame_h,
+                                    const OcrRoiFingerprint& fp,
+                                    double now_s,
+                                    std::vector<OcrHit>& out_hits) {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.lookups;
+    if (slots_.empty() || !fp.valid || clamped_roi.empty() || frame_w <= 0 || frame_h <= 0 ||
+        !std::isfinite(now_s)) {
+        ++stats_.misses;
+        return false;
+    }
+
+    for (auto& slot : slots_) {
+        if (!slot.valid ||
+            slot.region != clamped_roi ||
+            slot.frame_w != frame_w ||
+            slot.frame_h != frame_h) {
+            continue;
+        }
+        // 时钟回拨或超过 TTL 一律失效，避免跨场景残留过期 OCR 文本。
+        const double age_s = now_s - slot.stored_at_s;
+        if (age_s < 0.0 || age_s > cfg_.ttl_s) {
+            slot.valid = false;
+            slot.hits.clear();
+            ++stats_.ttl_expirations;
+            continue;
+        }
+        const OcrRoiDiffMetrics diff = compare_ocr_roi_fingerprints(slot.fingerprint, fp);
+        if (diff.mad <= cfg_.max_mad && diff.max_cell_diff <= cfg_.max_cell_diff) {
+            slot.last_access_seq = ++access_seq_;
+            ++stats_.hits;
+            out_hits = slot.hits;
+            return true;
+        }
+    }
+
+    ++stats_.misses;
+    return false;
+}
+
+void OcrRoiFingerprintCache::store(const Rect& clamped_roi,
+                                   int frame_w,
+                                   int frame_h,
+                                   const OcrRoiFingerprint& fp,
+                                   std::vector<OcrHit> hits,
+                                   double now_s) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (slots_.empty() || !fp.valid || clamped_roi.empty() || frame_w <= 0 || frame_h <= 0 ||
+        !std::isfinite(now_s)) {
+        return;
+    }
+
+    Slot* target = nullptr;
+    // 1. 优先覆盖相同 (region, frame_w, frame_h) 的既有槽位，避免同 ROI 画面变化后产生多份脏槽。
+    for (auto& slot : slots_) {
+        if (slot.valid &&
+            slot.region == clamped_roi &&
+            slot.frame_w == frame_w &&
+            slot.frame_h == frame_h) {
+            target = &slot;
+            break;
+        }
+    }
+    // 2. 其次复用空闲槽或已过期槽。
+    if (target == nullptr) {
+        for (auto& slot : slots_) {
+            if (!slot.valid) {
+                target = &slot;
+                break;
+            }
+            const double age_s = now_s - slot.stored_at_s;
+            if (age_s < 0.0 || age_s > cfg_.ttl_s) {
+                slot.valid = false;
+                slot.hits.clear();
+                ++stats_.ttl_expirations;
+                target = &slot;
+                break;
+            }
+        }
+    }
+    // 3. 槽满时淘汰最久未访问槽（真 LRU）。
+    if (target == nullptr) {
+        target = &slots_[0];
+        for (auto& slot : slots_) {
+            if (slot.last_access_seq < target->last_access_seq) {
+                target = &slot;
+            }
+        }
+        ++stats_.evictions;
+    }
+
+    target->valid = true;
+    target->region = clamped_roi;
+    target->frame_w = frame_w;
+    target->frame_h = frame_h;
+    target->fingerprint = fp;
+    target->hits = std::move(hits);
+    target->stored_at_s = now_s;
+    target->last_access_seq = ++access_seq_;
+}
+
+void OcrRoiFingerprintCache::clear() noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (auto& slot : slots_) {
+        slot.valid = false;
+        slot.hits.clear();
+        slot.last_access_seq = 0;
+    }
+    access_seq_ = 0;
+}
+
+OcrRoiCacheStats OcrRoiFingerprintCache::stats() const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    return stats_;
+}
+
+std::size_t OcrRoiFingerprintCache::active_slot_count() const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::size_t count = 0;
+    for (const auto& slot : slots_) {
+        if (slot.valid) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 } // namespace petit::perception

@@ -77,7 +77,16 @@ void fill_letterbox_borders(float* dst_r,
 }
 
 struct LetterboxTlsCache {
+    struct DilateRowSpan {
+        int dy = 0;
+        int dx0 = 0;
+        int dx1 = 0;
+    };
+
     Image resized;
+    Image dilated_water;
+    int dilate_k = -1;
+    std::vector<DilateRowSpan> dilate_spans;
     std::vector<int> wx_map;
     std::vector<int> px_map;
     int key_sw = -1;
@@ -87,6 +96,77 @@ struct LetterboxTlsCache {
     std::vector<std::int32_t> x1_off;
     std::vector<std::int32_t> wx_q11;
 };
+
+// 复用 thread_local 缓存执行单次椭圆二值膨胀（与 dilate_binary + make_ellipse_kernel 逐像素等价），
+// 消除启用 mask_dilate_small_px 时的每帧椭圆核与膨胀图像堆分配。
+ImageView dilate_binary_ellipse_tls(const ImageView& src, int k, LetterboxTlsCache& tls) {
+    if (src.empty() || src.channels() != 1 || k <= 0) {
+        return src;
+    }
+    if (tls.dilate_k != k) {
+        tls.dilate_spans.clear();
+        const int r = k / 2;
+        if (r == 0) {
+            tls.dilate_spans.push_back({0, 0, 0});
+        } else {
+            const double r2 = static_cast<double>(r * r);
+            for (int ky = 0; ky < k; ++ky) {
+                const double dy = static_cast<double>(ky - r);
+                int x_start = -1;
+                int x_end = -1;
+                for (int kx = 0; kx < k; ++kx) {
+                    const double dx = static_cast<double>(kx - r);
+                    if ((dx * dx) / r2 + (dy * dy) / r2 <= 1.0 + 1e-9) {
+                        if (x_start < 0) x_start = kx;
+                        x_end = kx;
+                    }
+                }
+                if (x_start >= 0) {
+                    tls.dilate_spans.push_back({ky - r, x_start - r, x_end - r});
+                }
+            }
+        }
+        tls.dilate_k = k;
+    }
+
+    const int w = src.width();
+    const int h = src.height();
+    if (tls.dilated_water.width() != w || tls.dilated_water.height() != h || tls.dilated_water.channels() != 1) {
+        tls.dilated_water = Image(w, h, 1, 0);
+    } else if (tls.dilated_water.byte_size() > 0u) {
+        std::memset(tls.dilated_water.data(), 0, tls.dilated_water.byte_size());
+    }
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src.row(y);
+        int x = 0;
+        while (x < w) {
+            while (x < w && srow[x] == 0) {
+                ++x;
+            }
+            if (x >= w) {
+                break;
+            }
+            const int run_start = x;
+            while (x < w && srow[x] != 0) {
+                ++x;
+            }
+            const int run_end = x - 1;
+            for (const auto& sp : tls.dilate_spans) {
+                const int ny = y + sp.dy;
+                if (ny < 0 || ny >= h) {
+                    continue;
+                }
+                const int nx0 = std::max(0, run_start + sp.dx0);
+                const int nx1 = std::min(w - 1, run_end + sp.dx1);
+                if (nx0 <= nx1) {
+                    std::memset(tls.dilated_water.row(ny) + nx0, 255, static_cast<std::size_t>(nx1 - nx0 + 1));
+                }
+            }
+        }
+    }
+    return tls.dilated_water.view();
+}
 
 // 将已校验的 BGR 图像按行写入指定的 NCHW 平面指针，供整图打包与满宽 letterbox 共享 NEON 快路径。
 void pack_bgr_to_nchw_planes(const ImageView& img,
@@ -356,13 +436,12 @@ bool letterbox_bgr_to_nchw_into(const ImageView& bgr_frame,
     const float blend = (mask_opts != nullptr) ? std::clamp(mask_opts->suppress_blend, 0.0f, 1.0f) : 0.0f;
     const bool apply_mask = (has_water || has_pier) && blend > 1e-4f;
 
-    Image dilated_water;
     ImageView water_v = has_water ? mask_opts->water_mask_small : ImageView{};
     if (apply_mask && has_water && mask_opts->mask_dilate_small_px > 0) {
         const int k = 2 * std::clamp(mask_opts->mask_dilate_small_px, 0, 8) + 1;
-        dilated_water = dilate_binary(water_v, make_ellipse_kernel(k, k).view());
-        if (!dilated_water.empty()) {
-            water_v = dilated_water.view();
+        const ImageView dilated_v = dilate_binary_ellipse_tls(water_v, k, tls);
+        if (!dilated_v.empty()) {
+            water_v = dilated_v;
         }
     }
 
