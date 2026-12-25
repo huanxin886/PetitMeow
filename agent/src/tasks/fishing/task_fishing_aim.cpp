@@ -767,10 +767,13 @@ AimCastOutcome AimSession::run() {
     if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
         return make_cancelled(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled);
     }
-    const double base_hold_s = prof.fast_damped_first_jump
-        ? std::clamp(hot.cast_hold_before_drag_s, 0.14, 0.35)
-        : kCastHoldBeforeDragS;
-    ctx.clock->sleep_s(std::max(base_hold_s, std::clamp(fallback_hold_s, base_hold_s, 0.35)));
+    // 4.0 / v037 快速阻尼瞄准直接采信 cast_hold_before_drag_s（不再被无模板兜底参数 fallback_hold_s 强行抬高至 200-350ms）；
+    // 传统经典路径保持 kCastHoldBeforeDragS 下限兼容既有校准单测。
+    if (prof.fast_damped_first_jump) {
+        ctx.clock->sleep_s(std::clamp(hot.cast_hold_before_drag_s, 0.14, 0.35));
+    } else {
+        ctx.clock->sleep_s(std::max(kCastHoldBeforeDragS, std::clamp(fallback_hold_s, kCastHoldBeforeDragS, 0.35)));
+    }
 
     started = ctx.clock->now_s();
     last_stamina_ocr_t = started - 1.0;

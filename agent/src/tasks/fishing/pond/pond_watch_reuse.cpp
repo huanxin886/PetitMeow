@@ -185,9 +185,11 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
                                                        Point watch_feet,
                                                        bool chain_relaxed,
                                                        std::vector<FishShadow>* out_candidates,
-                                                       std::vector<FishDetBox>* out_raw_boxes) {
+                                                       std::vector<FishDetBox>* out_raw_boxes,
+                                                       bool* out_ahead_warn) {
     if (out_candidates != nullptr) out_candidates->clear();
     if (out_raw_boxes != nullptr) out_raw_boxes->clear();
+    if (out_ahead_warn != nullptr) *out_ahead_warn = false;
     if (tuning.running_mode || !pond_scene_water_valid(watch_scene) || fv.empty()) return false;
     const double now_s = ctx.clock->now_s();
     if (!chain_relaxed && now_s < water_watch_false_brake_until_s) return false;
@@ -206,7 +208,8 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
         (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
             ? &ctx.coastal_ai->fish
             : nullptr;
-    if (out_raw_boxes != nullptr && fish_ai != nullptr) {
+    // 巡航/分割前轻量 ONNX 预检一律走单遍 fish_ai->detect，杜绝夜间/黄昏空水帧回落 pond_fish 触发双遍 720p 归一化。
+    if (fish_ai != nullptr) {
         const double conf_fish = (cfg.route_material == "white_line") ? 0.24 : 0.18;
         const double conf_gold = (cfg.route_material == "white_line") ? 0.25 : 0.24;
         bool infer_ok = false;
@@ -253,7 +256,20 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
             wl_fish_reachable_effective(fish, watch_feet, w_scale, watch_scene, watch_wl_m) ||
             (chain_relaxed && cy_in_bounds && (fdist_720 <= tuning.wl_max_fish_dist_720 + 20.0)) ||
             chain_same_side_ok;
-        if (!reachable_ok) continue;
+        if (!reachable_ok) {
+            if (out_ahead_warn != nullptr && !(*out_ahead_warn) &&
+                cfg.route_material == "white_line" && fcy_720 >= 140.0 && fcy_720 <= 340.0) {
+                const bool single_shore_ok = pond_has_single_shore_from_dry_bank(
+                    watch_water, watch_wl_m, watch_scene.size, watch_feet, fpt, w_scale);
+                if (is_ahead_near_bank_fish_720(
+                        fpt, watch_feet, w_scale, tuning.wl_min_fish_cy_720,
+                        locked_water_side, single_shore_ok, watch_wl_m,
+                        watch_scene.size, tuning.wl_max_fish_dist_720)) {
+                    *out_ahead_warn = true;
+                }
+            }
+            continue;
+        }
         if (fail_skip_zone.remaining_s(fpt, fish.is_gold, now_s, w_scale) > 0.0) continue;
         if (evaluate_pond_cast_gate_dry(fish, watch_feet, watch_scene, watch_wl_m, w_scale).allowed) {
             found_reachable = true;

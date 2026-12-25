@@ -579,21 +579,23 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                     continue;
                 }
                 const double slice_now_s = ctx.clock->now_s();
-                if (use_onnx_slice_watch && (slice_now_s - last_onnx_slice_watch_s) >= 0.075) {
+                bool watch_ahead_warn = false;
+                if (use_onnx_slice_watch) {
+                    if ((slice_now_s - last_onnx_slice_watch_s) < 0.075) {
+                        continue;
+                    }
                     last_onnx_slice_watch_s = slice_now_s;
                     if (onnx_watch_sees_reachable_fish(
                             watch_cap.value.view(), active_scene, move_step.mask.view(),
-                            move_step.feet, /*chain_relaxed=*/false)) {
+                            move_step.feet, /*chain_relaxed=*/false, nullptr, nullptr, &watch_ahead_warn)) {
                         release_sprint_hold(TouchReleaseReason::Interact);
                         clear_motion_anchor();
                         early_water_fish_braked = true;
                         PETIT_DBG_LOG(ctx, "[水体连续找鱼] 巡航切片 ONNX 命中可达鱼影，立即松杆刹停");
                         break;
                     }
-                }
-                bool watch_ahead_warn = false;
-                if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),
-                                          move_step.feet, &watch_ahead_warn)) {
+                } else if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),
+                                                 move_step.feet, &watch_ahead_warn)) {
                     release_sprint_hold(TouchReleaseReason::Interact);
                     clear_motion_anchor();
                     early_water_fish_braked = true;

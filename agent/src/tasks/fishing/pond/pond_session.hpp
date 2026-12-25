@@ -431,7 +431,8 @@ struct PondPatrolSession {
                                         Point watch_feet,
                                         bool chain_relaxed,
                                         std::vector<FishShadow>* out_candidates = nullptr,
-                                        std::vector<FishDetBox>* out_raw_boxes = nullptr);
+                                        std::vector<FishDetBox>* out_raw_boxes = nullptr,
+                                        bool* out_ahead_warn = nullptr);
     void prepare_frame_scene_and_watch(PondTickState& ts);
     PondFlow try_resolve_wl_corner_vertex(PondTickState& ts, const ImageView& reacquire_mask);
     std::vector<FishShadow> detect_live_aim_fish(PondAimAttemptCtx& ac, const ImageView& fv);

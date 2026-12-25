@@ -134,10 +134,10 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_bool_field(obj, "clamp_turn_strict_water_side", dst.clamp_turn_strict_water_side, report);
     read_bool_field(obj, "nn_white_line_fast_path", dst.nn_white_line_fast_path, report);
 
-    // 4. 收线确认窗与普通鱼连点拍频（4 项）
+    // 4. 收线确认窗与普通鱼连点拍频（4 项；Shift Left：30 FPS 下 <33.3ms 会帧间丢点致收线超时，强制下限 >=36ms）
     read_double_field(obj, "reel_confirm_min_s", 0.07, 0.30, dst.reel_confirm_min_s, report);
     read_double_field(obj, "reel_confirm_fallback_s", 0.09, 0.40, dst.reel_confirm_fallback_s, report);
-    read_double_field(obj, "reel_pulse_hold_ms", 25.0, 90.0, dst.reel_pulse_hold_ms, report);
+    read_double_field(obj, "reel_pulse_hold_ms", 36.0, 90.0, dst.reel_pulse_hold_ms, report);
     read_double_field(obj, "reel_pulse_gap_ms", 20.0, 90.0, dst.reel_pulse_gap_ms, report);
 }
 

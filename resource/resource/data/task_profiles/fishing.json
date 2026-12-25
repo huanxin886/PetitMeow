@@ -129,7 +129,7 @@
     "nn_white_line_fast_path": false,
     "reel_confirm_min_s": 0.09,
     "reel_confirm_fallback_s": 0.13,
-    "reel_pulse_hold_ms": 30.0,
+    "reel_pulse_hold_ms": 40.0,
     "reel_pulse_gap_ms": 24.0
   },
   "white_line": {

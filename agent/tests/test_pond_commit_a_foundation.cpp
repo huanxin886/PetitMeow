@@ -184,10 +184,10 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_EQ(h.nn_white_line_fast_path, false);
     EXPECT_EQ(d.nn_white_line_fast_path, false);
 
-    // 组 4：收线确认窗与普通鱼连点拍频（4 项）
+    // 组 4：收线确认窗与普通鱼连点拍频（4 项；30 FPS 安全默认 40ms）
     EXPECT_TRUE(near_eq(h.reel_confirm_min_s, 0.09) && near_eq(d.reel_confirm_min_s, 0.09));
     EXPECT_TRUE(near_eq(h.reel_confirm_fallback_s, 0.13) && near_eq(d.reel_confirm_fallback_s, 0.13));
-    EXPECT_TRUE(near_eq(h.reel_pulse_hold_ms, 30.0) && near_eq(d.reel_pulse_hold_ms, 30.0));
+    EXPECT_TRUE(near_eq(h.reel_pulse_hold_ms, 40.0) && near_eq(d.reel_pulse_hold_ms, 40.0));
     EXPECT_TRUE(near_eq(h.reel_pulse_gap_ms, 24.0) && near_eq(d.reel_pulse_gap_ms, 24.0));
 
     // PondTuningConfig 新增与更新的 5 项最优默认值同步核对
@@ -255,7 +255,13 @@ PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {
     EXPECT_TRUE(!warn_logs.empty());
     EXPECT_TRUE(warn_logs.front().find("opposite_side_max_dx_720") != std::string::npos);
 
-    // 2. PondFishingConfig::from_json 解析 nn_white_line_fast_path 与 wl_max_fish_cy_720（含非法类型拦截）。
+    // 2. PondFishingConfig::from_json 解析 nn_white_line_fast_path 与 wl_max_fish_cy_720（含非法类型拦截），
+    //    且验证 reel_pulse_hold_ms 低于 30 FPS 安全底线（28ms）时被强制钳制至 36ms 并上报告警。
+    const FishingTuningProfile clamp_30fps = FishingTuningProfile::from_task_profile(
+        TaskProfile::from_json_layers({R"({"schema_version":1,"reel_tuning":{"reel_pulse_hold_ms":28.0}})"}));
+    EXPECT_TRUE(near_eq(clamp_30fps.pond_hot_tuning.reel_pulse_hold_ms, 36.0));
+    EXPECT_TRUE(clamp_30fps.pond_parse_report.has_clamps());
+    EXPECT_TRUE(clamp_30fps.pond_parse_report.format_clamp_warnings().find("reel_pulse_hold_ms") != std::string::npos);
     const auto cfg_ok = PondFishingConfig::from_json(
         R"({"nn_white_line_fast_path":true,"wl_max_fish_cy_720":560.0})");
     EXPECT_TRUE(cfg_ok.error.empty());

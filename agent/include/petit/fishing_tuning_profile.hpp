@@ -259,10 +259,10 @@ struct PondHotTuningProfile {
     bool clamp_turn_strict_water_side = false;       // 关闭过严法线钳制，防斜角真鱼误扭转
     bool nn_white_line_fast_path = false;            // 低配防卡顿选项：true 时直道优先纯神经白线直通，false 默认走完整 CV+NN 融合保稳
 
-    // 4. 收线确认窗与普通鱼连点拍频（4 项）
+    // 4. 收线确认窗与普通鱼连点拍频（4 项；30 FPS 下单帧 33.3ms，默认 40ms 防帧间丢点）
     double reel_confirm_min_s = 0.09;
     double reel_confirm_fallback_s = 0.13;
-    double reel_pulse_hold_ms = 30.0;
+    double reel_pulse_hold_ms = 40.0;
     double reel_pulse_gap_ms = 24.0;
 };
 
