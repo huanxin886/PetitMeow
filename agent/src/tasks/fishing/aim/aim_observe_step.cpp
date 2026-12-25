@@ -337,9 +337,10 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             /*d_bob_to_origin_720=*/d_bob_to_origin_clamp_720,
             /*origin_fresh=*/clamp_origin_fresh,
         });
-        // Run 110 回归：距鱼 <=32px 的近鱼微扫/遮挡期严禁被中环停滞误判为 Clamped 撤竿（对齐 pinned_edge >45px 与 dist_stall >46px）。
+        // Run 110/118 回归：距鱼 <=45px 的近鱼微扫/遮挡期严禁被中环停滞误判为 Clamped 撤竿（严格对齐 pinned_edge >45px 与 dist_stall >46px，
+        // 避免如 Run 118 r=68 在 d_body=34px 实线边缘被 mot=4 误撤白烧 4.76s）。
         const bool motion_stalled_mid =
-            approx_d_720 > 32.0 &&
+            approx_d_720 > 45.0 &&
             (sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && (moved < 6.0);
         const bool first_jump_glide_guard = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
             /*fast_jump_done=*/fast_jump_done,
