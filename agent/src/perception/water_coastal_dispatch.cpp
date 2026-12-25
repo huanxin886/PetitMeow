@@ -13,10 +13,184 @@ namespace petit {
 
 using namespace water_detail;
 
+CoastalSceneSegment build_coastal_scene_from_unified_seg(const ImageView& frame_bgr,
+                                                         const CoastalUnifiedSegResult& seg,
+                                                         const CoordMapper* mapper) {
+    CoastalSceneSegment out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        seg.deep_ocean_mask.empty() || seg.wooden_pier_mask.empty()) {
+        out.fallback_reason = CoastalSegFallbackReason::InferenceFailed;
+        return out;
+    }
+
+    auto to_work_mask = [](const Image& src) -> Image {
+        if (src.empty() || src.channels() != 1) {
+            return Image(kWorkW, kWorkH, 1, 0);
+        }
+        return (src.width() == kWorkW && src.height() == kWorkH)
+                   ? src.clone()
+                   : resize(src.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    };
+
+    const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+    const int total_valid = std::max(1, count_nonzero(hud_valid.view()));
+
+    Image deep_m = to_work_mask(seg.deep_ocean_mask);
+    Image shoal_m = to_work_mask(seg.shallow_shoal_mask);
+    Image sand_m = to_work_mask(seg.beach_sand_mask);
+    Image pier_m = to_work_mask(seg.wooden_pier_mask);
+
+    // 同步施加 HUD 遮罩并强制执行 4 类前景掩膜逐像素互斥（pier / deep / shoal / sand / HUD 零重叠），
+    // 且严禁将 shallow_shoal 混入深海掩膜破坏深海墙铁律。
+    int deep_px = 0;
+    int shoal_px = 0;
+    int pier_px = 0;
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid.row(y);
+        std::uint8_t* dr = deep_m.row(y);
+        std::uint8_t* shr = shoal_m.row(y);
+        std::uint8_t* sr = sand_m.row(y);
+        std::uint8_t* pr = pier_m.row(y);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0u) {
+                dr[x] = 0u;
+                shr[x] = 0u;
+                sr[x] = 0u;
+                pr[x] = 0u;
+                continue;
+            }
+            if (pr[x] != 0u) {
+                pr[x] = 255u;
+                dr[x] = 0u;
+                shr[x] = 0u;
+                sr[x] = 0u;
+                ++pier_px;
+            } else if (dr[x] != 0u) {
+                dr[x] = 255u;
+                shr[x] = 0u;
+                sr[x] = 0u;
+                ++deep_px;
+            } else if (shr[x] != 0u) {
+                shr[x] = 255u;
+                sr[x] = 0u;
+                ++shoal_px;
+            } else if (sr[x] != 0u) {
+                sr[x] = 255u;
+            }
+        }
+    }
+
+    const double deep_ratio = static_cast<double>(deep_px) / static_cast<double>(total_valid);
+    const double pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
+    const double full_tidal_ratio = static_cast<double>(shoal_px) / static_cast<double>(total_valid);
+
+    out.from_onnx = true;
+    out.used_coastal_seg_onnx = true;
+    out.used_beach_seg_onnx = true;
+    out.fallback_reason = CoastalSegFallbackReason::None;
+
+    // 深海墙严格只含 deep_ocean，绝不混入 shallow_shoal。
+    out.ocean.from_onnx = true;
+    out.ocean.mask_small = deep_m.clone();
+    out.ocean.pre_tidal_mask_small = deep_m.clone();
+    out.ocean.ocean_area_720 = static_cast<int>(std::lround(deep_px * kAreaTo720));
+    out.ocean.strict_area_720 = out.ocean.ocean_area_720;
+    out.ocean.ocean_ratio = deep_ratio;
+    out.ocean.pre_tidal_ocean_ratio = deep_ratio;
+    out.ocean.mode = (out.ocean.ocean_area_720 >= 8000) ? OceanLightingMode::DeepOcean : OceanLightingMode::None;
+    out.raw_deep_mask_small = std::move(deep_m);
+    out.raw_deep_ocean_ratio = deep_ratio;
+
+    out.pier_mask_small = std::move(pier_m);
+    out.pier_ratio = pier_ratio;
+
+    out.beach_shoal_mask_small = shoal_m.clone();
+    out.tidal_mask_small = std::move(shoal_m);
+    out.tidal_ratio = full_tidal_ratio;
+    if (shoal_px >= 40) {
+        out.ocean.used_tidal_branch = true;
+        const int fx0 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.36)), 0, kWorkW - 1);
+        const int fx1 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.64)), fx0 + 1, kWorkW);
+        const int fy0 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.44)), 0, kWorkH - 1);
+        const int fy1 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.76)), fy0 + 1, kWorkH);
+        int feet_valid = 0;
+        int feet_tidal = 0;
+        for (int y = fy0; y < fy1; ++y) {
+            const std::uint8_t* vr = hud_valid.row(y);
+            const std::uint8_t* tr = out.tidal_mask_small.row(y);
+            for (int x = fx0; x < fx1; ++x) {
+                if (vr[x] == 0u) continue;
+                ++feet_valid;
+                if (tr[x] != 0u) ++feet_tidal;
+            }
+        }
+        const double feet_tidal_ratio =
+            (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
+        out.on_tidal_flat =
+            (feet_tidal_ratio >= 0.15) || (full_tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
+        if ((out.on_tidal_flat || full_tidal_ratio >= 0.08) && out.raw_deep_ocean_ratio < 0.015) {
+            out.used_tidal_fallback = true;
+        }
+    } else {
+        out.on_tidal_flat = false;
+    }
+
+    out.beach_sand_mask_small = std::move(sand_m);
+    populate_inland_surface_ratios(frame_bgr, mapper, out);
+
+    // 用 5 类模型直出的沙滩掩膜在非水有效陆地区精确接管 beach_sand_ratio（口径与双网融合一致）。
+    const int sand_y0 = kWorkH * 18 / 100;
+    const int sand_y1 = kWorkH * 86 / 100;
+    int band_land_total = 0;
+    int band_sand_cnt = 0;
+    int all_land_total = 0;
+    int all_sand_cnt = 0;
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid.row(y);
+        const std::uint8_t* orow = out.ocean.mask_small.row(y);
+        const std::uint8_t* prow = out.pier_mask_small.row(y);
+        const std::uint8_t* trow = out.tidal_mask_small.row(y);
+        const std::uint8_t* srow = out.beach_sand_mask_small.row(y);
+        const bool in_band = (y >= sand_y0 && y < sand_y1);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0u || orow[x] != 0u || prow[x] != 0u || trow[x] != 0u) {
+                continue;
+            }
+            ++all_land_total;
+            if (srow[x] != 0u) ++all_sand_cnt;
+            if (in_band) {
+                ++band_land_total;
+                if (srow[x] != 0u) ++band_sand_cnt;
+            }
+        }
+    }
+    if (band_land_total >= 40) {
+        out.beach_sand_ratio = static_cast<double>(band_sand_cnt) / static_cast<double>(band_land_total);
+    } else if (all_land_total >= 40) {
+        out.beach_sand_ratio = static_cast<double>(all_sand_cnt) / static_cast<double>(all_land_total);
+    } else {
+        out.beach_sand_ratio = 0.0;
+    }
+    return out;
+}
+
 CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr,
                                                       const CoastalSegResult& seg,
                                                       const CoordMapper* mapper,
                                                       const BeachSegResult* beach_seg_res) {
+    if (seg.is_unified_5class) {
+        CoastalUnifiedSegResult unified{};
+        unified.deep_ocean_mask = seg.ocean_mask.clone();
+        unified.shallow_shoal_mask = seg.shallow_shoal_mask.clone();
+        unified.beach_sand_mask = seg.beach_sand_mask.clone();
+        unified.wooden_pier_mask = seg.pier_mask.clone();
+        unified.src_width = seg.src_width;
+        unified.src_height = seg.src_height;
+        unified.grid_width = seg.grid_width;
+        unified.grid_height = seg.grid_height;
+        unified.from_model = seg.from_onnx;
+        return build_coastal_scene_from_unified_seg(frame_bgr, unified, mapper);
+    }
     CoastalSceneSegment out{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || seg.ocean_mask.empty() || seg.pier_mask.empty()) {
         out.fallback_reason = CoastalSegFallbackReason::InferenceFailed;
@@ -193,6 +367,13 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
     CoastalSegFallbackReason fb_reason = CoastalSegFallbackReason::ModelNotReady;
     if (!allow_onnx) {
         fb_reason = CoastalSegFallbackReason::OnnxDisabled;
+    } else if (seg_ai != nullptr && seg_ai->is_unified_5class()) {
+        // 5 类合并轻分割直通路径：单次推理覆盖深海/浅滩/沙滩/木码头，彻底跳过 beach_seg 二次推理与双网融合。
+        if (const auto useg = seg_ai->unified_segmenter()->segment(frame_bgr, kWorkW, kWorkH);
+            useg.has_value() && !useg->deep_ocean_mask.empty() && !useg->wooden_pier_mask.empty()) {
+            return build_coastal_scene_from_unified_seg(frame_bgr, *useg, mapper);
+        }
+        fb_reason = CoastalSegFallbackReason::InferenceFailed;
     } else if (seg_ai != nullptr && seg_ai->ready()) {
         if (const auto seg = seg_ai->segment(frame_bgr, kWorkW, kWorkH, 0.50, 0.50);
             seg.has_value() && !seg->ocean_mask.empty() && !seg->pier_mask.empty()) {

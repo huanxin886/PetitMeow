@@ -39,10 +39,11 @@ struct MaaEpDispatchPlan {
 [[nodiscard]] MaaEpDispatchPlan resolve_maa_ep_dispatch_plan(InferenceEp requested_ep,
                                                              bool local_auto_uses_cpu = true) noexcept;
 
-// ORT 会话当前实际激活的执行后端。
+// 推理会话当前实际激活的执行后端。
 enum class ActiveExecutionProvider : std::uint8_t {
     Cpu = 0,
     Xnnpack = 1,
+    Ncnn = 2,
 };
 
 [[nodiscard]] const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept;
@@ -50,6 +51,11 @@ enum class ActiveExecutionProvider : std::uint8_t {
 [[nodiscard]] ActiveExecutionProvider parse_active_ep(
     std::string_view text,
     ActiveExecutionProvider fallback = ActiveExecutionProvider::Xnnpack) noexcept;
+
+// 解析实验性手游极速模型灰度开关（"1" / "true" / "on" 大小写不敏感开启，其余严格默认 false）。
+[[nodiscard]] bool parse_experimental_mobile_models_flag(std::string_view text) noexcept;
+// 从 PETIT_EXPERIMENTAL_MOBILE_MODELS 环境变量读取灰度开关（默认 false）。
+[[nodiscard]] bool read_experimental_mobile_models_from_env() noexcept;
 
 namespace perception::onnx {
 

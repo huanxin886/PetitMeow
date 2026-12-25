@@ -150,6 +150,7 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.inference_ep = opts.inference_ep;
     cfg.idle_ttl_s = opts.idle_ttl_s;
     cfg.auto_touch_on_inference = opts.auto_touch_on_inference;
+    cfg.experimental_mobile_models = opts.experimental_mobile_models;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)] = opts.reticle_cls_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)] = opts.coastal_seg_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)] = opts.fish_det_precision;
@@ -243,6 +244,7 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.inference = reg_cfg.inference;
     opts.inference_ep = reg_cfg.inference_ep;
     opts.auto_touch_on_inference = reg_cfg.auto_touch_on_inference;
+    opts.experimental_mobile_models = reg_cfg.experimental_mobile_models;
     opts.coastal_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::CoastalSeg)];
     opts.fish_det_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::FishDet)];
     opts.reticle_cls_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ReticleCls)];
@@ -343,7 +345,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     load_one(ModelId::CoastalSeg, std::min(2, safe_cfg.parallel_seg_threads()));
     load_one(ModelId::FishDet, safe_cfg.parallel_fish_threads());
     load_one(ModelId::InlandSeg, safe_cfg.single_model_threads());
-    if (opts.enable_beach_seg) {
+    if (opts.enable_beach_seg && !segmenter.is_unified_5class()) {
         load_one(ModelId::BeachSeg,
                  perception::onnx::default_intra_threads_for_model(ModelId::BeachSeg, safe_cfg.single_model_threads()));
     }

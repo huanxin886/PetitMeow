@@ -214,6 +214,7 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
     cfg.inference = InferenceConfig::from_env(real_cores_override);
     cfg.inference_ep = read_inference_ep_from_env();
     cfg.auto_touch_on_inference = true;
+    cfg.experimental_mobile_models = read_experimental_mobile_models_from_env();
     cfg.precision_prefs[model_id_index(ModelId::ReticleCls)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
     cfg.precision_prefs[model_id_index(ModelId::CoastalSeg)] =

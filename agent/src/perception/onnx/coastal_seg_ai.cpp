@@ -235,7 +235,24 @@ bool CoastalSegmenterAI::load(const std::filesystem::path& model_path,
                               int intra_threads,
                               std::string* err_out,
                               InferenceEp ep) {
+    unified_.reset();
     return session_.load(model_path, intra_threads, err_out, ep);
+}
+
+bool CoastalSegmenterAI::load_unified_ncnn(const std::filesystem::path& param_path,
+                                           const std::filesystem::path& bin_path,
+                                           int intra_threads,
+                                           std::string* err_out) {
+    session_.reset();
+    return unified_.load_ncnn(param_path, bin_path, intra_threads, err_out);
+}
+
+bool CoastalSegmenterAI::load_unified_onnx(const std::filesystem::path& model_path,
+                                           int intra_threads,
+                                           std::string* err_out,
+                                           InferenceEp ep) {
+    session_.reset();
+    return unified_.load_onnx(model_path, intra_threads, err_out, ep);
 }
 
 std::vector<float> CoastalSegmenterAI::preprocess_frame(const ImageView& bgr_frame) {
@@ -330,6 +347,27 @@ Result<CoastalSegResult> CoastalSegmenterAI::segment_result(const ImageView& bgr
     if (!ready()) {
         return Result<CoastalSegResult>::failure(ErrorCode::ModelLoadFailed, "coastal_seg not loaded");
     }
+    if (unified_.ready()) {
+        auto ures = unified_.segment_result(bgr_frame, out_w, out_h);
+        if (!ures.ok()) {
+            return Result<CoastalSegResult>::failure(ures.code, std::move(ures.error));
+        }
+        CoastalSegResult out{};
+        out.ocean_mask = std::move(ures.value.deep_ocean_mask);
+        out.pier_mask = std::move(ures.value.wooden_pier_mask);
+        out.shallow_shoal_mask = std::move(ures.value.shallow_shoal_mask);
+        out.beach_sand_mask = std::move(ures.value.beach_sand_mask);
+        out.ocean_ratio = ures.value.deep_ocean_ratio;
+        out.pier_ratio = ures.value.wooden_pier_ratio;
+        out.land_ratio = std::max(0.0, 1.0 - out.ocean_ratio - out.pier_ratio);
+        out.src_width = ures.value.src_width;
+        out.src_height = ures.value.src_height;
+        out.grid_width = ures.value.grid_width;
+        out.grid_height = ures.value.grid_height;
+        out.from_onnx = true;
+        out.is_unified_5class = true;
+        return Result<CoastalSegResult>::success(std::move(out));
+    }
     if (bgr_frame.empty() || bgr_frame.channels() < 3 || out_w <= 0 || out_h <= 0) {
         return Result<CoastalSegResult>::failure(ErrorCode::PerceptionEmptyFrame, "invalid frame or output size");
     }
@@ -404,6 +442,7 @@ bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
                              int intra_threads,
                              std::string* err_out,
                              InferenceEp ep) {
+    ncnn_session_.reset();
     if (!session_.load(model_path, intra_threads, err_out, ep)) {
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
@@ -418,6 +457,29 @@ bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
         input_w_ = static_cast<int>(shape[3]);
     }
     const std::string probed = session_.input_name(0);
+    input_tensor_name_ = probed.empty() ? std::string("input") : probed;
+    return true;
+}
+
+bool InlandSegmenterAI::load_ncnn(const std::filesystem::path& param_path,
+                                  const std::filesystem::path& bin_path,
+                                  int intra_threads,
+                                  std::string* err_out) {
+    session_.reset();
+    if (!ncnn_session_.load(param_path, bin_path, intra_threads, err_out, default_input_w_, default_input_h_, 3)) {
+        input_w_ = default_input_w_;
+        input_h_ = default_input_h_;
+        input_tensor_name_ = "input";
+        return false;
+    }
+    input_w_ = default_input_w_;
+    input_h_ = default_input_h_;
+    const std::vector<int64_t> shape = ncnn_session_.input_shape(0);
+    if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
+        input_h_ = static_cast<int>(shape[2]);
+        input_w_ = static_cast<int>(shape[3]);
+    }
+    const std::string probed = ncnn_session_.input_name(0);
     input_tensor_name_ = probed.empty() ? std::string("input") : probed;
     return true;
 }
@@ -548,7 +610,11 @@ Result<InlandSegResult> InlandSegmenterAI::segment_result(const ImageView& bgr_f
 
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     const char* in_name = input_tensor_name_.empty() ? "input" : input_tensor_name_.c_str();
-    auto rr = session_.run_float_into_result(in_name, sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
+    auto rr = ncnn_session_.loaded()
+                  ? ncnn_session_.run_float_into_result(
+                        in_name, sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape)
+                  : session_.run_float_into_result(
+                        in_name, sc.input_nchw.data(), in_shape, "logits", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("inland_seg_v7", rr.code, rr.error);
         return Result<InlandSegResult>::failure(rr.code, std::move(rr.error));

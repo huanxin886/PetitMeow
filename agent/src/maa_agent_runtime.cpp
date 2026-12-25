@@ -669,6 +669,8 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
 
     auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
     ai_load_opts.inference_ep = inference_ep;
+    ai_load_opts.experimental_mobile_models =
+        petit::parse_experimental_mobile_models_flag(read_cfg("PETIT_EXPERIMENTAL_MOBILE_MODELS", "0"));
     ai_load_opts.load_beachcombing_detectors = false;
     // 启动期按需懒加载：零常驻线程池占用，进入具体 Action 时由 ModelRegistry 按需加载并按空闲 TTL 释放。
     ai_load_opts.lazy_load = true;
@@ -690,6 +692,7 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
              " insets=" + insets_str +
              " insets_ref_short=" + std::to_string(safe_insets_ref_short_side) +
              " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
+             " mobile_exp=" + std::string(ai_load_opts.experimental_mobile_models ? "1" : "0") +
              " fish_det=lazy" +
              " ort=" + ort_tag);
     log_diag("ModelRegistry 懒加载已就绪: ort=" + ort_tag + " " + coastal_ai.load_report().format_diag_summary());

@@ -139,6 +139,8 @@ struct ModelRegistryConfig {
     double idle_ttl_s = 120.0;
     // true 时每次模型推理完成（CPU/XNNPACK 全后端）自动用当前时钟刷新 last_used_s，防止长任务结束被 release_idle 误卸载。
     bool auto_touch_on_inference = false;
+    // 保守并存灰度开关（严格默认 false）：开启后对 coastal_seg / inland_seg / fish_det 优先尝试 mobile_exp/ 轻量模型（NCNN -> ORT -> 经典模型安全回退）。
+    bool experimental_mobile_models = false;
     std::array<std::string, kActiveModelCount> precision_prefs = {
         "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
@@ -156,6 +158,8 @@ struct ModelSlotStatus {
     std::string rel_path;
     int intra_threads = 0;
     bool ready = false;
+    bool used_mobile_exp = false;
+    bool attempted_mobile_exp = false;
     bool fell_back = false;
     std::string fallback_reason;
     std::string load_error;

@@ -95,6 +95,7 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
                             int intra_threads,
                             std::string* err_out,
                             InferenceEp ep) {
+    ncnn_session_.reset();
     input_w_ = kInputW;
     input_h_ = kInputH;
     is_multiclass_6_ = false;
@@ -105,6 +106,37 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
         input_w_ = static_cast<int>(shape[3]);
     }
     const std::vector<int64_t> out_shape = session_.output_shape(0);
+    if (out_shape.size() == 3u && (out_shape[1] == 10 || out_shape[2] == 10)) {
+        is_multiclass_6_ = true;
+    } else if (out_shape.size() == 2u && (out_shape[0] == 10 || out_shape[1] == 10)) {
+        is_multiclass_6_ = true;
+    }
+    return true;
+}
+
+bool FishDetectorOnnx::load_ncnn(const std::filesystem::path& param_path,
+                                 const std::filesystem::path& bin_path,
+                                 int intra_threads,
+                                 std::string* err_out,
+                                 int expected_w,
+                                 int expected_h) {
+    session_.reset();
+    const int eff_w = (expected_w > 0) ? expected_w : 480;
+    const int eff_h = (expected_h > 0) ? expected_h : 288;
+    input_w_ = eff_w;
+    input_h_ = eff_h;
+    is_multiclass_6_ = false;
+    if (!ncnn_session_.load(param_path, bin_path, intra_threads, err_out, eff_w, eff_h, 3)) {
+        input_w_ = kInputW;
+        input_h_ = kInputH;
+        return false;
+    }
+    const std::vector<int64_t> shape = ncnn_session_.input_shape(0);
+    if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
+        input_h_ = static_cast<int>(shape[2]);
+        input_w_ = static_cast<int>(shape[3]);
+    }
+    const std::vector<int64_t> out_shape = ncnn_session_.output_shape(0);
     if (out_shape.size() == 3u && (out_shape[1] == 10 || out_shape[2] == 10)) {
         is_multiclass_6_ = true;
     } else if (out_shape.size() == 2u && (out_shape[0] == 10 || out_shape[1] == 10)) {
@@ -364,7 +396,11 @@ Result<FishAllClassDetections> FishDetectorOnnx::detect_all_classes_result(const
         return Result<FishAllClassDetections>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    auto rr = ncnn_session_.loaded()
+                  ? ncnn_session_.run_float_into_result(
+                        "images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape)
+                  : session_.run_float_into_result(
+                        "images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
         return Result<FishAllClassDetections>::failure(rr.code, std::move(rr.error));
@@ -460,7 +496,11 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::PerceptionEmptyFrame, "fish_det roi preprocess failed");
     }
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
-    auto rr = session_.run_float_into_result("images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
+    auto rr = ncnn_session_.loaded()
+                  ? ncnn_session_.run_float_into_result(
+                        "images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape)
+                  : session_.run_float_into_result(
+                        "images", sc.input_nchw.data(), in_shape, "output0", sc.output_buf, sc.output_shape);
     if (!rr.ok()) {
         ModelDiagnostics::instance().report_model_error("fish_det", rr.code, rr.error);
         return Result<std::vector<FishDetBox>>::failure(rr.code, std::move(rr.error));

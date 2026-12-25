@@ -233,6 +233,12 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
                                                       const CoordMapper* mapper = nullptr,
                                                       const BeachSegResult* beach_seg_res = nullptr);
 
+// 将 5 类合并轻分割（coastal_unified_seg）结果直接构造为完整 CoastalSceneSegment：
+// 同步施加 HUD 遮罩与 4 前景掩膜强互斥，深海严格不混浅滩，直接置 used_beach_seg_onnx=true 跳过 beach_seg 二次推理与双网融合。
+CoastalSceneSegment build_coastal_scene_from_unified_seg(const ImageView& frame_bgr,
+                                                         const CoastalUnifiedSegResult& seg,
+                                                         const CoordMapper* mapper = nullptr);
+
 // 仅按场景几何与帧率保护快路判断是否需要触发 beach_seg 协同（不要求 beach_seg 已加载，便于真按需懒加载）。
 bool needs_beach_seg_synergy(const ImageView& frame_bgr,
                              const CoastalSceneSegment& base_scene,

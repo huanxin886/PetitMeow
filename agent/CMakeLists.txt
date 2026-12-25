@@ -177,6 +177,8 @@ add_library(petit_perception STATIC
     src/perception/onnx/model_registry.cpp
     src/perception/onnx/ort_cache.cpp
     src/perception/onnx/ort_session.cpp
+    src/perception/ncnn_session.cpp
+    src/perception/onnx/mobile_exp_models.cpp
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
     src/perception/onnx/coastal_seg_ai.cpp
@@ -1088,4 +1090,16 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_reticle_tiny_classifier LIBS petit_perception COST 30)
     # L1-2/L1-3 FrameMotionGate 帧间运动门控、静态/直行分割复用与真实 140 帧鱼影初筛召回率验证单测
     petit_add_host_test(test_frame_motion_gate COST 35)
+    # Phase 3 NCNN 纯动态 C-API 双轨后端、coastal_unified_seg 五类直通管线与手游极速模型灰度开关离线单测
+    petit_add_host_test(test_ncnn_mobile_exp
+        SOURCES
+            tests/test_ncnn_mobile_exp.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 25
+    )
 endif()
