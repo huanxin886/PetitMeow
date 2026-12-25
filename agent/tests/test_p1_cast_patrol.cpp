@@ -35,6 +35,7 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook);
 void reset_reticle_aim_calib_for_test(double kx = 2.5, double ky = 2.5, int n = 0);
 std::tuple<double, double, int> get_reticle_aim_calib_for_test();
 int get_flick_overshoots_for_test();
+bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame);
 
 struct PatrolGroundMotionEval {
     bool had_cam_yaw = false;
@@ -854,6 +855,47 @@ PETIT_TEST(wave2_smooth_turn_servo_mobile_overshoot_prefers_near_180_rollback) {
     EXPECT_TRUE(saw_rollback);
     EXPECT_TRUE(locked);
     EXPECT_EQ(servo.net_yaw_dx(), near_180_yaw);
+}
+
+PETIT_TEST(wave3_empty_left_memo_winter_label_skips_phone_roundtrip) {
+    // 验证冬季新版本空备忘录文案「暂无功能追踪 / 查看可追踪功能」被立即识别跳过，零点击、零误开手机耗时 7s。
+    struct MemoClock final : public petit::IClock {
+        double t = 10.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += s; }
+    } clk;
+    struct MemoTouch final : public petit::ITouchBackend {
+        int clicks = 0;
+        bool click(int, int, int, int) override { ++clicks; return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+    } tb;
+    struct MemoFrames final : public petit::IFrameSource {
+        petit::Image img{1280, 720, 3};
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(img.clone());
+        }
+    } frames;
+    struct MemoOcr final : public petit::IOcrProvider {
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+            return {{"暂无功能追踪", {20, 180, 140, 24}, 0.99},
+                    {"查看可追踪功能", {20, 220, 160, 24}, 0.98}};
+        }
+    } ocr;
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    EXPECT_FALSE(petit::detail::maybe_untrack_left_memo(ctx, frames.img.view()));
+    EXPECT_EQ(tb.clicks, 0);
 }
 
 PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
