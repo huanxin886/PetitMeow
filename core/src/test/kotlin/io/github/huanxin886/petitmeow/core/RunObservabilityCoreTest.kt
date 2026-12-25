@@ -26,12 +26,13 @@ import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -836,6 +837,14 @@ class RunObservabilityCoreTest {
             assertTrue(writeEntered.await(3, TimeUnit.SECONDS))
 
             // 2. 第二条进入排队（配额 2/2），在进入 writerLane 前被取消 -> 外层 finally 必须立即归还配额
+            val queuedReserved = CompletableDeferred<Unit>()
+            val observer = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                store.liveStructuredEvents.collect { ev ->
+                    if (ev.eventId == "ev-queued-cancel") {
+                        queuedReserved.complete(Unit)
+                    }
+                }
+            }
             val queued = launch(Dispatchers.IO) {
                 store.appendStructured(
                     StructuredLogEvent(
@@ -852,13 +861,36 @@ class RunObservabilityCoreTest {
                     isMetric = true,
                 )
             }
-            // 等待 queued 协程完成预留并挂起在 writerLane 入口
-            delay(100L)
-            queued.cancelAndJoin()
+            // 等待 queued 协程完成配额预留并进入 writerLane 排队，验证此时 2/2 配额已满（第 3 条直接被过载丢弃）
+            withTimeout(3_000L) { queuedReserved.await() }
+            observer.cancel()
+            val overloadProbe = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-quota-cancel",
+                    executionId = "run-c",
+                    eventId = "ev-overload-probe",
+                    source = "metrics",
+                    sourceSeq = 20L,
+                    wallTime = "2026-12-15T10:00:01+08:00",
+                    stage = "capture",
+                    event = "fps_sample",
+                    critical = false,
+                ),
+                isMetric = true,
+            )
+            assertFalse(overloadProbe.accepted)
+            assertTrue(overloadProbe.droppedByOverload)
+
+            // 在放行 blocker 前先发起取消（保证 queued 在进入 writerLane 前即已被取消），
+            // 再放行 blocker 释放 limitedParallelism(1) 单线程通道，避免 join 干等 blocker 5s 超时自锁
+            queued.cancel()
+            releaseWrite.countDown()
+            queued.join()
+            assertTrue(queued.isCancelled)
 
             // 放行第一条写入后，配额必须完全回零，连续写入 2 条新非关键事件都应被接纳而非永久过载
-            releaseWrite.countDown()
             assertTrue(blocker.await().accepted)
+            assertFalse(backend.structuredRows.containsKey("ev-queued-cancel"))
 
             val after1 = store.appendStructured(
                 StructuredLogEvent(
