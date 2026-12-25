@@ -568,5 +568,225 @@ class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
             self.assertEqual(payload["quant_scheme"], "s8s8")
 
 
+class Avx2SaturationGuardrailAndReduceRangeTests(unittest.TestCase):
+    def test_cli_reduce_range_and_dry_run_advisory(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "quantize_onnx_models.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--reduce-range", proc.stdout)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img_dir = root / "imgs"
+            img_dir.mkdir()
+            (img_dir / "f_00.png").write_bytes(b"png")
+            fake_m = root / "coastal_seg.onnx"
+            fake_m.write_bytes(b"01234567" * 8)
+
+            # 1) 默认 qdq-u8s8 + reduce_range=False：dry-run 必须输出 AVX2 饱和提示
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = qom.main(["--input", str(fake_m), "--calib-dir", str(img_dir), "--dry-run"])
+            self.assertEqual(rc, 0)
+            plan_u8s8 = json.loads(buf.getvalue())
+            self.assertFalse(plan_u8s8["reduce_range"])
+            self.assertIn("avx2_saturation_advisory", plan_u8s8)
+            self.assertIn("VPMADDUBSW", plan_u8s8["avx2_saturation_advisory"])
+
+            # 2) 开启 --reduce-range (U8S7)：dry-run 标记 reduce_range=True 且无饱和告警
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = qom.main(["--input", str(fake_m), "--calib-dir", str(img_dir), "--reduce-range", "--dry-run"])
+            self.assertEqual(rc2, 0)
+            plan_u8s7 = json.loads(buf2.getvalue())
+            self.assertTrue(plan_u8s7["reduce_range"])
+            self.assertNotIn("avx2_saturation_advisory", plan_u8s7)
+
+            # 3) qdq-s8s8：不使用无符号x有符号路径，无 U8S8 AVX2 饱和提示
+            buf3 = io.StringIO()
+            with contextlib.redirect_stdout(buf3):
+                rc3 = qom.main(["--input", str(fake_m), "--mode", "qdq-s8s8", "--calib-dir", str(img_dir), "--dry-run"])
+            self.assertEqual(rc3, 0)
+            plan_s8s8 = json.loads(buf3.getvalue())
+            self.assertNotIn("avx2_saturation_advisory", plan_s8s8)
+
+        # 纯 stdlib 告警构造分支覆盖
+        self.assertIsNone(qom.build_avx2_saturation_warning(mode="qdq-s8s8", reduce_range=False, max_abs_weight=127, risky_pairs=10, total_pairs=100))
+        self.assertIsNone(qom.build_avx2_saturation_warning(mode="qdq-u8s8", reduce_range=True, max_abs_weight=64, risky_pairs=0, total_pairs=100))
+        bad_rr = qom.build_avx2_saturation_warning(mode="qdq-u8s8", reduce_range=True, max_abs_weight=90, risky_pairs=2, total_pairs=100)
+        self.assertIsNotNone(bad_rr)
+        self.assertIn("max_abs_weight=90", bad_rr or "")
+        hi_msg = qom.build_avx2_saturation_warning(
+            mode="qdq-u8s8", reduce_range=False, max_abs_weight=127, risky_pairs=5, total_pairs=50,
+            sampled_saturated_nodes=2, peak_pair_accum_abs=45000,
+        )
+        self.assertIsNotNone(hi_msg)
+        self.assertIn("45000", hi_msg or "")
+
+    def test_weight_pair_risk_and_end_to_end_reduce_range_if_ml_present(self) -> None:
+        try:
+            import numpy as np  # type: ignore[import-not-found]
+            import onnx  # type: ignore[import-not-found]
+            from onnx import TensorProto, helper, numpy_helper  # type: ignore[import-not-found]
+            import onnxruntime  # noqa: F401  # type: ignore[import-not-found]
+            from PIL import Image  # type: ignore[import-not-found]
+        except Exception as exc:  # pragma: no cover
+            self.skipTest(f"ML packages unavailable: {exc}")
+
+        # 1) 数学边界：[-64, 64] 满载同号配对 (64+64)*255 = 32640 <= 32767，严格零风险
+        safe_u8s7 = np.array([[64, 64, -64, -64]], dtype=np.int8)
+        r_safe = qom.analyze_int8_weight_avx2_pair_risk(safe_u8s7)
+        self.assertFalse(r_safe["exceeds_7bit"])
+        self.assertEqual(r_safe["risky_pairs"], 0)
+        self.assertEqual(r_safe["worst_same_sign_pair_abs_sum"], 128)
+
+        # 2) 越界边界：[65, 64] -> 129*255=32895 > 32767；[-65, -64] -> -32895 < -32768；[127, -127] 异号不溢出
+        mixed = np.array([[65, 64, -65, -64, 127, -127]], dtype=np.int8)
+        r_mixed = qom.analyze_int8_weight_avx2_pair_risk(mixed)
+        self.assertTrue(r_mixed["exceeds_7bit"])
+        self.assertEqual(r_mixed["total_pairs"], 3)
+        self.assertEqual(r_mixed["risky_pairs"], 2)
+        self.assertEqual(r_mixed["worst_same_sign_pair_abs_sum"], 129)
+
+        # 3) 奇数归约维补零安全：[100, 100, 127] -> 前一对溢出，尾项补 0 不溢出
+        odd = np.array([[100, 100, 127]], dtype=np.int8)
+        r_odd = qom.analyze_int8_weight_avx2_pair_risk(odd)
+        self.assertEqual(r_odd["total_pairs"], 2)
+        self.assertEqual(r_odd["risky_pairs"], 1)
+
+        # 4) 端到端量化对比：reduce_range=False (U8S8) vs reduce_range=True (U8S7) + 采样饱和检出
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rng = np.random.default_rng(7)
+            # 构造同号高幅值 1x1 卷积层（确保量化后权值分布包含接近 +127/+127 的成对权重）
+            w0 = np.full((4, 3, 1, 1), 0.5, dtype=np.float32)
+            w1 = np.full((4, 4, 1, 1), 1.0, dtype=np.float32)
+            w1[0, 0, 0, 0] = 1.0
+            w1[0, 1, 0, 0] = 1.0
+            w1[1, :, 0, 0] = -1.0
+            w2 = rng.uniform(-0.2, 0.2, size=(4, 4, 1, 1)).astype(np.float32)
+
+            graph = helper.make_graph(
+                [
+                    helper.make_node("Conv", ["input", "w0"], ["h0"], name="/stem/Conv"),
+                    helper.make_node("Relu", ["h0"], ["h0_r"], name="/stem/Relu"),
+                    helper.make_node("Conv", ["h0_r", "w1"], ["h1"], name="/mid/Conv"),
+                    helper.make_node("Relu", ["h1"], ["h1_r"], name="/mid/Relu"),
+                    helper.make_node("Conv", ["h1_r", "w2"], ["h2"], name="/head/Conv"),
+                    helper.make_node("GlobalAveragePool", ["h2"], ["gap"], name="/head/GAP"),
+                    helper.make_node("Flatten", ["gap"], ["logits"], name="/head/Flatten"),
+                ],
+                "toy_u8s8_sat",
+                [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 96, 96])],
+                [helper.make_tensor_value_info("logits", TensorProto.FLOAT, [1, 4])],
+                initializer=[
+                    numpy_helper.from_array(w0, name="w0"),
+                    numpy_helper.from_array(w1, name="w1"),
+                    numpy_helper.from_array(w2, name="w2"),
+                ],
+            )
+            src_model_path = root / "reticle_cls.onnx"
+            onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)]), str(src_model_path))
+
+            img_dir = root / "imgs"
+            img_dir.mkdir()
+            calib_entries = []
+            for i, val in enumerate((10, 128, 250, 255)):
+                arr = np.full((144, 192, 3), val, dtype=np.uint8)
+                p = img_dir / f"s_{i}.png"
+                Image.fromarray(arr).save(p)
+                calib_entries.append({"path": str(p), "cx": 96.0, "cy": 72.0, "ui_scale": 1.0})
+
+            spec = qom.MODEL_SPECS["reticle_cls"]
+            out_u8s8 = root / "out_u8s8.onnx"
+            out_u8s7 = root / "out_u8s7.onnx"
+
+            meta_u8s8 = qom.quantize_onnx_model(
+                src_model_path,
+                out_u8s8,
+                spec,
+                calib_entries=calib_entries,
+                mode="qdq-u8s8",
+                exclude_preset="head",
+                reduce_range=False,
+                preprocess_graph=False,
+            )
+            self.assertFalse(meta_u8s8["reduce_range"])
+            sat_u8s8 = qom.inspect_avx2_u8s8_saturation_risk(
+                out_u8s8,
+                mode="qdq-u8s8",
+                reduce_range=False,
+                sample_entries=calib_entries,
+                spec=spec,
+            )
+            self.assertTrue(sat_u8s8["applicable"])
+            self.assertTrue(sat_u8s8["avx2_overflow_possible"])
+            self.assertGreater(sat_u8s8["max_abs_weight"], 64)
+            self.assertGreater(sat_u8s8["risky_pairs"], 0)
+            self.assertEqual(sat_u8s8["risk_level"], "high")
+            self.assertGreaterEqual(sat_u8s8["sampling"]["saturated_nodes_max"], 1)
+            self.assertGreater(sat_u8s8["sampling"]["peak_pair_accum_abs"], 32767)
+            self.assertTrue(sat_u8s8["warnings"])
+
+            meta_u8s7 = qom.quantize_onnx_model(
+                src_model_path,
+                out_u8s7,
+                spec,
+                calib_entries=calib_entries,
+                mode="qdq-u8s8",
+                exclude_preset="head",
+                reduce_range=True,
+                preprocess_graph=False,
+            )
+            self.assertTrue(meta_u8s7["reduce_range"])
+            sat_u8s7 = qom.inspect_avx2_u8s8_saturation_risk(
+                out_u8s7,
+                mode="qdq-u8s8",
+                reduce_range=True,
+                sample_entries=calib_entries,
+                spec=spec,
+            )
+            self.assertTrue(sat_u8s7["applicable"])
+            self.assertFalse(sat_u8s7["avx2_overflow_possible"])
+            self.assertLessEqual(sat_u8s7["max_abs_weight"], 64)
+            self.assertEqual(sat_u8s7["risky_pairs"], 0)
+            self.assertEqual(sat_u8s7["risk_level"], "none")
+            self.assertEqual(sat_u8s7["warnings"], [])
+
+            # qdq-s8s8 检查返回不适用且无告警
+            sat_s8s8 = qom.inspect_avx2_u8s8_saturation_risk(out_u8s8, mode="qdq-s8s8", reduce_range=False)
+            self.assertFalse(sat_s8s8["applicable"])
+            self.assertEqual(sat_s8s8["risk_level"], "none")
+            self.assertEqual(sat_s8s8["warnings"], [])
+
+            # CLI 端到端验证：stderr 发射 WARNING 且 stdout 报告包含 avx2_saturation_risk
+            manifest = root / "calib_manifest.json"
+            manifest.write_text(json.dumps({"samples": calib_entries}), encoding="utf-8")
+            cli_out = root / "cli_u8s8.onnx"
+            buf_out = io.StringIO()
+            buf_err = io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc = qom.main(
+                    [
+                        "--input", str(src_model_path),
+                        "--output", str(cli_out),
+                        "--model-id", "reticle_cls",
+                        "--exclude-preset", "head",
+                        "--no-preprocess",
+                        "--benchmark-runs", "0",
+                        "--calib-manifest", str(manifest),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("WARNING:", buf_err.getvalue())
+            report = json.loads(buf_out.getvalue())
+            self.assertEqual(report["avx2_saturation_risk"]["risk_level"], "high")
+            self.assertFalse(report["quantization"]["reduce_range"])
+
+
 if __name__ == "__main__":
     unittest.main()

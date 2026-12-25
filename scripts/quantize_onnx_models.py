@@ -53,7 +53,9 @@ __all__ = [
     "MODEL_SPECS",
     "RETICLE_3CLASS_NAMES",
     "ModelQuantSpec",
+    "analyze_int8_weight_avx2_pair_risk",
     "build_arg_parser",
+    "build_avx2_saturation_warning",
     "canonicalize_fp16_model_to_fp32",
     "check_dataset_hygiene",
     "decode_classify_logits_pure",
@@ -68,6 +70,7 @@ __all__ = [
     "identify_classify_exclude_nodes",
     "identify_detect_exclude_nodes",
     "identify_segment_exclude_nodes",
+    "inspect_avx2_u8s8_saturation_risk",
     "load_sample_entries",
     "main",
     "meets_parity_gate",
@@ -289,6 +292,416 @@ def check_dataset_hygiene(
     }
 
 
+def analyze_int8_weight_avx2_pair_risk(weight_arr: Any) -> Dict[str, Any]:
+    """静态分析单个 INT8 权值张量在无 VNNI 的 x86_64 AVX2 (VPMADDUBSW) 下的 16-bit 饱和风险。
+
+    在无 AVX-512/AVX-VNNI 的 x86_64 CPU（如 MuMu 模拟器）上，ORT MLAS 对 U8S8 成对执行
+    ``p = a0 * w0 + a1 * w1``（``a0, a1 in [0, 255]``）并饱和截断到 ``int16 [-32768, 32767]``。
+    仅当相邻同号权重满足 ``255 * (max(w0,0) + max(w1,0)) > 32767`` 或
+    ``255 * (min(w0,0) + min(w1,0)) < -32768``（即同号和绝对值 >= 129）时才可能溢出；
+    若开启 ``reduce_range=True``（权值约束在 ``[-64, 64]``），最大乘累加为 ``32640 <= 32767``，数学上零溢出。
+    """
+    import numpy as np  # type: ignore[import-not-found]
+
+    arr = np.asarray(weight_arr, dtype=np.int32)
+    if arr.size == 0:
+        return {
+            "max_abs_weight": 0,
+            "exceeds_7bit": False,
+            "total_pairs": 0,
+            "risky_pairs": 0,
+            "risky_pair_ratio": 0.0,
+            "worst_pos_pair_sum": 0,
+            "worst_neg_pair_sum": 0,
+            "worst_same_sign_pair_abs_sum": 0,
+        }
+
+    max_abs = int(np.max(np.abs(arr)))
+    if arr.ndim == 4:
+        flat = arr.reshape(arr.shape[0], -1)
+    elif arr.ndim == 2:
+        flat = arr
+    else:
+        flat = arr.reshape(1, -1)
+
+    if flat.shape[1] % 2 == 1:
+        flat = np.pad(flat, ((0, 0), (0, 1)), mode="constant", constant_values=0)
+
+    w0 = flat[:, 0::2]
+    w1 = flat[:, 1::2]
+    pos_sum = np.maximum(w0, 0) + np.maximum(w1, 0)
+    neg_sum = np.minimum(w0, 0) + np.minimum(w1, 0)
+    risky_mask = (pos_sum * 255 > 32767) | (neg_sum * 255 < -32768)
+
+    total_pairs = int(risky_mask.size)
+    risky_pairs = int(np.sum(risky_mask))
+    worst_pos = int(np.max(pos_sum)) if total_pairs > 0 else 0
+    worst_neg = int(np.min(neg_sum)) if total_pairs > 0 else 0
+    worst_abs = max(worst_pos, -worst_neg)
+    return {
+        "max_abs_weight": max_abs,
+        "exceeds_7bit": bool(max_abs > 64),
+        "total_pairs": total_pairs,
+        "risky_pairs": risky_pairs,
+        "risky_pair_ratio": round(risky_pairs / max(1, total_pairs), 6),
+        "worst_pos_pair_sum": worst_pos,
+        "worst_neg_pair_sum": worst_neg,
+        "worst_same_sign_pair_abs_sum": worst_abs,
+    }
+
+
+def build_avx2_saturation_warning(
+    *,
+    mode: str,
+    reduce_range: bool,
+    max_abs_weight: Optional[int] = None,
+    risky_pairs: int = 0,
+    total_pairs: int = 0,
+    sampled_saturated_nodes: int = 0,
+    peak_pair_accum_abs: int = 0,
+) -> Optional[str]:
+    """针对 ``qdq-u8s8`` 生成可操作的无 VNNI AVX2 16-bit 饱和风险告警文本。"""
+    if mode != "qdq-u8s8":
+        return None
+    if reduce_range:
+        if max_abs_weight is not None and max_abs_weight > 64:
+            return (
+                f"reduce_range=True 已开启，但导出权值仍检测到 max_abs_weight={max_abs_weight} > 64，"
+                "存在无 VNNI x86_64 AVX2 VPMADDUBSW 16-bit 饱和风险，请检查 ORT 量化选项。"
+            )
+        return None
+    if sampled_saturated_nodes > 0:
+        return (
+            f"检测到高危 AVX2 无 VNNI 16-bit 饱和风险 (mode=qdq-u8s8, reduce_range=False): "
+            f"真实采样中 {sampled_saturated_nodes} 个量化算子的成对乘累加极值达 {peak_pair_accum_abs} (>32767)。"
+            "在 MuMu 等无 AVX-512/AVX-VNNI 的 x86_64 AVX2 设备上可能触发 VPMADDUBSW 静默精度偏移；"
+            "建议改用 --reduce-range (U8S7)、--mode qdq-s8s8，或在无 VNNI 环境下做真实 Eval 精度对账。"
+        )
+    if risky_pairs > 0:
+        ratio_pct = 100.0 * risky_pairs / max(1, total_pairs)
+        return (
+            f"检测到潜在 AVX2 无 VNNI 16-bit 饱和风险 (mode=qdq-u8s8, reduce_range=False): "
+            f"静态权值存在 {risky_pairs}/{total_pairs} ({ratio_pct:.2f}%) 组高危同号配对 (max_abs={max_abs_weight})。"
+            "若目标覆盖 MuMu 等无 VNNI 的 x86_64 AVX2 设备，建议启用 --reduce-range (U8S7)、"
+            "改用 --mode qdq-s8s8，或在无 VNNI 模拟器上完成真实 Eval 集端到端精度对账。"
+        )
+    if max_abs_weight is None:
+        return (
+            "计划以 mode=qdq-u8s8 且 reduce_range=False 量化：若目标包含无 VNNI 的 x86_64 AVX2 模拟器（如 MuMu），"
+            "存在 VPMADDUBSW 16-bit 饱和偏移风险，建议按需开启 --reduce-range 或完成无 VNNI 真机/模拟器 Eval 对账。"
+        )
+    return None
+
+
+def _run_avx2_sampled_activation_check(
+    model: Any,
+    u8s8_candidates: Sequence[Dict[str, Any]],
+    sample_entries: Sequence[Dict[str, Any]],
+    spec: ModelQuantSpec,
+    *,
+    max_sample_check: int = 4,
+    max_probe_nodes: int = 16,
+) -> Dict[str, Any]:
+    """在少量真实样本上抓取高危 U8S8 算子的 UINT8 激活极值，估算实际成对乘累加是否突破 int16 范围。"""
+    import copy
+    import numpy as np  # type: ignore[import-not-found]
+    import onnxruntime as ort  # type: ignore[import-not-found]
+    from onnx import TensorProto, helper  # type: ignore[import-not-found]
+
+    ranked = sorted(
+        [c for c in u8s8_candidates if c["risky_pairs"] > 0 and c.get("act_q_tensor")],
+        key=lambda x: (x["risky_pair_ratio"], x["risky_pairs"]),
+        reverse=True,
+    )[:max_probe_nodes]
+    if not ranked or not sample_entries:
+        return {
+            "samples_checked": 0,
+            "probed_nodes": 0,
+            "saturated_nodes_max": 0,
+            "saturated_nodes_p99": 0,
+            "peak_pair_accum_abs": 0,
+            "saturated_examples": [],
+        }
+
+    probe_model = copy.deepcopy(model)
+    existing_outs = {o.name for o in probe_model.graph.output}
+    probe_tensors: List[str] = []
+    seen_probe: set[str] = set()
+    for item in ranked:
+        tname = item["act_q_tensor"]
+        if tname in seen_probe:
+            continue
+        seen_probe.add(tname)
+        probe_tensors.append(tname)
+        if tname not in existing_outs:
+            probe_model.graph.output.append(helper.make_tensor_value_info(tname, TensorProto.UINT8, None))
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 2
+    so.inter_op_num_threads = 1
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    sess = ort.InferenceSession(probe_model.SerializeToString(), sess_options=so, providers=["CPUExecutionProvider"])
+    in_name = sess.get_inputs()[0].name
+
+    ch_max_by_tensor: Dict[str, Any] = {}
+    ch_p99_by_tensor: Dict[str, Any] = {}
+    samples_used = 0
+    for entry in list(sample_entries)[: max(1, max_sample_check)]:
+        tensor, _ = preprocess_sample_for_spec(entry, spec)
+        outs = sess.run(probe_tensors, {in_name: tensor})
+        samples_used += 1
+        for tname, val in zip(probe_tensors, outs):
+            arr = np.asarray(val, dtype=np.int32)
+            if arr.ndim == 4:
+                # NCHW -> 按输入通道 C 聚合真实采样最大值与 P99。
+                cur_max = np.max(arr, axis=(0, 2, 3))
+                cur_p99 = np.percentile(arr, 99.0, axis=(0, 2, 3))
+            elif arr.ndim >= 2:
+                axes = tuple(range(arr.ndim - 1))
+                cur_max = np.max(arr, axis=axes)
+                cur_p99 = np.percentile(arr, 99.0, axis=axes)
+            else:
+                cur_max = np.asarray([int(np.max(arr))], dtype=np.int32)
+                cur_p99 = np.asarray([float(np.percentile(arr, 99.0))], dtype=np.float64)
+            if tname not in ch_max_by_tensor:
+                ch_max_by_tensor[tname] = cur_max.astype(np.int32)
+                ch_p99_by_tensor[tname] = cur_p99.astype(np.float64)
+            else:
+                ch_max_by_tensor[tname] = np.maximum(ch_max_by_tensor[tname], cur_max.astype(np.int32))
+                ch_p99_by_tensor[tname] = np.maximum(ch_p99_by_tensor[tname], cur_p99.astype(np.float64))
+
+    saturated_nodes_max = 0
+    saturated_nodes_p99 = 0
+    peak_accum_abs = 0
+    saturated_examples: List[Dict[str, Any]] = []
+
+    def _peak_pair_for_ch_vec(w_arr: Any, act_vec: Any) -> int:
+        """基于每输入通道真实激活上界计算 NCHW 与 NHWC 两种 MLAS 打包方式下的最坏成对乘累加绝对值。"""
+        w = np.asarray(w_arr, dtype=np.int32)
+        a = np.asarray(act_vec, dtype=np.float64).reshape(-1)
+        best = 0
+        if w.ndim == 4:
+            _o, c_in, kh, kw = w.shape
+            if a.size != c_in:
+                a_exp = np.full((c_in,), float(np.max(a)) if a.size > 0 else 255.0, dtype=np.float64)
+            else:
+                a_exp = a
+            # 1) NCHW 展平配对：通道 c 重复 kh*kw 次
+            w_nchw = w.reshape(w.shape[0], -1)
+            a_nchw = np.repeat(a_exp, kh * kw)
+            # 2) NHWC 展平配对（MLAS NCHWc/NHWC 真实打包顺序）：相邻输入通道 (2k, 2k+1) 配对
+            w_nhwc = np.transpose(w, (0, 2, 3, 1)).reshape(w.shape[0], -1)
+            a_nhwc = np.tile(a_exp, kh * kw)
+            layouts = ((w_nchw, a_nchw), (w_nhwc, a_nhwc))
+        elif w.ndim == 2:
+            k_dim = w.shape[1]
+            a_vec = a if a.size == k_dim else np.full((k_dim,), float(np.max(a)) if a.size > 0 else 255.0, dtype=np.float64)
+            layouts = ((w, a_vec),)
+        else:
+            return 0
+
+        for w_mat, a_line in layouts:
+            if w_mat.shape[1] % 2 == 1:
+                w_mat = np.pad(w_mat, ((0, 0), (0, 1)), mode="constant", constant_values=0)
+                a_line = np.pad(a_line, (0, 1), mode="constant", constant_values=0.0)
+            w0, w1 = w_mat[:, 0::2], w_mat[:, 1::2]
+            a0, a1 = a_line[0::2][None, :], a_line[1::2][None, :]
+            pos_peak = float(np.max(a0 * np.maximum(w0, 0) + a1 * np.maximum(w1, 0)))
+            neg_peak = float(np.min(a0 * np.minimum(w0, 0) + a1 * np.minimum(w1, 0)))
+            best = max(best, int(round(max(pos_peak, -neg_peak))))
+        return best
+
+    for item in ranked:
+        tname = item["act_q_tensor"]
+        if tname not in ch_max_by_tensor:
+            continue
+        peak_max = _peak_pair_for_ch_vec(item["weight_arr"], ch_max_by_tensor[tname])
+        peak_p99 = _peak_pair_for_ch_vec(item["weight_arr"], ch_p99_by_tensor[tname])
+        peak_accum_abs = max(peak_accum_abs, peak_max)
+        if peak_max > 32767:
+            saturated_nodes_max += 1
+            if len(saturated_examples) < 5:
+                saturated_examples.append(
+                    {
+                        "node": item["node"],
+                        "weight": item["weight_name"],
+                        "peak_pair_max": peak_max,
+                        "peak_pair_p99": peak_p99,
+                    }
+                )
+        if peak_p99 > 32767:
+            saturated_nodes_p99 += 1
+
+    return {
+        "samples_checked": samples_used,
+        "probed_nodes": len(ranked),
+        "saturated_nodes_max": saturated_nodes_max,
+        "saturated_nodes_p99": saturated_nodes_p99,
+        "peak_pair_accum_abs": peak_accum_abs,
+        "saturated_examples": saturated_examples,
+    }
+
+
+def inspect_avx2_u8s8_saturation_risk(
+    model_or_path: Any,
+    *,
+    mode: str = "qdq-u8s8",
+    reduce_range: bool = False,
+    sample_entries: Optional[Sequence[Dict[str, Any]]] = None,
+    spec: Optional[ModelQuantSpec] = None,
+    max_sample_check: int = 4,
+) -> Dict[str, Any]:
+    """对量化后 ONNX 模型执行无 VNNI AVX2 (VPMADDUBSW) 16-bit 饱和静态 + 可选采样风险检查。"""
+    if mode != "qdq-u8s8":
+        return {
+            "applicable": False,
+            "mode": mode,
+            "reduce_range": bool(reduce_range),
+            "risk_level": "none",
+            "avx2_overflow_possible": False,
+            "warnings": [],
+        }
+
+    import onnx  # type: ignore[import-not-found]
+    from onnx import TensorProto, numpy_helper  # type: ignore[import-not-found]
+
+    model = onnx.load(str(model_or_path)) if isinstance(model_or_path, (str, Path)) else model_or_path
+    init_map = {init.name: init for init in model.graph.initializer}
+    dq_by_out = {n.output[0]: n for n in model.graph.node if n.op_type == "DequantizeLinear" and n.output}
+
+    # 先收集与 Conv/MatMul/Gemm 关联的 INT8 权值与对应 UINT8 激活张量，再兜底覆盖其余 INT8 权值。
+    inspected_names: set[str] = set()
+    tensor_summaries: List[Dict[str, Any]] = []
+    u8s8_candidates: List[Dict[str, Any]] = []
+    u8s8_node_count = 0
+
+    for node in model.graph.node:
+        if node.op_type not in ("Conv", "MatMul", "Gemm") or len(node.input) < 2:
+            continue
+        w_in = node.input[1]
+        w_dq = dq_by_out.get(w_in)
+        w_init_name = w_dq.input[0] if (w_dq is not None and w_dq.input) else w_in
+        w_init = init_map.get(w_init_name)
+        if w_init is None or w_init.data_type != TensorProto.INT8:
+            continue
+
+        a_dq = dq_by_out.get(node.input[0])
+        act_q_tensor = ""
+        act_zp: Optional[int] = None
+        if a_dq is not None and a_dq.input:
+            act_q_tensor = a_dq.input[0]
+            if len(a_dq.input) >= 3 and a_dq.input[2] in init_map:
+                zp_init = init_map[a_dq.input[2]]
+                if zp_init.data_type == TensorProto.UINT8:
+                    u8s8_node_count += 1
+                    zp_arr = numpy_helper.to_array(zp_init).reshape(-1)
+                    if zp_arr.size > 0:
+                        act_zp = int(zp_arr[0])
+
+        w_arr = numpy_helper.to_array(w_init)
+        stats = analyze_int8_weight_avx2_pair_risk(w_arr)
+        if w_init_name not in inspected_names:
+            inspected_names.add(w_init_name)
+            tensor_summaries.append({"name": w_init_name, "node": node.name or node.op_type, **stats})
+        if act_q_tensor:
+            u8s8_candidates.append(
+                {
+                    "node": node.name or node.op_type,
+                    "weight_name": w_init_name,
+                    "weight_arr": w_arr,
+                    "act_q_tensor": act_q_tensor,
+                    "act_zp": act_zp,
+                    **stats,
+                }
+            )
+
+    for init in model.graph.initializer:
+        if init.data_type != TensorProto.INT8 or init.name in inspected_names:
+            continue
+        arr = numpy_helper.to_array(init)
+        if arr.size < 2:
+            continue
+        inspected_names.add(init.name)
+        stats = analyze_int8_weight_avx2_pair_risk(arr)
+        tensor_summaries.append({"name": init.name, "node": "", **stats})
+
+    total_pairs = sum(s["total_pairs"] for s in tensor_summaries)
+    risky_pairs = sum(s["risky_pairs"] for s in tensor_summaries)
+    max_abs_weight = max((s["max_abs_weight"] for s in tensor_summaries), default=0)
+    worst_pair_sum = max((s["worst_same_sign_pair_abs_sum"] for s in tensor_summaries), default=0)
+    tensors_exceeding_7bit = sum(1 for s in tensor_summaries if s["exceeds_7bit"])
+    risky_ratio = round(risky_pairs / max(1, total_pairs), 6)
+    top_risky = sorted(
+        [
+            {
+                "name": s["name"],
+                "node": s["node"],
+                "max_abs_weight": s["max_abs_weight"],
+                "risky_pairs": s["risky_pairs"],
+                "total_pairs": s["total_pairs"],
+                "risky_pair_ratio": s["risky_pair_ratio"],
+            }
+            for s in tensor_summaries
+            if s["risky_pairs"] > 0
+        ],
+        key=lambda x: (x["risky_pair_ratio"], x["risky_pairs"]),
+        reverse=True,
+    )[:5]
+
+    sampling_res: Optional[Dict[str, Any]] = None
+    if not reduce_range and risky_pairs > 0 and sample_entries and spec is not None and u8s8_candidates:
+        sampling_res = _run_avx2_sampled_activation_check(
+            model,
+            u8s8_candidates,
+            sample_entries,
+            spec,
+            max_sample_check=max_sample_check,
+        )
+
+    sampled_sat_nodes = int(sampling_res["saturated_nodes_max"]) if sampling_res is not None else 0
+    peak_pair_abs = int(sampling_res["peak_pair_accum_abs"]) if sampling_res is not None else 0
+
+    overflow_possible = bool(risky_pairs > 0 or max_abs_weight > 64)
+    if reduce_range:
+        risk_level = "high" if max_abs_weight > 64 else "none"
+    elif not overflow_possible:
+        risk_level = "none"
+    elif sampled_sat_nodes > 0 or risky_ratio >= 0.05:
+        risk_level = "high"
+    else:
+        risk_level = "medium"
+
+    warning_msg = build_avx2_saturation_warning(
+        mode=mode,
+        reduce_range=reduce_range,
+        max_abs_weight=max_abs_weight,
+        risky_pairs=risky_pairs,
+        total_pairs=total_pairs,
+        sampled_saturated_nodes=sampled_sat_nodes,
+        peak_pair_accum_abs=peak_pair_abs,
+    )
+    out: Dict[str, Any] = {
+        "applicable": True,
+        "mode": mode,
+        "reduce_range": bool(reduce_range),
+        "risk_level": risk_level,
+        "avx2_overflow_possible": overflow_possible,
+        "inspected_weight_tensors": len(tensor_summaries),
+        "u8s8_node_count": u8s8_node_count,
+        "max_abs_weight": max_abs_weight,
+        "tensors_exceeding_7bit": tensors_exceeding_7bit,
+        "total_pairs": total_pairs,
+        "risky_pairs": risky_pairs,
+        "risky_pair_ratio": risky_ratio,
+        "worst_same_sign_pair_abs_sum": worst_pair_sum,
+        "top_risky_tensors": top_risky,
+        "warnings": [warning_msg] if warning_msg else [],
+    }
+    if sampling_res is not None:
+        out["sampling"] = sampling_res
+    return out
+
+
 def _build_unified_calib_reader(input_name: str, entries: Sequence[Dict[str, Any]], spec: ModelQuantSpec) -> Any:
     return build_sequence_calib_reader(
         input_name,
@@ -309,6 +722,7 @@ def quantize_onnx_model(
     op_types_preset: str = "all",
     calibration_method: str = "minmax",
     per_channel: bool = True,
+    reduce_range: bool = False,
     target_opset: int = qfd.DEFAULT_TARGET_OPSET,
     preprocess_graph: bool = True,
     percentile: float = 99.99,
@@ -404,6 +818,7 @@ def quantize_onnx_model(
             quant_format=QuantFormat.QDQ,
             op_types_to_quantize=op_types,
             per_channel=per_channel,
+            reduce_range=reduce_range,
             activation_type=act_type,
             weight_type=QuantType.QInt8,
             nodes_to_exclude=exclude_nodes,
@@ -420,6 +835,8 @@ def quantize_onnx_model(
         "family": spec.family,
         "mode": mode,
         "quant_scheme": quant_scheme,
+        "reduce_range": bool(reduce_range),
+        "weight_range": [-64, 64] if reduce_range else [-127, 127],
         "removed_opset_domains": removed_domains,
         "source_was_fp16": was_fp16,
         "orig_opset": orig_opset,
@@ -567,6 +984,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--calibration-method", choices=("minmax", "entropy", "percentile"), default="minmax", help="静态校准法")
     p.add_argument("--percentile", type=float, default=99.99, help="percentile 校准百分位")
     p.add_argument("--no-per-channel", action="store_true", help="关闭权值逐通道量化")
+    p.add_argument(
+        "--reduce-range",
+        action="store_true",
+        help="启用 7-bit 权值降范围（U8S7，权值 [-64, 64]），彻底规避无 VNNI 的 x86_64 AVX2 VPMADDUBSW 16-bit 饱和溢出",
+    )
     p.add_argument("--no-preprocess", action="store_true", help="跳过 ORT quant_pre_process")
     p.add_argument("--opset", type=int, default=qfd.DEFAULT_TARGET_OPSET, help="QDQ 目标 opset（默认 13）")
     p.add_argument("--ep", choices=("auto", "cpu", "xnnpack"), default="cpu", help="ORT EP（默认 cpu，对齐移动端 MLAS）")
@@ -636,11 +1058,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "op_types_preset": args.op_types,
             "calibration_method": args.calibration_method,
             "per_channel": not args.no_per_channel,
+            "reduce_range": bool(args.reduce_range),
             "threads": threads_list,
             "calib_selected_count": len(calib_entries),
             "eval_selected_count": len(eval_entries),
             "dependencies": deps,
         }
+        advisory = build_avx2_saturation_warning(mode=eff_mode, reduce_range=bool(args.reduce_range))
+        if advisory is not None:
+            plan["avx2_saturation_advisory"] = advisory
         if dataset_hygiene is not None:
             plan["dataset_hygiene"] = dataset_hygiene
         if args.input.is_file():
@@ -695,6 +1121,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     op_types_preset=cand_ops,
                     calibration_method=cand_cal,
                     per_channel=not args.no_per_channel,
+                    reduce_range=bool(args.reduce_range),
                     target_opset=args.opset,
                     preprocess_graph=not args.no_preprocess,
                     percentile=args.percentile,
@@ -738,6 +1165,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             op_types_preset=args.op_types,
             calibration_method=args.calibration_method,
             per_channel=not args.no_per_channel,
+            reduce_range=bool(args.reduce_range),
             target_opset=args.opset,
             preprocess_graph=not args.no_preprocess,
             percentile=args.percentile,
@@ -746,6 +1174,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ref_raw, ref_zip = qfd.measure_zip_deflate_size(args.input)
     out_raw, out_zip = qfd.measure_zip_deflate_size(output_path)
     opt_ops = qfd.inspect_optimized_graph_ops(output_path, threads=threads_list[0], ep_mode=args.ep)
+    avx2_sat = inspect_avx2_u8s8_saturation_risk(
+        output_path,
+        mode=eff_mode,
+        reduce_range=bool(args.reduce_range),
+        sample_entries=(eval_entries or calib_entries),
+        spec=spec,
+    )
+    for warn_msg in avx2_sat.get("warnings", ()):
+        print(f"WARNING: {warn_msg}", file=sys.stderr)
     result: Dict[str, Any] = {
         "model_id": spec.model_id,
         "family": spec.family,
@@ -753,6 +1190,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "output_model": output_path.name,
         "output_sha256": qfd.sha256_file(output_path),
         "quantization": q_meta,
+        "avx2_saturation_risk": avx2_sat,
         "size": {
             "ref_raw_bytes": ref_raw,
             "ref_zip_bytes": ref_zip,
