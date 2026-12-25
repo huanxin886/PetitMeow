@@ -30,6 +30,56 @@ data class HarvestSessionCommitEvent(
     val occurredAtMs: Long,
 )
 
+/** 焕彩 / 普通（非焕彩）维度拆分聚合值对象；旧统计记录缺少焕彩字段时自动 100% 归普通。 */
+data class RadiantNormalSplit(
+    val totalCount: Int = 0,
+    val radiantCount: Int = 0,
+    val regularCount: Int = 0,
+    val radiantSharePct: Double = 0.0,
+    val regularSharePct: Double = 0.0,
+) {
+    companion object {
+        val EMPTY = RadiantNormalSplit()
+
+        fun of(totalCount: Int, radiantCount: Int): RadiantNormalSplit {
+            val safeTotal = totalCount.coerceAtLeast(0)
+            val safeRadiant = radiantCount.coerceIn(0, safeTotal)
+            val regular = (safeTotal - safeRadiant).coerceAtLeast(0)
+            return RadiantNormalSplit(
+                totalCount = safeTotal,
+                radiantCount = safeRadiant,
+                regularCount = regular,
+                radiantSharePct = calcSharePct(safeRadiant, safeTotal),
+                regularSharePct = calcSharePct(regular, safeTotal),
+            )
+        }
+    }
+}
+
+/** 收获统计「焕彩 / 普通」筛选维度。 */
+enum class RadiantSplitFilter {
+    ALL,
+    RADIANT_ONLY,
+    REGULAR_ONLY,
+}
+
+/** 单物种焕彩 / 普通维度拆分项。 */
+data class HarvestSpeciesSplitItem(
+    val name: String,
+    val totalCount: Int,
+    val radiantCount: Int,
+    val regularCount: Int,
+    val radiantSharePct: Double,
+)
+
+/** 单小时桶（0..23）焕彩 / 普通拆分项。 */
+data class HarvestHourlySplitBucket(
+    val hour: Int,
+    val totalCount: Int,
+    val radiantCount: Int,
+    val regularCount: Int,
+)
+
 /** 单场常驻收获记录（按 06:00 游戏日切分，支持钓鱼 / 赶海 / 捕虫）。 */
 @Serializable
 data class HarvestSessionRecord(
@@ -53,8 +103,12 @@ data class HarvestSessionRecord(
     val speciesCounts: Map<String, Int> = emptyMap(),
     val radiantSpeciesCounts: Map<String, Int> = emptyMap(),
     val hourlyCounts: List<Int> = List(24) { 0 },
+    /** G-19 向后兼容可选字段：旧记录缺省为空列表，代表历史各小时收获全部归普通（非焕彩）。 */
+    val radiantHourlyCounts: List<Int> = emptyList(),
 ) {
     val harvestKind: HarvestKind get() = HarvestKind.fromWire(kind) ?: HarvestKind.SHORE
+    val regularCount: Int get() = (totalCount.coerceAtLeast(0) - radiantCount.coerceIn(0, totalCount.coerceAtLeast(0))).coerceAtLeast(0)
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(totalCount, radiantCount)
 }
 
 @Serializable
@@ -80,7 +134,60 @@ data class HarvestKindSummary(
     val radiantSpeciesCounts: Map<String, Int> = emptyMap(),
     val hourlyCounts: List<Int> = List(24) { 0 },
     val estimatedCoins: Long = 0L,
+    val radiantHourlyCounts: List<Int> = List(24) { 0 },
 ) {
+    val radiantSplit: RadiantNormalSplit
+        get() = RadiantNormalSplit.of(totalCount = totalCount, radiantCount = radiantCount)
+
+    /** 非焕彩普通收获数（区别于稀有度维度的 [normalCount]）。 */
+    val regularCount: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
+
+    /** 按总收获降序排列的物种焕彩 / 普通明细；旧数据缺少焕彩计数时默认归普通。 */
+    val speciesSplits: List<HarvestSpeciesSplitItem>
+        get() = speciesCounts.entries
+            .map { (name, rawTotal) ->
+                val total = rawTotal.coerceAtLeast(0)
+                val rad = (radiantSpeciesCounts[name] ?: 0).coerceIn(0, total)
+                val reg = (total - rad).coerceAtLeast(0)
+                HarvestSpeciesSplitItem(
+                    name = name,
+                    totalCount = total,
+                    radiantCount = rad,
+                    regularCount = reg,
+                    radiantSharePct = calcSharePct(rad, total),
+                )
+            }
+            .sortedWith(
+                compareByDescending<HarvestSpeciesSplitItem> { it.totalCount }
+                    .thenByDescending { it.radiantCount }
+                    .thenBy { it.name },
+            )
+
+    /** 24 小时分桶的焕彩 / 普通拆分明细，严格满足 `radiantCount <= totalCount`。 */
+    val hourlySplits: List<HarvestHourlySplitBucket>
+        get() = (0 until 24).map { hour ->
+            val total = (hourlyCounts.getOrNull(hour) ?: 0).coerceAtLeast(0)
+            val rad = (radiantHourlyCounts.getOrNull(hour) ?: 0).coerceIn(0, total)
+            HarvestHourlySplitBucket(
+                hour = hour,
+                totalCount = total,
+                radiantCount = rad,
+                regularCount = (total - rad).coerceAtLeast(0),
+            )
+        }
+
+    fun filteredSpeciesSplits(filter: RadiantSplitFilter): List<HarvestSpeciesSplitItem> = when (filter) {
+        RadiantSplitFilter.ALL -> speciesSplits
+        RadiantSplitFilter.RADIANT_ONLY -> speciesSplits
+            .filter { it.radiantCount > 0 }
+            .sortedWith(compareByDescending<HarvestSpeciesSplitItem> { it.radiantCount }.thenBy { it.name })
+        RadiantSplitFilter.REGULAR_ONLY -> speciesSplits
+            .filter { it.regularCount > 0 }
+            .sortedWith(compareByDescending<HarvestSpeciesSplitItem> { it.regularCount }.thenBy { it.name })
+    }
+
     val bestHour: Int?
         get() {
             var bestIdx = -1
@@ -124,6 +231,7 @@ data class HarvestLedgerSnapshot(
         val speciesMap = LinkedHashMap<String, Int>()
         val radiantMap = LinkedHashMap<String, Int>()
         val hourly = IntArray(24)
+        val radiantHourly = IntArray(24)
 
         for (s in filtered) {
             total += s.totalCount
@@ -139,7 +247,10 @@ data class HarvestLedgerSnapshot(
                 radiantMap[k] = (radiantMap[k] ?: 0) + v
             }
             for (h in 0 until minOf(24, s.hourlyCounts.size)) {
-                hourly[h] += s.hourlyCounts[h]
+                val hTotal = s.hourlyCounts[h].coerceAtLeast(0)
+                hourly[h] += hTotal
+                val hRad = (s.radiantHourlyCounts.getOrNull(h) ?: 0).coerceIn(0, hTotal)
+                radiantHourly[h] += hRad
             }
         }
 
@@ -164,6 +275,7 @@ data class HarvestLedgerSnapshot(
             radiantSpeciesCounts = radiantMap,
             hourlyCounts = hourly.toList(),
             estimatedCoins = coins,
+            radiantHourlyCounts = radiantHourly.toList(),
         )
     }
 

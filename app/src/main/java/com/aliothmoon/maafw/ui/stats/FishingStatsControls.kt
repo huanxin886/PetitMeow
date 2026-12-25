@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +74,7 @@ internal fun FishingStatsTopAppBar(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onRequestClearAll: () -> Unit,
+    onOpenLocalGallery: (() -> Unit)? = null,
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
@@ -103,6 +105,15 @@ internal fun FishingStatsTopAppBar(
             }
         },
         actions = {
+            if (onOpenLocalGallery != null) {
+                MaaIconButton(onClick = onOpenLocalGallery) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = stringResource(R.string.gallery_screen_title),
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                }
+            }
             MaaIconButton(onClick = onRefresh) {
                 Icon(
                     imageVector = MaaIcons.Refresh,

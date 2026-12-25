@@ -47,6 +47,7 @@ import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.stats.RadiantPolicy
+import com.aliothmoon.maafw.stats.RadiantSplitFilter
 import com.aliothmoon.maafw.stats.SoupProficiencyTier
 import com.aliothmoon.maafw.stats.SoupScope
 import com.aliothmoon.maafw.stats.serverGameDayKey
@@ -59,6 +60,8 @@ import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.stats.charts.FishPriceDetailDialogHost
 import com.aliothmoon.maafw.ui.stats.charts.FishingTrendCurvesCard
 import com.aliothmoon.maafw.ui.stats.charts.PeriodComparisonCard
+import com.aliothmoon.maafw.ui.stats.charts.RadiantSplitGroupMode
+import com.aliothmoon.maafw.ui.stats.charts.RadiantSplitGroupedChartCard
 import com.aliothmoon.maafw.ui.stats.charts.TrendCurveKind
 import com.aliothmoon.maafw.ui.stats.charts.TrendRangeScope
 import com.aliothmoon.maafw.ui.stats.charts.rememberFishingTrendChartState
@@ -72,6 +75,7 @@ import com.aliothmoon.maafw.ui.stats.charts.rememberFishingTrendChartState
 @Composable
 fun FishingStatsScreen(
     onBack: () -> Unit,
+    onOpenLocalGallery: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
@@ -92,6 +96,8 @@ fun FishingStatsScreen(
     var showClearPickupDialog by remember { mutableStateOf(false) }
     var todoNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var harvestScopeName by rememberSaveable { mutableStateOf(HarvestViewScope.TODAY.name) }
+    var harvestRadiantFilterName by rememberSaveable { mutableStateOf(RadiantSplitFilter.ALL.name) }
+    var radiantSplitGroupModeName by rememberSaveable { mutableStateOf(RadiantSplitGroupMode.BY_DAY.name) }
     var albumKindFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     var albumCollectionFilterName by rememberSaveable { mutableStateOf(AlbumCollectionFilter.ALL.name) }
     var albumQuery by rememberSaveable { mutableStateOf("") }
@@ -101,6 +107,12 @@ fun FishingStatsScreen(
     }
     val harvestScope = remember(harvestScopeName) {
         runCatching { HarvestViewScope.valueOf(harvestScopeName) }.getOrDefault(HarvestViewScope.TODAY)
+    }
+    val harvestRadiantFilter = remember(harvestRadiantFilterName) {
+        runCatching { RadiantSplitFilter.valueOf(harvestRadiantFilterName) }.getOrDefault(RadiantSplitFilter.ALL)
+    }
+    val radiantSplitGroupMode = remember(radiantSplitGroupModeName) {
+        runCatching { RadiantSplitGroupMode.valueOf(radiantSplitGroupModeName) }.getOrDefault(RadiantSplitGroupMode.BY_DAY)
     }
     val albumKindFilter = remember(albumKindFilterName) {
         albumKindFilterName?.let { runCatching { HarvestKind.valueOf(it) }.getOrNull() }
@@ -387,6 +399,7 @@ fun FishingStatsScreen(
                     Toast.makeText(context, R.string.fishing_stats_refreshed, Toast.LENGTH_SHORT).show()
                 },
                 onRequestClearAll = { showClearAllDialog = true },
+                onOpenLocalGallery = onOpenLocalGallery,
             )
         },
     ) { padding ->
@@ -465,6 +478,8 @@ fun FishingStatsScreen(
                             snapshot = harvestSnapshot,
                             onSelectScope = { harvestScopeName = it.name },
                             onInspectSpecies = { inspectedHarvestSpeciesName = it },
+                            radiantFilter = harvestRadiantFilter,
+                            onSelectRadiantFilter = { harvestRadiantFilterName = it.name },
                         )
                         return@LazyColumn
                     }
@@ -476,6 +491,8 @@ fun FishingStatsScreen(
                             snapshot = harvestSnapshot,
                             onSelectScope = { harvestScopeName = it.name },
                             onInspectSpecies = { inspectedHarvestSpeciesName = it },
+                            radiantFilter = harvestRadiantFilter,
+                            onSelectRadiantFilter = { harvestRadiantFilterName = it.name },
                         )
                         return@LazyColumn
                     }
@@ -634,6 +651,15 @@ fun FishingStatsScreen(
                 // 3. 品质分布可视化比例条
                 item(key = "rarity_distribution") {
                     RarityDistributionCard(snapshot = activeSnapshot)
+                }
+
+                // 3a. G-19 焕彩 / 普通拆分概览与分组柱状图（按日 / 按模式 / 按场次）
+                item(key = "radiant_split_grouped") {
+                    RadiantSplitGroupedChartCard(
+                        snapshot = activeSnapshot,
+                        groupMode = radiantSplitGroupMode,
+                        onSelectGroupMode = { radiantSplitGroupModeName = it.name },
+                    )
                 }
 
                 // 3b. 合规渔获收益估算（仅纯数值加权参考，显式区分无价/未识别与保留焕彩）

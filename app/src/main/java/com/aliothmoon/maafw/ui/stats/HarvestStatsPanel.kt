@@ -32,14 +32,18 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestLedgerSnapshot
+import com.aliothmoon.maafw.stats.RadiantSplitFilter
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.stats.charts.HarvestHourlyRadiantChartCard
+import com.aliothmoon.maafw.ui.stats.charts.RadiantNormalSplitBar
 
 internal enum class HarvestViewScope {
     SESSION,
@@ -60,6 +64,8 @@ internal fun LazyListScope.harvestStatsSection(
     snapshot: HarvestLedgerSnapshot,
     onSelectScope: (HarvestViewScope) -> Unit,
     onInspectSpecies: (String) -> Unit,
+    radiantFilter: RadiantSplitFilter = RadiantSplitFilter.ALL,
+    onSelectRadiantFilter: (RadiantSplitFilter) -> Unit = {},
 ) {
     val latestSessionId = snapshot.sessions
         .filter { it.harvestKind == kind }
@@ -104,25 +110,50 @@ internal fun LazyListScope.harvestStatsSection(
 
     item(key = "harvest_overview_${kind.wire}") {
         MaaCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(MaaDesignTokens.Spacing.md),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
             ) {
-                HarvestKpiItem(
-                    label = stringResource(R.string.harvest_kpi_total),
-                    value = summary.totalCount.toString(),
-                )
-                HarvestKpiItem(
-                    label = stringResource(R.string.harvest_kpi_species),
-                    value = summary.speciesCounts.size.toString(),
-                )
-                HarvestKpiItem(
-                    label = stringResource(R.string.harvest_kpi_unrecognized),
-                    value = unrecognizedTotal.toString(),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    HarvestKpiItem(
+                        label = stringResource(R.string.harvest_kpi_total),
+                        value = summary.totalCount.toString(),
+                    )
+                    HarvestKpiItem(
+                        label = stringResource(R.string.stats_radiant_split_radiant),
+                        value = summary.radiantCount.toString(),
+                    )
+                    HarvestKpiItem(
+                        label = stringResource(R.string.stats_radiant_split_regular),
+                        value = summary.regularCount.toString(),
+                    )
+                    HarvestKpiItem(
+                        label = stringResource(R.string.harvest_kpi_species),
+                        value = summary.speciesCounts.size.toString(),
+                    )
+                    HarvestKpiItem(
+                        label = stringResource(R.string.harvest_kpi_unrecognized),
+                        value = unrecognizedTotal.toString(),
+                    )
+                }
+                if (summary.totalCount > 0) {
+                    RadiantNormalSplitBar(
+                        totalCatches = summary.totalCount,
+                        radiantCatches = summary.radiantCount,
+                    )
+                }
             }
+        }
+    }
+
+    if (summary.totalCount > 0) {
+        item(key = "harvest_hourly_split_${kind.wire}") {
+            HarvestHourlyRadiantChartCard(summary = summary)
         }
     }
 
@@ -146,8 +177,8 @@ internal fun LazyListScope.harvestStatsSection(
     if (summary.speciesCounts.isNotEmpty()) {
         item(key = "harvest_species_list_${kind.wire}") {
             val catalog = rememberHarvestCatalog()
-            val ranked = remember(summary.speciesCounts) {
-                summary.speciesCounts.entries.sortedByDescending { it.value }
+            val ranked = remember(summary, radiantFilter) {
+                summary.filteredSpeciesSplits(radiantFilter)
             }
             MaaCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -161,7 +192,41 @@ internal fun LazyListScope.harvestStatsSection(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    ranked.forEachIndexed { idx, (name, count) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        MaaChoiceChip(
+                            selected = radiantFilter == RadiantSplitFilter.ALL,
+                            onClick = { onSelectRadiantFilter(RadiantSplitFilter.ALL) },
+                            label = stringResource(R.string.stats_radiant_filter_all),
+                        )
+                        MaaChoiceChip(
+                            selected = radiantFilter == RadiantSplitFilter.RADIANT_ONLY,
+                            onClick = { onSelectRadiantFilter(RadiantSplitFilter.RADIANT_ONLY) },
+                            label = stringResource(R.string.stats_radiant_filter_radiant),
+                        )
+                        MaaChoiceChip(
+                            selected = radiantFilter == RadiantSplitFilter.REGULAR_ONLY,
+                            onClick = { onSelectRadiantFilter(RadiantSplitFilter.REGULAR_ONLY) },
+                            label = stringResource(R.string.stats_radiant_filter_regular),
+                        )
+                    }
+                    if (ranked.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.harvest_species_filter_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = MaaDesignTokens.Spacing.xs),
+                        )
+                    }
+                    ranked.forEachIndexed { idx, splitItem ->
+                        val name = splitItem.name
+                        val count = when (radiantFilter) {
+                            RadiantSplitFilter.ALL -> splitItem.totalCount
+                            RadiantSplitFilter.RADIANT_ONLY -> splitItem.radiantCount
+                            RadiantSplitFilter.REGULAR_ONLY -> splitItem.regularCount
+                        }
                         if (idx > 0) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
@@ -217,11 +282,26 @@ internal fun LazyListScope.harvestStatsSection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (spec != null && spec.rank > 0) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (spec != null && spec.rank > 0) {
+                                        Text(
+                                            text = SpeciesMetadataFormatter.formatRankStars(spec.rank),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaaTheme.palette.warning.content,
+                                            maxLines = 1,
+                                        )
+                                    }
                                     Text(
-                                        text = SpeciesMetadataFormatter.formatRankStars(spec.rank),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = com.aliothmoon.maafw.theme.MaaTheme.palette.warning.content,
+                                        text = stringResource(
+                                            R.string.harvest_species_split_badge_fmt,
+                                            splitItem.radiantCount,
+                                            splitItem.regularCount,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }

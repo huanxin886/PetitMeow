@@ -9,8 +9,11 @@ import com.aliothmoon.maafw.stats.FishingDaySummary
 import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.stats.HarvestKindSummary
 import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
+import com.aliothmoon.maafw.stats.RadiantNormalSplit
 import com.aliothmoon.maafw.stats.SpeciesStatItem
+import com.aliothmoon.maafw.stats.calcSharePct
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -49,6 +52,24 @@ data class PeriodComparison(
     val estimatedProfit: PeriodDelta,
     val rareRatePct: PeriodDelta,
 )
+
+/** G-19 焕彩 / 普通分组图表聚合维度。 */
+enum class RadiantSplitGroupMode {
+    BY_DAY,
+    BY_MODE,
+    BY_SESSION,
+}
+
+/** 单个分组柱状条（普通段 + 焕彩段堆叠）。 */
+data class RadiantSplitBarPoint(
+    val label: String,
+    val total: Int,
+    val radiant: Int,
+    val regular: Int,
+    val subLabel: String = "",
+) {
+    val radiantSharePct: Double get() = calcSharePct(radiant, total)
+}
 
 data class SpeciesSplitCounts(
     val name: String,
@@ -188,6 +209,79 @@ object FishingStatsChartCalculator {
                 total = total,
                 radiant = radiant,
                 normal = (total - radiant).coerceAtLeast(0),
+            )
+        }
+
+    /**
+     * G-19 计算钓鱼统计「焕彩 / 普通」分组柱状图序列（支持按日 / 按模式 / 按场次）。
+     */
+    fun buildRadiantSplitBars(
+        snapshot: FishingLedgerSnapshot,
+        groupMode: RadiantSplitGroupMode,
+        maxBars: Int = 12,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        modeLabelOf: (com.aliothmoon.maafw.stats.FishingMode) -> String = { it.wire },
+    ): List<RadiantSplitBarPoint> {
+        val cap = maxBars.coerceAtLeast(1)
+        return when (groupMode) {
+            RadiantSplitGroupMode.BY_DAY -> snapshot.days.values
+                .sortedBy { it.dayKey }
+                .takeLast(cap)
+                .map { day ->
+                    val split = RadiantNormalSplit.of(day.catches, day.radiantCatches)
+                    RadiantSplitBarPoint(
+                        label = day.dayKey.takeLast(5),
+                        total = split.totalCount,
+                        radiant = split.radiantCount,
+                        regular = split.regularCount,
+                        subLabel = day.dayKey,
+                    )
+                }
+            RadiantSplitGroupMode.BY_MODE -> snapshot.byMode.entries
+                .sortedByDescending { it.value.catches }
+                .take(cap)
+                .map { (mode, stats) ->
+                    val split = RadiantNormalSplit.of(stats.catches, stats.radiantCatches)
+                    RadiantSplitBarPoint(
+                        label = modeLabelOf(mode),
+                        total = split.totalCount,
+                        radiant = split.radiantCount,
+                        regular = split.regularCount,
+                        subLabel = mode.wire,
+                    )
+                }
+            RadiantSplitGroupMode.BY_SESSION -> snapshot.allSessions
+                .sortedBy { it.startedAtMs }
+                .takeLast(cap)
+                .mapIndexed { idx, rec ->
+                    val split = RadiantNormalSplit.of(rec.catches, rec.radiantCatches)
+                    val timeLabel = runCatching {
+                        Instant.ofEpochMilli(rec.startedAtMs).atZone(zoneId).format(sessionTimeFmt)
+                    }.getOrDefault("#${idx + 1}")
+                    RadiantSplitBarPoint(
+                        label = timeLabel,
+                        total = split.totalCount,
+                        radiant = split.radiantCount,
+                        regular = split.regularCount,
+                        subLabel = rec.dayKey.takeLast(5),
+                    )
+                }
+        }
+    }
+
+    /** G-19 计算赶海 / 捕虫 24 小时活跃时段的焕彩 / 普通分组柱状图序列。 */
+    fun buildHarvestHourlySplitBars(
+        summary: HarvestKindSummary,
+    ): List<RadiantSplitBarPoint> = summary.hourlySplits
+        .filter { it.totalCount > 0 }
+        .map { bucket ->
+            val hourStr = String.format(java.util.Locale.US, "%02d", bucket.hour)
+            RadiantSplitBarPoint(
+                label = hourStr,
+                total = bucket.totalCount,
+                radiant = bucket.radiantCount,
+                regular = bucket.regularCount,
+                subLabel = "$hourStr:00",
             )
         }
 

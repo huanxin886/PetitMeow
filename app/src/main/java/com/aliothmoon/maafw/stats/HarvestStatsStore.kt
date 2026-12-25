@@ -217,6 +217,11 @@ class HarvestStatsStore(
         val hourly = IntArray(24) { idx -> prev?.hourlyCounts?.getOrNull(idx) ?: 0 }
         hourly[hour] += 1
 
+        val radiantHourly = IntArray(24) { idx -> prev?.radiantHourlyCounts?.getOrNull(idx) ?: 0 }
+        if (isRadiant) {
+            radiantHourly[hour] = (radiantHourly[hour] + 1).coerceAtMost(hourly[hour])
+        }
+
         val nextRev = nextRevisionLocked(targetSid, prev?.revision ?: 0L)
         val updated = HarvestSessionRecord(
             sessionId = targetSid,
@@ -239,6 +244,7 @@ class HarvestStatsStore(
             speciesCounts = nextSpecies,
             radiantSpeciesCounts = nextRadiant,
             hourlyCounts = hourly.toList(),
+            radiantHourlyCounts = radiantHourly.toList(),
         )
         sessionsById[targetSid] = updated
         if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
@@ -352,6 +358,23 @@ class HarvestStatsStore(
             return false
         }
 
+        val nextRadiantHourly = IntArray(24) { idx -> candidate.radiantHourlyCounts.getOrNull(idx) ?: 0 }
+        if (addRadiant) {
+            val eventHour = Instant.ofEpochMilli(timestampMs).atZone(zoneId).hour.coerceIn(0, 23)
+            val hourCap = (candidate.hourlyCounts.getOrNull(eventHour) ?: 0).coerceAtLeast(0)
+            if (nextRadiantHourly[eventHour] < hourCap) {
+                nextRadiantHourly[eventHour] += 1
+            } else {
+                // 若补录事件跨过整点，落到同场仍有剩余普通配额的最近小时桶，保持总量与分桶一致
+                val fallbackHour = (0 until 24).lastOrNull { h ->
+                    nextRadiantHourly[h] < (candidate.hourlyCounts.getOrNull(h) ?: 0)
+                }
+                if (fallbackHour != null) {
+                    nextRadiantHourly[fallbackHour] += 1
+                }
+            }
+        }
+
         val nextRev = nextRevisionLocked(candidate.sessionId, candidate.revision)
         val upgraded = candidate.copy(
             updatedAtMs = maxOf(candidate.updatedAtMs, timestampMs),
@@ -359,6 +382,7 @@ class HarvestStatsStore(
             radiantCount = nextRadiantTotal,
             newCount = nextNewTotal,
             radiantSpeciesCounts = nextRadiantMap,
+            radiantHourlyCounts = nextRadiantHourly.toList(),
         )
         val prevAtUs = lastAcceptedAtUs
         sessionsById[candidate.sessionId] = upgraded

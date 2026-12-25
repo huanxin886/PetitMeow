@@ -164,6 +164,10 @@ data class FishingSessionRecord(
     val catchesPerMinute: Double get() = calcCatchesPerMinute(catches, durationSecs)
     val estimatedCatchesPerHour: Double get() = calcEstimatedCatchesPerHour(catches, durationSecs)
     val catchRatePct: Double get() = calcCatchRatePct(catches, casts)
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(catches, radiantCatches)
+    val regularCatches: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
 
     companion object {
         const val STATUS_RUNNING = "running"
@@ -207,7 +211,12 @@ data class FishingModeStats(
     val catchesPerMinute: Double = 0.0,
     val estimatedCatchesPerHour: Double = 0.0,
     val catchRatePct: Double = 0.0,
-)
+) {
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(catches, radiantCatches)
+    val regularCatches: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
+}
 
 @Serializable
 data class SpeciesStatItem(
@@ -217,7 +226,12 @@ data class SpeciesStatItem(
     val radiantCount: Int = 0,
     val sharePct: Double = 0.0,
     val lastCaughtAtMs: Long? = null,
-)
+) {
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(count, radiantCount)
+    val regularCount: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
+}
 
 @Serializable
 data class FishingDaySummary(
@@ -247,7 +261,12 @@ data class FishingDaySummary(
     val radiantFishCounts: Map<String, Int> = emptyMap(),
     val speciesBreakdown: List<SpeciesStatItem> = emptyList(),
     val byMode: Map<FishingMode, FishingModeStats> = emptyMap(),
-)
+) {
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(catches, radiantCatches)
+    val regularCatches: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
+}
 
 @Serializable
 data class FishingLedgerSnapshot(
@@ -287,6 +306,10 @@ data class FishingLedgerSnapshot(
     val goldSharePct: Double get() = calcSharePct(goldRarityCatches, totalCatches)
     val purpleSharePct: Double get() = calcSharePct(purpleRarityCatches, totalCatches)
     val normalSharePct: Double get() = calcSharePct(normalRarityCatches, totalCatches)
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(totalCatches, radiantCatches)
+    val regularCatches: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
 
     /** 取出指定年月（如 `"2026-04"`）的全部场次。 */
     fun sessionsInMonth(yearMonth: String): List<FishingSessionRecord> =
@@ -346,6 +369,10 @@ data class FishingSummarySnapshot(
     val hasRolloverSplit: Boolean = false,
 ) {
     val isEmpty: Boolean get() = sessions == 0 && catches == 0 && casts == 0
+    val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(catches, radiantCatches)
+    val regularCatches: Int get() = radiantSplit.regularCount
+    val radiantSharePct: Double get() = radiantSplit.radiantSharePct
+    val regularSharePct: Double get() = radiantSplit.regularSharePct
 
     companion object {
         val EMPTY = FishingSummarySnapshot()
@@ -754,6 +781,93 @@ object FishingStatsAggregator {
             recEnd >= effectiveStart && rec.startedAtMs <= effectiveEnd
         }
         return summarizeSessions(matched)
+    }
+
+    /**
+     * G-19 按「全部 / 仅焕彩 / 仅普通（非焕彩）」维度投影并聚合钓鱼场次。
+     *
+     * 严格向后兼容旧记录：缺少 `radiantCatches`/`radiantFishCounts` 时默认 0 焕彩（全部归普通）。
+     */
+    fun aggregateByRadiantFilter(
+        sessions: List<FishingSessionRecord>,
+        radiantFilter: RadiantSplitFilter,
+        speciesFilter: String? = null,
+        modeFilter: FishingMode? = null,
+        dayKeysFilter: Set<String>? = null,
+    ): FishingLedgerSnapshot {
+        if (radiantFilter == RadiantSplitFilter.ALL) {
+            return aggregateSessions(
+                sessions = sessions,
+                speciesFilter = speciesFilter,
+                modeFilter = modeFilter,
+                dayKeysFilter = dayKeysFilter,
+            )
+        }
+        val projected = sessions.mapNotNull { raw ->
+            projectForRadiantFilter(sanitizeSession(raw), radiantFilter)
+        }
+        return aggregateSessions(
+            sessions = projected,
+            speciesFilter = speciesFilter,
+            modeFilter = modeFilter,
+            dayKeysFilter = dayKeysFilter,
+        )
+    }
+
+    private fun projectForRadiantFilter(
+        session: FishingSessionRecord,
+        filter: RadiantSplitFilter,
+    ): FishingSessionRecord? {
+        val safeTotal = session.catches.coerceAtLeast(0)
+        val safeRadiant = session.radiantCatches.coerceIn(0, safeTotal)
+        val regularTotal = (safeTotal - safeRadiant).coerceAtLeast(0)
+
+        return when (filter) {
+            RadiantSplitFilter.ALL -> session
+            RadiantSplitFilter.RADIANT_ONLY -> {
+                if (safeRadiant <= 0) return null
+                val radFish = LinkedHashMap<String, Int>()
+                for ((name, rQty) in session.radiantFishCounts) {
+                    val clamped = rQty.coerceIn(0, session.fishCounts[name] ?: rQty)
+                    if (clamped > 0) radFish[name] = clamped
+                }
+                val namedRad = radFish.values.sum()
+                val effTotal = maxOf(safeRadiant, namedRad)
+                session.copy(
+                    catches = effTotal,
+                    radiantCatches = effTotal,
+                    goldRarityCatches = 0,
+                    purpleRarityCatches = 0,
+                    normalRarityCatches = 0,
+                    unknownRarityCatches = 0,
+                    unidentifiedCatches = (effTotal - namedRad).coerceAtLeast(0),
+                    fishCounts = radFish,
+                    radiantFishCounts = radFish,
+                )
+            }
+            RadiantSplitFilter.REGULAR_ONLY -> {
+                if (regularTotal <= 0) return null
+                val regFish = LinkedHashMap<String, Int>()
+                for ((name, totalQty) in session.fishCounts) {
+                    val radQty = (session.radiantFishCounts[name] ?: 0).coerceIn(0, totalQty)
+                    val rem = (totalQty - radQty).coerceAtLeast(0)
+                    if (rem > 0) regFish[name] = rem
+                }
+                val namedReg = regFish.values.sum()
+                val effTotal = maxOf(regularTotal, namedReg)
+                session.copy(
+                    catches = effTotal,
+                    radiantCatches = 0,
+                    goldRarityCatches = 0,
+                    purpleRarityCatches = 0,
+                    normalRarityCatches = 0,
+                    unknownRarityCatches = 0,
+                    unidentifiedCatches = (effTotal - namedReg).coerceAtLeast(0),
+                    fishCounts = regFish,
+                    radiantFishCounts = emptyMap(),
+                )
+            }
+        }
     }
 
     /** 按单鱼种投影场次：保留时长与抛竿投入，将钓获与品质聚焦到目标鱼种以便重算单鱼效率。 */
