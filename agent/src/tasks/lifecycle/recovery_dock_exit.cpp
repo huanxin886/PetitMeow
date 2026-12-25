@@ -494,10 +494,12 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     int blind_steps = 0;
     const int max_steps = std::clamp(cfg.max_sea_walk_steps + (extra_dock_steps > 0 ? 3 : 0), 1, 12);
     for (int step = 0; step < max_steps && !res.reached_coast && !ctx.should_stop(); ++step) {
-        // 若朝海步进中踩回木码头/坡道，严禁继续直走冲回甲板深处，改沿缓冲方向横移避开码头后再朝海。
+        // 若朝海步进中踩回木码头/坡道，严禁继续直走冲回甲板深处，改沿缓冲方向继续远离码头后再朝海。
+        // 注意：Step 5 已水平转镜 180° 面向大海，此时屏幕左右与 Step 4 背海态相反：
+        // 东侧缓冲(+1) 继续远离码头须向左(PI)，西侧缓冲(-1) 继续远离码头须向右(0.0)！
         if (is_on_wooden_deck(last_probe) || last_probe.pier_ahead_px >= 14000) {
             detail::emit_info(ctx, "朝海步进检测到前方/脚下仍近木码头，先沿缓冲方向横移避开码头……");
-            const double avoid_ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
+            const double avoid_ang = (buffer_dir > 0) ? VirtualJoystick::kPi : 0.0;
             (void)stick.step_move(avoid_ang, 1.0, 0.80, /*release_after=*/true);
             ++res.sea_walk_steps;
             if (ctx.should_stop()) return res;

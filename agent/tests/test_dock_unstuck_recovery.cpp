@@ -1056,3 +1056,80 @@ PETIT_TEST(DockExitClearsWoodenRampAndRewindsBestBridgeHeading) {
     EXPECT_EQ(r.final_side, petit::OceanSide::Left);
     EXPECT_EQ(guard.active_count(), 0);
 }
+
+PETIT_TEST(DockExitStep6PierAvoidMovesOppositeToStep4ScreenAxisAfter180Turn) {
+    // 回归防错（Shift Left）：Step 5 已水平转镜 180° 面向大海，
+    // 此时 Step 6 检测到前方/脚下仍近木码头时，东侧缓冲(+1) 继续远离码头须向左(dx<0, angle=PI)而非向右(+x)回踩木坡。
+    DockFakeClock clk;
+    DockMockTouch tb;
+    int move_count = 0;
+    bool in_step5_or_later = false;
+    bool saw_step6_avoid_left = false;
+    bool saw_step6_avoid_wrong_right = false;
+    bool avoided_pier_once = false;
+    double step5_cam_dx = 0.0;
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (d.contact == petit::VirtualJoystick::kMoveContact) {
+            ++move_count;
+            if (in_step5_or_later && step5_cam_dx >= 700.0 && !avoided_pier_once) {
+                avoided_pier_once = true;
+                if (d.x1 < d.x0 - 20) {
+                    saw_step6_avoid_left = true;
+                } else if (d.x1 > d.x0 + 20) {
+                    saw_step6_avoid_wrong_right = true;
+                }
+            }
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
+            if (in_step5_or_later) {
+                step5_cam_dx += static_cast<double>(d.x1 - d.x0);
+            }
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    auto make_step6_pier_ahead = []() -> petit::Image {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(185, 218, 228);
+        img.fill_rect_bgr({40, 80, 1200, 260}, 195, 125, 18); // 上方深海
+        img.fill_rect_bgr({480, 280, 340, 320}, 52, 96, 152); // 脚下与前方木码头坡道
+        return img;
+    };
+
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (in_step5_or_later && step5_cam_dx >= 700.0) {
+            if (!avoided_pier_once) {
+                return make_step6_pier_ahead(); // Step 6 初始帧命中木码头 -> 必须沿左(-x)避开
+            }
+            return make_ocean_side_frame(/*right_side=*/true);
+        }
+        // Step 4 西侧缓冲返回静态帧模拟遇阻 -> 切换东侧缓冲 (+1)
+        return make_sand_frame(0);
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view msg) {
+        if (msg.find("已走出码头桥并留足沙滩缓冲") != std::string_view::npos) {
+            in_step5_or_later = true;
+            step5_cam_dx = 0.0;
+        }
+    };
+
+    petit::DockExitToCoastConfig dcfg{};
+    dcfg.align_camera_behind_spawn = false;
+    dcfg.lateral_stall_mad = 4.5;
+    const auto r = petit::navigate_out_of_dock_to_coast(ctx, stick, dcfg);
+
+    EXPECT_TRUE(r.completed);
+    EXPECT_EQ(r.buffer_direction, 1);
+    EXPECT_TRUE(saw_step6_avoid_left);
+    EXPECT_FALSE(saw_step6_avoid_wrong_right);
+    EXPECT_EQ(guard.active_count(), 0);
+}
