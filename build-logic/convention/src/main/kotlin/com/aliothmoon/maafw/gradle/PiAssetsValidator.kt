@@ -22,7 +22,8 @@ private val piInterfaceJson = Json {
 
 /**
  * Checks that every resource directory Android can pass to `MaaResourcePostBundle` actually made it
- * into the synced PI tree with at least one file
+ * into the synced PI tree with at least one file, and that the models in them fit [inferenceBackend]
+ * (unless [allowModelOnlyEmpty] is set for nomodel builds).
  *
  * A profile that narrows `include` away from `resource_*&#47;**` (to keep desktop-only overlays out of
  * the APK) otherwise ships a clean build whose missing directory only surfaces on a device when the
@@ -31,6 +32,7 @@ private val piInterfaceJson = Json {
  */
 internal fun verifySyncedPiAssets(
     piRoot: File,
+    inferenceBackend: String = INFERENCE_BACKEND_ONNX,
     allowModelOnlyEmpty: Boolean = false,
     sourceRoot: File? = null,
 ): List<String> {
@@ -46,6 +48,7 @@ internal fun verifySyncedPiAssets(
     }
 
     val problems = mutableListOf<String>()
+    val resourceDirs = linkedSetOf<String>()
 
     // Android only drives Adb controllers (see ProjectLoader.resolveControllers); Win32/Linux/MacOS/PlayCover
     // overlays and resources scoped exclusively to non-Adb controllers are expected to be excluded by profiles
@@ -67,7 +70,7 @@ internal fun verifySyncedPiAssets(
             obj.stringList("path").forEach { rawPath ->
                 checkResourceDir(piRoot, rawPath, allowModelOnlyEmpty, sourceRoot)?.let { reason ->
                     problems += """resource "$name": path "${rawPath.removePrefix("./")}" $reason"""
-                }
+                } ?: resourceDirs.add(rawPath.removePrefix("./"))
             }
         }
     } else {
@@ -75,6 +78,9 @@ internal fun verifySyncedPiAssets(
         checkResourceDir(piRoot, "resource", allowModelOnlyEmpty, sourceRoot)?.let { reason ->
             problems += """resource/ $reason (interface.json declares no resource[])"""
         }
+        File(piRoot, "resource").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .mapTo(resourceDirs) { "resource/${it.name}" }
     }
 
     adbControllers.forEachIndexed { index, obj ->
@@ -82,14 +88,54 @@ internal fun verifySyncedPiAssets(
         obj.stringList("attach_resource_path").forEach { rawPath ->
             checkResourceDir(piRoot, rawPath, allowModelOnlyEmpty, sourceRoot)?.let { reason ->
                 problems += """controller "$name" (Adb): attach_resource_path "${rawPath.removePrefix("./")}" $reason"""
-            }
+            } ?: resourceDirs.add(rawPath.removePrefix("./"))
         }
     }
 
+    if (!allowModelOnlyEmpty) {
+        resourceDirs.forEach { problems += verifyInferenceModels(File(piRoot, it), it, inferenceBackend) }
+    }
     return problems
 }
 
-internal val MODEL_EXCLUDE_PATTERNS = listOf("**/model/**/*.onnx")
+internal val MODEL_EXCLUDE_PATTERNS = listOf("**/model/**/*.onnx", "**/model/**/*.ncnn.*")
+
+private const val OCR_MODEL_DIR = "model/ocr"
+
+/** The only places MaaFramework loads models from inside a resource; models anywhere else belong to agents */
+private val MODEL_DIRS = listOf(OCR_MODEL_DIR, "model/classify", "model/detect")
+
+private val NCNN_SUFFIXES = listOf(".ncnn.param", ".ncnn.bin", ".ncnn.json")
+private val MODEL_SUFFIXES = NCNN_SUFFIXES + ".onnx"
+
+/**
+ * Every model has to ship for [inferenceBackend] next to whatever other backend it ships for:
+ * MaaFramework loads models lazily and never falls back, so a gap only shows up as failed recognitions
+ */
+private fun verifyInferenceModels(resourceDir: File, relDir: String, inferenceBackend: String): List<String> =
+    MODEL_DIRS.flatMap { modelDir ->
+        File(resourceDir, modelDir).walkTopDown().filter { it.isDirectory }.sortedBy { it.path }.flatMap { dir ->
+            val files = dir.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
+            val models = files.mapNotNull { name ->
+                MODEL_SUFFIXES.firstOrNull(name::endsWith)?.let(name::removeSuffix)
+            }.toSet()
+            requiredModelFiles(models, inferenceBackend, isOcr = modelDir == OCR_MODEL_DIR)
+                .filterNot(files::contains)
+                .map { """"$relDir/${dir.relativeTo(resourceDir).invariantSeparatorsPath}" is missing "$it" for inference=$inferenceBackend""" }
+        }.toList()
+    }
+
+private fun requiredModelFiles(models: Set<String>, inferenceBackend: String, isOcr: Boolean): Set<String> {
+    // MaaFramework only knows these two names in model/ocr
+    val wanted = if (isOcr) models intersect setOf("det", "rec") else models
+    return when {
+        wanted.isEmpty() -> emptySet()
+        inferenceBackend == INFERENCE_BACKEND_ONNX -> wanted.mapTo(linkedSetOf()) { "$it.onnx" }
+        // rec and keys.txt are read from the same directory as det, only det may be left out
+        isOcr -> (wanted + "rec").flatMapTo(linkedSetOf("keys.txt")) { listOf("$it.ncnn.param", "$it.ncnn.bin") }
+        else -> wanted.flatMapTo(linkedSetOf()) { model -> NCNN_SUFFIXES.map { "$model$it" } }
+    }
+}
 
 private fun checkResourceDir(
     piRoot: File,
@@ -115,7 +161,7 @@ private fun checkResourceDir(
     return if (!dir.isDirectory) "is missing" else "contains no files"
 }
 
-/** 仅在 bundleModels=false 且源目录原本只有 model/onnx 文件时放宽空目录校验 */
+/** 仅在 bundleModels=false 且源目录原本只有 model 权重文件时放宽空目录校验 */
 private fun isModelOnlyInSource(normalized: String, sourceRoot: File?): Boolean {
     if (sourceRoot == null) {
         val segs = normalized.replace('\\', '/').split('/')
@@ -127,7 +173,9 @@ private fun isModelOnlyInSource(normalized: String, sourceRoot: File?): Boolean 
     if (srcFiles.isEmpty()) return false
     return srcFiles.all { file ->
         val rel = file.relativeTo(srcDir).invariantSeparatorsPath
-        file.extension.equals("onnx", ignoreCase = true) &&
+        val isModelWeight = file.extension.equals("onnx", ignoreCase = true) ||
+            NCNN_SUFFIXES.any { file.name.endsWith(it, ignoreCase = true) }
+        isModelWeight &&
             (rel.startsWith("model/") || "/model/" in rel || normalized.endsWith("/model") || normalized == "model")
     }
 }

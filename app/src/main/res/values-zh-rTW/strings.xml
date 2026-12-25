@@ -4149,4 +4149,22 @@
     <string name="shutdown_cancel">取消關機</string>
     <string name="shutdown_failed_title">關機失敗</string>
     <string name="shutdown_failed_text">Shizuku / Root 服務不可用，或系統拒絕了關機請求</string>
+    <string name="notification_err_serverchan_scx_fmt">Server 醬 scx- 開頭的 Send Key 格式不對</string>
+    <string name="notification_email_page_title">%1$s 通知</string>
+    <string name="notification_email_subtitle">自動化執行通知</string>
+    <string name="notification_email_hello">您有一則新的執行通知。</string>
+    <string name="notification_email_chip_notification">通知</string>
+    <string name="notification_email_chip_task_complete">任務完成</string>
+    <string name="notification_email_chip_task_error">任務出錯</string>
+    <string name="notification_email_footer_line_one">您會收到此郵件，是因為您在 %1$s 中設定了 SMTP 伺服器並開啟了郵件通知。</string>
+    <string name="notification_email_footer_line_two">此郵件由系統自動發送，請勿回覆。</string>
+    <string name="notification_email_external_notification">外部通知</string>
+    <string name="notification_err_bark_http_429_label">HTTP 429</string>
+    <string name="notification_err_bark_code_429_label">錯誤碼 429</string>
+    <string name="notification_err_bark_rate_limited">Bark 請求過於頻繁，請稍後重試（%1$s）</string>
+    <string name="notification_err_bark_rate_limited_retry_after">Bark 請求過於頻繁，請在 %1$d 秒後重試（%2$s）</string>
+    <string name="msg_prepare_resource_option">推理後端設定失敗</string>
+    <string name="settings_ai_framework_backend_fmt">框架推理後端：%1$s</string>
+    <string name="settings_ai_framework_backend_onnx">ONNX Runtime (CPU)</string>
+    <string name="settings_ai_framework_backend_ncnn">NCNN (CPU)</string>
 </resources>

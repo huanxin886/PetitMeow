@@ -251,12 +251,18 @@ object NotificationChannelFormatters {
         report: NotificationReport,
         deviceKey: String,
         zoneId: ZoneId = ZoneId.systemDefault(),
+        levelOverride: String? = null,
     ): BarkPayload {
         val labels = report.labels
         val group = report.effectiveBrand()
-        val level = when (report.severity) {
-            NotificationReportSeverity.ERROR, NotificationReportSeverity.WARNING -> "timeSensitive"
-            NotificationReportSeverity.SUCCESS, NotificationReportSeverity.INFO -> "active"
+        val level = if (!BarkLevel.isDefault(levelOverride)) {
+            BarkLevel.canonicalize(levelOverride)
+        } else {
+            val bySeverity = when (report.severity) {
+                NotificationReportSeverity.ERROR, NotificationReportSeverity.WARNING -> BarkLevel.TIME_SENSITIVE
+                NotificationReportSeverity.SUCCESS, NotificationReportSeverity.INFO -> BarkLevel.ACTIVE
+            }
+            BarkLevel.canonicalize(bySeverity)
         }
         val rawTitle = report.customRenderedTitle?.takeIf(String::isNotBlank)
             ?: "${report.effectiveBrandPrefix()} ${buildConciseTitle(report, includePrefix = false)}"

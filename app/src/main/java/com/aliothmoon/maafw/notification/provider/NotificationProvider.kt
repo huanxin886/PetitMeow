@@ -4,6 +4,8 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationKind
+import com.aliothmoon.maafw.notification.NotificationLogLine
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import kotlinx.serialization.json.Json
@@ -27,6 +29,18 @@ interface NotificationProvider {
     /** 图片发送失败不影响文字，结果以文字为准 */
     suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult =
         send(title, content)
+
+    /** 默认拼成纯文本走上面两个；邮件渠道覆盖它按结局类型与日志级别排版 */
+    suspend fun send(
+        title: String,
+        body: String,
+        logs: List<NotificationLogLine>,
+        kind: NotificationKind?,
+        image: NotificationImage?,
+    ): NotificationSendResult {
+        val content = plainNotificationContent(body, logs)
+        return if (image != null) send(title, content, image) else send(title, content)
+    }
 
     /**
      * 结构化通知发送入口：允许按各渠道原生协议排版，并透传启动时冻结的 [frozenSettings]
@@ -104,4 +118,10 @@ internal val providerJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
     isLenient = true
+}
+
+internal fun plainNotificationContent(body: String, logs: List<NotificationLogLine>): String {
+    if (logs.isEmpty()) return body
+    val rendered = logs.joinToString("\n") { "[${it.formattedTime}] ${it.content}" }
+    return "$body\n\n$rendered"
 }

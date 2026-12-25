@@ -57,19 +57,17 @@ internal suspend fun NotificationProvider.sendPrimaryThenAttach(
 }
 
 /**
- * 图文同次请求发送的通用辅助（供 Discord / DiscordWebhook / SMTP 结构化发送共用）：
- * 附件被拒（或显式要求瞬态重试）时，先经 R1 [deliveryGuard] 复核再降级重发纯文字版，全程透传同一份冻结配置。
+ * 图文同次请求发送的通用辅助（供 Discord / DiscordWebhook 结构化发送共用）：
+ * 附件被拒时，先经 R1 [deliveryGuard] 复核再降级重发纯文字版，全程透传同一份冻结配置；
+ * 网络异常不重发，对端可能其实已经收到。
  */
 internal suspend fun NotificationProvider.sendPrimaryWithTextFallback(
-    retryOnTransient: Boolean = false,
     deliveryGuard: NotificationDeliveryGuard? = null,
     sendWithImage: suspend () -> NotificationSendResult,
     sendTextOnly: suspend () -> NotificationSendResult,
 ): NotificationSendResult {
     val result = sendWithImage()
-    val retry = result is NotificationSendResult.Failed ||
-        (retryOnTransient && result is NotificationSendResult.Transient)
-    if (!retry) return result
+    if (result !is NotificationSendResult.Failed) return result
     if (deliveryGuard != null && !deliveryGuard.canDeliver(1)) {
         throw DeliveryAbortedByGuardException()
     }
@@ -77,10 +75,6 @@ internal suspend fun NotificationProvider.sendPrimaryWithTextFallback(
     return sendTextOnly()
 }
 
-/**
- * 文字和图片同一次请求发出的渠道用：附件被拒就退回纯文字
- * 网络异常默认不重发，对端可能其实已经收到
- */
 /** 图片单独发一条的渠道用：文字发成了才补图，图发不出去不影响结果 */
 internal suspend fun NotificationProvider.sendThenAttach(
     title: String,
@@ -94,16 +88,17 @@ internal suspend fun NotificationProvider.sendThenAttach(
     return result
 }
 
+/**
+ * 文字和图片同一次请求发出的渠道用：附件被拒就退回纯文字
+ * 网络异常不重发，对端可能其实已经收到
+ */
 internal suspend fun NotificationProvider.sendWithTextFallback(
     title: String,
     content: String,
-    retryOnTransient: Boolean = false,
     sendWithImage: suspend () -> NotificationSendResult,
 ): NotificationSendResult {
     val result = sendWithImage()
-    val retry = result is NotificationSendResult.Failed ||
-        (retryOnTransient && result is NotificationSendResult.Transient)
-    if (!retry) return result
+    if (result !is NotificationSendResult.Failed) return result
     Timber.w("%s image send failed, retry without image", id)
     return send(title, content)
 }

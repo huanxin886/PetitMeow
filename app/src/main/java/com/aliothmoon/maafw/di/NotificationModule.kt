@@ -252,7 +252,11 @@ val notificationModule = module {
                 DingTalkProvider(http, settings),
                 KookProvider(http, settings, botTokenVault.kookStore),
                 DiscordWebhookProvider(http, settings),
-                SmtpProvider(settings),
+                SmtpProvider(
+                    context = androidContext(),
+                    settingsManager = settings,
+                    renderText = renderer::render,
+                ),
                 BarkProvider(http, settings),
                 QmsgProvider(http, settings),
                 QmsgV3Provider(http, settings),

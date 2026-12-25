@@ -903,6 +903,7 @@ class MaaRunner(
             ?.let { PetitAgentEnv.appendOverridesLayer(it, payload.resourcePaths) }
             ?: payload.resourcePaths
         val currentHotfixFingerprint = piRootFile?.let(HotfixOverlayManager::combinedOverlayFingerprint)
+        com.aliothmoon.maafw.maa.MaaResourceInferenceConfig.pinOpenMpRuntimeIfNcnn { Ln.w("MaaRunner: $it") }
         if (shouldRebuildMaaResource(
                 hasResource = resource != null,
                 loadedResourcePaths = loadedResourcePaths,
@@ -915,6 +916,10 @@ class MaaRunner(
             val res = lib.MaaResourceCreate()
                 ?: return PrepareFailure.of(PrepareFailureCode.RESOURCE_CREATE, "MaaResourceCreate failed")
             lib.MaaResourceAddSink(res, eventSink, null)
+            if (!com.aliothmoon.maafw.maa.MaaResourceInferenceConfig.configure(lib, res)) {
+                lib.MaaResourceDestroy(res)
+                return PrepareFailure.of(PrepareFailureCode.RESOURCE_OPTION, "MaaResourceSetOption rejected NCNN")
+            }
             effectiveResourcePaths.forEach { path ->
                 val id = lib.MaaResourcePostBundle(res, path)
                 if (id == INVALID_ID || lib.MaaResourceWait(res, id) != MaaStatus.SUCCEEDED) {

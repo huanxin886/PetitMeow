@@ -16,7 +16,7 @@ import timber.log.Timber
 /**
  * Server 酱
  *
- * 两代 SendKey 打到不同的域名：`sctp<数字>t…` 是 Turbo 版，主机名里带着那串数字；
+ * 三代 SendKey 打到不同的域名：`scx-<数字>-…` 走 Max，`sctp<数字>t…` 是 Turbo 版，
  * 其余走旧版统一入口。结构化报告走 `text <= 32` 字标题 + `desp` Markdown 正文（`<= 24 KB`）。
  */
 class ServerChanProvider(
@@ -67,7 +67,7 @@ class ServerChanProvider(
         if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
             throw DeliveryAbortedByGuardException()
         }
-        val sendKey = settings.serverChanSendKey.takeIf { it.isNotEmpty() }
+        val sendKey = settings.serverChanSendKey.trim().takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_serverchan_key_empty),
                 evidenceOverride = DeliveryEvidence.Failed("config_missing"),
@@ -75,15 +75,26 @@ class ServerChanProvider(
         // 标题走 text 字段，那头有长度上限也不接受换行
         val normalizedTitle = title.replace("\r", "").replace("\n", "").take(TITLE_LIMIT)
 
-        val url = if (sendKey.startsWith("sctp")) {
-            val match = SCTP_PREFIX.find(sendKey)
-                ?: return NotificationSendResult.Failed(
-                    uiTextOf(R.string.notification_err_serverchan_sctp_fmt),
-                    evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
-                )
-            "https://${match.groupValues[1]}.push.ft07.com/send/$sendKey.send"
-        } else {
-            "https://sctapi.ftqq.com/$sendKey.send"
+        val url = when {
+            sendKey.startsWith("scx-") -> {
+                val match = SCX_KEY_REGEX.matchEntire(sendKey)
+                    ?: return NotificationSendResult.Failed(
+                        uiTextOf(R.string.notification_err_serverchan_scx_fmt),
+                        evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
+                    )
+                "https://${match.groupValues[1]}.max.ft07.com/$sendKey.send"
+            }
+
+            sendKey.startsWith("sctp") -> {
+                val match = SCTP_PREFIX.find(sendKey)
+                    ?: return NotificationSendResult.Failed(
+                        uiTextOf(R.string.notification_err_serverchan_sctp_fmt),
+                        evidenceOverride = DeliveryEvidence.Failed("config_invalid"),
+                    )
+                "https://${match.groupValues[1]}.push.ft07.com/send/$sendKey.send"
+            }
+
+            else -> "https://sctapi.ftqq.com/$sendKey.send"
         }
 
         return try {
@@ -123,6 +134,7 @@ class ServerChanProvider(
 
     private companion object {
         const val TITLE_LIMIT = 32
+        val SCX_KEY_REGEX = Regex("""^scx-([1-9][0-9]{0,19})-.+$""")
         val SCTP_PREFIX = Regex("""^sctp(\d+)t""")
     }
 }

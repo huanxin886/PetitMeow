@@ -47,6 +47,7 @@ class CrashHandler(
         append("Framework: ")
             .append(BuildConfig.MAFW_FRAMEWORK_VERSION.ifEmpty { UNKNOWN })
             .append('\n')
+        append("Inference: ").append(BuildConfig.MAFW_INFERENCE_BACKEND).append('\n')
         append("Device   : ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
             .append('\n')
         append("System   : Android ").append(Build.VERSION.RELEASE)

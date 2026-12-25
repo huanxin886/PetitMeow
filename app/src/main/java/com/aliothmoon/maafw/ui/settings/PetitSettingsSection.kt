@@ -436,6 +436,12 @@ private fun LocalVisionInferenceRows(
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
     val selectedEp = inference.inferenceEp.toSelectable()
+    val buildInferenceBackend = BuildConfig.MAFW_INFERENCE_BACKEND
+    val buildInferenceLabel = if (buildInferenceBackend == "ncnn") {
+        stringResource(R.string.settings_ai_framework_backend_ncnn)
+    } else {
+        stringResource(R.string.settings_ai_framework_backend_onnx)
+    }
     val epValue = when (selectedEp) {
         InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
         InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
@@ -458,26 +464,36 @@ private fun LocalVisionInferenceRows(
             value = epValue,
             enabled = true,
         ) {
-            val epOptions = InferenceEp.SELECTABLE_OPTIONS.map { ep ->
-                val label = when (ep) {
-                    InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
-                    InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_ai_framework_backend_fmt, buildInferenceLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val epOptions = InferenceEp.SELECTABLE_OPTIONS.map { ep ->
+                    val label = when (ep) {
+                        InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+                        InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
+                    }
+                    ep to label
                 }
-                ep to label
+                MaaSingleChoiceFlow(
+                    options = epOptions,
+                    selected = selectedEp,
+                    enabled = !locked,
+                    onSelect = { selected ->
+                        onSettingsIntent(
+                            SettingsIntent.SetInferenceEp(
+                                ep = selected,
+                                configurationLocked = locked,
+                            ),
+                        )
+                    },
+                )
             }
-            MaaSingleChoiceFlow(
-                options = epOptions,
-                selected = selectedEp,
-                enabled = !locked,
-                onSelect = { selected ->
-                    onSettingsIntent(
-                        SettingsIntent.SetInferenceEp(
-                            ep = selected,
-                            configurationLocked = locked,
-                        ),
-                    )
-                },
-            )
         }
     }
 

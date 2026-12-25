@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.FakeSecretCipher
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import jakarta.mail.AuthenticationFailedException
 import jakarta.mail.MessagingException
@@ -60,6 +61,17 @@ class NotificationProviderConfigTest {
     }
 
     @Test
+    fun serverChanWhitespaceOnlyKey() = runBlocking {
+        assertFailed(
+            ServerChanProvider(
+                httpClient,
+                manager(NotificationSettings(serverChanSendKey = "   \t\n ")),
+            ).send("t", "c"),
+            R.string.notification_err_serverchan_key_empty,
+        )
+    }
+
+    @Test
     fun serverChanSctpBadFormat() = runBlocking {
         assertFailed(
             ServerChanProvider(
@@ -67,6 +79,17 @@ class NotificationProviderConfigTest {
                 manager(NotificationSettings(serverChanSendKey = "sctpNOTNUM")),
             ).send("t", "c"),
             R.string.notification_err_serverchan_sctp_fmt,
+        )
+    }
+
+    @Test
+    fun serverChanScxBadFormat() = runBlocking {
+        assertFailed(
+            ServerChanProvider(
+                httpClient,
+                manager(NotificationSettings(serverChanSendKey = "scx-0-abc")),
+            ).send("t", "c"),
+            R.string.notification_err_serverchan_scx_fmt,
         )
     }
 
@@ -149,6 +172,16 @@ class NotificationProviderConfigTest {
             SmtpProvider(manager()).send("t", "c"),
             R.string.notification_err_smtp_server_empty,
         )
+    }
+
+    @Test
+    fun smtpMissingConfigDoesNotRetryWithoutImage() = runBlocking {
+        val mgr = manager()
+        assertFailed(
+            SmtpProvider(mgr).send("t", "c", NotificationImage(byteArrayOf(1, 2, 3))),
+            R.string.notification_err_smtp_server_empty,
+        )
+        coVerify(exactly = 1) { mgr.current() }
     }
 
     @Test

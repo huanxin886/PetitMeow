@@ -111,6 +111,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     profile.resolutionPresets.map { it.encode() }.toJavaStringArray(),
                 )
                 buildConfigField("boolean", "MAFW_FOREGROUND_ALLOWED", profile.foregroundAllowed.toString())
+                buildConfigField("String", "MAFW_INFERENCE_BACKEND", "\"${profile.inferenceBackend}\"")
                 buildConfigField(
                     "long",
                     "PETIT_AGENT_ABI_LAYOUT_REV",

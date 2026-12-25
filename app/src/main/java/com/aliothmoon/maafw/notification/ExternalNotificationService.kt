@@ -54,8 +54,18 @@ class ExternalNotificationService(
     private val _feedbackMessages = MutableSharedFlow<UiText>(extraBufferCapacity = 16)
     val feedbackMessages: SharedFlow<UiText> = _feedbackMessages.asSharedFlow()
 
-    fun send(title: String, content: String, image: NotificationImage? = null) {
-        trackOutboundJob(scope.launch(MaaDispatchers.IO) { dispatchLegacy(title, content, isTest = false, image = image) })
+    fun send(
+        title: String,
+        content: String,
+        image: NotificationImage? = null,
+        logs: List<NotificationLogLine> = emptyList(),
+        kind: NotificationKind? = null,
+    ) {
+        trackOutboundJob(
+            scope.launch(MaaDispatchers.IO) {
+                dispatchLegacy(title, content, logs = logs, kind = kind, isTest = false, image = image)
+            },
+        )
     }
 
     /** 发送结构化报告；带 [permit] 时强制按 Astra 05-05 做 `start ∩ current` 交集校验并透传冻结快照。 */
@@ -323,7 +333,14 @@ class ExternalNotificationService(
         reportResults(sent, isTest)
     }
 
-    private suspend fun dispatchLegacy(title: String, content: String, isTest: Boolean, image: NotificationImage? = null) {
+    private suspend fun dispatchLegacy(
+        title: String,
+        content: String,
+        logs: List<NotificationLogLine>,
+        kind: NotificationKind?,
+        isTest: Boolean,
+        image: NotificationImage? = null,
+    ) {
         val current = settingsManager.current()
         val targetIds = if (isTest) current.enabledProviderIds() else current.autoPushProviderIds()
         if (targetIds.isEmpty()) {
@@ -339,7 +356,7 @@ class ExternalNotificationService(
                     Timber.w("unknown notification provider: %s", id)
                     return@mapNotNull null
                 }
-                id to async { sendOneLegacy(id, provider, prefixedTitle, content, image) }
+                id to async { sendOneLegacy(id, provider, prefixedTitle, content, logs, kind, image) }
             }.map { (id, result) -> id to result.await() }
         }
         reportResults(sent, isTest)
@@ -371,9 +388,17 @@ class ExternalNotificationService(
         provider: NotificationProvider,
         title: String,
         content: String,
+        logs: List<NotificationLogLine>,
+        kind: NotificationKind?,
         image: NotificationImage?,
     ): NotificationSendResult = runCatching {
-        if (image != null) provider.send(title, content, image) else provider.send(title, content)
+        if (logs.isNotEmpty() || kind != null) {
+            provider.send(title, content, logs, kind, image)
+        } else if (image != null) {
+            provider.send(title, content, image)
+        } else {
+            provider.send(title, content)
+        }
     }.getOrElse {
         Timber.e(it, "notification provider %s threw", id)
         NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))

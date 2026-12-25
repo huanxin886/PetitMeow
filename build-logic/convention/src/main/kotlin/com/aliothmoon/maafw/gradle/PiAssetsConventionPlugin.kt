@@ -70,7 +70,7 @@ class PiAssetsConventionPlugin : Plugin<Project> {
             // run, and directories left empty by include/exclude would silently vanish under includeEmptyDirs = false
             val verifyPiAssets = tasks.register("verifyPiAssets") {
                 group = "verification"
-                description = "Fail packaging when a resource directory declared for Android in interface.json is missing from the synced PI tree"
+                description = "Fail packaging when the synced PI tree lacks a resource directory declared for Android or a model the inference backend needs"
                 dependsOn(syncPiAssets)
                 onlyIf { assetsSourceDir != null }
                 doLast {
@@ -78,12 +78,13 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                     val sourceRoot = assetsSourceDir?.let { file(it) }
                     val problems = verifySyncedPiAssets(
                         piRoot = root,
+                        inferenceBackend = profile.inferenceBackend,
                         allowModelOnlyEmpty = !bundleModels,
                         sourceRoot = sourceRoot,
                     )
                     if (problems.isNotEmpty()) {
                         throw GradleException(
-                            "the synced PI tree in $root is missing resource directories declared in interface.json (check include/exclude in the profile)\n" +
+                            "the synced PI tree in $root is incomplete (check include/exclude and inference in the profile)\n" +
                                 problems.joinToString("\n") { "  - $it" },
                         )
                     }

@@ -560,12 +560,20 @@ class LocalAccessibilityRunnerPort(
 
             applyGlobalOptions(lib, AppPaths.LOG_DIR.absolutePath, debug, saveOnError)
 
+            com.aliothmoon.maafw.maa.MaaResourceInferenceConfig.pinOpenMpRuntimeIfNcnn {
+                Timber.w("LocalAccessibilityRunnerPort: %s", it)
+            }
             resource = lib.MaaResourceCreate()
             if (resource == null) {
                 finalResult = ExecutionResult.Failed(prepareFailureText(PrepareFailureCode.RESOURCE_CREATE))
                 return
             }
             lib.MaaResourceAddSink(resource, sink, null)
+            if (!com.aliothmoon.maafw.maa.MaaResourceInferenceConfig.configure(lib, resource)) {
+                Timber.e("LocalAccessibilityRunnerPort: MaaResourceSetOption rejected NCNN")
+                finalResult = ExecutionResult.Failed(prepareFailureText(PrepareFailureCode.RESOURCE_OPTION))
+                return
+            }
 
             val basePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
             val bundlePaths = PetitAgentEnv.appendOverridesLayer(piRoot, basePaths)
