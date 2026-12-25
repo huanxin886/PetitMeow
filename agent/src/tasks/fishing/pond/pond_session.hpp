@@ -53,7 +53,7 @@ constexpr int kMaxLowTextureFallbackSteps = 8;
 constexpr double kFloatPreSettleS = 0.06;
 constexpr double kFloatDetectStartS = 0.16;
 constexpr double kFloatConfirmWindowS = 1.75;
-constexpr int kFloatConfirmPolls = 10;
+constexpr int kFloatConfirmPolls = 24;
 constexpr double kFloatConfirmPollIntervalS = 0.07;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
 constexpr double kCastDistance720 = 360.0;
@@ -249,9 +249,15 @@ struct PondAimAttemptCtx {
     FishShadow tracked{};
     Point initial_locked_pt{};
     double initial_locked_t = 0.0;
+    Image prev_live_frame;
     Image last_live_frame;
     Image pre_aim_frame;
     detail::PondSceneSegment live_aim_scene{};
+
+    void reset_live_attempt() noexcept {
+        aim_live.reset_for_new_attempt();
+        prev_live_frame = Image{};
+    }
 
     explicit PondAimAttemptCtx(PondConfirmedCastCtx& confirmed_ctx, double now_s)
         : cc(confirmed_ctx),

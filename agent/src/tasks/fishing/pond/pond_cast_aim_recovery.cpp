@@ -129,7 +129,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     if (realign_rematched && !frames.failed() && !ctx.should_stop() &&
                         deadline - ctx.clock->now_s() >= 1.6) {
                         wl_sector_realign_retried = true;
-                        ac.aim_live.reset_for_new_attempt();
+                        ac.reset_live_attempt();
                         double realign_budget_s = 0.0;
                         aim = invoke_pond_aim_attempt(ac, 2.4, realign_budget_s, /*pass_player_feet=*/true);
                         clamp_bob_fish_dist_720 =
@@ -312,7 +312,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                              });
             ac.tracked = alt_eligible.front();
             ac.initial_locked_pt = center(ac.tracked);
-            ac.aim_live.reset_for_new_attempt();
+            ac.reset_live_attempt();
             ac.confirmed_fish_t = ctx.clock->now_s();
             ac.initial_locked_t = ac.confirmed_fish_t;
             detail::emit_info(
@@ -490,7 +490,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                          std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
                                          "ms 后立即补钓");
                             const bool rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
-                            ac.aim_live.reset_for_new_attempt();
+                            ac.reset_live_attempt();
                             ac.confirmed_fish_t = ctx.clock->now_s();
                             if (!rematched) ac.initial_locked_t = -1e9;
                             if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
@@ -529,7 +529,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                              " 贴近水缘石坎面对鱼影");
                 last_move_angle = turn_ang;
                 const bool retry_rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
-                ac.aim_live.reset_for_new_attempt();
+                ac.reset_live_attempt();
                 ac.confirmed_fish_t = ctx.clock->now_s();
                 if (!retry_rematched) {
                     ac.initial_locked_t = -1e9;

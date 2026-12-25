@@ -28,6 +28,7 @@ std::vector<FishShadow> PondPatrolSession::detect_live_aim_fish(PondAimAttemptCt
     }
     auto& confirmed_scene = ac.cc.confirmed_scene;
     const auto& confirmed_route = ac.cc.confirmed_route;
+    ac.prev_live_frame = std::move(ac.last_live_frame);
     ac.last_live_frame = Image::from_view(fv);
 
     // Run 24 Aim-1：进入瞄准前刚完成 confirmed_scene 分割，首帧优先直接复用 confirmed_scene；
@@ -238,9 +239,13 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
             ac.tracked, fresh_fish, (ac.aim_live.saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
             cfg.fishing.target_quality);
     }
+    // detect_live_aim_fish 已在同一帧 fv 校验帧变并覆写 last_live_frame，需同时对照 O(1) 移存的 prev_live_frame，
+    // 避免偶发帧内容近似 pre_aim_frame（如暗夜静水或交替帧）时把刚通过实时帧变校验的真帧误判为停帧拒放。
     const bool frame_ok = ac.aim_live.release_verified ||
                           route_frame_changed(ac.pre_aim_frame.view(), fv) ||
-                          route_frame_changed(ac.last_live_frame.view(), fv);
+                          route_frame_changed(ac.last_live_frame.view(), fv) ||
+                          (!ac.prev_live_frame.empty() &&
+                           route_frame_changed(ac.prev_live_frame.view(), fv));
     const double now_auth_s = ctx.clock->now_s();
     const double bob_d = same ? distance(center(*same), bobber) : distance(center(ac.tracked), bobber);
     const bool fresh_enough =
@@ -439,6 +444,7 @@ bool PondPatrolSession::reacquire_fish_after_align(PondAimAttemptCtx& ac,
         if (should_segment) {
             if (!run_post_resegment(post_fv)) return false;
         }
+        ac.prev_live_frame = Image{};
         ac.last_live_frame = post.value.clone();
         ac.pre_aim_frame = post.value.clone();
         std::vector<FishShadow> local_fish_raw;
