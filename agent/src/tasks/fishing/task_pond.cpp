@@ -448,6 +448,8 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " hold=" + std::to_string(static_cast<int>(std::lround(hot_tuning.cast_hold_before_drag_s * 1000.0))) + "ms" +
                 " jump=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_frac_override * 100.0))) + "%" +
                 " min_sc=" + std::to_string(static_cast<int>(std::lround(tuning.water_watch_min_score))) +
+                " conf=" + std::to_string(static_cast<int>(std::lround(tuning.confirm_min_score))) +
+                " shore=" + std::to_string(static_cast<int>(std::lround(hot_tuning.shore_approach_trigger_px_720))) +
                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
                 " max_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_cy_720))) +
                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720))) +

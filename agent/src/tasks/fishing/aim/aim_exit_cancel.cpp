@@ -204,6 +204,37 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                             }
                         }
                         if (far_dry_dist < 0.0) continue;
+                        // Run 124：多塘网格保水右侧时，远距干岸常为宽 ~100-150px 的白线隔堤（其后紧邻另一水塘）；
+                        // 若未检测隔堤后二次入水并直接加 +120px 满幅拉杆，会把浮漂跨堤甩进邻塘水面致 red_ok=0（3.4s 落水收竿）。
+                        double far_water_again_dist = -1.0;
+                        for (double dc = far_dry_dist + 56.0; dc <= far_dry_dist + 200.0; dc += 28.0) {
+                            const double cx_p = res.final_bobber.x + ux * dc * s;
+                            const double cy_p = res.final_bobber.y + uy * dc * s;
+                            if (cx_p < 0.0 || cx_p >= static_cast<double>(frame_w) ||
+                                cy_p < 0.0 || cy_p >= dry_max_y) {
+                                break;
+                            }
+                            if (!is_dry_at(cx_p, cy_p)) {
+                                far_water_again_dist = dc;
+                                break;
+                            }
+                        }
+                        if (far_water_again_dist > 0.0) {
+                            const double bridge_mid_720 = 0.5 * (far_dry_dist + far_water_again_dist);
+                            const double delta_r = std::clamp(bridge_mid_720 / k_est, 120.0, max_stick_radius_720);
+                            const double raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
+                            const double raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                            const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
+                            const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
+                            const double ach_delta_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
+                            if (ach_delta_720 * k_est >= far_dry_dist + 15.0) {
+                                const double fscore = far_dry_dist + 25.0;
+                                if (!best_far_dry.has_value() || fscore < best_far_dry->score) {
+                                    best_far_dry = CancelRayCand{fscore, cand_ang, Point{tx, ty}, i, true};
+                                }
+                            }
+                            continue;
+                        }
                         const double req_abs_r = std::clamp((far_dry_dist + 120.0) / k_est, 300.0, max_stick_radius_720);
                         bool clipped = false;
                         double abs_proj_720 = 0.0;
